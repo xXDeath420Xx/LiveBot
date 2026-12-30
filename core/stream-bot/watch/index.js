@@ -1,5 +1,5 @@
 /*
- * Game watcher (2026-12-13/14; Member72's R.E.P.O. cart-hit counter). Module map:
+ * Game watcher (2026-12-13/14; Maple's R.E.P.O. cart-hit counter). Module map:
  *
  *   settings.js  the Game watcher overlay's settings (pure)
  *   frames.js    pictures from the page, kept on disk; examples saved by the step

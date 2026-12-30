@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 const DB_NAME = String(process.env.DB_NAME || '');
 const UNSAFE = /^cert_|prod|staging|certifried/i.test(DB_NAME)
     ? `refusing: DB_NAME "${DB_NAME}" looks like a real database`
-    : (process.env.CF_CI_SCRATCH_DB !== '1' || DB_NAME !== 'cf_ci')
+    : (process.env.CF_CI_SCRATCH_DB !== '1' || !/^cf_ci(_\d+)?$/.test(DB_NAME))
         ? 'needs the CI throwaway database (CF_CI_SCRATCH_DB=1 and DB_NAME=cf_ci)'
         : null;
 

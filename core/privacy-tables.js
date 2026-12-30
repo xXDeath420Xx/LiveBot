@@ -74,7 +74,7 @@ export const SAFETY_TABLES = new Set([
     'guild_join_requests', 'join_gate_applications', 'join_gate_events', 'invite_tracker_logs',
     'member_join_history', 'join_rejoin_resets', 'alt_watchlist', 'alt_flags',
     'protection_allowlist', 'name_filter_reviews', 'raid_lockdowns', 'raid_incidents',
-    'activity_audit_members', 'activity_audit_action_targets', 'member_purge_jobs',
+    'member_purge_jobs',
     'confession_senders',
     'quarantined_users', 'scammer_watchlist', 'scam_reports', 'anti_nuke_whitelist',
     'automod_user_whitelist', 'blacklisted_users', 'takeover_archived_messages', 'windrose_audit',
@@ -185,7 +185,7 @@ export const DELETE_PLAN = Object.freeze([
     { table: 'custom_commands_kv', column: 'user_id', label: 'Values custom commands saved for you' },
     // Linked accounts
     { table: 'steam_owned_games', column: 'discord_user_id' }, { table: 'steam_library_members', column: 'discord_user_id' },
-    { table: 'steam_game_night_rsvps', column: 'discord_user_id' }, { table: 'steam_links', column: 'discord_user_id', label: 'Steam link' },
+    { table: 'steam_game_night_rsvps', column: 'discord_user_id', label: 'Your answers to events and game nights' }, { table: 'steam_links', column: 'discord_user_id', label: 'Steam link' },
     { table: 'spotify_links', column: 'user_id', label: 'Spotify link' }, { table: 'lastfm_accounts', column: 'discord_id', label: 'Last.fm link' },
     { table: 'epic_sprite_discord_links', column: 'discord_user_id' }, { table: 'throne_user_links', column: 'user_id' },
     { table: 'community_twitch_links', column: 'discord_user_id', label: 'Twitch link' },
@@ -218,9 +218,9 @@ export const KEPT_TEXT = Object.freeze({
     staff_submissions: 'Things you submitted to a server\'s staff (tickets, forms, modmail, suggestions, bug reports) — ask that server.',
     payments: 'Payment records (Ko-fi, Buy Me a Coffee), kept for accounting.',
     others_content: 'Things other members made or share with you, or that you made for others (birthday cards, shared game sessions and results, D&D campaigns, polls, server tags).',
-    privacy_records: 'Your privacy settings, opt-outs, consent choices and the record of this request — needed to keep honouring them.',
+    privacy_records: 'Your privacy settings, opt-outs, consent choices and the record of this request (your ID and when). They are needed to keep honouring them, also when a server restores a backup made before your request.',
     server_config: 'Server settings that name you (an exception or allowed-member list, the server owner) — ask that server\'s staff; they go when the server removes them, or 30 days after CertiFried leaves the server.',
-    operational: 'Short-lived records the bot needs to undo something it did for you (a live or temporary role to take off, sticky roles for 30 days after you leave, a temporary voice channel); they end on their own.',
+    operational: 'Short-lived records the bot needs to undo something it did for you (a live or temporary role to take off, the extra role of a server that thanks its boosters, sticky roles for 30 days after you leave, a temporary voice channel); they end on their own.',
     services_you_run: 'Things you run for others (a custom bot you own, a Twitch role sync you set up, a file vault, a game-server access list) — remove them from their dashboard page first.',
 });
 export const KEPT_CATEGORIES = Object.freeze(Object.values(KEPT_TEXT));

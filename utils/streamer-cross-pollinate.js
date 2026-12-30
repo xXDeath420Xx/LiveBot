@@ -6,6 +6,9 @@
  * If the other server has stream announcements configured (announcement_channel_id
  * in the guilds table), auto-create a subscription for that server using
  * the server's default announcement channel.
+ *
+ * Only for a streamer who signed in to the account themselves (core/streamer-links.js): a link
+ * somebody claimed or typed in one server says nothing about another one.
  */
 
 import pool from './db.js';
@@ -14,6 +17,7 @@ import { getStreamEndDefaults } from '../core/stream-end-defaults.js';
 import { isStreamerIdBlocked } from '../core/streamer-blocklist.js';
 import { teamChannelMap, isTeamChannel } from './team-channel-guard.js';
 import { memberHasHandAddedSubscription } from './hand-added-subscription.js';
+import { isSignedIn, signedInAccounts } from '../core/streamer-links.js';
 
 /** Team announcement channels of these guilds (utils/team-channel-guard.js). */
 async function teamChannelsFor(guildIds) {
@@ -54,6 +58,8 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
     const added = [];
 
     try {
+        if (!(await isSignedIn(streamerId, discordUserId))) return added;
+
         // Collect all guild IDs where this user is a member (across all bot instances)
         // botManager.clients includes both the default bot ('default' key) and all custom bots
         const memberGuildIds = new Set();
@@ -174,16 +180,22 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
     return added;
 }
 
+/** Every streamer whose person signed in to the account: [{ streamer_id, username, platform, discord_user_id }]. */
+async function signedInStreamers() {
+    const accounts = [...(await signedInAccounts()).values()];
+    if (!accounts.length) return [];
+    const [rows] = await pool.query('SELECT streamer_id, username, platform, platform_user_id FROM streamers WHERE platform_user_id IN (?)', [accounts.map(a => a.accountId)]);
+    return rows.map(s => ({ ...s, discord_user_id: accounts.find(a => a.platform === s.platform && a.accountId === String(s.platform_user_id))?.userId })).filter(s => s.discord_user_id);
+}
+
 /**
- * Backfill: cross-pollinate ALL existing streamers that have a discord_user_id.
+ * Backfill: cross-pollinate ALL existing streamers whose person signed in to the account.
  * Runs within the bot context so it can check guild membership via bot clients.
  *
  * @returns {{ total: number, created: number, details: Array }}
  */
 export async function backfillCrossPollinate() {
-    const [streamers] = await pool.execute(
-        'SELECT streamer_id, username, discord_user_id FROM streamers WHERE discord_user_id IS NOT NULL'
-    );
+    const streamers = await signedInStreamers();
 
     logger.info(`[CrossPollinate:Backfill] Starting backfill for ${streamers.length} streamers`, { category: 'streams' });
 
@@ -253,10 +265,7 @@ export async function crossPollinateGuild(guildId, channelId) {
     }
 
     try {
-        // Get all streamers with a discord_user_id
-        const [streamers] = await pool.execute(
-            'SELECT streamer_id, username, platform, discord_user_id FROM streamers WHERE discord_user_id IS NOT NULL'
-        );
+        const streamers = await signedInStreamers();
 
         if (streamers.length === 0) return { checked: 0, created: 0, details: [] };
 

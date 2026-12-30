@@ -1,0 +1,30 @@
+<%#
+  "Post it now" on the Weekly recap page, under what the recap looks like (the spec's `posts`, core/post-previews/weekly-recap.js). Included by
+  feature-config.ejs, whose settings are above. API: dashboard/routes/api/features/weekly-recap.js.
+%>
+<section class="cf-section" aria-labelledby="cfk-recap-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-recap-title">Post it now</h2>
+            <p class="cf-section-desc">The last seven days, for everybody in the saved channel. The weekly posts go on as planned.</p>
+            <p class="cf-section-desc cf-status-line" id="cfk-recap-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="cf-section-actions"><button type="button" class="btn btn-secondary" id="cfk-recap-post">Post it now</button></div>
+    </header>
+</section>
+<script>
+(function () {
+    const [button, status] = ['post', 'status'].map((n) => document.getElementById(`cfk-recap-${n}`));
+    if (!button) return;
+    const say = (text, tone) => { status.textContent = text; status.className = `cf-section-desc cf-status-line${tone ? ` is-${tone}` : ''}`; };
+    button.addEventListener('click', async () => {
+        if (!await CFDialog.ask('Post the recap of the last seven days now?', 'Post it', 'It goes to the saved channel. The weekly posts go on as planned.')) return;
+        button.disabled = true;
+        say('Posting', 'busy');
+        const r = await fetch('/api/guilds/<%= guild.id %>/weekly-recap/post', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => null);
+        const d = await r?.json().catch(() => null);
+        say(d?.message ?? d?.error ?? 'Could not reach the dashboard. Try again.', d?.success ? 'ok' : 'bad');
+        button.disabled = false;
+    });
+})();
+</script>

@@ -1,5 +1,6 @@
 import logger from '../logger.js';
 import { getBrowser, closeBrowser } from '../browserManager.js';
+import { channelUrl } from '../channel-url.js';
 
 /**
  * Check if a YouTube channel is currently live using Playwright browser automation
@@ -33,8 +34,9 @@ async function getStreamDetails(channelId) {
 
         return {
             title: result.title || 'Unknown',
-            game_name: result.game || result.title || 'No Category',
-            viewer_count: result.viewers || 'N/A',
+            // YouTube names no category, and often no viewer number: null, so the post leaves the line out.
+            game_name: result.game || null,
+            viewer_count: Number.isFinite(result.viewers) ? result.viewers : null,
             thumbnail_url: result.thumbnailUrl || null,
             // The watch page's liveBroadcastDetails.startTimestamp (null when the page did not carry it); the go-live
             // latency ledger and the "live for" line read it (core/feeds/latency-ledger.js recordGoLive).
@@ -64,7 +66,7 @@ const knownLive = new Map();    // channelId -> { videoId, at }
 /*
  * Which video a channel's /live page is about (2026-12-03). The rendered page also carries the "up next" sidebar, which is
  * often other channels' 24/7 streams; taking the first /watch?v= in the page posted their title, thumbnail and a start
- * time months back ("Deep Work Music…" for member26, "Tranquil Autumn Cafe Jazz…" for member45), and the
+ * time months back ("Deep Work Music…" for Fernhollow, "Tranquil Autumn Cafe Jazz…" for otisplays1), and the
  * known-video re-check then kept the streamer "live" on that stream for up to 24 h.
  */
 const VIDEO_ID = '[a-zA-Z0-9_-]{11}';
@@ -138,7 +140,7 @@ function liveResultFromItem(channelId, item) {
     const thumbs = item.snippet?.thumbnails || {};
     const viewers = Number(lsd.concurrentViewers);
     return {
-        isLive: true, platform: 'youtube', username: channelId, url: `https://www.youtube.com/@${channelId}`,
+        isLive: true, platform: 'youtube', username: channelId, url: channelUrl('youtube', channelId),
         title: item.snippet?.title || null, thumbnailUrl: (thumbs.maxres || thumbs.high || thumbs.medium || thumbs.default)?.url || null,
         game: null, viewers: Number.isFinite(viewers) ? viewers : 'N/A', profileImageUrl: null,
         startedAt: lsd.actualStartTime || null, videoId: item.id, source: 'api',
@@ -326,7 +328,7 @@ export async function decideFromLivePage(channelId, html, { confirm = confirmLiv
         isLive: true,
         platform: 'youtube',
         username: channelId,
-        url: `https://www.youtube.com/@${channelId}`,
+        url: channelUrl('youtube', channelId),
         title,
         thumbnailUrl,
         game: null,
@@ -412,7 +414,7 @@ async function checkYouTubeWithBrowser(channelId) {
             // Extract video ID from URL
             const videoIdMatch = currentUrl.match(/watch\?v=([a-zA-Z0-9_-]{11})/);
             if (videoIdMatch) {
-                const handleUrl = `https://www.youtube.com/@${channelId}`;
+                const handleUrl = channelUrl('youtube', channelId);
                 const title = await page.title().then(t => t.replace(' - YouTube', '').trim());
                 const thumbnailUrl = await page.locator('meta[property="og:image"]').getAttribute('content').catch(() => null);
                 const startedAt = parseLiveStartTime(await page.content().catch(() => ''));
@@ -471,7 +473,7 @@ async function checkYouTubeWithBrowser(channelId) {
                     return { ...defaultResponse, profileImageUrl };
                 }
                 const watchUrlMatch = [`/watch?v=${ownVideoId}`, ownVideoId];
-                const handleUrl = `https://www.youtube.com/@${channelId}`;
+                const handleUrl = channelUrl('youtube', channelId);
                 const title = await page.title().then(t => t.replace(' - YouTube', '').trim());
                 const thumbnailUrl = await page.locator('meta[property="og:image"]').getAttribute('content').catch(() => null);
 

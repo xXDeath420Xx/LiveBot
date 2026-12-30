@@ -99,7 +99,7 @@ async function execute(interaction) {
     const isStaff = interaction.memberPermissions?.has?.(PermissionFlagsBits.ManageGuild)
         || ((await getMe())?.id != null && String((await getMe()).id) === String(b.id));
 
-    const linkFirst = () => say(interaction, `Link your Twitch account first: ${dashboard()}/auth/twitch/link?guildId=${interaction.guildId}`);
+    const linkFirst = () => say(interaction, `Link your Twitch account first: ${dashboard()}/link/twitch`);
     if (kind === 'other' && !isStaff) {
         // A Twitch name from a member with no linked account may well be their own; it cannot be checked until they link it.
         if (wanted && !(member && member.id !== interaction.user.id) && !(await getMe())) return linkFirst();

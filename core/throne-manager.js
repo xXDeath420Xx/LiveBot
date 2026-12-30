@@ -11,7 +11,7 @@ import {
     ThroneUnavailableError,
     ThroneParseError,
 } from '../utils/scrapers/throne-scraper.js';
-import { LATEST_PRICES_SQL, lastPriceMap, detectPriceChanges, pricesToRecord } from './throne-price-logic.js';
+import { LATEST_PRICES_SQL, lastPriceMap, detectPriceChanges, pricesToRecord, WISHLIST_COLUMNS, wishlistValues, sameWishlist } from './throne-price-logic.js';
 
 const LOG_TAG = '[ThroneManager]';
 
@@ -162,6 +162,9 @@ export async function cacheProfileAndWishlist(username, { force = false } = {}) 
     try {
         const items = await fetchThroneWishlist(username, { force });
 
+        const [cached] = await pool.execute(`SELECT ${WISHLIST_COLUMNS.join(', ')} FROM throne_cached_wishlists WHERE throne_username = ?`, [username]);
+        if (sameWishlist(cached, items.map(wishlistValues))) return;   // nothing changed since the last poll
+
         conn = await pool.getConnection();
         await conn.beginTransaction();
         await conn.execute('DELETE FROM throne_cached_wishlists WHERE throne_username = ?', [username]);
@@ -172,19 +175,9 @@ export async function cacheProfileAndWishlist(username, { force = false } = {}) 
         for (const item of items) {
             try {
                 await conn.execute(
-                    `INSERT INTO throne_cached_wishlists
-                     (throne_username, item_id, item_name, price_formatted, price_raw, currency, quantity,
-                      is_digital, is_available, not_in_stock, is_featured, is_crowdfunded, funding_percentage,
-                      image_url, link, collection_ids, total_contribution_formatted, created_at_throne)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [
-                        username, item.id, item.name, item.priceFormatted, item.priceRaw,
-                        item.currency, item.quantity, item.isDigital ? 1 : 0,
-                        item.isAvailable ? 1 : 0, item.notInStock ? 1 : 0, item.isFeatured ? 1 : 0,
-                        item.isCrowdfunded ? 1 : 0, item.fundingPercentage || 0,
-                        item.imageUrl, item.link, JSON.stringify(item.collectionIds),
-                        item.totalContributionFormatted, item.createdAt ? item.createdAt.getTime() : null,
-                    ]
+                    `INSERT INTO throne_cached_wishlists (throne_username, ${WISHLIST_COLUMNS.join(', ')})
+                     VALUES (?${', ?'.repeat(WISHLIST_COLUMNS.length)})`,
+                    [username, ...wishlistValues(item)]
                 );
             } catch (itemError) {
                 skipped++;
@@ -343,7 +336,7 @@ async function checkUserNotifications(username) {
                 s.guild_id AS settings_guild_id,
                 s.notify_item_added, s.notify_item_removed, s.notify_gift_received,
                 s.notify_contribution, s.notify_price_change, s.notify_milestone,
-                s.notify_gift_thankyou, s.notification_channel_id, s.price_change_threshold
+                s.notification_channel_id, s.price_change_threshold
            FROM throne_notifications n
            LEFT JOIN throne_guild_settings s ON n.guild_id = s.guild_id
           WHERE n.throne_username = ?`,
@@ -371,7 +364,6 @@ async function checkUserNotifications(username) {
             notify_contribution:  hasSettings ? !!r.notify_contribution  : !!r.notify_contributions,
             notify_price_change:  hasSettings ? !!r.notify_price_change  : false,
             notify_milestone:     hasSettings ? !!r.notify_milestone     : false,
-            notify_gift_thankyou: hasSettings ? !!r.notify_gift_thankyou : false,
         };
     });
 
@@ -395,7 +387,7 @@ async function checkUserNotifications(username) {
 
     // Determine what data we need to fetch
     const needItems = !creatorHidesWishlist && configs.some(c => c.notify_item_added || c.notify_item_removed || c.notify_price_change);
-    const needGifts = !creatorHidesGifts    && configs.some(c => c.notify_gift_received || c.notify_contribution || c.notify_gift_thankyou);
+    const needGifts = !creatorHidesGifts    && configs.some(c => c.notify_gift_received || c.notify_contribution);
     if (creatorHidesWishlist) logger.info(`${LOG_TAG} ${username} hides their wishlist on Throne — skipping item/price notifications`);
     if (creatorHidesGifts)    logger.info(`${LOG_TAG} ${username} hides previous gifts on Throne — skipping gift/contribution notifications`);
 
@@ -704,7 +696,7 @@ function wishlistButton(username) {
 }
 
 // ─── New Item Added ──────────────────────────────────────────────
-async function postNewItemNotifications(channel, username, items) {
+export async function postNewItemNotifications(channel, username, items) {
     const { displayName, avatarUrl, url } = await getProfileInfo(username);
 
     for (const item of items) {
@@ -733,7 +725,7 @@ async function postNewItemNotifications(channel, username, items) {
 }
 
 // ─── Item Removed ────────────────────────────────────────────────
-async function postRemovedItemNotifications(channel, username, items) {
+export async function postRemovedItemNotifications(channel, username, items) {
     const { displayName, avatarUrl, url } = await getProfileInfo(username);
 
     for (const item of items) {
@@ -821,7 +813,7 @@ export async function postContributionNotifications(channel, username, updates) 
 }
 
 // ─── Price Change ────────────────────────────────────────────────
-async function postPriceChangeNotifications(channel, username, changes, threshold) {
+export async function postPriceChangeNotifications(channel, username, changes, threshold) {
     const { displayName, avatarUrl, url } = await getProfileInfo(username);
 
     const significant = changes.filter(c => c.changePct >= threshold);
@@ -852,7 +844,7 @@ async function postPriceChangeNotifications(channel, username, changes, threshol
 }
 
 // ─── Milestone ───────────────────────────────────────────────────
-async function postMilestoneNotifications(channel, username, milestones) {
+export async function postMilestoneNotifications(channel, username, milestones) {
     const { displayName, avatarUrl, url } = await getProfileInfo(username);
 
     for (const milestone of milestones) {

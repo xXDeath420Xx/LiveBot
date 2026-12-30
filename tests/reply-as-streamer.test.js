@@ -2,6 +2,7 @@ import './fixtures/test-log-dir.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import express from 'express';
 import { createBotAccounts, isOwnBotSync, _setBotAccountsForTests } from '../core/stream-bot/channel-basics/bot-accounts.js';
 import { createSelfEcho, selfEchoes, BUS_NAME, normText } from '../core/stream-bot/channel-basics/self-echo.js';
 import { createCacheBus, receiveForTest } from '../core/cache-bus.js';
@@ -16,6 +17,8 @@ import { createStreamActions } from '../core/stream-bot/stream-actions.js';
 import { createLiveTools } from '../core/stream-bot/live-tools.js';
 import { normaliseTwitch } from '../core/stream-bot/events.js';
 import { echoLine } from '../core/stream-bot/channel-basics/self-echo.js';
+import { createBasicsRouter } from '../dashboard/routes/studio-web-basics.js';
+import { studioPage } from './fixtures/studio-page.js';
 
 /*
  * Reply as the streamer (owner-approved 2026-12-10): the channel's OWN Twitch / Kick account linked as the "own bot account".
@@ -26,6 +29,7 @@ import { echoLine } from '../core/stream-bot/channel-basics/self-echo.js';
  *     typed by the streamer afterwards are handled; the records cross processes on the cache bus
  *   - a separate bot account is still ignored outright
  *   - the Twitch and Kick link callbacks accept the channel account; view() says self: true
+ *   - Kick (SBOT-53): the streamer's own account posts with the Kick sign-in the channel already has; no second one is kept
  */
 const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const enc = { encrypt: (s) => ({ v: Buffer.from(s).toString('base64') }), decrypt: (o) => Buffer.from(o.v, 'base64').toString() };
@@ -74,20 +78,25 @@ const json = (status, body) => ({ status, ok: status >= 200 && status < 300, jso
 const EXP = new Date(Date.parse('2026-12-10T16:00:00Z'));
 
 /** A bot accounts instance with its own echo registry and clock. responder(url, body) → response. */
-function setup(responder = () => json(200, { data: [{ message_id: 'm-1', is_sent: true }] }), { echoes = null } = {}) {
+function setup(responder = () => json(200, { data: [{ message_id: 'm-1', is_sent: true }] }), { echoes = null, kickSignIn = null } = {}) {
     let t = Date.parse('2026-12-10T12:00:00Z');
     const now = () => t;
     const db = fakeDb();
     const calls = [];
     const reg = echoes || createSelfEcho({ now });
-    const fetchImpl = async (url, o) => { calls.push({ url, body: o?.body ? JSON.parse(o.body) : null }); return responder(url, o?.body ? JSON.parse(o.body) : null, calls); };
-    const b = createBotAccounts({ db, encryption: enc, fetchImpl, now, echoes: reg, twitchClient: { id: 'cid', secret: 's' }, kickClient: { id: 'kid', secret: 'ks' } });
+    const fetchImpl = async (url, o) => { calls.push({ url, body: o?.body ? JSON.parse(o.body) : null, auth: o?.headers?.Authorization }); return responder(url, o?.body ? JSON.parse(o.body) : null, calls); };
+    const b = createBotAccounts({ db, encryption: enc, fetchImpl, now, echoes: reg, kickSignIn, twitchClient: { id: 'cid', secret: 's' }, kickClient: { id: 'kid', secret: 'ks' } });
     return { b, db, calls, reg, now, tick: (ms) => { t += ms; } };
 }
 const linkSelfTwitch = (b) => b.link(7, 'twitch', { userId: CH, login: 'maplehollow_tv', accessToken: 'AT', refreshToken: 'RT', expiresAt: EXP, scopes: 'user:bot user:read:chat user:write:chat', self: true });
 const linkSeparate = (b) => b.link(8, 'twitch', { userId: '777', login: 'wren_bot', accessToken: 'AT2', refreshToken: 'RT2', expiresAt: EXP });
 const shared = () => { const sent = []; return { sent, fn: async (m) => { sent.push(m); return { ok: true }; } }; };
 const lineOf = (messageId, text, channelId = CH) => ({ channelId, messageId, text });
+/** Her Kick sign-in from Connections, and a Kick that takes every message. */
+const SIGN_IN = { token: 'CHANNEL-AT', scopes: ['user:read', 'chat:write'], accountId: KCH };
+const kickSetup = (signIn = async () => SIGN_IN, responder = () => json(200, { data: { is_sent: true, message_id: 'k-sent-1' }, message: 'OK' })) => setup(responder, { kickSignIn: signIn });
+const linkSelfKick = (b) => b.link(7, 'kick', { userId: KCH, login: 'maplehollow', self: true });
+const kline = (messageId, text) => lineOf(messageId, text, KCH);
 
 test('self-echo registry: id match, pending text matched once, later identical line handled, cancel, /me and @reply forms', () => {
     let t = 0;
@@ -348,7 +357,8 @@ test('link callbacks accept the channel\'s own account (Twitch and Kick), with t
     const { ownBotCallback } = await import('../dashboard/routes/auth-twitch-streambot.js');
     const { handleKickOwnBotCallback } = await import('../dashboard/routes/studio-web-basics.js');
     const linked = [];
-    const bots = { link: async (pid, platform, o) => { linked.push({ pid, platform, userId: o.userId, self: o.self, scopes: o.scopes }); } };
+    let kept = null;
+    const bots = { link: async (pid, platform, o) => { kept = o; linked.push({ pid, platform, userId: o.userId, self: o.self, scopes: o.scopes }); } };
     const sb = { store: { ensureProfile: async () => ({ id: 7 }), listChannels: async () => [{ platform: 'twitch', platform_user_id: CH }, { platform: 'kick', platform_user_id: KCH }] } };
     const res = () => { const r = { to: null, redirect(u) { r.to = u; return r; } }; return r; };
     const req = () => ({ session: { streamBotOwnBotState: 's' }, query: { code: 'c', state: 's' }, user: { id: '100000000000000999', username: 'maple' }, isAuthenticated: () => true });
@@ -370,21 +380,27 @@ test('link callbacks accept the channel\'s own account (Twitch and Kick), with t
     const kreq = () => ({ session: { kickOwnBotState: 's', kickOwnBotPKCE: 'v' }, query: { code: 'c', state: 's' }, user: { id: '100000000000000999' }, isAuthenticated: () => true });
     const kfetch = (userId) => async (url) => (url.includes('/oauth/token') ? json(200, { access_token: 'KAT', refresh_token: 'KRT', expires_in: 3600, scope: 'user:read chat:write' })
         : json(200, { data: [{ user_id: Number(userId), name: 'maplehollow' }] }));
-    // Kick: the channel's own account stays refused (its Kick channel bot sign-in is the same Kick app and user; I3 in the report)
+    // Kick: the channel's own account posts with the sign-in the channel already has; the tokens of this one are not kept
+    const asked = [];
+    const kick = (userId, signIn) => handleKickOwnBotCallback(kreq(), r, { getSb: async () => sb, fetchImpl: kfetch(userId), bots, kickSignIn: async (id) => { asked.push(id); return signIn; } });
+    r = res();
+    await kick(KCH, SIGN_IN);
+    assert.equal(r.to, '/studio/web/commands?ok=kick_self');
+    assert.deepEqual([linked.pop().userId, kept.self, kept.accessToken, kept.refreshToken], [KCH, true, undefined, undefined]);
+    assert.deepEqual(asked, [KCH]);
     r = res();
     const before = linked.length;
-    await handleKickOwnBotCallback(kreq(), r, { getSb: async () => sb, fetchImpl: kfetch(KCH), bots });
-    assert.equal(r.to, '/studio/web/commands?error=kick_bot_is_channel');
-    assert.equal(linked.length, before, 'nothing stored');
+    await kick(KCH, null);
+    assert.equal(r.to, '/studio/web/commands?error=kick_self_sign_in');
+    assert.equal(linked.length, before, 'nothing stored while the channel\'s sign-in cannot post');
     r = res();
-    await handleKickOwnBotCallback(kreq(), r, { getSb: async () => sb, fetchImpl: kfetch('555'), bots });
+    await kick('555', null);
     assert.equal(r.to, '/studio/web/commands?ok=kick_bot');
-    assert.equal(linked.pop().userId, '555');
-    // the Twitch refusal is gone, the Kick one says why; no scope list changed
+    assert.deepEqual([linked.pop().userId, kept.accessToken, kept.refreshToken], ['555', 'KAT', 'KRT'], 'a separate bot account keeps its own');
+    // the refusals are gone; no scope list changed
     for (const f of ['dashboard/routes/auth-twitch-streambot.js', 'dashboard/routes/studio-web-basics.js', 'dashboard/public/js/studio-web/commands.js']) {
-        assert.ok(!/twitch_bot_is_channel/.test(read(f)), f);
+        assert.ok(!/(twitch|kick)_bot_is_channel|coming later/.test(read(f)), f);
     }
-    assert.match(read('dashboard/public/js/studio-web/commands.js'), /Linking your own Kick account is coming later; on Twitch you can link your own account/);
     const ba = read('core/stream-bot/channel-basics/bot-accounts.js');
     assert.match(ba, /TWITCH_BOT_SCOPES = Object\.freeze\(\['user:bot', 'user:read:chat', 'user:write:chat'\]\)/);
     assert.match(ba, /KICK_BOT_SCOPES = Object\.freeze\(\['user:read', 'chat:write'\]\)/);
@@ -397,12 +413,13 @@ test('the page says replies come from you; the copy no longer says the channel a
     const js = read('dashboard/public/js/studio-web/commands.js');
     assert.match(js, /b\.self \? 'Posting as you \('/);
     assert.match(js, /twitch_self: /);
-    assert.ok(!/kick_self: /.test(js), 'Kick self links are refused for now');
+    assert.match(js, /kick_self: /);
     assert.match(js, /else if \(b\.shared\) desc = /);
-    assert.match(ejs, /On Kick only a separate bot account can be linked for now/);
+    assert.ok(!/On Kick only a separate bot account/.test(ejs));
     const guide = read('dashboard/content/guides/switch-chat-bots.js');
     assert.ok(!/own account is refused/.test(guide));
     assert.match(guide, /link your channel\\'s own Twitch account/);
+    assert.ok(!/On Kick only a separate bot account/.test(guide));
 });
 
 // ── review fixes (I1-I3, M1-M7) ──
@@ -603,26 +620,196 @@ test('M7: the AI helper forgets its cached names when the account lists reload',
     assert.equal(models.length, 1, 'after the reload it is the streamer\'s own account: not a helper name');
 });
 
-test('Kick self link in reverse order (own-bot account linked before that Kick channel): never sent with, chat not ignored, page says refused', async () => {
-    const { b, db, calls } = setup(() => json(200, { data: { is_sent: true, message_id: 'k-1' } }));
+// ── Kick (SBOT-53) ──
+
+test('Kick: replies come from the streamer, posted with the sign-in the channel already has', async () => {
+    const { b, db, calls } = kickSetup();
+    await linkSelfKick(b);
+    assert.deepEqual([db.rows[0].access_token, db.rows[0].refresh_token], [null, null], 'no token of its own');
+    const v = (await b.view(7)).kick;
+    assert.deepEqual([v.login, v.self, v.shared, v.status], ['maplehollow', true, false, 'active']);
+    const s = shared();
+    const r = await b.send({ platform: 'kick', channelId: KCH, text: 'Next stream: Friday', replyTo: 'line-7', fallback: s.fn });
+    assert.deepEqual([r.ok, r.via, r.self, r.messageId, s.sent.length], [true, 'own', true, 'k-sent-1', 0]);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], { url: 'https://api.kick.com/public/v1/chat', auth: 'Bearer CHANNEL-AT',
+        body: { broadcaster_user_id: 4242, content: 'Next stream: Friday', type: 'user', reply_to_message_id: 'line-7' } });
+    assert.equal(b.isOwnBot('kick', KCH), false, 'the streamer is a chatter, not a bot');
+    assert.equal(b.isOwnBot('kick', KCH, kline('s-1', '!uptime')), false, 'her own command is answered');
+    assert.equal(b.isOwnBot('kick', KCH, kline('k-sent-1', 'Next stream: Friday')), true, 'the echo is dropped');
+    assert.equal(b.isOwnBot('kick', KCH, kline('k-sent-1', 'Next stream: Friday')), true, 'at every guard');
+    assert.equal(b.isOwnBot('kick', KCH, kline('s-2', 'Next stream: Friday')), false, 'the same words typed by her afterwards count');
+});
+
+test('Kick: an echo that carries another id than the answer did is caught by its text, once', async () => {
+    const { b, tick } = kickSetup();
+    await linkSelfKick(b);
+    await b.send({ platform: 'kick', channelId: KCH, text: '!gif party', fallback: shared().fn });
+    assert.equal(b.isOwnBot('kick', KCH, kline('event-9', '!gif  Party')), true);
+    assert.equal(b.isOwnBot('kick', KCH, kline('event-9', '!gif  Party')), true, 'the same line at another guard');
+    assert.equal(b.isOwnBot('kick', KCH, kline('s-3', '!gif party')), false, 'typed by her: counts');
+    await b.send({ platform: 'kick', channelId: KCH, text: '!gif party', fallback: shared().fn });
+    tick(16_000);
+    assert.equal(b.isOwnBot('kick', KCH, kline('s-4', '!gif party')), false, 'an echo that never came does not wait for ever');
+});
+
+test('Kick: two equal messages right after each other: both echoes are dropped, a third line is hers', async () => {
+    let n = 0;
+    const { b } = kickSetup(async () => SIGN_IN, () => json(200, { data: { is_sent: true, message_id: `two-${++n}` } }));
+    await linkSelfKick(b);
+    for (let i = 0; i < 2; i++) await b.send({ platform: 'kick', channelId: KCH, text: 'hydrate', fallback: shared().fn });
+    assert.deepEqual(['two-1', 'two-2', 'hers'].map((id) => b.isOwnBot('kick', KCH, kline(id, 'hydrate'))), [true, true, false]);
+});
+
+test('Kick: when her sign-in cannot post, CertiFried\'s bot does, the page says why, and it mends itself', async () => {
+    let signIn = null, answer = () => json(200, { data: { is_sent: true, message_id: 'k-1' } });
+    const { b, db, calls } = kickSetup(async () => { if (signIn === 'down') throw new Error('no database'); return signIn; }, () => answer());
+    await linkSelfKick(b);
+    const say = async () => { b._forget(); const s = shared(); const r = await b.send({ platform: 'kick', channelId: KCH, text: 'hello', fallback: s.fn }); return { via: r.via, sent: s.sent.length, status: db.rows[0].status, error: db.rows[0].last_error }; };
+    for (const [given, why] of [[null, /not signed in/], ['down', /not signed in/], [{ ...SIGN_IN, scopes: ['user:read'] }, /Send chat messages and timers: needs permission/], [{ ...SIGN_IN, accountId: '999' }, /belongs to another account/]]) {
+        signIn = given;
+        const r = await say();
+        assert.deepEqual([r.via, r.sent, r.status], ['shared', 1, 'active']);
+        assert.match(r.error, why);
+    }
+    assert.equal(calls.length, 0, 'nothing was posted as anybody');
+    signIn = SIGN_IN;
+    for (const [status, why] of [[401, /no longer accepts the sign-in/], [403, /does not let the bot account post here/], [500, /HTTP 500/]]) {
+        answer = () => json(status, {});
+        const r = await say();
+        assert.deepEqual([r.via, r.sent, r.status], ['shared', 1, 'active'], String(status));
+        assert.match(r.error, why);
+        assert.equal(b.isOwnBot('kick', KCH, kline(`e-${status}`, 'hello')), false, 'nothing went out as her, so her own hello counts');
+    }
+    assert.equal(calls.filter((c) => !c.url.endsWith('/chat')).length, 0, 'no token is renewed here');
+    answer = () => json(200, { data: { is_sent: true, message_id: 'k-2' } });
+    assert.deepEqual(await say(), { via: 'own', sent: 0, status: 'active', error: null });
+});
+
+test('Kick: the four guards know her echo and let her own lines through', async () => {
+    const { b } = kickSetup();
+    await linkSelfKick(b);
+    const text = '!ask when is the next stream?';
+    await b.send({ platform: 'kick', channelId: KCH, text, fallback: shared().fn });
+    // 1: the channel bot
+    _setBotAccountsForTests(b);
+    try {
+        const { ignoreOwnBotLine } = await import('../services/certifried-bot/command-handler.js');
+        const ctx = (messageId) => ({ platform: 'kick', channelId: KCH, userId: KCH, messageId, message: text });
+        assert.deepEqual([ignoreOwnBotLine(ctx('k-sent-1')), ignoreOwnBotLine(ctx('hers-1'))], [true, false]);
+    } finally { _setBotAccountsForTests(null); }
+    // 2: the stream bot, from Kick's own event
+    const handled = [];
+    const seen = [];
+    const store = { profilesForChannel: async () => [{ profileId: 7 }], getProfile: async () => ({ id: 7, enabled: true, storeChat: false }), insertEvent: async () => 1 };
+    const ingest = createIngest({ store, engine: { handleEvent: async (p, ev) => { handled.push(ev.metadata.messageId); } }, feed: { publish: (pid, ev) => { seen.push(ev); } }, isOwnBot: (p, id, line) => b.isOwnBot(p, id, line) });
+    const event = (message_id) => ({ message_id, broadcaster: { user_id: Number(KCH), channel_slug: 'maplehollow' }, sender: { user_id: Number(KCH), username: 'maplehollow', identity: { badges: [{ type: 'broadcaster' }] } }, content: text });
+    await ingest.kick('chat.message.sent', event('k-sent-1'));
+    await ingest.kick('chat.message.sent', event('hers-2'));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(handled, ['hers-2']);
+    assert.deepEqual(seen.map((e) => e.metadata?.echo === true), [true, false], 'the live feed marks it, so its chat hooks skip it');
+    // 3: the relay, 4: the AI helper (it reads the same guard)
+    const sent = [];
+    const relay = createRelay({
+        settingsOf: async () => relayOf({ enabled: true, holdSeconds: 0, routes: { 'kick>twitch': true } }),
+        channelsFor: async () => [{ platform: 'twitch', platform_user_id: CH, login: 'maplehollow_tv' }, { platform: 'kick', platform_user_id: KCH, login: 'maplehollow' }],
+        sendChat: async (m) => { sent.push(m.text); return { ok: true }; }, postDiscord: async () => ({ ok: true }),
+        profileOf: async () => ({ id: 7, enabled: true, ownerDiscordId: '1' }), isEcho: () => false,
+        isOwnBot: (p, id, line) => b.isOwnBot(p, id, line), ignoreLogins: [], loadState: async () => null, saveState: async () => {},
+    });
+    const pub = (messageId) => ({ type: 'chat', platform: 'kick', channelId: KCH, message: 'good morning', metadata: { messageId }, user: { id: KCH, login: 'maplehollow', name: 'maplehollow', roles: [] } });
+    assert.deepEqual([await relay.onEvent(7, { ...pub('k-sent-1'), message: text }), await relay.onEvent(7, pub('hers-3'))], [0, 1]);
+    assert.equal(sent.length, 1);
+    const v = await b.view(7);
+    assert.equal(v.kick.self, true, 'the AI helper does not take @maplehollow for its own name');
+});
+
+test('Kick: an account that was a separate bot before its channel was linked posts as her too, and never with its old tokens', async () => {
+    const { b, db, calls } = kickSetup();
     const kickCh = db.channels.findIndex((c) => c.platform === 'kick');
     const [kickRow] = db.channels.splice(kickCh, 1);   // the Kick channel is not linked yet
-    await linkSeparate(b);   // someone else's bot, so the account list is not empty
     await b.link(7, 'kick', { userId: KCH, login: 'maplehollow', accessToken: 'KAT', refreshToken: 'KRT', expiresAt: EXP });
     assert.equal(b.isOwnBot('kick', KCH), true, 'before the channel: a separate account');
-    db.channels.push(kickRow);   // now the Kick channel is linked (store.js reloads every process)
+    db.channels.push(kickRow);   // now it is linked (store.js reloads every process)
     await b.load();
-    assert.equal(b.isOwnBot('kick', KCH, lineOf('k-2', '!uptime', KCH)), false, 'the streamer\'s Kick chat is not ignored');
-    assert.equal(b.isOwnBot('kick', KCH), false);
-    assert.equal(b.isSelf('kick', KCH), false);
+    assert.equal(b.isOwnBot('kick', KCH, kline('k-2', '!uptime')), false, 'her Kick chat is not ignored');
     b._forget();
-    const s = shared();
-    const r = await b.send({ platform: 'kick', channelId: KCH, text: 'Next stream: Friday', fallback: s.fn });
-    assert.equal(r.via, 'shared', 'CertiFried\'s bot posts instead');
-    assert.match(r.ownError, /your Kick channel's own account; linking it is coming later/);
-    assert.equal(calls.filter((c) => c.url.includes('api.kick.com')).length, 0, 'never posted as the streamer');
-    const v = (await b.view(7)).kick;
-    assert.deepEqual([v.refused, v.self, v.shared], ['kick_bot_is_channel', false, false]);
-    assert.match(read('dashboard/public/js/studio-web/commands.js'), /b\.refused === 'kick_bot_is_channel'\) desc = 'This is your Kick channel\\'s own account; linking it is coming later\. Remove it and link a separate bot account/);
-    assert.match(read('core/stream-bot/ai-chat/index.js'), /!v\[p\]\.self && !v\[p\]\.refused/);
+    const r = await b.send({ platform: 'kick', channelId: KCH, text: 'Next stream: Friday', fallback: shared().fn });
+    assert.equal(r.via, 'own');
+    assert.deepEqual(calls.map((c) => c.auth), ['Bearer CHANNEL-AT']);
+    // the channel is unlinked again: the link goes with it
+    assert.equal(await b.unlinkSelf(7, 'kick', KCH), true);
+    assert.equal((await b.view(7)).kick, null);
+});
+
+test('Kick: while the list of channels cannot be read, her link is not taken for a broken bot account', async () => {
+    const { b, db, calls } = kickSetup();
+    await linkSelfKick(b);
+    const query = db.query;
+    db.query = async (sql, p) => { if (/ JOIN `stream_bot_channels` c/.test(sql) && /^SELECT b\.platform/.test(sql)) throw new Error('gone away'); return query(sql, p); };
+    await b.load();
+    const r = await b.send({ platform: 'kick', channelId: KCH, text: 'hello', fallback: shared().fn });
+    assert.deepEqual([r.via, calls[0].auth, db.rows[0].status], ['own', 'Bearer CHANNEL-AT', 'active']);
+});
+
+test('Kick: a separate bot account keeps posting with its own sign-in, and its lines are ignored', async () => {
+    const { b, calls } = kickSetup();
+    await b.link(7, 'kick', { userId: '555', login: 'maple_bot', accessToken: 'KAT', refreshToken: 'KRT', expiresAt: EXP });
+    const r = await b.send({ platform: 'kick', channelId: KCH, text: 'hi', fallback: shared().fn });
+    assert.deepEqual([r.via, r.self, calls[0].auth], ['own', undefined, 'Bearer KAT']);
+    assert.equal(b.isOwnBot('kick', '555', kline('x', '!uptime')), true);
+});
+
+test('"Reply as me": only for a Kick channel of theirs, only when its sign-in may post, and only by the streamer', async () => {
+    const { b, db } = kickSetup();
+    let signIn = null;
+    const sb = { store: { ensureProfile: async () => ({ id: 7, settings: {} }), getProfile: async () => ({ id: 7, settings: {} }), listChannels: async () => db.channels.filter((c) => c.profile_id === 7), getTwitchGrant: async () => null } };
+    let editor = null;
+    const app = express();
+    app.use((req, res, next) => { req.isAuthenticated = () => true; req.user = { id: '100000000000000999' }; req.session = {}; if (editor) req.cfEditor = editor; next(); },
+        createBasicsRouter({ getSb: async () => sb, db: { query: async () => [[]], execute: async () => [[]] }, bots: b, kickSignIn: async () => signIn }));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const call = async (method, path, body) => { const r = await fetch(`http://127.0.0.1:${server.address().port}/stream/bot/api/basics/bots${path}`, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
+    try {
+        assert.deepEqual((await call('GET', '')).kickChannels, [{ id: KCH, name: 'maplehollow' }]);
+        const no = await call('POST', '/kick/self', { channelId: KCH });
+        assert.deepEqual([no.status, db.rows.length], [409, 0]);
+        assert.match(no.message, /not signed in/);
+        signIn = SIGN_IN;
+        for (const channelId of [undefined, '1', CH, OTHER]) assert.equal((await call('POST', '/kick/self', { channelId })).status, 409, `not a Kick channel of theirs: ${channelId}`);
+        assert.equal(db.rows.length, 0);
+        editor = { ownerId: '100000000000000999', areas: ['commands'] };
+        assert.equal((await call('POST', '/kick/self', { channelId: KCH })).status, 403);
+        assert.equal(db.rows.length, 0, 'an editor cannot speak as the streamer');
+        editor = null;
+        const yes = await call('POST', '/kick/self', { channelId: KCH });
+        assert.deepEqual([yes.ok, yes.kick.self, yes.kick.login], [true, true, 'maplehollow']);
+        const gone = await call('POST', '/kick/unlink');
+        assert.deepEqual([gone.ok, gone.kick], [true, null]);
+    } finally { server.closeAllConnections?.(); server.close(); }
+});
+
+test('the Commands page offers it with one click and shows who posts', async () => {
+    const self = { login: 'maplehollow', userId: KCH, status: 'active', error: null, self: true, shared: false, otherChannels: [] };
+    const page = (kick, kickChannels = [{ id: KCH, name: 'MapleHollow' }]) => studioPage('studio-web-commands', { scripts: ['studio-web/common.js', 'studio-web/commands-own.js', 'studio-web/commands.js'],
+        api: { 'GET /stream/bot/api/basics/bots': { twitch: null, kick, kickChannels, locked: false, signIn: { twitch: '/auth/twitch/streambot/bot', kick: '/auth/kick/streambot/bot' } },
+            'POST /stream/bot/api/basics/bots/kick/self': { twitch: null, kick: self, message: 'Replies in your Kick chat now come from you.' },
+            'GET /stream/bot/api/commands': { channels: [], variables: [], choices: {} }, 'GET /stream/bot/api/basics/commands': { channels: [], publicPage: {} } } });
+    const p = await page(null);
+    const row = () => p.all('#swc-bots .cf-row')[1];
+    const names = () => [...row().querySelectorAll('button, a')].map((n) => n.textContent);
+    assert.deepEqual(names(), ['Reply as me', 'Link a bot account']);
+    await p.click(row().querySelector('button'));
+    assert.deepEqual(p.calls.filter((c) => c.method === 'POST'), [{ method: 'POST', url: '/stream/bot/api/basics/bots/kick/self', body: { channelId: KCH } }]);
+    assert.match(row().textContent, /Posting as you \(maplehollow\) in your own chat, with no bot badge/);
+    assert.deepEqual(names(), ['Link a bot account', 'Remove']);
+    assert.match((await page({ ...self, error: 'sign in again' })).all('#swc-bots .cf-row')[1].textContent, /The last message did not go out as you: sign in again/);
+    const separate = await page({ ...self, login: 'maple_bot', self: false });
+    assert.deepEqual([...separate.all('#swc-bots .cf-row')[1].querySelectorAll('button, a')].map((n) => n.textContent), ['Reply as me', 'Link again', 'Remove']);
+    const two = await page(null, [{ id: '1', name: 'One' }, { id: '2', name: 'Two' }]);
+    assert.deepEqual([...two.all('#swc-bots .cf-row')[1].querySelectorAll('button')].map((n) => n.textContent), ['Reply as One', 'Reply as Two']);
+    const none = await page(null, []);
+    assert.deepEqual([...none.all('#swc-bots .cf-row')[1].querySelectorAll('button, a')].map((n) => n.textContent), ['Link a bot account']);
 });

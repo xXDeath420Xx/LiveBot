@@ -28,7 +28,9 @@ export const WEB_ACTIONS = Object.freeze([
 ]);
 export const OBS_READ = Object.freeze(['scene', 'preview_scene', 'streaming', 'recording', 'stream_time', 'record_time', 'source_visible', 'input_muted',
     'input_volume', 'text', 'filter_enabled', 'virtualcam', 'replay_buffer', 'studio_mode']);
-export const OVERLAY_PATH = /^\/stream\/bot\/overlay\/(alerts|chat|events|goal|counter|nowplaying|canvas|scene|train|tipjar|credits|emotewall|poll|labels|viewers|heartrate|boss|sponsors|clock|front|leaderboard|widget)\/sbo_[A-Za-z0-9_-]{32}$/;
+/** Any kind of overlay: the key (sbo_…) says it is one. The Media Share page has a key of its own (sbs_…). */
+export const OVERLAY_PATH = /^\/stream\/bot\/overlay\/(?:([a-z]{1,30})\/sbo_|(mediashare)\/sbs_)[A-Za-z0-9_-]{32}$/;
+const kindOf = (pathname) => { const m = pathname.match(OVERLAY_PATH); return m ? m[1] || m[2] : null; };
 
 const MEDIA_ACTION = { play: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY', pause: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE', stop: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP',
     restart: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART', next: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_NEXT', previous: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PREVIOUS' };
@@ -510,12 +512,13 @@ export function cleanOverlays(list, { origin = null, siteHost = 'certifriedmulti
         let u;
         try { u = new URL(String(o?.url || '')); } catch { continue; }
         const ours = (origin && u.origin === origin) || (u.protocol === 'https:' && u.hostname === siteHost);
-        const m = u.pathname.match(OVERLAY_PATH);
-        if (!ours || !m || u.search || u.hash) continue;
+        const type = kindOf(u.pathname);
+        if (!ours || !type || u.search || u.hash) continue;
         out.push({
-            id: Number(o.id) || 0, type: m[1], label: String(o.label || m[1]).slice(0, 40), name: String(o.name || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 80),
+            id: Number(o.id) || 0, type, label: String(o.label || type).slice(0, 40), name: String(o.name || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 80),
             baseName: /^CertiFried [A-Za-z ]{1,30}$/.test(String(o.sourceName || '')) ? String(o.sourceName) : 'CertiFried Overlay',
             url: u.href, audio: !!o.audio, width: 1920, height: 1080,
+            notes: (Array.isArray(o.notes) ? o.notes : []).slice(0, 5).map((n) => String(n).slice(0, 300)),   // what to know before adding it
         });
     }
     const count = {};
@@ -547,7 +550,7 @@ export function planOverlay(snapshot, overlay, inputs = []) {
     if (sameName) {
         let u = null;
         try { u = new URL(sameName.url); } catch { /* not a URL */ }
-        if (u && u.pathname.match(OVERLAY_PATH)?.[1] === overlay.type) return { action: 'update', scene, sourceName: sameName.inputName, text: `Gives your ${sameName.inputName} source this overlay's new address${inScene.has(sameName.inputName) ? '' : ` and puts it into ${scene}`}.` };
+        if (u && kindOf(u.pathname) === overlay.type) return { action: 'update', scene, sourceName: sameName.inputName, text: `Gives your ${sameName.inputName} source this overlay's new address${inScene.has(sameName.inputName) ? '' : ` and puts it into ${scene}`}.` };
         let n = 2;
         while (inputs.some((i) => i.inputName === `${overlay.sourceName} ${n}`)) n++;
         return { action: 'add', scene, sourceName: `${overlay.sourceName} ${n}`, text: `Adds "${overlay.sourceName} ${n}" (1920 x 1080) to ${scene}.` };

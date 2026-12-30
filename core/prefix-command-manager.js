@@ -3,14 +3,17 @@ import { MessageContextAdapter } from './message-context-adapter.js';
 import { getCommand, getAllCommands, getCategories, getCommandsByCategory } from './prefix-command-registry.js';
 import { PermissionsBitField, EmbedBuilder } from 'discord.js';
 import { runUniversalCommand, DEFAULT_PREFIXES, SLASH_TEXT_PREFIX, isKnownPath, resolve as resolveUniversal, tryAiFallback, ensureIndex, trackChatUse } from './universal-commands.js';
+import { serverRuleRefusal } from './command-access.js';
 import { BUILTIN_NAMES } from './command-registration.js';
 import { isScopedCommandAvailable, legacyScopedCommand } from './guild-scoped-access.js';
 import { checkAccess as checkFeatureAccess } from './feature-config.js';
+import { adultRefusal } from './adult-channels.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { runWithCorrelation } from './correlation.js';
+import { runWithCorrelation, setRequester } from './correlation.js';
+import { logTypedUse, commandName as nameOfCommand } from './command-log.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -84,7 +87,7 @@ async function hintUnknownSlashText(message, word) {
     if (now - (unknownHintAt.get(key) || 0) < 60_000) return;
     unknownHintAt.set(key, now);
     if (unknownHintAt.size > 5000) for (const [k, t] of unknownHintAt) if (now - t > 60_000) unknownHintAt.delete(k);
-    await message.reply({ content: 'Unknown command — try /help', allowedMentions: { repliedUser: false } }).catch(() => {});
+    await message.reply({ content: 'Unknown command. `/run` searches every command you can type, or try `/help`.', allowedMentions: { repliedUser: false } }).catch(() => {});
 }
 
 /**
@@ -549,22 +552,32 @@ export function stripPrefix(message, config) {
  * Main entry point — called from messageCreate event.
  * Returns true if the message was handled as a prefix command.
  */
+/** The command sign of a message and what stands behind it ({ prefix, body }), or null when it does not start with one. */
+function commandPart(message, config) {
+    // With prefix commands switched off, "/" still reaches the text commands (they have no slash
+    // command, so it is their only way in) and nothing else.
+    const stripped = stripPrefix(message, config.enabled ? config : { ...config, allowMention: false, prefixes: [SLASH_TEXT_PREFIX] });
+    return stripped?.body ? stripped : null;
+}
+
+/** Does a message start like a typed command, whether or not there is such a command? */
+export async function startsLikeCommand(message) {
+    return !!commandPart(message, await getGuildConfig(message.guildId ?? message.guild.id));
+}
+
 export async function handlePrefixCommand(message) {
     if (!message.guild || message.author.bot) return false;
     // A typed command is a request of its own: everything it logs (and every bot-bridge call it makes) carries one
     // correlation id, the field cid (core/correlation.js). Ordinary chat leaves it at the prefix check.
-    return runWithCorrelation(null, () => handlePrefixCommandInner(message));
+    return runWithCorrelation(null, () => handlePrefixCommandInner(message), { userId: message.author.id });
 }
 
 async function handlePrefixCommandInner(message) {
 
     const config = await getGuildConfig(message.guildId);
-    // With prefix commands switched off, "/" still reaches the text commands (they have no slash
-    // command, so it is their only way in) and nothing else.
-    const stripped = stripPrefix(message, config.enabled ? config : { ...config, allowMention: false, prefixes: [SLASH_TEXT_PREFIX] });
+    const stripped = commandPart(message, config);
     if (!stripped) return false;
     const { prefix, body: withoutPrefix } = stripped;
-    if (!withoutPrefix) return false;
     if (prefix === SLASH_TEXT_PREFIX && TONE_TAGS.has(withoutPrefix.split(/\s+/)[0].toLowerCase())) return false;
 
     if (prefix === SLASH_TEXT_PREFIX && !config.enabled) {
@@ -595,7 +608,9 @@ async function handlePrefixCommandInner(message) {
     if (commandDef && scopedAs) {
         let access;
         try {
-            access = await checkFeatureAccess(scopedAs, { guild: message.guild, channelId: message.channelId, member: message.member });
+            const adultOnly = adultRefusal(scopedAs, message.channel);
+            access = adultOnly ? { allowed: false, reason: adultOnly }
+                : await checkFeatureAccess(scopedAs, { guild: message.guild, channelId: message.channelId, member: message.member });
         } catch {
             access = { allowed: false, reason: 'That command is unavailable right now.' };
         }
@@ -658,11 +673,18 @@ async function handlePrefixCommandInner(message) {
         return true;
     }
 
-    // Moderation category commands require ManageGuild permission
-    const ADMIN_PREFIX_CATEGORIES = new Set(['moderation']);
-    if (ADMIN_PREFIX_CATEGORIES.has(commandDef.category) && !message.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
-        await message.reply({ content: 'This command is restricted to moderators.' });
-        return true;
+    // Moderation: Manage Server, or the permission the command of that name asks for (/warn, /timeout, /kick, /history).
+    if (commandDef.category === 'moderation') {
+        const may = (flag) => message.member.permissions.has(PermissionsBitField.Flags[flag]);
+        if (!may('ManageGuild') && !(commandDef.permission && may(commandDef.permission))) {
+            await message.reply({ content: 'This command is restricted to moderators.' });
+            return true;
+        }
+        const denied = commandDef.command ? await serverRuleRefusal(message, commandDef.command) : null;
+        if (denied) {
+            await message.reply({ content: denied, allowedMentions: { repliedUser: false } }).catch(() => {});
+            return true;
+        }
     }
 
     // An admin who switched the economy off meant every way in, not just /economy. The admin
@@ -698,6 +720,9 @@ async function handlePrefixCommandInner(message) {
         const hit = resolveUniversal([canonicalName]);
         if (hit?.entry && hit.path) usagePath = hit.path;
     } catch { /* keep the legacy name */ }
+    const TYPES = { user: 6, channel: 7, role: 8, integer: 4, number: 10, boolean: 5 };
+    logTypedUse(message, usagePath, (commandDef.args || []).map((a) => ({ name: a.name, type: TYPES[a.type] || 3 })), parsedArgs, ctx.options);
+    setRequester(message.author.id, nameOfCommand(usagePath));
     const usageStart = Date.now();
     try {
         const handler = await resolveHandler(commandDef.handler);
@@ -770,9 +795,8 @@ export async function isCommandMessage(message) {
     try {
         if (!message?.guild || !message.content) return false;
         const guildId = message.guildId ?? message.guild.id;
-        const config = await getGuildConfig(guildId);
-        const stripped = stripPrefix(message, config.enabled ? config : { ...config, allowMention: false, prefixes: [SLASH_TEXT_PREFIX] });
-        if (!stripped?.body) return false;
+        const stripped = commandPart(message, await getGuildConfig(guildId));
+        if (!stripped) return false;
         const tokens = stripped.body.split(/\s+/).filter(Boolean);
         const first = tokens[0].toLowerCase();
         if (stripped.prefix === SLASH_TEXT_PREFIX) return !TONE_TAGS.has(first);

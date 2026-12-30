@@ -1,17 +1,16 @@
 <%#
   GET /stream/bot/devices. Locals: devices [{ id, kind, name, tokenHint, capabilities[], clientInfo, createdAt, lastSeenAt, revoked,
-  online, studio: { appVersion, reported, obs: { connected, version, currentScene, scenes } | null, sounds } | null }], wsUrl,
-  hardware (Phase 5 Lights, Audio and Stream Deck sections, stream-bot/_hardware.ejs; null when the devices module is not loaded). Pairing codes and tokens are made by /js/stream-bot.js (POST /stream/bot/api/devices/...) and shown once.
+  online, studio: { appVersion, reported, obs: { connected, version, currentScene, scenes } | null, sounds } | null }],
+  hardware (Phase 5 Lights, Audio and Stream Deck sections, stream-bot/_hardware.ejs; null when the devices module is not loaded). Pairing codes are made by /js/stream-bot.js (POST /stream/bot/api/devices/pairing-code).
 %>
 <%- include('_head', { pageTitle: 'Devices', active: 'devices' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _kind = { studio: 'CertiFried Studio', overlay: 'Overlay', dock: 'OBS docks', deck: 'Phone deck' };
 %>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Devices</h1>
-        <p class="cf-page-sub">CertiFried Studio on your PC and OBS overlays connect here to carry out actions such as switching scenes, playing sounds, changing lights and showing alerts. Until a device is connected, those actions wait for one (2 minutes unless you change it on the action) and then expire.</p>
+        <p class="cf-page-sub">CertiFried Studio on your PC connects here to carry out actions such as switching scenes, playing sounds and changing lights. Until it is connected, those actions wait for it (2 minutes unless you change it on the action) and then expire. Overlays need no device: each one has its own address on the <a href="/stream/bot/overlays">Overlays</a> page.</p>
     </div>
     <div class="cf-page-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/decks">Phone decks</a> <a class="btn btn-secondary btn-sm" href="/studio/web">Studio Web</a> <a class="btn btn-secondary btn-sm" href="/downloads/studio">Download CertiFried Studio</a></div>
 </div>
@@ -34,7 +33,7 @@
                     <p class="cf-list-meta">
                         <span><%= _kind[d.kind] || d.kind %></span>
                         <span>Token ending <code><%= d.tokenHint %></code></span>
-                        <span><% if (d.lastSeenAt) { %><%= d.kind === 'dock' || d.kind === 'deck' ? 'Last used' : 'Last seen' %> <time datetime="<%= d.lastSeenAt %>"><%= _when(d.lastSeenAt) %></time><% } else { %><%= d.kind === 'dock' || d.kind === 'deck' ? 'Not used yet' : 'Never connected' %><% } %></span>
+                        <span><% if (d.lastSeenAt) { %><%= d.kind === 'dock' || d.kind === 'deck' ? 'Last used' : 'Last seen' %> <%- cfTime(d.lastSeenAt) %><% } else { %><%= d.kind === 'dock' || d.kind === 'deck' ? 'Not used yet' : 'Never connected' %><% } %></span>
                         <% if (d.clientInfo) { %><span><%= d.clientInfo %></span><% } %>
                     </p>
                     <% if (d.studio) { %>
@@ -83,32 +82,11 @@
             </div>
         </form>
         <div class="sb-secret" id="sb-pair-result" hidden>
-            <p class="sb-secret-label">Pairing code</p>
-            <p class="sb-code" id="sb-pair-code"></p>
+            <label class="sb-secret-label" for="sb-pair-code">Pairing code</label>
+            <input type="password" class="sb-code" id="sb-pair-code" readonly data-secret>
+            <p class="cf-muted">Whoever uses it first is connected to your account, so do not show it on your stream.</p>
             <p class="cf-muted" id="sb-pair-expiry"></p>
             <p class="cf-muted"><a class="btn btn-secondary btn-sm" id="sb-pair-open" href="#">Open in CertiFried Studio</a> on the PC where Studio is installed, or type the code into Studio.</p>
-        </div>
-    </div>
-</section>
-
-<section class="cf-section" aria-labelledby="sb-token-title">
-    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-token-title">Overlay token</h2>
-        <p class="cf-section-desc">An overlay connects with a token instead of a code. The token is shown once; anyone who has it can receive your overlay actions, so keep it private. Revoke it above if it leaks.</p></div></header>
-    <div class="cf-rows">
-        <form id="sb-token-form" novalidate>
-            <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="sb-token-name">Overlay name</label><p class="cf-row-desc">Such as Alerts in Main scene.</p></div>
-                <div class="cf-row-control"><input type="text" id="sb-token-name" maxlength="100" autocomplete="off"></div>
-            </div>
-            <div class="cf-section-foot">
-                <span class="cf-status-line" id="sb-token-status" role="status" aria-live="polite"></span>
-                <button type="submit" class="btn btn-primary btn-sm">Make an overlay token</button>
-            </div>
-        </form>
-        <div class="sb-secret" id="sb-token-result" hidden>
-            <p class="sb-secret-label"><label for="sb-token-value">Token (shown once)</label></p>
-            <div class="cf-input-group"><input type="text" id="sb-token-value" readonly spellcheck="false"><button type="button" class="btn btn-secondary btn-sm" id="sb-token-copy">Copy</button></div>
-            <p class="cf-muted">Connects to <code><%= wsUrl %></code>.</p>
         </div>
     </div>
 </section>

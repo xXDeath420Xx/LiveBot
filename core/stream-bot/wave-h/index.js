@@ -13,7 +13,7 @@
 import { recordActivity, currentActor, createActivityLog } from '../activity/log.js';
 import { createEditorStore } from '../activity/editors.js';
 
-const SKIP_KEYS = /(State$|^studio$|^sounds$|^heart$|^studioJobs$)/;
+const SKIP_KEYS = /(State$|^studio$|^sounds$|^heart$|^bluesky$|^studioJobs$)/;
 const KEY_AREA = Object.freeze({ moderation: 'moderation', relay: 'relay', devapi: 'api', chatFilters: 'filters', rewards: 'rewards', giveaways: 'giveaways' });
 
 /** Wrap a store's writes so they are logged when an actor is known. Exported for tests. */

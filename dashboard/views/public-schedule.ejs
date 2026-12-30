@@ -36,7 +36,7 @@
     });
     if (!_cur && _next) { _cur = _next; _next = _items.find(i => (i.status || 'pending') === 'pending' && i.position > _cur.position) || null; }
 %>
-<%- include('partials/site-head', { title: (_found ? _event.name + ' schedule' : 'Schedule not found') + ' · CertiFried', description: _desc, path: _found ? '/schedule/' + encodeURIComponent(_event.slug) : null, noindex: !_found }) %>
+<%- include('partials/site-head', { title: (_found ? _event.name + ' schedule' : 'Schedule not found'), description: _desc, path: _found ? '/schedule/' + encodeURIComponent(_event.slug) : null, noindex: !_found }) %>
     <style>
         /* Tap targets: at least 40px tall on every screen size. */
         main .btn { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }

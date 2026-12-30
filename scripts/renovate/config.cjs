@@ -3,10 +3,14 @@
 //   - exact versions (rangeStrategy "pin"), each release at least 14 days old (minimumReleaseAge + strict checks)
 //   - minor and patch updates grouped, opened once a week (Monday before 06:00 UTC)
 //   - every major update in its own PR
-//   - nothing auto-merges. A PR is merged by hand in Forgejo once CI is green AND staging passed it
+//   - Renovate merges nothing. The small updates of harmless packages (small-packages.cjs) are a group of their own, renovate/small, which
+//     scripts/deploy.sh small-updates takes to main once a week when every test is green (docs/dependencies.md)
+//   - every other PR is merged by hand in Forgejo once CI is green AND staging passed it
 //     (`scripts/deploy.sh staging <PR head sha>` posts the staging/smoke status); Forgejo's branch protection on
 //     main requires both. Production changes only through `scripts/deploy.sh promote`.
 // Token: the renovate-bot Forgejo user, read from ~/.config/renovate/forgejo-token (600) by run.sh.
+const { SMALL } = require('./small-packages.cjs');
+
 module.exports = {
     platform: 'forgejo',
     endpoint: process.env.RENOVATE_ENDPOINT || 'http://127.0.0.1:3300/api/v1/',
@@ -55,7 +59,12 @@ module.exports = {
         { matchFileNames: ['desktop/studio/**'], addLabels: ['studio'] },
         { matchUpdateTypes: ['major'], addLabels: ['major'] },
         { matchUpdateTypes: ['pin'], groupName: 'pin dependencies to exact versions', groupSlug: 'pin' },
-        // mysql2 stays on 3.22.x: utils/db.js relies on 3.22's idle-sweep timer behaviour (NODE_TEST_CONTEXT, H-796)
-        { matchPackageNames: ['mysql2'], allowedVersions: '<3.23.0' },
+        // before 1.0.0 a "minor" update may change anything, so those stay in the group above
+        {
+            matchRepositories: ['certifried/CertiFriedUtility'], matchFileNames: ['package.json', 'dashboard/package.json'], matchPackageNames: SMALL,
+            matchUpdateTypes: ['minor', 'patch'], matchCurrentVersion: '!/^0/', groupName: 'small updates that go to main by themselves', groupSlug: 'small', addLabels: ['small'],
+        },
+        // from 0.27.5 on esbuild refuses to build the game page for Safari 14 (docs/dependencies.md)
+        { matchFileNames: ['package.json'], matchPackageNames: ['esbuild'], allowedVersions: '<=0.27.4' },
     ],
 };

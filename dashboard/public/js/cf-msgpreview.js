@@ -15,13 +15,16 @@
  *     msg  { username, avatarUrl, bot (default true: the APP tag), content, vars,
  *            embeds: [{ color, author: { name, iconUrl } | 'name', title, url, description,
  *                       fields: [{ name, value, inline }], thumbnail, image, footer: { text } | 'text',
- *                       timestamp }],
- *            attachments: [{ placeholder: 'clip.mp4' }],
- *            buttons: [{ label, style }]   style primary|success|danger|secondary; none = a link button,
+ *                       timestamp: true for now, or a date }],
+ *            attachments: [{ placeholder: 'clip.mp4' }]   with a url: the picture itself,
+ *            poll: { question, answers: [{ text, emoji }], hours, multi },
+ *            buttons: [{ label, style, emoji }]   style primary|success|danger|secondary; none = a link button,
+ *            selects: ['placeholder']   the menus under it,
  *            reactions: [{ emoji, count, mine }]   emoji: unicode, or <:name:id> / <a:name:id>,
  *            note: a quiet line under the message, emptyText: shown when there is nothing to send }
- *          image / thumbnail: an http(s) URL, true for a grey box, { placeholder: 'text' }, or a DOM node
- *          (image only). vars: {name} in every text is replaced first (see fill).
+ *          image / thumbnail: an http(s) URL, true for a grey box, { placeholder: 'text' }, { url } for the whole picture
+ *          as Discord shows it (http(s), or data: for one the bot drew), or a DOM node (image only).
+ *          vars: {name} in every text is replaced first (see fill).
  *     ctx  names for mentions; lists or maps both work:
  *          { channels: [{ id, name }] | { id: name }, roles: [{ id, name, color }] | { id: { name, color } },
  *            users: [{ id, name }] | { id: name } }
@@ -31,7 +34,7 @@
  *                                       quotes, lists, line breaks)
  *   CFMsgPreview.inline(text, ctx, node) inline markdown appended to node: **bold**, *italic*, ***both***,
  *                                       __underline__, ~~strike~~, ||spoiler||, `code`, [text](url),
- *                                       links, <#channel>, <@&role>, <@user>, @everyone / @here
+ *                                       links, <#channel>, <@&role>, <@user>, @everyone / @here, <t:time:R>, <:emoji:id>
  *   CFMsgPreview.clip(text, max), .colour(value, fallback)
  */
 (function () {
@@ -60,13 +63,29 @@
     }
     function isNode(v) { return !!v && typeof v === 'object' && typeof v.nodeType === 'number'; }
     function safeUrl(u) { var s = String(u == null ? '' : u).trim(); return /^https?:\/\/\S+$/i.test(s) ? s : null; }
+    function pictureUrl(u) { return safeUrl(u) || (/^data:image\/(png|jpeg|webp|gif);base64,[\w+/=]+$/.test(String(u || '')) ? String(u) : null); }
     function clip(t, max) { t = String(t == null ? '' : t); return t.length > max ? t.slice(0, max - 1) + '…' : t; }
     function colour(value, fallback) {
         if (typeof value === 'number' && isFinite(value)) return '#' + Math.max(0, value).toString(16).padStart(6, '0').slice(-6);
         var m = String(value == null ? '' : value).trim().match(/^#?([0-9a-f]{6})$/i);
         return m ? '#' + m[1].toLowerCase() : (fallback === undefined ? null : fallback);
     }
-    function clock() { return 'Today at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+    /** Discord's <t:seconds:style> in the reader's own time zone. */
+    function stamp(seconds, style) {
+        var d = new Date(seconds * 1000);
+        var how = { t: { timeStyle: 'short' }, T: { timeStyle: 'medium' }, d: { dateStyle: 'short' }, D: { dateStyle: 'long' }, F: { dateStyle: 'full', timeStyle: 'short' } }[style];
+        if (style !== 'R') return d.toLocaleString([], how || { dateStyle: 'long', timeStyle: 'short' });
+        var away = seconds - Date.now() / 1000;
+        var unit = [['year', 31536000], ['month', 2592000], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]].find(function (u) { return Math.abs(away) >= u[1]; }) || ['second', 1];
+        return new Intl.RelativeTimeFormat([], { numeric: 'auto' }).format(Math.round(away / unit[1]), unit[0]);
+    }
+    /** "Today at 6:59 PM", "Yesterday at ...", or the date: as Discord writes the time of a message (now) or of an embed. */
+    function clock(date) {
+        var at = date && date !== true && !isNaN(new Date(date)) ? new Date(date) : new Date();
+        var day = function (d) { return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000); };
+        var name = { '0': 'Today at', '-1': 'Yesterday at', '1': 'Tomorrow at' }[day(at) - day(new Date())];
+        return (name || at.toLocaleDateString()) + ' ' + at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
     function fill(text, vars) {
         var v = vars || {};
         return String(text == null ? '' : text).replace(/\{([a-zA-Z_][\w.]*)\}/g, function (all, k) {
@@ -105,6 +124,8 @@
         { re: /^<@&(\d{5,25})>/, kind: 'role' },
         { re: /^<@!?(\d{5,25})>/, kind: 'user' },
         { re: /^@(everyone|here)\b/, kind: 'everyone' },
+        { re: /^<t:(-?\d{1,12})(?::([tTdDfFR]))?>/, kind: 'stamp' },
+        { re: /^<a?:\w+:\d{5,25}>/, kind: 'emoji' },
         { re: /^`([^`\n]+)`/, kind: 'code' },
         { re: /^\*\*\*([\s\S]+?)\*\*\*/, kind: 'bi' },
         { re: /^\*\*([\s\S]+?)\*\*/, kind: 'b' },
@@ -145,6 +166,8 @@
                 case 'role': hit = lookup(ctx.roles, m[1]); node = pill('@' + (hit && hit.name ? hit.name : 'unknown-role'), hit && hit.color); break;
                 case 'user': hit = lookup(ctx.users, m[1]); node = pill('@' + (hit && hit.name ? hit.name : 'member')); break;
                 case 'everyone': node = pill('@' + m[1]); break;
+                case 'stamp': node = el('span', 'cf-dc-stamp', stamp(Number(m[1]), m[2])); break;
+                case 'emoji': node = emojiNode(m[0]); node.className = 'cf-dc-emoji'; break;
                 case 'code': node = el('code', 'cf-dc-code', m[1]); break;
                 case 'bi': node = el('strong'); node.appendChild(inline(m[1], ctx, el('em'))); break;
                 case 'b': node = inline(m[1], ctx, el('strong')); break;
@@ -193,9 +216,10 @@
     function media(spec, cls, fallback, ctx) {
         if (!spec) return null;
         if (isNode(spec)) return spec;
-        var url = typeof spec === 'string' ? safeUrl(spec) : null;
+        var whole = pictureUrl(spec.url);
+        var url = whole || (typeof spec === 'string' ? safeUrl(spec) : null);
         if (url) {
-            var img = el('img', cls);
+            var img = el('img', cls + (whole ? ' is-whole' : ''));
             img.alt = '';
             img.loading = 'lazy';
             img.referrerPolicy = 'no-referrer';
@@ -225,7 +249,7 @@
         if (author && author.name) {
             var a = el('div', 'cf-dc-author');
             var icon = safeUrl(author.iconUrl || author.icon_url);
-            if (icon) { var ai = el('img'); ai.alt = ''; ai.referrerPolicy = 'no-referrer'; ai.src = icon; a.appendChild(ai); }
+            if (icon) { var ai = el('img'); ai.alt = ''; ai.referrerPolicy = 'no-referrer'; ai.src = icon; ai.addEventListener('error', function () { ai.remove(); }); a.appendChild(ai); }
             inline(clip(fill(author.name, vars), 256), ctx, a);
             box.appendChild(a);
         }
@@ -252,7 +276,7 @@
         var foot = [];
         var ft = typeof e.footer === 'string' ? e.footer : (e.footer && e.footer.text);
         if (ft) foot.push(clip(fill(ft, vars), 2048));
-        if (e.timestamp) foot.push(clock());
+        if (e.timestamp) foot.push(clock(e.timestamp));
         if (foot.length) box.appendChild(el('div', 'cf-dc-footer', foot.join(' • ')));
         return box;
     }
@@ -265,6 +289,22 @@
         img.alt = ':' + m[2] + ':';
         img.referrerPolicy = 'no-referrer';
         return img;
+    }
+
+    function poll(p) {
+        var box = el('div', 'cf-dc-poll');
+        box.appendChild(el('div', 'cf-dc-poll-q', p.question || 'Your question'));
+        box.appendChild(el('div', 'cf-dc-poll-hint', p.multi ? 'Select one or more answers' : 'Select one answer'));
+        var list = box.appendChild(el('ul', 'cf-dc-poll-list'));
+        (p.answers || []).forEach(function (a) {
+            var line = list.appendChild(el('li'));
+            if (a.emoji) line.append(emojiNode(a.emoji), ' ');
+            line.append(a.text);
+        });
+        var days = p.hours / 24;
+        var left = p.hours >= 48 && days === Math.round(days) ? days + ' days' : p.hours === 1 ? '1 hour' : p.hours + ' hours';
+        box.appendChild(el('div', 'cf-dc-poll-foot', '0 votes • ' + left + ' left'));
+        return box;
     }
 
     function render(target, msg, ctx) {
@@ -298,15 +338,18 @@
             shown++;
         }
         (msg.attachments || []).forEach(function (f) {
-            root.appendChild(el('div', 'cf-dc-attachment cf-dc-ph', (f && f.placeholder) || 'Attachment'));
+            root.appendChild(f && pictureUrl(f.url) ? media({ url: f.url }, 'cf-dc-image', f.placeholder)
+                : el('div', 'cf-dc-attachment cf-dc-ph', (f && f.placeholder) || 'Attachment'));
             shown++;
         });
         (msg.embeds || []).filter(hasEmbed).slice(0, 10).forEach(function (e) { root.appendChild(embed(e, ctx, vars)); shown++; });
+        if (msg.poll) { root.appendChild(poll(msg.poll)); shown++; }
         if (msg.buttons && msg.buttons.length) {
             var row = el('div', 'cf-dc-buttons');
             msg.buttons.forEach(function (b) {
                 var style = b && b.style && b.style !== 'link' ? b.style : null;
-                var bt = el('span', 'cf-dc-btn' + (style && style !== 'secondary' ? ' is-' + style : ''), clip(b && b.label || 'Link', 80));
+                var bt = el('span', 'cf-dc-btn' + (style && style !== 'secondary' ? ' is-' + style : ''), clip(b && b.label || (b && b.emoji ? '' : 'Link'), 80));
+                if (b && b.emoji) { var face = el('span'); face.appendChild(emojiNode(b.emoji)); bt.prepend(face); }
                 if (!style) {
                     var ic = el('i', 'fas fa-arrow-up-right-from-square');
                     ic.setAttribute('aria-hidden', 'true');
@@ -317,12 +360,13 @@
             root.appendChild(row);
             shown++;
         }
+        (msg.selects || []).forEach(function (label) { root.appendChild(el('div', 'cf-dc-select', clip(label, 150))); shown++; });
         if (msg.reactions && msg.reactions.length) {
             var rrow = el('div', 'cf-dc-reacts');
             msg.reactions.forEach(function (r) {
                 var chip = el('span', 'cf-dc-react' + (r && r.mine ? ' is-mine' : ''));
                 chip.appendChild(emojiNode(r && r.emoji));
-                chip.appendChild(document.createTextNode(String(r && r.count != null ? r.count : 1)));
+                chip.appendChild(el('span', '', String(r && r.count != null ? r.count : 1)));
                 rrow.appendChild(chip);
             });
             root.appendChild(rrow);

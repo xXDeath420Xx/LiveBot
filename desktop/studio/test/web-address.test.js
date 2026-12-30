@@ -20,7 +20,7 @@ test('hostOk accepts real hosts and refuses everything else', () => {
 
 test('joinWords joins normalised words with nothing between them', () => {
     assert.equal(W.joinWords('certified multi tool'), 'certifiedmultitool');
-    assert.equal(W.joinWords('member31 420!'), 'member32');
+    assert.equal(W.joinWords('juniper 420!'), 'juniper420');
     assert.equal(W.joinWords('dash dash profile'), 'dashdashprofile');
     assert.equal(W.joinWords(null), '');
 });
@@ -81,7 +81,7 @@ test('platform names the blank of "on {platform}"', () => {
 });
 
 test('handleUrl builds a profile address from spoken words', () => {
-    assert.equal(W.handleUrl('twitch', 'member31 420'), 'https://www.twitch.tv/member32');
+    assert.equal(W.handleUrl('twitch', 'juniper 420'), 'https://www.twitch.tv/juniper420');
     assert.equal(W.handleUrl('youtube', 'mr beast'), 'https://www.youtube.com/@mrbeast');
     assert.equal(W.handleUrl('twitch', 'ab'), null);
     assert.equal(W.handleUrl('twitch', 'a'.repeat(26)), null);

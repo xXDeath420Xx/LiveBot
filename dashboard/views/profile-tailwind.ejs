@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -92,9 +91,9 @@
         .empty-servers { text-align: center; padding: 2rem; }
         .empty-servers svg { width: 48px; height: 48px; color: var(--text-muted); margin-bottom: 0.75rem; }
         .empty-servers p { color: var(--text-muted); }
-        .danger-zone { background: var(--bg-card); border: 1px solid color-mix(in srgb, var(--cf-danger) 30%, transparent); border-radius: 16px; padding: 1.25rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; }
-        .danger-info h3 { font-size: 1rem; font-weight: 600; margin-bottom: 0.25rem; }
-        .danger-info p { font-size: 0.85rem; color: var(--text-muted); }
+        .danger-zone { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 16px; padding: 1.25rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; }
+        .danger-info p { font-size: 0.85rem; color: var(--text-muted); margin: 0; }
+        .danger-info a { color: var(--cf-accent-fg); }
         /* Mobile Menu Button */
         /* Mobile Menu Dropdown */
         @media (max-width: 768px) {
@@ -105,7 +104,7 @@
         }
     </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Profile · CertiFried', description: 'Your CertiFried profile. View and manage your settings.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Profile', description: 'Your CertiFried profile. View and manage your settings.', noindex: true }) %>
 </head>
 <body>
     <div class="bg-effects"><div class="orb orb-1"></div><div class="orb orb-2"></div></div>
@@ -151,9 +150,9 @@
                                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                                 Settings
                             </a>
-                            <a href="/buymeacoffee" class="btn btn-secondary">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8h14a4 4 0 010 8h-1M3 8v8a4 4 0 004 4h6a4 4 0 004-4M3 8V6a2 2 0 012-2h10a2 2 0 012 2v2M8 1v2M11 1v2"/></svg>
-                                Buy Me a Coffee
+                            <a href="/settings/accounts" class="btn btn-secondary">
+                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.8 10.2a4 4 0 010 5.7l-3 3a4 4 0 01-5.7-5.7l1.5-1.5m3.6-.9a4 4 0 010-5.7l3-3a4 4 0 015.7 5.7l-1.5 1.5"/></svg>
+                                Linked accounts
                             </a>
                             <a href="/stream-team" class="btn btn-secondary">
                                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
@@ -171,7 +170,7 @@
                     <div class="stat-icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2"/></svg></div>
                     <div class="stat-value"><%= totalGuilds %></div>
                     <div class="stat-label">Servers</div>
-                    <div class="stat-sublabel">Servers you can manage</div>
+                    <div class="stat-sublabel">With the bot, that you can manage</div>
                 </div>
                 <div class="stat-card stat-amber">
                     <div class="stat-icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg></div>
@@ -250,16 +249,14 @@
                 <% } %>
             </div>
 
-            <!-- Danger Zone -->
-            <h2 class="section-title" style="color: var(--accent-red);">Danger Zone</h2>
+            <h2 class="section-title">Sign out</h2>
             <div class="danger-zone">
                 <div class="danger-info">
-                    <h3>Disconnect Account</h3>
-                    <p>Logout from the dashboard. You can sign back in anytime.</p>
+                    <p>Signs you out in this browser. Nothing is deleted or unlinked, and you can sign in again at any time. <a href="/settings/sign-ins">Your sign-ins</a> shows your other browsers.</p>
                 </div>
-                <a href="/logout" class="btn btn-danger">
+                <a href="/logout" class="btn btn-secondary">
                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
-                    Logout
+                    Sign out
                 </a>
             </div>
         </div>

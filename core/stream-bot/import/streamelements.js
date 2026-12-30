@@ -17,6 +17,8 @@
  *   quotes                                      [{ _id, quote | message | text, author | createdBy, game, createdAt }]
  *
  * accessLevel: 100 everyone, 250 subscriber, 300 regular, 400 VIP, 500 moderator, 1000 super moderator, 1500 broadcaster.
+ * type (say, mention, reply, whisper) and enabledOnline / enabledOffline are the command options "How it answers" and "When it works"
+ * here (services/certifried-bot/command-options.js); a command that is off in both is imported as off.
  * Points and watch time go to Viewers by name (apply.js importViewersByLogin). They replace what an earlier import of the same
  * viewer added instead of adding to it (core/stream-bot/viewers/store.js importRows keeps the imported part apart), so
  * importing the same file twice never doubles anyone's points. A YouTube viewer is given no points.
@@ -29,12 +31,17 @@ export function seRoles(level) {
     if (n >= 1500) return { roles: ['broadcaster'], notes: [] };
     if (n >= 500) return { roles: ['moderator'], notes: n >= 1000 ? ['StreamElements super moderators became moderators'] : [] };
     if (n >= 400) return { roles: ['vip'], notes: [] };
-    if (n >= 300) return { roles: ['moderator', 'vip'], notes: ['StreamElements regulars have no Twitch role: moderators and VIPs may use it here'] };
+    if (n >= 300) return { roles: ['moderator', 'vip'], notes: [], regulars: true };
     if (n >= 250) return { roles: ['subscriber'], notes: [] };
     return { roles: [], notes: [] };
 }
 
 const isCmd = (c) => c && typeof c === 'object' && typeof c.command === 'string' && typeof c.reply === 'string';
+const optionsOf = (c) => {
+    const reply = ['mention', 'reply', 'whisper'].includes(c.type) ? c.type : 'plain';
+    const when = c.enabledOnline === false ? 'offline' : c.enabledOffline === false ? 'live' : 'any';
+    return reply === 'plain' && when === 'any' ? null : { reply, when };
+};
 const isTimer = (t) => t && typeof t === 'object' && Array.isArray(t.messages) && t.interval && typeof t.interval === 'object';
 const isQuote = (q) => q && typeof q === 'object' && typeof (q.quote ?? q.message ?? q.text) === 'string' && !('command' in q);
 const isUsers = (o) => o && typeof o === 'object' && Array.isArray(o.users) && o.users.some((u) => u && typeof u.username === 'string' && ('points' in u || 'minutes' in u));
@@ -73,12 +80,10 @@ export function parseStreamElements(obj, { platform = 'twitch' } = {}) {
         const notes = [...r.notes];
         const gaps = [];
         if (list(c.keywords).length) notes.push(`Its keywords (${list(c.keywords).slice(0, 5).map((k) => str(k, 30)).join(', ')}) were not kept: it answers to its command name`);
-        if (c.type === 'whisper') notes.push('StreamElements whispered the reply; here it is said in chat');
-        if (c.type === 'reply') notes.push('StreamElements answered as a reply; here it is a normal chat line');
         if (num(c.cost, 0) > 0) gaps.push({ gap: 'currency.cost', detail: `StreamElements cost ${num(c.cost, 0)} points` });
-        if (c.enabledOnline === false || c.enabledOffline === false) notes.push(`It only answered while ${c.enabledOnline === false ? 'offline' : 'live'} in StreamElements; here it answers at any time`);
+        const never = c.enabledOnline === false && c.enabledOffline === false;
         const e = commandEntry({
-            sourceId: c._id || c.command, name: c.command, aliases: list(c.aliases), reply: c.reply, enabled: c.enabled !== false, roles: r.roles,
+            sourceId: c._id || c.command, name: c.command, aliases: list(c.aliases), reply: c.reply, enabled: c.enabled !== false && !never, roles: r.roles, regulars: !!r.regulars, options: never ? null : optionsOf(c),
             cooldown: { global: num(c.cooldown?.global, 0), user: num(c.cooldown?.user, 0) }, uses: c.count ?? null, notes, gaps, translate: translateStreamElements, updatedAt: c.updatedAt,
         });
         if (!e) { bundle.dropped.push({ category: 'commands', name: str(c.command, 100), reason: 'Its name has a space or is empty, so it cannot be a chat command' }); continue; }
@@ -93,14 +98,13 @@ export function parseStreamElements(obj, { platform = 'twitch' } = {}) {
         const offlineOn = t.offlineEnabled === true;
         const minutes = Math.max(1, Math.round(num(onlineOn ? t.interval.online : t.interval.offline, 15)));
         const notes = msgs.flatMap((m) => m.changes);
-        if (texts.length > 1) notes.push('StreamElements sent its messages in turn; here the timer picks one of them at random each time');
         if (onlineOn && offlineOn && num(t.interval.offline, minutes) !== minutes) notes.push(`Its offline interval (${num(t.interval.offline, 0)} minutes) was not kept`);
         const actions = texts.length === 1
             ? [{ type: 'chat.send', platform: 'event', text: texts[0] }]
             : texts.length ? [{ type: 'random', branches: texts.map((text) => ({ actions: [{ type: 'chat.send', platform: 'event', text }] })) }] : [];
         bundle.timers.push({
             sourceId: String(t._id || t.name), name: str(t.name || 'Timer', 100), enabled: t.enabled !== false, intervalSeconds: minutes * 60,
-            chatLines: Math.max(0, num(t.chatLines, 0)), liveOnly: onlineOn && !offlineOn, actions, gaps: [], notes, vars: [...new Set(msgs.flatMap((m) => m.unsupported))],
+            chatLines: Math.max(0, num(t.chatLines, 0)), liveOnly: onlineOn && !offlineOn, actions, inTurn: texts.length > 1, gaps: [], notes, vars: [...new Set(msgs.flatMap((m) => m.unsupported))],
         });
     }
     let qn = 0;

@@ -9,6 +9,7 @@ import logger from '../../utils/logger.js';
 import {
     applyColour, ensureColourRole, readability, buildPicker,
 } from '../../core/colour-picker-manager.js';
+import { modalForm } from '../../core/modal-form.js';
 
 const HEX = /^#?([0-9a-fA-F]{6})$/;
 const SHORT_HEX = /^#?([0-9a-fA-F]{3})$/;
@@ -57,31 +58,26 @@ export async function handleColourPick(interaction) {
     }
 }
 
+/** Whether members here may make up a colour (it creates a role): asked at the button and again when the form comes in. */
+async function customColours(guildId) {
+    const [[cfg]] = await pool.execute(
+        'SELECT allow_custom FROM colour_picker_config WHERE guild_id = ?', [guildId]);
+    return !!cfg?.allow_custom;
+}
+const CUSTOM_OFF = { content: 'Custom colours are switched off here — pick one from the menus.', ephemeral: true };
+
 /** "Other…" — ask for a colour by name or hex. */
 export async function handleColourOther(interaction) {
-    const [[cfg]] = await pool.execute(
-        'SELECT allow_custom FROM colour_picker_config WHERE guild_id = ?', [interaction.guild.id]);
-    if (cfg && cfg.allow_custom === 0) {
-        return interaction.reply({ content: 'Custom colours are switched off here — pick one from the menus.', ephemeral: true });
-    }
-    return interaction.showModal({
-        custom_id: 'colour_custom_modal',
-        title: 'Pick your own colour',
-        components: [
-            { type: 1, components: [{
-                type: 4, custom_id: 'hex', style: 1, required: true, max_length: 30,
-                label: 'Colour', placeholder: '#F5A7C5, or a name like lavender',
-            }] },
-            { type: 1, components: [{
-                type: 4, custom_id: 'name', style: 1, required: false, max_length: 40,
-                label: 'What to call it (optional)', placeholder: 'Bubblegum',
-            }] },
-        ],
-    });
+    if (!(await customColours(interaction.guild.id))) return interaction.reply(CUSTOM_OFF);
+    return interaction.showModal(modalForm('colour_custom_modal', 'Pick your own colour', [
+        { id: 'hex', label: 'Colour', placeholder: '#F5A7C5, or a name like lavender', max: 30 },
+        { id: 'name', label: 'What to call it (optional)', required: false, placeholder: 'Bubblegum', max: 40 },
+    ]));
 }
 
 export async function handleColourCustomModal(interaction) {
     try {
+        if (!(await customColours(interaction.guild.id))) return await interaction.reply(CUSTOM_OFF);
         const input = interaction.fields.getTextInputValue('hex');
         const hex = parseColour(input);
         if (!hex) {

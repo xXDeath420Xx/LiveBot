@@ -1,10 +1,11 @@
-// Greenhouse Tycoon (cfx v2), phase 5: the cutover switch GREENHOUSE_LIVE (services/cfx/integrations/cutover.js).
-// Off (unset, 0, anything but 1): everything behaves as before. On (1):
-//   - the dashboard answers /game, /game/*, /cfx/* and /cfx-api/* itself (301 pages, 410 API), WebSockets 410;
-//   - the old game server answers every request that way if it is started anyway;
-//   - the bot does not start the old game server, and the old game's jobs refuse to start;
-//   - /arcade cfx (removed from the command, H-650; core/retired-commands.js) and !cfx answer once with the new link.
-// Also: the dead old dashboard page and its API route are gone. No database tables are created here.
+// Greenhouse Tycoon (cfx v2) replaced CertiFried Tycoon on 2026-11-19, and the old game's code is gone (2026-12-29).
+//   - The module with the answers for its addresses (services/cfx/integrations/cutover.js): 301 for pages, 410 for API
+//     calls, files and WebSockets, with its switch GREENHOUSE_LIVE.
+//   - The dashboard gives those answers whatever the switch says: there is no old game left to serve instead.
+//   - /arcade cfx (removed from the command, H-650; core/retired-commands.js) and the !cfx chat commands say where the
+//     game went.
+//   - Nothing in the code imports the old game, starts it or keeps a page for it.
+// No database tables are created here.
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,13 +17,11 @@ import express from 'express';
 import {
     isGreenhouseLive, oldGameAnswer, oldGameRoutes, refuseOldGameUpgrade, oldGameMovedMessage, greenhouseUrl, GREENHOUSE_PATH
 } from '../../../services/cfx/integrations/cutover.js';
-import { cfxProxy, attachCfxUpgrade } from '../../../services/certifried-extension/integration/dashboard-proxy.js';
-import { FROZEN_MESSAGE } from '../../../services/certifried-extension/freeze.js';
 import { closePool } from './_helpers.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (f) => fs.readFileSync(path.join(repo, f), 'utf8');
-const saved = { live: process.env.GREENHOUSE_LIVE, port: process.env.CFX_PORT };
+const saved = { live: process.env.GREENHOUSE_LIVE };
 
 function setLive(value) {
     if (value === undefined) delete process.env.GREENHOUSE_LIVE; else process.env.GREENHOUSE_LIVE = value;
@@ -30,30 +29,19 @@ function setLive(value) {
 
 after(async () => {
     setLive(saved.live);
-    if (saved.port === undefined) delete process.env.CFX_PORT; else process.env.CFX_PORT = saved.port;
     await closePool();
 });
 
-/** A port nothing listens on (bound, then closed), so the old proxy's upstream answers "connection refused". */
-async function deadPort() {
-    const s = net.createServer();
-    await new Promise(r => s.listen(0, '127.0.0.1', r));
-    const port = s.address().port;
-    await new Promise(r => s.close(r));
-    return port;
-}
-
-/** The dashboard's order: oldGameRoutes(), then the old proxy, then everything else. */
+/** The mount line of dashboard/server.js, run here as it stands there: the old addresses first, then everything else. */
 async function dashboardApp() {
+    const mounts = read('dashboard/server.js').match(/^ {4}app\.use\(oldGameRoutes\(.*\)\);$/gm) || [];
+    assert.equal(mounts.length, 1, 'dashboard/server.js mounts the old addresses once');
     const app = express();
-    app.use(oldGameRoutes());
-    app.use(cfxProxy());
-    app.get('/game/session/discord', (req, res) => res.json({ old: true }));
+    new Function('app', 'oldGameRoutes', 'process', mounts[0])(app, oldGameRoutes, process);
     app.get('/greenhouse', (req, res) => res.send('new game'));
     app.get('/games', (req, res) => res.send('games page'));
     app.use((req, res) => res.status(404).send('dashboard 404'));
     const server = http.createServer(app);
-    attachCfxUpgrade(server);
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     return { server, base: `http://127.0.0.1:${server.address().port}` };
 }
@@ -118,80 +106,47 @@ describe('the flag', () => {
 });
 
 describe('dashboard routes', () => {
-    test('flag off: /game still goes to the old game server (here not running: 502), nothing else changes', async () => {
-        process.env.CFX_PORT = String(await deadPort());
-        setLive(undefined);
-        const { server, base } = await dashboardApp();
-        try {
-            const g = await get(base, '/game');
-            assert.equal(g.status, 502);
-            assert.equal(g.json.code, 'GAME_OFFLINE');
-            assert.equal((await get(base, '/cfx/')).status, 302, 'the old /cfx -> /game redirect');
-            assert.equal((await get(base, '/game/session/discord')).json.old, true);
-            assert.equal((await get(base, '/greenhouse')).text, 'new game');
-            assert.equal((await get(base, '/games')).text, 'games page');
-            setLive('0');
-            assert.equal((await get(base, '/game')).status, 502);
-        } finally {
-            server.close();
-            setLive(undefined);
-        }
-    });
-
-    test('flag on: pages 301 to /greenhouse (cached a day), API and files 410 with the new address', async () => {
-        process.env.CFX_PORT = String(await deadPort());
-        setLive('1');
-        const { server, base } = await dashboardApp();
-        try {
-            for (const u of ['/game', '/game/', '/game/session/discord', '/cfx', '/cfx/', '/cfx-api/game']) {
-                const r = await get(base, u);
-                assert.equal(r.status, 301, u);
-                assert.equal(r.location, GREENHOUSE_PATH, u);
-                assert.equal(r.cache, 'public, max-age=86400', u);
+    test('pages 301 to /greenhouse (cached a day), API and files 410 with the new address, whatever the switch says', async () => {
+        for (const live of [undefined, '0', '1']) {
+            setLive(live);
+            const { server, base } = await dashboardApp();
+            try {
+                for (const u of ['/game', '/game/', '/game?signin=discord', '/game/session/discord', '/cfx', '/cfx/', '/cfx-api/game']) {
+                    const r = await get(base, u);
+                    assert.equal(r.status, 301, `${u} with ${live}`);
+                    assert.equal(r.location, GREENHOUSE_PATH, u);
+                    assert.equal(r.cache, 'public, max-age=86400', u);
+                }
+                for (const [m, u] of [['GET', '/cfx/api/v1/status'], ['POST', '/cfx/api/v1/grow/plant'], ['GET', '/cfx-api/api/v1/game/state'], ['GET', '/cfx/dist/app.js'], ['DELETE', '/game']]) {
+                    const r = await get(base, u, m);
+                    assert.equal(r.status, 410, `${m} ${u} with ${live}`);
+                    assert.equal(r.json.error.code, 'MOVED');
+                    assert.equal(r.json.error.url, 'https://certifriedmultitool.com/greenhouse');
+                    assert.equal(r.cache, 'no-store');
+                }
+                assert.equal((await get(base, '/greenhouse')).text, 'new game');
+                assert.equal((await get(base, '/games')).text, 'games page');
+                assert.equal((await get(base, '/nothing-here')).text, 'dashboard 404');
+            } finally {
+                server.close();
+                setLive(undefined);
             }
-            for (const [m, u] of [['GET', '/cfx/api/v1/status'], ['POST', '/cfx/api/v1/grow/plant'], ['GET', '/cfx-api/api/v1/game/state'], ['GET', '/cfx/dist/app.js'], ['DELETE', '/game']]) {
-                const r = await get(base, u, m);
-                assert.equal(r.status, 410, `${m} ${u}`);
-                assert.equal(r.json.error.code, 'MOVED');
-                assert.equal(r.json.error.url, 'https://certifriedmultitool.com/greenhouse');
-                assert.equal(r.cache, 'no-store');
-            }
-            assert.equal((await get(base, '/greenhouse')).text, 'new game');
-            assert.equal((await get(base, '/games')).text, 'games page');
-            assert.equal((await get(base, '/nothing-here')).text, 'dashboard 404');
-        } finally {
-            server.close();
-            setLive(undefined);
         }
     });
 
-    test('WebSockets: flag off they are still forwarded to the old game (here refused upstream), flag on 410', async () => {
-        process.env.CFX_PORT = String(await deadPort());
-        const { server, base } = await dashboardApp();
-        try {
-            setLive(undefined);
-            assert.match(await upgrade(base, '/cfx/ws'), /502/);
-            setLive('1');
-            assert.match(await upgrade(base, '/cfx/ws'), /410/);
-            assert.match(await upgrade(base, '/cfx-api/ws'), /410/);
-        } finally {
-            server.close();
-            setLive(undefined);
-        }
-    });
-
-    test('the dashboard mounts oldGameRoutes() before the old proxy', () => {
+    test('they are answered before the session, the rate limiter and the body parsers', () => {
         const src = read('dashboard/server.js');
-        const a = src.indexOf('app.use(oldGameRoutes());');
-        const b = src.indexOf('app.use(cfxProxy());');
-        assert.ok(a > 0 && b > a, 'oldGameRoutes() first');
-        assert.ok(src.indexOf("import { oldGameRoutes } from '../services/cfx/integrations/cutover.js';") > 0);
-        assert.match(read('services/certifried-extension/integration/dashboard-proxy.js'), /if \(refuseOldGameUpgrade\(req, socket\)\) return;/);
+        const at = src.indexOf('app.use(oldGameRoutes(');
+        for (const later of ['app.use(sessionMiddleware', 'app.use(globalLimiter', 'app.use(express.json(', 'app.use(greenhouseRouter())']) {
+            const i = src.indexOf(later);
+            if (i !== -1) assert.ok(at < i, `before ${later}`);
+        }
+        assert.ok(src.indexOf('app.use(greenhouseRouter())') > at, 'the new game is mounted');
     });
 });
 
-describe('the old game server, if it runs anyway', () => {
-    test('scope "all": every page 301, everything else 410, upgrades 410; flag off: untouched', async () => {
+describe('the module on its own', () => {
+    test('scope "all": every page 301, everything else 410, upgrades 410; switch off: untouched', async () => {
         const app = express();
         app.use(oldGameRoutes({ scope: 'all' }));
         app.use((req, res) => res.send('old page'));
@@ -217,37 +172,6 @@ describe('the old game server, if it runs anyway', () => {
             setLive(undefined);
         }
     });
-
-    test('server.js mounts it first and refuses upgrades; the boot-time data fix-up is skipped when live', () => {
-        const src = read('services/certifried-extension/server.js');
-        const mount = src.indexOf("app.use(oldGameRoutes({ scope: 'all' }));");
-        assert.ok(mount > 0);
-        assert.ok(mount < src.indexOf('app.use(helmet('), 'before every other middleware');
-        assert.ok(mount < src.indexOf("app.use('/cfx', express.static("), 'before the old static files');
-        assert.match(src, /if \(refuseOldGameUpgrade\(req, socket, \{ scope: 'all' \}\)\) return;/);
-        assert.match(src, /if \(isFrozen\(\) \|\| isGreenhouseLive\(\)\) \{/);
-    });
-
-    test('the old game\'s jobs refuse to start when live', async () => {
-        setLive('1');
-        try {
-            const jobs = await import('../../../services/certifried-extension/jobs/index.js');
-            assert.equal(await jobs.startJobs(), undefined);
-            const src = read('services/certifried-extension/jobs/index.js');
-            assert.ok(src.indexOf('if (isGreenhouseLive()) {') < src.indexOf('if (isFrozen()) {'), 'checked before anything else');
-        } finally {
-            setLive(undefined);
-        }
-    });
-
-    test('the bot does not start the old game server when live (index.js)', () => {
-        const src = read('index.js');
-        const guard = src.indexOf('if (isGreenhouseLive()) {');
-        const start = src.indexOf('await certiFriedExtension.start();');
-        const elseAt = src.indexOf('} else {', guard);
-        assert.ok(guard > 0 && elseAt > guard && start > elseAt, 'the start call is in the else branch of the flag check');
-        assert.equal(src.split('certiFriedExtension.start()').length - 1, 1, 'started from one place only');
-    });
 });
 
 describe('Discord and chat commands', () => {
@@ -266,7 +190,7 @@ describe('Discord and chat commands', () => {
         };
     }
 
-    test('/arcade cfx: removed from /arcade (H-650); every old subcommand answers once with the new link, or the frozen message with the flag off', async () => {
+    test('/arcade cfx: removed from /arcade (H-650); every old subcommand answers once with the new link', async () => {
         const arcade = (await import('../../../commands/games/arcade.js')).default;
         const groups = arcade.data.toJSON().options.filter(o => o.type === 2).map(o => o.name);
         assert.ok(!groups.includes('cfx'), 'no cfx group any more');
@@ -274,33 +198,52 @@ describe('Discord and chat commands', () => {
         assert.equal(fs.existsSync(path.join(repo, 'commands/games/arcade-cfx-handler.js')), false);
 
         const { retiredMessage, replyRetired } = await import('../../../core/retired-commands.js');
-        for (const sub of ['stats', 'daily', 'leaderboard', 'market', 'sell', 'play']) {
-            setLive('1');
-            assert.equal(retiredMessage(`/arcade cfx ${sub}`), oldGameMovedMessage(), `${sub}: typed as text`);
-            const live = fakeInteraction();
-            await replyRetired(live, `arcade cfx ${sub}`);
-            assert.equal(live.calls.length, 1, `${sub}: one answer`);
-            assert.equal(live.calls[0][0], 'reply');
-            assert.equal(live.calls[0][1].content, oldGameMovedMessage());
-            setLive(undefined);
-            assert.equal(retiredMessage(['arcade', 'cfx', sub]), FROZEN_MESSAGE, `${sub}: frozen with the flag off`);
+        for (const live of [undefined, '1']) {
+            setLive(live);
+            for (const sub of ['stats', 'daily', 'leaderboard', 'market', 'sell', 'play']) {
+                assert.equal(retiredMessage(`/arcade cfx ${sub}`), oldGameMovedMessage(), `${sub}: typed as text`);
+                assert.equal(retiredMessage(['arcade', 'cfx', sub]), oldGameMovedMessage(), `${sub}: as words`);
+                const i = fakeInteraction();
+                await replyRetired(i, `arcade cfx ${sub}`);
+                assert.equal(i.calls.length, 1, `${sub}: one answer`);
+                assert.equal(i.calls[0][0], 'reply');
+                assert.equal(i.calls[0][1].content, oldGameMovedMessage());
+            }
         }
+        setLive(undefined);
     });
 
-    test('!cfx chat commands: the same line when live, the frozen message otherwise', async () => {
-        const chat = await import('../../../services/certifried-bot/commands/cfx.js');
-        for (const name of ['cfxCommand', 'cfxDailyCommand', 'cfxMarketCommand', 'cfxLeaderboardCommand', 'cfxSellCommand']) {
+    test('the five !cfx chat commands say the same line; a chat that takes no message is no error', async () => {
+        const { commandHandlers } = await import('../../../services/certifried-bot/command-registry.js');
+        for (const name of ['cfx', 'cfxdaily', 'cfxmarket', 'cfxleaderboard', 'cfxsell']) {
             const said = [];
-            setLive('1');
-            await chat[name]({ username: 'u', userId: '1', reply: async (m) => said.push(m), profile: null, args: [] });
-            setLive(undefined);
-            await chat[name]({ username: 'u', userId: '1', reply: async (m) => said.push(m), profile: null, args: [] });
-            assert.deepEqual(said, [oldGameMovedMessage(), FROZEN_MESSAGE], name);
+            await commandHandlers[name]({ username: 'u', userId: '1', reply: async (m) => said.push(m), profile: null, args: ['x'] });
+            assert.deepEqual(said, [oldGameMovedMessage()], name);
         }
+        await commandHandlers.cfx({ reply: async () => { throw new Error('banned'); } });
     });
 });
 
-describe('dead old dashboard surfaces are gone', () => {
+describe('the old game is gone from the code', () => {
+    test('its folders, scripts and jobs are gone and nothing names them', () => {
+        for (const f of ['services/certifried-extension', 'frontend/certifried-extension', 'run-migration.js', 'scripts/run-cfx-migrations.js']) {
+            assert.equal(fs.existsSync(path.join(repo, f)), false, f);
+        }
+        const names = /certifried-extension|certiFriedExtension|cfxProxy|attachCfxUpgrade|cfxDiscordSession|cfx:(?:build|watch)|CFX_FROZEN/;
+        const found = [];
+        const walk = (dir) => {
+            for (const e of fs.readdirSync(path.join(repo, dir), { withFileTypes: true })) {
+                if (['node_modules', 'public', 'dist', 'data'].includes(e.name) || e.name.startsWith('.')) continue;
+                const f = `${dir}/${e.name}`;
+                if (e.isDirectory()) walk(f);
+                else if (/\.(?:js|mjs|cjs|ejs|sh)$/.test(e.name) && names.test(read(f))) found.push(f);
+            }
+        };
+        for (const dir of ['commands', 'core', 'dashboard', 'events', 'handlers', 'interactions', 'jobs', 'scripts', 'services', 'utils']) walk(dir);
+        for (const f of ['index.js', 'package.json', 'ecosystem.config.cjs']) if (fs.existsSync(path.join(repo, f)) && names.test(read(f))) found.push(f);
+        assert.deepEqual(found, []);
+    });
+
     test('the old page partial and its API route are removed; ?page=cfx still opens the Greenhouse page', async () => {
         assert.equal(fs.existsSync(path.join(repo, 'dashboard/views/partials/manage/cfx.ejs')), false);
         assert.equal(fs.existsSync(path.join(repo, 'dashboard/routes/api/features/cfx.js')), false);

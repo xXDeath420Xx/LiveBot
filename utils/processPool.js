@@ -5,6 +5,25 @@
 import { spawn } from 'child_process';
 import logger from './logger.js';
 import { ytdlpSourceArgs } from './ipv6-rotator.js';
+import { publicProxy } from './public-proxy.js';
+
+/** To yt-dlp everything that is no search is an address, also without http:// in front. */
+export const asAddress = (text) => (/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+
+// The pages of YouTube with something to play. youtube.com/redirect?q=... leads to any other site, and is not the only page that leads away:
+// what is not listed here is treated like any other site, which still works.
+const YOUTUBE_PAGE = /^\/(?:@[^/]|(?:watch|shorts|live|embed|v|e|playlist|channel|c|user|clip|results|feed|hashtag)(?:\/|$))/i;
+
+/** A YouTube search, or a page of YouTube itself: ".youtube.com/" in the path of another site does not count. */
+export function isYouTubeTarget(target) {
+  if (typeof target !== 'string') return false;
+  if (/^ytsearch\d*:/.test(target)) return true;
+  try {
+    const u = new URL(asAddress(target));
+    if (/^(?:www\.)?youtu\.be$/.test(u.hostname)) return /^\/[\w-]{11}\/?$/.test(u.pathname);
+    return /^(?:[a-z0-9-]+\.)*youtube\.com$/.test(u.hostname) && YOUTUBE_PAGE.test(u.pathname);
+  } catch { return false; }
+}
 
 /**
  * Did YouTube refuse the address we bound to, rather than the video itself?
@@ -49,11 +68,19 @@ class ProcessPool {
 
   /**
    * Execute a yt-dlp command with pooling
-   * @param {string[]} args - Command arguments
+   * @param {string[]} args - Command arguments, the address or search last
    * @param {Object} options - Execution options
    * @returns {Promise<{stdout: string, stderr: string, code: number}>}
    */
   async execute(args, options = {}) {
+    // YouTube keeps its own way out (runProcess). Any other site is somebody's link, and yt-dlp follows whatever the page says, redirects
+    // included: all of that goes through our own proxy, which connects to public addresses only. Without it nothing is looked up.
+    if (!isYouTubeTarget(args.at(-1))) {
+      try { options = { ...options, proxy: await publicProxy() }; } catch (err) {
+        logger.error(`[ProcessPool] The proxy for other sites did not start: ${err.message}`);
+        return { stdout: '', stderr: err.message, code: -1, error: true };
+      }
+    }
     const result = await this._enqueue(args, options);
 
     // A rotated source address that YouTube refuses is indistinguishable, from up the stack, from
@@ -108,10 +135,10 @@ class ProcessPool {
     // there's no single IP for YouTube to rate-limit. No-op (prepends nothing) unless
     // YTDLP_IPV6_SUBNET is set. A new address is chosen per spawn, so retries — which
     // are separate execute() calls — automatically get a different IP too.
-    // YTDLP_PROXY (e.g. a residential proxy) carries YouTube traffic only — SoundCloud and the
-    // local PO-token provider keep direct routing. A proxy replaces IPv6 source rotation.
-    const isYoutubeTarget = /ytsearch|youtube\.com|youtu\.be/i.test(baseArgs.join(' '));
-    const proxyArgs = process.env.YTDLP_PROXY && isYoutubeTarget ? ['--proxy', process.env.YTDLP_PROXY] : [];
+    // YTDLP_PROXY (e.g. a residential proxy) carries YouTube traffic only; other sites have options.proxy
+    // (execute). A proxy replaces IPv6 source rotation.
+    const proxy = options.proxy || process.env.YTDLP_PROXY;
+    const proxyArgs = proxy ? ['--proxy', proxy] : [];
     const sourceArgs = proxyArgs.length ? proxyArgs : (options.noRotate ? [] : ytdlpSourceArgs(baseArgs));
     const rotatedFrom = (!proxyArgs.length && sourceArgs.length) ? sourceArgs[1] : null;   // the IPv6 address we bound to, if any
     // --no-update: a stale yt-dlp prints a 4-line "older than 90 days" banner first on stderr,

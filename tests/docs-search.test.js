@@ -167,7 +167,7 @@ test('the live search waits for the command list before it keeps an index', asyn
 // ── the pages ──
 test('/docs/search works without JavaScript and escapes the query', async () => {
     const html = await render('docs-search', { q: 'welcome', results: groupedResults(prepared, 'welcome') });
-    assert.ok(/<title>Search the docs · CertiFried<\/title>/.test(html), 'title');
+    assert.ok(/<title>Search the docs · CertiFried MultiTool<\/title>/.test(html), 'title');
     assert.ok(/<form class="cf-dsearch" action="\/docs\/search" method="get" role="search"/.test(html), 'a plain GET form');
     assert.ok(/name="q" value="welcome"/.test(html), 'the query is kept in the box');
     assert.ok(html.includes('href="/docs/guides/welcome"'), 'the welcome guide is a result');

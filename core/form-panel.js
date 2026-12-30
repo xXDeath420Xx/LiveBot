@@ -14,6 +14,7 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { guildChannel } from '../utils/guild-channel.js';
 import { TYPES, isValidType, parseOptions } from './form-questions.js';
 
 /** Load a form plus its questions, ordered exactly as the modal will ask them. */
@@ -114,7 +115,7 @@ export function buildPanelMessage({ form, questions, panel }) {
 export async function pushPanel(client, panel, { form, questions }) {
     const payload = buildPanelMessage({ form, questions, panel });
 
-    const channel = await client.channels.fetch(panel.channel_id).catch(() => null);
+    const channel = await guildChannel(client.guilds?.cache?.get(String(panel.guild_id)), panel.channel_id);
     if (!channel) {
         return { messageId: null, reposted: false, error: 'channel not found' };
     }

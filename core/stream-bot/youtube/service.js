@@ -7,7 +7,8 @@
  *     hint(profileId)                  another of the profile's platforms went live, or Studio started streaming: check YouTube
  *                                      now and every minute for 10 minutes
  *     checkNow(profileId)              the Connections page's "Check now"
- *     sendChat({ profileId, channelId, text })            → { ok, error? }   as the channel, 20 units
+ *     sendChat({ profileId, channelId, text, typed? })    → { ok, error? }   as the channel, 20 units. typed: the streamer's own
+ *                                                         words (the live page, a dock), so a command in it is answered
  *     deleteMessage(profileId, ev, { dryRun })            → { status, detail }
  *     moderate(profileId, ev, { seconds, dryRun })        → { status, detail }   timeout (seconds) or ban (null), 200 units
  *     streamInfo({ profileId, channelId })                → { live, title, category, viewers, startedAt } | null (no API call)
@@ -39,6 +40,7 @@
  */
 import { normaliseYouTubeMessage, broadcastEvent, subscriberEvent, isChatEnded } from './normalise.js';
 import { CHAT_MAX } from './config.js';
+import { USED_UP } from './quota.js';
 
 export const TIMINGS = Object.freeze({
     tickMs: 15_000,
@@ -62,8 +64,8 @@ const ERRORS = Object.freeze({
     liveChatEnded: 'The live chat has ended.',
     liveChatNotFound: 'YouTube no longer has this live chat.',
     rateLimitExceeded: 'YouTube asked CertiFried to slow down.',
-    quotaExceeded: 'Today\'s YouTube allowance is used up.',
-    quotaGuardExhausted: 'Today\'s YouTube allowance is used up.',
+    quotaExceeded: USED_UP,
+    quotaGuardExhausted: USED_UP,
     quotaGuardCritical: 'Paused to save today\'s YouTube allowance.',
     network: 'Could not reach YouTube.',
 });
@@ -413,16 +415,16 @@ export function createYouTubeService({
         const ch = channels.get(key(profileId, channelId));
         return ch && ch.live && ch.chatId ? ch : null;
     };
-    async function sendChat({ profileId, channelId, text }) {
+    async function sendChat({ profileId, channelId, text, typed = false }) {
         const ch = liveChannel(profileId, channelId);
         // notLive: "Send to all" treats this as nothing to do rather than a failure (engine.js).
         if (!ch) return { ok: false, notLive: true, error: 'not live on YouTube (a YouTube chat exists only during a live broadcast)' };
-        const a = quota.allow('liveChatMessages.insert');
-        if (!a.ok) return { ok: false, error: a.reason === 'critical' ? ERRORS.quotaGuardCritical : ERRORS.quotaGuardExhausted };
+        const a = quota.allow('liveChatMessages.insert', ch.profileId);
+        if (!a.ok) return { ok: false, error: a.says };
         const tok = await tokenFor(ch, { write: true });
         if (!tok) return { ok: false, error: ch.error };
         const msg = String(text ?? '').slice(0, CHAT_MAX);
-        ingest.noteSent('youtube', ch.channelId, msg);
+        if (!typed) ingest.noteSent('youtube', ch.channelId, msg);
         try {
             await api.sendMessage(tok.accessToken, ch.chatId, msg, ch.profileId);
             return { ok: true };
@@ -430,22 +432,24 @@ export function createYouTubeService({
             return { ok: false, error: say(err) };
         }
     }
-    async function deleteMessage(profileId, ev, { dryRun = false } = {}) {
+    async function deleteMessage(profileId, ev, { dryRun = false, protection = false } = {}) {
         const id = ev?.metadata?.messageId;
         if (ev?.platform !== 'youtube' || ev?.type !== 'chat' || !id) return { status: 'skipped', detail: 'no YouTube chat message started this run' };
         const ch = liveChannel(profileId, ev.channelId);
         if (!ch) return { status: 'skipped', detail: 'not live on YouTube' };
         if (dryRun) return { status: 'dry', detail: 'would delete the message on YouTube' };
+        const a = quota.allow('liveChatMessages.delete', ch.profileId, { protection });
+        if (!a.ok) return { status: 'skipped', detail: a.says };
         const tok = await tokenFor(ch, { write: true });
         if (!tok) return { status: 'failed', detail: ch.error };
         try {
-            await api.deleteMessage(tok.accessToken, id, ch.profileId);
+            await api.deleteMessage(tok.accessToken, id, ch.profileId, { protection });
             return { status: 'ok', detail: 'message deleted on YouTube' };
         } catch (err) {
             return { status: 'failed', detail: say(err) };
         }
     }
-    async function moderate(profileId, ev, { seconds = null, dryRun = false } = {}) {
+    async function moderate(profileId, ev, { seconds = null, dryRun = false, protection = false } = {}) {
         const target = ev?.user;
         if (ev?.platform !== 'youtube' || !target?.id) return { status: 'skipped', detail: 'this event has no YouTube viewer' };
         if ((target.roles || []).includes('broadcaster')) return { status: 'skipped', detail: 'the channel owner cannot be timed out or banned' };
@@ -453,12 +457,12 @@ export function createYouTubeService({
         if (!ch) return { status: 'skipped', detail: 'not live on YouTube' };
         const what = seconds ? `time out ${target.name || target.id} for ${seconds} s` : `ban ${target.name || target.id}`;
         if (dryRun) return { status: 'dry', detail: `would ${what} on YouTube` };
-        const a = quota.allow('liveChatBans.insert');
-        if (!a.ok) return { status: 'skipped', detail: a.reason === 'critical' ? 'paused: over 85% of today\'s YouTube allowance is used (a ban costs 200 units)' : ERRORS.quotaGuardExhausted };
+        const a = quota.allow('liveChatBans.insert', ch.profileId, { protection });
+        if (!a.ok) return { status: 'skipped', detail: a.says };
         const tok = await tokenFor(ch, { write: true });
         if (!tok) return { status: 'failed', detail: ch.error };
         try {
-            await api.ban(tok.accessToken, ch.chatId, target.id, seconds, ch.profileId);
+            await api.ban(tok.accessToken, ch.chatId, target.id, seconds, ch.profileId, { protection });
             return { status: 'ok', detail: `${seconds ? 'timed out' : 'banned'} ${target.name || target.id} on YouTube` };
         } catch (err) {
             return { status: 'failed', detail: say(err) };
@@ -472,8 +476,8 @@ export function createYouTubeService({
         if (!ch) return { ok: false, error: 'not live on YouTube (a poll needs a live chat)' };
         const opts = (options || []).map((o) => String(o).trim()).filter(Boolean);
         if (opts.length < 2 || opts.length > 4) return { ok: false, error: 'a YouTube poll has 2 to 4 choices' };
-        const a = quota.allow('liveChatMessages.poll');
-        if (!a.ok) return { ok: false, error: a.reason === 'critical' ? ERRORS.quotaGuardCritical : ERRORS.quotaGuardExhausted };
+        const a = quota.allow('liveChatMessages.poll', ch.profileId);
+        if (!a.ok) return { ok: false, error: a.says };
         const tok = await tokenFor(ch, { write: true });
         if (!tok) return { ok: false, error: ch.error };
         try {
@@ -490,8 +494,8 @@ export function createYouTubeService({
         const [k, p] = entry;
         const ch = channels.get(k);
         if (!ch) { polls.delete(k); return { ok: false, error: 'that YouTube channel is no longer linked' }; }
-        const a = quota.allow('liveChatMessages.transition');
-        if (!a.ok) return { ok: false, error: a.reason === 'critical' ? ERRORS.quotaGuardCritical : ERRORS.quotaGuardExhausted };
+        const a = quota.allow('liveChatMessages.transition', ch.profileId);
+        if (!a.ok) return { ok: false, error: a.says };
         const tok = await tokenFor(ch, { write: true });
         if (!tok) return { ok: false, error: ch.error };
         try {
@@ -503,6 +507,21 @@ export function createYouTubeService({
         }
     }
     const openPoll = (profileId) => { for (const [k, p] of polls) if (k.startsWith(`${Number(profileId)}:`)) return { ...p }; return null; };
+
+    /** How many subscribers the linked channel shows: { count } or { error } in plain words (channel-totals.js; 1 unit). */
+    async function subscriberCount(profileId) {
+        if (!lastReload) await reload(true);
+        const ch = [...channels.values()].find((c) => c.profileId === Number(profileId));
+        if (!ch) return { error: 'YouTube is not linked. Link it under Connections.' };
+        const level = quota.level();
+        if (level === 'critical' || level === 'exhausted') return { error: ERRORS[level === 'critical' ? 'quotaGuardCritical' : 'quotaGuardExhausted'] };
+        const tok = await tokenFor(ch);
+        if (!tok) return { error: ch.error };
+        try {
+            const r = await api.subscriberCount(tok.accessToken, ch.channelId, ch.profileId);
+            return r.hidden ? { error: 'Your YouTube channel does not show how many subscribers it has.' } : { count: r.count };
+        } catch (err) { return { error: say(err) }; }
+    }
 
     function streamInfo({ profileId, channelId }) {
         const ch = channels.get(key(profileId, channelId));
@@ -530,7 +549,7 @@ export function createYouTubeService({
     }
 
     return {
-        tick, hint, checkNow, sendChat, deleteMessage, moderate, streamInfo, status, broadcastFor, reload, createPoll, closePoll, openPoll,
+        tick, hint, checkNow, sendChat, deleteMessage, moderate, streamInfo, subscriberCount, status, broadcastFor, reload, createPoll, closePoll, openPoll,
         start() {
             if (timer) return;
             quota.load?.().catch?.(() => {});

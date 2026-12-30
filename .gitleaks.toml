@@ -18,7 +18,7 @@ paths = [
 ]
 
 [[allowlists]]
-description = "Epic's publicly documented launcher / Android client credentials"
+description = "Epic's publicly documented launcher / Android client credentials (the file is gone since 2026-12-30, older commits have it)"
 targetRules = ["generic-api-key"]
 paths = ['''(^|/)core/epic-sprites\.js$''']
 

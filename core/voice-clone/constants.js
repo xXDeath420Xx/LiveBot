@@ -45,6 +45,7 @@ export const LIMITS = Object.freeze({
     clipMaxSeconds: 30,
     clipMinSeconds: 1.2,
     minTrainingMinutes: 15,
+    legacyMinTrainingMinutes: 5,       // a voice from before the live check: its recordings were given to us in one go (legacy.js)
     maxTrainingMinutes: 60,
     trainingRunsPer30Days: 3,
     utteranceChars: 300,

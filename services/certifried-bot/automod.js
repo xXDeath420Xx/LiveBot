@@ -8,7 +8,7 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { parsePermit, grantPermit, hasPermit, permitReply } from './link-permits.js';
 import { evaluateMessage, isExempt } from './kick-automod.js';
-import { punishFor, offences as liveOffences, punishText, twitchFilterTimeout, mayTimeOut } from './filter-punish.js';
+import { punishFor, offences as liveOffences, punishText, twitchFilterTimeout, twitchFilterDelete, mayTimeOut } from './filter-punish.js';
 import { countEmotes, slugsToResolve } from './filter-addons.js';
 
 // Cached bot token info (resolved once via token validation)
@@ -19,6 +19,7 @@ let botTokenInfo = null;
 const FEATURES_TTL_MS = 60_000;
 const channelFeaturesCache = new Map();
 
+/** The channel's features_enabled ({} when nothing was saved), or null for a channel the chat bot does not serve. */
 async function getChannelFeatures(channelName) {
     const key = channelName.toLowerCase();
     const cached = channelFeaturesCache.get(key);
@@ -36,7 +37,7 @@ async function getChannelFeatures(channelName) {
         const raw = row?.features_enabled ?? null;
         const features = raw
             ? (typeof raw === 'string' ? JSON.parse(raw) : raw)
-            : null;
+            : (row ? {} : null);
         channelFeaturesCache.set(key, { features, expiresAt: Date.now() + FEATURES_TTL_MS });
         return features;
     } catch (error) {
@@ -81,7 +82,8 @@ async function getBotTokenInfo() {
 }
 
 /**
- * Delete a chat message using the Twitch Helix API
+ * Delete a chat message with the bot's own sign-in: Twitch accepts it only where the bot is a moderator. Used when the
+ * streamer's own grant cannot do it (filter-punish.js twitchFilterDelete).
  * @param {string} broadcasterId - The broadcaster's Twitch user ID
  * @param {string} messageId - The message ID to delete
  */
@@ -226,12 +228,30 @@ export function scheduleSecondPurge({ am, tags, roles, deleteAgain, purge, setTi
     return true;
 }
 
-export async function checkAutomod({ channel, tags, message, reply = null, timeout = twitchFilterTimeout, offenceLog = liveOffences, trusted = null }) {
+const TROUBLE_EVERY_MS = 10 * 60_000;
+/**
+ * A caught message nobody could remove is remembered with the channel (features_enabled.filter_trouble { at, why }), so the Chat
+ * filters page can say so from any process; the next removal that works takes it away. `features` is the cached copy, changed along.
+ */
+async function noteRemoval(channelId, features, { ok, error }) {
+    const known = features.filter_trouble;
+    if (ok ? !known : known && Date.now() - Date.parse(known.at) < TROUBLE_EVERY_MS) return;
+    if (ok) delete features.filter_trouble;
+    else features.filter_trouble = { at: new Date().toISOString(), why: String(error || '').slice(0, 300) };
+    const change = ok ? "JSON_REMOVE(features_enabled, '$.filter_trouble')" : "JSON_SET(COALESCE(features_enabled, '{}'), '$.filter_trouble', JSON_EXTRACT(?, '$'))";
+    try {
+        await pool.execute(`UPDATE tokes_channels SET features_enabled = ${change} WHERE platform = 'twitch' AND channel_id = ?`,
+            [...(ok ? [] : [JSON.stringify(features.filter_trouble)]), String(channelId)]);
+    } catch (err) { logger.debug(`[Automod] removal state not saved: ${err.message}`); }
+}
+
+export async function checkAutomod({ channel, tags, message, reply = null, timeout = twitchFilterTimeout, remove = twitchFilterDelete, offenceLog = liveOffences, trusted = null }) {
     const cleanChannel = channel.replace('#', '').toLowerCase();
     const roles = twitchRoles(tags);
     // The broadcaster is never filtered, and a viewer's line is only read against the settings when there is something to do.
     if (roles.broadcaster && !parsePermit(message)) return false;
     const features = await getChannelFeatures(cleanChannel);
+    if (!features) return false;   // a channel the chat bot does not serve has no filters
     const am0 = features?.automod && typeof features.automod === 'object' ? features.automod : null;
     // Wave B: !permit from a trusted viewer (only looked up when the line is a !permit and the link filter is on).
     let trustedPermit = false;
@@ -258,24 +278,25 @@ export async function checkAutomod({ channel, tags, message, reply = null, timeo
     let p = punishFor({ rule: d.rule, settings: am, roles: twitchRoles(tags), platform: 'twitch', channel: tags['room-id'] || cleanChannel, user: tags['user-id'] || tags.username, offenceLog });
     if (p.action === 'timeout' && !(/^\d{1,20}$/.test(String(tags['user-id'] || '')) && /^\d{1,20}$/.test(String(tags['room-id'] || '')))) p = { ...p, action: 'delete', seconds: null };
     let timedOut = false;
-    try {
-        await deleteMessage(tags['room-id'], tags.id);
-        logger.debug(`[Automod] Deleted a message (${d.rule}) from ${who} in ${channel}`);
-    } catch (error) {
-        logger.warn(`[Automod] Failed to delete a message (${d.rule}) in ${channel}`, { error: error.response?.data || error.message });
-    }
+    const removeIt = () => remove({ broadcasterId: tags['room-id'], messageId: tags.id, asBot: () => deleteMessage(tags['room-id'], tags.id) });
+    const removed = await removeIt();
+    if (removed.ok) logger.debug(`[Automod] Deleted a message (${d.rule}) from ${who} in ${channel}`);
+    else logger.warn(`[Automod] Failed to delete a message (${d.rule}) in ${channel}`, { error: removed.error });
     // Wave B double purge: unless the viewer is being timed out anyway (a timeout already clears their lines).
     if (p.action !== 'timeout') {
         scheduleSecondPurge({ am, tags, roles,
-            deleteAgain: () => deleteMessage(tags['room-id'], tags.id).catch(() => {}),
+            deleteAgain: removeIt,
             purge: () => timeout({ broadcasterId: tags['room-id'], user: { id: tags['user-id'], login: tags.username, name: who }, seconds: 1, rule: d.rule, offence: p.offence, logger }) });
     }
     if (p.action === 'timeout') {
         const r = await timeout({ broadcasterId: tags['room-id'], user: { id: tags['user-id'], login: tags.username, name: who }, seconds: p.seconds, rule: d.rule, offence: p.offence, logger });
         timedOut = !!r?.ok;
     }
+    // A timeout takes the viewer's lines with it. When nothing could be removed, the viewer is not told off for a line that stands.
+    const gone = removed.ok || timedOut;
+    await noteRemoval(tags['room-id'], features, { ok: gone, error: removed.error });
     try {
-        if (d.warn && typeof reply === 'function') await reply(`@${who} ${d.reason}${timedOut ? `, ${punishText(p)}` : ''}.`);
+        if (d.warn && gone && typeof reply === 'function') await reply(`@${who} ${d.reason}${timedOut ? `, ${punishText(p)}` : ''}.`);
     } catch { /* ignore */ }
     return true;
 }

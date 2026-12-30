@@ -1,9 +1,10 @@
 import { EmbedBuilder, MessageFlags } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { displayNameFor } from '../utils/display-name.js';
 import { themeColor } from './guild-theme.js';
+import { namesFor } from './user-resolve.js';
 import { evaluateCountExpression } from './counting-math.js';
+import { addCurrency, economyStatus } from './economy-manager.js';
 
 export async function handleSetup(interaction) {
     const channel = interaction.options.getChannel('channel');
@@ -191,6 +192,7 @@ export async function handleStats(interaction) {
          LIMIT 5`,
         [interaction.guild.id, channel.id]
     );
+    await interaction.deferReply();
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'primary'))
@@ -208,9 +210,9 @@ export async function handleStats(interaction) {
 
     if (contributors.length > 0) {
         let contributorsText = '';
+        const name = await namesFor(interaction.guild, interaction.client, contributors.map((c) => c.user_id));
         for (let i = 0; i < contributors.length; i++) {
-            const user = await interaction.client.users.fetch(contributors[i].user_id).catch(() => null);
-            const username = displayNameFor(user, interaction.guild);
+            const username = name(contributors[i].user_id);
             const accuracy = contributors[i].valid_counts + contributors[i].invalid_counts > 0
                 ? Math.round((contributors[i].valid_counts / (contributors[i].valid_counts + contributors[i].invalid_counts)) * 100)
                 : 0;
@@ -223,7 +225,7 @@ export async function handleStats(interaction) {
     embed.setFooter({ text: `Channel ID: ${channel.id}` });
     embed.setTimestamp();
 
-    await interaction.reply({ embeds: [embed] });
+    await interaction.editReply({ embeds: [embed] });
 }
 
 export async function handleLeaderboard(interaction) {
@@ -265,9 +267,10 @@ export async function handleLeaderboard(interaction) {
         .setDescription('Top 10 counters in this channel');
 
     let description = '';
+    await interaction.deferReply();
+    const name = await namesFor(interaction.guild, interaction.client, topCounters.map((c) => c.user_id));
     for (let i = 0; i < topCounters.length; i++) {
-        const user = await interaction.client.users.fetch(topCounters[i].user_id).catch(() => null);
-        const username = displayNameFor(user, interaction.guild);
+        const username = name(topCounters[i].user_id);
         const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`;
         const accuracy = topCounters[i].valid_counts + topCounters[i].invalid_counts > 0
             ? Math.round((topCounters[i].valid_counts / (topCounters[i].valid_counts + topCounters[i].invalid_counts)) * 100)
@@ -280,7 +283,38 @@ export async function handleLeaderboard(interaction) {
     embed.setDescription(description);
     embed.setFooter({ text: `Total counters: ${topCounters.length} | Current count: ${channelData.current_count}` });
 
-    await interaction.reply({ embeds: [embed] });
+    await interaction.editReply({ embeds: [embed] });
+}
+
+/*
+ * Numbers are judged in the order they were posted. One with a picture next to it goes through the moderation checks first
+ * (core/game-move.js), and those can take seconds: without this the next number would be wrong in the meantime and end the
+ * count.
+ */
+const lastTurn = new Map();   // channel id -> resolves when the newest number that waits or is being checked is through
+const turnOf = new WeakMap(); // message -> { before, done }
+
+function takeTurn(message) {
+    const channelId = message.channel.id, before = lastTurn.get(channelId);
+    let done;
+    const turn = new Promise((resolve) => { done = resolve; }).then(() => before);
+    setTimeout(done, 20_000).unref?.(); // a check that hangs does not hold up the game
+    lastTurn.set(channelId, turn);
+    turn.then(() => { if (lastTurn.get(channelId) === turn) lastTurn.delete(channelId); });
+    turnOf.set(message, { before, done });
+    return turnOf.get(message);
+}
+
+/** Before the checks: the numbers posted after this message wait until releaseCount(message). */
+export async function holdCount(message) {
+    if (!/\d/.test(message.content)) return;
+    const channel = await getChannelConfig(message.guild.id, message.channel.id).catch(() => null);
+    if (channel?.is_active) takeTurn(message);
+}
+
+/** After it: it counted, was removed, or was no number after all. */
+export function releaseCount(message) {
+    turnOf.get(message)?.done();
 }
 
 // Message handler for counting
@@ -312,6 +346,20 @@ export async function handleMessage(message) {
     }
 
     const number = numberMatch ? parseInt(numberMatch[1], 10) : mathNumber;
+    const turn = turnOf.get(message) ?? (lastTurn.has(message.channel.id) ? takeTurn(message) : null);
+    if (!turn) return judgeNumber(message, channel, number);
+    await turn.before;
+    try {
+        const now = await getChannelConfig(message.guild.id, message.channel.id);
+        return now?.is_active ? await judgeNumber(message, now, number) : false;
+    } finally {
+        turn.done();
+    }
+}
+
+/** A number in a counting channel: the next one, or a bad count. */
+async function judgeNumber(message, channel, number) {
+    const deleteMode = channel.fail_mode === 'delete';
     const expectedNumber = Number(channel.current_count) + 1;
     const sameUser = channel.last_user_id === message.author.id;
     const wrong = number !== expectedNumber;
@@ -357,20 +405,13 @@ export async function handleMessage(message) {
         await message.channel.send({ embeds: [milestoneEmbed] }).catch(() => {});
 
         try {
-            const [[economyConfig]] = await pool.execute(
-                'SELECT enabled FROM economy_config WHERE guild_id = ?', [message.guild.id]);
-            if (economyConfig && economyConfig.enabled) {
-                // A member who never used the economy has no row: make it, so they are paid like everyone (H-807).
-                await pool.execute('INSERT IGNORE INTO user_economy (guild_id, user_id, wallet, bank) VALUES (?, ?, 0, 0)',
-                    [message.guild.id, message.author.id]);
-                const [paid] = await pool.execute(
-                    'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-                    [number, number, message.guild.id, message.author.id]);
-                if (paid?.affectedRows > 0) {
-                    await message.channel.send(`💰 ${message.author} earned **${number} coins** for reaching the milestone!`).catch(() => {});
-                }
+            if (await economyStatus(message.guild.id) === 'enabled') {
+                await addCurrency(message.guild.id, message.author.id, number, `Counting milestone ${number}`);
+                await message.channel.send(`💰 ${message.author} earned **${number} coins** for reaching the milestone!`).catch(() => {});
             }
-        } catch { /* economy not set up */ }
+        } catch (error) {
+            logger.error('[Counting] The milestone reward was not paid', { error: error.message, guildId: message.guild.id, number });
+        }
 
         if (number > Number(channel.highest_count)) {
             const recordEmbed = new EmbedBuilder()

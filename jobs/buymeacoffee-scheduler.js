@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import BuyMeACoffeeManager from '../core/buymeacoffee-manager.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -77,7 +77,7 @@ export function startBuyMeACoffeeScheduler(client) {
     manager = new BuyMeACoffeeManager(client);
 
     const expression = resolveCron();
-    scheduledTask = cron.schedule(expression, runCycle);
+    scheduledTask = cron.schedule(expression, runCycle, { name: 'buymeacoffee' });
     scheduledTask.start();
     logger.info(`${LOG_TAG} Scheduler started (cron: ${expression})`);
 }

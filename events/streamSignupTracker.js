@@ -5,8 +5,9 @@
 import { ChannelType } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { resolveStreamerIdentity, upsertStreamerByIdentity } from '../utils/platforms/resolve-identity.js';
-import { getStreamEndDefaults } from '../core/stream-end-defaults.js';
+import { resolveStreamerIdentity } from '../utils/platforms/resolve-identity.js';
+import { levelsEarned } from '../core/leveling-state.js';
+import { signUpStream } from '../core/stream-signup.js';
 
 const PATTERNS = [
     { platform: 'twitch',   re: /(?:https?:\/\/)?(?:www\.)?twitch\.tv\/([A-Za-z0-9_]{3,25})/i },
@@ -15,7 +16,7 @@ const PATTERNS = [
     { platform: 'tiktok',   re: /(?:https?:\/\/)?(?:www\.)?tiktok\.com\/@([A-Za-z0-9_.-]{2,24})/i },
 ];
 
-function parseStream(content) {
+export function parseStream(content) {
     for (const { platform, re } of PATTERNS) {
         const m = content.match(re);
         if (m) return { platform, username: m[1] };
@@ -54,8 +55,9 @@ export default {
         const userLevel = lvlRows[0]?.level ?? 0;
         if (userLevel < level_gate) {
             await message.delete().catch(() => {});
-            await message.author.send(
-                `To sign up for auto-shoutouts you need to reach **level ${level_gate}** in ${message.guild.name}. You're currently level **${userLevel}**. Chat around and earn XP, then post your link again.`
+            await message.author.send(!(await levelsEarned(message.client, message.guild.id))
+                ? `To sign up for auto-shoutouts you need to reach **level ${level_gate}** in ${message.guild.name}. You're currently level **${userLevel}**, and levels are not being earned there right now, so ask a moderator.`
+                : `To sign up for auto-shoutouts you need to reach **level ${level_gate}** in ${message.guild.name}. You're currently level **${userLevel}**. Chat around and earn XP, then post your link again.`
             ).catch(() => {});
             return;
         }
@@ -69,27 +71,19 @@ export default {
             ).catch(() => {});
             return;
         }
-        const streamerId = await upsertStreamerByIdentity(pool, parsed.platform, identity, message.author.id);
-
-        // Upsert subscription pointed at the announce channel
-        const [subs] = await pool.execute(
-            'SELECT subscription_id, paused FROM subscriptions WHERE guild_id = ? AND streamer_id = ?',
-            [message.guild.id, streamerId]
-        );
-        if (subs.length) {
-            await pool.execute(
-                'UPDATE subscriptions SET paused = 0, announcement_channel_id = ? WHERE subscription_id = ?',
-                [stream_announcement_channel_id, subs[0].subscription_id]
-            );
-        } else {
-            const streamEnd = await getStreamEndDefaults(message.guild.id);
-            await pool.execute(
-                'INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, paused, delete_on_end, edit_on_end) VALUES (?, ?, ?, 0, ?, ?)',
-                [message.guild.id, streamerId, stream_announcement_channel_id, streamEnd.delete_on_end, streamEnd.edit_on_end]
-            );
+        const done = await signUpStream({ guildId: message.guild.id, userId: message.author.id, platform: parsed.platform, identity, channelId: stream_announcement_channel_id, guild: message.guild, member: message.member });
+        if (done.waiting) {
+            await message.react('⏳').catch(() => {});
+            await message.author.send(`${done.text} (${message.guild.name})`).catch(() => {});
+            return;
+        }
+        if (!done.ok) {
+            await message.delete().catch(() => {});
+            await message.author.send(`${done.text} (${message.guild.name})`).catch(() => {});
+            return;
         }
 
         await message.react('✅').catch(() => {});
-        logger.info(`[stream_signup] auto-subscribed ${parsed.platform}:${parsed.username} for ${message.author.tag} in guild ${message.guild.id}`);
+        logger.info(`[stream_signup] ${done.added ? 'auto-subscribed' : 'already followed'} ${parsed.platform}:${parsed.username} for ${message.author.tag} in guild ${message.guild.id}`);
     }
 };

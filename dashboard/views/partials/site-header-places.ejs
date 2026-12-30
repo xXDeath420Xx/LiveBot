@@ -1,0 +1,84 @@
+<%#
+  The header of everybody who is signed in (core/site-places.js), rendered by site-header.ejs when locals.newLayout is on.
+  Three things, on a phone too: the logo leads home, the switcher says where you are and goes to another server, to your
+  channels or elsewhere on the site, and the account menu. The menu of the place itself is not here: partials/place-menu-bar.ejs.
+  Locals: _user, _sa, _creator, _name, _avatar from site-header.ejs; sitePlace { kind } and channelEditing { ownerName, pages }
+  from server.js; placeName and placeIcon (a server's, passed by the manage page). /js/places.js fills in the servers.
+%>
+<%
+  const _kind = (locals.sitePlace || {}).kind || null;
+  const _helping = locals.channelEditing || null;      // working on somebody else's channel (core/stream-bot/activity/editors.js)
+  const _channel = _helping
+      ? { name: _helping.ownerName + '\u2019s channel', sub: 'You are helping here', href: _helping.pages[0] || '/studio/web/editors' }
+      : { name: 'Your channels', sub: 'Twitch, Kick and YouTube', href: '/stream/bot' };
+  const _here = {
+      home: ['Home', 'Everything you run'], servers: ['Servers', 'All you can manage'], channel: [_channel.name, _channel.sub], app: ['Studio app', 'On your PC'],
+      server: [locals.placeName || 'Server', 'Discord server'],
+  }[_kind] || ['Go to', 'Servers and channels'];
+  const _shape = {
+      home: '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
+      servers: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+      channel: '<circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.7 5.7a9 9 0 0 0 0 12.6M18.3 5.7a9 9 0 0 1 0 12.6"/>',
+      app: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
+      none: '<path d="M5 7h14M5 12h14M5 17h9"/>',
+  };
+  const _mark = (kind) => '<span class="cfs-place-mark is-' + kind + '" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + _shape[kind] + '</svg></span>';
+  // The first three stand in the header itself on wide screens; the rest is what the old header had besides them.
+  const _links = [['/docs', 'Docs'], ['/commands', 'Commands'], ['/status', 'Status']];
+  const _more = [['/cards', 'Greeting cards'], ['/cah', 'Cards Against Humanity'], ['/donate', 'Donate']];
+  const _path = String(locals.sitePath || '').split('?')[0];
+  const _cur = (href) => (_path === href ? ' aria-current="page"' : '');
+%>
+<a class="skip-to-content" href="#main-content">Skip to main content</a>
+<header class="cfs-header is-places">
+    <div class="cfs-header-inner<%= _kind === 'server' ? ' is-wide' : _kind === 'channel' ? ' is-channel' : '' %>">
+        <a class="cfs-brand" href="/home" aria-label="CertiFried, home"><img src="/images/logo-112.png" alt="" width="28" height="28"><span>CertiFried</span></a>
+        <details class="cfs-place" id="cfs-place">
+            <summary>
+                <% if (_kind === 'server' && locals.placeIcon) { %><img class="cfs-place-mark" src="<%= placeIcon %>" alt="" width="24" height="24"><% } else if (_kind === 'server') { %><span class="cfs-place-mark" aria-hidden="true"><%= String(_here[0]).trim().charAt(0).toUpperCase() %></span><% } else { %><%- _mark(_kind || 'none') %><% } %>
+                <span class="cfs-place-name"><%= _here[0] %><span class="cfs-place-sub"><%= _here[1] %></span></span>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 10l4-4 4 4M8 14l4 4 4-4"/></svg>
+                <span class="sr-only">. Switch to another server or to your channels</span>
+            </summary>
+            <nav class="cfs-place-menu" aria-label="Places">
+                <a href="/home"<%- _cur('/home') %>><%- _mark('home') %>Home</a>
+                <a href="<%= _channel.href %>"<% if (_kind === 'channel') { %> aria-current="true"<% } %>><%- _mark('channel') %><%= _channel.name %></a>
+                <% if (_helping) { %><a href="/studio/web/editors"><%- _mark('none') %>Back to your own channel</a><% } %>
+                <a href="/studio"<% if (_kind === 'app') { %> aria-current="true"<% } %>><%- _mark('app') %>Studio app</a>
+                <p>Servers</p>
+                <div class="cfs-place-servers" id="cfs-place-servers"><span class="cfs-place-wait">Loading</span></div>
+                <a href="/dashboard"<%- _cur('/dashboard') %>><%- _mark('servers') %>All servers</a>
+                <p>More</p>
+                <div class="cfs-place-more">
+                    <% _links.forEach(([href, label]) => { %><a class="cfs-narrow-only" href="<%= href %>"<%- _cur(href) %>><%= label %></a><% }) %>
+                    <% _more.forEach(([href, label]) => { %><a href="<%= href %>"<%- _cur(href) %>><%= label %></a><% }) %>
+                </div>
+            </nav>
+        </details>
+        <nav class="cfs-nav" aria-label="Site">
+            <% _links.forEach(([href, label]) => { %><a href="<%= href %>"<%- _cur(href) %>><%= label %></a><% }) %>
+        </nav>
+        <div class="cfs-actions">
+            <details class="cfs-account">
+                <summary aria-label="Account menu"><img src="<%= _avatar %>" alt="" width="26" height="26" data-cf-fallback="https://cdn.discordapp.com/embed/avatars/0.png"><span><%= _name %></span></summary>
+                <div class="cfs-account-menu">
+                    <p class="cfs-account-who">Signed in as <strong><%= _user.username || _name %></strong></p>
+                    <a href="/profile">Profile</a>
+                    <a href="/settings">Settings</a>
+                    <a href="/settings/accounts">Linked accounts</a>
+                    <a href="/settings/notifications">Notifications</a>
+                    <a href="/settings/tools">Your tools</a>
+                    <% if (_user.isVaultMember) { %><a href="/vault">Vault</a><% } %>
+                    <% if (_creator) { %><a href="/bot-management">Custom bots</a><% } %>
+                    <% if (_sa) { %><a href="/super-admin">Owner console</a><% } %>
+                    <% if (locals.layoutSwitchUntil) { %><button type="button" data-menus="old">Back to the old layout</button><% } %>
+                    <hr>
+                    <a class="cfs-signout" href="/logout">Log out</a>
+                </div>
+            </details>
+        </div>
+    </div>
+</header>
+<% if (locals.layoutNoteEverywhere) { %><%- include('layout-note', { bar: true }) %><% } %>
+<script src="/js/cf-site.js"></script>
+<script src="/js/places.js" defer></script>

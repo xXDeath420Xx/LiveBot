@@ -1,6 +1,7 @@
 import './fixtures/test-log-dir.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
 import pool from '../utils/db.js';
 import GlobalBanManager from '../core/global-ban-manager.js';
 import { appealDecisionScope, scopeText, isGlobalBanBanReason } from '../core/global-ban-appeal-scope.js';
@@ -33,9 +34,10 @@ after(async () => { pool.execute = realExecute; await pool.end().catch(() => {})
 
 const dms = [];
 const manager = new GlobalBanManager({ users: { fetch: async (id) => ({ id, send: async (m) => dms.push([id, m.content]) }) } });
-function guild({ banReason = 'Global Ban: spam (high)' } = {}) {
-    const g = { id: '900000000000000001', name: 'Plant Club', removed: [],
-        bans: { fetch: async () => (banReason === null ? null : { reason: banReason }), remove: async (id) => g.removed.push(id) } };
+function guild({ banReason = 'Global Ban: spam (high)', may = [P.ModerateMembers, P.BanMembers], stuck = false } = {}) {
+    const g = { id: '900000000000000001', name: 'Plant Club', removed: [], ownerId: '1',
+        members: { fetch: async (id) => ({ id, permissions: new PermissionsBitField(may), roles: { highest: { position: 3 } } }) },
+        bans: { fetch: async () => (banReason === null ? null : { reason: banReason }), remove: async (id) => { if (stuck) throw new Error('Missing Permissions'); g.removed.push(id); } } };
     return g;
 }
 function fresh() { sql = []; dms.length = 0; appealRow = { id: 7, global_ban_entry_id: 42, user_id: USER, status: 'pending' }; manager.banCache.set(USER, { severity: 'high' }); }
@@ -78,6 +80,33 @@ test('a server approval does not lift a ban that server made for its own reasons
     assert.equal(r.success, true);
     assert.equal(r.unbanned, false);
     assert.deepEqual(g.removed, []);
+});
+
+test('accepting asks Discord for the rights of whoever presses: Timeout Members, and Ban Members when it lifts a ban', async () => {
+    const as = async (may, banReason) => { fresh(); const g = guild({ may, banReason }); const r = await manager.reviewAppeal(MOD, 7, true, null, { guild: g }); return [r.success, r.message ?? null, g.removed.length]; };
+    assert.deepEqual(await as([P.ManageGuild], null), [false, 'You need the Timeout Members permission in this server to do that.', 0]);
+    assert.deepEqual(await as([P.ModerateMembers], null), [true, null, 0], 'nobody is unbanned by it');
+    assert.deepEqual(await as([P.ModerateMembers], 'Global Ban: spam (high)'), [false, 'Accepting this appeal lifts their ban in this server, so it takes the Ban Members permission.', 0]);
+    assert.ok(!ran(/INSERT/), 'and nothing is half done');
+    assert.deepEqual(await as([P.ModerateMembers, P.BanMembers], 'Global Ban: spam (high)'), [true, null, 1]);
+    fresh();
+    const r = await manager.reviewAppeal(MOD, 7, true, null, { guild: guild({ stuck: true }) });
+    assert.deepEqual([r.success, r.unbanned, r.stillBanned], [true, false, true], 'the bot could not unban, and the answer says so');
+});
+
+test('from a page of a server an appeal is accepted for that server only, also by the CertiFried team', async () => {
+    fresh();
+    const g = guild();
+    const here = new GlobalBanManager({ guilds: { cache: new Map([[g.id, g]]) }, users: { fetch: async (id) => ({ id, send: async (m) => dms.push([id, m.content]) }) } });
+    here.banCache.set(USER, { severity: 'high' });
+    const r = await here.acceptAppealHere(TEAM, 7, g.id, 'Welcome back');
+    assert.deepEqual([r.success, r.scope, r.unbanned], [true, 'server', true]);
+    assert.ok(!ran(/UPDATE global_ban_entries|UPDATE global_ban_appeals/), 'nothing changes for any other server');
+    assert.ok(here.banCache.has(USER));
+    assert.match(dms[0][1], /unchanged for other servers[\s\S]*Welcome back/);
+    assert.equal((await here.acceptAppealHere(TEAM, 7, '900000000000000009')).success, false, 'a server the bot is not in');
+    appealRow = null;
+    assert.equal((await here.acceptAppealHere(TEAM, 7, g.id)).message, 'Appeal not found or already resolved.');
 });
 
 test('a server moderator cannot deny for the network, or decide outside a server', async () => {

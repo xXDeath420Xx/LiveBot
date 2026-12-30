@@ -40,11 +40,11 @@ const SELECTED = ONLY ? PAGES.filter((p) => ONLY.includes(p)) : PAGES;
 
 /**
  * A page partial rendered through the dashboard's view engine, included from a wrapper page the
- * way the manage templates include it (so Classic's CSS restore applies); `empty` drops the lists.
+ * way the manage template includes it; `empty` drops the lists.
  */
-export function renderPage(page, { empty = false, classic = false } = {}) {
+export function renderPage(page, { empty = false } = {}) {
     const engine = createViewEngine({ viewsDir: views, cache: false });
-    const locals = { ...stubs()[page], classicCss: classic };
+    const locals = { ...stubs()[page] };
     if (empty) {
         for (const [k, v] of Object.entries(locals)) {
             if (['roles', 'channels', 'voiceChannels', 'categories'].includes(k)) continue;
@@ -116,8 +116,13 @@ if (process.env.KIT_A_WRITE_FIXTURE === '1') {
 // New ids a rebuild may add: the kit's own (descriptions, section titles, empty/error slots).
 const NEW_ID = /(-desc|-title|-head|-error|-empty|-rows|-hint|-label)$|^cfk-/;
 // New data-* attributes a rebuild may add: stacked-table cell labels, the page-header master switch
-// (public/js/cf-pagehead.js) and the chip picker's option kind and role colour (public/js/cf-picker.js).
-const NEW_DATA = new Set(['data-label', 'data-feature-switch', 'data-kind', 'data-color']);
+// (public/js/cf-pagehead.js), the chip picker's option kind and role colour (public/js/cf-picker.js), "Send a test"
+// under an alert channel (public/js/test-alert.js), the "What gets posted" row (partials/kit/_post-preview.ejs) and the lists of roles the
+// bot gives (public/js/cf-given-roles.js). data-cf-time: a moment in the reader's own time (services/time-tag.js). data-ajax: a form with a
+// file that is saved without leaving the page (public/js/cf-forms.js). data-ask and data-secret: a question first, a covered field
+// (public/js/cf-dialog.js).
+const NEW_DATA = new Set(['data-label', 'data-ajax', 'data-feature-switch', 'data-kind', 'data-color', 'data-test-alert', 'data-guild-id', 'data-channel-field', 'data-post-preview', 'data-pp', 'data-pp-form', 'data-cf-time',
+    'data-gives', 'data-kept-out', 'data-ask', 'data-ask-go', 'data-ask-text', 'data-ask-keep', 'data-ask-danger', 'data-own-save', 'data-secret']);
 
 test('rebuilt pages keep every id, field name, data attribute and form they had before', () => {
     const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8')).pages;
@@ -149,7 +154,6 @@ const PROPER = new Set(['AutoMod', 'CAPTCHA', 'XP', 'DM', 'DMs', 'Discord', 'Dis
 /** Visible headings in rendered markup: h1-h4, the page title, kit row labels and section titles. */
 function headingsOf(markup) {
     const out = [...markup.matchAll(/<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((m) => m[2]);
-    out.push(...[...markup.matchAll(/class="page-section-title">[\s\S]*?<span>([^<]+)<\/span>/g)].map((m) => m[1]));
     out.push(...[...markup.matchAll(/class="cf-row-label"[^>]*>([\s\S]*?)<\/(?:label|span|div|p)>/g)].map((m) => m[1]));
     return out.map((h) => h.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, '\'').replace(/\s+/g, ' ').trim()).filter((h) => h && !h.includes('<%'));
 }
@@ -195,17 +199,6 @@ test('rebuilt pages: page scripts build no emoji into the UI', () => {
     }
 });
 
-test('rebuilt pages render under the Classic style (no Classic CSS restore left to apply)', () => {
-    for (const page of SELECTED) {
-        const classic = renderPage(page, { classic: true });
-        assert.match(classic, /class="cf-rows[ "]/, `${page}: renders under Classic`);
-        // The restore map's old rules no longer match a rebuilt page: it looks the same in both. The two renders
-        // can straddle a minute (the core page prints "Server time now"), so the clock text is not compared.
-        const clockless = (html) => html.replace(/Server time now: <span class="cf-em">[^<]*<\/span>/g, 'Server time now: <span class="cf-em">-</span>');
-        assert.equal(clockless(classic), clockless(renderPage(page, { classic: false })), `${page}: Classic restored old CSS into the rebuilt page`);
-    }
-});
-
 // ── the generated (feature-config) pages ─────────────────────────────────────────────────────
 
 /**
@@ -220,7 +213,12 @@ function fakeDocument() {
         replaceChildren(...ns) { this.children.forEach((c) => { c.parent = null; }); this.children = []; ns.forEach((n) => this.appendChild(n)); }
         setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); }
         getAttribute(k) { return k === 'id' ? (this.id ?? null) : (k in this.attrs ? this.attrs[k] : null); }
+        hasAttribute(k) { return this.getAttribute(k) !== null; }
+        removeAttribute(k) { delete this.attrs[k]; }
         addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+        dispatchEvent(e) { for (let n = this; n; n = n.parent) (n.listeners[e.type] || []).forEach((fn) => fn(e)); }
+        get parentNode() { return this.parent; }
+        removeChild(n) { this.children.splice(this.children.indexOf(n), 1); n.parent = null; return n; }
         get textContent() { return this.tagName === '#text' ? this._text : this._text + this.children.map((c) => c.textContent).join(''); }
         set textContent(v) { this.children = []; this._text = String(v); }
         // Options may sit inside <optgroup>s (the voice picker), as in a browser.
@@ -240,6 +238,8 @@ function fakeDocument() {
         body,
         createElement: (t) => new Node(t),
         createTextNode: (t) => { const n = new Node(null); n._text = String(t); return n; },
+        addEventListener: (type, fn) => body.addEventListener(type, fn),
+        dispatchEvent: (e) => body.dispatchEvent(e),
         getElementById: (id) => { for (const n of body.walk()) if (n.id === id) return n; return null; },
         querySelectorAll(sel) {
             assert.equal(sel, '#fc-root [data-key]', 'the only selector the page script uses');
@@ -257,8 +257,10 @@ function fcPayload(key, { config: overrides = {}, voices } = {}) {
     const config = {};
     for (const f of s.fields) config[f.key] = f.default ?? null;
     Object.assign(config, overrides);
-    let rows = s.list ? [Object.fromEntries(s.list.columns.map((c, i) => [c, /channel/.test(c) ? '400000000000000002' : `v${i}`]))] : undefined;
-    if (s.list?.editor) {
+    const table = (list) => [Object.fromEntries(list.columns.map((c, i) => [c, /channel/.test(c) ? '400000000000000002' : `v${i}`]))];
+    // Folded rows come ready to draw from core/page-lists; what their buttons do is in tests/page-lists-page.test.js.
+    const rows = !s.list ? undefined : s.list.folded ? [{ id: 7, name: 'A row', state: ['Running', 'ok'], facts: ['3 players'], can: ['edit', 'remove'], values: {} }] : table(s.list);
+    if (s.list?.editor && !s.list.folded) {
         // An editable row carries its edit fields too, as loadList() selects them.
         for (const f of s.list.edit) rows[0][f.key] = f.type === 'select' ? f.options[1].value : ROW_SAMPLE[f.type];
     }
@@ -267,19 +269,20 @@ function fcPayload(key, { config: overrides = {}, voices } = {}) {
         spec: { key, label: s.label, icon: s.icon, iconPack: s.iconPack || 'fas', colour: s.colour, blurb: s.blurb, commands: s.commands || [], category: s.category || null, note: s.note || null, unwired: s.unwired || null, fields: s.fields.map((f) => ({ ...f, wired: f.wired !== false })), voices, hasList: !!s.list, listTitle: s.list?.title || null, listLabels: s.list?.labels || null,
             listKey: s.list?.editor ? s.list.key : null, listEdit: s.list?.editor ? s.list.edit : null, listAddLabel: s.list?.editor && s.list.canAdd !== false ? (s.list.addLabel || 'Add') : null,
             // H-703 (context menus): editable lists name their rows, Save button and meta line; publicSpec() in feature-config.js.
-            listNoun: s.list?.editor ? (s.list.noun || ['channel', 'channels']) : null, listSaveLabel: s.list?.editor ? (s.list.saveLabel || 'Save channel') : null, listMeta: s.list?.editor ? (s.list.meta || null) : null },
-        config, rows,
+            listNoun: s.list?.editor ? (s.list.noun || ['channel', 'channels']) : null, listSaveLabel: s.list?.editor ? (s.list.saveLabel || 'Save channel') : null, listMeta: s.list?.editor ? (s.list.meta || null) : null,
+            listFolded: s.list?.folded ? { actions: s.list.actions || [], remove: s.list.remove || null } : null, board: s.board ? { title: s.board.title, labels: s.board.labels, format: null } : null },
+        config, rows, boardRows: s.board ? table(s.board) : undefined,
     };
 }
 
-function renderFeatureConfig(key, { classic = false } = {}) {
+function renderFeatureConfig(key) {
     const engine = createViewEngine({ viewsDir: views, cache: false });
     const base = stubs().initialize;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-a-'));
     try {
         const file = path.join(dir, 'p.ejs');
         fs.writeFileSync(file, `<%- include(${JSON.stringify(path.join(views, 'partials/manage/feature-config'))}) %>`);
-        return engine.renderFile(file, { ...base, classicCss: classic, featureKey: key, featureConfigSpecs: FEATURE_SPECS });
+        return engine.renderFile(file, { ...base, featureKey: key, featureConfigSpecs: FEATURE_SPECS });
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -299,7 +302,7 @@ async function runFeatureConfig(key, payload = {}) {
         const body = opts.method === 'PUT' ? { success: true, message: 'Saved' } : fcPayload(key, payload);
         return { ok: true, json: async () => body };
     };
-    vm.runInNewContext(pageScript, { document, fetch, window: {}, setTimeout: () => 0, clearTimeout: () => {} }, { filename: `feature-config(${key})` });
+    vm.runInNewContext(pageScript, { document, fetch, window: {}, setTimeout: () => 0, clearTimeout: () => {}, Event: class { constructor(type) { this.type = type; } } }, { filename: `feature-config(${key})` });
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
     return { html, document, calls };
 }
@@ -315,9 +318,9 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
             const ctl = document.getElementById(`fc-f-${f.key}`);
             assert.ok(ctl, `${key}: #fc-f-${f.key}`);
             assert.equal(ctl.getAttribute('data-key'), f.key, `${key}.${f.key}: data-key`);
-            const want = ['toggle', 'number', 'select', 'color', 'channel', 'role', 'channels', 'roles', 'multiline', 'message', 'voice', 'days', 'checks', 'time', 'timezone'].includes(f.type) ? f.type : 'text';
+            const want = ['toggle', 'number', 'select', 'color', 'channel', 'role', 'channels', 'roles', 'multiline', 'message', 'voice', 'days', 'checks', 'time', 'timezone', 'numbers', 'steps'].includes(f.type) ? f.type : 'text';
             assert.equal(ctl.getAttribute('data-type'), want, `${key}.${f.key}: data-type`);
-            const tag = { toggle: 'INPUT', number: 'INPUT', color: 'INPUT', select: 'SELECT', channel: 'SELECT', role: 'SELECT', channels: 'SELECT', roles: 'SELECT', multiline: 'TEXTAREA', message: 'TEXTAREA', voice: 'SELECT', days: 'DIV', checks: 'DIV', timezone: 'SELECT' }[f.type] || 'INPUT';
+            const tag = { toggle: 'INPUT', number: 'INPUT', color: 'INPUT', select: 'SELECT', channel: 'SELECT', role: 'SELECT', channels: 'SELECT', roles: 'SELECT', multiline: 'TEXTAREA', message: 'TEXTAREA', voice: 'SELECT', days: 'DIV', checks: 'DIV', numbers: 'DIV', steps: 'DIV', timezone: 'SELECT' }[f.type] || 'INPUT';
             assert.equal(ctl.tagName, tag, `${key}.${f.key}: control`);
             if (f.type === 'toggle') assert.equal(ctl.type, 'checkbox');
             if (f.type === 'channels' || f.type === 'roles') assert.equal(ctl.multiple, true);
@@ -329,6 +332,8 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
                 // A checkbox group like days: named by aria-label, one labelled box per option.
                 assert.equal(ctl.getAttribute('aria-label'), f.label, `${key}.${f.key}: group named "${f.label}"`);
                 assert.equal(ctl.children.length, f.options.length, `${key}.${f.key}: one box per option`);
+            } else if (f.type === 'numbers' || f.type === 'steps') {
+                assert.equal(ctl.getAttribute('aria-label'), f.label, `${key}.${f.key}: group named "${f.label}"`);
             } else {
                 const label = labels.find((l) => l.getAttribute('for') === `fc-f-${f.key}`);
                 assert.ok(label && label.textContent === f.label, `${key}.${f.key}: labelled "${f.label}"`);
@@ -338,8 +343,9 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
         assert.ok(document.getElementById('fc-status'), `${key}: #fc-status`);
         const save = document.getElementById('fc-save');
         assert.ok(save && save.tagName === 'BUTTON', `${key}: #fc-save`);
-        if (spec.list && !spec.list.editor) assert.ok([...document.body.walk()].some((n) => n.tagName === 'TABLE' && /cf-table--stack/.test(n.className)), `${key}: list table`);
-        if (spec.list?.editor) {
+        if (spec.board || (spec.list && !spec.list.editor)) assert.ok([...document.body.walk()].some((n) => n.tagName === 'TABLE' && /cf-table--stack/.test(n.className)), `${key}: list table`);
+        if (spec.list?.folded) assert.ok([...document.body.walk()].some((n) => n.className === 'fc-item' && /A row/.test(n.textContent)), `${key}: its row`);
+        if (spec.list?.editor && !spec.list.folded) {
             // Row controls must not carry data-key, or the main Save would send them.
             const rowCtls = [...document.body.walk()].filter((n) => n.getAttribute('data-rkey') !== null);
             assert.ok(rowCtls.length >= spec.list.edit.length, `${key}: row editor controls`);
@@ -351,13 +357,7 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
             const rowPut = calls.find((c) => c.opts.method === 'PUT' && c.url.endsWith(`/rows/${encodeURIComponent(rowId)}`));
             assert.ok(rowPut, `${key}: row saves to /rows/<id>`);
             const rowBody = JSON.parse(rowPut.opts.body);
-            if (key === 'qotd') {
-                // The sample row is weekly: days are sent, the custom interval (hidden) is not.
-                assert.deepEqual(rowBody.schedule_days, ['monday'], `${key}: days sent as an array`);
-                assert.ok(!('custom_interval_minutes' in rowBody), `${key}: hidden fields are not sent`);
-            } else {
-                assert.deepEqual(Object.keys(rowBody).sort(), spec.list.edit.map((f) => f.key).sort(), `${key}: row payload keys`);
-            }
+            assert.deepEqual(Object.keys(rowBody).sort(), spec.list.edit.map((f) => f.key).sort(), `${key}: row payload keys`);
             const addBtn = [...document.body.walk()].some((n) => n.tagName === 'BUTTON' && n.textContent === spec.list.addLabel);
             assert.equal(addBtn, spec.list.canAdd !== false, `${key}: add button only where rows can be added`);
         }
@@ -376,7 +376,7 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
     }
 });
 
-test('generated pages: server-rendered title, kit loading state, no HTML strings, no emoji, Classic unchanged', () => {
+test('generated pages: server-rendered title, kit loading state, no HTML strings, no emoji', () => {
     const src = read('dashboard/views/partials/manage/feature-config.ejs');
     const pageScript = src.slice(src.indexOf('<script>'));
     assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(pageScript), 'DOM is built with createElement/textContent');
@@ -386,12 +386,39 @@ test('generated pages: server-rendered title, kit loading state, no HTML strings
         const spec = FEATURE_SPECS[key];
         const markup = html.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<style\b[\s\S]*?<\/style>/gi, '');
         assert.match(markup, /<div id="fc-root">[\s\S]*class="cf-state cf-state--loading"/, `${key}: loading state`);
-        const title = markup.match(/class="page-section-title">[\s\S]*?<span>([^<]+)<\/span>/);
+        const title = markup.match(/class="page-section-title">[\s\S]*?<h1>([^<]+)<\/h1>/);
         assert.ok(title && title[1] === spec.label.replace(/&/g, '&amp;').replace(/'/g, '&#39;'), `${key}: page title from the spec`);
-        assert.equal(renderFeatureConfig(key, { classic: true }), html, `${key}: Classic restored old CSS`);
     }
     // An unknown feature still renders (no title, the script reports the API's error).
     assert.match(renderFeatureConfig('no-such-feature'), /id="fc-root"/);
+});
+
+test('generated pages: AutoMod heat is number boxes and rows of heat and action, and saves what the bot reads', async () => {
+    const { document, calls } = await runFeatureConfig('automod-heat', { config: {
+        heat_values: '{"spam":20,"mentions":15,"banned_word":30}',
+        action_thresholds: [{ type: 'warn', threshold: 25 }, { type: 'mute', threshold: 50, duration: 5 }],
+    } });
+    const all = () => [...document.getElementById('fc-root').walk()];
+    const named = (name, tag = 'INPUT') => all().filter((n) => n.tagName === tag && n.getAttribute('aria-label') === name);
+    const button = (text) => all().filter((n) => n.tagName === 'BUTTON' && n.textContent === text);
+    // One labelled box per violation, filled from whatever name the value was saved under; empty where none was.
+    assert.deepEqual(['banned_word', 'invite', 'mention', 'caps'].map((k) => document.getElementById(`fc-f-heat_values-${k}`).value), ['30', '', '15', '']);
+    // One row per step; only a timeout shows a length.
+    assert.deepEqual(named('Heat').map((n) => n.value), ['25', '50']);
+    assert.deepEqual(named('Action', 'SELECT').map((n) => n.value), ['warn', 'mute']);
+    assert.deepEqual(named('Minutes').map((n) => [n.value, n.parent.hidden]), [['10', true], ['5', false]]);
+
+    document.getElementById('fc-f-heat_values-invite').value = '40';
+    document.getElementById('fc-f-heat_values-banned_word').value = '';
+    button('Remove')[0].listeners.click[0]();
+    button('Add a step')[0].listeners.click[0]();
+    assert.equal(document.getElementById('fc-status').textContent, 'Unsaved changes', 'adding a step counts as a change');
+    named('Heat')[1].value = '90';
+    named('Action', 'SELECT')[1].options.forEach((o) => { o.selected = o.value === 'kick'; });
+    await document.getElementById('fc-save').listeners.click[0]();
+    const body = JSON.parse(calls.find((c) => c.opts.method === 'PUT').opts.body);
+    assert.deepEqual(JSON.parse(body.heat_values), { spam: 20, mentions: 15, invite: 40 }, 'the old names stay, the emptied box is gone');
+    assert.deepEqual(JSON.parse(body.action_thresholds), [{ type: 'mute', threshold: 50, duration: 5 }, { type: 'kick', threshold: 90 }]);
 });
 
 test('generated pages: voice fields are a grouped picker (Piper, then Kokoro) with a preview, and keep a saved voice that is not installed', async () => {

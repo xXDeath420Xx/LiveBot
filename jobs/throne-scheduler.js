@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -38,7 +38,7 @@ export function startThroneScheduler() {
         } finally {
             cycleRunning = false;
         }
-    });
+    }, { name: 'throne' });
 
     // Birthday check — daily at 9 AM
     birthdayTask = cron.schedule('0 9 * * *', async () => {
@@ -47,7 +47,7 @@ export function startThroneScheduler() {
         } catch (error) {
             logger.error('[Throne Scheduler] Birthday check error:', { error: error.message });
         }
-    });
+    }, { name: 'throne-birthdays' });
 
     // Monthly spotlight — 1st of each month at 10 AM
     spotlightTask = cron.schedule('0 10 1 * *', async () => {
@@ -56,7 +56,7 @@ export function startThroneScheduler() {
         } catch (error) {
             logger.error('[Throne Scheduler] Spotlight error:', { error: error.message });
         }
-    });
+    }, { name: 'throne-spotlight', again: false });
 
     // Initial cache refresh after 30 seconds
     setTimeout(async () => {
@@ -83,71 +83,65 @@ export function stopThroneScheduler() {
 }
 
 // ─── Birthday Reminders ──────────────────────────────────────────
-async function checkBirthdayReminders() {
+/** Every server is reminded of the creators it tracks (throne_notifications, as in the monthly recap), nobody else's. */
+export async function checkBirthdayReminders({ db = pool, profileOf = getCachedProfile, wishlistOf = getCachedWishlist, channelOf = findChannel, now = new Date() } = {}) {
     // Get all guilds with birthday_reminder enabled
-    const [guilds] = await pool.execute(
+    const [guilds] = await db.execute(
         'SELECT guild_id, birthday_channel_id, birthday_reminder_days FROM throne_guild_settings WHERE birthday_reminder = 1 AND birthday_channel_id IS NOT NULL'
     );
-    if (guilds.length === 0) return;
 
-    // Get all linked throne usernames
-    const [links] = await pool.execute('SELECT DISTINCT throne_username FROM throne_user_links');
-    if (links.length === 0) return;
+    for (const guild of guilds) {
+        const [tracked] = await db.execute('SELECT DISTINCT throne_username FROM throne_notifications WHERE guild_id = ?', [guild.guild_id]);
+        for (const { throne_username } of tracked) {
+            const profile = await profileOf(throne_username);
 
-    const today = new Date();
+            // Parse birthday (format: "month/day")
+            const [month, day] = String(profile?.birthday || '').split('/').map(Number);
+            if (!month || !day) continue;
 
-    for (const { throne_username } of links) {
-        const profile = await getCachedProfile(throne_username);
-        if (!profile || !profile.birthday) continue;
+            // Is the birthday exactly that many days away?
+            const birthday = new Date(now.getFullYear(), month - 1, day);
+            if (birthday < now) birthday.setFullYear(now.getFullYear() + 1);
+            const daysUntil = Math.ceil((birthday - now) / 86400000);
+            if (daysUntil !== (guild.birthday_reminder_days || 3)) continue;
 
-        // Parse birthday (format: "month/day")
-        const [month, day] = profile.birthday.split('/').map(Number);
-        if (!month || !day) continue;
+            // Check if already posted this reminder
+            const [existing] = await db.execute(
+                "SELECT id FROM throne_notification_log WHERE guild_id = ? AND throne_username = ? AND notification_type = 'birthday_reminder' AND created_at > DATE_SUB(NOW(), INTERVAL 30 DAY) LIMIT 1",
+                [guild.guild_id, throne_username]
+            );
+            if (existing.length > 0) continue;
 
-        for (const guild of guilds) {
-            const daysBefore = guild.birthday_reminder_days || 3;
+            const channel = channelOf(guild.guild_id, guild.birthday_channel_id);
+            if (!channel) continue;
 
-            // Check if birthday is within X days
-            const birthdayThisYear = new Date(today.getFullYear(), month - 1, day);
-            if (birthdayThisYear < today) birthdayThisYear.setFullYear(today.getFullYear() + 1);
+            const embed = new EmbedBuilder()
+                .setColor(0xFF69B4) // Pink
+                .setTitle('🎂 Birthday Coming Up!')
+                .setDescription(`**${profile.displayName}**'s birthday is in **${daysUntil} day${daysUntil !== 1 ? 's' : ''}**!\nCheck out their wishlist and surprise them with a gift!`)
+                .setURL(profile.profileUrl)
+                .setTimestamp();
 
-            const daysUntil = Math.ceil((birthdayThisYear - today) / 86400000);
+            if (profile.pictureUrl) embed.setThumbnail(profile.pictureUrl);
 
-            if (daysUntil === daysBefore) {
-                // Check if already posted this reminder
-                const [existing] = await pool.execute(
-                    "SELECT id FROM throne_notification_log WHERE guild_id = ? AND throne_username = ? AND notification_type = 'birthday_reminder' AND created_at > DATE_SUB(NOW(), INTERVAL 30 DAY) LIMIT 1",
-                    [guild.guild_id, throne_username]
-                );
-                if (existing.length > 0) continue;
-
-                const channel = findChannel(guild.guild_id, guild.birthday_channel_id);
-                if (!channel) continue;
-
-                const embed = new EmbedBuilder()
-                    .setColor(0xFF69B4) // Pink
-                    .setTitle('🎂 Birthday Coming Up!')
-                    .setDescription(`**${profile.displayName}**'s birthday is in **${daysUntil} day${daysUntil !== 1 ? 's' : ''}**!\nCheck out their wishlist and surprise them with a gift!`)
-                    .setURL(profile.profileUrl)
-                    .setTimestamp();
-
-                if (profile.pictureUrl) embed.setThumbnail(profile.pictureUrl);
-
-                const items = await getCachedWishlist(throne_username);
-                if (items.length > 0) {
-                    embed.addFields({ name: 'Wishlist Items', value: `${items.length} items available`, inline: true });
-                    const cheapest = items.filter(i => i.isAvailable).reduce((min, i) => (i.priceRaw || Infinity) < (min.priceRaw || Infinity) ? i : min, items[0]);
-                    if (cheapest) embed.addFields({ name: 'Starting From', value: cheapest.priceFormatted || 'N/A', inline: true });
-                }
-
-                await channel.send({ embeds: [embed] });
-                await pool.execute(
-                    "INSERT INTO throne_notification_log (guild_id, throne_username, notification_type, channel_id, details) VALUES (?, ?, 'birthday_reminder', ?, ?)",
-                    [guild.guild_id, throne_username, guild.birthday_channel_id, JSON.stringify({ daysUntil })]
-                );
-
-                logger.info(`[Throne Scheduler] Posted birthday reminder for ${throne_username} in guild ${guild.guild_id}`);
+            const items = await wishlistOf(throne_username);
+            if (items.length > 0) {
+                embed.addFields({ name: 'Wishlist Items', value: `${items.length} items available`, inline: true });
+                const cheapest = items.filter(i => i.isAvailable).reduce((min, i) => (i.priceRaw || Infinity) < (min.priceRaw || Infinity) ? i : min, items[0]);
+                if (cheapest) embed.addFields({ name: 'Starting From', value: cheapest.priceFormatted || 'N/A', inline: true });
             }
+
+            try { await channel.send({ embeds: [embed] }); } catch (err) {
+                // One server's closed channel must not keep the others from their reminder.
+                logger.warn(`[Throne Scheduler] Birthday reminder not posted in guild ${guild.guild_id}: ${err.message}`);
+                continue;
+            }
+            await db.execute(
+                "INSERT INTO throne_notification_log (guild_id, throne_username, notification_type, channel_id, details) VALUES (?, ?, 'birthday_reminder', ?, ?)",
+                [guild.guild_id, throne_username, guild.birthday_channel_id, JSON.stringify({ daysUntil })]
+            );
+
+            logger.info(`[Throne Scheduler] Posted birthday reminder for ${throne_username} in guild ${guild.guild_id}`);
         }
     }
 }

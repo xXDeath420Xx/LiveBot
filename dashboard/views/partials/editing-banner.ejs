@@ -1,0 +1,4 @@
+<%# Whose channel this page is about, for an editor who works on another streamer's (core/stream-bot/activity/editors.js). Locals: cfEditing. %>
+<% if (locals.cfEditing) { %>
+<div class="cf-notice" role="status"><div class="cf-notice-body">You are working on <strong><%= cfEditing.ownerName %></strong>'s channel. <%= cfEditing.inArea ? 'This page is theirs.' : 'This page is your own: you were given ' + cfEditing.areas.join(', ') + '.' %> <a href="/studio/web/editors">Switch back</a></div></div>
+<% } %>

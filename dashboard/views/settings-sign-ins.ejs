@@ -1,0 +1,70 @@
+<%#
+  GET /settings/sign-ins (dashboard/routes/sign-ins.js). Locals: signIns [{ id, name, signedInAt, lastUsedAt, current }] (the
+  current browser first; id is a hash, never the session id), messages (bool: a Discord message on a new browser).
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Your sign-ins', description: 'The browsers signed in to your CertiFried dashboard.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/stream-bot.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page">
+<%
+  const _others = signIns.filter((s) => !s.current).length;
+%>
+<div class="cf-page-head">
+    <div>
+        <h1 class="cf-page-title">Your sign-ins</h1>
+        <p class="cf-page-sub">Every browser signed in to the CertiFried dashboard with your Discord account. A sign-in ends by itself 7 days after you signed in.</p>
+    </div>
+</div>
+
+<section class="cf-section" aria-labelledby="si-list-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="si-list-title">Signed in now</h2></div></header>
+    <div class="cf-rows">
+    <div class="cf-table-wrap">
+        <table class="cf-table cf-table--stack">
+            <thead><tr><th scope="col">Browser</th><th scope="col">Signed in</th><th scope="col">Last used</th><th scope="col"><span class="sr-only">Sign out</span></th></tr></thead>
+            <tbody>
+                <% signIns.forEach((s) => { %>
+                <tr<% if (!s.current) { %> data-other<% } %>>
+                    <td><%= s.name %></td>
+                    <td class="cf-cell-muted" data-label="Signed in"><%- cfTime(s.signedInAt) %></td>
+                    <td class="cf-cell-muted" data-label="Last used"><% if (s.current) { %>Now<% } else { %><%- cfTime(s.lastUsedAt) %><% } %></td>
+                    <td><% if (s.current) { %><span class="cf-cell-muted">This browser</span><% } else { %><button type="button" class="btn btn-secondary btn-sm" data-sign-out="<%= s.id %>" aria-label="Sign out <%= s.name %>">Sign out</button><% } %></td>
+                </tr>
+                <% }) %>
+            </tbody>
+        </table>
+    </div>
+    <div class="cf-section-foot">
+        <span class="cf-status-line" id="si-status" role="status" aria-live="polite"></span>
+        <% if (_others) { %><button type="button" class="btn btn-secondary btn-sm" id="si-others">Sign out everywhere else</button><% } %>
+    </div>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="si-msg-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="si-msg-title">New sign-ins</h2></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text"><label class="cf-row-label" for="si-messages">Message me about new sign-ins</label>
+                <p class="cf-row-desc" id="si-messages-desc">The bot sends you a Discord message when a browser you have not used before signs in.</p></div>
+            <div class="cf-row-control"><span class="cf-status-line" id="si-messages-status" role="status" aria-live="polite" hidden></span><input type="checkbox" class="cf-switch" role="switch" id="si-messages" aria-describedby="si-messages-desc"<% if (messages) { %> checked<% } %>></div>
+        </div>
+    </div>
+</section>
+
+<aside class="cf-notice" role="note"><div class="cf-notice-body"><span class="cf-notice-title">A sign-in you do not recognise?</span>
+    Sign it out here, then change your Discord password. The dashboard signs in with Discord, so whoever used it had access to your Discord account.</div></aside>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/sign-ins.js" defer></script>
+</body>
+</html>

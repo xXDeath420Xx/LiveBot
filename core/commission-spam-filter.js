@@ -16,6 +16,7 @@
  * backfill script and the unit tests can share this module's exact decision rather than
  * reimplementing it and drifting.
  */
+import { effectiveContent } from '../utils/message-effective-content.js';
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
@@ -149,7 +150,7 @@ export async function exemptionFor(guildId, message, hit) {
       'SELECT kind, value FROM commission_spam_exemptions WHERE guild_id = ?', [guildId]);
     if (!rows.length) return null;
 
-    const key = contentKey(message.content);
+    const key = contentKey(effectiveContent(message));
     const triggers = triggerKeysOf(hit);
     for (const r of rows) {
       if (r.kind === 'user' && r.value === message.author.id) return r;
@@ -182,22 +183,27 @@ async function queueForReview(message, verdict, cfg) {
        (guild_id, user_id, channel_id, message_id, content, score, signals, verdict)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`,
     [message.guild.id, message.author.id, message.channel.id, message.id,
-     (message.content || '').slice(0, 4000), verdict.score, verdict.signals.join(',')]);
+     effectiveContent(message).slice(0, 4000), verdict.score, verdict.signals.join(',')]);
   const decisionId = res.insertId;
 
   pool.execute('UPDATE commission_spam_config SET soft_sell_review_count = soft_sell_review_count + 1 WHERE guild_id = ?',
     [message.guild.id]).catch(() => {});
 
+  return { queued: true, posted: await postReviewCard(message, verdict, cfg, decisionId) };
+}
+
+/** The question about a post that was too close to call. @returns {Promise<boolean>} posted */
+export async function postReviewCard(message, verdict, cfg, decisionId) {
   // Only NOW does the Discord side matter. No channel configured is a normal, supported state —
   // the queue lives in the dashboard and we do not go creating log channels to compensate.
   const channelId = cfg.review_channel_id || cfg.log_channel_id;
   const ch = channelId && message.guild.channels.cache.get(channelId);
-  if (!ch?.isTextBased?.()) return { queued: true, posted: false };
+  if (!ch?.isTextBased?.()) return false;
 
   const embed = new EmbedBuilder()
     .setColor(themeColor(message.guild?.id, 'warning'))
     .setTitle('🔎 Possible commission ad — needs a decision')
-    .setDescription((message.content || '').slice(0, 1024))
+    .setDescription(effectiveContent(message).slice(0, 1024))
     .addFields(
       { name: 'User', value: `<@${message.author.id}> (${message.author.id})`, inline: true },
       { name: 'Channel', value: `<#${message.channel.id}>`, inline: true },
@@ -214,19 +220,60 @@ async function queueForReview(message, verdict, cfg) {
   );
 
   const sent = await ch.send({ embeds: [embed], components: [row] }).catch(() => null);
-  if (sent) {
+  if (sent && decisionId) {
     await pool.execute('UPDATE commission_spam_decisions SET review_message_id = ? WHERE id = ?',
       [sent.id, decisionId]).catch(() => {});
   }
-  return { queued: true, posted: !!sent };
+  return !!sent;
+}
+
+/** The log channel's card about a removed ad, with the buttons to undo it (they need the removal's number). */
+export async function postRemovalCard(message, hit, matched, cfg, record, decisionId) {
+  const logChannelId = cfg.log_channel_id || cfg.review_channel_id;
+  const ch = logChannelId ? message.guild.channels.cache.get(logChannelId) : null;
+  if (!ch?.isTextBased?.()) return;
+  const embed = new EmbedBuilder()
+    .setColor(themeColor(message.guild?.id, 'warning'))
+    .setTitle('🧹 Commission ad removed')
+    .setDescription(record.content ? record.content.slice(0, 1024) : '*(no text — attachment only)*')
+    .addFields(
+      { name: 'User', value: `<@${message.author.id}> (${message.author.id})`, inline: true },
+      { name: 'Channel', value: `<#${message.channel.id}>`, inline: true },
+      { name: 'Tier', value: hit.via, inline: true },
+      { name: hit.via === 'soft-sell' ? 'Signals' : 'Matched',
+        value: hit.via === 'soft-sell' ? `score ${hit.score} — ${hit.signals.join(', ')}` : `\`${matched}\``,
+        inline: false },
+    )
+    .setTimestamp();
+  if (record.attachments) {
+    const urls = JSON.parse(record.attachments).map(a => `[${a.name}](${a.url})`).join('\n').slice(0, 1024);
+    embed.addFields({ name: 'Attachments', value: urls, inline: false });
+  }
+  const payload = { embeds: [embed] };
+  if (decisionId !== null) {
+    embed.setFooter({ text: `Removal #${decisionId} — wrong? Use the buttons to undo it permanently.` });
+    payload.components = [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`commfp:${decisionId}`).setLabel('False positive — restore')
+        .setEmoji('↩️').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`commoff:${decisionId}`).setLabel('Stop matching this')
+        .setEmoji('🚫').setStyle(ButtonStyle.Secondary),
+    )];
+  }
+  const sent = await ch.send(payload).catch(() => null);
+  if (sent && decisionId) {
+    pool.execute('UPDATE commission_spam_decisions SET log_message_id = ? WHERE id = ?', [sent.id, decisionId]).catch(() => {});
+  }
 }
 
 /**
+ * @param {{ before?: string|null }} [opts]  before: an edited message's text before the edit (null = a new message);
+ *        what was an ad before was judged then
  * @returns {Promise<boolean>} true when the message was a commission ad and was deleted (caller
  * should stop processing it), false otherwise.
  */
-export async function checkMessage(message) {
-  if (!message.guild || message.author?.bot || !message.member || !message.content) return false;
+export async function checkMessage(message, { before = null } = {}) {
+  const text = effectiveContent(message);   // a forwarded message carries its text apart from its own
+  if (!message.guild || message.author?.bot || !message.member || !text) return false;
 
   const cfg = await getConfig(message.guild.id);
   if (!cfg || !cfg.enabled) return false;
@@ -251,8 +298,10 @@ export async function checkMessage(message) {
   }
 
   const opts = await evaluateOptionsFor(cfg, message.guild.id, message.author.id);
-  const hit = evaluateCommissionAd(message.content, opts);
+  const hit = evaluateCommissionAd(text, opts);
   if (!hit) return false;
+  const was = before ? evaluateCommissionAd(before, opts)?.action : null;
+  if (was === 'delete' || was === hit.action) return false;
 
   // Borderline soft-sell: surface it, leave the message alone, let a moderator rule.
   if (hit.action === 'review') {
@@ -281,7 +330,7 @@ export async function checkMessage(message) {
   // Capture everything BEFORE deleting. Once the message is gone this is the only copy that
   // exists, and without it a disputed removal cannot be checked, explained or reversed.
   const record = {
-    content: (message.content || '').slice(0, 4000),
+    content: text.slice(0, 4000),
     attachments: message.attachments?.size
       ? JSON.stringify([...message.attachments.values()].map(a => ({ name: a.name, url: a.url })))
       : null,
@@ -332,44 +381,7 @@ export async function checkMessage(message) {
       + 'is against the server rules. If you believe this was a mistake, contact a moderator.').catch(() => {});
   }
 
-  const logChannelId = cfg.log_channel_id || cfg.review_channel_id;
-  if (logChannelId) {
-    const ch = message.guild.channels.cache.get(logChannelId);
-    if (ch?.isTextBased?.()) {
-      const embed = new EmbedBuilder()
-        .setColor(themeColor(message.guild?.id, 'warning'))
-        .setTitle('🧹 Commission ad removed')
-        .setDescription(record.content ? record.content.slice(0, 1024) : '*(no text — attachment only)*')
-        .addFields(
-          { name: 'User', value: `<@${message.author.id}> (${message.author.id})`, inline: true },
-          { name: 'Channel', value: `<#${message.channel.id}>`, inline: true },
-          { name: 'Tier', value: hit.via, inline: true },
-          { name: hit.via === 'soft-sell' ? 'Signals' : 'Matched',
-            value: hit.via === 'soft-sell' ? `score ${hit.score} — ${hit.signals.join(', ')}` : `\`${matched}\``,
-            inline: false },
-        )
-        .setTimestamp();
-      if (record.attachments) {
-        const urls = JSON.parse(record.attachments).map(a => `[${a.name}](${a.url})`).join('\n').slice(0, 1024);
-        embed.addFields({ name: 'Attachments', value: urls, inline: false });
-      }
-      if (decisionId) embed.setFooter({ text: `Removal #${decisionId} — wrong? Use the buttons to undo it permanently.` });
-
-      const payload = { embeds: [embed] };
-      if (decisionId) {
-        payload.components = [new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(`commfp:${decisionId}`).setLabel('False positive — restore')
-            .setEmoji('↩️').setStyle(ButtonStyle.Success),
-          new ButtonBuilder().setCustomId(`commoff:${decisionId}`).setLabel('Stop matching this')
-            .setEmoji('🚫').setStyle(ButtonStyle.Secondary),
-        )];
-      }
-      const sent = await ch.send(payload).catch(() => null);
-      if (sent && decisionId) {
-        pool.execute('UPDATE commission_spam_decisions SET log_message_id = ? WHERE id = ?', [sent.id, decisionId]).catch(() => {});
-      }
-    }
-  }
+  await postRemovalCard(message, hit, matched, cfg, record, decisionId);
 
   return true;
 }

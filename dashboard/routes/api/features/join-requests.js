@@ -203,7 +203,7 @@ router.post('/sync', async (req, res) => {
         res.json({ success: true, added });
     } catch (err) {
         logger.warn(`[JoinRequestsAPI] sync failed for ${guild.id}: ${err.message}`);
-        res.status(502).json({ success: false, error: `Discord refused the request: ${err.message}` });
+        res.status(502).json({ success: false, error: err.missingPermission ? err.message : `Discord refused the request: ${err.message}` });
     }
 });
 

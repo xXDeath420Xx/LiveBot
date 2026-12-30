@@ -52,5 +52,18 @@ export const EVIDENCE_CHANNEL_PATTERNS = [
     'mod-log', 'mod-report', 'ban-appeal', 'ban-evidence',
 ];
 
+/**
+ * Is this channel exempt from phishing detection: on the server's own list (phishing_config.exempt_channels, the
+ * Phishing page's "Exempt channels"), or named like a place where evidence is posted? Links and known scam pictures.
+ */
+export function isExemptFromPhishing(channel, config) {
+    try {
+        const chosen = JSON.parse(config?.exempt_channels || '[]');
+        if (Array.isArray(chosen) && chosen.includes(channel.id)) return true;
+    } catch { /* malformed: only the names count */ }
+    const name = channel.name?.toLowerCase() || '';
+    return EVIDENCE_CHANNEL_PATTERNS.some(pattern => name.includes(pattern));
+}
+
 // User ID regex (17-19 digit Discord snowflake)
 export const USER_ID_REGEX = /\b\d{17,19}\b/;

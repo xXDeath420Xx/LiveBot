@@ -8,6 +8,7 @@
  *                                              202 { ok, ran } · 401 bad signature · 404 unknown or turned-off address
  *   POST /stream/bot/tips/patreon/:key         Patreon webhooks (members:pledge:create); X-Patreon-Signature = HMAC-MD5 hex
  *   POST /stream/bot/tips/shopify/:key         Shopify webhooks (orders/create); X-Shopify-Hmac-Sha256 = HMAC-SHA256 base64
+ *   POST /stream/bot/tips/throne/:key          Throne gifts (core/throne-signature.js), only those for the Throne name the address is for
  *   POST /stream/bot/hook/api/run              { automationId, args: { name: value } } run an automation by id, with its
  *                                              {args.*} set (X-Dock-Key: a CertiFried Studio dock key, as for the OBS docks)
  *   GET  /stream/bot/hook/api/values           the channel's stored values ({sdb:…}) (X-Dock-Key)
@@ -16,7 +17,8 @@
  *
  * The API is what CertiFried Studio's local bridge (desktop/studio, the Studio side) forwards for local tools such as a
  * Stream Deck plugin; the dock key never leaves the streamer's PC that way. Rate limits per IP and key: hooks 60 a minute,
- * tips 120, API 60. Responses carry no-store. Tested in tests/stream-bot-wave3.test.js.
+ * tips 120, API 60. Responses carry no-store. The edge keeps these addresses in the bot process, where the overlays and Studio are
+ * connected (services/edge/edge.js BOT_ONLY). Tested in tests/stream-bot-wave3.test.js and tests/throne-own-address.test.js.
  */
 import express from 'express';
 import crypto from 'node:crypto';
@@ -26,6 +28,7 @@ import { getStreamBot } from '../../core/stream-bot/index.js';
 import { parseBody, hookEvent, verifySignature, HOOK_KEY } from '../../core/stream-bot/extras/hooks.js';
 import { createDockKeys, isDockKey } from '../../core/stream-bot/dock.js';
 import { hashSecret } from '../../core/stream-bot/pairing.js';
+import { throneProblem } from '../../core/throne-signature.js';
 import { createDeckApiRouter } from './stream-bot-deck-api.js';
 
 const LOG = '[StreamBotHooks]';
@@ -134,7 +137,8 @@ export function createHooksRouter({ getSb = getStreamBot, limits = {} } = {}) {
     });
 
     // ── tip service webhooks ──
-    async function tipHook(req, res, source, check, payloadOf) {
+    /** forWhom(parsed, row): a reason why an event with a good signature is not for this address, or null. It is shown on Connections. */
+    async function tipHook(req, res, source, check, payloadOf, forWhom = () => null) {
         const key = String(req.params.key || '');
         if (!TIP_KEY.test(key)) return res.status(404).end();
         try {
@@ -146,6 +150,8 @@ export function createHooksRouter({ getSb = getStreamBot, limits = {} } = {}) {
             let parsed;
             try { parsed = JSON.parse(body.toString('utf8')); } catch { return res.status(400).end(); }
             res.status(200).json({ ok: true });
+            const other = forWhom(parsed, row);
+            if (other) { await sb.store.setTipSourceStatus(row.id, 'setup', other); return; }
             await sb.ingest.tipForSource({ id: row.id, profileId: row.profileId, source }, payloadOf(parsed, req));
         } catch (err) {
             logger.error(`${LOG} ${source} hook failed`, { error: err?.message });
@@ -159,6 +165,15 @@ export function createHooksRouter({ getSb = getStreamBot, limits = {} } = {}) {
     router.post('/stream/bot/tips/shopify/:key', tipLimiter, noStore, tipRaw, (req, res) => tipHook(req, res, 'shopify',
         (secret, body, r) => shopifySignatureOk(secret, body, r.get('x-shopify-hmac-sha256')),
         (parsed, r) => ({ topic: String(r.get('x-shopify-topic') || ''), order: parsed })));
+    router.post('/stream/bot/tips/throne/:key', tipLimiter, noStore, tipRaw, (req, res) => tipHook(req, res, 'throne',
+        (secret, body, r) => !throneProblem(body, r.headers), (parsed) => parsed,
+        // Throne's signature is the same for every account. Without this, whoever once saw the address (on stream, for example) could send
+        // their own gifts and messages to it.
+        (parsed, row) => {
+            const mine = row.ref.split('/')[1] || '';
+            const theirs = String(parsed?.data?.creator_username || '').toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 60);
+            return theirs === mine ? null : `A gift for throne.com/${theirs || '?'} arrived here and was left out: this address is for throne.com/${mine}. Is that name wrong? Then remove Throne and add it again.`;
+        }));
 
     return router;
 }

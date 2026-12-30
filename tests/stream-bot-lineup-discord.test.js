@@ -356,11 +356,11 @@ test('buttons: Join opens a note form when notes are asked for; the form joins w
     const [kind, modal] = j.calls[0];
     assert.equal(kind, 'showModal');
     assert.equal(modal.custom_id, PANEL_BUTTONS.modal);
-    const input = modal.components[0].components[0];
+    const { label, component: input } = modal.components[0];
     assert.equal(input.custom_id, 'note');
     assert.equal(input.required, true);
     assert.equal(input.max_length, 80);
-    assert.ok(input.label.length <= 45 && modal.title.length <= 45);
+    assert.ok(label.length <= 45 && modal.title.length <= 45);
     assert.equal((await h.state()).list.length, 0, 'nothing happens until the form is sent');
     const f = inter(PANEL_BUTTONS.modal, { note: 'MapleIGN' });
     assert.equal(await h.ld.onModal(f), true);

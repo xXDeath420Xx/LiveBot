@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleMyLanguage, handleOptOut, handleOptIn } from '../commands/tools/tools-translate-prefs.js';
+import { handleMyLanguage, handleOptOut, handleOptIn } from '../commands/tools/tools-translate-prefs-handler.js';
 
 function fake(lang) {
     const replies = [];
@@ -53,7 +53,7 @@ test('opt-out stores true', async () => {
     const i = fake();
     await handleOptOut(i, { setUserOptOut: async (...a) => calls.push(a) });
     assert.deepEqual(calls, [['u1', true]]);
-    assert.equal(i.replies[0].content, "Your messages won't be translated any more, and translations of your speech won't be read aloud.");
+    assert.equal(i.replies[0].content, "Your messages won't be translated any more, and translations of your speech won't be read aloud. The chat reader goes on: `/voice privacy opt-out` stops that.");
     assert.equal(i.replies[0].ephemeral, true);
     assert.deepEqual(i.replies[0].allowedMentions, NO_MENTIONS);
 });

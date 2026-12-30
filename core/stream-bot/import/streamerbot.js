@@ -12,8 +12,8 @@
  * timers … } }); plain gzip and plain JSON are accepted too.
  *
  * Sub-action and trigger types are numbers. Triggers use Streamer.bot's EventType values (read from
- * Streamer.bot.Common.dll); sub-action numbers are not published, so only the ones identified from real files are
- * mapped (by number and by their fields), and any other number is reported as not supported with that number.
+ * Streamer.bot.Common.dll). Sub-actions are told apart by the names in streamerbot-types.js: the ones below and in
+ * streamerbot-steps.js become steps, and any other one is reported with its name and number.
  *
  *   decodeImportString(text) → object (throws ImportError)
  *   parseStreamerbot({ files?: Map<path, Buffer>, exported?: object, wantViewers?: boolean }) → bundle
@@ -24,15 +24,17 @@ import zlib from 'node:zlib';
 import { stripSecrets } from './secrets.js';
 import { translateStreamerbot, slugKey } from './variables.js';
 import { ImportError } from './zip.js';
-import { sbSubActionName } from './streamerbot-types.js';
+import { sbSubActionName, sbStepLabel } from './streamerbot-types.js';
+import { SB_STEPS, argName } from './streamerbot-steps.js';
 import { sbLumia } from './lights.js';
+import { urlProblem } from '../safe-fill.js';
 
 /** Streamer.bot EventType → stream bot trigger type (null: no equivalent; the gap key says why). */
 export const SB_TRIGGERS = Object.freeze({
     101: ['TwitchFollow', 'follow'], 102: ['TwitchCheer', 'cheer'], 103: ['TwitchSub', 'sub'], 104: ['TwitchReSub', 'resub'],
     105: ['TwitchGiftSub', 'gift_sub'], 106: ['TwitchGiftBomb', 'gift_sub'], 107: ['TwitchRaid', 'raid'],
     108: ['TwitchHypeTrainStart', 'hype_train.begin'], 109: ['TwitchHypeTrainUpdate', 'hype_train.progress'], 110: ['TwitchHypeTrainLevelUp', 'hype_train.progress'],
-    111: ['TwitchHypeTrainEnd', 'hype_train.end'], 112: ['TwitchRewardRedemption', 'redemption'], 120: ['TwitchFirstWord', null, 'trigger.first_words'],
+    111: ['TwitchHypeTrainEnd', 'hype_train.end'], 112: ['TwitchRewardRedemption', 'redemption'], 120: ['TwitchFirstWord', 'chat.arrived'],
     125: ['TwitchPollCreated', 'poll.begin'], 126: ['TwitchPollUpdated', 'poll.progress'], 127: ['TwitchPollCompleted', 'poll.end'],
     128: ['TwitchPredictionCreated', 'prediction.begin'], 129: ['TwitchPredictionUpdated', 'prediction.progress'], 130: ['TwitchPredictionCompleted', 'prediction.end'],
     132: ['TwitchPredictionLocked', 'prediction.lock'], 133: ['TwitchChatMessage', 'chat'], 139: ['TwitchAdRun', 'ad_break'],
@@ -46,7 +48,17 @@ export const SB_TRIGGERS = Object.freeze({
     14007: ['ObsRecordingStarted', 'obs.recording_started'], 14008: ['ObsRecordingStopped', 'obs.recording_stopped'],
     35010: ['KickChatMessage', 'chat'], 35011: ['KickFollow', 'follow'], 35012: ['KickStreamOnline', 'stream.online'], 35013: ['KickStreamOffline', 'stream.offline'],
     35014: ['KickSubscription', 'sub'], 35016: ['KickGiftSubscription', 'gift_sub'], 35017: ['KickMassGiftSubscription', 'gift_sub'],
-    35008: ['KickFirstWords', null, 'trigger.first_words'],
+    35008: ['KickFirstWords', 'chat.arrived'], 35015: ['KickResubscription', 'resub'], 35018: ['KickUserTimedOut', 'mod.timeout'], 35019: ['KickUserBanned', 'mod.ban'],
+    35020: ['KickChannelUpdate', 'stream.updated'], 35025: ['KickKicksGifted', 'kicks.gifted'],
+    // Twitch triggers with the same thing here (core/stream-bot/control and extras).
+    118: ['TwitchStreamUpdate', 'stream.updated'], 119: ['TwitchWhisper', 'whisper'], 135: ['TwitchChatMessageDeleted', 'mod.delete'], 136: ['TwitchUserTimedOut', 'mod.timeout'],
+    137: ['TwitchUserBanned', 'mod.ban'], 138: ['TwitchAnnouncement', 'chat.announcement'], 141: ['TwitchCharityDonation', 'charity'], 142: ['TwitchCharityCompleted', 'charity.stop'],
+    144: ['TwitchShoutoutCreated', 'shoutout.sent'], 146: ['TwitchCharityStarted', 'charity.start'], 147: ['TwitchCharityProgress', 'charity.progress'], 148: ['TwitchGoalBegin', 'goal.begin'],
+    149: ['TwitchGoalProgress', 'goal.progress'], 150: ['TwitchGoalEnd', 'goal.end'], 156: ['TwitchShoutoutReceived', 'shoutout.received'], 157: ['TwitchChatCleared', 'mod.clear'],
+    159: ['TwitchRaidSend', 'raid.sent'], 160: ['TwitchRaidCancelled', 'raid.cancelled'], 162: ['TwitchPyramidSuccess', 'chat.pyramid'], 163: ['TwitchPyramidBroken', 'chat.pyramid_broken'],
+    191: ['TwitchUserUnbanned', 'mod.unban'], 463: ['TwitchAutoModMessageHeld', 'automod.held'], 467: ['TwitchWarnedUser', 'mod.warning'], 472: ['TwitchWatchStreak', 'watch_streak'],
+    474: ['TwitchSharedChatSessionBegin', 'shared_chat.begin'], 475: ['TwitchSharedChatSessionUpdate', 'shared_chat.update'], 476: ['TwitchSharedChatSessionEnd', 'shared_chat.end'],
+    477: ['TwitchPrimePaidUpgrade', 'sub.upgrade'], 478: ['TwitchPayItForward', 'sub.pay_forward'], 479: ['TwitchGiftPaidUpgrade', 'sub.upgrade'], 480: ['TwitchBitsBadgeTier', 'bits.badge'],
     // YouTube Live (H-741). EventType values read from Streamer.bot.Common.dll 1.0.7 (metadata tables) on 2026-11-20. Super Chats,
     // Super Stickers and Jewels are tips; new members, milestones and gifted memberships are memberships (YT_KIND tells them apart).
     4001: ['YouTubeBroadcastStarted', 'stream.online'], 4002: ['YouTubeBroadcastEnded', 'stream.offline'], 4003: ['YouTubeMessage', 'chat'],
@@ -55,7 +67,7 @@ export const SB_TRIGGERS = Object.freeze({
     4010: ['YouTubeNewSponsorOnlyStarted', null, 'trigger.youtube_other'], 4011: ['YouTubeNewSponsorOnlyEnded', null, 'trigger.youtube_other'],
     4012: ['YouTubeStatisticsUpdated', null, 'trigger.youtube_other'], 4013: ['YouTubeBroadcastUpdated', null, 'trigger.youtube_other'],
     4014: ['YouTubeMembershipGift', 'gift_sub'], 4015: ['YouTubeGiftMembershipReceived', 'membership'], 4016: ['YouTubeFirstWords', 'chat'],
-    4017: ['YouTubePresentViewers', null, 'trigger.youtube_other'], 4018: ['YouTubeNewSubscriber', null, 'trigger.youtube_other'],
+    4017: ['YouTubePresentViewers', null, 'trigger.youtube_other'], 4018: ['YouTubeNewSubscriber', 'follow'],
     4019: ['YouTubeBroadcastMonitoringStarted', null, 'trigger.youtube_other'], 4020: ['YouTubeBroadcastMonitoringEnded', null, 'trigger.youtube_other'],
     4021: ['YouTubeBroadcastAdded', null, 'trigger.youtube_other'], 4022: ['YouTubeBroadcastRemoved', null, 'trigger.youtube_other'],
     4023: ['YouTubeSevenTVEmoteAdded', null, 'trigger.youtube_other'], 4024: ['YouTubeSevenTVEmoteRemoved', null, 'trigger.youtube_other'],
@@ -128,8 +140,12 @@ export function dataRoot(files) {
 
 // ── sub-actions ─────────────────────────────────────────────────────────────────────────────
 
-/** Convert a sub-action list. Returns { actions, gaps, notes, vars, media, comments }. */
+/**
+ * Convert a sub-action list. Returns { actions, gaps, notes, vars, media, comments }. ctx is this action's own: args (what its
+ * %arguments% are called here, filled in as the steps set them) and the file's { timers, commands, queues, rewards, actions } by id.
+ */
 export function convertSubActions(subs, ctx = {}, depth = 0, randomPick = false) {
+    ctx.args ||= new Map();
     const out = { actions: [], gaps: [], notes: [], vars: [], media: [], comments: 0 };
     const tr = (t) => {
         const r = translateStreamerbot(t, ctx);
@@ -137,7 +153,6 @@ export function convertSubActions(subs, ctx = {}, depth = 0, randomPick = false)
         out.notes.push(...r.changes);
         return r.text;
     };
-    const gap = (key, type, extra = '') => out.gaps.push({ gap: key, detail: `Streamer.bot sub-action ${type}${extra}` });
     const ordered = list(subs).filter((s) => s && typeof s === 'object').sort((a, b) => num(a.index) - num(b.index));
     const branches = [];
     for (const s of ordered) {
@@ -159,13 +174,15 @@ export function convertSubActions(subs, ctx = {}, depth = 0, randomPick = false)
         //                         ObsReplayBufferSave 2 to ObsSetReplayBufferState. (Note: the opposite way round to streaming.)
         //   filter (35, 47)       0 On, 1 Off, 2 Toggle. CPH: ObsShowFilter passes 0, ObsHideFilter 1, ObsToggleFilter 2 to
         //                         ObsSetFilterState. Mapped only when the step names its source/scene and filter.
-        //   recording (45, 415)   not mapped: no recording step in the owner's file, and CPH's Start/StopRecording do not go
-        //                         through a numbered state, so there is nothing to read the numbers from. Reported as a gap.
+        //   recording (45, 415)   see streamerbot-steps.js.
         //   Streamer.bot 1.0.x has no virtual camera sub-action.
+        // Streamlabs Desktop steps (Slobs…) are the OBS steps with the same fields and numbers, so they are read as those.
         const name = sbSubActionName(type);
         const label = `${name} (${type})`;
-        const slobs = () => out.notes.push('A Streamlabs Desktop step became an OBS step with the same scene and source names (CertiFried Studio controls OBS)');
-        switch (name) {
+        const gap = (key, what, extra = '') => out.gaps.push({ gap: key, detail: `Streamer.bot sub-action ${what}${extra}`, what: sbStepLabel(type) });
+        const slobs = name.startsWith('Slobs') && name !== 'SlobsRaw';
+        const kind = !slobs ? name : name === 'SlobsSourceVisibility' ? 'ObsSourceVisbility' : name.replace(/^Slobs/, 'Obs');
+        switch (kind) {
             case 'Comment': out.comments++; break;
             case 'Message': { // Twitch: send message to channel
                 const text = tr(str(s.text, 2000));
@@ -195,19 +212,16 @@ export function convertSubActions(subs, ctx = {}, depth = 0, randomPick = false)
                 for (const g of r.gaps) gap(g.gap, label, ` (${g.what})`);
                 break;
             }
-            case 'ObsSetActiveScene': case 'SlobsSetActiveScene':
+            case 'ObsSetActiveScene':
                 if (s.sceneName) out.actions.push({ type: 'obs.scene', scene: str(s.sceneName, 200) });
-                if (name.startsWith('Slobs')) slobs();
                 break;
-            case 'ObsSourceVisbility': case 'SlobsSourceVisibility':
+            case 'ObsSourceVisbility':
                 if (!s.sourceName) break;
                 out.actions.push({ type: 'obs.source', scene: str(s.sceneName || '', 200), source: str(s.sourceName, 200), visible: STATE3(s.state, 'show', 'hide', 'toggle') });
-                if (name.startsWith('Slobs')) slobs();
                 break;
-            case 'ObsSourceMuteState': case 'SlobsSourceMuteState':
+            case 'ObsSourceMuteState':
                 if (!s.sourceName) break;
                 out.actions.push({ type: 'obs.mute', input: str(s.sourceName, 200), state: STATE3(s.state, 'mute', 'unmute', 'toggle') });
-                if (name.startsWith('Slobs')) slobs();
                 break;
             case 'ObsStreaming': {
                 const state = SB_STREAMING[Number(s.state)];
@@ -224,17 +238,20 @@ export function convertSubActions(subs, ctx = {}, depth = 0, randomPick = false)
                 break;
             }
             case 'ObsSourceFilterState': case 'ObsSceneFilterState': {
-                const source = name === 'ObsSceneFilterState' ? s.sceneName : s.sourceName;
+                const source = kind === 'ObsSceneFilterState' ? s.sceneName : s.sourceName;
                 const state = STATE3_STRICT(s.state, 'enable', 'disable', 'toggle');
                 if (typeof source === 'string' && source && typeof s.filterName === 'string' && s.filterName && state) {
                     out.actions.push({ type: 'obs.filter', source: str(source, 200), filter: str(s.filterName, 200), state });
                 } else gap('unknown.effect', label, fieldHint(s));
                 break;
             }
-            case 'ObsSetBrowserSourceUrl':
-                if (s.sourceName && s.url) out.actions.push({ type: 'obs.browser_url', source: str(s.sourceName, 200), url: tr(str(s.url, 2000)) });
-                else gap('unknown.effect', label, fieldHint(s));
+            case 'ObsSetBrowserSourceUrl': {
+                if (!s.sourceName || !s.url) { gap('unknown.effect', label, fieldHint(s)); break; }
+                const url = tr(str(s.url, 2000));
+                if (urlProblem(url)) gap('obs.browser_url', label);
+                else out.actions.push({ type: 'obs.browser_url', source: str(s.sourceName, 200), url });
                 break;
+            }
             case 'ObsSetGdiText':
                 if (s.sourceName && typeof s.text === 'string') out.actions.push({ type: 'obs.text', source: str(s.sourceName, 200), text: tr(str(s.text, 2000)) });
                 else gap('unknown.effect', label, fieldHint(s));
@@ -247,15 +264,14 @@ export function convertSubActions(subs, ctx = {}, depth = 0, randomPick = false)
                 out.actions.push(...inner.actions);
                 break;
             }
-            case 'ExecuteCode': case 'ExecuteMethod': case 'RunExecutable': gap('code', label); break;
+            case 'ExecuteCode': case 'ExecuteMethod': gap('code', label); break;
             case 'SetArgument': {
-                const argName = String(s.variableName ?? '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
-                if (argName) { out.actions.push({ type: 'args.set', name: argName, value: tr(str(s.value ?? '', 2000)) }); out.notes.push(`Arguments are {args.${argName}} in later steps`); }
-                else gap('variable.argument', label);
+                const arg = argName(s.variableName);
+                if (!arg) { gap('variable.argument', label); break; }
+                out.actions.push({ type: 'args.set', name: arg, value: tr(str(s.value ?? '', 2000)) });
+                ctx.args.set(String(s.variableName).trim().toLowerCase(), `{args.${arg}}`);
                 break;
             }
-            case 'GlobalSet': case 'GlobalGet': gap('variable.argument', label); break;
-            case 'LogicIf': case 'LogicSwitch': case 'LogicWhile': gap('flow.conditional', label); break;
             // Phase 4 stream actions (design doc §7.3)
             case 'TwitchClearChatMessages': out.actions.push({ type: 'chat.clear' }); break;
             // YouTube Live (H-741): send a message (as the linked channel), ban or time out the viewer behind the event.
@@ -291,15 +307,25 @@ export function convertSubActions(subs, ctx = {}, depth = 0, randomPick = false)
                 out.actions.push({ type: 'stream.ad', length: [30, 60, 90, 120, 150, 180].reduce((a, b) => (Math.abs(b - n) < Math.abs(a - n) ? b : a), 30) });
                 break;
             }
-            case 'TwitchTimeoutUser': gap('mod.timeout', label); break;
             case 'TwitchSendShoutout': {
                 const target = tr(str(s.userLogin ?? s.targetUser ?? s.userName ?? s.user ?? '', 200));
                 if (target.trim()) out.actions.push({ type: 'stream.shoutout', platform: 'twitch', target }); else gap('unknown.effect', label, fieldHint(s));
                 break;
             }
             case 'PlaySoundFromFolder': gap('sound.folder', label); break;
-            default: gap(/speak|tts/i.test(name) ? 'tts.speak' : 'unknown.effect', label, fieldHint(s));
+            default: {
+                if (!SB_STEPS[kind]) { gap(/speak|tts/i.test(name) ? 'tts.speak' : 'unknown.effect', label, fieldHint(s)); break; }
+                SB_STEPS[kind](s, {
+                    ctx, depth, text: (v, max = 500) => tr(str(v, max)),
+                    push: (step) => out.actions.push(step), note: (t) => out.notes.push(t), media: (m) => out.media.push(m), gap: (key, extra) => gap(key, label, extra || fieldHint(s)),
+                    clean(v) { const r = translateStreamerbot(v, ctx); if (r.unsupported.length) return null; out.notes.push(...r.changes); return r.text; },
+                    arg(n, token = null) { const a = argName(n); if (a) ctx.args.set(String(n).trim().toLowerCase(), token || `{args.${a}}`); return a; },
+                    checkArg() { ctx.checks = (ctx.checks || 0) + 1; return ctx.checks > 1 ? `check_${ctx.checks}` : 'check'; },
+                    steps(nested, random = false) { const inner = convertSubActions(nested, ctx, depth + 1, random); merge(out, inner); return inner.actions; },
+                });
+            }
         }
+        if (slobs && out.actions.length > before) out.notes.push('A Streamlabs Desktop step became an OBS step with the same scene and source names (CertiFried Studio controls OBS)');
         if (randomPick && out.actions.length > before) branches.push({ weight: num(s.weight, 0) > 0 ? num(s.weight) : 1, actions: out.actions.splice(before) });
     }
     if (randomPick) {
@@ -359,16 +385,38 @@ export function parseStreamerbot({ files = null, exported = null, wantViewers = 
     const timerById = new Map(timers.map((t) => [String(t.id), t]));
     const usedCommands = new Set();
     const usedTimers = new Set();
+    const rw = data ? null : clean(json(fm, 'twitch_rewards.json'));
+    const byId = (rows) => new Map(rows.filter((x) => x?.id != null).map((x) => [String(x.id), x]));
+    const queues = byId(data ? list(data.queues) : list(actionsFile?.queues));
+    // What the steps point at by id, which actions other actions run, and the global variables the file uses (their ~name~ in a text).
+    const runByOthers = new Set();
+    const globals = new Set();
+    (function look(subs) {
+        for (const s of list(subs)) {
+            if (!s || typeof s !== 'object') continue;
+            const name = sbSubActionName(num(s.type, -1));
+            if (name === 'Action' && s.enabled !== false) runByOthers.add(String(s.actionId));
+            if ((name === 'GlobalGet' || name === 'GlobalSet') && slugKey(s.variableName)) globals.add(slugKey(s.variableName));
+            look(s.subActions);
+        }
+    })(actions.flatMap((a) => list(a?.subActions)));
+    const inFile = { timers: timerById, commands: cmdById, queues, globals, actions: byId(actions), rewards: byId(list(rw?.rewards).map((r) => ({ id: r?.id, title: str(r?.title || r?.name, 45) }))) };
 
     for (const a of actions) {
         if (!a || typeof a !== 'object') continue;
         const name = str(a.name || 'Action', 100);
-        const conv = convertSubActions(a.subActions, {}, 0, !!a.randomAction);
-        const base = { actions: conv.actions, gaps: [...conv.gaps], notes: [...new Set(conv.notes)], vars: [...new Set(conv.vars)] };
+        const conv = convertSubActions(a.subActions, { ...inFile, args: new Map() }, 0, !!a.randomAction);
+        // actionId: what a "Run another action" step points at (mapper.js links it to whatever this action became).
+        const base = { actions: conv.actions, gaps: [...conv.gaps], notes: [...new Set(conv.notes)], vars: [...new Set(conv.vars)], actionId: String(a.id) };
+        bundle.media.push(...conv.media.map((m) => ({ ...m, usedBy: name })));
+        const q = queues.get(String(a.queue));
+        const queue = q?.name ? { name: str(q.name, 40).replace(/[^\w .-]+/g, ' ').trim(), blocking: q.blocking === true } : null;
         const triggers = list(a.triggers).filter((t) => t && t.enabled !== false);
         if (!triggers.length) {
-            bundle.automations.push({ sourceId: String(a.id), kind: 'action', name, enabled: a.enabled !== false, trigger: null, group: str(a.group, 60), ...base,
-                notes: [...base.notes, 'It has no trigger in Streamer.bot (it is run by other actions or by hand)'] });
+            const called = runByOthers.has(String(a.id));
+            bundle.automations.push({ sourceId: String(a.id), kind: 'action', name, enabled: a.enabled !== false, trigger: called ? { type: 'webhook.in', config: {}, conditions: [] } : null, group: str(a.group, 60), ...base,
+                notes: [...base.notes, called ? 'Other actions run it, so it became an automation of its own. Its trigger is a private web address nobody has: only "Run another automation" starts it, or you by hand'
+                    : 'It has no trigger in Streamer.bot (it is run by hand)'] });
             continue;
         }
         for (const t of triggers) {
@@ -391,6 +439,7 @@ export function parseStreamerbot({ files = null, exported = null, wantViewers = 
                 continue;
             }
             const trig = triggerOf(code, { ...t, _actionName: name }, sttCommands);
+            if (trig.trigger && queue?.name) trig.trigger.config.queue = queue;
             if (!trig.trigger) {
                 bundle.dropped.push({ category: 'automations', name, reason: `${sbTriggerName(code)} has no CertiFried trigger`, gap: trig.gap || 'trigger.other', detail: sbTriggerName(code) });
                 continue;
@@ -413,7 +462,6 @@ export function parseStreamerbot({ files = null, exported = null, wantViewers = 
     }
 
     // channel point rewards (definitions) and automatic rewards
-    const rw = data ? null : clean(json(fm, 'twitch_rewards.json'));
     for (const r of list(rw?.rewards)) {
         if (!r?.id) continue;
         bundle.rewards.push({
@@ -498,8 +546,6 @@ function commandEntry(c, a, base) {
     if (roles.includes('moderator') && !roles.includes('broadcaster')) roles.push('broadcaster');
     const notes = [...base.notes];
     if (list(c.permittedUsers).length) notes.push('The list of named users allowed to run it was not kept');
-    const gaps = [...base.gaps];
-    if (num(c.mode) === 1) gaps.push({ gap: 'command.regex_trigger', detail: 'Streamer.bot command in regex mode' });
     if (num(c.location) !== 0) notes.push('It matched anywhere in the message; here it matches the first word');
     // CommandSource flags (Streamer.bot.exe): Message 1 (Twitch chat), Whisper 2, BotWhisper 4, Resub 8,
     // TwitchSharedChat 16, YouTubeMessage 1024, KickMessage 2097152.
@@ -512,7 +558,7 @@ function commandEntry(c, a, base) {
         sourceId: String(c.id), name: str(triggers[0] || c.name, 100), triggers, regex: num(c.mode) === 1, anywhere: num(c.location) !== 0,
         enabled: c.enabled !== false && a.enabled !== false, cooldown: { global: num(c.globalCooldown), user: num(c.userCooldown) }, roles: [...new Set(roles)],
         platforms: platforms.length ? platforms : null, group: str(c.group || a.group, 60), actionName: str(a.name, 100),
-        actions: base.actions, gaps, notes, vars: base.vars, uses: null,
+        actions: base.actions, gaps: base.gaps, notes, vars: base.vars, uses: null, actionId: base.actionId,
         ...(restrictedTo.length ? { restricted: true, restrictedTo: restrictedTo.join(' and ') } : {}),
     };
 }
@@ -576,6 +622,8 @@ function triggerOf(code, t, stt) {
         if (t.sceneName) trigger.conditions.push({ type: 'metadata', path: 'scene', op: 'eq', value: str(t.sceneName, 200) });
     } else if (code === 102 && (num(t.min) || num(t.max))) {
         trigger.conditions.push({ type: 'amount', min: num(t.min) || null, max: num(t.max) || null });
+    } else if (code === 477 || code === 479) {
+        trigger.conditions.push({ type: 'metadata', path: 'from', op: 'eq', value: code === 477 ? 'prime' : 'gift' });
     }
     return { trigger, kind, gap, notes, rewardId };
 }

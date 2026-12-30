@@ -4,6 +4,8 @@ import pool from '../utils/db.js';
 import { getStreamEndDefaults } from './stream-end-defaults.js';
 import { buildExclusionSet, isExcluded, normaliseLogin } from './team-sync-exclusions.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
+import { everyone } from './all-members.js';
+import { linkedUserSql, linkInServer, serverLink, shareLinks } from './streamer-links.js';
 
 /** The guild as seen by the bot that serves it — server-log posts go through that bot. */
 function servedGuild(guildId) {
@@ -21,9 +23,8 @@ async function syncTwitchTeam(teamId, client = null) {
 
     let guildId = 'unknown';
     let connection;
-    // Every bot runs every team each hour (default bot first, then each custom bot). A change is
-    // applied by whichever run gets there first, so changes are posted by that run (through the
-    // serving bot's guild). Failures repeat on every run, so only the serving bot reports them.
+    // Run by the bot that serves the team's server (core/stream-checker.js), which is where changes and failures are posted.
+    // /admin teamsync team can run it from another server's bot: that run posts changes there too, but no failure.
     let logGuild = null;
     let isServingRun = false;
     let teamName = null;
@@ -228,7 +229,11 @@ async function syncTwitchTeam(teamId, client = null) {
             }
         }
 
-        // 4. Auto-link Discord IDs based on username match or Twitch connections
+        // A streamer this server follows on another team too: the new row has the same link.
+        await shareLinks(guildId, connection);
+
+        // 4. Auto-link Discord IDs based on username match. A guess, for this server only (core/streamer-links.js): it gives
+        // the live role here and nothing else.
         logger.info(`[TeamSync] Starting automatic Discord ID linking for team ${team.team_name}.`, { guildId, category: 'team-sync' });
 
         // Get all team members that don't have Discord IDs yet
@@ -236,7 +241,7 @@ async function syncTwitchTeam(teamId, client = null) {
             `SELECT s.streamer_id, s.username, s.platform
              FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
-             WHERE sub.team_subscription_id = ? AND s.discord_user_id IS NULL`,
+             WHERE sub.team_subscription_id = ? AND ${await linkedUserSql('sub', 's', connection)} IS NULL`,
             [teamId]
         );
 
@@ -245,15 +250,12 @@ async function syncTwitchTeam(teamId, client = null) {
         if (guild && unlinkdMembers.length > 0) {
             let autoLinkCount = 0;
 
-            // Only fetch members if we have unlinked members to process
-            // Use cached members first, only fetch if cache is empty
-            if (guild.members.cache.size < 10) {
-                await guild.members.fetch();
-            }
+            // The whole list, but only when there are unlinked members to match; one fetch is reused for a while.
+            const { members } = await everyone(guild, { freshMs: 10 * 60_000 });
 
             // Build a map of lowercase usernames to member IDs for quick lookup
             const memberMap = new Map();
-            for (const [id, member] of guild.members.cache) {
+            for (const [id, member] of members) {
                 memberMap.set(member.user.username.toLowerCase(), id);
             }
 
@@ -271,22 +273,21 @@ async function syncTwitchTeam(teamId, client = null) {
             }
 
             // Batch update all found Discord IDs
-            if (toUpdate.length > 0) {
-                for (const { streamerId, discordId, username } of toUpdate) {
-                    await connection.execute(
-                        'UPDATE streamers SET discord_user_id = ? WHERE streamer_id = ?',
-                        [discordId, streamerId]
-                    );
-                    autoLinkCount++;
-                }
+            const linked = [];
+            for (const u of toUpdate) {
+                // Not where staff took the member off.
+                if ((await linkInServer({ guildId, streamerId: u.streamerId, userId: u.discordId, source: 'name' }, connection)).ok) linked.push(u);
+            }
+            autoLinkCount = linked.length;
+            if (linked.length > 0) {
                 logger.info(`[TeamSync] Successfully auto-linked ${autoLinkCount} streamers to Discord users.`, { guildId, category: 'team-sync' });
                 void logFeatureEvent(() => (logGuild || guild), 'team-sync.linked', () => ({
                     title: '🔗 Team Accounts Linked',
                     description: `${autoLinkCount} streamer(s) on **${team.team_name}** were linked to the Discord member with the same username.`,
                     fields: [
                         ['Team', team.team_name],
-                        ['Linked', toUpdate.slice(0, 15).map(u => `${u.username} → <@${u.discordId}>`).join('\n')
-                            + (toUpdate.length > 15 ? `\n+${toUpdate.length - 15} more` : ''), false],
+                        ['Linked', linked.slice(0, 15).map(u => `${u.username} → <@${u.discordId}>`).join('\n')
+                            + (linked.length > 15 ? `\n+${linked.length - 15} more` : ''), false],
                     ],
                 }));
             }
@@ -294,8 +295,9 @@ async function syncTwitchTeam(teamId, client = null) {
 
         // 5. Aggressive Kick Account Linking (keep existing logic)
         logger.info(`[TeamSync] Starting aggressive Kick account linking for team ${team.team_name}.`, { guildId, category: 'team-sync' });
+        const linkedHere = await linkedUserSql('sub', 's', connection);
         const [currentTeamMembers] = await connection.execute(
-            `SELECT s.discord_user_id, s.username FROM subscriptions sub JOIN streamers s ON sub.streamer_id = s.streamer_id WHERE sub.team_subscription_id = ? AND s.platform = 'twitch' AND s.discord_user_id IS NOT NULL`,
+            `SELECT ${linkedHere} AS discord_user_id, s.username FROM subscriptions sub JOIN streamers s ON sub.streamer_id = s.streamer_id WHERE sub.team_subscription_id = ? AND s.platform = 'twitch' AND ${linkedHere} IS NOT NULL`,
             [teamId]
         );
 
@@ -307,11 +309,14 @@ async function syncTwitchTeam(teamId, client = null) {
             // blacklisted_users, which only governs roster membership.
             if (twitchMember.username.toLowerCase() === 'xxdeath420xx') continue;
 
-            const [result] = await connection.execute(
-                `UPDATE streamers SET discord_user_id = ? WHERE platform = 'kick' AND username = ? AND discord_user_id IS NULL AND username != 'death420'`,
-                [twitchMember.discord_user_id, twitchMember.username]
+            // Only a Kick channel this server follows itself, and only while nobody is linked to it here.
+            const [[kick]] = await connection.execute(
+                `SELECT s.streamer_id FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id
+                  WHERE sub.guild_id = ? AND s.platform = 'kick' AND s.username = ? AND s.username != 'death420' AND ${linkedHere} IS NULL LIMIT 1`,
+                [guildId, twitchMember.username]
             );
-            if (result.affectedRows > 0) {
+            if (!kick) continue;
+            if ((await linkInServer({ guildId, streamerId: kick.streamer_id, userId: twitchMember.discord_user_id, source: 'name' }, connection)).ok) {
                 linkCount++;
                 logger.info(`[TeamSync] Linked Kick account '${twitchMember.username}' to Discord user ${twitchMember.discord_user_id}.`, { guildId, category: 'team-sync' });
             }
@@ -321,7 +326,7 @@ async function syncTwitchTeam(teamId, client = null) {
         }
 
         logger.debug(`[TeamSync] Aggressive sync complete for ${team.team_name}.`, { guildId, category: 'team-sync' });
-        return { success: true, message: `Team sync complete.` };
+        return { success: true, message: `Team sync complete.`, added: validMembers.length, removed: usersToRemove.length };
 
     } catch (error) {
         logger.error(`[TeamSync] Error during team sync for ID ${teamId}:`, { error, guildId, category: 'team-sync'  });
@@ -436,6 +441,25 @@ async function addTeamExclusion({ guildId, login, platformUserId = null, discord
 }
 
 /**
+ * The same for a name as somebody typed it. Resolves the permanent Twitch id, so a later rename does not undo the
+ * exclusion; when Twitch does not answer, what streamers already knows, then the login itself.
+ * @returns {Promise<object>} addTeamExclusion's answer with { login, confirmed: Twitch or we know the account }
+ */
+async function excludeStreamer({ guildId, streamer, reason = null, addedBy = null, lookup = twitchApi.getTwitchUser }) {
+    const login = normaliseLogin(streamer);
+    if (!login) return { ok: false, error: 'That is not a valid Twitch username.' };
+    const twitchUser = await lookup(login).catch(() => null);
+    const [known] = await pool.execute(
+        `SELECT streamer_id, platform_user_id FROM streamers WHERE platform = 'twitch' AND LOWER(username) = ? LIMIT 1`,
+        [login]
+    );
+    const platformUserId = twitchUser?.id ? String(twitchUser.id) : known[0]?.platform_user_id || null;
+    const discordUserId = known.length ? (await serverLink(guildId, known[0].streamer_id)).userId : null;   // who this server says they are
+    const result = await addTeamExclusion({ guildId, login, platformUserId, discordUserId, reason, addedBy });
+    return { ...result, login, confirmed: !!platformUserId };
+}
+
+/**
  * Lift this server's exclusion. Global exclusions (guild_id NULL) are not removable from a
  * server. Returns { removed, globalOnly }. `liftedBy` (Discord id) is only for the server log.
  */
@@ -465,4 +489,4 @@ async function removeTeamExclusion(guildId, login, liftedBy = null) {
     return { removed: result.affectedRows, globalOnly };
 }
 
-export { syncTwitchTeam, listTeamExclusions, addTeamExclusion, removeTeamExclusion, releaseTeamSubscriptions };
+export { syncTwitchTeam, listTeamExclusions, addTeamExclusion, excludeStreamer, removeTeamExclusion, releaseTeamSubscriptions };

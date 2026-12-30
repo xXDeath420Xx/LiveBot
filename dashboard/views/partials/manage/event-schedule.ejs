@@ -1,13 +1,11 @@
 <%#
   Event schedule: member-submitted events drawn as a weekly timetable image in one channel
   (core/event-schedule-manager.js). Settings, the category list and the event list load from
-  /manage/:id/event-schedule; saves go to its /config and /category routes. Built on the
-  settings-row kit (cf-settings.css); lists are built with createElement; ids and field names are
-  unchanged.
+  /manage/:id/event-schedule; saves go to its /config, /category and /event routes, and the post is
+  drawn again right after. Built on the settings-row kit (cf-settings.css); lists and the form of an
+  event are built with createElement; ids and field names are unchanged.
 %>
 <%
-let esBotName = 'Bot', esBotAvatar = '';
-try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild.members.me.displayAvatarURL({ size: 64 }) || ''; } catch (e) { /* bot member not cached */ }
 %>
 <style>
     .es-category-row .cf-list-main { display: flex; align-items: center; gap: var(--cf-3); }
@@ -16,6 +14,9 @@ try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild
     .es-category-name { flex: 1; min-width: 0; font-weight: 500; color: var(--cf-text); }
     .es-event-when { flex: none; font-size: var(--cf-text-xs); color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
     #es-cat-color { width: 100%; min-height: 38px; padding: 4px; }
+    .cf-rows .es-event { flex-wrap: wrap; }
+    .es-event-form { flex: 1 0 100%; }
+    .es-event-form .cf-status-line { margin-right: auto; }
     [data-es-status="config"] { margin-right: auto; }
 </style>
 
@@ -24,7 +25,7 @@ try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild
         <div>
             <div class="page-section-title">
                 <i class="fas fa-calendar-alt"></i>
-                <span>Event schedule</span>
+                <h1><%= locals.pageTitle || 'Event schedule' %></h1>
             </div>
             <div class="page-section-subtitle">Posted as a weekly timetable image</div>
         </div>
@@ -34,7 +35,7 @@ try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="es-config-title">Timetable</h2>
-                <p class="cf-section-desc">Where the week's events are posted and how they are grouped. The post is kept up to date as events are added.</p>
+                <p class="cf-section-desc">Where the week's events are posted and how they are grouped. The post is drawn again when you save, and kept up to date as events are added.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -94,14 +95,7 @@ try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild
                         <textarea id="es-message" name="custom_message" class="form-control" rows="2" maxlength="2000" aria-describedby="es-message-desc"></textarea>
                     </div>
                 </div>
-                <div class="cf-row cf-row--stack">
-                    <div class="cf-row-text">
-                        <span class="cf-row-label">Preview</span>
-                    </div>
-                    <div class="cf-row-control">
-                        <div class="cf-mp-frame" data-es-preview></div>
-                    </div>
-                </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'timetable', form: '#es-config-form', later: true, scripts: false } }) %>
                 <div class="cf-section-foot">
                     <span class="cf-status-line" data-es-status="config" role="status" aria-live="polite"></span>
                     <button type="submit" class="btn btn-primary">Save</button>
@@ -152,6 +146,7 @@ try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild
             <div>
                 <h2 class="cf-section-title" id="es-events-title">Events <span class="cf-tab-count" data-es-count="ev"></span></h2>
                 <p class="cf-section-desc">Everything members have added with <code>/engage events add</code>. A member brings in their own Twitch schedule with <code>/engage events twitch-sync</code>, and runs it again to update it.</p>
+                <p class="cf-section-desc" id="es-tz-desc" hidden>Times are in <span data-es-zone></span>, the server's time zone. <a href="/manage/<%= guild.id %>?page=core">Change it in General settings</a>.</p>
             </div>
         </header>
         <div class="cf-rows" id="es-events">
@@ -161,8 +156,8 @@ try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
 <script>
-const ES_BOT = <%- (JSON.stringify({ name: esBotName, avatar: esBotAvatar }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 function esEl(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -180,31 +175,84 @@ function esStatus(key, text, tone) {
     n.textContent = text;
     n.className = 'cf-status-line' + (tone ? ' is-' + tone : '');
 }
+const ES_DOWS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function esFormatWhen(ev) {
-    if (ev.recurrence === 'weekly') {
-        const dows = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        return 'Weekly · ' + ((ev.recur_dow != null && dows[ev.recur_dow]) ? dows[ev.recur_dow] : 'every week');
-    }
-    if (ev.start_time) {
-        try { return new Date(ev.start_time).toLocaleString(); } catch { return String(ev.start_time); }
-    }
-    return 'No time set';
+    const f = ev.form;
+    const at = f.time || 'time not known yet';
+    if (f.weekly) return `Every ${ES_DOWS[f.dow] || 'week'}, ${at}`;
+    return f.date ? `${new Date(f.date + 'T00:00').toLocaleDateString()}, ${at}` : 'No time set';
 }
-function esDrawPreview() {
-    if (!window.CFMsgPreview) return;
-    const perUser = document.getElementById('es-mode').value === 'per_user';
-    const msg = document.getElementById('es-message').value.trim();
-    CFMsgPreview.render(document.querySelector('[data-es-preview]'), {
-        username: ES_BOT.name, avatarUrl: ES_BOT.avatar,
-        content: msg || (perUser ? "@member's event schedule" : ''),
-        attachments: [{ placeholder: (document.getElementById('es-title').value.trim() || 'Event Calendar') + ': this week’s timetable' }],
-    }, {});
+let esFieldCount = 0;
+function esField(label, control, value) {
+    const f = esEl('div', 'cf-field'), l = esEl('label', null, label);
+    control.id = l.htmlFor = 'es-ev-' + (++esFieldCount);
+    if (value != null) control.value = value;
+    f.append(l, control);
+    return f;
 }
-['es-mode', 'es-message', 'es-title'].forEach(id => {
-    document.getElementById(id).addEventListener('input', esDrawPreview);
-    document.getElementById(id).addEventListener('change', esDrawPreview);
-});
-
+function esInput(type, attrs) {
+    const i = esEl('input', 'form-control');
+    i.type = type;
+    for (const [k, v] of Object.entries(attrs || {})) i.setAttribute(k, v);
+    return i;
+}
+function esSelect(options) {
+    const s = esEl('select', 'form-select');
+    options.forEach(([value, text]) => s.appendChild(Object.assign(document.createElement('option'), { value: String(value), textContent: text })));
+    return s;
+}
+/** The form that changes one event, opened under its row. */
+function esEventForm(ev, cats, close) {
+    const f = ev.form;
+    const form = esEl('form', 'es-event-form');
+    const title = esInput('text', { maxlength: '120', required: '' }), emoji = esInput('text', { maxlength: '64', placeholder: 'Optional' });
+    const category = esSelect([['', 'None'], ...cats.map(c => [c.id, c.name])]), repeats = esSelect([['0', 'Once'], ['1', 'Every week']]);
+    const date = esInput('date'), dow = esSelect(ES_DOWS.map((d, i) => [i, d])), time = esInput('time'), minutes = esInput('number', { min: '1', max: '10080' });
+    const dateField = esField('Date', date, f.date || ''), dowField = esField('Day', dow, f.dow != null ? String(f.dow) : '0');
+    const fields = esEl('div', 'cf-fields');
+    fields.append(esField('Title', title, ev.title || ''), esField('Category', category, ev.category_id ? String(ev.category_id) : ''), esField('Emoji', emoji, ev.emoji || ''),
+        esField('Repeats', repeats, f.weekly ? '1' : '0'), dateField, dowField, esField('Time (empty: not known yet)', time, f.time), esField('Length in minutes', minutes, String(f.minutes)));
+    const sync = () => { dateField.hidden = repeats.value === '1'; dowField.hidden = repeats.value !== '1'; };
+    repeats.addEventListener('change', sync);
+    sync();
+    const foot = esEl('div', 'cf-section-foot'), status = esEl('span', 'cf-status-line');
+    status.setAttribute('role', 'status');
+    const cancel = esEl('button', 'btn btn-secondary', 'Cancel'), save = esEl('button', 'btn btn-primary', 'Save');
+    cancel.type = 'button';
+    save.type = 'submit';
+    cancel.addEventListener('click', close);
+    foot.append(status, cancel, save);
+    form.append(fields, foot);
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        save.disabled = true;
+        try {
+            const response = await fetch('/manage/<%= guild.id %>/event-schedule/event/' + Number(ev.id), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: title.value, emoji: emoji.value, category_id: category.value, weekly: repeats.value === '1', dow: dow.value, date: date.value, time: time.value, minutes: Number(minutes.value) })
+            });
+            const j = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(j.error || 'Could not save the event');
+            loadEventSchedule();
+        } catch (error) {
+            status.textContent = error.message;
+            status.className = 'cf-status-line is-bad';
+            save.disabled = false;
+        }
+    });
+    return form;
+}
+async function removeScheduledEvent(ev) {
+    if (!await CFDialog.ask(ev.title ? `Remove "${ev.title}" from the timetable?` : 'Remove this event from the timetable?', 'Remove it', ev.source === 'twitch' ? 'It comes back when the member syncs their Twitch schedule again.' : '')) return;
+    try {
+        const response = await fetch('/manage/<%= guild.id %>/event-schedule/event/' + Number(ev.id), { method: 'DELETE' });
+        if (!response.ok) throw new Error('Could not remove the event');
+        loadEventSchedule();
+    } catch (error) {
+        CFDialog.say(error.message, 'error');
+    }
+}
 async function loadEventSchedule() {
     try {
         const response = await fetch('/manage/<%= guild.id %>/event-schedule');
@@ -218,7 +266,7 @@ async function loadEventSchedule() {
             document.getElementById('es-title').value = data.config.title || '';
             document.getElementById('es-message').value = data.config.custom_message || '';
         }
-        esDrawPreview();
+        CFPostPreview.show(document.querySelector('[data-post-preview="timetable"]'));
 
         const catEl = document.getElementById('es-categories');
         const cats = data.categories || [];
@@ -247,6 +295,8 @@ async function loadEventSchedule() {
 
         const evEl = document.getElementById('es-events');
         const events = data.events || [];
+        document.querySelector('[data-es-zone]').textContent = String(data.timezone || 'UTC').replace(/_/g, ' ');
+        document.getElementById('es-tz-desc').hidden = false;
         document.querySelector('[data-es-count="ev"]').textContent = events.length ? String(events.length) : '';
         if (events.length) {
             const list = esEl('div', 'cf-list');
@@ -259,8 +309,28 @@ async function loadEventSchedule() {
                 if (!ev.username) { who.setAttribute('data-user-id', ev.user_id); who.setAttribute('data-user-plain', ''); }
                 meta.appendChild(who);
                 if (ev.category_name) meta.appendChild(esEl('span', null, ev.category_name));
+                if (ev.source === 'twitch') meta.appendChild(esEl('span', null, 'From Twitch'));
                 main.appendChild(meta);
-                row.append(main, esEl('div', 'es-event-when', esFormatWhen(ev)));
+                const actions = esEl('div', 'cf-list-actions');
+                if (ev.source !== 'twitch') {
+                    const edit = esEl('button', 'btn btn-secondary btn-sm', 'Edit');
+                    edit.type = 'button';
+                    edit.setAttribute('aria-label', 'Edit ' + (ev.title || 'event'));
+                    edit.addEventListener('click', () => {
+                        const open = row.querySelector('.es-event-form');
+                        if (open) return open.remove();
+                        const form = esEventForm(ev, cats, () => { form.remove(); edit.focus(); });
+                        row.appendChild(form);
+                        form.querySelector('input').focus();
+                    });
+                    actions.appendChild(edit);
+                }
+                const del = esEl('button', 'btn btn-danger btn-sm', 'Remove');
+                del.type = 'button';
+                del.setAttribute('aria-label', 'Remove ' + (ev.title || 'event'));
+                del.addEventListener('click', () => removeScheduledEvent(ev));
+                actions.appendChild(del);
+                row.append(main, esEl('div', 'es-event-when', esFormatWhen(ev)), actions);
                 list.appendChild(row);
             });
             evEl.replaceChildren(list);
@@ -325,13 +395,13 @@ async function addEventScheduleCategory(event) {
 }
 
 async function deleteEventScheduleCategory(id, name) {
-    if (!confirm(`Delete the category "${name}"?`)) return;
+    if (!await CFDialog.ask(`Delete the category "${name}"?`, 'Delete the category')) return;
     try {
         const response = await fetch('/manage/<%= guild.id %>/event-schedule/category/' + id, { method: 'DELETE' });
         if (!response.ok) throw new Error('Could not delete the category');
         loadEventSchedule();
     } catch (error) {
-        alert(error.message);
+        CFDialog.say(error.message, 'error');
     }
 }
 

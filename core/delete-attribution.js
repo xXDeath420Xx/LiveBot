@@ -172,7 +172,7 @@ export function botIdFromAuthorization(header) {
 
 const FEATURE_DIRS = ['core/', 'events/', 'commands/', 'jobs/', 'handlers/', 'interactions/', 'dashboard/', 'services/'];
 // The hook itself and the plumbing every delete passes through say nothing about the feature.
-const SKIP_FILES = new Set(['core/rest-delete-hook.js', 'core/delete-attribution.js', 'core/bot-bridge/raw.js', 'core/bot-bridge/shadow.js']);
+const SKIP_FILES = new Set(['core/rest-delete-hook.js', 'core/delete-attribution.js', 'core/action-notes.js', 'core/bot-bridge/raw.js', 'core/bot-bridge/shadow.js']);
 
 /** Friendly names for the files that delete most; anything else is named after its file. */
 const LABELS = {
@@ -271,7 +271,7 @@ export function captureStack() {
 export const KEY_PREFIX = 'cf:msgdel:';
 export const RECORD_TTL_MS = 15 * 60_000;
 
-function withTimeout(promise, ms) {
+export function withTimeout(promise, ms) {
     let t;
     return Promise.race([
         promise,
@@ -310,6 +310,7 @@ export function createDeleteStore({ getRedis = async () => null, ttlMs = RECORD_
             k: rec.kind || 'single', c: rec.channelId || null, b: rec.botId || null, w: rec.webhookId || null,
             l: rec.feature?.label || null, f: rec.feature?.file || null, n: rec.feature?.fn || null,
             r: rec.reason ? String(rec.reason).slice(0, 300) : null, t: rec.at || now(), x: ids.length,
+            ...(rec.forId ? { q: String(rec.forId) } : {}),
             ...(rec.interactionId ? { i: String(rec.interactionId) } : {}),
             ...(rec.original ? { o: 1 } : {}),
         };
@@ -548,7 +549,7 @@ export function whyNotStored({ messageId, now = Date.now(), botJoinedAt = null, 
 
 /**
  * The "Deleted by" line.
- * @param {null|{ source: string, byTag?: string|null, byId?: string|null, label?: string|null, file?: string|null, reason?: string|null, uncertain?: boolean, why?: string|null }} a
+ * @param {null|{ source: string, byTag?: string|null, byId?: string|null, label?: string|null, file?: string|null, reason?: string|null, forId?: string|null, byBot?: boolean, uncertain?: boolean, why?: string|null }} a
  */
 export function describeDeleter(a) {
     if (!a) return 'Unknown';
@@ -558,10 +559,10 @@ export function describeDeleter(a) {
         case 'bot': {
             const short = a.file ? a.file.replace(/^.*\//, '').replace(/\.js$/, '') : null;
             const feature = a.label ? (short ? `${a.label} — ${short}` : a.label) : null;
-            return `${who || 'a CertiFried bot'}${feature ? ` (${feature})` : ''}${reason}`;
+            return `${who || 'a CertiFried bot'}${feature ? ` (${feature})` : ''}${a.forId ? `, for <@${a.forId}>` : ''}${reason}`;
         }
         case 'moderator':
-            return `${who || 'a moderator'}${a.byId && a.byTag ? ` (${a.byId})` : ''}${a.uncertain ? ' (most likely; from an earlier audit-log entry)' : ''}${reason}`;
+            return `${who || 'a moderator'}${a.byId && a.byTag ? ` (${a.byId})` : ''}${a.byBot ? ' · bot' : ''}${a.uncertain ? ' (most likely; from an earlier audit-log entry)' : ''}${reason}`;
         case 'author':
             return a.why ? `The author (self-delete; ${a.why})` : 'The author (self-delete)';
         default:

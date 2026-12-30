@@ -1,22 +1,18 @@
 <%#
-  Channel bot commands, shared by the Kick page (views/kick/channel-commands.ejs) and the Twitch page
-  (views/stream-bot/channel-commands.ejs): built-in commands, your own commands, auto-responders and, where the
-  platform has them, timers. The page around it supplies the frame, the heading and the master switch, and loads
-  /js/kick-dashboard.js (window.KickDash) before this partial.
-  Locals: channel { id, channel_id, channel_name, features_enabled }, commands, channelCommands, customCommands,
-  apiBase (e.g. /kick/api/channel/<id>), showTimers (default true), timersNote (shown instead of the timers section).
+  Channel bot commands on the Kick page (views/kick/channel-commands.ejs): built-in commands, your own commands, keyword replies
+  (responders.ejs) and timers. The page around it supplies the frame, the heading and the master switch, and loads
+  /js/kick-dashboard.js (window.KickDash) before this partial. The stream bot has all of this on Studio Web > Commands.
+  Locals: channel { id, channel_id, channel_name, features_enabled }, commands (each as the bot treats it on this channel:
+  services/certifried-bot/command-state.js builtinList), customCommands, apiBase (e.g. /kick/api/channel/<id>).
 %>
 <%
-  var ov = {};
-  channelCommands.forEach(function (c) { ov[c.command_key] = c; });
+  // Who may use a command: the same three choices for the built-in ones and your own.
+  var _who = [['everyone', 'Everyone'], ['mods', 'Moderators and you'], ['me', 'Only you']];
+  var whoOf = function (c) { return c.broadcasterOnly ? 'me' : c.modOnly ? 'mods' : 'everyone'; };
   // Master-switch state: chat commands are opt-in (off unless explicitly true).
   var _feats = {};
   try { _feats = channel.features_enabled ? (typeof channel.features_enabled === 'string' ? JSON.parse(channel.features_enabled) : channel.features_enabled) : {}; } catch (e) { _feats = {}; }
   var commandsOn = !!(_feats && _feats.commands === true);
-  var aliasesOf = function (o) {
-    if (!o || !o.custom_aliases) return '';
-    try { var a = typeof o.custom_aliases === 'string' ? JSON.parse(o.custom_aliases) : o.custom_aliases; return Array.isArray(a) ? a.join(', ') : ''; } catch (e) { return ''; }
-  };
   var cid = channel.channel_id;
   var customData = customCommands.map(function (cc) { return { id: cc.id, response: cc.response || '', cooldown: cc.cooldown, mod_only: cc.mod_only === 1, is_enabled: cc.is_enabled !== 0 }; });
 %>
@@ -24,7 +20,7 @@
 
   <dl class="cf-kpis">
     <div class="cf-kpi"><dt>Built-in commands</dt><dd><%= commands.length %></dd></div>
-    <div class="cf-kpi"><dt>Customized</dt><dd><%= channelCommands.length %></dd></div>
+    <div class="cf-kpi"><dt>Customized</dt><dd><%= commands.filter(function (c) { return c.changed; }).length %></dd></div>
     <div class="cf-kpi"><dt>Your commands</dt><dd><%= customCommands.length %></dd></div>
   </dl>
 
@@ -33,7 +29,7 @@
     <header class="cf-section-head">
       <div>
         <h2 class="cf-section-title">Built-in commands <span class="muted">(<%= commands.length %>)</span></h2>
-        <p class="cf-section-desc">Turn each one on or off, or open it to change its aliases, cooldown and reply.</p>
+        <p class="cf-section-desc">Turn each one on or off, or open it to change its aliases, its cooldown and who can use it. The ready-made ones also take your own reply. A game's commands are listed here once that game is on.</p>
       </div>
       <% if (commands.length > 15) { %>
         <div class="cf-section-actions"><input type="search" id="cmd-search" class="kick-search" placeholder="Search commands" aria-label="Search built-in commands"></div>
@@ -43,38 +39,41 @@
       <% if (!commands.length) { %>
         <div class="cf-state cf-state--compact"><p class="cf-state-text">No built-in commands are available.</p></div>
       <% } %>
-      <% commands.forEach(function (cmd) {
-           var o = ov[cmd.command_key] || {};
-           var enabled = o.is_enabled === undefined ? true : o.is_enabled === 1;
-           var hasOverride = ov[cmd.command_key] !== undefined;
-           var k = cmd.command_key; %>
-        <div class="cmd" data-key="<%= k %>" data-search="<%= (k + ' ' + (cmd.description || '') + ' ' + (cmd.category || '')).toLowerCase() %>">
+      <% commands.forEach(function (cmd) { var k = cmd.key; %>
+        <div class="cmd" data-key="<%= k %>" data-search="<%= [cmd.name, k, cmd.description, cmd.category].concat(cmd.aliases).join(' ').toLowerCase() %>">
           <div class="cf-row cf-row--switch">
             <div class="cf-row-text">
-              <label class="cf-row-label" for="cmd-on-<%= k %>"><code>!<%= k %></code>
-                <% if (hasOverride) { %><span class="pill warn">Customized</span><% } %></label>
-              <p class="cf-row-desc"><%= cmd.description || cmd.category || '' %></p>
+              <label class="cf-row-label" for="cmd-on-<%= k %>"><code>!<%= cmd.name %></code>
+                <% if (cmd.changed) { %><span class="pill warn">Customized</span><% } %></label>
+              <p class="cf-row-desc"><%= cmd.description %><%= cmd.name !== k ? ' You renamed it from !' + k + '.' : '' %></p>
             </div>
             <div class="cf-row-control">
-              <input type="checkbox" role="switch" class="cf-switch cmd-enabled" id="cmd-on-<%= k %>" data-key="<%= k %>" <%= enabled ? 'checked' : '' %>>
+              <input type="checkbox" role="switch" class="cf-switch cmd-enabled" id="cmd-on-<%= k %>" data-key="<%= k %>" <%= cmd.on ? 'checked' : '' %>>
             </div>
           </div>
           <details class="kick-cmd-more">
-            <summary>Customize <code>!<%= k %></code></summary>
+            <summary>Customize <code>!<%= cmd.name %></code></summary>
             <div class="cf-row cf-row--stack">
               <div class="cf-fields">
                 <div class="cf-field">
                   <label for="cmd-al-<%= k %>">Aliases</label>
-                  <input class="cmd-aliases" id="cmd-al-<%= k %>" data-key="<%= k %>" maxlength="300" value="<%= aliasesOf(o) %>" placeholder="comma-separated">
+                  <input class="cmd-aliases" id="cmd-al-<%= k %>" data-key="<%= k %>" maxlength="300" value="<%= cmd.aliasBox.join(', ') %>" placeholder="comma-separated">
                 </div>
                 <div class="cf-field">
                   <label for="cmd-cd-<%= k %>">Cooldown (seconds)</label>
-                  <input class="cmd-cd" id="cmd-cd-<%= k %>" data-key="<%= k %>" type="number" min="0" max="3600" value="<%= o.cooldown_override != null ? o.cooldown_override : '' %>" placeholder="<%= cmd.cooldown_default != null ? cmd.cooldown_default : 'default' %>">
+                  <input class="cmd-cd" id="cmd-cd-<%= k %>" data-key="<%= k %>" type="number" min="0" max="3600" value="<%= cmd.cooldownSet != null ? cmd.cooldownSet : '' %>" placeholder="<%= cmd.cooldownDefault %>">
                 </div>
                 <div class="cf-field">
-                  <label class="cf-choice"><input type="checkbox" class="cmd-mod" data-key="<%= k %>" <%= o.mod_only === 1 ? 'checked' : '' %>> Mods only</label>
+                  <label for="cmd-who-<%= k %>">Who can use it</label>
+                  <select class="cmd-who" id="cmd-who-<%= k %>" data-key="<%= k %>"><% _who.forEach(function (w) { %><option value="<%= w[0] %>"<%= whoOf(cmd) === w[0] ? ' selected' : '' %>><%= w[1] %></option><% }) %></select>
                 </div>
               </div>
+              <% if (cmd.reply !== null) { %>
+              <div class="cf-field">
+                <label for="cmd-re-<%= k %>">Reply (empty uses the one shown)</label>
+                <textarea class="cmd-reply" id="cmd-re-<%= k %>" data-key="<%= k %>" rows="2" maxlength="500" placeholder="<%= cmd.defaultReply %>"><%= cmd.reply %></textarea>
+              </div>
+              <% } %>
               <div class="kick-inline">
                 <button type="button" class="btn btn-primary btn-sm cmd-save" data-key="<%= k %>">Save</button>
                 <span class="kick-status cmd-msg" data-key="<%= k %>" role="status" aria-live="polite"></span>
@@ -100,7 +99,7 @@
         <div class="cf-fields">
           <div class="cf-field"><label for="new-name">Name</label><input id="new-name" maxlength="50" placeholder="socials (no !)" pattern="[A-Za-z0-9_-]+"></div>
           <div class="cf-field"><label for="new-cd">Cooldown (seconds)</label><input id="new-cd" type="number" min="0" max="3600" value="5"></div>
-          <div class="cf-field"><label class="cf-choice"><input type="checkbox" id="new-mod"> Mods only</label></div>
+          <div class="cf-field"><label for="new-who">Who can use it</label><select id="new-who"><% _who.forEach(function (w) { %><option value="<%= w[0] %>"><%= w[1] %></option><% }) %></select></div>
         </div>
         <div class="cf-field">
           <label for="new-resp">Reply</label>
@@ -120,7 +119,7 @@
           <div class="cf-list-item" data-id="<%= cc.id %>">
             <div class="cf-list-main">
               <code>!<%= cc.command_name %></code>
-              <% if (cc.mod_only === 1) { %><span class="pill warn">Mods only</span><% } %>
+              <% if (cc.broadcaster_only === 1) { %><span class="pill warn">Only you</span><% } else if (cc.mod_only === 1) { %><span class="pill warn">Moderators and you</span><% } %>
               <div class="muted"><%= (cc.response || '').slice(0, 120) %><%= (cc.response || '').length > 120 ? '…' : '' %></div>
               <div class="muted">Used <%= cc.use_count || 0 %> times · <%= cc.cooldown || 0 %>s cooldown</div>
             </div>
@@ -134,65 +133,8 @@
     </div>
   </section>
 
-  <!-- Auto-responders -->
-  <section class="cf-section">
-    <header class="cf-section-head">
-      <div>
-        <h2 class="cf-section-title">Auto-responders <span class="muted" id="ar-count"></span></h2>
-        <p class="cf-section-desc">When a chat message matches a trigger, the bot replies. A phrase group fires on several phrases at once, and any responder can skip messages that contain a phrase you list under "Must not contain".</p>
-      </div>
-    </header>
-    <div class="cf-rows">
-      <div class="cf-row cf-row--stack">
-        <div class="cf-fields">
-          <div class="cf-field"><label for="ar-trigger">Trigger <span class="muted" id="ar-trigger-note"></span></label><input id="ar-trigger" maxlength="100" placeholder="discord"></div>
-          <div class="cf-field">
-            <label for="ar-match">Match</label>
-            <select id="ar-match">
-              <option value="contains">Contains</option>
-              <option value="exact">Exact message</option>
-              <option value="starts">Starts with</option>
-              <option value="word">Whole word</option>
-              <option value="groups">Phrase group (all of / any of)</option>
-            </select>
-          </div>
-          <div class="cf-field"><label for="ar-cd">Cooldown (seconds)</label><input id="ar-cd" type="number" min="0" max="3600" value="10"></div>
-        </div>
-        <div class="cf-fields" id="ar-group-fields" hidden>
-          <div class="cf-field"><label for="ar-all">All of these</label><input id="ar-all" maxlength="1500" placeholder="discord, link"><span class="cf-field-hint">Every phrase must be in the message.</span></div>
-          <div class="cf-field"><label for="ar-any">Any of these</label><input id="ar-any" maxlength="1500" placeholder="where, what, @questions"><span class="cf-field-hint">At least one. <code>@name</code> uses a phrase list below.</span></div>
-        </div>
-        <div class="cf-field">
-          <label for="ar-none">Must not contain</label>
-          <input id="ar-none" maxlength="1500" placeholder="unsubscribe, @spoilers">
-          <span class="cf-field-hint">Optional, for every match type: the bot stays quiet when the message has one of these.</span>
-        </div>
-        <div class="cf-field">
-          <label for="ar-resp">Reply</label>
-          <textarea id="ar-resp" rows="2" maxlength="500"></textarea>
-          <span class="cf-field-hint">Variables: <code>{{username}}</code>, <code>{{channel_name}}</code>.</span>
-        </div>
-      </div>
-      <div class="cf-section-foot">
-        <span id="ar-msg" class="kick-status cf-foot-note" role="status" aria-live="polite"></span>
-        <button type="button" id="ar-add" class="btn btn-primary btn-sm">Add auto-responder</button>
-      </div>
-      <div class="cf-list" id="ar-list"><div class="cf-list-item"><span class="muted">Loading…</span></div></div>
-      <div class="cf-row cf-row--stack">
-        <div class="cf-field">
-          <label for="ar-lists">Phrase lists</label>
-          <textarea id="ar-lists" rows="3" maxlength="12000" placeholder="questions: where, how do i, what is&#10;greetings: hi, hello, hey there"></textarea>
-          <span class="cf-field-hint">One list per line, <code>name: phrase, phrase</code>. Use a list in any phrase box as <code>@name</code>.</span>
-        </div>
-      </div>
-      <div class="cf-section-foot">
-        <span id="ar-lists-msg" class="kick-status cf-foot-note" role="status" aria-live="polite"></span>
-        <button type="button" id="ar-lists-save" class="btn btn-primary btn-sm">Save phrase lists</button>
-      </div>
-    </div>
-  </section>
+  <%- include('responders') %>
 
-  <% if (locals.showTimers !== false) { %>
   <!-- Timers -->
   <section class="cf-section">
     <header class="cf-section-head">
@@ -214,17 +156,14 @@
       </div>
       <div class="cf-section-foot">
         <span id="tm-status" class="kick-status cf-foot-note" role="status" aria-live="polite"></span>
+        <button type="button" id="tm-cancel" class="btn btn-secondary btn-sm" hidden>Cancel</button>
         <button type="button" id="tm-add" class="btn btn-primary btn-sm">Add timer</button>
       </div>
       <div class="cf-list" id="tm-list"><div class="cf-list-item"><span class="muted">Loading…</span></div></div>
     </div>
   </section>
-  <% } else if (locals.timersNote) { %>
-  <section class="cf-section">
-    <header class="cf-section-head"><div><h2 class="cf-section-title">Timers</h2><p class="cf-section-desc"><%= timersNote %></p></div></header>
-  </section>
-  <% } %>
 
+  <script src="/js/channel-responders.js"></script>
   <script>
   (function () {
     var K = window.KickDash;
@@ -243,12 +182,14 @@
       $('cmd-nomatch').hidden = shown > 0;
     });
 
+    // Said under a command's Customize form, which opens to show it.
+    function tell(k, text, tone) { var n = byKey('cmd-msg', k); K.status(n, text, tone); if (text) n.closest('details').open = true; }
     // Toggle a built-in command.
     document.querySelectorAll('.cmd-enabled').forEach(function (cb) {
       cb.addEventListener('change', async function () {
         cb.disabled = true;
-        try { await K.post(base + '/commands/' + encodeURIComponent(cb.dataset.key) + '/toggle', { enabled: cb.checked }); }
-        catch (e) { cb.checked = !cb.checked; K.status(byKey('cmd-msg', cb.dataset.key), e.message || 'Could not change the command.', 'bad'); }
+        try { tell(cb.dataset.key, ((await K.post(base + '/commands/' + encodeURIComponent(cb.dataset.key) + '/toggle', { enabled: cb.checked })).also || []).join(' ')); }
+        catch (e) { cb.checked = !cb.checked; tell(cb.dataset.key, e.message || 'Could not change the command.', 'bad'); }
         finally { cb.disabled = false; }
       });
     });
@@ -260,12 +201,11 @@
         var aliases = byKey('cmd-aliases', k).value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
         btn.disabled = true; K.status(out, 'Saving…');
         try {
-          await K.put(base + '/commands/' + encodeURIComponent(k), {
-            custom_aliases: aliases,
-            cooldown_override: byKey('cmd-cd', k).value || null,
-            mod_only: byKey('cmd-mod', k).checked
-          });
-          K.status(out, 'Saved.', 'ok');
+          var who = byKey('cmd-who', k).value, reply = byKey('cmd-reply', k);
+          var body = { custom_aliases: aliases, cooldown_override: byKey('cmd-cd', k).value, mod_only: who === 'mods', broadcaster_only: who === 'me' };
+          if (reply) body.custom_response = reply.value;   // only the ready-made commands have one
+          var saved = await K.put(base + '/commands/' + encodeURIComponent(k), body);
+          K.status(out, ['Saved.'].concat(saved.also || []).join(' '), 'ok');
         } catch (e) { K.status(out, e.message || 'Save failed.', 'bad'); }
         finally { btn.disabled = false; }
       });
@@ -276,13 +216,16 @@
       var btn = e.currentTarget, out = $('new-msg');
       btn.disabled = true; K.status(out, 'Adding…');
       try {
-        await K.post(base + '/custom', {
+        var added = await K.post(base + '/custom', {
           command_name: $('new-name').value.trim().replace(/^!/, ''),
           response: $('new-resp').value,
           cooldown: $('new-cd').value,
-          mod_only: $('new-mod').checked
+          mod_only: $('new-who').value === 'mods',
+          broadcaster_only: $('new-who').value === 'me'
         });
-        location.reload();
+        if (!(added.also || []).length) { location.reload(); return; }
+        K.status(out, 'Added. ' + added.also.join(' ') + ' Reload the page to see it in the list.', 'ok');
+        btn.disabled = false;
       } catch (err) { K.status(out, err.message || 'Add failed.', 'bad'); btn.disabled = false; }
     });
     var custom = {};
@@ -292,111 +235,31 @@
         var c = custom[sw.dataset.id];
         if (!c) return;
         sw.disabled = true;
-        try { await K.put(base + '/custom/' + encodeURIComponent(c.id), { response: c.response, cooldown: c.cooldown, mod_only: c.mod_only, is_enabled: sw.checked }); c.is_enabled = sw.checked; }
-        catch (err) { sw.checked = !sw.checked; alert(err.message || 'Could not change the command.'); }
+        try { var on = await K.put(base + '/custom/' + encodeURIComponent(c.id), { response: c.response, cooldown: c.cooldown, mod_only: c.mod_only, is_enabled: sw.checked }); c.is_enabled = sw.checked; K.status($('new-msg'), (on.also || []).join(' ')); }
+        catch (err) { sw.checked = !sw.checked; CFDialog.say(err.message || 'Could not change the command.', 'error'); }
         finally { sw.disabled = false; }
       });
     });
     document.querySelectorAll('.cc-del').forEach(function (btn) {
       btn.addEventListener('click', async function () {
-        if (!confirm('Delete this command?')) return;
+        if (!await CFDialog.ask('Delete this command?', 'Delete it')) return;
         btn.disabled = true;
         try { await K.del(base + '/custom/' + encodeURIComponent(btn.dataset.id), {}); location.reload(); }
-        catch (e) { alert(e.message || 'Delete failed.'); btn.disabled = false; }
+        catch (e) { CFDialog.say(e.message || 'It was not deleted. Try again.', 'error'); btn.disabled = false; }
       });
     });
 
-    // A list row: main text nodes + an on/off switch + Delete.
-    function listRow(mainNodes, enabled, onToggle, onDelete, label) {
-      var row = K.el('div', 'cf-list-item');
-      var main = K.el('div', 'cf-list-main');
-      mainNodes.forEach(function (n) { main.appendChild(n); });
-      var actions = K.el('div', 'cf-list-actions');
-      var sw = document.createElement('input');
-      sw.type = 'checkbox'; sw.className = 'cf-switch'; sw.setAttribute('role', 'switch'); sw.checked = !!enabled;
-      sw.setAttribute('aria-label', label);
-      sw.addEventListener('change', async function () {
-        sw.disabled = true;
-        try { await onToggle(sw.checked); } catch (e) { sw.checked = !sw.checked; alert(e.message || 'Could not change it.'); }
-        finally { sw.disabled = false; }
-      });
-      var del = K.el('button', 'btn btn-danger btn-sm', 'Delete'); del.type = 'button';
-      del.addEventListener('click', async function () {
-        if (!confirm('Delete this?')) return;
-        del.disabled = true;
-        try { await onDelete(); } catch (e) { alert(e.message || 'Delete failed.'); del.disabled = false; }
-      });
-      actions.append(sw, del);
-      row.append(main, actions);
-      return row;
-    }
-    function emptyRow(text) { var r = K.el('div', 'cf-list-item'); r.appendChild(K.el('span', 'muted', text)); return r; }
-    var MATCH = { contains: 'Contains', exact: 'Exact message', starts: 'Starts with', word: 'Whole word', groups: 'Phrase group' };
-    function phrases(v) { return String(v || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean); }
-    function ruleFromForm() { return { all: phrases($('ar-all').value), any: phrases($('ar-any').value), none: phrases($('ar-none').value) }; }
-    function syncMatch() {
-      var groups = $('ar-match').value === 'groups';
-      $('ar-group-fields').hidden = !groups;
-      $('ar-trigger-note').textContent = groups ? '(a name for this group)' : '';
-    }
-    $('ar-match').addEventListener('change', syncMatch);
-    syncMatch();
-    function ruleText(rule) {
-      if (!rule) return '';
-      var parts = [];
-      if (rule.all && rule.all.length) parts.push('all of: ' + rule.all.join(', '));
-      if (rule.any && rule.any.length) parts.push('any of: ' + rule.any.join(', '));
-      if (rule.none && rule.none.length) parts.push('not: ' + rule.none.join(', '));
-      return parts.join(' · ');
-    }
-
-    // Auto-responders.
-    async function loadResponders() {
-      var list = $('ar-list');
-      try {
-        var j = await K.get(base + '/responders');
-        var rows = j.responders || [];
-        if (j.phraseLists && document.activeElement !== $('ar-lists')) {
-          $('ar-lists').value = Object.keys(j.phraseLists).map(function (n) { return n + ': ' + j.phraseLists[n].join(', '); }).join('\n');
-        }
-        $('ar-count').textContent = '(' + rows.length + ')';
-        list.replaceChildren();
-        if (!rows.length) { list.appendChild(emptyRow('No auto-responders yet. Add one above.')); return; }
-        rows.forEach(function (r) {
-          var head = K.el('div');
-          head.append(K.el('strong', null, r.trigger_text), ' ', K.el('span', 'pill off', MATCH[r.match_type] || r.match_type));
-          var resp = String(r.response || '');
-          var nodes = [head];
-          if (r.rule) nodes.push(K.el('div', 'muted', ruleText(r.rule)));
-          nodes.push(K.el('div', 'muted', resp.length > 120 ? resp.slice(0, 120) + '…' : resp),
-            K.el('div', 'muted', 'Used ' + (r.use_count || 0) + ' times · ' + (r.cooldown || 0) + 's cooldown' + (r.last_match ? ' · last fired on ' + r.last_match : '')));
-          list.appendChild(listRow(nodes, r.is_enabled !== 0, function (on) {
-            return K.put(base + '/responders/' + r.id, { trigger_text: r.trigger_text, match_type: r.match_type, response: r.response, cooldown: r.cooldown, is_enabled: on, rule: r.rule || {} });
-          }, async function () { await K.del(base + '/responders/' + r.id, {}); await loadResponders(); }, 'Turn the "' + r.trigger_text + '" auto-responder on or off'));
-        });
-      } catch (e) { list.replaceChildren(emptyRow(e.message || 'Failed to load auto-responders.')); }
-    }
-    $('ar-add').addEventListener('click', async function (e) {
-      var btn = e.currentTarget, out = $('ar-msg');
-      btn.disabled = true; K.status(out, 'Adding…');
-      try {
-        await K.post(base + '/responders', { trigger_text: $('ar-trigger').value, match_type: $('ar-match').value, response: $('ar-resp').value, cooldown: $('ar-cd').value, rule: ruleFromForm() });
-        $('ar-trigger').value = ''; $('ar-resp').value = ''; $('ar-cd').value = '10'; $('ar-all').value = ''; $('ar-any').value = ''; $('ar-none').value = '';
-        K.status(out, 'Added.', 'ok');
-        await loadResponders();
-      } catch (err) { K.status(out, err.message || 'Add failed.', 'bad'); }
-      finally { btn.disabled = false; }
-    });
-
-    $('ar-lists-save').addEventListener('click', async function (e) {
-      var btn = e.currentTarget, out = $('ar-lists-msg');
-      btn.disabled = true; K.status(out, 'Saving…');
-      try { await K.put(base + '/phrase-lists', { lists: $('ar-lists').value }); K.status(out, 'Saved. The bot uses them within a minute.', 'ok'); }
-      catch (err) { K.status(out, err.message || 'Save failed.', 'bad'); }
-      finally { btn.disabled = false; }
-    });
+    // Keyword replies, and the form and rows the timers below use too (/js/channel-responders.js).
+    var L = window.ChannelLists;
+    L.responders().open(base);
 
     // Timers.
+    var tmForm = $('tm-add') ? L.editForm('tm', 'tm-msg', function () { $('tm-msg').value = ''; $('tm-int').value = '30'; }) : null;
+    function editTimer(t) {
+      $('tm-msg').value = t.message || ''; $('tm-int').value = t.interval_min || 30;
+      tmForm.start(t);
+      K.status($('tm-status'), 'Editing a timer.');
+    }
     async function loadTimers() {
       if (!$('tm-list')) return;
       var list = $('tm-list');
@@ -405,32 +268,37 @@
         var rows = j.timers || [];
         $('tm-count').textContent = '(' + rows.length + ')';
         list.replaceChildren();
-        if (!rows.length) { list.appendChild(emptyRow('No timers yet. Add one above.')); return; }
+        if (!rows.length) { list.appendChild(L.emptyRow('No timers yet. Add one above.')); return; }
         rows.forEach(function (t) {
           var msg = String(t.message || '');
           var nodes = [K.el('div', null, msg.length > 140 ? msg.slice(0, 140) + '…' : msg),
             K.el('div', 'muted', 'Every ' + t.interval_min + ' min · sent ' + (t.send_count || 0) + ' times' + (t.last_sent_at ? ' · last ' + K.fmtTime(t.last_sent_at) : ''))];
-          list.appendChild(listRow(nodes, !!t.is_enabled, function (on) {
-            return K.put(base + '/timers/' + t.id, { message: t.message, interval_min: t.interval_min, is_enabled: on });
-          }, async function () { await K.del(base + '/timers/' + t.id, {}); await loadTimers(); }, 'Turn this timer on or off'));
+          list.appendChild(L.listRow(nodes, !!t.is_enabled, function (on) {
+            return K.put(base + '/timers/' + t.id, { message: t.message, interval_min: t.interval_min, is_enabled: on }).then(function () { t.is_enabled = on ? 1 : 0; });
+          }, function () { editTimer(t); }, async function () {
+            await K.del(base + '/timers/' + t.id, {});
+            if (tmForm.row && tmForm.row.id === t.id) tmForm.stop();
+            await loadTimers();
+          }, 'Turn this timer on or off'));
         });
-      } catch (e) { list.replaceChildren(emptyRow(e.message || 'Failed to load timers.')); }
+      } catch (e) { list.replaceChildren(L.emptyRow(e.message || 'Failed to load timers.')); }
     }
     if ($('tm-add')) $('tm-add').addEventListener('click', async function (e) {
       var btn = e.currentTarget, out = $('tm-status');
       var msg = $('tm-msg').value.trim();
       if (!msg) { K.status(out, 'Write the message first.', 'bad'); return; }
-      btn.disabled = true; K.status(out, 'Adding…');
+      var cur = tmForm.row;
+      btn.disabled = true; K.status(out, cur ? 'Saving…' : 'Adding…');
       try {
-        await K.post(base + '/timers', { message: msg, interval_min: $('tm-int').value });
-        $('tm-msg').value = '';
-        K.status(out, 'Added.', 'ok');
+        if (cur) await K.put(base + '/timers/' + cur.id, { message: msg, interval_min: $('tm-int').value, is_enabled: !!cur.is_enabled });
+        else await K.post(base + '/timers', { message: msg, interval_min: $('tm-int').value });
+        tmForm.stop();
+        K.status(out, cur ? 'Saved.' : 'Added.', 'ok');
         await loadTimers();
-      } catch (err) { K.status(out, err.message || 'Add failed.', 'bad'); }
+      } catch (err) { K.status(out, err.message || (cur ? 'Save failed.' : 'Add failed.'), 'bad'); }
       finally { btn.disabled = false; }
     });
 
-    loadResponders();
     loadTimers();
   })();
   </script>

@@ -1,0 +1,30 @@
+<%# What the stream bot can do, on its start page: the parts most streamers begin with, the rest behind "More". Locals: parts (core/stream-bot/start-parts.js). %>
+<section class="cf-section" aria-labelledby="sb-parts-title">
+    <header class="cf-section-head"><div>
+        <h2 class="cf-section-title" id="sb-parts-title">What you can set up</h2>
+        <p class="cf-section-desc">Good parts to start with. Everything else is under More.</p>
+    </div></header>
+    <div class="cf-rows">
+        <% parts.first.forEach((p) => { %>
+        <div class="cf-row"><div class="cf-row-text">
+            <p class="cf-row-label"><a href="<%= p.href %>"><%= p.label %></a></p>
+            <p class="cf-row-desc"><%= p.about %></p>
+        </div></div>
+        <% }) %>
+    </div>
+</section>
+<details class="cf-section cf-fold" id="sb-parts-more">
+    <summary class="cf-section-head"><div>
+        <h2 class="cf-section-title">More</h2>
+        <p class="cf-section-desc">Everything else the stream bot can do.</p>
+    </div></summary>
+    <div class="cf-rows">
+        <% parts.more.forEach((s) => { %>
+        <div class="cf-row"><div class="cf-row-text">
+            <p class="cf-row-label"><%= s.label %></p>
+            <p class="cf-row-desc"><%= s.about %></p>
+            <ul class="sb-part-links"><% s.pages.forEach((p) => { %><li><a href="<%= p.href %>"><%= p.label %></a></li><% }) %></ul>
+        </div></div>
+        <% }) %>
+    </div>
+</details>

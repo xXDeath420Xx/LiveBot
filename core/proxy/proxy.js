@@ -15,11 +15,14 @@
  */
 import { PermissionFlagsBits, MessageFlags, MessageType } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { channelIn } from '../../utils/guild-channel.js';
 import { getConfig, isEnabledValue, normaliseIdList } from '../feature-config.js';
 import webhookRegistry from '../webhook-registry.js';
+import { threadUnderPost } from '../post-threads.js';
 import * as store from './store.js';
 import { decideProxy, webhookName, chunkContent, replyLine } from './logic.js';
 import { avatarUrl } from './avatars.js';
+import { noteWords } from '../word-alerts.js';
 
 export const WEBHOOK_NAME = 'CertiFried Proxy';
 const DELETE_ICONS = new Set(['❌', '🗑️', '🗑']);
@@ -150,8 +153,11 @@ async function repost(message, sys, decision, retried = false) {
     }
     store.bumpMember(member.id).catch(() => {});
     if (decision.latch && Number(sys.system?.latch_member_id) !== Number(member.id)) store.setLatch(message.author.id, member.id).catch(() => {});
+    if (message.type === MessageType.Default) threadUnderPost(sent[0]);   // the post that stays; the original's thread goes with it
     markDeleted(message.id);
     await message.delete().catch((err) => logger.debug(`[Proxy] Could not delete original ${message.id}: ${err.message}`));
+    // Word alerts name the member it was posted under, never the account behind it.
+    void noteWords({ guild: message.guild, channel: message.channel, id: sent[0].id, content: decision.content, authorId: message.author.id, name: base.username });
     return true;
 }
 
@@ -161,7 +167,7 @@ export async function whoSent(messageId) {
 
 /** Edit a repost (row from proxy_messages). Keeps the "replying to" line. Returns the edited message. */
 export async function editProxied(client, row, text) {
-    const channel = await client.channels.fetch(row.thread_id || row.channel_id).catch(() => null);
+    const channel = await channelIn(client, row.guild_id, row.thread_id || row.channel_id);
     const host = hostOf(channel);
     if (!host) throw new Error('That channel is gone.');
     const hook = await webhookFor(host, client);

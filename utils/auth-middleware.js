@@ -1,6 +1,8 @@
 import logger from './logger.js';
 import pool from './db.js';
 import { isSuperAdmin } from './constants.js';
+import { actorIn } from '../core/staff-rights.js';
+import { askableServer } from '../dashboard/services/guild-access.js';
 
 /**
  * Middleware to check if user is a super admin
@@ -90,6 +92,22 @@ export async function requireGuildAdmin(req, res, next) {
 }
 
 /**
+ * Has one of our bots been in this server, or has somebody else given it one? Then the list from somebody's sign-in decides nothing
+ * about it. When the database does not answer: yes, as not knowing is never a yes to the person who asks.
+ */
+async function servedBefore(guildId, userId) {
+    try {
+        const [rows] = await pool.execute(
+            `SELECT 1 FROM guilds WHERE guild_id = ?
+             UNION ALL SELECT 1 FROM guild_bot_mapping WHERE guild_id = ? AND (assigned_by IS NULL OR assigned_by <> ?) LIMIT 1`, [guildId, guildId, userId]);
+        return rows.length > 0;
+    } catch (error) {
+        logger.error('[Auth] Could not look up a server:', error);
+        return true;
+    }
+}
+
+/**
  * Middleware to check if user is either bot owner or guild admin
  */
 export async function requireBotOwnerOrGuildAdmin(req, res, next) {
@@ -117,6 +135,17 @@ export async function requireBotOwnerOrGuildAdmin(req, res, next) {
     const hasAdmin = (BigInt(guild.permissions) & BigInt(0x8)) === BigInt(0x8);
     if (!hasAdmin) {
         return res.status(403).json({ error: 'Insufficient permissions' });
+    }
+
+    // That list is from the sign-in. Whoever has left since, or is no administrator any more, decides nothing here. It is all there is
+    // to go by only for a server none of our bots has ever been in, which gets its first one.
+    const here = askableServer(guildId);
+    if (here.guild) {
+        if (!(await actorIn(here.guild, req.user.id))?.free) {
+            return res.status(403).json({ error: 'You need the Administrator permission in that server. If you have it, try again in a moment.' });
+        }
+    } else if (here.status === 503 || await servedBefore(guildId, req.user.id)) {
+        return res.status(here.status).json({ error: here.error });
     }
 
     next();

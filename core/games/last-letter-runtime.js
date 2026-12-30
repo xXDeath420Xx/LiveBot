@@ -5,7 +5,7 @@
  * (index.js) so it self-registers; it never gets imported BY the manager, so
  * there is no circular dependency.
  */
-import { validateMove } from './last-letter.js';
+import { normalize, validateMove } from './last-letter.js';
 import * as wordBank from '../word-bank.js';
 import { registerEngine, saveState, bumpStats } from '../word-game-manager.js';
 import '../word-game-results.js'; // leader role follows the stats (Word Games page)
@@ -27,10 +27,10 @@ async function handle(message, session) {
   if (!content.trim()) return false;
   const res = validateMove(content, session.state, { requireDictionary: wordBank.isLoaded() });
   if (!res.ok) {
-    if (res.reason === 'empty') return false; // not a move attempt
+    if (res.reason === 'empty') return false; // nothing, a sentence or a link: not a move attempt
     await react(message, '❌');
     const hintFn = HINTS[res.reason];
-    const word = (content.trim().split(/\s+/)[0] || '').toLowerCase().replace(/[^a-z]/g, '');
+    const word = normalize(content);
     const hint = hintFn ? hintFn(word, res.expected) : null;
     if (hint) {
       message.channel.send(hint).then(m => setTimeout(() => m.delete().catch(() => {}), 6000)).catch(() => {});

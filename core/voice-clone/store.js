@@ -181,6 +181,11 @@ export function createVoiceCloneStore({ db, prefix = 'voice_clone_' } = {}) {
             return (await q(`UPDATE ${T('jobs')} SET state = 'cancelled', error = ?, finished_at = CURRENT_TIMESTAMP
                               WHERE voice_id = ? AND state IN ('queued','leased','running','paused','uploading','checking')`, [reason, voiceId])).affectedRows;
         },
+        async queuedJobs() { return q(`SELECT * FROM ${T('jobs')} WHERE state = 'queued' ORDER BY id`); },
+        /** Only while nobody has taken it: a job the PC is working on is not touched. */
+        async closeQueuedJob(id, error) {
+            return (await q(`UPDATE ${T('jobs')} SET state = 'failed', error = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'queued'`, [error, id])).affectedRows > 0;
+        },
         async listJobs(limit = 50) { return q(`SELECT * FROM ${T('jobs')} ORDER BY id DESC LIMIT ?`, [limit]); },
 
         // ── events ──

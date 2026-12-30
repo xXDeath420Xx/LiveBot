@@ -117,7 +117,7 @@ export function createMcpService({ box, commandEdit = null, record = null, now =
             const out = [];
             for (const ch of list) {
                 const cmds = await m.listCustomCommands(box.pool || box.db, ch.id);
-                out.push({ platform: ch.platform, channel: ch.name, commands: cmds.slice(0, 300).map((c) => ({ name: c.name, response: c.response, cooldown: c.cooldown, modOnly: !!c.modOnly, enabled: !!c.enabled, options: c.options || null, uses: c.uses ?? null })) });
+                out.push({ platform: ch.platform, channel: ch.name, commands: cmds.slice(0, 300).map((c) => ({ name: c.name, response: c.response, cooldown: c.cooldown, modOnly: !!c.modOnly, broadcasterOnly: !!c.broadcasterOnly, enabled: !!c.enabled, options: c.options || null, uses: c.uses ?? null })) });
             }
             return { channels: out };
         },

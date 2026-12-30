@@ -44,6 +44,7 @@ if (-not ($w.Count -ge 4 -and $w[0] -eq '700' -and $w[1] -eq $w[2] -and $w[3] -m
 # 2. files
 New-Item -ItemType Directory -Force -Path $Bin | Out-Null
 foreach ($f in 'voice-worker.ps1', 'VoiceWorker.Rules.ps1', 'VoiceWorker.Crypto.ps1', 'voice-worker.tests.ps1') { Copy-Item -Force (Join-Path $Src $f) (Join-Path $Bin $f) }
+Copy-Item -Force (Join-Path $Src '..\shared\LiveState.ps1') (Join-Path $Bin 'LiveState.ps1')
 $shWin = (Join-Path $Src 'train_job.sh') -replace '\\', '/'
 $shWsl = (& wsl.exe -d Ubuntu --exec wslpath -a $shWin).Trim()
 & wsl.exe -d Ubuntu --exec bash -c "mkdir -p ~/voice-lab/certifried-worker ~/voice-work && chmod 700 ~/voice-work && tr -d '\r' < '$shWsl' > ~/voice-lab/certifried-worker/train_job.sh && chmod 700 ~/voice-lab/certifried-worker/train_job.sh"

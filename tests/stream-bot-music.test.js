@@ -505,7 +505,7 @@ test('the commands as automations: every Streamer.bot name for the owner (switch
     assert.deepEqual(plain.find((d) => d.name === 'Song requests: !skip').trigger_config.match, { mode: 'command', text: '!skip', caseSensitive: false });
     const first = await seedCommands(store, profile.id, { aliases: true });
     const second = await seedCommands(store, profile.id, { aliases: true });
-    assert.equal(first.created, COMMANDS.length + 1);
+    assert.deepEqual([first.created, first.existing], [COMMANDS.length, 1], 'the automation "sr" of the test above already says the current song');
     assert.equal(second.created, 0);
 });
 

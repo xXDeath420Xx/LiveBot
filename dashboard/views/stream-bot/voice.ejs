@@ -1,7 +1,7 @@
 <%#
   GET /stream/bot/voice (dashboard/routes/voice-clone.js). Your voice: invite-only own-voice feature (core/voice-clone).
   Locals: ready (migration 476 ran), state (service.state(user)), consent { sections, version, sha }, states [{ code, name, blocked }],
-  limits { minMinutes, maxMinutes, chars }, tuningChoices { speed, clarity }.
+  limits { minMinutes, legacyMinutes, maxMinutes, keepDays, chars }, tuningChoices { speed, clarity }.
   Plain page: one primary button per step, status as text. The script in /js/voice-clone.js does the recording.
 %>
 <%- include('_head', { pageTitle: 'Your voice', active: 'voice', sbPage: 'voice' }) %>
@@ -17,7 +17,6 @@
   const s = locals.state || {};
   const v = s.voice || null;
   const st = v ? v.status : null;
-  const fmtDate = (d) => d ? new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '';
 %>
 <% if (!ready) { %>
 <div class="cf-notice is-warn"><div class="cf-notice-body">Your voice starts after the next CertiFried update.</div></div>
@@ -36,15 +35,18 @@
     <p class="cf-section-desc" id="vc-status-text"><%
       if (!v) { %>You have not made a voice yet.<% }
       else if (st === 'draft' && v.legacy) { %>Your voice was made before this page existed. Your written consent is on file with the CertiFried owner; there is nothing for you to do.<% }
-      else if (st === 'consent_ok' && v.legacy) { %>Your written consent is on file. Your voice will be retrained from the recordings you already made; you do not need to record anything.<% }
-      else if (st === 'draft') { %>You signed the consent on <%= fmtDate(v.createdAt) %>. Next: the live check.<% }
+      else if (st === 'consent_ok' && v.legacy && v.takes) { %>Your written consent is on file. Your voice will be retrained from the recordings you already made; you do not need to record anything.<% }
+      else if (st === 'consent_ok' && v.legacy) { %>Your voice works as before. There are no recordings to train it anew from.<% }
+      else if (st === 'draft') { %>You signed the consent on <%- cfTime(v.createdAt, { day: true }) %>. Next: the live check.<% }
       else if (st === 'consent_ok') { %>Recording: <%= v.minutes %> of <%= v.needMinutes %> minutes needed (up to <%= v.maxMinutes %>).<% }
-      else if (st === 'queued') { %>Waiting to be trained<%= v.job && v.job.ahead ? `: ${v.job.ahead} voice${v.job.ahead === 1 ? '' : 's'} ahead of you` : '' %>. Training runs on the operator's computer between 2:00 and 14:00 Pacific time, never while they are live.<% }
+      else if (st === 'queued') { %>Waiting to be trained<%= v.job && v.job.ahead ? `: ${v.job.ahead} voice${v.job.ahead === 1 ? '' : 's'} ahead of you` : '' %>. Training runs on the operator's computer between 2:00 and 14:00 Pacific time, never while they are live.<% if (v.samplesExpireAt) { %> If it is not done by <%- cfTime(v.samplesExpireAt, { day: true }) %>, your recordings are deleted, <%= limits.keepDays %> days after you made them, and this page will say so.<% } %><% }
       else if (st === 'training') { %><%= v.job && v.job.state === 'paused' ? `Paused: ${v.job.pauseReason === 'owner_live' ? 'the training computer\'s owner is live' : 'the training computer is busy'}. It carries on by itself.` : `Training${v.job && v.job.totalSteps ? `: step ${v.job.step} of ${v.job.totalSteps}` : ''}${v.job && v.job.etaS ? `, about ${Math.max(1, Math.round(v.job.etaS / 60))} minutes left` : ''}.` %><% }
       else if (st === 'review') { %>Your voice is trained. Listen to it below. It is used only once you choose "Use this voice" and the CertiFried owner has approved it.<% if (v.userApproved && !v.adminApproved) { %> You approved it; waiting for the owner.<% } %><% }
-      else if (st === 'active') { %>Your voice is ready<%= v.lastUsedAt ? `. Last used ${fmtDate(v.lastUsedAt)}` : '' %>.<% }
+      else if (st === 'active') { %>Your voice is ready<% if (v.lastUsedAt) { %>. Last used <%- cfTime(v.lastUsedAt, { day: true }) %><% } %>.<% }
       else if (st === 'suspended') { %>Your voice is suspended. Contact support@certifriedmultitool.com.<% } %></p>
-    <% if (v && v.job && v.job.state === 'failed' && v.job.error) { %><p class="cf-section-desc vc-bad">The last training did not work: <%= v.job.error %></p><% } %>
+    <% if (v && v.job && v.job.state === 'failed' && v.job.error) { %><p class="cf-section-desc vc-bad">The last training did not work: <%= v.job.error.replace(/\.$/, '') %>. It was asked for on <%- cfTime(v.job.createdAt, { day: true }) %>.</p>
+    <% if (v.job.recordingsGone) { %><p class="cf-section-desc" id="vc-what-now"><% if (v.helperWorks) { %>The training computer works again now. <% } %><% if (v.legacy) { %>You do not have to do anything. If you want your voice trained anew, give the CertiFried owner new recordings of you, at least <%= limits.legacyMinutes %> minutes.<% } else { %>We are sorry about the work you put in. If you still want it, record at least <%= limits.minMinutes %> minutes again below and start the training.<% } %></p><% } %><% } %>
+    <% if (v && v.helperQuietSince && ['consent_ok', 'queued', 'training'].includes(st)) { %><p class="cf-section-desc" id="vc-helper-quiet">The training computer has not answered since <%- cfTime(v.helperQuietSince, { day: true }) %>. The CertiFried owner can see that too.</p><% } %>
     <% if (v && v.reviewNote && v.reviewNote.startsWith('review:')) { %><p class="cf-section-desc">Your recordings are waiting for a quick check by the CertiFried owner before training.</p><% } %>
 </div></header></section>
 
@@ -72,7 +74,7 @@
 <% if (st === 'draft' && !v.legacy) { %>
 <section class="cf-section" id="vc-live"><header class="cf-section-head"><div><h2 class="cf-section-title">Live check</h2>
     <p class="cf-section-desc">Three short sentences appear one at a time. Press Record within 10 seconds, read the sentence aloud, then press Stop. This checks that the person at the keyboard is the one who will be recorded. There is no file upload here.</p>
-    <% if (v.consentLockedUntil) { %><p class="cf-section-desc vc-bad">Paused until <%= new Date(v.consentLockedUntil).toLocaleString('en-US') %> after three checks in a row did not match.</p><% } else { %><p class="cf-section-desc"><%= v.consentAttemptsLeft %> of 5 checks left today.</p><% } %></div></header>
+    <% if (v.consentLockedUntil) { %><p class="cf-section-desc vc-bad">Paused until <%- cfTime(v.consentLockedUntil) %> after three checks in a row did not match.</p><% } else { %><p class="cf-section-desc"><%= v.consentAttemptsLeft %> of 5 checks left today.</p><% } %></div></header>
     <div class="cf-rows">
         <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Microphone</p><p class="cf-row-desc" id="vc-mic-note">Not checked yet.</p></div>
             <div class="cf-row-control"><span class="vc-meter" aria-hidden="true"><span id="vc-meter-bar"></span></span><button type="button" class="btn btn-secondary btn-sm" id="vc-mic">Check my mic</button></div></div>
@@ -90,7 +92,7 @@
 <% if (['consent_ok', 'review', 'active'].includes(st) && !v.legacy) { %>
 <section class="cf-section" id="vc-record"><header class="cf-section-head"><div><h2 class="cf-section-title">Record</h2>
     <p class="cf-section-desc">Read each sentence as you normally talk, in a quiet room, with the mic you used for the live check. You need at least <%= limits.minMinutes %> minutes; more is better, up to <%= limits.maxMinutes %>.
-    <% if (v.samplesExpireAt) { %>Recordings you do not use are deleted on <%= fmtDate(v.samplesExpireAt) %>.<% } %></p></div></header>
+    <% if (v.samplesExpireAt) { %>Recordings you do not use are deleted on <%- cfTime(v.samplesExpireAt, { day: true }) %>.<% } %></p></div></header>
     <p class="vc-progress" id="vc-progress"><%= v.minutes %> of <%= v.needMinutes %> minutes (<%= v.takes %> sentences)</p>
     <div class="vc-stage">
         <p class="vc-sentence" id="vc-take-sentence">Loading the next sentence…</p>
@@ -143,7 +145,7 @@
 <section class="cf-section" id="vc-optin"><header class="cf-section-head"><div><h2 class="cf-section-title">Who your voice reads</h2>
     <p class="cf-section-desc">Your voice always reads your own messages and your own automations. Only you can change these; each change is recorded.</p></div></header>
     <div class="cf-rows">
-        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="vc-viewer">Read other people's messages in my voice</label><p class="cf-row-desc">Only in your own places: your stream bot (!tts and alert messages) and the channel reader in Discord servers you own or manage. Off: other people are read in a stock voice.</p></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="vc-viewer">Read other people's messages in my voice</label><p class="cf-row-desc">Only in your own places: your stream bot (!tts and alert messages) and the channel reader in Discord servers you own or manage, or that the CertiFried owner added for your voice. Off: other people are read in a stock voice.</p></div>
             <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="vc-viewer"<%= v.viewerText ? ' checked' : '' %>></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="vc-isaid">Say "I said" for my own messages</label><p class="cf-row-desc">The channel reader says "I said" instead of your name when it reads your message in your voice.</p></div>
             <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="vc-isaid"<%= v.iSaid ? ' checked' : '' %>></div></div>

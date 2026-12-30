@@ -3,6 +3,8 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { isScheduleEvent } from '../core/twitch-schedule-events.js';
+import { asks, whoDid, whoText } from '../core/log-who.js';
 import { handleEventCreate } from '../core/event-reminder-manager.js';
 
 export default {
@@ -28,16 +30,17 @@ export default {
                 category: 'scheduledEvent'
             });
 
+            const by = await whoDid(guild, asks.thing(guild, 'event', 'Create', event.id, { name: event.name, personId: event.creatorId }));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(guild?.id, 'success'))
                 .setTitle('📅 Scheduled Event Created')
                 .setDescription(`New event: **${event.name}**`)
                 .addFields(
                     { name: 'Event', value: event.name, inline: true },
-                    { name: 'Created By', value: event.creatorId ? `<@${event.creatorId}>` : 'Unknown', inline: true },
+                    { name: 'Created By', value: whoText(by) || 'Unknown', inline: true },
                     { name: 'Start Time', value: event.scheduledStartAt ? `<t:${Math.floor(event.scheduledStartAt.getTime() / 1000)}:F>` : 'Unknown', inline: true }
                 )
-                .setTimestamp();
+                .setTimestamp(by.at);
 
             if (event.description) {
                 embed.addFields({ name: 'Description', value: event.description.substring(0, 1024), inline: false });
@@ -53,7 +56,8 @@ export default {
                 embed.setImage(event.coverImageURL({ size: 512 }));
             }
 
-            await sendLogEmbed(guild, 'scheduledEventCreate', embed);
+            // The events of a Twitch schedule come and go together; their log line is one for all (core/twitch-schedule-events.js).
+            if (!isScheduleEvent(event)) await sendLogEmbed(guild, 'scheduledEventCreate', embed);
 
             await saveAuditLog(
                 guild.id,
@@ -66,7 +70,8 @@ export default {
                 null,
                 null,
                 event.name,
-                { startTime: event.scheduledStartAt?.toISOString(), description: event.description }
+                { startTime: event.scheduledStartAt?.toISOString(), description: event.description },
+                by
             );
         } catch (error) {
             logger.error('[ScheduledEvent] Error logging event create:', { error: error.message });

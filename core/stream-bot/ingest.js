@@ -51,8 +51,10 @@ const UNSTORED = new Set(['variable.changed']);
 // Events feature modules raise themselves on a viewer's platform (ingest.allowInternal; core/stream-bot/control: first words,
 // viewer arrived, viewer count, upcoming ad, chat polls).
 const INTERNAL = new Set();
+// Tips that belong to a Discord server (their ref): only for a streamer who still runs it.
+const SERVER_TIPS = new Set(['kofi', 'fourthwall']);
 
-export function createIngest({ store, engine, feed, hub = null, logger = null, now = () => Date.now(), ignoreLogins = [], onChatLine = null, isOwnBot = () => false, optouts = null } = {}) {
+export function createIngest({ store, engine, feed, hub = null, logger = null, now = () => Date.now(), ignoreLogins = [], onChatLine = null, isOwnBot = () => false, optouts = null, runsServer = async () => true } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBot] ${msg}`, meta); } catch { /* ignore */ } };
     const channelCache = new Map();   // 'platform:id' -> { at, list }
     const profileCache = new Map();   // profileId -> { at, profile }
@@ -222,11 +224,17 @@ export function createIngest({ store, engine, feed, hub = null, logger = null, n
             const ev = normaliseTip(source, payload);
             if (!ev) return 0;
             const targets = await store.profilesForTip(source, String(ref ?? '').toLowerCase());
+            let n = 0;
             for (const t of targets) {
+                if (SERVER_TIPS.has(source) && !await runsServer((await profileById(t.profileId))?.ownerDiscordId, String(ref))) {
+                    store.setTipSourceStatus(t.sourceId, 'error', 'You no longer manage that server, so its tips are not passed on.').catch(() => {});
+                    continue;
+                }
                 await accept(t, ev);
                 store.touchTipSource(t.sourceId).catch(() => {});
+                n++;
             }
-            return targets.length;
+            return n;
         }),
         tipForSource: safe('tip feed', async (row, payload) => {
             const ev = normaliseTip(row.source, payload);

@@ -1,4 +1,9 @@
 "use strict";
+/** A log line must never break the thing it reports on (see utils/logger.js). */
+const lineFormat = (format) => winston.format.printf((info) => {
+  try { return format(info); } catch (err) { return `[${info.timestamp}] [${String(info.level).toUpperCase()}] ${info.message} | details left out: ${err.message}`; }
+});
+
 /**
  * CommonJS wrapper for the ESM logger module
  * This allows .cjs files to import the logger without ESM compatibility issues
@@ -79,6 +84,7 @@ function formatBytes(bytes) {
 }
 
 function formatDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return String(ms);   // some log lines carry a duration that is text or empty ("30m", null)
   if (ms < 1000) return `${ms.toFixed(2)}ms`;
   if (ms < 60000) return `${(ms / 1000).toFixed(2)}s`;
   return `${(ms / 60000).toFixed(2)}m`;
@@ -98,7 +104,7 @@ function getSeverityBadge(level) {
 
 // ==================== FORMATS ====================
 
-const prettyPrintFormat = winston.format.printf((info) => {
+const prettyPrintFormat = lineFormat((info) => {
   const { timestamp, level, message, stack, correlationId, duration, method, url, statusCode, userId, ...meta } = info;
 
   let output = '';
@@ -154,7 +160,7 @@ const prettyPrintFormat = winston.format.printf((info) => {
   return output;
 });
 
-const fileFormat = winston.format.printf((info) => {
+const fileFormat = lineFormat((info) => {
   const { timestamp, level, message, stack, correlationId, duration, method, url, statusCode, userId, ...meta } = info;
 
   let output = `[${timestamp}] [${level.toUpperCase()}]`;
@@ -195,7 +201,7 @@ const fileFormat = winston.format.printf((info) => {
   return output;
 });
 
-const jsonFormat = winston.format.printf((info) => {
+const jsonFormat = lineFormat((info) => {
   return safeStringify(info, null);
 });
 

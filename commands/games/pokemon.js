@@ -1,12 +1,18 @@
+import { claimSpawn, pickWild, wildPokemon } from '../../core/pokemon-spawns.js';
+import * as trades from '../../core/pokemon-trades.js';
+import * as items from '../../core/pokemon-items.js';
+import { askFirst } from '../../interactions/buttons/are_you_sure.js';
+import configCache from '../../utils/configCache.js';
 import { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import pool from '../../utils/db.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { awardAchievement } from '../../core/achievement-hooks.js';
+import { inTurn } from '../../core/only-once.js';
 import {
     resolveStarter, starterNamesText, starterSuggestions, statsOf, moveDamage, effectivenessText,
     isDamaging, normalizeCategory, defaultMoveset, movesLearnedBetween, learnMoves, parseMoves, resolveMove,
-    evolutionMoves, BALLS, ballByKey, ballCount, ballAmountText, chooseBall, catchChance, rollBallFind,
+    BALLS, ballByKey, ballCount, ballAmountText, chooseBall, catchChance, rollBallFind, plainName, sameName,
 } from '../../core/pokemon-logic.js';
 
 const POKEMON_PER_PAGE = 15;
@@ -30,7 +36,6 @@ const ACTIVITY_THRESHOLD_HIGH = 30; // High activity threshold
 // Track last spawn time per channel and user activity
 const lastSpawnTime = new Map();
 const adventureCooldowns = new Map();
-const activeTrades = new Map();
 const userActivity = new Map(); // Track user activity per guild: guildId -> Map(userId -> timestamp)
 
 // Nature list
@@ -129,7 +134,38 @@ export default {
                 .addIntegerOption(option =>
                     option.setName('number')
                         .setDescription('Pokemon number to evolve')
-                        .setRequired(true)))
+                        .setRequired(true))
+                .addStringOption(option =>
+                    option.setName('into')
+                        .setDescription('What it becomes, for kinds with a choice such as Eevee')
+                        .setRequired(false)))
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName('candy')
+                .setDescription('Give a Pokemon Rare Candies: one level each')
+                .addIntegerOption(option =>
+                    option.setName('number')
+                        .setDescription('Pokemon number')
+                        .setRequired(true))
+                .addIntegerOption(option =>
+                    option.setName('amount')
+                        .setDescription('How many (default: 1)')
+                        .setMinValue(1)
+                        .setRequired(false)))
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName('shop')
+                .setDescription('See what your Pokecoins buy, or buy it')
+                .addStringOption(option =>
+                    option.setName('item')
+                        .setDescription('What to buy (leave empty to see the shop)')
+                        .setRequired(false)
+                        .addChoices(...items.SHOP.map(i => ({ name: i.name, value: i.key }))))
+                .addIntegerOption(option =>
+                    option.setName('amount')
+                        .setDescription('How many (default: 1)')
+                        .setMinValue(1)
+                        .setRequired(false)))
         .addSubcommand(subcommand =>
             subcommand
                 .setName('battle')
@@ -163,6 +199,14 @@ export default {
                     subcommand
                         .setName('buy')
                         .setDescription('Purchase a Pokemon from the market')
+                        .addIntegerOption(option =>
+                            option.setName('listing_id')
+                                .setDescription('Market listing ID')
+                                .setRequired(true)))
+                .addSubcommand(subcommand =>
+                    subcommand
+                        .setName('remove')
+                        .setDescription('Take your Pokemon off the market')
                         .addIntegerOption(option =>
                             option.setName('listing_id')
                                 .setDescription('Market listing ID')
@@ -275,6 +319,9 @@ export default {
                     case 'buy':
                         await handleMarketBuy(interaction);
                         break;
+                    case 'remove':
+                        await handleMarketRemove(interaction);
+                        break;
                 }
             } else if (group === 'trade') {
                 switch (subcommand) {
@@ -294,7 +341,7 @@ export default {
             } else {
                 switch (subcommand) {
                     case 'start':
-                        await handleStart(interaction);
+                        await inTurn(`pokemon:${interaction.guildId}:${interaction.user.id}`, () => handleStart(interaction));
                         break;
                     case 'setchannel':
                         await handleSetChannel(interaction);
@@ -323,6 +370,12 @@ export default {
                     case 'evolve':
                         await handleEvolve(interaction);
                         break;
+                    case 'candy':
+                        await handleCandy(interaction);
+                        break;
+                    case 'shop':
+                        await handleShop(interaction);
+                        break;
                     case 'battle':
                         await handleBattle(interaction);
                         break;
@@ -339,7 +392,7 @@ export default {
                         await handleInventory(interaction);
                         break;
                     case 'daily':
-                        await handleDaily(interaction);
+                        await inTurn(`pokemon:${interaction.guildId}:${interaction.user.id}`, () => handleDaily(interaction));
                         break;
                     case 'spawninfo':
                         await handleSpawnInfo(interaction);
@@ -493,16 +546,11 @@ export async function spawnPokemon(message) {
             [guildId, spawnChannelId]
         );
 
-        // Select random Pokemon (weighted towards common ones)
-        const [pokemonRows] = await pool.execute(
-            `SELECT * FROM pokemon_data WHERE catch_rate > 45 ORDER BY RAND() LIMIT 1`
-        );
-
-        if (pokemonRows.length === 0) {
+        const pokemon = await pickWild();
+        if (!pokemon) {
             return;
         }
 
-        const pokemon = pokemonRows[0];
         const isShiny = Math.random() < (1 / SHINY_CHANCE);
 
         // Create spawn (expires_at kept for compatibility but not used for expiry)
@@ -699,9 +747,11 @@ async function handleSetChannel(interaction) {
     await pool.execute(
         `INSERT INTO pokemon_settings (guild_id, pokemon_channel_id, spawn_enabled)
          VALUES (?, ?, TRUE)
-         ON DUPLICATE KEY UPDATE pokemon_channel_id = ?`,
+         ON DUPLICATE KEY UPDATE pokemon_channel_id = ?, spawn_enabled = TRUE`,
         [guildId, channel.id, channel.id]
     );
+    // Setting the channel means "spawn here": a row with spawns off used to keep them off while this said they would appear.
+    configCache.invalidate('pokemon_settings', guildId);
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'success'))
@@ -714,34 +764,32 @@ async function handleSetChannel(interaction) {
 
 // CATCH HANDLER
 async function handleCatch(interaction) {
-    const pokemonName = interaction.options.getString('name').toLowerCase();
+    const pokemonName = interaction.options.getString('name');
     const userId = interaction.user.id;
     const guildId = interaction.guild.id;
     const channelId = interaction.channel.id;
 
     // Check for active spawn in this channel (no expiry check - spawns persist until caught)
-    const [spawnRows] = await pool.execute(
-        `SELECT s.*, p.* FROM pokemon_spawns s
-         JOIN pokemon_data p ON s.pokemon_id = p.id
-         WHERE s.guild_id = ? AND s.channel_id = ?`,
-        [guildId, channelId]
-    );
+    const spawn = await wildPokemon(guildId, channelId);
 
-    if (spawnRows.length === 0) {
+    if (!spawn) {
         return await interaction.reply({
             content: 'There is no wild Pokemon here! Wait for one to spawn.',
             ephemeral: true
         });
     }
 
-    const spawn = spawnRows[0];
-
     // Check if name matches
-    if (spawn.name.toLowerCase() !== pokemonName) {
+    if (!sameName(pokemonName, spawn.name)) {
         return await interaction.reply({
             content: 'That\'s not the right Pokemon! Try again.',
             ephemeral: true
         });
+    }
+
+    // Whoever takes the spawn away has caught it (core/pokemon-spawns.js).
+    if (!await claimSpawn(spawn.spawn_id)) {
+        return await interaction.reply({ content: 'Too late, somebody else just caught it!', ephemeral: true });
     }
 
     // Initialize user inventory if needed
@@ -781,12 +829,6 @@ async function handleCatch(interaction) {
          VALUES (?, ?, ?, 1)
          ON DUPLICATE KEY UPDATE times_caught = times_caught + 1`,
         [userId, guildId, spawn.pokemon_id]
-    );
-
-    // Remove spawn
-    await pool.execute(
-        `DELETE FROM pokemon_spawns WHERE id = ?`,
-        [spawn.id]
     );
 
     // Calculate total IV percentage
@@ -914,7 +956,7 @@ async function handleInfo(interaction) {
     const guildId = interaction.guild.id;
 
     const [pokemonRows] = await pool.execute(
-        `SELECT up.*, pd.*
+        `SELECT pd.*, up.*
          FROM user_pokemon up
          JOIN pokemon_data pd ON up.pokemon_id = pd.id
          WHERE up.id = ? AND up.user_id = ? AND up.guild_id = ?`,
@@ -962,24 +1004,15 @@ async function handleSelect(interaction) {
     const userId = interaction.user.id;
     const guildId = interaction.guild.id;
 
-    // Unselect all
-    await pool.execute(
-        `UPDATE user_pokemon SET is_selected = FALSE WHERE user_id = ? AND guild_id = ?`,
-        [userId, guildId]
-    );
-
-    // Select new
-    const [result] = await pool.execute(
-        `UPDATE user_pokemon SET is_selected = TRUE WHERE id = ? AND user_id = ? AND guild_id = ?`,
-        [pokemonNumber, userId, guildId]
-    );
-
-    if (result.affectedRows === 0) {
+    const [[own]] = await pool.execute('SELECT id FROM user_pokemon WHERE id = ? AND user_id = ? AND guild_id = ?', [pokemonNumber, userId, guildId]);
+    if (!own) {
         return await interaction.reply({
             content: 'You don\'t own a Pokemon with that number.',
             ephemeral: true
         });
     }
+    // One statement: a wrong number used to leave the member with nothing selected.
+    await pool.execute('UPDATE user_pokemon SET is_selected = (id = ?) WHERE user_id = ? AND guild_id = ?', [pokemonNumber, userId, guildId]);
 
     await interaction.reply({ content: `Pokemon #${pokemonNumber} is now your selected Pokemon!` });
 }
@@ -1038,102 +1071,62 @@ async function handleNickname(interaction) {
     await interaction.reply({ content: message });
 }
 
-// RELEASE HANDLER
+// RELEASE HANDLER: a question first, because nothing brings a released Pokemon back
 async function handleRelease(interaction) {
-    const pokemonNumber = interaction.options.getInteger('number');
-    const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
-
-    const [pokemonRows] = await pool.execute(
-        `SELECT up.*, pd.name FROM user_pokemon up
+    const [[pokemon]] = await pool.execute(
+        `SELECT up.id, up.nickname, up.level, up.is_shiny, up.is_favorite, up.is_selected, pd.name FROM user_pokemon up
          JOIN pokemon_data pd ON up.pokemon_id = pd.id
          WHERE up.id = ? AND up.user_id = ? AND up.guild_id = ?`,
-        [pokemonNumber, userId, guildId]
+        [interaction.options.getInteger('number'), interaction.user.id, interaction.guild.id]
     );
+    if (!pokemon) return refuse(interaction, trades.NOT_YOURS);
 
-    if (pokemonRows.length === 0) {
-        return await interaction.reply({
-            content: 'You don\'t own a Pokemon with that number.',
-            ephemeral: true
-        });
-    }
+    const about = [
+        pokemon.is_favorite ? 'It is one of your favorites.' : '',
+        pokemon.is_selected ? 'It is the one you battle with.' : '',
+    ].filter(Boolean).join(' ');
+    await askFirst(interaction, 'pokemon',
+        `Let **${pokemon.name}**${pokemon.nickname ? ` "${pokemon.nickname}"` : ''} go? It is your #${pokemon.id}, level ${pokemon.level}${pokemon.is_shiny ? ', shiny' : ''}. ${about ? `${about} ` : ''}Nothing brings it back.`,
+        { yes: 'Let it go', arg: pokemon.id });
+}
 
-    const pokemon = pokemonRows[0];
-
-    await pool.execute(
-        `DELETE FROM user_pokemon WHERE id = ?`,
-        [pokemonNumber]
-    );
-
-    await interaction.reply({ content: `You released ${pokemon.name}. Goodbye, friend!` });
+/** "Let it go" was pressed (interactions/buttons/are_you_sure.js). It may have been traded or sold since the question. */
+export async function releaseForSure(interaction, id) {
+    const at = [id, interaction.user.id, interaction.guildId];
+    const [[pokemon]] = await pool.execute('SELECT pd.name FROM user_pokemon up JOIN pokemon_data pd ON up.pokemon_id = pd.id WHERE up.id = ? AND up.user_id = ? AND up.guild_id = ?', at);
+    const [gone] = await pool.execute('DELETE FROM user_pokemon WHERE id = ? AND user_id = ? AND guild_id = ?', at);
+    return gone.affectedRows ? `You released ${pokemon.name}. Goodbye, friend!` : trades.NOT_YOURS;
 }
 
 // EVOLVE HANDLER
 async function handleEvolve(interaction) {
-    const pokemonNumber = interaction.options.getInteger('number');
-    const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
+    const r = await items.evolve({ guildId: interaction.guild.id, userId: interaction.user.id, id: interaction.options.getInteger('number'), into: interaction.options.getString('into') });
+    if (!r.ok) return refuse(interaction, r.why);
+    const learned = learnedText(r.to, r);
+    await say(interaction, 'accent', 'Congratulations!', `Your ${r.from} evolved into ${r.to}!${learned ? `\n${learned}` : ''}${r.stone ? '\nThe Evolution Stone is used up.' : ''}`);
+}
 
-    const [pokemonRows] = await pool.execute(
-        `SELECT up.*, pd.name, pd.evolution_to, pd.evolution_level, evo.name as evo_name
-         FROM user_pokemon up
-         JOIN pokemon_data pd ON up.pokemon_id = pd.id
-         LEFT JOIN pokemon_data evo ON pd.evolution_to = evo.id
-         WHERE up.id = ? AND up.user_id = ? AND up.guild_id = ?`,
-        [pokemonNumber, userId, guildId]
-    );
+// CANDY HANDLER
+async function handleCandy(interaction) {
+    const amount = interaction.options.getInteger('amount') ?? 1;
+    const r = await items.feed({ guildId: interaction.guild.id, userId: interaction.user.id, id: interaction.options.getInteger('number'), amount });
+    if (!r.ok) return refuse(interaction, r.why);
+    const learned = learnedText(r.pokemon.name, r);
+    await interaction.reply({ content: `Your ${r.pokemon.name} is level ${r.level} now.${learned ? `\n${learned}` : ''}` });
+}
 
-    if (pokemonRows.length === 0) {
-        return await interaction.reply({
-            content: 'You don\'t own a Pokemon with that number.',
-            ephemeral: true
-        });
+// SHOP HANDLER
+async function handleShop(interaction) {
+    const who = { guildId: interaction.guild.id, userId: interaction.user.id };
+    const key = interaction.options.getString('item');
+    if (!key) {
+        const { pokecoins } = await items.inventory(who);
+        const shelf = items.SHOP.map(i => `**${i.name}**: ${i.price} Pokecoins\n${i.what}`).join('\n');
+        return say(interaction, 'primary', 'Pokemon shop', `${shelf}\n\nYou have **${pokecoins}** Pokecoins. Buy with \`/pokemon shop item:Great Ball amount:2\`.`);
     }
-
-    const pokemon = pokemonRows[0];
-
-    if (!pokemon.evolution_to) {
-        return await interaction.reply({
-            content: `${pokemon.name} cannot evolve!`,
-            ephemeral: true
-        });
-    }
-
-    if (pokemon.level < pokemon.evolution_level) {
-        return await interaction.reply({
-            content: `${pokemon.name} needs to be level ${pokemon.evolution_level} to evolve! (Current: ${pokemon.level})`,
-            ephemeral: true
-        });
-    }
-
-    // Evolve the Pokemon
-    await pool.execute(
-        `UPDATE user_pokemon SET pokemon_id = ? WHERE id = ?`,
-        [pokemon.evolution_to, pokemonNumber]
-    );
-
-    // A Pokémon with a stored moveset learns the moves its new form learns on evolving (older ones have none).
-    let evoLearned = '';
-    const known = parseMoves(pokemon.moves);
-    if (known) {
-        const result = learnMoves(known, evolutionMoves(pokemon.evolution_to));
-        if (result.learned.length) {
-            try {
-                await pool.execute(`UPDATE user_pokemon SET moves = ? WHERE id = ?`, [JSON.stringify(result.moves), pokemonNumber]);
-                evoLearned = learnedText(pokemon.evo_name, result);
-            } catch (error) {
-                console.error('Pokemon evolution move error:', error);
-            }
-        }
-    }
-
-    const embed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'accent'))
-        .setTitle('Congratulations!')
-        .setDescription(`Your ${pokemon.name} evolved into ${pokemon.evo_name}!${evoLearned ? `\n${evoLearned}` : ''}`)
-        .setTimestamp();
-
-    await interaction.reply({ embeds: [embed] });
+    const r = await items.buy({ ...who, key, amount: interaction.options.getInteger('amount') ?? 1 });
+    if (!r.ok) return refuse(interaction, r.why);
+    await interaction.reply({ content: `You bought ${items.amountOf(r.amount, r.item)} for ${r.price} Pokecoins. You have ${r.has} now, and ${r.coins} Pokecoins left.` });
 }
 
 // BATTLE HANDLER
@@ -1311,15 +1304,7 @@ async function battleMoves(p) {
 async function handleMarketList(interaction) {
     const guildId = interaction.guild.id;
 
-    const [marketRows] = await pool.execute(
-        `SELECT pm.*, pd.name, pd.type1, pd.type2, up.level, up.is_shiny
-         FROM pokemon_market pm
-         JOIN user_pokemon up ON pm.user_pokemon_id = up.id
-         JOIN pokemon_data pd ON up.pokemon_id = pd.id
-         WHERE pm.guild_id = ?
-         ORDER BY pm.listed_at DESC`,
-        [guildId]
-    );
+    const marketRows = await trades.listings(guildId);
 
     if (marketRows.length === 0) {
         return await interaction.reply({
@@ -1396,370 +1381,97 @@ async function handleMarketList(interaction) {
     });
 }
 
+/** What a member reads when the market or a trade says no: only for them where that is possible. */
+const refuse = (interaction, why) => interaction.reply({ content: why, ephemeral: true, allowedMentions: { parse: [] } });
+const say = (interaction, color, title, text) => interaction.reply({
+    embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, color)).setTitle(title).setDescription(text).setTimestamp()],
+});
+
 // MARKET SELL HANDLER
 async function handleMarketSell(interaction) {
-    const pokemonNumber = interaction.options.getInteger('number');
     const price = interaction.options.getInteger('price');
-    const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
-
-    // Check if Pokemon exists and belongs to user
-    const [pokemonRows] = await pool.execute(
-        `SELECT up.*, pd.name FROM user_pokemon up
-         JOIN pokemon_data pd ON up.pokemon_id = pd.id
-         WHERE up.id = ? AND up.user_id = ? AND up.guild_id = ?`,
-        [pokemonNumber, userId, guildId]
-    );
-
-    if (pokemonRows.length === 0) {
-        return await interaction.reply({
-            content: 'You don\'t own a Pokemon with that number.',
-            ephemeral: true
-        });
-    }
-
-    const pokemon = pokemonRows[0];
-
-    if (pokemon.is_selected) {
-        return await interaction.reply({
-            content: 'You cannot sell your selected Pokemon! Select a different one first.',
-            ephemeral: true
-        });
-    }
-
-    // Create market listing
-    await pool.execute(
-        `INSERT INTO pokemon_market (seller_user_id, guild_id, user_pokemon_id, price)
-         VALUES (?, ?, ?, ?)`,
-        [userId, guildId, pokemonNumber, price]
-    );
-
-    const embed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'success'))
-        .setTitle('Listed on Market!')
-        .setDescription(`Your ${pokemon.name} is now listed for **${price}** Pokecoins!`)
-        .setTimestamp();
-
-    await interaction.reply({ embeds: [embed] });
+    const r = await trades.sell({ guildId: interaction.guild.id, userId: interaction.user.id, id: interaction.options.getInteger('number'), price });
+    if (!r.ok) return refuse(interaction, r.why);
+    await say(interaction, 'success', 'Listed on Market!',
+        `Your ${r.pokemon.name} is now listed for **${price}** Pokecoins as listing **#${r.listingId}**.\nTake it off again with \`/pokemon market remove listing_id:${r.listingId}\`.`);
 }
 
 // MARKET BUY HANDLER
 async function handleMarketBuy(interaction) {
-    const listingId = interaction.options.getInteger('listing_id');
-    const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
-
-    // Get listing
-    const [listingRows] = await pool.execute(
-        `SELECT pm.*, pd.name, up.pokemon_id
-         FROM pokemon_market pm
-         JOIN user_pokemon up ON pm.user_pokemon_id = up.id
-         JOIN pokemon_data pd ON up.pokemon_id = pd.id
-         WHERE pm.id = ? AND pm.guild_id = ?`,
-        [listingId, guildId]
-    );
-
-    if (listingRows.length === 0) {
-        return await interaction.reply({
-            content: 'That listing doesn\'t exist!',
-            ephemeral: true
-        });
-    }
-
-    const listing = listingRows[0];
-
-    if (listing.seller_user_id === userId) {
-        return await interaction.reply({
-            content: 'You cannot buy your own listing!',
-            ephemeral: true
-        });
-    }
-
-    // Check buyer's funds
-    const [buyerInv] = await pool.execute(
-        `SELECT pokecoins FROM user_inventory WHERE user_id = ? AND guild_id = ?`,
-        [userId, guildId]
-    );
-
-    if (buyerInv.length === 0 || buyerInv[0].pokecoins < listing.price) {
-        return await interaction.reply({
-            content: `You don't have enough Pokecoins! Need ${listing.price}, have ${buyerInv[0]?.pokecoins || 0}.`,
-            ephemeral: true
-        });
-    }
-
-    // Process transaction
-    const connection = await pool.getConnection();
-    try {
-        await connection.beginTransaction();
-
-        // Transfer Pokemon
-        await connection.execute(
-            `UPDATE user_pokemon SET user_id = ? WHERE id = ?`,
-            [userId, listing.user_pokemon_id]
-        );
-
-        // Transfer money
-        await connection.execute(
-            `UPDATE user_inventory SET pokecoins = pokecoins - ? WHERE user_id = ? AND guild_id = ?`,
-            [listing.price, userId, guildId]
-        );
-
-        await connection.execute(
-            `UPDATE user_inventory SET pokecoins = pokecoins + ? WHERE user_id = ? AND guild_id = ?`,
-            [listing.price, listing.seller_user_id, guildId]
-        );
-
-        // Remove listing
-        await connection.execute(
-            `DELETE FROM pokemon_market WHERE id = ?`,
-            [listingId]
-        );
-
-        await connection.commit();
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Purchase Complete!')
-            .setDescription(`You purchased ${listing.name} for **${listing.price}** Pokecoins!`)
-            .setTimestamp();
-
-        await interaction.reply({ embeds: [embed] });
-    } catch (error) {
-        await connection.rollback();
-        throw error;
-    } finally {
-        connection.release();
-    }
+    const r = await trades.buy({ guildId: interaction.guild.id, userId: interaction.user.id, listingId: interaction.options.getInteger('listing_id') });
+    if (!r.ok) return refuse(interaction, r.why);
+    await say(interaction, 'success', 'Purchase Complete!', `You purchased ${r.pokemon.name} for **${r.price}** Pokecoins!`);
 }
 
-// TRADE START HANDLER
+// MARKET REMOVE HANDLER
+async function handleMarketRemove(interaction) {
+    const anyStaff = !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+    const r = await trades.takeOff({ guildId: interaction.guild.id, userId: interaction.user.id, listingId: interaction.options.getInteger('listing_id'), anyStaff });
+    if (!r.ok) return refuse(interaction, r.why);
+    await interaction.reply({ content: `${r.pokemon?.name || 'That Pokemon'} is off the market.` });
+}
+
+// TRADE START HANDLER: ask the partner. Nothing is stored until they accept; the buttons carry both ids (pktrade:yes|no:<asker>:<partner>).
 async function handleTradeStart(interaction) {
     const partner = interaction.options.getUser('user');
     const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
 
-    if (partner.bot) {
-        return await interaction.reply({
-            content: 'You cannot trade with a bot!',
-            ephemeral: true
-        });
-    }
+    if (partner.bot) return refuse(interaction, 'You cannot trade with a bot!');
+    if (partner.id === userId) return refuse(interaction, 'You cannot trade with yourself!');
+    if (await trades.tradeOf(interaction.guild.id, userId)) return refuse(interaction, 'You already have an active trade! `/pokemon trade cancel` ends it.');
 
-    if (partner.id === userId) {
-        return await interaction.reply({
-            content: 'You cannot trade with yourself!',
-            ephemeral: true
-        });
-    }
-
-    const tradeKey = `${guildId}_${userId}`;
-    if (activeTrades.has(tradeKey)) {
-        return await interaction.reply({
-            content: 'You already have an active trade!',
-            ephemeral: true
-        });
-    }
-
-    // Create trade record
-    const [result] = await pool.execute(
-        `INSERT INTO pokemon_trades (guild_id, user1_id, user2_id, status)
-         VALUES (?, ?, ?, 'pending')`,
-        [guildId, userId, partner.id]
-    );
-
-    activeTrades.set(tradeKey, {
-        tradeId: result.insertId,
-        user1: userId,
-        user2: partner.id,
-        user1Pokemon: null,
-        user2Pokemon: null,
-        user1Confirmed: false,
-        user2Confirmed: false
+    const button = (answer, label, style) => new ButtonBuilder().setCustomId(`pktrade:${answer}:${userId}:${partner.id}`).setLabel(label).setStyle(style);
+    await interaction.reply({
+        content: `<@${partner.id}>`,
+        embeds: [new EmbedBuilder()
+            .setColor(themeColor(interaction.guildId, 'accent'))
+            .setTitle('Pokemon trade')
+            .setDescription(`${displayNameFor(interaction.user, interaction.guild)} wants to trade Pokemon with ${displayNameFor(partner, interaction.guild)}.`)],
+        components: [new ActionRowBuilder().addComponents(button('yes', 'Accept', ButtonStyle.Success), button('no', 'Decline', ButtonStyle.Secondary))],
+        allowedMentions: { users: [partner.id] },
     });
+}
 
-    const embed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'accent'))
-        .setTitle('Trade Started!')
-        .setDescription(`Trade between ${displayNameFor(interaction.user, interaction.guild)} and ${displayNameFor(partner, interaction.guild)}\n\nBoth users use /pokemon trade offer to offer Pokemon, then /pokemon trade confirm to complete.`)
-        .setTimestamp();
+/** Accept or Decline under a trade request (interactions/handlerRegistry.js `pktrade:`). */
+export async function handleTradeAnswer(interaction) {
+    const [, answer, askerId, partnerId] = interaction.customId.split(':');
+    const mine = interaction.user.id === partnerId;
+    // The one who asked may take the question back.
+    if (!mine && !(answer === 'no' && interaction.user.id === askerId)) return refuse(interaction, `Only <@${partnerId}> can answer this.`);
+    const close = (title, text) => interaction.update({
+        content: '', components: [],
+        embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, answer === 'yes' ? 'accent' : 'primary')).setTitle(title).setDescription(text)],
+    });
+    if (answer === 'no') return close('No trade', mine ? 'The trade was declined.' : 'The request was taken back.');
 
-    await interaction.reply({ embeds: [embed] });
+    const r = await trades.begin({ guildId: interaction.guildId, userId: askerId, partnerId });
+    if (!r.ok) return refuse(interaction, r.why);
+    return close('Trade started', `<@${askerId}> and <@${partnerId}>: each offers a Pokemon with \`/pokemon trade offer number:\` and then sends \`/pokemon trade confirm\`. `
+        + 'It changes hands when both have confirmed. `/pokemon trade cancel` ends it; after a day without a result it ends by itself.');
 }
 
 // TRADE OFFER HANDLER
 async function handleTradeOffer(interaction) {
-    const pokemonNumber = interaction.options.getInteger('number');
-    const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
-
-    const tradeKey = `${guildId}_${userId}`;
-    let trade = activeTrades.get(tradeKey);
-
-    if (!trade) {
-        // Check if user is user2 in another trade
-        for (const [key, t] of activeTrades.entries()) {
-            if (t.user2 === userId && key.startsWith(guildId)) {
-                trade = t;
-                break;
-            }
-        }
-    }
-
-    if (!trade) {
-        return await interaction.reply({
-            content: 'You don\'t have an active trade! Use /pokemon trade start first.',
-            ephemeral: true
-        });
-    }
-
-    // Verify Pokemon ownership
-    const [pokemonRows] = await pool.execute(
-        `SELECT up.*, pd.name FROM user_pokemon up
-         JOIN pokemon_data pd ON up.pokemon_id = pd.id
-         WHERE up.id = ? AND up.user_id = ? AND up.guild_id = ?`,
-        [pokemonNumber, userId, guildId]
-    );
-
-    if (pokemonRows.length === 0) {
-        return await interaction.reply({
-            content: 'You don\'t own a Pokemon with that number.',
-            ephemeral: true
-        });
-    }
-
-    const pokemon = pokemonRows[0];
-
-    // Update trade offer
-    if (trade.user1 === userId) {
-        trade.user1Pokemon = pokemonNumber;
-        trade.user1Confirmed = false;
-    } else {
-        trade.user2Pokemon = pokemonNumber;
-        trade.user2Confirmed = false;
-    }
-
-    await interaction.reply({ content: `You offered ${pokemon.name} for trade!` });
+    const r = await trades.offer({ guildId: interaction.guild.id, userId: interaction.user.id, id: interaction.options.getInteger('number') });
+    if (!r.ok) return refuse(interaction, r.why);
+    const next = !r.complete ? `Now <@${r.otherId}> offers one.`
+        : r.hadConfirmed ? `<@${r.otherId}> had confirmed the offer before this one, so both of you confirm again with \`/pokemon trade confirm\`.`
+            : 'Both of you can now send `/pokemon trade confirm`.';
+    await interaction.reply({ content: `You offered ${r.pokemon.name} (level ${r.pokemon.level}) for trade. ${next}`, allowedMentions: { users: [r.otherId] } });
 }
 
 // TRADE CONFIRM HANDLER
 async function handleTradeConfirm(interaction) {
-    const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
-
-    const tradeKey = `${guildId}_${userId}`;
-    let trade = activeTrades.get(tradeKey);
-
-    if (!trade) {
-        for (const [key, t] of activeTrades.entries()) {
-            if (t.user2 === userId && key.startsWith(guildId)) {
-                trade = t;
-                break;
-            }
-        }
-    }
-
-    if (!trade) {
-        return await interaction.reply({
-            content: 'You don\'t have an active trade!',
-            ephemeral: true
-        });
-    }
-
-    if (!trade.user1Pokemon || !trade.user2Pokemon) {
-        return await interaction.reply({
-            content: 'Both users must offer a Pokemon before confirming!',
-            ephemeral: true
-        });
-    }
-
-    // Mark user as confirmed
-    if (trade.user1 === userId) {
-        trade.user1Confirmed = true;
-    } else {
-        trade.user2Confirmed = true;
-    }
-
-    if (!trade.user1Confirmed || !trade.user2Confirmed) {
-        return await interaction.reply({ content: 'You confirmed! Waiting for the other trainer...' });
-    }
-
-    // Both confirmed - execute trade
-    const connection = await pool.getConnection();
-    try {
-        await connection.beginTransaction();
-
-        // Swap Pokemon ownership
-        await connection.execute(
-            `UPDATE user_pokemon SET user_id = ? WHERE id = ?`,
-            [trade.user2, trade.user1Pokemon]
-        );
-
-        await connection.execute(
-            `UPDATE user_pokemon SET user_id = ? WHERE id = ?`,
-            [trade.user1, trade.user2Pokemon]
-        );
-
-        // Update trade status
-        await connection.execute(
-            `UPDATE pokemon_trades SET status = 'completed', user1_pokemon_id = ?, user2_pokemon_id = ? WHERE id = ?`,
-            [trade.user1Pokemon, trade.user2Pokemon, trade.tradeId]
-        );
-
-        await connection.commit();
-
-        // Remove from active trades
-        activeTrades.delete(`${guildId}_${trade.user1}`);
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Trade Complete!')
-            .setDescription('The Pokemon have been traded successfully!')
-            .setTimestamp();
-
-        await interaction.reply({ embeds: [embed] });
-    } catch (error) {
-        await connection.rollback();
-        throw error;
-    } finally {
-        connection.release();
-    }
+    const r = await trades.confirm({ guildId: interaction.guild.id, userId: interaction.user.id });
+    if (!r.ok) return refuse(interaction, r.why);
+    if (r.done) return say(interaction, 'success', 'Trade Complete!', `<@${interaction.user.id}> got ${r.gets.name}, <@${r.otherId}> got ${r.gives.name}.`);
+    await interaction.reply({ content: `You confirmed: your ${r.gives.name} for ${r.gets.name}. Waiting for <@${r.otherId}> to confirm too.`, allowedMentions: { users: [r.otherId] } });
 }
 
 // TRADE CANCEL HANDLER
 async function handleTradeCancel(interaction) {
-    const userId = interaction.user.id;
-    const guildId = interaction.guild.id;
-
-    const tradeKey = `${guildId}_${userId}`;
-    let trade = activeTrades.get(tradeKey);
-    let foundKey = tradeKey;
-
-    if (!trade) {
-        for (const [key, t] of activeTrades.entries()) {
-            if (t.user2 === userId && key.startsWith(guildId)) {
-                trade = t;
-                foundKey = `${guildId}_${t.user1}`;
-                break;
-            }
-        }
-    }
-
-    if (!trade) {
-        return await interaction.reply({
-            content: 'You don\'t have an active trade!',
-            ephemeral: true
-        });
-    }
-
-    // Delete from database
-    await pool.execute(
-        `DELETE FROM pokemon_trades WHERE id = ?`,
-        [trade.tradeId]
-    );
-
-    activeTrades.delete(foundKey);
-
+    const r = await trades.cancel({ guildId: interaction.guild.id, userId: interaction.user.id });
+    if (!r.ok) return refuse(interaction, r.why);
     await interaction.reply({ content: 'Trade cancelled!' });
 }
 
@@ -1905,7 +1617,7 @@ async function handleAdventure(interaction) {
             `UPDATE user_inventory SET rare_candies = rare_candies + ? WHERE user_id = ? AND guild_id = ?`,
             [amount, userId, guildId]
         );
-        embed.setDescription(`You found **${amount}** Rare Candies!`);
+        embed.setDescription(`You found **${amount} Rare ${amount === 1 ? 'Candy' : 'Candies'}**! One raises a Pokemon by a level: \`/pokemon candy number:\`.`);
     } else if (outcome === 'coins') {
         const amount = Math.floor(Math.random() * 500) + 100;
         await pool.execute(
@@ -1926,19 +1638,15 @@ async function handleIndex(interaction) {
     const userId = interaction.user.id;
     const guildId = interaction.guild.id;
 
-    let query = `SELECT pd.*, udex.times_caught FROM pokemon_data pd
-                 LEFT JOIN user_pokedex udex ON pd.id = udex.pokemon_id
-                 AND udex.user_id = ? AND udex.guild_id = ?`;
-    let params = [userId, guildId];
-
-    if (search) {
-        query += ` WHERE pd.name LIKE ?`;
-        params.push(`%${search}%`);
-    }
-
-    query += ` ORDER BY pd.id ASC`;
-
-    const [pokemonRows] = await pool.execute(query, params);
+    const [allRows] = await pool.execute(
+        `SELECT pd.*, udex.times_caught FROM pokemon_data pd
+           LEFT JOIN user_pokedex udex ON pd.id = udex.pokemon_id
+            AND udex.user_id = ? AND udex.guild_id = ?
+          ORDER BY pd.id ASC`,
+        [userId, guildId]
+    );
+    const part = plainName(search);
+    const pokemonRows = search ? allRows.filter(p => part && plainName(p.name).includes(part)) : allRows;
 
     if (pokemonRows.length === 0) {
         return await interaction.reply({
@@ -2054,25 +1762,7 @@ async function handleInventory(interaction) {
     const userId = interaction.user.id;
     const guildId = interaction.guild.id;
 
-    const [invRows] = await pool.execute(
-        `SELECT * FROM user_inventory WHERE user_id = ? AND guild_id = ?`,
-        [userId, guildId]
-    );
-
-    if (invRows.length === 0) {
-        await pool.execute(
-            `INSERT INTO user_inventory (user_id, guild_id) VALUES (?, ?)`,
-            [userId, guildId]
-        );
-
-        const [newRows] = await pool.execute(
-            `SELECT * FROM user_inventory WHERE user_id = ? AND guild_id = ?`,
-            [userId, guildId]
-        );
-        invRows[0] = newRows[0];
-    }
-
-    const inv = invRows[0];
+    const inv = await items.inventory({ guildId, userId });
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'warning'))
@@ -2084,8 +1774,9 @@ async function handleInventory(interaction) {
             { name: 'Ultra Balls', value: `${inv.ultraballs}`, inline: true },
             { name: 'Master Balls', value: `${inv.masterballs}`, inline: true },
             { name: 'Rare Candies', value: `${inv.rare_candies}`, inline: true },
-            { name: 'Shiny Charm', value: inv.shiny_charm ? 'Owned' : 'Not owned', inline: true }
-        );
+            { name: 'Evolution Stones', value: `${inv.evolution_stones ?? 0}`, inline: true }
+        )
+        .setFooter({ text: 'Pokecoins buy balls, candies and stones: /pokemon shop' });
 
     await interaction.reply({ embeds: [embed] });
 }

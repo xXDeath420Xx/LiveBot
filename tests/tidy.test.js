@@ -142,5 +142,5 @@ test('the avatar export file the command sends is the dashboard\'s format, and i
 
 test('stale one-off setup scripts that wrote anti_raid_config are gone', () => {
     assert.equal(exists('scripts/setup-anoraks-army.js'), false);
-    assert.equal(exists('scripts/setup-guild-1000000000098542478.js'), false);
+    assert.equal(exists('scripts/setup-guild-1000000000000200100.js'), false);
 });

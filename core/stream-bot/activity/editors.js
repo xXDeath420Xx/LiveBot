@@ -8,38 +8,57 @@
  * still sends them the link.
  *
  * Working as an editor: the editor picks the channel on /studio/web/editors ("Work on this channel"); the session remembers
- * { profileId }. editorMiddleware(): on a request whose path belongs to an area the editor was given, the request runs as the
- * streamer (req.user.id becomes the streamer's account id, req.cfEditor = { by, profileId, area, ownerName }) so every existing
- * Studio Web page and API works unchanged; any other path runs as the editor themself. Every change is logged with the editor as
- * the actor (log.js actorFromRequest). Owner-only pages (Connections, Devices, Editors, Developer API, Packs, Imports, …) are in
- * no area, so an editor never reaches them as the streamer.
+ * { profileId }. From then on every address about a channel is the streamer's or nobody's (editorMiddleware): one that belongs to
+ * an area the editor was given runs as the streamer (req.user.id becomes the streamer's account id, req.cfEditor = { by,
+ * profileId, area, ownerName }), so every existing page and API works unchanged; any other is refused. Nothing ends up in the
+ * editor's own channel by mistake. Only the Editors page itself stays the editor's, to switch back. Every change is logged with
+ * the editor as the actor (log.js actorFromRequest). Connections, devices, imports and the like are in no area.
+ * Switching channel also ends the page token (utils/csrf-protection.js), so a page that was open before it cannot save any more.
  *
- *   EDITOR_AREAS, areaOfPath(path)
+ * On every other page of the site the editor stays themselves; res.locals.cfEditAs ({ ownerName, pages }) lets the menus show only
+ * the pages of that channel they may open (core/site-places.js).
+ *
+ *   EDITOR_AREAS       { key: { label, pages: [address…], paths: [RegExp…] } }: an area has every address its pages use
+ *   areaOfPath(path)   the area an address belongs to, or null
+ *   channelAddress(path)   true for an address about the signed-in person's own channel (not one opened with its own key)
  *   createEditorStore({ db, prefix?, now? }) → { invite, accept, list, update, revoke, grantFor, editableBy, ownerOf, available }
- *   editorMiddleware({ storeP, cacheMs? })  (dashboard/server.js, after passport.session())
- * Tested in tests/wave-h-editors.test.js.
+ *   editorMiddleware({ storeP, cacheMs?, beforePage? })  (dashboard/server.js, after passport.session(); beforePage(req, res)
+ *                      fills in what a page needs, because this runs before the site's own preferences step);  ownerOnly  a route an editor never has
+ * Tested in tests/stream-bot-editors.test.js and tests/wave-h-db.test.js.
  */
 import crypto from 'node:crypto';
+import { renewCsrfToken } from '../../../utils/csrf-protection.js';
 
+/** The given pages and what is under them, and the data addresses (under /stream/bot/api/) their scripts ask for. */
+const area = (label, pages, api) => Object.freeze({ label, pages: Object.freeze(pages), paths: Object.freeze([new RegExp(`^(?:${pages.join('|')})(?:/|$)`), new RegExp(`^/stream/bot/api/(?:${api.join('|')})(?:/|$)`)]) });
 export const EDITOR_AREAS = Object.freeze({
-    commands: { label: 'Commands', paths: [/^\/studio\/web\/commands$/, /^\/stream\/bot\/api\/basics\/commands(\/|$)/, /^\/stream\/bot\/api\/commands(\/|$)/,
-        /^\/stream\/bot\/commands(\/|$)/, /^\/stream\/bot\/api\/twitch-channel\/[^/]+\/(commands|custom|responders|phrase-lists)(\/|$)/] },
-    timers: { label: 'Timers', paths: [/^\/stream\/bot\/timers$/, /^\/studio\/web\/timers$/, /^\/stream\/bot\/api\/timers(\/|$)/, /^\/stream\/bot\/api\/basics\/(timers|timer-groups)(\/|$)/] },
-    filters: { label: 'Chat filters', paths: [/^\/studio\/web\/filters$/, /^\/stream\/bot\/api\/chat-filters(\/|$)/] },
-    moderation: { label: 'Moderation', paths: [/^\/studio\/web\/(moderation|mod-settings)$/, /^\/stream\/bot\/api\/moderation(\/|$)/] },
-    rewards: { label: 'Channel point rewards', paths: [/^\/studio\/web\/rewards$/, /^\/stream\/bot\/api\/(rewards|rewards-groups|rewards-rules)(\/|$)/] },
-    automations: { label: 'Automations', paths: [/^\/stream\/bot\/automations(\/|$)/, /^\/stream\/bot\/api\/automations(\/|$)/] },
-    giveaways: { label: 'Giveaways', paths: [/^\/studio\/web\/giveaways$/, /^\/stream\/bot\/api\/giveaways(\/|$)/, /^\/stream\/bot\/api\/giveaway-prizes(\/|$)/] },
+    commands: area('Commands', ['/studio/web/commands', '/stream/bot/commands'], ['commands', 'basics/(?:commands|reward-commands|public-page|shoutouts|bots)']),
+    timers: area('Timers', ['/stream/bot/timers', '/studio/web/timers'], ['timers', 'basics/(?:timers|timer-groups)']),
+    filters: area('Chat filters', ['/studio/web/filters'], ['chat-filters']),
+    moderation: area('Moderation', ['/studio/web/moderation', '/studio/web/mod-settings', '/studio/web/chat-history', '/studio/web/tester'], ['moderation', 'chat/moderate']),
+    rewards: area('Channel point rewards', ['/studio/web/rewards'], ['rewards', 'rewards-groups', 'rewards-rules']),
+    // The editor's lists of overlays, lights and servers, the run history, and what Studio heard (the voice log on the page).
+    automations: area('Automations', ['/stream/bot/automations', '/stream/bot/runs'], ['automations', 'runs', 'catalog', 'overlays/choices', 'devices/choices', 'guilds', 'voice/(?:log|learn|unlearn)']),
+    giveaways: area('Giveaways', ['/studio/web/giveaways'], ['giveaways', 'giveaway-prizes']),
 });
+/** Pages about a channel, and the sign-ins that connect an account to one. */
+const CHANNEL = /^\/(?:stream|studio\/web)(?:\/|$)|^\/auth\/(?:twitch|kick)\/streambot(?:\/bot|\/disconnect)?$/;
+/** Opened with a key of their own, by OBS, a viewer or an app: they never ask who is signed in. */
+const BY_KEY = /^\/stream\/bot\/(?:overlay|page|tips|hook|dock|deck|widget-frame|widget-media|ws|api\/(?:dev\/v1|ext|device|pair|link))(?:\/|$)|^\/studio\/web\/developer\/docs$/;
+/** The Editors page and what it reads: always the signed-in person's own. */
+const EDITORS_PAGE = /^\/studio\/web\/editors(?:\/|$)|^\/stream\/bot\/api\/(?:editors|activity)(?:\/|$)/;
 export const AREA_KEYS = Object.freeze(Object.keys(EDITOR_AREAS));
 export const INVITE_DAYS = 7;
 export const MAX_EDITORS = 20;
 
+/** As the site's router sees an address: capitals and a slash at the end make no difference. */
+const plain = (path) => String(path || '').split('?')[0].toLowerCase().replace(/(.)\/+$/, '$1');
 export function areaOfPath(path) {
-    const p = String(path || '').split('?')[0];
+    const p = plain(path);
     for (const [k, a] of Object.entries(EDITOR_AREAS)) if (a.paths.some((re) => re.test(p))) return k;
     return null;
 }
+export const channelAddress = (path) => { const p = plain(path); return CHANNEL.test(p) && !BY_KEY.test(p); };
 export function cleanAreas(list) {
     const arr = Array.isArray(list) ? list : String(list || '').split(',');
     return [...new Set(arr.map((x) => String(x).trim()).filter((x) => AREA_KEYS.includes(x)))];
@@ -133,37 +152,64 @@ export function createEditorStore({ db, prefix = 'stream_bot_', now = () => Date
     return store;
 }
 
+/** For what stays the streamer's inside an area (connecting an account), and the Editors page's own addresses. */
+export const ownerOnly = (req, res, next) => (req.cfEditor ? res.status(403).json({ ok: false, error: 'owner_only', message: 'Only the streamer can do this.' }) : next());
+
 /**
- * The editor switch for every request. storeP: () => Promise<editor store>. Runs only when the session says the signed-in account
- * works on another channel and the path belongs to an area. Never throws: on any problem the request runs as the editor themself.
+ * The editor switch for every request. storeP: () => Promise<editor store>. Does something only while the session says the
+ * signed-in account works on another channel and the address is about a channel: it then runs as the streamer, or is refused.
  */
-export function editorMiddleware({ storeP, cacheMs = 20_000, now = () => Date.now() } = {}) {
+export function editorMiddleware({ storeP, cacheMs = 20_000, now = () => Date.now(), beforePage = null } = {}) {
     const cache = new Map();
+    async function grantOf(profileId, userId) {
+        const key = `${profileId}:${userId}`;
+        let hit = cache.get(key);
+        if (!hit || now() - hit.at > cacheMs) {
+            hit = { at: now(), grant: await (await storeP()).grantFor(profileId, userId) };
+            if (cache.size > 1000) cache.clear();
+            cache.set(key, hit);
+        }
+        return hit.grant;
+    }
+    /** A page says it in words with a way on; a script gets the same sentence. */
+    async function refuse(req, res, text, { status = 403, grant = null } = {}) {
+        if (req.method !== 'GET' || /\/api\//.test(plain(req.path))) return res.status(status).json({ ok: false, error: text, message: text, notShared: true });
+        res.setHeader('Cache-Control', 'no-store');
+        await beforePage?.(req, res);
+        return res.status(status).render('studio-web-not-shared', { user: req.user, text, areas: (grant?.areas || []).map((a) => ({ label: EDITOR_AREAS[a].label, href: EDITOR_AREAS[a].pages[0] })) });
+    }
     return async function cfEditorSwitch(req, res, next) {
-        try {
-            const want = req.session?.cfEditFor;
-            if (!want || !req.user?.id) return next();
-            const area = areaOfPath(req.path);
-            const key = `${want.profileId}:${req.user.id}`;
-            let hit = cache.get(key);
-            if (!hit || now() - hit.at > cacheMs) {
-                const store = await storeP();
-                hit = { at: now(), grant: await store.grantFor(want.profileId, req.user.id) };
-                if (cache.size > 1000) cache.clear();
-                cache.set(key, hit);
+        const want = req.session?.cfEditFor;
+        if (!want || !req.user?.id) return next();
+        const own = EDITORS_PAGE.test(plain(req.path));
+        const forMenus = (g) => { res.locals.cfEditAs = { ownerName: g.ownerName, pages: g.areas.flatMap((a) => EDITOR_AREAS[a].pages) }; };
+        if (!own && !channelAddress(req.path)) {
+            if (req.method === 'GET' && !/\/api\//.test(plain(req.path))) {
+                try { const g = await grantOf(want.profileId, req.user.id); if (g) forMenus(g); } catch { /* the menus show their own channels */ }
             }
-            const grant = hit.grant;
-            if (!grant) { delete req.session.cfEditFor; return next(); }
-            res.locals.cfEditing = { ownerName: grant.ownerName, areas: grant.areas.map((a) => EDITOR_AREAS[a].label), inArea: !!(area && grant.areas.includes(area)) };
-            if (!area || !grant.areas.includes(area)) return next();
-            const by = { id: String(req.user.id), name: req.user.global_name || req.user.username || null };
-            req.cfEditor = { by, profileId: Number(want.profileId), area, ownerName: grant.ownerName };
-            req.user = Object.assign(Object.create(Object.getPrototypeOf(req.user) || Object.prototype), req.user, { id: grant.ownerId, cfEditorOf: grant.ownerName });
-            return next();
-        } catch {
             return next();
         }
+        let grant;
+        try { grant = await grantOf(want.profileId, req.user.id); } catch {
+            return own ? next() : refuse(req, res, 'CertiFried could not check whose channel you are working on, so nothing was done. Try again in a minute.', { status: 503 });
+        }
+        if (!grant) {
+            delete req.session.cfEditFor;
+            renewCsrfToken(req, res);
+            return own ? next() : refuse(req, res, 'You no longer have access to that channel, so nothing was done. You are back on your own channel: reload the page to see it.');
+        }
+        const area = areaOfPath(req.path);
+        const inArea = !own && !!area && grant.areas.includes(area);
+        res.locals.cfEditing = { ownerName: grant.ownerName, areas: grant.areas.map((a) => EDITOR_AREAS[a].label), inArea };
+        forMenus(grant);
+        if (own) return next();
+        if (!inArea) return refuse(req, res, `${grant.ownerName} has not shared this part with you, so nothing was done. Switch back on the Editors page to work on your own channel.`, { grant });
+        const by = { id: String(req.user.id), name: req.user.global_name || req.user.username || null };
+        req.cfEditor = { by, profileId: Number(want.profileId), area, ownerName: grant.ownerName };
+        // The server list in the session is the editor's: the streamer's pages never offer it (dashboard/routes/stream-bot.js serversFor).
+        req.user = Object.assign(Object.create(Object.getPrototypeOf(req.user) || Object.prototype), req.user, { id: grant.ownerId, cfEditorOf: grant.ownerName, guilds: [] });
+        return next();
     };
 }
 
-export default { EDITOR_AREAS, AREA_KEYS, areaOfPath, cleanAreas, createEditorStore, editorMiddleware };
+export default { EDITOR_AREAS, AREA_KEYS, areaOfPath, channelAddress, cleanAreas, createEditorStore, ownerOnly, editorMiddleware };

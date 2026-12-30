@@ -20,6 +20,7 @@
 import moment from 'moment-timezone';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { refuseNewRewards } from './reward-roles.js';
 
 /** Discord allows 25 dropdown options; one is "Remove my time zone role". */
 export const MAX_PRESET_ZONES = 24;
@@ -330,7 +331,7 @@ function roleList(guild) {
  * Find or create one role per zone. A role the preset recorded earlier is reused by id (even if an admin
  * renamed it), else a role with the zone's exact name (case-insensitive), else a new one.
  */
-export async function ensureZoneRoles(guild, zones, { knownByZone = new Map(), reason = 'Time zone roles preset', placeAll = false } = {}) {
+export async function ensureZoneRoles(guild, zones, { knownByZone = new Map(), reason = 'Time zone roles preset', placeAll = false, mayTake = null } = {}) {
     const created = [];
     const reused = [];
     const out = [];
@@ -339,9 +340,13 @@ export async function ensureZoneRoles(guild, zones, { knownByZone = new Map(), r
         const k = r.name.toLowerCase();
         if (!byName.has(k)) byName.set(k, r);
     }
+    const known = (z) => guild.roles.cache.get(knownByZone.get(z.zone) || '');
+    // Whoever applies the preset writes the names, so a role that is only taken by its name could be any role of the server.
+    const taken = zones.filter((z) => !known(z)).map((z) => byName.get(z.label.toLowerCase())?.id).filter(Boolean);
+    const no = taken.length ? await mayTake(taken) : null;
+    if (no) return { refused: no };
     for (const z of zones) {
-        const knownId = knownByZone.get(z.zone);
-        let role = (knownId && guild.roles.cache.get(knownId)) || byName.get(z.label.toLowerCase());
+        let role = known(z) || byName.get(z.label.toLowerCase());
         if (role) {
             reused.push(role);
         } else {
@@ -371,13 +376,14 @@ function mappingRows(zones, now) {
  *
  * @param {object} o
  * @param {import('discord.js').Guild} o.guild
+ * @param {string} o.userId       Who applies it: a role that exists already goes on the panel only if they could give it.
  * @param {string} [o.channelId]  Where to post on first install (later applies keep the panel's channel).
  * @param {Array} [o.zones]       Catalogue keys or {label, zone}; defaults to DEFAULT_ZONES.
  * @param {object} o.botClient    The client that serves the guild (posts and edits the message).
  * @param {boolean} [o.placeAll]  Re-sync: move every preset role back under the bot's roles, not only new ones.
  */
 export async function applyTimezonePreset({
-    guild, channelId, zones = DEFAULT_ZONES.map(z => z.key), botClient,
+    guild, userId, channelId, zones = DEFAULT_ZONES.map(z => z.key), botClient, refuse = refuseNewRewards,
     store = dbStore(), panelIo = null, now = new Date(), placeAll = false,
 }) {
     const io = panelIo || await defaultPanelIo();
@@ -389,9 +395,10 @@ export async function applyTimezonePreset({
     if (!panel && !channelId) return { ok: false, errors: ['Pick the channel the panel goes in.'] };
 
     const known = existing ? await store.getZones(guild.id) : [];
-    const { zones: withRoles, created, reused, placement } = await ensureZoneRoles(guild, list, {
-        knownByZone: new Map(known.map(k => [k.zone, k.role_id])), placeAll,
+    const { refused, zones: withRoles, created, reused, placement } = await ensureZoneRoles(guild, list, {
+        knownByZone: new Map(known.map(k => [k.zone, k.role_id])), placeAll, mayTake: (panel) => refuse(guild, userId, { panel }, {}),
     });
+    if (refused) return { ok: false, errors: [refused] };
 
     if (!panel) {
         const panelId = await store.createPanel({ guildId: guild.id, channelId });

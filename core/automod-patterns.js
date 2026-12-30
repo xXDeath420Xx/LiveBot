@@ -231,6 +231,18 @@ export function findEmptyAlternative(source) {
     return null;
 }
 
+/** Why a regex may not be stored, as a sentence: a shape that can freeze the bot, or one that does not compile. Null when it may. */
+export function regexProblem(source) {
+    const danger = findDangerousConstruct(source);
+    if (danger) return `Refused: ${danger}.`;
+    try {
+        new RegExp(source);
+        return null;
+    } catch (err) {
+        return `Invalid regex: ${err.message}`;
+    }
+}
+
 /** Normalise a domain the way an admin is likely to type it: scheme, www., path and port removed. */
 export function normaliseDomain(raw) {
     let d = String(raw || '').trim().toLowerCase();
@@ -270,16 +282,10 @@ export function validatePattern(type, raw, { regexTimeoutMs = REGEX_TIMEOUT_MS }
         if (value.length > MAX_REGEX_LENGTH) {
             return { ok: false, error: `Regex patterns are limited to ${MAX_REGEX_LENGTH} characters.` };
         }
-        const danger = findDangerousConstruct(value);
-        if (danger) return { ok: false, error: `Refused: ${danger}.` };
-        let re;
-        try {
-            re = new RegExp(value, 'i');
-        } catch (err) {
-            return { ok: false, error: `Invalid regex: ${err.message}` };
-        }
+        const problem = regexProblem(value);
+        if (problem) return { ok: false, error: problem };
         // A pattern that matches nothing at all matches every message.
-        const probe = probeRegex(re, '', regexTimeoutMs);
+        const probe = probeRegex(new RegExp(value, 'i'), '', regexTimeoutMs);
         if (probe.matched) {
             return { ok: false, error: 'Refused: that regex matches an empty message, so it would match every message in the server.' };
         }

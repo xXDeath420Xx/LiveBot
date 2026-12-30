@@ -8,7 +8,7 @@
 //     DELETE deletes the save and every linked sign-in and signs out (stored refresh token removed)
 //   - axe-core (optional, GH_AXE_PATH) on the card and the dialog; GH_SHOTS_DIR=<dir> saves screenshots
 //   - the panel: no card in the panel's Profile; the fresh panel build is byte-identical to dist/panel/ and to
-//     every file inside dist/greenhouse-panel.zip, and its panel.js has none of the card's code or text
+//     every file inside dist/greenhouse-panel-<version>.zip, and its panel.js has none of the card's code or text
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,10 +20,11 @@ import { fileURLToPath } from 'node:url';
 import { closePool } from './_helpers.js';
 import { startHarness, launchBrowser, openPage, waitText, clickSel } from './_frontend-harness.js';
 import { createPrivacy } from '../../../services/cfx/privacy/index.js';
-import { PANEL_FILES } from '../../../frontend/greenhouse/build.mjs';
+import { PANEL_FILES, panelZipName } from '../../../frontend/greenhouse/build.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const DIST = path.join(repo, 'frontend/greenhouse/dist');
+const ZIP = path.join(DIST, panelZipName());
 const AXE = !!(process.env.GH_AXE_PATH && fs.existsSync(process.env.GH_AXE_PATH));
 const SHOTS = process.env.GH_SHOTS_DIR || null;
 const pages = [];
@@ -221,12 +222,12 @@ describe('Twitch panel: unchanged', () => {
         assert.equal(await p.page.evaluate(() => document.body.textContent.includes('Your data')), false);
     });
 
-    test('a fresh panel build is byte-identical to dist/panel/ and to the files in dist/greenhouse-panel.zip', { skip: !fs.existsSync(path.join(DIST, 'greenhouse-panel.zip')) && 'needs dist/greenhouse-panel.zip (a build output, not in git)' }, () => {
+    test('a fresh panel build is byte-identical to dist/panel/ and to the files in the zip to upload', { skip: !fs.existsSync(ZIP) && 'needs dist/greenhouse-panel.zip (a build output, not in git)' }, () => {
         const fresh = h.panel.outDir; // built by the harness from the current source
         assert.deepEqual(fs.readdirSync(fresh).sort(), [...PANEL_FILES]);
         const unzipped = fs.mkdtempSync(path.join(os.tmpdir(), 'gh641-zip-'));
         try {
-            execFileSync('unzip', ['-q', '-o', path.join(DIST, 'greenhouse-panel.zip'), '-d', unzipped]);
+            execFileSync('unzip', ['-q', '-o', ZIP, '-d', unzipped]);
             assert.deepEqual(fs.readdirSync(unzipped).sort(), [...PANEL_FILES], 'zip entries');
             for (const f of PANEL_FILES) {
                 const now = fs.readFileSync(path.join(fresh, f));

@@ -15,7 +15,7 @@ test('missing Manage Server: no WARN (so no [NewError]), still once a day per se
     _reset?.();
     const seen = [];
     onWarnError((level, message) => { if (/InviteCache/.test(message)) seen.push([level, message]); });
-    const guild = { id: '999000111', name: 'Server 2', client: { user: { tag: 'CertiFried Utility#5565' } } };
+    const guild = { id: '999000111', name: 'Willow\'s Place', client: { user: { tag: 'CertiFried Utility#5565' } } };
     assert.equal(warnMissingPermission(guild), true, 'noted the first time');
     assert.equal(warnMissingPermission(guild), false, 'once per server per day');
     assert.deepEqual(seen, [], 'nothing reached the warning listeners');
@@ -44,8 +44,7 @@ const QUIETED = [
     ['core/schedule-manager.js', '[ScheduleManager] Announcement channel missing'],
     ['core/auto-meme-manager.js', '[AutoMemeManager] Channel ${config.channel_id} not found'],
     ['core/game-patch-watcher-manager.js', '[GamePatchWatcher] channel ${row.channel_id} missing'],
-    ['core/buymeacoffee-manager.js', 'Channel ${target.channel_id} not found for guild'],
-    ['core/voice-camp-manager.js', '[VoiceCamp] Camp channel'],
+    ['utils/guild-channel.js', '[Channel] ${what}'],
     ['core/scheduled-announcements-manager.js', '[ScheduledAnnouncementsManager] Channel ${announcement.channel_id} not found, disabling'],
     ['core/free-games-manager.js', '[FreeGamesManager] Channel ${subscription.discord_channel_id} is gone'],
     ['core/channel-access-manager.js', '[ChannelAccess] Watch on #${channel.name} points at deleted role'],

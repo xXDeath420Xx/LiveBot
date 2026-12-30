@@ -12,10 +12,13 @@ import { requireTokesAuth, requireKickAuth, forgetTokesBanStatus } from './auth-
 import { isSuperAdmin } from '../../utils/constants.js';
 import * as banlist from '../../services/certifried-bot/defender/banlist.js';
 import * as managers from '../../services/certifried-bot/defender/managers.js';
+import { findAccount, isBotOwner } from '../../services/certifried-bot/defender/accounts.js';
 import { channelStats, listEvents, listAllEvents, networkStats, dailyActivity } from '../../services/certifried-bot/defender/enforcement-log.js';
-import { size as phishingSize, isDomainBlocked } from '../../services/certifried-bot/defender/phishing-domains.js';
+import { checkDomain } from '../../services/certifried-bot/defender/phishing-domains.js';
+import { scamDomainCount } from '../../core/scam-domain-count.js';
 import { resolveOwnedChannel } from '../../services/certifried-bot/defender/owned-channel.js';
-import { listSubscriptions, ensureSubscribed, lastChatAt, KICK_EVENT_TYPES } from '../../services/certifried-bot/kick-event-subscriptions.js';
+import { listSubscriptions, ensureSubscribed, KICK_EVENT_TYPES } from '../../services/certifried-bot/kick-event-subscriptions.js';
+import { KICK_CHANNEL_BOT_SCOPES, kickScopeLabel } from '../../core/stream-bot/kick-scopes.js';
 
 const router = express.Router();
 
@@ -29,14 +32,9 @@ function kickPage(req, res, status, heading, message) {
     });
 }
 
-// Bot-owner platform ids (same source as tokes-admin / defender commands).
-const OWNER_PLATFORM_IDS = new Set(
-    [process.env.TOKES_OWNER_ID, process.env.TOKES_KICK_OWNER_ID].filter(Boolean).map(String)
-);
-
 function isAdminUser(req) {
     const u = req.session?.tokesUser;
-    return !!u && OWNER_PLATFORM_IDS.has(String(u.platformId));
+    return !!u && isBotOwner(u.platform, u.platformId);
 }
 
 async function isManagerUser(req) {
@@ -51,8 +49,17 @@ async function ownsChannel(userId, channelId) {
     return !!(await resolveOwnedChannel(userId, channelId));
 }
 
+/**
+ * Somebody not signed in with Kick may read what Kick Defender does and what the sign-in switches on: every page of the site
+ * links to /kick. Only then do they go to Kick. (A sign-in that failed comes back with ?error=, which requireKickAuth explains.)
+ */
+const readOrSignIn = (req, res, next) => {
+    const visitor = !req.session?.tokesUser && typeof req.query?.error !== 'string' && !req.xhr && !req.headers.accept?.includes('application/json');
+    return visitor ? showFeatures(req, res) : requireKickAuth(req, res, next);
+};
+
 // ── Streamer panel ────────────────────────────────────────────────────────
-router.get('/kick', requireKickAuth, async (req, res) => {
+router.get('/kick', readOrSignIn, async (req, res) => {
     try {
         const userId = req.session.tokesUser.id;
         const [channels] = await pool.execute(
@@ -181,7 +188,7 @@ router.get('/kick/admin', requireKickAuth, async (req, res) => {
                 isBanned: c.is_banned === 1,
                 isBotAccount: c.is_bot_account === 1,
                 isManager: await managers.isManager(c.user_id),
-                isAdmin: OWNER_PLATFORM_IDS.has(String(c.platform_id)),
+                isAdmin: isBotOwner(c.platform, c.platform_id),
                 hasBanScope: scopes.includes('moderation:ban'),
                 hasManageScope: scopes.includes('moderation:chat_message:manage'),
                 scopes,
@@ -243,28 +250,30 @@ router.post('/kick/api/thoughts/review', requireTokesAuth, async (req, res) => {
 
 // ── Manager console ───────────────────────────────────────────────────────
 // ── Features / what-can-this-bot-do showcase (onboarding) ───────────────────
-router.get('/kick/features', requireKickAuth, async (req, res) => {
+async function showFeatures(req, res) {
     try {
-        const userId = req.session.tokesUser.id;
+        const user = req.session?.tokesUser || null;   // null: a visitor
         // Does this user have any Kick channels yet? Drives onboarding vs. showcase.
-        const [[c]] = await pool.execute(
+        const [[c]] = user ? await pool.execute(
             "SELECT COUNT(*) AS n FROM tokes_channels WHERE platform = 'kick' AND owner_id = ?",
-            [userId]
-        );
+            [user.id]
+        ) : [[{ n: 0 }]];
         res.render('kick/features', {
-            user: req.session.tokesUser,
+            user,
             isManager: await isManagerUser(req),
             isAdmin: isAdminUser(req),
             hasChannels: Number(c.n) > 0,
-            phishingCount: phishingSize(),
-            reauthHref: '/tokes-bot/auth/kick',
+            permissions: KICK_CHANNEL_BOT_SCOPES.map(kickScopeLabel),
+            phishingCount: await scamDomainCount(pool),
+            reauthHref: '/tokes-bot/auth/kick?returnTo=%2Fkick',
             csrfToken: req.csrfToken ? req.csrfToken() : (res.locals.csrfToken || '')
         });
     } catch (error) {
         logger.error('[KBD Dashboard] features page error', { error: error.message });
         kickPage(req, res, 500, 'Could not load this page', 'Something went wrong loading this page. Try again in a moment.');
     }
-});
+}
+router.get('/kick/features', readOrSignIn, showFeatures);
 
 router.get('/kick/managers', requireKickAuth, async (req, res) => {
     if (!await isManagerUser(req)) {
@@ -278,7 +287,7 @@ router.get('/kick/managers', requireKickAuth, async (req, res) => {
             bans: await banlist.listBans('kick', 'ban', 100, 0),
             sublist: await banlist.listBans('kick', 'sublist', 100, 0),
             unbans: await banlist.listUnbans('kick', 100, 0),
-            phishingCount: phishingSize(),
+            phishingCount: await scamDomainCount(pool),
             isAdmin: isAdminUser(req),
             csrfToken: req.csrfToken ? req.csrfToken() : (res.locals.csrfToken || '')
         });
@@ -295,7 +304,9 @@ router.get('/kick/api/check-domain', requireTokesAuth, async (req, res) => {
     const q = req.query.q;
     if (!q) return res.status(400).json({ error: 'q (domain) required' });
     try {
-        res.json({ query: String(q).slice(0, 300), ...isDomainBlocked(String(q).slice(0, 300)) });
+        const answer = await checkDomain(String(q).slice(0, 300));
+        if (!answer) return res.status(503).json({ error: 'The scam list cannot be read right now. Try again in a minute.' });
+        res.json({ query: String(q).slice(0, 300), ...answer });
     } catch (error) {
         logger.error('[KBD Dashboard] check-domain error', { error: error.message });
         res.status(500).json({ error: 'Check failed' });
@@ -361,37 +372,6 @@ router.delete('/kick/api/site', requireTokesAuth, async (req, res) => {
     }
 });
 
-// Resolve a manager identifier (numeric tokes_user_id, Kick/Twitch username, or
-// display name) to a tokes_users.id. Returns { id, name } or null.
-async function resolveTokesUserId(identifier) {
-    if (!identifier) return null;
-    const id = String(identifier).trim();
-
-    if (/^\d+$/.test(id)) {
-        const [[byId]] = await pool.execute(
-            'SELECT id, primary_name FROM tokes_users WHERE id = ?', [id]
-        );
-        if (byId) return { id: byId.id, name: byId.primary_name };
-    }
-    // Platform username (e.g. their Kick login) — most natural to type.
-    const [[byPlatform]] = await pool.execute(
-        `SELECT u.id, u.primary_name
-         FROM tokes_users u
-         JOIN tokes_platform_connections pc ON pc.user_id = u.id
-         WHERE LOWER(pc.platform_name) = LOWER(?)
-         LIMIT 1`,
-        [id]
-    );
-    if (byPlatform) return { id: byPlatform.id, name: byPlatform.primary_name };
-    // Fallback: primary display name.
-    const [[byName]] = await pool.execute(
-        'SELECT id, primary_name FROM tokes_users WHERE LOWER(primary_name) = LOWER(?) LIMIT 1', [id]
-    );
-    if (byName) return { id: byName.id, name: byName.primary_name };
-
-    return null;
-}
-
 // ── Admin: manage Managers ────────────────────────────────────────────────
 router.post('/kick/api/managers', requireTokesAuth, async (req, res) => {
     if (!isAdminUser(req)) return res.status(403).json({ error: 'Admins only' });
@@ -401,10 +381,8 @@ router.post('/kick/api/managers', requireTokesAuth, async (req, res) => {
     if (!identifier) return res.status(400).json({ error: 'user (id or username) required' });
     if (action !== 'add' && action !== 'remove') return res.status(400).json({ error: 'action must be add or remove' });
     try {
-        const resolved = await resolveTokesUserId(String(identifier).slice(0, 100));
-        if (!resolved) {
-            return res.status(404).json({ error: `No user found matching "${String(identifier).slice(0, 100)}". They must have logged in to the bot at least once.` });
-        }
+        const resolved = await findAccount(identifier);
+        if (resolved.error) return res.status(404).json({ error: resolved.error });
         if (action === 'add') await managers.addManager(resolved.id, req.session.tokesUser.id);
         else await managers.removeManager(resolved.id);
         res.json({ success: true, user: resolved.name, id: resolved.id });
@@ -426,9 +404,8 @@ function isSiteBanAdmin(req) {
 }
 
 async function isOwnerAccount(tokesUserId) {
-    if (!OWNER_PLATFORM_IDS.size) return false;
-    const [rows] = await pool.execute('SELECT platform_id FROM tokes_platform_connections WHERE user_id = ?', [tokesUserId]);
-    return rows.some(r => OWNER_PLATFORM_IDS.has(String(r.platform_id)));
+    const [rows] = await pool.execute('SELECT platform, platform_id FROM tokes_platform_connections WHERE user_id = ?', [tokesUserId]);
+    return rows.some(r => isBotOwner(r.platform, r.platform_id));
 }
 
 router.get('/kick/api/site-bans', requireTokesAuth, async (req, res) => {
@@ -474,8 +451,8 @@ router.post('/kick/api/site-bans', requireTokesAuth, async (req, res) => {
 
     let conn;
     try {
-        const target = await resolveTokesUserId(identifier);
-        if (!target) return res.status(404).json({ error: `No account found matching "${identifier}". They must have signed in at least once.` });
+        const target = await findAccount(identifier);
+        if (target.error) return res.status(404).json({ error: target.error });
         const actorId = req.session.tokesUser?.id ?? null;
         if (actorId != null && String(target.id) === String(actorId)) return res.status(400).json({ error: 'You cannot ban your own account.' });
         if (await isOwnerAccount(target.id)) return res.status(400).json({ error: 'The owner account cannot be banned.' });
@@ -672,14 +649,14 @@ router.post('/kick/api/channel-settings', requireKickAuth, async (req, res) => {
 // dashboard's overview. Read-only, cheap.
 router.get('/kick/api/network-stats', requireKickAuth, async (req, res) => {
     try {
-        const [stats, counts] = await Promise.all([networkStats(), banlist.getCounts()]);
+        const [stats, counts, phishing] = await Promise.all([networkStats(), banlist.getCounts(), scamDomainCount(pool)]);
         res.json({
             stats,
             banlist: counts.banlist,
             sublist: counts.sublist,
             unbanlist: counts.unbanlist,
             sites: counts.sites,
-            phishing: phishingSize()
+            phishing
         });
     } catch (error) {
         logger.error('[KBD Dashboard] network-stats error', { error: error.message });
@@ -729,7 +706,7 @@ router.get('/kick/api/bot-health', requireKickAuth, async (req, res) => {
         const { map, error: listError } = await listSubscriptions();
         const userId = req.session.tokesUser.id;
         const [chans] = await pool.execute(
-            "SELECT channel_id, channel_name, defender_enabled FROM tokes_channels WHERE platform = 'kick' AND owner_id = ?",
+            "SELECT channel_id, channel_name, defender_enabled, UNIX_TIMESTAMP(last_message_at) AS last_chat FROM tokes_channels WHERE platform = 'kick' AND owner_id = ?",
             [userId]
         );
         const channels = chans.map(c => {
@@ -741,7 +718,7 @@ router.get('/kick/api/bot-health', requireKickAuth, async (req, res) => {
                 enrolled: c.defender_enabled === 1,
                 chatSubscribed,
                 missingEvents: have ? KICK_EVENT_TYPES.filter(e => !have.has(e.name)).map(e => e.name) : null,
-                lastChatAt: lastChatAt(c.channel_id),
+                lastChatAt: c.last_chat ? Number(c.last_chat) * 1000 : null,
                 joined: chatSubscribed === true   // kept for older callers: "chat reaches the bot"
             };
         });

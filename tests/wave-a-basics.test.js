@@ -103,7 +103,7 @@ test('auto shoutouts: once per stream, first chat and raids, the 2-minute native
     const store = { getProfile: async () => ({ id: 7, settings: { autoShoutouts: cleanAutoShoutouts({ enabled: true, list, native: true }).value } }) };
     const io = { channelsFor: async () => [{ platform: 'twitch', platform_user_id: '9', login: 'maple' }, { platform: 'kick', platform_user_id: '44', login: 'maple' }], sendChat: async (m) => { sent.push([m.platform, m.login, m.text]); return { ok: true }; } };
     const helix = { shoutout: async (pid, login) => { native.push([login, t]); return {}; } };
-    const so = createAutoShoutouts({ store, io, helix, gapMs: 50 });
+    const so = createAutoShoutouts({ store, io, helix, isLive: async () => true, gapMs: 50 });
     const chat = (login, platform = 'twitch', channelId = '9') => ({ platform, type: 'chat', channelId, user: { login, name: login[0].toUpperCase() + login.slice(1) } });
     assert.equal(await so.onPublish(7, chat('someone')), null, 'not on the list');
     const r = await so.onPublish(7, chat('wren'));
@@ -121,13 +121,30 @@ test('auto shoutouts: once per stream, first chat and raids, the 2-minute native
     await so.drain();
     // the native queue keeps the gap between shoutouts
     const so2 = createAutoShoutouts({ store: { getProfile: async () => ({ settings: { autoShoutouts: cleanAutoShoutouts({ enabled: true, native: true, list: [{ login: 'a1' }, { login: 'b2' }] }).value } }) },
-        io, helix: { shoutout: async (pid, login) => { native.push([login, Date.now()]); } }, gapMs: 40 });
+        io, helix: { shoutout: async (pid, login) => { native.push([login, Date.now()]); } }, isLive: async () => true, gapMs: 40 });
     native.length = 0;
     await so2.onPublish(8, chat('a1')); await so2.onPublish(8, chat('b2'));
     await so2.drain();
     assert.equal(native.length, 2);
     assert.ok(native[1][1] - native[0][1] >= 35, 'the second waited for the gap');
     assert.equal(shoutoutText(null, { login: 'x' }, 'kick'), 'Go give x a follow: https://kick.com/x');
+});
+
+test('auto shoutouts: not in an offline chat; the first line once the stream is on still counts', async () => {
+    const store = { getProfile: async () => ({ id: 7, settings: { autoShoutouts: cleanAutoShoutouts({ enabled: true, native: false, list: [{ login: 'wren' }, { login: 'finch' }, { login: 'jay' }] }).value } }) };
+    let live = false; const asked = [];
+    const so = createAutoShoutouts({ store, io: { channelsFor: async () => [], sendChat: async () => ({ ok: true }) }, helix: {}, isLive: async (...a) => { asked.push(a); if (live instanceof Error) throw live; return live; } });
+    const ev = (login, type = 'chat') => ({ platform: 'twitch', type, channelId: '9', user: { login, name: login } });
+    assert.equal(await so.onPublish(7, ev('wren')), null); assert.equal(await so.onPublish(7, ev('finch', 'raid')), null);
+    assert.equal(await so.onPublish(7, ev('nobody')), null); assert.deepEqual(asked, [[7, 'twitch', '9'], [7, 'twitch', '9']], 'the platform is asked for listed channels only');
+    live = true;
+    assert.equal((await so.onPublish(7, ev('wren'))).sent, true, 'the offline line did not use it up');
+    assert.equal(await so.onPublish(7, ev('wren')), null);
+    await so.onPublish(7, { platform: 'twitch', type: 'stream.online', channelId: '9' });
+    assert.equal((await Promise.all([so.onPublish(7, ev('wren')), so.onPublish(7, ev('wren'))])).filter(Boolean).length, 1, 'two lines at the same moment are one shoutout');
+    live = new Error('Twitch did not answer');
+    assert.equal(await so.onPublish(7, ev('jay')), null, 'not known: a chat line waits for the next one');
+    assert.equal((await so.onPublish(7, ev('jay', 'raid'))).sent, true, 'a raid comes once, so it is not lost');
 });
 
 test('first-wave VIPs: the first N viewers while live (not mods or VIPs), removed at offline; nothing when offline', async () => {

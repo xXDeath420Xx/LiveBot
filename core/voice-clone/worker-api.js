@@ -13,12 +13,13 @@
  *   GET  /v1/jobs/:id/dataset                 tar of decrypted WAVs + metadata.csv, built in memory, never on disk here
  *   POST /v1/jobs/:id/heartbeat               { state, step, total_steps, eta_s, pause_reason, gpu_seconds }
  *                                             → { continue: true } | { cancel: true, reason } | { pause: reason }
+ *   POST /v1/alive                          { waiting: [codes], last_error } while it may not train: only says that it runs
  *   PUT  /v1/jobs/:id/artifact?part=onnx|json  X-SHA256 of the body. When both parts are in: hash checked, phoneme map
  *                                             fixed, a test sentence rendered and compared with the consent voiceprint
  *   POST /v1/jobs/:id/fail                    { error, retryable }   retryable: queued again, at most 3 attempts
  *   POST /v1/jobs/:id/purged                  { files_removed, bytes }   required: a job is only done with this receipt
  *
- *   createWorkerApi({ service, store, files, sidecar, piper, ownerLive, logger, token, now })
+ *   createWorkerApi({ service, store, files, sidecar, piper, ownerLive, logger, token, now, seen })     seen(): the helper called
  *     .app (express) · .listen(port) · .expireLeases() · .close()
  */
 import crypto from 'node:crypto';
@@ -43,7 +44,7 @@ export function fixModelJson(json, { ownerId, tuning }) {
     return JSON.stringify(cfg);
 }
 
-export function createWorkerApi({ service, store, files, sidecar, piper, ownerLive, logger = null, token = process.env.VOICE_WORKER_TOKEN, env = process.env, now = () => new Date() } = {}) {
+export function createWorkerApi({ service, store, files, sidecar, piper, ownerLive, logger = null, token = process.env.VOICE_WORKER_TOKEN, env = process.env, now = () => new Date(), seen = () => {} } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[VoiceWorkerApi] ${msg}`, meta); } catch { /* ignore */ } };
     const app = express();
     app.disable('x-powered-by');
@@ -60,6 +61,7 @@ export function createWorkerApi({ service, store, files, sidecar, piper, ownerLi
         const ip = req.socket.remoteAddress || '';
         if (!/^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(ip)) return res.status(403).json({ error: 'loopback only' });
         if (!bearerOk(req)) return res.status(401).json({ error: 'unauthorised' });
+        void seen();
         return next();
     });
     const json = express.json({ limit: '16kb' });
@@ -103,6 +105,7 @@ export function createWorkerApi({ service, store, files, sidecar, piper, ownerLi
     app.post('/v1/lease', json, wrap(async (req, res) => {
         await expireLeases();
         const b = req.body || {};
+        if (b.last_error) void seen(b.last_error);   // what stopped it before it could tell anybody
         if (b?.local?.scratch_encrypted !== true) return res.json({ job: null, refusal: 'scratch' });
         const refusal = leaseRefusal({ now: now(), ownerLive: await isLiveSafe(), gpuSecondsToday: await store.gpuSecondsOn(today()) });
         if (refusal) return res.json({ job: null, refusal });
@@ -121,6 +124,12 @@ export function createWorkerApi({ service, store, files, sidecar, piper, ownerLi
             base_model: { sha256: BASE_MODEL.sha256, url: BASE_MODEL.url, bytes: BASE_MODEL.bytes }, steps: job.total_steps || LIMITS.trainSteps,
             espeak_voice: espeak, sample_rate: 22050, quality: 'medium', checkpoint_every: 250,
         } });
+    }));
+
+    // Waiting for its hours, a game or the graphics card to end. That it called is what counts (seen, above); it gets no job here.
+    app.post('/v1/alive', json, wrap(async (req, res) => {
+        if (req.body?.last_error) void seen(req.body.last_error);
+        res.json({ ok: true });
     }));
 
     app.get('/v1/jobs/:id/dataset', wrap(async (req, res) => {

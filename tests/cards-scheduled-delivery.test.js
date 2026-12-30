@@ -5,6 +5,7 @@
  * runs every 15 minutes; these tests drive it with a fake database and Discord client.
  */
 import { test } from 'node:test';
+import { inServers } from './fixtures/in-servers.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,20 +39,20 @@ function fakeBots() {
     const sentTo = [];
     const channel = (id) => ({ id, send: async (msg) => { sentTo.push({ channel: id, msg }); return {}; } });
     const user = (id) => ({ id, send: async (msg) => { sentTo.push({ user: id, msg }); return {}; } });
-    const client = {
+    const client = inServers({
         channels: { fetch: async (id) => channel(id) },
         users: { fetch: async (id) => user(id) }
-    };
+    });
     return { sentTo, botManager: { getClientForGuild: () => client, getDefaultClient: () => client } };
 }
 
 test('a connected card is posted in its signing channel, mentioning the recipient', async () => {
-    const db = fakeDb([{ id: 7, guild_id: '1', user_id: '42', signing_channel_id: '900', slug: 'happy-b', card_name: 'Happy birthday, Sam', recipient_name: 'Sam' }]);
+    const db = fakeDb([{ id: 7, guild_id: '1', user_id: '42', signing_channel_id: '100000000000000900', slug: 'happy-b', card_name: 'Happy birthday, Sam', recipient_name: 'Sam' }]);
     const { sentTo, botManager } = fakeBots();
     const n = await deliverScheduledCards({ db, botManager, log: quiet, baseUrl: 'https://example.test/' });
     assert.equal(n, 1);
     assert.equal(sentTo.length, 1);
-    assert.equal(sentTo[0].channel, '900');
+    assert.equal(sentTo[0].channel, '100000000000000900');
     assert.equal(sentTo[0].msg.content, '<@42>');
     assert.deepEqual(sentTo[0].msg.allowedMentions, { users: ['42'] });
     const button = sentTo[0].msg.components[0].toJSON().components[0];
@@ -60,10 +61,10 @@ test('a connected card is posted in its signing channel, mentioning the recipien
 });
 
 test('without a signing channel the server announcement channel is used', async () => {
-    const db = fakeDb([{ id: 8, guild_id: '1', user_id: null, signing_channel_id: null, share_token: 'tok' }], { config: { announcement_channel_id: '555', card_channel_id: '556' } });
+    const db = fakeDb([{ id: 8, guild_id: '1', user_id: null, signing_channel_id: null, share_token: 'tok' }], { config: { announcement_channel_id: '100000000000000555', card_channel_id: '100000000000000556' } });
     const { sentTo, botManager } = fakeBots();
     await deliverScheduledCards({ db, botManager, log: quiet });
-    assert.equal(sentTo[0].channel, '555');
+    assert.equal(sentTo[0].channel, '100000000000000555');
     assert.equal(sentTo[0].msg.content, undefined, 'no recipient, no mention');
 });
 

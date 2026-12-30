@@ -2,14 +2,17 @@
  * Automation packs (Wave H, gap #23): what goes into a pack, the preview with its conflicts, and the import. The file format is in
  * format.js; the reads and writes go through a `sources` object (sources.js in the bot, a fake in the tests).
  *
- *   createPackService({ sources, keys?, now?, activity?, cacheMs? })
+ *   createPackService({ sources, keys?, now?, activity?, cacheMs?, render? })
  *     catalog(profile)                       → { automations, overlays, timers, commands, rewards } what can be exported (id + name)
  *     exportPack(profile, selection, { name, description, password, channelLock })   → pack object (the file)
  *     preview(profile, raw, { password })    → { ok, id, pack, signature, locks, items, counts } | { ok: false, code, message }
  *       kept in memory for the profile (30 minutes), so the import needs neither the file nor the password again
  *     getPreview(profile) / clear(profile)
- *     apply(profile, choices)                → { ok, results: [{ key, kind, name, result, detail }], counts }
+ *     apply(profile, choices, { discord })   → { ok, results: [{ key, kind, name, result, detail }], counts }
  *       choices: { '<kind>:<ref>': 'skip' | 'rename' | 'replace' } for items whose name is taken (default 'skip')
+ *       discord: { guildId, channelId } for "Post in Discord" steps (items with discord: true); the caller checked that the streamer may post there
+ *     readySets()                            → our own sets (library.js) with what is inside, the texts filled with example names and numbers
+ *     addReady(profile, key, { discord })    → adds one, like apply()
  *
  * Kinds: automation, overlay, timer, command, reward.
  *   - Everything is added switched off: automations off, timers off, chat commands off. Overlays have no switch: a new overlay
@@ -17,9 +20,9 @@
  *     are saved like imported ones (Import page, "Recreate under CertiFried" when the streamer wants them).
  *   - What leaves the profile is cleaned: secrets, tokens and webhook signing keys are stripped (import/secrets.js), Discord
  *     server and channel ids, device ids, overlay keys and uploaded media ids are dropped; "Run another automation" steps
- *     point at other automations of the same pack by reference, never by id.
+ *     point at other automations of the same pack by reference, never by id. A pack never says where to post in Discord.
  *   - On import each automation is checked like an imported one (import/mapper.js checkAutomation). A step type this server
- *     does not know is reported, and that automation is not added.
+ *     does not know is reported, and that automation is not added. One with a raw OBS request says so in the preview and the result.
  * Activity log (#54): an entry for each export and each import (area 'packs').
  * Tested in tests/wave-h-packs.test.js.
  */
@@ -27,13 +30,17 @@ import crypto from 'node:crypto';
 import { buildPack, openPack, packKeys } from './format.js';
 import { stripSecrets } from '../import/secrets.js';
 import { checkAutomation } from '../import/mapper.js';
-import { actionType, childLists } from '../actions.js';
+import { actionType, childLists, hasStep, FLOW_TYPES } from '../actions.js';
+import { RAW_NOTE } from '../devices/studio-extras.js';
+import { eventType } from '../events.js';
+import { READY_SETS } from './library.js';
 import { recordActivity, currentActor } from '../activity/log.js';
 import { cleanTimerCategory } from '../timers.js';
 
 export const PACK_LIMITS = Object.freeze({ automations: 100, overlays: 30, timers: 50, commands: 100, rewards: 50 });
 export const KINDS = Object.freeze(['automation', 'overlay', 'timer', 'command', 'reward']);
 export const CHOICES = Object.freeze(['skip', 'rename', 'replace']);
+const LEFT_OUT = 'You already have one with this name, so it was left out';
 const PLURAL = { automation: 'automations', overlay: 'overlays', timer: 'timers', command: 'commands', reward: 'rewards' };
 // Fields that only mean something in the exporting account; dropped from every exported step and overlay config.
 const ACCOUNT_FIELDS = /^(guildId|channelId|deviceId|deviceIds|overlayId|overlayIds|fileId|fileIds|mediaId|soundId|rewardId|redemptionId|webhookId|automationId|keyHash|keyHint|keyEnc|userId|broadcasterId)$/;
@@ -54,20 +61,37 @@ export function portable(value) {
     return stripSecrets(walk(value)).value;
 }
 
-/** Steps with automation.run turned into a pack reference ({ type, ref: 'a<id>' }), then made portable. */
-function exportSteps(actions) {
-    const conv = (list) => (Array.isArray(list) ? list : []).map((s) => {
-        if (!s || typeof s !== 'object') return s;
-        if (s.type === 'automation.run') return { type: 'automation.run', ref: s.automationId ? `a${s.automationId}` : null };
-        const out = { ...s };
-        for (const k of ['actions', 'else', 'then', 'branches', 'cases', 'default']) {
-            if (Array.isArray(out[k])) out[k] = k === 'branches' || k === 'cases' ? out[k].map((b) => (b && typeof b === 'object' ? { ...b, actions: conv(b.actions) } : b)) : conv(out[k]);
-        }
+/**
+ * A copy of the steps with each one, the ones inside a step too, as `fn` makes it (null: left out). A pack is a file from anywhere, so this
+ * looks into every list that can hold steps, also in a step this server does not know; mapSteps in ../actions.js goes by the types it knows.
+ */
+export function mapSteps(list, fn) {
+    return (Array.isArray(list) ? list : []).map((s) => {
+        const out = s && typeof s === 'object' ? fn({ ...s }) : s;
+        if (!out || typeof out !== 'object') return out;
+        for (const k of ['actions', 'then', 'else', 'do', 'otherwise', 'default']) if (Array.isArray(out[k])) out[k] = mapSteps(out[k], fn);
+        for (const k of ['branches', 'cases']) if (Array.isArray(out[k])) out[k] = out[k].map((b) => (b && typeof b === 'object' ? { ...b, actions: mapSteps(b.actions, fn) } : b));
         return out;
-    });
-    const steps = conv(actions);
-    // portable() would drop `ref` targets' automationId; refs survive (their key is `ref`).
-    return portable(steps);
+    }).filter((s) => s !== null);
+}
+
+/** Every step, the ones inside a step too. */
+const allSteps = (actions) => { const out = []; mapSteps(actions, (s) => { out.push(s); return s; }); return out; };
+const postsInDiscord = (a) => allSteps(a.actions).some((s) => s.type === 'discord.post');
+
+/** Steps with automation.run turned into a pack reference ({ type, ref: 'a<id>' }), then made portable (refs survive: their key is `ref`). */
+const exportSteps = (actions) => portable(mapSteps(actions, (s) => (s.type === 'automation.run' ? { type: 'automation.run', ref: s.automationId ? `a${s.automationId}` : null } : s)));
+
+/** What an automation does, for somebody who has not added it yet: when it starts, and a line for each thing it does with its texts. */
+export async function outline(a, fill = async (text) => text) {
+    const word = a.trigger_config?.match?.text;
+    const does = [];
+    for (const s of allSteps(a.actions).filter((x) => !FLOW_TYPES.includes(x.type))) {
+        const def = actionType(s.type);
+        const texts = await Promise.all((def?.templates || []).filter((k) => String(s[k] || '').trim()).map(async (k) => `“${txt(await fill(String(s[k])), 300)}”`));
+        does.push([def?.label || txt(s.type, 40), [...texts, ...(s.url ? [txt(s.url, 200)] : []), ...(s.type === 'delay' ? [`${s.seconds} s`] : [])].join(', ')].filter(Boolean).join(': '));
+    }
+    return { when: `${eventType(a.trigger_type)?.label || txt(a.trigger_type, 60)}${word ? ` “${txt(word, 100)}”` : ''}`, does };
 }
 
 /** Every step type used (nested too) that this server does not know. */
@@ -92,7 +116,7 @@ function rewardDef(r, platform) {
     };
 }
 
-export function createPackService({ sources, keys = null, now = () => Date.now(), activity = recordActivity, cacheMs = 30 * 60_000 } = {}) {
+export function createPackService({ sources, keys = null, now = () => Date.now(), activity = recordActivity, cacheMs = 30 * 60_000, render = null } = {}) {
     const k = () => keys || packKeys();
     const cache = new Map();
     const sweep = () => { for (const [id, v] of cache) if (now() - v.at > cacheMs) cache.delete(id); };
@@ -148,7 +172,15 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
     async function preview(profile, raw, { password = null } = {}) {
         const o = openPack(raw, { password, profileId: profile.id, keys: k() });
         if (!o.ok) return o;
-        const c = o.content;
+        const items = await itemsOf(profile, o.content);
+        sweep();
+        const id = crypto.randomBytes(6).toString('hex');
+        cache.set(String(profile.id), { id, at: now(), content: o.content, pack: o.pack, signature: o.signature, locks: o.locks, items });
+        return { ok: true, id, pack: o.pack, signature: o.signature, locks: o.locks, items, counts: { total: items.length, conflicts: items.filter((i) => i.conflict).length, problems: items.filter((i) => i.problem).length } };
+    }
+
+    /** What is in a pack's content for this profile: names that are taken, what cannot be added, and what each automation does. */
+    async function itemsOf(profile, c) {
         const [haveA, haveO, haveT, haveC, haveR, bots] = await Promise.all([
             sources.listAutomations(profile.id), sources.listOverlays(profile.id), sources.listTimers(profile.id), sources.listCommands(profile.id),
             sources.savedRewards(profile.id).catch(() => []), sources.channelBots(profile.id),
@@ -161,7 +193,9 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
             const draft = { name: txt(a.name, 100), enabled: false, trigger_type: a.trigger_type, trigger_config: a.trigger_config || {}, conditions: a.conditions || [], actions: placeholder(a.actions) };
             const chk = unknown.length ? { ok: false, errors: [] } : checkAutomation(draft);
             add('automation', a, draft.name, haveA.some((h) => lower(h.name) === lower(draft.name)), {
+                ...(await outline(a)), ...(postsInDiscord(a) ? { discord: true } : {}),
                 problem: unknown.length ? `Uses steps this server does not have: ${unknown.join(', ')}` : chk.ok ? null : `It cannot be added: ${chk.errors.slice(0, 2).join(' ')}`,
+                note: chk.ok && hasStep(a.actions, 'obs.raw') ? RAW_NOTE : null,
             });
         }
         for (const ov of (c.overlays || []).slice(0, PACK_LIMITS.overlays)) {
@@ -175,49 +209,54 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
                 { problem: !/^[a-z0-9_-]{1,50}$/.test(name) ? 'Its name is not a valid chat command' : targets.length ? null : 'Link a Twitch or Kick channel with the chat bot first' });
         }
         for (const r of (c.rewards || []).slice(0, PACK_LIMITS.rewards)) add('reward', r, txt(r.title, 50), haveR.some((h) => lower(h.title) === lower(r.title)));
-        sweep();
-        const id = crypto.randomBytes(6).toString('hex');
-        cache.set(String(profile.id), { id, at: now(), content: c, pack: o.pack, signature: o.signature, locks: o.locks, items });
-        return { ok: true, id, pack: o.pack, signature: o.signature, locks: o.locks, items, counts: { total: items.length, conflicts: items.filter((i) => i.conflict).length, problems: items.filter((i) => i.problem).length } };
+        return items;
     }
 
-    function placeholder(actions) {
-        const conv = (list) => (Array.isArray(list) ? list : []).map((s) => {
-            if (!s || typeof s !== 'object') return s;
-            if (s.type === 'automation.run') return { type: 'automation.run', automationId: 1 };
-            const out = { ...s };
-            for (const key of ['actions', 'else', 'then']) if (Array.isArray(out[key])) out[key] = conv(out[key]);
-            for (const key of ['branches', 'cases']) if (Array.isArray(out[key])) out[key] = out[key].map((b) => ({ ...b, actions: conv(b?.actions) }));
-            return out;
-        });
-        return conv(actions);
-    }
-    /** Pack references → this profile's automation ids; a reference with no automation drops its step. */
-    function resolveRefs(actions, ids, notes) {
-        const conv = (list) => (Array.isArray(list) ? list : []).map((s) => {
-            if (!s || typeof s !== 'object') return s;
-            if (s.type === 'automation.run') {
-                const id = s.ref ? ids.get(s.ref) : null;
-                if (!id) { notes.add('A "Run another automation" step pointed at an automation that was not added, so it was left out'); return null; }
-                return { type: 'automation.run', automationId: id };
-            }
-            const out = { ...s };
-            for (const key of ['actions', 'else', 'then']) if (Array.isArray(out[key])) out[key] = conv(out[key]);
-            for (const key of ['branches', 'cases']) if (Array.isArray(out[key])) out[key] = out[key].map((b) => ({ ...b, actions: conv(b?.actions) }));
-            return out;
-        }).filter(Boolean);
-        return conv(actions);
-    }
+    /** The steps with something in every place that is filled in later, for the check. */
+    const placeholder = (actions) => mapSteps(actions, (s) => (s.type === 'automation.run' ? { type: 'automation.run', automationId: 1 }
+        : s.type === 'discord.post' ? { ...s, guildId: '1'.repeat(18), channelId: '1'.repeat(18) } : s));
+    /** Pack references → this profile's automation ids (a reference with no automation drops its step), and Discord posts → the chosen channel. */
+    const resolveRefs = (actions, ids, notes, discord) => mapSteps(actions, (s) => {
+        if (s.type === 'discord.post') return { ...s, guildId: discord?.guildId, channelId: discord?.channelId };
+        if (s.type !== 'automation.run') return s;
+        const id = s.ref ? ids.get(s.ref) : null;
+        if (!id) notes.add('A "Run another automation" step pointed at an automation that was not added, so it was left out');
+        return id ? { type: 'automation.run', automationId: id } : null;
+    });
     const freeName = (name, taken, max, sep = ' (pack)') => {
         let n = `${name}${sep}`.slice(0, max);
         for (let i = 2; taken(n) && i < 100; i++) n = `${name}${sep === ' (pack)' ? ` (pack ${i})` : i}`.slice(0, max);
         return n;
     };
 
-    async function apply(profile, choices = {}) {
+    async function apply(profile, choices = {}, { discord = null } = {}) {
         sweep();
         const p = cache.get(String(profile.id));
         if (!p) return { ok: false, code: 'no_preview', message: 'Upload the pack again (a preview is kept for 30 minutes).' };
+        const r = await addItems(profile, p, choices, discord);
+        cache.delete(String(profile.id));
+        return r;
+    }
+
+    let shown = null;
+    /** Our own sets for the page. The texts are the same for everybody, so they are filled once. */
+    function readySets() {
+        return shown ||= Promise.all(READY_SETS.map(async ({ key, name, description, content }) => ({ key, name, description, discord: content.automations.some(postsInDiscord),
+            items: [...await Promise.all(content.automations.map(async (a) => {
+                const ev = { ...eventType(a.trigger_type)?.sample, type: a.trigger_type };
+                return { kind: 'automation', name: a.name, note: a.note, ...(await outline(a, render ? (text) => render(text, { ev, profileId: 0, vars: a.example?.vars, stream: async () => a.example?.stream }) : undefined)) };
+            })), ...(content.overlays || []).map((o) => ({ kind: 'overlay', name: o.name, note: o.note }))] })))
+            .catch((err) => { shown = null; throw err; });
+    }
+    async function addReady(profile, key, { discord = null } = {}) {
+        const set = READY_SETS.find((s) => s.key === key);
+        if (!set) return { ok: false, code: 'unknown_set', message: 'That set does not exist. Reload the page.' };
+        if (!discord && set.content.automations.every(postsInDiscord)) return { ok: false, code: 'discord', message: 'Choose the Discord server and channel first.' };
+        return addItems(profile, { content: set.content, pack: { name: set.name }, signature: 'valid', items: await itemsOf(profile, set.content) }, {}, discord);
+    }
+
+    /** Adds what is in a pack (p: { content, pack, items, signature }), all of it switched off. */
+    async function addItems(profile, p, choices, discord) {
         const choose = (it) => (it.conflict ? (CHOICES.includes(choices?.[it.key]) ? choices[it.key] : 'skip') : 'add');
         const results = [];
         const res = (it, result, detail = '') => results.push({ key: it.key, kind: it.kind, name: it.name, result, detail });
@@ -234,7 +273,8 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
             if (it.problem) { res(it, 'skipped', it.problem); continue; }
             const a = byRef('automation', it.ref);
             const mode = choose(it);
-            if (mode === 'skip') { res(it, 'skipped', 'The name is taken; you chose to leave it out'); continue; }
+            if (mode === 'skip') { res(it, 'skipped', LEFT_OUT); continue; }
+            if (it.discord && !discord) { res(it, 'skipped', 'It posts in Discord: choose the server and channel, then add it again'); continue; }
             const draft = { name: it.name, enabled: false, trigger_type: a.trigger_type, trigger_config: a.trigger_config || {}, conditions: a.conditions || [], actions: placeholder(a.actions) };
             const chk = checkAutomation(draft);
             if (!chk.ok) { res(it, 'skipped', `It cannot be added: ${chk.errors.slice(0, 2).join(' ')}`); continue; }
@@ -256,13 +296,13 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
         for (const x of createdAutos) {
             const notes = new Set();
             const a = byRef('automation', x.it.ref);
-            const resolved = resolveRefs(a.actions, ids, notes);
+            const resolved = resolveRefs(a.actions, ids, notes, discord);
             const chk = checkAutomation({ ...x.value, actions: resolved });
             const name = x.mode === 'replace' ? haveA.find((h) => h.id === x.id)?.name || x.value.name : x.value.name;
             if (!chk.ok) notes.add(`Its steps could not be added (${chk.errors.slice(0, 2).join(' ')}), so it has none yet`);
             await sources.updateAutomation(profile.id, x.id, { ...x.value, actions: chk.ok ? chk.value.actions : [], enabled: false, name });
             notesFor.set(x.it.key, [...notes]);
-            res(x.it, x.mode === 'replace' ? 'replaced' : 'created', ['Added switched off', ...notes].join('. '));
+            res(x.it, x.mode === 'replace' ? 'replaced' : 'created', ['Added switched off', ...(x.it.note ? [x.it.note] : []), ...notes].join('. '));
         }
 
         let haveO = await sources.listOverlays(profile.id);
@@ -270,7 +310,7 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
             if (it.problem) { res(it, 'skipped', it.problem); continue; }
             const ov = byRef('overlay', it.ref);
             const mode = choose(it);
-            if (mode === 'skip') { res(it, 'skipped', 'The name is taken; you chose to leave it out'); continue; }
+            if (mode === 'skip') { res(it, 'skipped', LEFT_OUT); continue; }
             if (mode === 'replace') {
                 const old = haveO.find((h) => lower(h.name) === lower(it.name));
                 await sources.updateOverlay(profile.id, old.id, { config: ov.config || {} });
@@ -288,7 +328,7 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
         for (const it of p.items.filter((x) => x.kind === 'timer')) {
             const t = byRef('timer', it.ref);
             const mode = choose(it);
-            if (mode === 'skip') { res(it, 'skipped', 'The name is taken; you chose to leave it out'); continue; }
+            if (mode === 'skip') { res(it, 'skipped', LEFT_OUT); continue; }
             const v = { name: it.name, message: t.message || '', extraMessages: t.extraMessages || [], rotation: t.rotation, intervalMin: t.intervalMin, enabled: false, onlyLive: !!t.onlyLive,
                 minChatLines: t.minChatLines || 0, platforms: t.platforms || 'all', automationId: t.automationRef ? ids.get(t.automationRef) || null : null,
                 onlyCategory: cleanTimerCategory(t.onlyCategory), onlyCategoryOp: t.onlyCategoryOp === 'contains' ? 'contains' : 'eq' };
@@ -311,7 +351,7 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
             if (it.problem) { res(it, 'skipped', it.problem); continue; }
             const cmd = byRef('command', it.ref);
             const mode = choose(it);
-            if (mode === 'skip') { res(it, 'skipped', 'The name is taken; you chose to leave it out'); continue; }
+            if (mode === 'skip') { res(it, 'skipped', LEFT_OUT); continue; }
             const targets = bots.filter((b) => !cmd.platform || b.platform === cmd.platform || !bots.some((x) => x.platform === cmd.platform));
             let name = it.name.slice(1);
             if (mode === 'rename') name = freeName(name, (n) => haveC.some((h) => h.name === n && targets.some((b) => b.id === h.channelBotId)), 50, '');
@@ -334,7 +374,6 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
             res(it, mode === 'replace' ? 'replaced' : 'created', 'Saved, not created on Twitch or Kick. Use "Recreate under CertiFried" on the Import page when you want it');
         }
 
-        cache.delete(String(profile.id));
         const counts = {};
         for (const r of results) counts[r.result] = (counts[r.result] || 0) + 1;
         await log(profile, 'import', p.pack.name, { counts, signature: p.signature });
@@ -342,10 +381,10 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
     }
 
     return {
-        catalog, exportPack, preview, apply,
+        catalog, exportPack, preview, apply, readySets, addReady,
         getPreview(profile) { sweep(); const p = cache.get(String(profile.id)); return p ? { id: p.id, pack: p.pack, signature: p.signature, locks: p.locks, items: p.items } : null; },
         clear(profile) { cache.delete(String(profile.id)); },
     };
 }
 
-export default { createPackService, portable, unknownSteps, PACK_LIMITS, KINDS, CHOICES };
+export default { createPackService, portable, unknownSteps, mapSteps, outline, PACK_LIMITS, KINDS, CHOICES };

@@ -8,7 +8,7 @@
  *       ctx = { profile, ev, render(text) → Promise<string>, dryRun, channels: [{ platform, platform_user_id, login }] }
  *
  * `vars` are values later steps of the same run can use ({clip.url}, {clip.id}, {poll.id}, {prediction.id}).
- * Twitch runs through helix.js with the Stream bot grant; Kick through kick-api.js with the Kick Defender sign-in.
+ * Twitch runs through helix.js with the Stream bot grant; Kick through kick-api.js with the Kick channel bot sign-in.
  * Where Kick has no public endpoint the action is Twitch only (actions.js marks them so the editor can say it).
  * A Kick shoutout posts the same chat line as the bot's built-in !so (services/certifried-bot/commands/shoutout.js).
  *

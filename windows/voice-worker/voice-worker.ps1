@@ -3,7 +3,7 @@
 # What it does, in order, and only when every rule in VoiceWorker.Rules.ps1 allows it:
 #   1. refuses to run at all unless it can create and verify its scratch folders: the Windows job folder with an
 #      owner-only ACL (this user only, inheritance off) and the WSL scratch folder ~/voice-work (0700, ext4, our user);
-#   2. between 02:00 and 14:00 Pacific, at most 4 GPU-hours a day, never while OBS is open or the server says the owner is
+#   2. between 02:00 and 14:00 Pacific, at most 4 GPU-hours a day, never while the owner streams or records here or the server says they are
 #      live (the cf_quiet query), never with a deny-listed game or editor, GPU load or a loaded Ollama model;
 #   3. opens its own SSH local forward (127.0.0.1:18650 -> server 127.0.0.1:4650; nothing on this PC listens) and asks
 #      for a job. Each job gets a random 32-byte key held only in this process's memory (VoiceWorker.Crypto.ps1):
@@ -14,9 +14,11 @@
 #        - the trained model is piped out, stored as model.onnx.cfw1 / model.onnx.json.cfw1, and decrypted only in memory
 #          for the upload;
 #      then the job folders are wiped, the key zeroed, and the server sent a purge receipt.
+# While a rule keeps it waiting, it tells the server every half hour that it runs, and why it waits. Nothing else.
 #
 # Files (all under %LOCALAPPDATA%\CertiFriedVoiceWorker): worker.json (settings), token.dpapi (VOICE_WORKER_TOKEN,
-# DPAPI-encrypted for this Windows user), worker.log, state.json (GPU seconds today), pause (exists = paused), jobs\<id>.
+# DPAPI-encrypted for this Windows user), worker.log, last-error.json (what stopped it last, until the server knows), state.json
+# (GPU seconds today), pause (exists = paused), jobs\<id>.
 #
 #   pwsh -File voice-worker.ps1            run (the Scheduled Task does this every 15 minutes; one copy at a time)
 #   pwsh -File voice-worker.ps1 -Check     print what would stop it right now, and exit
@@ -26,6 +28,7 @@ param([switch]$Check, [switch]$Pause, [switch]$Resume, [switch]$Once)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 1   # (answers from the server leave out keys they do not need: cancel, pause)
 . (Join-Path $PSScriptRoot 'VoiceWorker.Rules.ps1')
+. (Join-Path $PSScriptRoot 'LiveState.ps1')
 . (Join-Path $PSScriptRoot 'VoiceWorker.Crypto.ps1')
 
 $Dir = Join-Path $env:LOCALAPPDATA 'CertiFriedVoiceWorker'
@@ -42,6 +45,9 @@ function Log([string]$m) {
         Add-Content -Path $LogFile -Value ("{0} {1}" -f (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'), $m) -Encoding utf8
     } catch { }
 }
+# The task runs hidden: what stops the worker has to be in its log.
+trap { Log "stopped by an error: $($_.Exception.Message)"; Save-LastError $Dir $_.Exception.Message; exit 1 }
+function Fail([string]$m) { Log $m; Save-LastError $Dir $m }
 
 $Cfg = @{
     Server = 'death@server.certifriedmultitool.com'; SshKey = (Join-Path $env:USERPROFILE '.ssh\id_ed25519')
@@ -90,7 +96,8 @@ function Get-GpuState {
     try {
         $line = (& nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.free,temperature.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
         $v = $line -split ',\s*'
-        return @{ GpuUtil = [int]$v[0]; GpuUsedMb = [int]$v[1]; GpuFreeMb = [int]$v[2]; GpuTempC = [int]$v[3] }
+        $o = Get-OtherGpuUse ([int]$v[0]) ([int]$v[1])
+        return @{ GpuUtil = $o.UtilPct; GpuUsedMb = $o.MemMb; GpuFreeMb = [int]$v[2]; GpuTempC = [int]$v[3] }
     } catch { return @{ GpuUtil = $null; GpuUsedMb = $null; GpuFreeMb = $null; GpuTempC = $null } }
 }
 function Get-OllamaModels {
@@ -110,11 +117,12 @@ function Get-GpuSecondsToday { $st = Get-StateFile; if ($st['day'] -eq (Get-Paci
 $script:ScratchChecked = $null
 function Get-RuleState([bool]$training, [string]$serverPause) {
     if ($null -eq $script:ScratchChecked) { $script:ScratchChecked = Test-ScratchReady }
-    $names = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName })
+    # Only the Unity editor counts: a command-line tool and Unity Hub's helper are also called Unity and use no GPU.
+    $names = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { -not ($_.ProcessName -eq 'Unity' -and $_.Path -notlike '*\Editor\Unity.exe') } | ForEach-Object { $_.ProcessName })
     $g = Get-GpuState
     return @{
         ScratchOk = $script:ScratchChecked; PacificHour = (Get-PacificHour); GpuSecondsToday = (Get-GpuSecondsToday)
-        ObsRunning = ($names -contains 'obs64'); ServerPause = $serverPause
+        OwnerLive = (Get-LiveState).Live; ServerPause = $serverPause
         DenyRunning = @($Cfg.Deny | Where-Object { $names -contains $_ })
         GpuUtil = $g.GpuUtil; GpuUsedMb = $g.GpuUsedMb; GpuFreeMb = $g.GpuFreeMb; GpuTempC = $g.GpuTempC
         OllamaModels = (Get-OllamaModels); Training = $training; ManualPause = (Test-Path $PauseFile); Config = $Cfg.Rules
@@ -144,7 +152,7 @@ function Get-Token {
         } catch { Log 'DPAPI unavailable: the token stays in the owner-only secret folder'; return $tok }
     }
     if (-not (Test-Path $f)) { throw 'No token: run install.ps1 first.' }
-    return [System.Net.NetworkCredential]::new('', (Get-Content $f -Raw | ConvertTo-SecureString)).Password
+    return Read-ProtectedText $f
 }
 $Token = Get-Token
 $script:Tunnel = $null
@@ -291,20 +299,31 @@ try {
     # sweep anything a crash left behind: shred the WSL scratch, delete the (encrypted) job folders whose keys are gone
     Clear-Scratch $null | Out-Null
     if (Test-Path $Jobs) { Get-ChildItem $Jobs -Directory -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Recurse -Force $_.FullName } }
-    if (-not (Test-ScratchReady)) { Log 'refusing to run: could not create the owner-only scratch folders'; exit 2 }
+    if (-not (Test-ScratchReady)) { Fail 'refusing to run: could not create the owner-only scratch folders'; exit 2 }
     $script:ScratchChecked = $true
-    if ((Invoke-Wsl "f=$($Cfg.WslBase); echo '$($Cfg.BaseSha256)  '`$f | sha256sum -c --status && echo ok || echo bad").Text -ne 'ok') { Log 'refusing to run: the LibriTTS-R base checkpoint is missing or its SHA-256 does not match (run install.ps1)'; exit 3 }
+    if ((Invoke-Wsl "f=$($Cfg.WslBase); echo '$($Cfg.BaseSha256)  '`$f | sha256sum -c --status && echo ok || echo bad").Text -ne 'ok') { Fail 'refusing to run: the LibriTTS-R base checkpoint is missing or its SHA-256 does not match (run install.ps1)'; exit 3 }
+    $lastAlive = $null
     while ($true) {
         $script:ScratchChecked = Test-ScratchReady
         $blockers = Test-VoiceBlockers (Get-RuleState $false $null)
-        if ($blockers | Where-Object Code -eq 'scratch') { Log 'refusing to run: the scratch folders failed their check'; exit 2 }
+        if ($blockers | Where-Object Code -eq 'scratch') { Fail 'refusing to run: the scratch folders failed their check'; exit 2 }
         if ($blockers.Count -eq 0) {
             Open-Tunnel
             try {
                 $g = Get-GpuState
-                $r = Call 'POST' '/v1/lease' @{ worker_id = $env:COMPUTERNAME; version = '1.1.0'; gpu = @{ util_pct = $g.GpuUtil; vram_free_mb = $g.GpuFreeMb }; local = @{ scratch_encrypted = $true } }
+                $r = Call 'POST' '/v1/lease' @{ worker_id = $env:COMPUTERNAME; version = '1.3.0'; gpu = @{ util_pct = $g.GpuUtil; vram_free_mb = $g.GpuFreeMb }; local = @{ scratch_encrypted = $true }; last_error = (Read-LastError $Dir) }
+                Clear-LastError $Dir
                 if ($r.job) { Invoke-Job $r.job } elseif ($r.refusal) { Log "no lease: $($r.refusal)"; Close-Tunnel; Start-Sleep -Seconds 600 }
-            } catch { Log "lease failed: $($_.Exception.Message)"; Close-Tunnel }
+            } catch { Fail "lease failed: $($_.Exception.Message)"; Close-Tunnel }
+            $lastAlive = [datetime]::UtcNow
+        } elseif (Test-AliveDue $lastAlive) {
+            $lastAlive = [datetime]::UtcNow   # tried counts too: without the server this must not run every minute
+            Open-Tunnel
+            try {
+                Call 'POST' '/v1/alive' @{ waiting = @($blockers | ForEach-Object { $_.Code }); last_error = (Read-LastError $Dir) } | Out-Null
+                Clear-LastError $Dir
+            } catch { Log "could not report that it waits: $($_.Exception.Message)" }
+            Close-Tunnel
         } else { Close-Tunnel }
         if ($Once) { break }
         Start-Sleep -Seconds 60

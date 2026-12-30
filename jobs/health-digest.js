@@ -2,7 +2,7 @@
  * Daily health digest for the owner.
  *
  * Every warning and error the bot logs is counted in memory by a normalised signature (numbers, ids and
- * usernames blanked, so "timeout for member61" and "timeout for member67" are one line). Counts are
+ * usernames blanked, so "timeout for rowanxfield" and "timeout for cedarcart" are one line). Counts are
  * flushed to health_log_signatures every 15 minutes (migration 416). At 09:00 UTC the owner
  * (BOT_OWNER_ID) gets a DM with what is NEW yesterday or grew at least 3x on the day before. Quiet days
  * send nothing.
@@ -10,10 +10,11 @@
  * Built after the 2026-11-18 audit: Kick chat had failed ~6,000 times a day for 4+ days and a custom bot
  * stalled overnight without anyone being told.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger, { onWarnError } from '../utils/logger.js';
 import { SUPER_ADMIN_ID } from '../utils/constants.js';
+import { saveOnStop } from '../core/shutdown.js';
 
 const LOG = '[HealthDigest]';
 const counts = new Map(); // `${level}\t${signature}` -> { n, sample }
@@ -111,7 +112,8 @@ export function startHealthDigest() {
     started = true;
     onWarnError(record);
     setInterval(flush, 15 * 60_000).unref?.();
-    cron.schedule('0 9 * * *', sendDigest, { timezone: 'UTC' });
+    saveOnStop('warning counts', flush);
+    cron.schedule('0 9 * * *', sendDigest, { name: 'health-digest', timezone: 'UTC' });
     logger.info(`${LOG} counting warnings/errors; digest DM daily 09:00 UTC`);
 }
 

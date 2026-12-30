@@ -30,6 +30,8 @@ import { PermissionsBitField, OverwriteType, ChannelType } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { logFeatureEvent } from './feature-log.js';
+import { channelTag } from './hidden-channels.js';
+import { membersOf } from './user-resolve.js';
 
 /**
  * Below this many whitelisted users there is no mess worth automating — converting two
@@ -136,7 +138,7 @@ export async function scanGuild(guild) {
  */
 export async function convertWhitelistToRole({ channel, role, actorTag = 'dashboard', dryRun = false }) {
     const guild = channel.guild;
-    const label = `#${channel.name}`;
+    const label = channelTag(channel);
 
     if (role.guild.id !== guild.id) return { ok: false, code: 'role_wrong_guild' };
     if (role.id === guild.id) return { ok: false, code: 'role_is_everyone' };
@@ -154,9 +156,9 @@ export async function convertWhitelistToRole({ channel, role, actorTag = 'dashbo
     const actionable = [];
     const stale = [];
     const bots = [];
+    const { members } = await membersOf(guild, whitelist.map((entry) => entry.userId), { fetchMs: 10_000 });
     for (const entry of whitelist) {
-        const member = guild.members.cache.get(entry.userId)
-            || await guild.members.fetch(entry.userId).catch(() => null);
+        const member = members.get(entry.userId);
         if (!member) { stale.push(entry.userId); continue; }
         if (member.user.bot) { bots.push(member); continue; }
         actionable.push({ ...entry, member });

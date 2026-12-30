@@ -15,7 +15,7 @@ import { createStore } from '../core/stream-bot/store.js';
  */
 
 const PID = 7;
-const Member73_SE = '${sender} grabs ${touser} and gives them a hug. ${touser} has been hugged ${count ${touser}} times.';
+const HUG_SE = '${sender} grabs ${touser} and gives them a hug. ${touser} has been hugged ${count ${touser}} times.';
 const HUG = '{user.name} grabs {touser} and gives them a hug. {touser} has been hugged {tdb:incr:count_hug} times.';
 
 const chat = (message, { id = '100', login = 'crispyfan', name = 'CrispyFan', platform = 'twitch' } = {}) =>
@@ -210,13 +210,13 @@ test('/privacy export and delete of a viewer include the {tdb:} values others ga
 
 // ── Import ──────────────────────────────────────────────────────────────────
 
-test("importer: Member72's StreamElements hug command becomes a counter for the person named", () => {
-    const t = translateStreamElements(Member73_SE, { countKey: 'count_hug' });
+test("importer: Maple's StreamElements hug command becomes a counter for the person named", () => {
+    const t = translateStreamElements(HUG_SE, { countKey: 'count_hug' });
     assert.equal(t.text, HUG);
     assert.deepEqual(t.unsupported, []);
     assert.ok(t.changes.some((c) => /became a counter for the person named \(\{tdb:incr:count_hug\}\)/.test(c)), t.changes.join(' | '));
 
-    const { entry, counters } = commandEntry({ sourceId: 'se-1', name: 'hug', reply: Member73_SE, translate: translateStreamElements });
+    const { entry, counters } = commandEntry({ sourceId: 'se-1', name: 'hug', reply: HUG_SE, translate: translateStreamElements });
     assert.equal(entry.actions[0].text, HUG);
     assert.deepEqual(counters, [], 'no channel use counter for a per-person count');
     assert.deepEqual(templateWarnings(entry.actions[0].text), []);

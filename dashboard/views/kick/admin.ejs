@@ -100,7 +100,7 @@
           <div class="cf-list-item" data-id="<%= t.id %>">
             <div class="cf-list-main">
               <div><%= t.thought %></div>
-              <div class="muted"><%= t.submitted_by || 'anonymous' %><%= t.created_at ? ', ' + new Date(t.created_at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '' %></div>
+              <div class="muted"><%= t.submitted_by || 'anonymous' %><% if (t.created_at) { %>, <%- cfTime(t.created_at) %><% } %></div>
             </div>
             <div class="cf-list-actions">
               <button type="button" class="btn btn-primary btn-sm thought-review" data-action="approve">Approve</button>
@@ -141,10 +141,10 @@
       <div class="cf-rows acct" data-name="<%= (a.platformName || a.primaryName || '').toLowerCase() %>">
         <div class="cf-list-item">
           <div class="cf-list-main kick-acct-head">
-            <img src="<%= a.avatar || '/images/CertiFried.png' %>" alt="" onerror="this.src='/images/CertiFried.png'">
+            <img src="<%= a.avatar || '/images/logo-112.png' %>" alt="" onerror="this.src='/images/logo-112.png'">
             <div>
               <div class="cf-em"><%= a.platformName || a.primaryName || 'Unknown' %></div>
-              <div class="muted">User #<%= a.userId %><% if (a.lastSeen) { %> · last seen <%= new Date(a.lastSeen).toISOString().slice(0, 16).replace('T', ' ') %> UTC<% } %></div>
+              <div class="muted">User #<%= a.userId %><% if (a.lastSeen) { %> · last seen <%- cfTime(a.lastSeen) %><% } %></div>
             </div>
           </div>
           <div class="cf-list-actions">
@@ -218,7 +218,7 @@
         mgrs.forEach(function (m) {
           var btn = mk('button', 'Remove', 'btn btn-danger btn-sm'); btn.type = 'button';
           btn.addEventListener('click', async function () {
-            if (!confirm('Remove ' + (m.name || m.userId) + ' as a manager?')) return;
+            if (!await CFDialog.ask('Remove ' + (m.name || m.userId) + ' as a manager?', 'Remove them', { keep: 'Keep them' })) return;
             btn.disabled = true;
             try { await K.post('/kick/api/managers', { user: String(m.userId), action: 'remove' }); loadManagers(); }
             catch (e) { K.status($('mgr-msg'), e.message || 'Failed to remove the manager.', 'bad'); btn.disabled = false; }
@@ -268,7 +268,7 @@
           $('thought-count').textContent = '(' + left + ')';
           if (!left) $('thought-list').appendChild(note('Nothing waiting for review.'));
         } catch (e) {
-          alert(e.message || 'Failed to review the thought.');
+          CFDialog.say(e.message || 'Your answer was not saved. Try again.', 'error');
           buttons.forEach(function (b) { b.disabled = false; });
         }
       });
@@ -292,7 +292,7 @@
             (b.issued_by_name ? ' by ' + b.issued_by_name : ''), 'muted'));
           var btn = mk('button', 'Unban', 'btn btn-secondary btn-sm'); btn.type = 'button';
           btn.addEventListener('click', async function () {
-            if (!confirm('Lift the ban on ' + name + '?')) return;
+            if (!await CFDialog.ask('Lift the ban on ' + name + '?', 'Lift the ban')) return;
             btn.disabled = true;
             try { await K.post('/kick/api/site-bans/unban', { user_id: b.user_id }); K.status(banStatus, 'Ban lifted.', 'ok'); loadBans(); }
             catch (e) { K.status(banStatus, e.message || 'Failed to lift the ban.', 'bad'); btn.disabled = false; }

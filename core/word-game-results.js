@@ -17,6 +17,8 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { getConfig } from './feature-config.js';
 import { onStatsChanged } from './word-game-manager.js';
+import { everyone, holdersOf } from './all-members.js';
+import { channelIn, noteNoChannel } from '../utils/guild-channel.js';
 
 export const GAME_LABELS = {
   last_letter: 'Last Letter',
@@ -110,20 +112,21 @@ export function resultEmbed(gameType, state, { outcome = 'ended', solverId = nul
 
 /**
  * Post a finished game's result in the "Announce results in" channel, then re-check the leader role.
+ * `more`: further embeds, each in a message of its own (the rest of a long story).
  * Never throws: a result post is a side effect of the game.
  */
-export async function announceResult({ client, guildId, sourceChannelId, embed }) {
+export async function announceResult({ client, guildId, sourceChannelId, embed, more = [] }) {
   let posted = false;
   try {
     const c = clientFor(guildId, client);
     const cfg = await getConfig('wordgames', guildId);
     const id = SNOWFLAKE.test(String(cfg.announce_channel_id || '')) ? String(cfg.announce_channel_id) : null;
     if (c && id && id !== sourceChannelId) {
-      const channel = c.channels.cache.get(id) || await c.channels.fetch(id).catch(() => null);
-      if (channel?.isTextBased?.() && channel.guildId === guildId) {
-        await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+      const channel = await channelIn(c, guildId, id);
+      if (channel?.isTextBased?.()) {
+        for (const e of [embed, ...more]) await channel.send({ embeds: [e], allowedMentions: { parse: [] } });
         posted = true;
-      }
+      } else noteNoChannel(guildId, id, 'the result of a word game');
     }
   } catch (err) {
     logger.warn('[WordGames] Could not announce a result', { guildId, error: err.message });
@@ -168,16 +171,18 @@ export async function refreshLeaderRole(guildId, client = null) {
 
   const leaders = new Set((await currentLeaders(guildId)).values());
 
-  // role.members only covers cached members; refresh the cache now and then so a previous holder
-  // who is not cached still loses the role.
+  // role.members only covers the members in memory; read the whole list now and then so a previous holder who is
+  // not among them still loses the role.
   const last = lastMemberFetch.get(guildId) || 0;
+  let holders = [...role.members.values()];
   if (Date.now() - last > MEMBER_FETCH_EVERY_MS) {
     lastMemberFetch.set(guildId, Date.now());
-    await guild.members.fetch().catch(() => null);
+    holders = holdersOf((await everyone(guild)).members, role.id);
   }
 
   let added = 0, removed = 0;
-  for (const [id, member] of role.members) {
+  for (const member of holders) {
+    const id = member.id;
     if (!leaders.has(id)) {
       await member.roles.remove(role, 'Word Games: no longer first on a leaderboard').then(() => removed++)
         .catch(err => logger.warn('[WordGames] Could not remove leader role', { guildId, userId: id, error: err.message }));

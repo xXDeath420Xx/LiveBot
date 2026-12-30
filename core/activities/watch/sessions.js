@@ -101,7 +101,7 @@ export function createWatchSessions({ cfg, media, cache = null, store = null, lo
         return {
             id: s.id, instanceId: s.instanceId, guildId: s.guildId, channelId: s.channelId, hostId: s.hostId,
             itemId: s.media?.itemId || null, itemName: s.media?.label || null,
-            state: { media: s.media, queue: s.queue, queueIndex: s.queueIndex, playback: s.playback, createdAt: s.createdAt },
+            state: { media: s.media, queue: s.queue, queueIndex: s.queueIndex, playback: s.playback, createdAt: s.createdAt, watching: connected(s).length },
             ended: s.ended, endReason: s.endReason || null,
         };
     }
@@ -264,6 +264,17 @@ export function createWatchSessions({ cfg, media, cache = null, store = null, lo
         return view(s);
     }
 
+    /** Start the next title in the queue now. Permission is checked by the caller. */
+    async function next(s) {
+        if (s.ended) throw new WatchError('ENDED', 410, 'This Watch Together has ended.');
+        if (!s.media) throw new WatchError('NOTHING_PLAYING', 409, 'Nothing is playing.');
+        if (!onAdvance || s.queueIndex + 1 >= s.queue.length) throw new WatchError('QUEUE_END', 409, 'Nothing is queued after this.');
+        if (s.busy || s.advancing) throw new WatchError('BUSY', 409, 'Already starting a title. One moment.');
+        s.advancing = true;
+        try { await onAdvance(s, s.queueIndex + 1); } finally { s.advancing = false; }
+        return view(s);
+    }
+
     async function end(s, reason = 'ended') {
         if (s.ended) return;
         s.ended = true;
@@ -341,7 +352,7 @@ export function createWatchSessions({ cfg, media, cache = null, store = null, lo
     }
 
     return {
-        open, get, getById, join, report, play, control, end, tick, restore, view, effective, restartStream, inGuild,
+        open, get, getById, join, report, play, control, next, end, tick, restore, view, effective, restartStream, inGuild,
         activeCount: () => activeCount(), all: () => [...byId.values()],
     };
 }

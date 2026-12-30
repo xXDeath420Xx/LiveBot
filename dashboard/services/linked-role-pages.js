@@ -11,10 +11,10 @@ const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&a
 /** The confirmation page. fieldCount: metadata fields pushed to Discord (0 = none yet). */
 export function linkedRolePage({ fieldCount = 0 } = {}) {
     const detail = fieldCount
-        ? `<p>Sent <strong>${Number(fieldCount)}</strong> details to Discord. They update on their own when your Twitch status changes.</p>`
-        : '<p>No Twitch account is verified for you yet. Verify your Twitch on the dashboard and your details update on their own.</p>';
+        ? `<p>Sent <strong>${Number(fieldCount)}</strong> details to Discord. They are checked again every day.</p>`
+        : '<p>Nothing was sent to Discord yet. <a href="/link/twitch">Link your Twitch account</a>; your details follow within a day.</p>';
     return {
-        title: 'Linked Roles connected · CertiFried',
+        title: 'Linked Roles connected',
         description: 'Your CertiFried connection is live on Discord for Twitch Linked Roles.',
         noindex: true,
         headHtml: stylesheetTag('/css/cf-public-pages.css'),
@@ -23,7 +23,7 @@ export function linkedRolePage({ fieldCount = 0 } = {}) {
   <div class="cfs-pagehead">
     <span class="cfs-eyebrow">Discord Linked Roles</span>
     <h1>Your account is linked</h1>
-    <p class="cfs-lede">Servers that use CertiFried's Twitch Linked Roles can now see your subscriber, Partner, VIP and moderator status to gate roles and channels.</p>
+    <p class="cfs-lede">Servers that use CertiFried's Twitch Linked Roles can now see your Partner, VIP and moderator status to gate roles and channels.</p>
   </div>
   <div class="cfs-prose">${detail}</div>
   <div class="pp-actions">
@@ -37,7 +37,7 @@ export function linkedRolePage({ fieldCount = 0 } = {}) {
 /** A short error page for the OAuth callback (status set by the caller). */
 export function linkedRoleErrorPage(message) {
     return {
-        title: 'Linked Roles · CertiFried',
+        title: 'Linked Roles',
         description: 'Connecting CertiFried to Discord Linked Roles did not finish.',
         noindex: true,
         headHtml: stylesheetTag('/css/cf-public-pages.css'),

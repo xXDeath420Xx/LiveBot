@@ -23,13 +23,12 @@ export async function scenes({ manage, page, discord, image, ctx, demo }) {
     ];
 
     // ── Getting started ──
-    page('getting-started-servers', 'servers-tailwind', () => {
-        const gs = [guild.name, ...demo.otherGuilds].map((name, i) => ({
-            id: `10000000000000010${i}`, name, icon: null, memberCount: [1284, 312, 96, 58][i], botCount: 3, liveCount: i === 0 ? 2 : 0, ownerName: 'juniper.vale',
-            botJoinedAt: D(2026, 3 + i, 4), securityFeatures: i === 0 ? ['Raid protection', 'Scam links'] : [], hasAnySecurity: i === 0,
-        }));
-        return { guilds: gs, manageableGuilds: gs, totalMembers: 1750, totalHumanMembers: 1690, totalBots: 60, totalLiveStreams: 2, totalStreamersTracked: 6 };
-    }, { alt: 'The dashboard server picker: Maple Hollow and three other servers, each card opening that server\'s settings.', guides: ['getting-started'] });
+    page('getting-started-home', 'home-places', () => ({
+        signIns: [], helping: [], players: [], more: false,
+        servers: { shown: [guild.name, ...demo.otherGuilds].map((name, i) => ({ id: `10000000000000010${i}`, name, icon: null, own: i === 0, toFix: i === 0 ? 1 : 0, members: [1284, 312, 96, 58][i] })), total: 4, othersToFix: 0 },
+        channels: { list: [{ platform: 'Twitch', name: 'maplehollow_tv', live: true, broken: false }, { platform: 'Kick', name: 'maplehollow_kick', live: false, broken: false }], studio: { name: 'Gaming PC', on: true } },
+        look: [{ where: guild.name, text: 'The bot is missing Ban Members, which Anti-nuke needs.', href: `/manage/${guild.id}?page=security` }],
+    }), { alt: 'Home on the dashboard: Maple Hollow and three other servers on the left, a Twitch and a Kick channel and the Studio app on the right, and one thing that needs a look.', guides: ['getting-started'], height: 860 });
 
     manage('getting-started-overview', 'overview', { consolidatedStreamers }, {
         alt: 'The Maple Hollow overview on the dashboard: member and stream counts, then the setup checklist with two steps left.', guides: ['getting-started'],
@@ -46,9 +45,10 @@ export async function scenes({ manage, page, discord, image, ctx, demo }) {
     manage('feeds-page', 'feeds', {
         guildId: guild.id,
         redditFeeds: [],
-        youtubeFeeds: [{ id: 2, youtube_channel_id: 'UCdemoMapleHollow0000001', channel_name: 'Sorrel Quinn Art', channel_id: channel['new-videos'].id }],
+        youtubeFeeds: [{ id: 2, youtube_channel_id: 'UCdemoMapleHollow0000001', channel_name: 'Sorrel Quinn Art', discord_channel_id: channel['new-videos'].id }],
         twitterFeeds: [{ id: 3, twitter_username: 'maplehollowhq', channel_id: channel.announcements.id }],
-        blueskyFeeds: [{ id: 4, handle: 'maplehollow.bsky.social', channel_id: channel.announcements.id }],
+        blueskyFeeds: [{ id: 4, bluesky_handle: 'maplehollow.bsky.social', channel_id: channel.announcements.id }],
+        feedStates: { 'youtube:2': { lastPostAt: new Date('2026-12-12T16:00:00Z') }, 'twitter:3': { lastPostAt: new Date('2026-12-14T09:00:00Z') }, 'bluesky:4': { lastPostAt: new Date('2026-12-13T09:00:00Z') } },
     }, { alt: 'The Social feeds page: the YouTube section with one channel posting to #new-videos, and the X section below it.', guides: ['social-feeds'], scrollTo: '[aria-labelledby="fd-youtube-title"]' });
 
     // ── Levels ──
@@ -67,6 +67,7 @@ export async function scenes({ manage, page, discord, image, ctx, demo }) {
     }, { alt: 'The Welcome page: the welcome channel, the message with placeholders, and the welcome card settings.', guides: ['welcome'] });
 
     // ── Reaction roles ──
+    ctx.stub(/^\/api\/guilds\/\d+\/reaction-roles\/timezone-preset$/, () => ({ success: true, max: 25, status: { installed: false }, catalogue: [], defaults: [] }));
     manage('reaction-roles-page', 'reaction-roles', {
         reactionRolePanels: [
             { id: 1, panel_name: 'Pick your roles', message_id: '100700000000000001', channel_id: channel.roles.id, description: 'Choose the roles you want. Click again to remove one.', embed_color: '#3f8f6b', image_url: '', thumbnail_url: '', interaction_type: 'buttons', panel_mode: 'normal', max_selections: 0, placeholder_text: '', posted: 1,
@@ -241,8 +242,16 @@ export async function scenes({ manage, page, discord, image, ctx, demo }) {
     // ── Stream bot (dashboard/views/stream-bot/; locals from stream-bot-demo.mjs, built with the route's own view helpers) ──
     const { streamBotPages } = await import('./stream-bot-demo.mjs');
     const sb = await streamBotPages(demo, { root: ctx.root, editId: 31 });
+    ctx.stub(/^\/stream\/bot\/api\/channel\/info$/, () => ({ ok: true, channels: [
+        { platform: 'twitch', label: 'Twitch', login: 'maplehollow_tv', title: 'Cozy farming sim, day 41: the greenhouse finally works', category: 'Stardew Valley' },
+        { platform: 'kick', label: 'Kick', login: 'maplehollow_kick', title: 'Cozy farming sim, day 41', category: 'Stardew Valley' },
+    ] }));
+    ctx.stub(/^\/stream\/bot\/api\/redemptions$/, () => ({ ok: true, importUrl: '/stream/bot/import', rows: [
+        { rewardId: 'r1', redemptionId: 'x1', reward: 'Pick the next song', user: 'MapleFan_88', cost: 500, at: D(2026, 11, 18, 20, 12), state: 'pending', message: 'Something with a fiddle' },
+        { rewardId: 'r2', redemptionId: 'x2', reward: 'Hydrate', user: 'Wren_Reads', cost: 100, at: D(2026, 11, 18, 19, 58), state: 'done' },
+    ] }));
     page('stream-bot-overview', sb['stream-bot-overview'].template, sb['stream-bot-overview'].locals, {
-        alt: 'The Stream bot overview: a Twitch and a Kick channel linked with the Twitch one live, today\'s follows, subs, bits, raids and tips, and the live feed of recent events.',
+        alt: 'The Stream bot overview: a Twitch and a Kick channel linked with the Twitch one live, four of five automations on, 21 events today, and the form that changes the title and category of the stream.',
         guides: ['stream-bot'], height: 1000,
         // The live feed's state line as it reads with the feed connected (the shot server has no feed to connect to).
         prepare: { fn: () => { const s = document.getElementById('sb-feed-state'); if (s) { s.textContent = 'Live'; s.className = 'cf-status-line is-ok'; } } },
@@ -263,6 +272,7 @@ export async function scenes({ manage, page, discord, image, ctx, demo }) {
         alt: 'The Devices page: lights CertiFried Studio found (an Elgato Key Light, Philips Hue lamp and room, a Govee strip, a Nanoleaf waiting to be paired and a Logitech Litra), the Govee cloud key with a floor lamp, light presets Live and Be right back, Voicemeeter Banana running with its strips and buses, and the Stream Deck plugin connected.',
         guides: ['stream-bot'], height: 2700,
     });
+    ctx.stub(/^\/stream\/bot\/api\/basics\/timers$/, () => ({ ok: true, ready: true, groups: [], timers: [{ id: 1, name: 'Socials', enabled: true }, { id: 2, name: 'Stretch break', enabled: false }], where: {}, limits: {} }));   // the timer groups below
     page('stream-bot-timers', sb['stream-bot-timers'].template, sb['stream-bot-timers'].locals, {
         alt: 'The Timers page: a Socials timer with two messages taking turns every 20 minutes on Twitch and Kick, only while live and after 10 chat lines, a Stretch break timer that is off, and a timer from the Kick channel page.',
         guides: ['stream-bot'], height: 900,
@@ -376,10 +386,10 @@ async function activityScenes({ manage, page, ctx, demo }) {
         const libs = [{ value: '', label: 'Every video library' }, { value: 'demo-films', label: 'Films' }, { value: 'demo-shows', label: 'Shows' }];
         return {
             success: true, rows: [],
-            config: { enabled: 1, control_role_id: null, default_vc_id: null, watch_mode: 'activity', jellyfin_library_id: 'demo-films' },
+            config: { enabled: 1, host_role_id: null, control_role_id: demo.role.grove.id, default_vc_id: null, watch_mode: 'activity', jellyfin_library_id: 'demo-films' },
             spec: { key: 'cinema', label: s.label, icon: s.icon, iconPack: s.iconPack || 'fas', colour: s.colour, blurb: s.blurb, commands: s.commands || [], category: s.category || null, note: s.note || null, unwired: null,
                 fields: s.fields.map((f) => ({ ...f, ...(f.key === 'jellyfin_library_id' ? { options: libs } : {}), wired: f.wired !== false })), hasList: false, listTitle: null, listLabels: null },
         };
     });
-    manage('watch-together-setup', 'cinema', {}, { alt: 'The Cinema page on the dashboard: Cinema on, How films play set to Watch Together (Discord Activity), and the Library the server watches from.', guides: ['watch-together'], height: 1040 });
+    manage('watch-together-setup', 'cinema', {}, { alt: 'The Cinema page on the dashboard: Cinema switched on, who may start a film, the playback control role, and the Library the server watches from.', guides: ['watch-together'], height: 1040 });
 }

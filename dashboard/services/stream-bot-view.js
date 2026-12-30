@@ -4,11 +4,13 @@
  * and tests/stream-bot-pages.test.js build demo pages with the same functions the route uses.
  */
 import { EVENT_TYPES, ROLES, eventType, publicEvent, describeEvent } from '../../core/stream-bot/events.js';
-import { CONDITION_TYPES, MATCH_MODES, BITS_KINDS, METADATA_OPS } from '../../core/stream-bot/conditions.js';
-import { ACTION_TYPES, TARGET_LABEL, IF_CHECKS, actionType, isClientAction, childLists } from '../../core/stream-bot/actions.js';
+import { CONDITION_TYPES, MATCH_MODES, BITS_KINDS, METADATA_OPS, LIMITS as CONDITION_LIMITS } from '../../core/stream-bot/conditions.js';
+import { ACTION_TYPES, LIMITS, TARGET_LABEL, ifChecks, actionType, isClientAction, childLists } from '../../core/stream-bot/actions.js';
+import { listensTo } from '../../core/stream-bot/ready-made.js';
+import { testFields } from '../../core/stream-bot/by-hand.js';
 import { STREAM_VARS } from '../../core/stream-bot/render.js';
 import { STREAM_BOT_SCOPES, TWITCH_FEATURES } from '../../core/stream-bot/scopes.js';
-import { TWITCH_ADDED, PLAN_LABELS } from '../../core/stream-bot/scope-plan.js';
+import { PLAN_LABELS } from '../../core/stream-bot/scope-plan.js';
 import { DISABLED_TEXT as YOUTUBE_OFF_TEXT } from '../../core/stream-bot/youtube/config.js';
 import { IN_REVIEW_TEXT } from '../../core/stream-bot/youtube/gate.js';
 
@@ -38,9 +40,23 @@ export const botIn = (guildId) => {
     try { return !!globalThis.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.has(guildId); } catch { return false; }
 };
 
+/** Servers named by id, for someone whose own sign-in does not list them: the ones CertiFried is in, with their names. */
+export const guildsById = (ids) => [...new Set(ids)].map((id) => globalThis.botManager?.getClientForGuild?.(id)?.guilds?.cache?.get(id)).filter(Boolean).map((g) => ({ id: String(g.id), name: String(g.name || 'Server').slice(0, 100) }));
+
 /** Servers the user manages and CertiFried is in (the Discord post action's and the line-up panel's picker). */
 export function postableGuilds(user) {
     return managedGuilds(user).filter((g) => botIn(g.id)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Does this person run the server now, and is a CertiFried bot in it? The list in their session is as old as their sign-in, so the bot is
+ * asked (guild-access.js). When Discord does not answer, the list counts, as on the pages of the server.
+ */
+export async function managesNow(user, guildId, { access = null } = {}) {
+    if (!postableGuilds(user).some((g) => g.id === guildId)) return false;
+    const guild = globalThis.botManager.getClientForGuild(guildId).guilds.cache.get(guildId);
+    const ask = access ?? (await import('./guild-access.js')).liveGuildAccess;
+    return (await ask(guild, String(user.id))).ok !== false;
 }
 
 /** Text and announcement channels the bot can see and post in. */
@@ -69,7 +85,7 @@ export function eventView(e) {
 
 export function catalog(online = { studio: false, overlay: false }) {
     return {
-        events: EVENT_TYPES.map((t) => ({ type: t.type, label: t.label, group: t.group, platforms: t.platforms, fields: t.fields, ...(t.config ? { config: t.config } : {}) })),
+        events: EVENT_TYPES.map((t) => ({ type: t.type, label: t.label, group: t.group, platforms: t.platforms, fields: t.fields, test: testFields(t.type), ...(t.config ? { config: t.config } : {}) })),
         conditions: CONDITION_TYPES,
         matchModes: MATCH_MODES,
         actions: ACTION_TYPES,
@@ -77,7 +93,8 @@ export function catalog(online = { studio: false, overlay: false }) {
         templateVars: STREAM_VARS,
         targetLabels: TARGET_LABEL,
         devicesOnline: { studio: !!online.studio, overlay: !!online.overlay },
-        bitsKinds: BITS_KINDS, metadataOps: METADATA_OPS, ifChecks: IF_CHECKS,
+        bitsKinds: BITS_KINDS, metadataOps: METADATA_OPS, ifChecks: ifChecks(),
+        limits: { steps: LIMITS.steps, nesting: LIMITS.nesting, branches: LIMITS.branches, conditions: CONDITION_LIMITS.conditions },
     };
 }
 
@@ -102,21 +119,33 @@ export function guildIdsIn(actions, out = new Set()) {
     return out;
 }
 
+/** The part of a name before ": " is its group in the list ("Games: !slots" is in Games; the ready-made commands are named like that). */
+const groupOf = (name) => /^([^:]{1,40}): \S/.exec(name)?.[1].trim() || '';
+
 export function automationSummary(a, online) {
     const def = eventType(a.trigger_type);
     return {
         id: a.id, name: a.name, enabled: a.enabled, trigger: a.trigger_type, triggerLabel: def?.label || a.trigger_type,
         platforms: (a.trigger_config?.platforms || []).map((p) => PLATFORM_LABEL[p] || p),
-        match: a.trigger_type === 'chat' && a.trigger_config?.match?.text ? a.trigger_config.match : null,
+        word: listensTo(a), group: groupOf(a.name),
         actionsCount: (a.actions || []).length, conditionsCount: (a.conditions || []).length,
         lastRunAt: a.last_run_at ? new Date(a.last_run_at).toISOString() : null, needs: needsLabels(a.actions, online),
     };
 }
 
+/** What started a run, for every `source` the code gives runAutomation: [the list on Run history, the page of one run ("Started by …")]. */
+export const RUN_SOURCE = Object.freeze({
+    event: ['Event', 'an event'], test: ['Test', 'a test'], dashboard: ['Run now', 'you, with Run now'], automation: ['Another automation', 'another automation'],
+    timer: ['Timer', 'a timer'], studio: ['CertiFried Studio', 'CertiFried Studio (a button or hotkey)'], dock: ['OBS dock', 'an OBS dock'], deck: ['Phone deck', 'a button on a phone deck'],
+    effect: ['Effect board', 'an effect from the Effect board'], store: ['Store', 'an item from the Store'], goal: ['Goal', 'a goal that reached a step'],
+    api: ['API', 'an app or script, through the API'],
+});
+
 export function runView(r) {
+    const [sourceLabel, sourceText] = RUN_SOURCE[r.source] || [r.source, r.source];
     const ms = r.finishedAt && r.startedAt ? new Date(r.finishedAt) - new Date(r.startedAt) : null;
     return {
-        id: r.id, automationId: r.automationId, automationName: r.automationName || 'Deleted automation', source: r.source, status: r.status,
+        id: r.id, automationId: r.automationId, automationName: r.automationName || 'Deleted automation', source: r.source, sourceLabel, sourceText, status: r.status,
         skipReason: r.skipReason, dryRun: r.dryRun, depth: r.depth, parentRunId: r.parentRunId, eventId: r.eventId, error: r.error,
         startedAt: r.startedAt ? new Date(r.startedAt).toISOString() : null, finishedAt: r.finishedAt ? new Date(r.finishedAt).toISOString() : null,
         ms, stepsCount: (r.steps || []).length, checks: r.checks || [], steps: r.steps || [],
@@ -169,25 +198,29 @@ export const TIP_LABEL = Object.freeze({ streamelements: 'StreamElements', strea
     tipeee: 'Tipeee', patreon: 'Patreon', shopify: 'Shopify', donordrive: 'Extra Life / DonorDrive' });
 
 /**
- * Throne gifts reach the stream bot only through Throne's webhook (dashboard/routes/webhooks/throne.js, a production
- * subscription for the creator's Throne username). A Throne tip source used to sit at "Waiting for the first event"
- * with no way to tell whether that webhook exists (audit D-5, 2026-11-22). A working subscription = 'listening'
- * (Connected); none = 'setup' with the step to take. `db` is the mysql2 pool (or a fake in tests).
+ * Throne gifts reach the stream bot through Throne's webhook. A streamer who adds Throne gets an address of their own for it
+ * (tip source ref '<key>/<Throne name>', dashboard/routes/stream-bot-hooks.js). Older entries hold only the name and live from a
+ * server's "Instant gift alerts" for that name (dashboard/routes/webhooks/throne.js): this looks whether there is one ('listening',
+ * Connected) or not ('setup', with the step to take); guildIds: only in these servers. `db` is the mysql2 pool (or a fake in tests).
  */
-export async function throneHookStatus(db, username) {
+export async function throneHookStatus(db, username, guildIds = null) {
     const [rows] = await db.query(
-        `SELECT id FROM throne_webhook_subscriptions WHERE LOWER(throne_username) = ? AND enabled = 1 AND purpose = 'production' LIMIT 1`,
-        [String(username || '').toLowerCase()]);
+        `SELECT id FROM throne_webhook_subscriptions WHERE LOWER(throne_username) = ? AND enabled = 1 AND purpose = 'production'${guildIds ? ' AND guild_id IN (?)' : ''} LIMIT 1`,
+        [String(username || '').toLowerCase(), ...(guildIds ? [guildIds] : [])]);
     return rows.length
         ? { status: 'listening', error: null }
-        : { status: 'setup', error: 'Throne does not send gifts here yet. Ask the CertiFried team for your Throne webhook address, then add it on Throne under Settings, Integrations, Webhooks.' };
+        : { status: 'setup', error: 'Throne does not send gifts here yet. Remove this entry and add Throne again: you then get an address of your own for Throne\'s webhook.' };
 }
 
 export function tipSourceView(s, guildNames, baseUrl = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '')) {
     let refLabel = '';
     let hookUrl = null;
     if (s.source === 'kofi' || s.source === 'fourthwall') refLabel = guildNames.get(String(s.ref)) || `Server ${s.ref}`;
-    else if (s.source === 'throne') refLabel = `throne.com/${s.ref}`;
+    else if (s.source === 'throne') {
+        const [key, name] = String(s.ref).split('/');
+        refLabel = `throne.com/${name || key}`;
+        if (name) hookUrl = `${baseUrl}/stream/bot/tips/throne/${key}`;
+    }
     else if (s.source === 'bmac') refLabel = 'Your linked account';
     // Wave 3: Tipeee (username), DonorDrive (the participant or team), Patreon and Shopify (their webhook address).
     else if (s.source === 'tipeee') refLabel = `${s.ref || 'Tipeee'}${s.has_secret ? ', API key saved' : ''}`;
@@ -207,7 +240,8 @@ export const CONNECTION_MESSAGES = Object.freeze({
         twitch_grant: 'Twitch is connected. The Stream bot grant is saved and your channel is linked.',
         twitch_grant_removed: 'The Stream bot grant was removed and revoked at Twitch. Your linked channels stay linked.',
         linked_twitch: 'Your Twitch channel is linked.',
-        linked_kick: 'Your Kick channel is linked.',
+        linked_kick: 'Your Kick channel is linked and its events arrive. Sending chat, on the channel below, says whether the bot can talk there.',
+        kick_ready: 'Your Kick channel is linked and the bot can talk there. It does only what you switch on: start with the Commands and Automations pages.',
         linked_youtube: 'Your YouTube channel is linked. CertiFried looks for a live broadcast every 10 minutes, and at once when you go live on Twitch or Kick or start streaming from CertiFried Studio.',
         unlinked: 'The channel was unlinked.',
         tip_added: 'The tip source was added.',
@@ -261,29 +295,35 @@ export function youtubePanel(yt, profileId, { canLink = true } = {}) {
     return { enabled: true, channels: st.channels, quota: st.quota, canLink: canLink !== false, inReviewText: IN_REVIEW_TEXT };
 }
 
-/** Scopes the stream actions use (2026-11-19), with what they do. */
+/** What a permission is really used for, where TWITCH_FEATURES' label does not say it all: also what happens by itself. */
 export const ACTION_SCOPES = Object.freeze({
     'channel:manage:broadcast': 'Change the stream title and category',
     'channel:manage:raids': 'Start a raid',
     'channel:edit:commercial': 'Run an ad',
     'clips:edit': 'Create a clip',
     'moderator:manage:announcements': 'Chat announcements',
-    'moderator:manage:chat_messages': 'Clear chat and delete messages',
+    'moderator:manage:chat_messages': 'Clear chat and delete messages: your own buttons and automations, and the chat filters, sweeps and chat guard once you switch them on',
     'moderator:manage:shoutouts': 'Shoutouts',
-    'moderator:manage:banned_users': 'Time out and ban viewers from the OBS chat dock (only when you press the button)',
+    'moderator:manage:banned_users': 'Time out, ban and unban viewers: your own buttons in Studio Web and the chat dock, and by itself only in what you switch on (chat filters, sweeps, shared ban lists, vote kick, the chat guard, automations)',
     'channel:manage:redemptions': 'Marking redemptions done or refunding them (only rewards CertiFried created)',
-    'moderator:manage:blocked_terms': 'Add your imported banned words to Twitch blocked terms (only when you press the button on Import)',
+    'moderator:manage:blocked_terms': 'Add words to your Twitch blocked terms: from Import when you press the button, and from a sweep that asks for it',
+    'channel:manage:clips': 'Clips from past streams (Highlights), and downloading your clips',
+    'moderator:manage:unban_requests': 'Show unban requests in Studio Web and answer them when you press a button',
+    'moderator:read:moderators': 'The list of every moderator action on your channel',
+    'moderator:read:vips': 'The list of every moderator action on your channel',
+    'moderator:manage:automod_settings': 'Raise your AutoMod level in a lockdown and set it back afterwards',
+    'channel:read:editors': 'Suggest your Twitch editors on the Editors page',
 });
 
-/** Scopes nothing uses yet, with what they will do. */
-// The 2026-11-23 scope plan's additions: asked for now, the features they turn on are on the gap list (marked "Used later").
-export const LATER_SCOPES = Object.freeze(Object.fromEntries(TWITCH_ADDED.streamBot.map((s) => [s, PLAN_LABELS[s]])));
+/** Asked for, but nothing uses it: the page says so. */
+export const LATER_SCOPES = Object.freeze({ 'moderator:manage:suspicious_users': 'Meant for marking or clearing suspicious viewers' });
 
-/** What each Stream bot grant scope enables (scopes.js TWITCH_FEATURES); the Phase 4 manage scopes are marked "later". */
+/** What each Stream bot grant scope enables (scopes.js TWITCH_FEATURES); one nothing uses is marked "later". */
 export function scopeRows() {
     return STREAM_BOT_SCOPES.map((scope) => {
         if (LATER_SCOPES[scope]) return { scope, enables: LATER_SCOPES[scope], later: true };
-        if (ACTION_SCOPES[scope]) return { scope, enables: ACTION_SCOPES[scope], later: false };
+        const own = ACTION_SCOPES[scope] || PLAN_LABELS[scope];
+        if (own) return { scope, enables: own, later: false };
         const feats = TWITCH_FEATURES.filter((f) => !f.later && (f.need || []).some((alt) => alt.some((s) => s === scope || s.replace(':read:', ':manage:') === scope)));
         let enables = feats.map((f) => f.label).join(', ');
         if (scope === 'channel:manage:polls' || scope === 'channel:manage:predictions') enables += scope.endsWith('polls') ? ', and starting and ending polls' : ', and starting and ending predictions';

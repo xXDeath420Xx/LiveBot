@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: view.name + ' · Chat commands · CertiFried', description: 'Chat commands and stream info for ' + view.name + '.', noindex: true }) %>
+<%- include('partials/site-head', { title: view.name + ' · Chat commands', description: 'Chat commands and stream info for ' + view.name + '.', noindex: true, discordCard: locals.discordCard }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-basics.css">
@@ -31,7 +31,7 @@
     <section class="cf-section" aria-labelledby="pp-sch">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="pp-sch">Next streams</h2><p class="cf-section-desc">Shown in your own time zone.</p></div></header>
         <ul class="sw-list swb-sched">
-            <% view.schedule.forEach((s) => { %><li><time datetime="<%= s.start %>" data-local><%= s.start %></time><% if (s.title) { %> · <%= s.title %><% } %><% if (s.category) { %> <span class="swb-muted">(<%= s.category %>)</span><% } %></li><% }) %>
+            <% view.schedule.forEach((s) => { %><li><%- cfTime(s.start, { weekday: true }) %><% if (s.title) { %> · <%= s.title %><% } %><% if (s.category) { %> <span class="swb-muted">(<%= s.category %>)</span><% } %></li><% }) %>
         </ul>
     </section>
     <% } %>
@@ -89,6 +89,5 @@
 </div>
 </main>
 <%- include('partials/site-footer') %>
-<script src="/js/studio-web/public-page.js" defer></script>
 </body>
 </html>

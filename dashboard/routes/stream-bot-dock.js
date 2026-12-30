@@ -67,7 +67,7 @@ export function createDockRouter({ getSb = getStreamBot, limits: limitOverrides 
         return r ? { sb, ...r } : null;
     }
 
-    const toolsFor = (sb) => createLiveTools({ store: sb.store, helix: sb.helix, kick: sb.kick, streamInfo: sb.streamInfo, sendChat: (m) => sb.io.sendChat(m) });
+    const toolsFor = (sb) => createLiveTools({ store: sb.store, helix: sb.helix, kick: sb.kick, youtube: sb.youtube?.service || null, streamInfo: sb.streamInfo, sendChat: (m) => sb.io.sendChat(m) });
     /** The dock key's own capabilities (the device row), never anything the page sends. */
     const can = (r, cap) => Array.isArray(r.device.capabilities) && r.device.capabilities.includes(cap);
     const within = (ms, p) => Promise.race([p, new Promise((ok) => { const t = setTimeout(() => ok(null), ms); t.unref?.(); })]);
@@ -98,7 +98,7 @@ export function createDockRouter({ getSb = getStreamBot, limits: limitOverrides 
         platformLabel: PLATFORM_LABEL[e.platform] || e.platform, text: describeEvent(e), user: e.user?.name || null,
         message: e.message || null, at: new Date(e.occurredAt || e.createdAt || Date.now()).toISOString(),
         // Chat lines carry what the per-line actions need. Both ids are public chat data of the owner's own channel.
-        ...(e.type === 'chat' ? { messageId: e.metadata?.messageId ? String(e.metadata.messageId).slice(0, 64) : null, userId: e.user?.id ? String(e.user.id).slice(0, 20) : null } : {}),
+        ...(e.type === 'chat' ? { messageId: e.metadata?.messageId ? String(e.metadata.messageId).slice(0, 250) : null, userId: e.user?.id ? String(e.user.id).slice(0, 24) : null } : {}),
     });
 
     async function controlsData(store, profileId) {
@@ -113,8 +113,8 @@ export function createDockRouter({ getSb = getStreamBot, limits: limitOverrides 
     async function chatPanel(r) {
         if (!can(r, DOCK_CHAT)) return { enabled: false };
         const tools = toolsFor(r.sb);
-        const [linked, mod] = await Promise.all([tools.linked(r.profile), tools.modAbilities(r.profile)]);
-        return { enabled: true, platforms: ['twitch', 'kick'].filter((p) => linked[p]), mod: { delete: mod.delete, ban: mod.ban, connected: mod.connected }, reconnect: MOD_RECONNECT };
+        const [linked, mod, youtubeUse] = await Promise.all([tools.linked(r.profile), tools.modAbilities(r.profile), tools.youtubeUse(r.profile)]);
+        return { enabled: true, platforms: ['twitch', 'kick', 'youtube'].filter((p) => linked[p]), youtubeUse, mod: { delete: mod.delete, ban: mod.ban, connected: mod.connected }, reconnect: MOD_RECONNECT };
     }
 
     /** Title and category editor on the Controls dock: current values (best effort, 4 s) and whether this key may change them. */

@@ -1,11 +1,38 @@
+import './fixtures/test-log-dir.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initState, normalize, validateMove } from '../core/games/last-letter.js';
 
-test('normalize: first token, letters only, lowercased', () => {
+test('normalize: exactly one word, letters only, lowercased', () => {
   assert.equal(normalize('Bear'), 'bear');
-  assert.equal(normalize('  rope! please'), 'rope');
+  assert.equal(normalize('  rope! '), 'rope');
+  assert.equal(normalize('**Ice-cream**'), 'icecream');
+  assert.equal(normalize("don't"), 'dont');
   assert.equal(normalize('123'), '');
+  assert.equal(normalize('rope! please'), '');
+  assert.equal(normalize(''), '');
+});
+
+// A move is taken away from the scam, word filter and spam checks (events/messageCreate.js returns after the game), so a
+// link or a sentence behind a real word must not be one, also not when the dictionary could not be loaded.
+test('a message with anything after or in the word is not a move', () => {
+  for (const text of ['apple https://free-nitro.example/claim everyone', 'apple pie', 'https://free-nitro.example', 'discord.gg/abc',
+    'free-nitro.example', 'apple\nhttps://free-nitro.example', '[apple](https://free-nitro.example)', '<@100000000000000001>', 'apple@everyone', 'word1']) {
+    for (const requireDictionary of [true, false]) {
+      const r = validateMove(text, initState(), { requireDictionary });
+      assert.deepEqual([r.ok, r.reason], [false, 'empty'], `${text} (dictionary ${requireDictionary})`);
+    }
+  }
+});
+
+test('the game leaves such a message to moderation and does not react to it', async () => {
+  const { default: handle } = await import('../core/games/last-letter-runtime.js');
+  const did = [];
+  const message = (content) => ({ content, author: { id: '100000000000000002' }, react: async (e) => { did.push(e); }, channel: { send: async (t) => { did.push(t); return { delete: async () => {} }; } } });
+  const session = () => ({ id: 's', guildId: '100000000000000001', state: initState() });
+  assert.equal(await handle(message('apple https://free-nitro.example/claim'), session()), false);
+  assert.equal(await handle(message('that was a hard one'), session()), false);
+  assert.deepEqual(did, []);
 });
 
 test('seed: any real word starts the chain', () => {

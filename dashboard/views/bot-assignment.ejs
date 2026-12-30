@@ -7,13 +7,13 @@
 <%
 // Locals from dashboard/server.js; the defaults keep the page working with an older route.
 const _bot = locals.bot || { id: botId, name: 'Custom bot', avatar: null, online: false, enabled: true, approved: true, servers: 0,
-    inviteBase: 'https://discord.com/oauth2/authorize?client_id=' + encodeURIComponent(botId) + '&permissions=1643797540086&scope=bot+applications.commands' };
+    inviteBase: locals.botInvite ? locals.botInvite(botId) : '#' };
 %>
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: ('Assign ' + _bot.name) + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'Assign ' + _bot.name, noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
 </head>
 <body class="cfs-body cf-site">

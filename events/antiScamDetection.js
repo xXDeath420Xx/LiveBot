@@ -1,12 +1,16 @@
 /**
- * Anti-Scam Detection
- * Flags suspicious messages for mod review (doesn't auto-delete)
- * Bypasses users with Trader roles
+ * Scam wording alert
+ * Tells the moderators about a message that reads like a scam. Never removes anything.
+ * On until a server switches it off on the Message threats page. Skips members with a staff or trader role.
  */
 
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import { isIgnoredChannel } from '../core/protection-exempt.js';
+import { getSettings } from '../core/message-threats.js';
+import { alertChannel, namedLogChannel } from '../core/protection-alert.js';
+import { themeColor } from '../core/guild-theme.js';
+import { effectiveContent } from '../utils/message-effective-content.js';
 
 // Scam patterns - these are flagged for review
 const SCAM_PATTERNS = [
@@ -29,7 +33,7 @@ const SCAM_PATTERNS = [
     /zelle.*@/i,
 
     // Impersonation attempts
-    /i('m|am)\s+(a\s+)?(admin|moderator|mod|staff|owner)/i,
+    /i('m|am)\s+(a\s+)?(admin|moderator|mod|staff|owner)\b/i,
 
     // Urgency scams
     /(act|order|buy)\s+(now|fast|quick|today).*(limited|only|last|few)/i,
@@ -56,7 +60,7 @@ export default {
         if (message.author.bot || !message.guild || message.system) return;
 
         // Check message content
-        const content = message.content;
+        const content = effectiveContent(message);
         if (!content || content.length < 10) return;
 
         // Channels and categories on the protection ignore list (core/protection-exempt.js): a scam report quoting
@@ -73,67 +77,36 @@ export default {
         }
 
         // Check for scam patterns
-        let matchedPattern = null;
-        let severity = 'low';
-
-        for (const pattern of SCAM_PATTERNS) {
-            if (pattern.test(content)) {
-                matchedPattern = pattern.toString();
-                severity = 'high';
-                break;
-            }
-        }
-
-        // If no hard match, check soft patterns
-        if (!matchedPattern) {
-            for (const pattern of SOFT_PATTERNS) {
-                if (pattern.test(content)) {
-                    matchedPattern = pattern.toString();
-                    severity = 'medium';
-                    break;
-                }
-            }
-        }
-
+        const matchedPattern = [...SCAM_PATTERNS, ...SOFT_PATTERNS].find((pattern) => pattern.test(content));
         if (!matchedPattern) return;
+
+        const { settings } = await getSettings(message.guild.id);
+        if (!settings.scamWords.enabled) return;
 
         // Log the detection
         logger.warn(`[AntiScam] Suspicious message detected`, {
             guildId: message.guild.id,
             userId: message.author.id,
             channelId: message.channel.id,
-            severity,
-            pattern: matchedPattern
+            pattern: matchedPattern.toString()
         });
 
-        // Find mod-log channel
-        const modLogChannel = message.guild.channels.cache.find(c =>
-            c.name.includes('mod-log') || c.name.includes('modlog') || c.name.includes('staff-log')
-        );
-
-        if (!modLogChannel) return;
-
-        // Create alert embed
-        const colors = {
-            high: 0xE74C3C,    // Red
-            medium: 0xF39C12,  // Orange
-            low: 0xF1C40F      // Yellow
-        };
+        const channel = await alertChannel(message.guild, settings.threatChannelId, settings.alertChannelId)
+            ?? namedLogChannel(message.guild);
+        if (!channel) return;
 
         const embed = new EmbedBuilder()
-            .setColor(colors[severity])
-            .setTitle(`🚨 Potential Scam Detected (${severity.toUpperCase()})`)
-            .setDescription(`A message in ${message.channel} may contain scam content.`)
+            .setColor(themeColor(message.guild.id, 'warning'))
+            .setTitle('This may be a scam')
+            .setDescription(`A message in ${message.channel} reads like a scam. It was not removed: [look at it](${message.url}) and decide.`)
             .addFields(
                 { name: 'User', value: `${message.author} (${message.author.tag})`, inline: true },
-                { name: 'Account Age', value: `<t:${Math.floor(message.author.createdAt.getTime() / 1000)}:R>`, inline: true },
-                { name: 'Channel', value: `${message.channel}`, inline: true },
-                { name: 'Message Content', value: content.length > 1000 ? content.substring(0, 1000) + '...' : content, inline: false },
-                { name: 'Jump to Message', value: `[Click Here](${message.url})`, inline: false }
+                { name: 'Account age', value: `<t:${Math.floor(message.author.createdTimestamp / 1000)}:R>`, inline: true },
+                { name: 'Message', value: content.length > 1000 ? content.substring(0, 1000) + '...' : content, inline: false }
             )
-            .setFooter({ text: 'Review and take action if needed. Trader roles bypass this filter.' })
+            .setFooter({ text: 'Switch this alert off on the dashboard: Message threats, Scam wording alert.' })
             .setTimestamp();
 
-        await modLogChannel.send({ embeds: [embed] }).catch(() => {});
+        await channel.send({ embeds: [embed] }).catch(() => {});
     }
 };

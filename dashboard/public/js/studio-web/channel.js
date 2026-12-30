@@ -46,7 +46,7 @@
             var cancel = S.el('button', 'btn btn-secondary btn-sm', s.recurring ? 'Cancel the next one' : 'Cancel'); cancel.type = 'button';
             cancel.addEventListener('click', function () { change('PATCH', s.id, { canceled: true }); });
             var del = S.el('button', 'btn btn-secondary btn-sm', s.recurring ? 'Remove every week' : 'Remove'); del.type = 'button';
-            del.addEventListener('click', function () { if (window.confirm('Remove this from your Twitch schedule?')) change('DELETE', s.id); });
+            del.addEventListener('click', async function () { if (await CFDialog.ask('Remove this from your Twitch schedule?', 'Remove it')) change('DELETE', s.id); });
             c.appendChild(ed); if (!s.canceledUntil) c.appendChild(cancel); c.appendChild(del);
             r.appendChild(c);
             box.appendChild(r);

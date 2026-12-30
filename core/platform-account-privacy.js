@@ -33,6 +33,7 @@ export const PLATFORM_TABLES = Object.freeze([
     { table: 'twitch_account_cache', column: 'user_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_channel_editors', column: 'user_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_role_sync_members', column: 'twitch_user_id', platform: 'twitch', kind: 'delete' },
+    { table: 'twitch_link_refusals', column: 'twitch_user_id', platform: 'twitch', kind: 'delete' },
     { table: 'schedule_users', column: 'twitch_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_clips_catalog', column: 'creator_id', platform: 'twitch', kind: 'keep', note: 'Public clips you made on a streamer\'s channel, catalogued for that channel (they stay while the clip exists on Twitch).' },
     // Moderation records about the account in a streamer's channel: counts only.

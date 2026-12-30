@@ -10,7 +10,8 @@ One persistent CPU process so the models load once. It speaks HTTP over a Unix s
                                 "redimnet": [192 floats], "ecapa": [192 floats]}
   POST /watermark?msg=N     body: WAV -> WAV with an inaudible AudioSeal mark carrying the 16-bit N
   POST /detect              body: WAV -> {"prob", "message", "bits"}
-  GET  /health              -> {"ok": true, "models": [...]}
+  GET  /health              -> {"ok": true, "models": [...]}    ok: a short clip was marked and its number read back,
+                               at most HEALTH_EVERY seconds ago; "error" when not
 
 Models (licences in THIRD_PARTY_NOTICES.md):
   ReDimNet b2 / ft_lm / vox2 (IDRnD, MIT code), through torch.hub.
@@ -30,6 +31,10 @@ import traceback
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
+# AudioSeal compiles parts of itself with g++ into /tmp the first time a clip has a new length. The system empties /tmp after
+# ten days and this process runs for weeks, so from then on no clip could be marked. Without it 4 s of sound take 0.2 s.
+os.environ.setdefault('TORCHDYNAMO_DISABLE', '1')
+
 import numpy as np
 import soundfile as sf
 import torch
@@ -43,6 +48,7 @@ CACHE = os.environ.get('VOICE_SIDECAR_CACHE', '/home/death/voice-sidecar/models'
 REDIMNET_REPO = os.environ.get('VOICE_REDIMNET_REPO', 'IDRnD/ReDimNet')
 MAX_BODY = 25 * 1024 * 1024
 SR = 16000
+HEALTH_EVERY = 300
 
 os.makedirs(CACHE, exist_ok=True)
 os.environ.setdefault('TORCH_HOME', os.path.join(CACHE, 'torch'))
@@ -151,6 +157,37 @@ def detect(body):
     return {'prob': round(float(prob), 4), 'message': value, 'bits': ''.join(str(b) for b in bits)}
 
 
+def test_clip():
+    """A second and a half of a made-up, voice-like sound: harmonics of a pitch that moves."""
+    t = np.arange(int(SR * 1.5)) / SR
+    phase = 2 * np.pi * np.cumsum(140 + 30 * np.sin(2 * np.pi * 2.3 * t)) / SR
+    wav = sum(np.sin(k * phase) / k for k in range(1, 12)) * 0.08
+    buf = io.BytesIO()
+    sf.write(buf, wav.astype('float32'), SR, subtype='PCM_16', format='WAV')
+    return buf.getvalue()
+
+
+HEALTH = {'at': None, 'error': None}
+
+
+def health_error():
+    """Why clips cannot be marked, or None. Models that are loaded can still fail at every clip (29 December 2026), so one is
+    really marked, and tried again after HEALTH_EVERY seconds or when a clip has failed since. Only a new try waits for its turn."""
+    def due():
+        return HEALTH['at'] is None or time.monotonic() - HEALTH['at'] >= HEALTH_EVERY
+    if due():
+        with LOCK, torch.inference_mode():
+            if due():   # not when somebody else has just asked
+                HEALTH['at'] = time.monotonic()
+                try:
+                    found = detect(watermark(test_clip(), 4711))['message']
+                    HEALTH['error'] = None if found == 4711 else 'the mark could not be read back'
+                except Exception as e:  # noqa: BLE001
+                    log('error', '/health', repr(e)[:300])
+                    HEALTH['error'] = f'marking failed: {type(e).__name__}'
+    return HEALTH['error']
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'cf-voice-sidecar/1'
 
@@ -170,7 +207,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if urlparse(self.path).path == '/health':
-            return self.reply(200, {'ok': bool(MODELS), 'models': sorted(MODELS.keys())})
+            error = health_error()
+            return self.reply(200, {'ok': error is None, 'models': sorted(MODELS.keys()), 'error': error})
         return self.reply(404, {'error': 'not found'})
 
     def do_POST(self):
@@ -195,6 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             log('error', u.path, repr(e)[:300])
             traceback.print_exc(limit=3)
+            HEALTH['at'] = None   # the next question about its health is answered by trying
             return self.reply(500, {'error': 'sidecar failed'})
 
 

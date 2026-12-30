@@ -16,7 +16,8 @@
  *   POST /v1/jobs/:id/result     { source: 'local_recording'|'vod_file'|'none', peaks: [{ at, kind, score }] }  (≤ 400 peaks)
  *   POST /v1/jobs/:id/fail       { error }
  *
- *   createHighlightWorkerApi({ service, store, ownerLive, token, logger, now }) → { app, listen(port), close() }
+ *   createHighlightWorkerApi({ service, store, ownerLive, token, logger, now, seen }) → { app, listen(port), close() }
+ *     seen(): the helper called
  */
 import crypto from 'node:crypto';
 import express from 'express';
@@ -41,7 +42,7 @@ export function cleanPeaks(peaks, { startedAt, endedAt }) {
     return out;
 }
 
-export function createHighlightWorkerApi({ service, store, ownerLive, token = process.env.HIGHLIGHTS_WORKER_TOKEN, logger = null, now = () => Date.now() } = {}) {
+export function createHighlightWorkerApi({ service, store, ownerLive, token = process.env.HIGHLIGHTS_WORKER_TOKEN, logger = null, now = () => Date.now(), seen = () => {} } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[HighlightsWorkerApi] ${msg}`, meta); } catch { /* ignore */ } };
     const app = express();
     app.disable('x-powered-by');
@@ -56,6 +57,7 @@ export function createHighlightWorkerApi({ service, store, ownerLive, token = pr
         const ip = req.socket.remoteAddress || '';
         if (!/^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(ip)) return res.status(403).json({ error: 'loopback only' });
         if (!bearerOk(req)) return res.status(401).json({ error: 'unauthorised' });
+        void seen();
         return next();
     });
     const json = express.json({ limit: '64kb' });
@@ -75,6 +77,7 @@ export function createHighlightWorkerApi({ service, store, ownerLive, token = pr
     const liveSafe = async () => { try { return (await ownerLive()) !== false; } catch { return true; } };
 
     app.post('/v1/lease', json, wrap(async (req, res) => {
+        if (req.body?.last_error) void seen(req.body.last_error);   // what stopped it before it could tell anybody
         if (await liveSafe()) return res.json({ job: null, refusal: 'owner_live' });
         const s = await store.nextAudioJob(new Date(now() - AUDIO_MAX_AGE_MS));
         if (!s) return res.json({ job: null, refusal: null });

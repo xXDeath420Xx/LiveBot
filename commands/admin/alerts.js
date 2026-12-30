@@ -87,7 +87,6 @@ export default {
                         .addStringOption(opt => opt.setName('stores').setDescription('steam,epic,gog,prime'))
                         .addStringOption(opt => opt.setName('platforms').setDescription('windows,mac,linux'))
                         .addBooleanOption(opt => opt.setName('free-to-keep').setDescription('Include free-to-keep games'))
-                        .addBooleanOption(opt => opt.setName('free-weekend').setDescription('Include free weekend/temporary games'))
                         .addBooleanOption(opt => opt.setName('dlc').setDescription('Include DLC')))
                 .addSubcommand(sub => sub.setName('check').setDescription('Manually check for new free games'))
                 .addSubcommand(sub => sub.setName('current').setDescription('Show currently available free games')))

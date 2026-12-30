@@ -11,10 +11,9 @@
  *   events/presenceUpdate.js         auto-track does not subscribe a blocked streamer
  *   utils/streamer-cross-pollinate.js  cross-server auto-subscribe skips them
  *   core/community-support-manager.js  the monthly rotation leaves them out of the shoutout
- *   commands/admin/shoutout.js       /alerts shoutout add refuses them
+ *   core/shoutout-list.js            /alerts shoutout add and the Auto Shoutouts page refuse them
  *   core/showcase-manager.js         the media showcase does not repost their uploads
  *   core/stream-manager.js           the orphan sweep takes down a post that was up when the block was added
- *   jobs/stream-live-editor.js       live posts of blocked streamers are not edited
  *   core/team-live-board.js          the team board leaves them off
  *   jobs/cross-network-scheduler.js  the cross-network cards leave them out
  *
@@ -26,6 +25,7 @@ import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { findBlock, findBlockByDiscordId, splitBlockedSubscriptions, entriesForGuild, blockedRows, normLogin, BLOCK_PLATFORMS } from './streamer-blocklist-logic.js';
+import { serverLink, signedInAccounts } from './streamer-links.js';
 
 const TTL_MS = 60_000;
 export const MAX_ENTRIES_PER_GUILD = 500;
@@ -147,7 +147,7 @@ export class BlocklistError extends Error {
 export async function addBlockedStreamer({ guildId, platform, login, reason = null, addedBy = null, resolveTwitch = null }) {
     const [[count]] = await pool.execute('SELECT COUNT(*) AS n FROM guild_streamer_blocklist WHERE guild_id = ?', [String(guildId)]);
     if (Number(count.n) >= MAX_ENTRIES_PER_GUILD) throw new BlocklistError(`The list holds up to ${MAX_ENTRIES_PER_GUILD} streamers`);
-    const who = await resolveAccount({ platform, login, resolveTwitch });
+    const who = await resolveAccount({ platform, login, resolveTwitch, guildId: String(guildId) });
 
     try {
         const [r] = await pool.execute(
@@ -173,7 +173,7 @@ function entryOut(id, who) {
  * Who an admin's input names: Twitch logins are resolved to their user id (so a rename keeps the block);
  * for other platforms the id comes from our streamers table when we already track the account.
  */
-async function resolveAccount({ platform, login, resolveTwitch }) {
+async function resolveAccount({ platform, login, resolveTwitch, guildId = null }) {
     platform = String(platform || '').toLowerCase();
     if (!BLOCK_PLATFORMS.includes(platform)) throw new BlocklistError('Unknown platform');
     let username = normLogin(login);
@@ -188,17 +188,19 @@ async function resolveAccount({ platform, login, resolveTwitch }) {
         username = normLogin(user.login || username);
         displayName = user.display_name || null;
     }
-    // What we already know about the account: its id (other platforms) and its Discord owner.
+    // What we already know about the account: its id (other platforms) and whose it is: the person who signed in to it, else
+    // the member this server links to it (core/streamer-links.js). The network-wide list knows only sign-ins.
     let discordUserId = null;
     try {
         const [rows] = await pool.execute(
-            `SELECT platform_user_id, discord_user_id FROM streamers
+            `SELECT streamer_id, platform_user_id FROM streamers
               WHERE platform = ? AND (LOWER(username) = ? OR (? IS NOT NULL AND platform_user_id = ?))
-              ORDER BY discord_user_id IS NULL, streamer_id LIMIT 1`,
+              ORDER BY streamer_id LIMIT 1`,
             [platform, username, platformUserId, platformUserId]);
         if (rows[0]) {
             platformUserId = platformUserId || rows[0].platform_user_id || null;
-            discordUserId = rows[0].discord_user_id || null;
+            discordUserId = (await signedInAccounts()).get(`${platform}:${platformUserId}`)?.userId
+                || (guildId ? (await serverLink(guildId, rows[0].streamer_id)).userId : null);
         }
     } catch { /* streamers lookup is best effort */ }
     return { platform, platformUserId, username, displayName, discordUserId };

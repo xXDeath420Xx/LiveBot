@@ -17,6 +17,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import RPGPvPManager from '../../core/rpg-pvp-manager.js';
 import { buildPvpBoardEmbed, buildPvpActionRow } from '../../commands/games/rpg/handlers/pvpBoard.js';
 import logger from '../../utils/logger.js';
+import { channelIn } from '../../utils/guild-channel.js';
 
 const TURN_TIMEOUT_MS = 600000; // 10 minutes
 
@@ -41,7 +42,7 @@ export async function handlePvpAct(interaction) {
         }
 
         const match = await RPGPvPManager.getMatch(matchId);
-        if (!match || match.status !== 'active') {
+        if (!match || match.status !== 'active' || match.guild_id !== interaction.guild.id) {
             await interaction.reply({ content: 'This match is no longer active.', ephemeral: true });
             return true;
         }
@@ -144,9 +145,9 @@ async function editBoardById(interaction, state, embeds, components) {
     const msgId = state.match.board_message_id;
     if (!chId || !msgId) return;
     try {
-        const channel = await interaction.client.channels.fetch(chId);
-        const message = await channel.messages.fetch(msgId);
-        await message.edit({ embeds, components });
+        const channel = await channelIn(interaction.client, state.match.guild_id, chId);
+        const message = await channel?.messages.fetch(msgId);
+        await message?.edit({ embeds, components });
     } catch (err) {
         logger.warn('[pvp_act] board edit-by-id failed', { err: err.message, matchId: state.matchId });
     }

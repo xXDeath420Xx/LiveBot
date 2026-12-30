@@ -2,14 +2,34 @@
   "What this does" at the top of a manage page (core/page-help.js pageHelp()). Rendered by both
   manage templates just before the page partial; cf-settings.js moves it under the page's own
   title and runs the "Recommended settings" button (fill, preview, undo; never saves).
-  Locals: help ({ page, help, recommended: { note, values } | null } or null).
+  The page's step-by-step guides (dashboard/content/guides/pages.js) are linked under the text, in a new tab so
+  that unsaved changes stay.
+  phoneOffer (core/web-push/index.js): what of this page can reach the person's phone, or nothing.
+  Locals: help ({ page, help, recommended: { note, values } | null } or null);
+          commands ({ items: [{ form, kind, typed, description }], more } or null, core/page-commands.js; kind is
+          slash, game or text): the "From Discord" list, a full-width row at the bottom of the card. Both headings
+          are the same element, so the page's own rules for h2 and h3 cannot give them different sizes.
+  pageNeeds (core/page-needs.js): what is missing before the page's feature works, [{ text, fix }], at the top of the card.
 %>
 <% const _h = (typeof help !== 'undefined' && help && help.help) ? help : null; %>
+<% const _c = (typeof commands !== 'undefined' && commands && Array.isArray(commands.items) && commands.items.length) ? commands : null; %>
+<% const _guides = _h && typeof locals.siteGuides?.guidesForPage === 'function' ? locals.siteGuides.guidesForPage(_h.page) : []; %>
 <% if (_h) { %>
 <aside class="cf-help" id="cfHelp" aria-labelledby="cfHelpLabel" data-page="<%= _h.page %>">
+    <% if (Array.isArray(locals.pageNeeds) && locals.pageNeeds.length) { %>
+    <div class="cf-notice is-warn cf-help-needs" role="status">
+        <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+        <div class="cf-notice-body">
+            <span class="cf-notice-title">Something is missing before this works</span>
+            <% for (const n of locals.pageNeeds) { %><p><%= n.text %> <%= n.fix %></p><% } %>
+        </div>
+    </div>
+    <% } %>
     <div class="cf-help-text">
         <h2 class="cf-help-label" id="cfHelpLabel">What this does</h2>
         <p class="cf-help-body"><%= _h.help %></p>
+        <% if (_guides.length) { %><p class="cf-help-guides">Step by step: <% _guides.forEach((g, i) => { %><%= i ? ', ' : '' %><a href="/docs/guides/<%= g.slug %>" target="_blank" rel="noopener"><%= g.title %><span class="visually-hidden"> (opens in a new tab)</span></a><% }) %></p><% } %>
+        <% if (locals.phoneOffer) { %><p class="cf-help-guides">On your phone: <a href="/settings/notifications">get <%= locals.phoneOffer %> as a notification</a></p><% } %>
     </div>
     <% if (_h.recommended) { %>
     <div class="cf-help-actions">
@@ -17,6 +37,17 @@
     </div>
     <div class="cf-help-preview" id="cfHelpPreview" role="region" aria-label="Recommended settings preview" hidden></div>
     <script type="application/json" id="cfHelpData"><%- (JSON.stringify(_h.recommended) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+    <% } %>
+    <% if (_c) { %>
+    <div class="cf-help-cmds">
+        <h2 class="cf-help-label">From Discord</h2>
+        <ul class="cf-help-cmdlist">
+            <% for (const c of _c.items) { %>
+            <li><code><%= c.form %></code><span class="cf-help-cmdhow"><%= c.kind === 'slash' ? 'in the / menu' : c.kind === 'game' ? `in the / menu while this is on, or typed${c.typed ? ` as ${c.typed}` : ''}` : 'typed as a message' %></span><% if (c.description) { %><span class="cf-help-cmddesc"><%= c.description %></span><% } %></li>
+            <% } %>
+        </ul>
+        <p class="cf-help-cmdmore"><% if (_c.more) { %><%= _c.more %> more on the <a href="?page=commands">Commands page</a>. <% } %>Can't find one? <code>/run</code> in Discord searches every command you can type.</p>
+    </div>
     <% } %>
 </aside>
 <% } %>

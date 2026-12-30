@@ -10,6 +10,8 @@
  *   race = the next word, or a "quoted phrase" (a race on the same line as the class)
  *   background:soldier = optional, only when written with no space after the colon
  *   everything after that, newlines and quotes kept, is the backstory
+ * A text that starts with an option name gives all of them by name, in any order; each runs to the next name, the backstory to the end:
+ *   name:Thorin Oakenshield class:Fighter species:Dwarf background:Soldier
  * Pure: no imports, so it is unit-testable.
  */
 
@@ -54,15 +56,30 @@ function unwrap(text) {
     return t;
 }
 
+/** The values given by name, or null when the text does not start with an option name. */
+function readNamed(text) {
+    const names = [...text.matchAll(/(?<!\S)(name|class|species|race|stats|background|backstory):/gi)];
+    if (!names.length || text.slice(0, names[0].index).trim()) return null;
+    const out = {};
+    for (const [i, m] of names.entries()) {
+        const option = m[1].toLowerCase().replace('race', 'species');
+        const value = unwrap(text.slice(m.index + m[0].length, option === 'backstory' ? undefined : names[i + 1]?.index));
+        if (value) out[option] ??= value;
+        if (option === 'backstory') break;   // a "Name:" inside the story is part of the story
+    }
+    return out;
+}
+
 /**
  * @param {string} raw  the text after "create", newlines intact
- * @returns {{args: {name,class,species?,background?,backstory?}} | {error: string}}
+ * @returns {{args: {name,class,species?,stats?,background?,backstory?}} | {error: string}}
  */
 export function parseCreateText(raw) {
     const text = String(raw ?? '');
 
-    const nameTok = readToken(text, 0);
-    const classTok = nameTok && readToken(text, nameTok.end);
+    const named = readNamed(text);
+    const nameTok = named ? { value: named.name } : readToken(text, 0);
+    const classTok = named ? { value: named.class } : nameTok && readToken(text, nameTok.end);
     if (!nameTok || !nameTok.value) return { error: `Give your character a name and a class.\nUsage: ${CREATE_USAGE}` };
     if (!classTok || !classTok.value) return { error: `Pick a class for **${nameTok.value}**.\nUsage: ${CREATE_USAGE}` };
 
@@ -71,8 +88,8 @@ export function parseCreateText(raw) {
         return { error: `\`${classTok.value.slice(0, 40)}\` isn't a class I know. Pick one of: ${CLASSES.join(', ')}.\nUsage: ${CREATE_USAGE}` };
     }
 
-    const args = { name: nameTok.value, class: className };
-    let pos = classTok.end;
+    const args = { ...named, name: nameTok.value, class: className };
+    let pos = named ? text.length : classTok.end;   // by name: nothing is left to read by its place
 
     // Race: the next word or quoted phrase, unless the backstory starts on a new line.
     const upcoming = readToken(text, pos);

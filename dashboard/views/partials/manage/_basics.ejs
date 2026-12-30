@@ -1,0 +1,163 @@
+<%#
+  "Turn on the basics": one press for raid detection, anti-nuke, phishing links and self-bot detection (core/basics.js via GET/POST
+  /api/guilds/:id/basics). On the server overview it sits on the setup checklist card (_setup-checklist.ejs) and is hidden with it;
+  on Protection settings it is the first line, for everybody who hid the checklist. It stays hidden until the page around it calls
+  cfBasicsShow(keys) with the protections that are off. The dialog says what is off, what each will do and where alerts go before
+  anything changes; afterwards what was switched on, what was not and why, with Undo (the Revert of the change it recorded).
+  Self-contained (markup, style, script; textContent only). On a kit page new ids start with cfk- and there are no new data
+  attributes (tests/kit-rollout-a.test.js). Locals: guild.
+%>
+<div class="cf-basics" id="cfk-basics" hidden>
+    <div class="cf-basics-main">
+        <span class="cf-basics-label">Turn on the basics</span>
+        <span class="cf-basics-why" id="cfk-basics-why"></span>
+    </div>
+    <button type="button" class="btn btn-primary btn-sm" id="cfk-basics-open" aria-haspopup="dialog" aria-controls="cfk-basics-dialog">Turn on the basics</button>
+</div>
+<dialog class="cf-modal-dialog is-wide" id="cfk-basics-dialog" aria-labelledby="cfk-basics-title">
+    <header class="cf-modal-head">
+        <div>
+            <h2 class="cf-modal-title" id="cfk-basics-title">Turn on the basics</h2>
+            <p class="cf-modal-desc">Only what is off is switched on. What is on already keeps its settings and channels.</p>
+        </div>
+        <button type="button" class="cf-modal-close" id="cfk-basics-x" aria-label="Close"><i class="fas fa-times" aria-hidden="true"></i></button>
+    </header>
+    <div class="cf-modal-body" id="cfk-basics-body"></div>
+    <footer class="cf-modal-foot">
+        <span class="cf-status-line cf-foot-note" id="cfk-basics-status" role="status" aria-live="polite"></span>
+        <button type="button" class="btn btn-secondary" id="cfk-basics-undo" hidden>Undo</button>
+        <button type="button" class="btn btn-secondary" id="cfk-basics-leave">Cancel</button>
+        <button type="button" class="btn btn-primary" id="cfk-basics-go">Turn on</button>
+    </footer>
+</dialog>
+<style>
+    .cf-basics { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cf-3, 12px) var(--cf-4, 16px); margin: 0 0 var(--cf-3, 12px); padding: var(--cf-3, 12px) var(--cf-4, 16px); border: 1px solid var(--cf-accent-line); border-radius: var(--cf-radius, 8px); background: var(--cf-surface-2); }
+    .cf-basics[hidden], #cfk-basics-dialog [hidden] { display: none; }
+    .cf-basics-main { flex: 1 1 18rem; min-width: 0; }
+    .cf-basics-label { display: block; font-size: var(--cf-text-sm, 14px); font-weight: 600; color: var(--cf-text); }
+    .cf-basics-why { display: block; margin-top: 2px; font-size: var(--cf-text-xs, 13px); line-height: 1.45; color: var(--cf-text-3); }
+    #cfk-basics-body > * + * { padding-top: var(--cf-4, 16px); border-top: 1px solid var(--cf-border); }
+    .cf-basics-name { margin: 0; font-size: var(--cf-text-md, 15px); font-weight: 600; color: var(--cf-text); }
+    .cf-basics-text { margin: 2px 0 0; font-size: var(--cf-text-sm, 14px); line-height: 1.5; color: var(--cf-text-2); overflow-wrap: anywhere; }
+    .cf-basics-text.is-blocked { color: var(--cf-warning-ink, var(--cf-warning)); }
+    #cfk-basics-body select { margin-top: var(--cf-2, 8px); }
+</style>
+<script>
+(function () {
+    var box = document.getElementById('cfk-basics');
+    if (!box || box.dataset.ready) return;
+    box.dataset.ready = '1';
+    var gid = '<%= guild.id %>';
+    var api = '/api/guilds/' + gid;
+    var csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+    var $ = function (id) { return document.getElementById(id); };
+    var dialog = $('cfk-basics-dialog'), body = $('cfk-basics-body'), status = $('cfk-basics-status'), go = $('cfk-basics-go'), leave = $('cfk-basics-leave'), undo = $('cfk-basics-undo');
+    var changed = false;   // something is on that was off: the page is loaded again when the dialog closes
+    var changeId = null;
+
+    // Called by the page around it, with the keys of the protections that are off (core/basics.js BASICS; others are ignored).
+    window.cfBasicsShow = function (keys) {
+        var off = keys.filter(function (k) { return ['raid', 'antiNuke', 'phishing', 'selfbot'].indexOf(k) !== -1; }).length;
+        box.hidden = !off;
+        $('cfk-basics-why').textContent = 'Raid detection, anti-nuke, phishing links and self-bot detection in one go, with mild settings. '
+            + (off === 4 ? 'All four are' : off + ' of the four ' + (off === 1 ? 'is' : 'are')) + ' off here. You see what changes before it does.';
+    };
+
+    function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+    function part(name, texts) {
+        var n = el('div');
+        if (name) n.appendChild(el('h3', 'cf-basics-name', name));
+        texts.filter(Boolean).forEach(function (t) { n.appendChild(typeof t === 'string' ? el('p', 'cf-basics-text', t) : t); });
+        return n;
+    }
+    function and(list) { return list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1] : list.join(''); }
+    function say(text, kind) { status.className = 'cf-status-line cf-foot-note' + (kind ? ' ' + kind : ''); status.textContent = text || ''; }
+    function ask(path, post) {
+        var headers = { Accept: 'application/json' };
+        if (post) { headers['Content-Type'] = 'application/json'; headers['X-CSRF-Token'] = csrf; }
+        return fetch(api + path, { method: post ? 'POST' : 'GET', credentials: 'same-origin', headers: headers, body: post ? JSON.stringify(post) : undefined }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) {
+                if (!r.ok) throw new Error(d.error || 'That did not work (' + r.status + '). Try again in a moment.');
+                return d;
+            });
+        });
+    }
+
+    // Where alerts go: the channel this server uses already, or one to pick, or a new private one.
+    function channelPart(plan) {
+        if (plan.log) return part('Where alerts go', ['#' + plan.log.name + ', the log channel this server uses already.']);
+        var select = el('select', 'form-select');
+        select.id = 'cfk-basics-channel';
+        select.setAttribute('aria-label', 'Channel for the alerts');
+        var add = function (value, text) { var o = el('option', null, text); o.value = value; if (value === (plan.suggested || (plan.canCreate ? 'new' : ''))) o.selected = true; select.appendChild(o); };
+        if (plan.canCreate) add('new', 'A new channel #mod-log, for staff only');
+        else add('', 'Choose a channel');
+        plan.channels.forEach(function (c) { add(c.id, '#' + c.name + (c.open ? ' (everyone can read it)' : '')); });
+        return part('Where alerts go', ['This server has no log channel yet. The one you choose becomes its mod log: bans, kicks, timeouts and warnings made with the bot are posted there too.', select]);
+    }
+    // What a protection does beyond its line, with a link to the setting that switches that off.
+    function exceptPart(x) {
+        var p = el('p', 'cf-basics-text', x.text + ' ');
+        var a = el('a', null, x.name);
+        a.href = '/manage/' + gid + '?page=' + encodeURIComponent(x.page) + '&field=' + encodeURIComponent(x.field);
+        p.appendChild(a);
+        p.appendChild(document.createTextNode('.'));
+        return p;
+    }
+    function draw(plan) {
+        body.textContent = '';
+        plan.items.filter(function (i) { return !i.on; }).forEach(function (i) {
+            body.appendChild(part(i.label, [i.does, i.except ? exceptPart(i.except) : null, i.missing.length ? el('p', 'cf-basics-text is-blocked', 'Stays off for now: the bot\'s role needs ' + and(i.missing) + '. Give it that in Server Settings, Roles.') : null]));
+        });
+        var on = plan.items.filter(function (i) { return i.on; }).map(function (i) { return i.label; });
+        if (on.length) body.appendChild(part(null, ['On already, and left as ' + (on.length === 1 ? 'it is' : 'they are') + ': ' + and(on) + '.']));
+        if (plan.ready) body.appendChild(channelPart(plan));
+        go.disabled = !plan.ready;
+        go.textContent = plan.ready ? 'Turn on ' + plan.ready + (plan.ready === 1 ? ' protection' : ' protections') : 'Turn on';
+    }
+    function drawResult(out) {
+        changed = out.on.length > 0;
+        changeId = out.changeId;
+        body.textContent = '';
+        body.appendChild(part(null, [
+            out.on.length ? 'Switched on: ' + and(out.on) + '.' : out.stayed.length ? 'Nothing was switched on.' : 'All four are on already.',
+            out.on.length ? 'Alerts go to #' + out.log.name + (out.log.made ? ', a new channel that only staff can see.' : '.') : null,
+        ]));
+        out.stayed.forEach(function (s) { body.appendChild(part(s.label + ' stays off', [s.why])); });
+        if (changeId) body.appendChild(part(null, ['You can undo this here, or later under Recent changes on any settings page, with Show changes on every page ticked.']));
+        say('');
+        go.hidden = true;
+        undo.hidden = !changeId;
+        leave.textContent = 'Done';
+    }
+
+    $('cfk-basics-open').addEventListener('click', function () {
+        body.textContent = '';
+        body.appendChild(part(null, ['Reading the settings of this server.']));
+        say('');
+        go.disabled = true; go.hidden = false; go.textContent = 'Turn on';
+        undo.hidden = true; undo.disabled = false;
+        leave.textContent = 'Cancel';
+        if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
+        ask('/basics').then(draw).catch(function (err) { body.textContent = ''; body.appendChild(part(null, [err.message])); });
+    });
+    go.addEventListener('click', function () {
+        var select = $('cfk-basics-channel');
+        if (select && !select.value) { say('Choose a channel for the alerts first.', 'is-bad'); select.focus(); return; }
+        go.disabled = true;
+        say('Switching them on', 'is-busy');
+        ask('/basics', !select ? {} : select.value === 'new' ? { create_channel: true } : { channel_id: select.value })
+            .then(drawResult).catch(function (err) { go.disabled = false; say(err.message, 'is-bad'); });
+    });
+    undo.addEventListener('click', function () {
+        undo.disabled = true;
+        say('Undoing', 'is-busy');
+        ask('/changes/' + changeId + '/revert', {}).then(function (d) { undo.hidden = true; say(d.message + '.', 'is-ok'); })
+            .catch(function (err) { undo.disabled = false; say(err.message, 'is-bad'); });
+    });
+    dialog.addEventListener('click', function (e) {
+        if (e.target === dialog || e.target.closest('#cfk-basics-x, #cfk-basics-leave')) { if (dialog.close) dialog.close(); else dialog.removeAttribute('open'); }
+    });
+    dialog.addEventListener('close', function () { if (changed) location.reload(); });
+})();
+</script>

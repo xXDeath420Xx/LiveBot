@@ -140,7 +140,7 @@ async function createHere(params, deps, client) {
 /**
  * Run one action against a game held in THIS process.
  * @param {string} action  one of CAH_ACTIONS
- * @param {object} params  { gameId | channelId, userId, displayName?, password?, isAdmin?, submissionId?, picks?,
+ * @param {object} params  { gameId | channelId, userId, displayName?, password?, isAdmin? (in guildId), submissionId?, picks?,
  *                           deckIds?, messageId?, patch?, guildId?, settings?, botId?, isDefaultBot? }
  * @param {{ rehydrate?: boolean, deps?: object, client?: object }} opts  rehydrate: load the game from the DB when it
  *   is not in memory (owner process only); client: the Discord client to post with when the command ran here
@@ -161,6 +161,7 @@ export async function runCahAction(action, params = {}, { rehydrate = false, dep
 
     const game = await findGame(params, rehydrate, deps);
     if (!game) return { ok: false, reason: 'no_such_game' };
+    const runsIt = game.hostUserId === userId || (!!params.isAdmin && params.guildId === game.guildId);
 
     switch (action) {
         case 'set_message': {
@@ -185,14 +186,14 @@ export async function runCahAction(action, params = {}, { rehydrate = false, dep
             return { ok: r?.ok !== false, reason: r?.reason };
         }
         case 'start': {
-            if (game.hostUserId !== userId && !params.isAdmin) return { ok: false, reason: 'not_host' };
+            if (!runsIt) return { ok: false, reason: 'not_host' };
             const r = await game.startGame();
             // load_failed carries the raw error in `message`: keep it in the log, not in the reply
             if (r?.reason === 'load_failed') logger.warn(`[cah ${game.id}] start: deck load failed: ${r.message}`);
             return { ok: r?.ok !== false, reason: r?.reason, neededMore: r?.neededMore, current: r?.current, randos: r?.randos };
         }
         case 'end': {
-            if (game.hostUserId !== userId && !params.isAdmin) return { ok: false, reason: 'not_host' };
+            if (!runsIt) return { ok: false, reason: 'not_host' };
             const r = game.endGame('ended_by_host');
             return { ok: true, cancelled: !!r?.cancelled };
         }

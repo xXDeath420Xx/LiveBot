@@ -5,18 +5,27 @@
  *
  * Consent is built in, not optional:
  *   - Only staff start a session (Manage Server, or the guild's configured starter role).
- *   - Starting posts a notice in the voice channel's own chat AND the caption channel.
+ *   - Starting posts a notice in the voice channel's own chat AND the caption channel. When captions are translated the
+ *     notice says their text goes to Google Translate, also when that is switched on while a session runs. When the server
+ *     has a summary written at the end (core/voice-summary.js), the notice says that too; switched on later, it counts from
+ *     the next session on.
  *   - Anyone joining mid-session gets the notice too (no ping).
  *   - `/voice privacy opt-out` is global and immediate: an opted-out member's packets are never
  *     decoded, in any server, including a stream that is mid-sentence when they opt out.
- *   - Transcripts are deleted after the guild's retention period (default 30 days).
+ *     Whoever opted out before a session ends is not in its transcript either, also not with what they said before that.
+ *   - Transcripts are deleted after the guild's retention period (default 30 days), and go to the channel the server
+ *     chose for them and nowhere else (core/voice-transcript.js).
+ *   - Captions somebody stopped stay stopped, also when the bot restarts at that moment: the wish to stop is stored first.
+ *
+ * A bot restart ends the session, but not silently: core/voice-transcription-restore.js posts the transcript from the
+ * stored phrases and starts captions again when they were running and people are still there.
  *
  * One session per guild, riding the guild's shared voice session (core/voice-connection-share.js)
  * so music and the chat reader keep working while it runs.
  */
 
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
-import { AttachmentBuilder, escapeMarkdown, PermissionFlagsBits } from 'discord.js';
+import { PermissionFlagsBits } from 'discord.js';
 import { createRequire } from 'node:module';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -25,8 +34,12 @@ import { VoiceReceiver, ensureSodium } from './voice-receiver.js';
 import { acquireVoice, redeafen, waitReady } from './voice-connection-share.js';
 import { transcribePcm, transcribePcmDetailed, whisperAvailable, downmixTo16kMono, rmsLevel, isFiller } from '../utils/whisper-stt.js';
 import { CaptionPoster } from './voice-caption-poster.js';
-import { translationsFor, resolveLanguage, createPostQueue, phraseWhisper, audienceLanguages } from './translate/captions.js';
+import { translationsFor, resolveLanguage, createPostQueue, phraseWhisper, audienceLanguages, startNotice, joinNotice, TRANSLATED_NOW_NOTICE } from './translate/captions.js';
 import { createOptOutState } from './voice-optouts.js';
+import { closeSession, deliverTranscript, PAST_KEEPING, persist, stateFor, summaryLine } from './voice-transcript.js';
+import { MAX_SESSION_MS, recoverSessions, closeAbandoned } from './voice-transcription-restore.js';
+import { forgetSummaries, promiseSummary, startSummaries } from './voice-summary.js';
+import { isBotState, peopleIn } from './voice-people.js';
 
 const require = createRequire(import.meta.url);
 const { OpusEncoder } = require('mediaplex');   // mediaplex's encoder also decodes
@@ -37,10 +50,15 @@ const MIN_RMS = 0.006;              // below this the clip is mic hiss, not spee
 const SILENCE_END_MS = 900;         // a pause this long ends a phrase
 const MAX_PHRASE_MS = 12_000;       // a monologue is captioned in chunks as it goes, so a long talker isn't 20 s behind
 const EMPTY_STOP_MS = 60_000;       // nobody (human) left in the channel for this long → stop
-const MAX_SESSION_MS = 4 * 60 * 60_000;
 const DRAIN_TIMEOUT_MS = 20_000;
 const SETTINGS_REFRESH_MS = 30_000;    // translated captions switched on or off mid-session apply within this
 const TRANSLATE_TIMEOUT_MS = 4_000;   // a slow translation posts the caption without it, never holds it up
+const SETTINGS_TRIES = 3;               // at the end of a session, before its transcript is kept instead of posted
+const SETTINGS_RETRY_MS = 1_000;
+const RECOVER_FIRST_MS = 20_000;       // after a restart: once saved pins and the first music restore have had their go
+const RECOVER_RETRY_MS = 30_000;
+const RECOVER_GIVE_UP_MS = 10 * 60_000;
+const OWN_BOT_WAIT_MS = 3 * 60_000;    // how long the server's own bot gets to come online before another one may speak
 const TRANSLATION_DOWN_NOTICE = 'Translated captions are unavailable right now; captions will be in English only.';
 
 const DEFAULTS = {
@@ -51,6 +69,7 @@ const DEFAULTS = {
     skip_filler: 1,
     post_transcript: 1,
     transcript_channel_id: null,
+    summary: 0,
     model: 'fast',
     starter_role_id: null,
     retention_days: 30,
@@ -63,19 +82,34 @@ let optOutRetryAt = 0;
 let cleanupTimer = null;
 
 const sessions = new Map();         // guildId -> Session
+const starting = new Set();         // guildIds with a start under way (automatic captions and a restart can meet)
+const interrupted = new Map();      // guildId -> row of a session a restart ended and nothing has picked up yet
+/** end_reason of a session a person ended on purpose (/voice transcribe stop, /voice disconnect). */
+const BY_HAND = ['stopped', 'disconnected'];
 
 const truthy = v => v === 1 || v === true || v === '1';
+
+/**
+ * The server's settings as they are now, or an error when they cannot be read: for what must not rest on a guess, such as
+ * which channel a transcript may go to.
+ */
+export async function readTranscriptionConfig(guildId) {
+    const value = { ...DEFAULTS };
+    const [rows] = await pool.execute('SELECT * FROM voice_transcription_config WHERE guild_id = ?', [guildId]);
+    if (rows[0]) for (const [k, v] of Object.entries(rows[0])) if (v !== null && v !== undefined) value[k] = v;
+    configCache.set(guildId, { value, expires: Date.now() + CONFIG_TTL_MS });
+    return value;
+}
 
 export async function getTranscriptionConfig(guildId) {
     const hit = configCache.get(guildId);
     if (hit && hit.expires > Date.now()) return hit.value;
-    const value = { ...DEFAULTS };
     try {
-        const [rows] = await pool.execute('SELECT * FROM voice_transcription_config WHERE guild_id = ?', [guildId]);
-        if (rows[0]) for (const [k, v] of Object.entries(rows[0])) if (v !== null && v !== undefined) value[k] = v;
+        return await readTranscriptionConfig(guildId);
     } catch (err) {
         logger.warn(`[Transcribe] Could not read config for ${guildId}: ${err.message}`);
     }
+    const value = { ...DEFAULTS };
     configCache.set(guildId, { value, expires: Date.now() + CONFIG_TTL_MS });
     return value;
 }
@@ -130,6 +164,7 @@ export async function setOptOut(userId, optedOut) {
         await pool.execute('DELETE FROM voice_transcription_optouts WHERE user_id = ?', [userId]);
     }
     applyOptOutInProcess(userId, optedOut);
+    if (optedOut) await forgetSummaries(pool, userId).catch(err => logger.warn(`[Transcribe] Summaries of calls with ${userId} were not dropped: ${err.message}`));
     // Every other process (bot, custom-bot workers, dashboard) keeps its own copy of the list.
     publishInvalidate('core/voice-transcription-manager.js#applyOptOut', [userId, !!optedOut]);
 }
@@ -143,20 +178,8 @@ export async function canControl(member) {
     return !!cfg.starter_role_id && member.roles?.cache?.has(String(cfg.starter_role_id));
 }
 
-function formatOffset(ms) {
-    const s = Math.floor(ms / 1000);
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-    return [h, m, sec].map(n => String(n).padStart(2, '0')).join(':');
-}
-
-function noticeText(channel, starter, sessionId) {
-    return `🔴 **This voice channel is being transcribed** (session #${sessionId}). ${escapeMarkdown(displayNameFor(starter))} started live captions for ${channel}. `
-        + 'What you say here is turned into text and posted to the server. Audio is not recorded or kept.\n'
-        + 'Don\'t want to be included? Use `/voice privacy opt-out` — it applies immediately, in every server.';
-}
-
 class Session {
-    constructor({ client, channel, connection, created, config, translation = null, captionChannel, transcriptChannel, starter, rowId }) {
+    constructor({ client, channel, connection, created, config, translation = null, captionChannel, starter, rowId, summary = false, maxMs = MAX_SESSION_MS }) {
         this.client = client;
         this.guild = channel.guild;
         this.channel = channel;
@@ -165,11 +188,11 @@ class Session {
         this.config = config;
         this.translation = translation;         // { languages } when translated captions are on, else null
         this.captionChannel = captionChannel;
-        this.transcriptChannel = transcriptChannel;
         this.starter = starter;
         this.rowId = rowId;
+        this.summary = summary;                 // one is written when it ends, and people are told so
         this.startedAt = Date.now();
-        this.segments = [];                     // { offsetMs, name, text }
+        this.segments = [];                     // { offsetMs, name, text, userId }
         this.postQueue = createPostQueue();     // keeps captions in speech order while translations resolve
         this.pending = new Set();               // in-flight transcriptions
         this.captions = truthy(config.live_captions) && captionChannel
@@ -191,7 +214,7 @@ class Session {
         this.latency = { count: 0, totalMs: 0, maxMs: 0 };
         this.prefsCache = new Map();            // userId -> { at, prefs }
         this.audienceCache = null;              // { at, list }
-        this.maxTimer = setTimeout(() => stopSession(this.guild.id, 'time_limit'), MAX_SESSION_MS);
+        this.maxTimer = setTimeout(() => stopSession(this.guild.id, 'time_limit'), maxMs);
         this.healthTimer = setTimeout(() => this.healthCheck(), 30_000);
     }
 
@@ -209,18 +232,13 @@ class Session {
     healthCheck() {
         if (this.stopping) return;
         const r = this.receiver.stats;
-        const humans = this.humansInChannel().size;
+        const humans = peopleIn(this.guild, this.channel.id).length;
         let problem = null;
         if (r.udpPackets === 0) problem = 'no voice packets at all (bot deafened, or not really connected?)';
         else if (r.mappedPackets === 0 && r.unmappedPackets > 0) problem = 'packets arrive but no speaker is identified (SSRC announcements missed)';
         else if (r.mappedPackets > 0 && r.pushedPackets === 0) problem = 'packets identified but none decrypt (transport/DAVE)';
         if (problem && humans > 0) logger.warn(`[Transcribe] Session ${this.rowId} in ${this.guild.id}: ${problem} — ${this.diagnostics()}`);
         else logger.info(`[Transcribe] Session ${this.rowId} health: ${this.diagnostics()}`);
-    }
-
-    humansInChannel() {
-        const live = this.guild.channels.cache.get(this.channel.id) ?? this.channel;
-        return live.members?.filter(m => !m.user.bot) ?? new Map();
     }
 
     dropUser(userId) {
@@ -233,9 +251,8 @@ class Session {
 
     onSpeakingStart(userId) {
         if (this.stopping || isOptedOut(userId) || this.receiver.isSubscribed(userId)) return;
-        const member = this.guild.members.cache.get(userId);
-        if (!member || member.user.bot) return;                   // other bots are music, not people
-        if (member.voice?.channelId !== this.channel.id) return;
+        const state = this.guild.voiceStates.cache.get(userId);
+        if (state?.channelId !== this.channel.id || isBotState(state, this.client)) return;   // other bots are music, not people
 
         const startedAt = Date.now();
         const stream = this.receiver.subscribe(userId, { silenceMs: SILENCE_END_MS, maxMs: MAX_PHRASE_MS });
@@ -250,13 +267,20 @@ class Session {
         });
         stream.once('end', () => {
             if (stream.optedOut || isOptedOut(userId) || !chunks.length) return;
-            const job = this.transcribePhrase(member, startedAt, Buffer.concat(chunks), Date.now())
+            const endedAt = Date.now();
+            const job = this.speaker(userId).then(who => who && this.transcribePhrase(who, startedAt, Buffer.concat(chunks), endedAt))
                 .catch(err => { this.phraseStats.failed++; logger.warn(`[Transcribe] Phrase failed in ${this.guild.id}: ${err.message}`); })
                 .finally(() => this.pending.delete(job));
             this.pending.add(job);
             if (decodeErrors > 5) logger.debug(`[Transcribe] ${decodeErrors} undecodable frames from ${userId}`);
         });
         stream.once('error', err => logger.debug(`[Transcribe] Stream error for ${userId}: ${err.message}`));
+    }
+
+    /** Whose phrase this is. Somebody who has only listened for a while may have to be looked up; the audio does not wait. */
+    async speaker(userId) {
+        return this.guild.members.cache.get(userId)
+            ?? await this.guild.members.fetch(userId).catch(() => this.client.users?.cache?.get(userId) ?? null);
     }
 
     async transcribePhrase(member, startedAt, pcm48kStereo, endedAt = Date.now()) {
@@ -289,7 +313,7 @@ class Session {
 
             const name = displayNameFor(member);
             const offsetMs = Math.max(0, startedAt - this.startedAt);
-            this.segments.push({ offsetMs, name, text });
+            this.segments.push({ offsetMs, name, text, userId: member.id });
 
             pool.execute(
                 'INSERT INTO voice_transcription_segments (session_id, user_id, display_name, offset_ms, duration_ms, text) VALUES (?, ?, ?, ?, ?, ?)',
@@ -314,6 +338,14 @@ class Session {
         }
     }
 
+    /** Say something in the voice channel's own chat and in the caption channel. Never throws, never pings. */
+    async tellChannels(content) {
+        const channels = [this.channel, this.captionChannel].filter(Boolean);
+        for (const ch of new Map(channels.map(c => [c.id, c])).values()) {
+            await ch.send({ content, allowedMentions: { parse: [] } }).catch(() => {});
+        }
+    }
+
     /**
      * Read the server's translation settings again at most every SETTINGS_REFRESH_MS, so translated captions turned
      * on (or off) on the dashboard during a session apply to it, instead of only to the next session.
@@ -332,6 +364,7 @@ class Session {
                     ? { languages: tc.languages, voice_speak: !!tc.voice_speak, voice_speak_language: tc.voice_speak_language || 'en' }
                     : null;
                 if (want !== was) logger.info(`[Transcribe] Translated captions turned ${want ? 'on' : 'off'} during session ${this.rowId} in ${this.guild.id}`);
+                if (want && !was) await this.tellChannels(TRANSLATED_NOW_NOTICE);
             } catch (err) {
                 logger.debug(`[Transcribe] Could not re-read translation settings for ${this.guild.id}: ${err.message}`);
             } finally {
@@ -362,7 +395,7 @@ class Session {
         if (this.audienceCache && Date.now() - this.audienceCache.at < SETTINGS_REFRESH_MS && this.audienceCache.of === languages) {
             return this.audienceCache.list;
         }
-        const ids = [...this.humansInChannel().keys()];
+        const ids = peopleIn(this.guild, this.channel.id).map(s => s.id);
         const saved = await Promise.all(ids.map(id => this.userPrefs(id).then(p => (p.opted_out ? undefined : p.language ?? null))));
         const speak = this.translation?.voice_speak ? this.translation.voice_speak_language : null;
         const list = audienceLanguages(languages, saved.filter(l => l !== undefined), speak);
@@ -411,32 +444,32 @@ class Session {
     async noticeJoin(member) {
         if (this.notified.has(member.id) || member.user.bot) return;
         this.notified.add(member.id);
-        const optedOut = isOptedOut(member.id);
-        const text = optedOut
-            ? `ℹ️ ${escapeMarkdown(displayNameFor(member))}, this channel is being transcribed — you've opted out, so you won't be included.`
-            : `🔴 ${escapeMarkdown(displayNameFor(member))}, this voice channel is being transcribed. Use \`/voice privacy opt-out\` if you don't want to be included.`;
-        await this.channel.send({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+        const content = joinNotice({ name: displayNameFor(member), optedOut: isOptedOut(member.id), translated: !!this.translation, summary: this.summary });
+        await this.channel.send({ content, allowedMentions: { parse: [] } }).catch(() => {});
     }
 
-    buildTranscript(reason) {
-        const lines = [
-            `Voice transcript — #${this.channel.name} in ${this.guild.name} (session #${this.rowId})`,
-            `Started ${new Date(this.startedAt).toISOString()} by ${displayNameFor(this.starter)}`,
-            `Ended ${new Date().toISOString()} (${reason})`,
-            'Speech-to-text by Whisper; errors are likely with names, slang and crosstalk.',
-            '',
-        ];
-        const ordered = [...this.segments].sort((a, b) => a.offsetMs - b.offsetMs);
-        for (const s of ordered) lines.push(`[${formatOffset(s.offsetMs)}] ${s.name}: ${s.text}`);
-        if (!ordered.length) lines.push('(nothing was transcribed)');
-        return lines.join('\n');
+    /** The server's settings as they are now, or null when they cannot be read after a few tries. */
+    async settingsNow() {
+        for (let attempt = 1; ; attempt++) {
+            try { return await readTranscriptionConfig(this.guild.id); }
+            catch (err) {
+                if (attempt < SETTINGS_TRIES) { await new Promise(r => setTimeout(r, SETTINGS_RETRY_MS)); continue; }
+                logger.warn(`[Transcribe] The settings of ${this.guild.id} could not be read at the end of session ${this.rowId}, so its transcript is stored and not posted: ${err.message}`);
+                return null;
+            }
+        }
     }
 
+    /** @returns {Promise<string|null>} what became of the transcript (core/voice-transcript.js STATES) */
     async stop(reason) {
-        if (this.stopping) return;
+        if (this.stopping) return null;
         this.stopping = true;
         clearTimeout(this.maxTimer);
         clearTimeout(this.healthTimer);
+        // Written down before anything else happens: should the bot restart while the last phrases are finished, the next
+        // start posts the transcript and never brings the captions back (core/voice-transcription-restore.js).
+        await persist(logger, `That session ${this.rowId} was stopped`,
+            () => pool.execute('UPDATE voice_transcription_sessions SET end_reason = ? WHERE id = ? AND ended_at IS NULL', [reason, this.rowId]));
 
         // Finish every open phrase so the last thing said still makes the transcript.
         for (const stream of this.receiver.subscriptions.values()) stream.finish?.();
@@ -448,24 +481,22 @@ class Session {
         this.receiver.destroy();
         await this.captions?.close();
 
-        await pool.execute(
-            'UPDATE voice_transcription_sessions SET ended_at = NOW(), end_reason = ?, segment_count = ? WHERE id = ?',
-            [reason, this.segments.length, this.rowId]
-        ).catch(err => logger.warn(`[Transcribe] Could not close session row: ${err.message}`));
-
-        const minutes = Math.max(1, Math.round((Date.now() - this.startedAt) / 60000));
-        const summary = `⏹️ Transcription of ${this.channel} ended (session #${this.rowId}, ${reason.replace('_', ' ')}) after ${minutes} min — ${this.segments.length} phrase${this.segments.length === 1 ? '' : 's'}.`;
-        const target = this.transcriptChannel || this.captionChannel;
-        if (target) {
-            const payload = { content: summary, allowedMentions: { parse: [] } };
-            if (truthy(this.config.post_transcript) && this.segments.length) {
-                const stamp = new Date(this.startedAt).toISOString().slice(0, 16).replace(/[:T]/g, '-');
-                payload.files = [new AttachmentBuilder(Buffer.from(this.buildTranscript(reason), 'utf8'), {
-                    name: `transcript-${this.channel.name.replace(/[^a-z0-9-]+/gi, '-')}-${stamp}.txt`,
-                })];
-            }
-            await target.send(payload).catch(err => logger.warn(`[Transcribe] Transcript post failed: ${err.message}`));
-        }
+        // The channel for the transcript may have been changed, or posting switched off, while the session ran: only the
+        // settings as they are now count. When they cannot be read, it is not posted, also not later: staff do that by hand.
+        const endedAt = new Date();
+        const config = await this.settingsNow();
+        const segments = this.segments.filter(s => !isOptedOut(s.userId));   // as core/voice-transcript.js loadPhrases does
+        let transcript = stateFor(config, segments.length);
+        await persist(logger, `The end of session ${this.rowId}`,   // a later try stores what has become of the transcript by then
+            () => closeSession(pool, { id: this.rowId, endedAt, reason, count: segments.length, state: transcript }));
+        transcript = await deliverTranscript({
+            db: pool, logger, guild: this.guild, config, captions: this.captionChannel, id: this.rowId,
+            summary: summaryLine({ where: this.channel, id: this.rowId, reason, minutes: Math.max(1, Math.round((Date.now() - this.startedAt) / 60000)), count: segments.length }),
+            info: {
+                channelName: this.channel.name, guildName: this.guild.name, id: this.rowId, startedAt: this.startedAt, endedAt: endedAt.getTime(),
+                starterName: displayNameFor(this.starter, this.guild), reason, segments,
+            },
+        });
         await this.channel.send({ content: '⏹️ Transcription has stopped in this channel.', allowedMentions: { parse: [] } }).catch(() => {});
 
         // Stop listening. Leave unless something else still needs the voice session (music, camp, a
@@ -486,23 +517,53 @@ class Session {
             const { isRecording } = await import('./voice-recorder.js');
             if (!isRecording(this.guild.id)) redeafen(this.connection);
         }
-        logger.info(`[Transcribe] Session ${this.rowId} ended in ${this.guild.id}: ${reason}, ${this.segments.length} segments — ${this.diagnostics()}`);
+        logger.info(`[Transcribe] Session ${this.rowId} ended in ${this.guild.id}: ${reason}, ${segments.length} segments, transcript ${transcript} — ${this.diagnostics()}`);
+        return transcript;
+    }
+}
+
+/** The row of a new session. caption_channel_id (migration 580) is where a restart finds the channel that was chosen. */
+async function insertSession(guildId, channelId, starterId, captionChannelId) {
+    try {
+        const [res] = await pool.execute(
+            'INSERT INTO voice_transcription_sessions (guild_id, voice_channel_id, starter_user_id, caption_channel_id) VALUES (?, ?, ?, ?)',
+            [guildId, channelId, starterId, captionChannelId]);
+        return res.insertId;
+    } catch (err) {
+        if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;
+        const [res] = await pool.execute(
+            'INSERT INTO voice_transcription_sessions (guild_id, voice_channel_id, starter_user_id) VALUES (?, ?, ?)',
+            [guildId, channelId, starterId]);
+        return res.insertId;
     }
 }
 
 /**
- * Start transcribing `channel`.
+ * Start transcribing `channel`. resumedAfterMs: a restart ended the session that began that long ago, and this one goes on.
  * @returns {Promise<Session>}
  * @throws Error with a user-presentable message
  */
-export async function startSession({ client, channel, starter, captionChannel = null }) {
+export async function startSession({ client, channel, starter, captionChannel = null, resumedAfterMs = 0 }) {
     const guildId = channel.guild.id;
     if (sessions.has(guildId)) {
         const s = sessions.get(guildId);
         throw new Error(`Already transcribing ${s.channel} — stop that first.`);
     }
+    if (starting.has(guildId)) throw new Error('Captions are already starting here.');
+    starting.add(guildId);
+    try {
+        return await openSession({ client, channel, starter, captionChannel, resumedAfterMs });
+    } finally {
+        starting.delete(guildId);
+    }
+}
 
-    const config = await getTranscriptionConfig(guildId);
+async function openSession({ client, channel, starter, captionChannel, resumedAfterMs }) {
+    const guildId = channel.guild.id;
+    const config = await readTranscriptionConfig(guildId).catch((err) => {
+        logger.warn(`[Transcribe] Could not read the settings of ${guildId} for a start: ${err.message}`);
+        throw new Error('The transcription settings could not be read. Try again in a minute.');
+    });
     if (!truthy(config.enabled)) throw new Error('Transcription is turned off for this server on the dashboard.');
 
     const me = channel.guild.members.me;
@@ -515,7 +576,6 @@ export async function startSession({ client, channel, starter, captionChannel = 
 
     const resolve = id => (id ? channel.guild.channels.cache.get(String(id)) ?? null : null);
     const captions = resolve(config.caption_channel_id) ?? captionChannel;
-    const transcripts = resolve(config.transcript_channel_id);
 
     // Translated captions: read the server's translation settings once. If the multilingual whisper
     // is down, caption in the guild's own model instead and say so once.
@@ -557,14 +617,13 @@ export async function startSession({ client, channel, starter, captionChannel = 
 
     const { connection, created } = await acquireVoice(client, channel, { selfDeaf: false, allowMove: true });
 
-    const [res] = await pool.execute(
-        'INSERT INTO voice_transcription_sessions (guild_id, voice_channel_id, starter_user_id) VALUES (?, ?, ?)',
-        [guildId, channel.id, starter.id]
-    );
+    const rowId = await insertSession(guildId, channel.id, starter.id, captions?.id ?? null);
+    const summary = truthy(config.summary) && await promiseSummary(pool, rowId).catch(() => false);
 
     const session = new Session({
         client, channel, connection, created, config: { ...config, model, english_model: englishModel, caption_style: captionStyle }, translation,
-        captionChannel: captions, transcriptChannel: transcripts, starter, rowId: res.insertId,
+        captionChannel: captions, starter, rowId, summary,
+        maxMs: Math.max(60_000, MAX_SESSION_MS - resumedAfterMs),
     });
     // Members who saved another language are heard by the multilingual model even without translated captions.
     if (!translation) session.multiAvailable = await whisperAvailable('multilingual');
@@ -579,34 +638,52 @@ export async function startSession({ client, channel, starter, captionChannel = 
         await waitReady(connection).catch(err => logger.warn(`[Transcribe] Voice refresh did not settle: ${err.message}`));
     }
 
-    const notice = noticeText(channel, starter, res.insertId);
-    await channel.send({ content: notice, allowedMentions: { parse: [] } }).catch(() => {});
-    if (captions && captions.id !== channel.id) {
-        await captions.send({ content: notice, allowedMentions: { parse: [] } }).catch(() => {});
-    }
+    await session.tellChannels(startNotice({ channel, starter: displayNameFor(starter, channel.guild), sessionId: rowId, translated: !!translation, summary, resumed: resumedAfterMs > 0 }));
 
     if (translationDown && captions) {
         await captions.send({ content: TRANSLATION_DOWN_NOTICE, allowedMentions: { parse: [] } }).catch(() => {});
     }
 
-    logger.info(`[Transcribe] Session ${res.insertId} started in ${guildId} #${channel.name} by ${starter.id} (model ${model})`);
+    logger.info(`[Transcribe] Session ${rowId} started in ${guildId} #${channel.name} by ${starter.id} (model ${model})`);
     return session;
 }
 
+/** Ends the running session. @returns {Promise<false|{ transcript: string|null }>} false when none runs; see STATES */
 export async function stopSession(guildId, reason = 'stopped') {
     const session = sessions.get(guildId);
     if (!session) return false;
     sessions.delete(guildId);
     try {
-        await session.stop(reason);
+        return { transcript: await session.stop(reason) };
     } catch (err) {
         logger.error(`[Transcribe] Error stopping session in ${guildId}: ${err.message}`, { stack: err.stack });
     }
-    return true;
+    return { transcript: null };
 }
 
 export function getSession(guildId) {
     return sessions.get(guildId) ?? null;
+}
+
+/** The session a restart just ended here and that would go on in a moment (its row), or null. */
+export function getInterrupted(guildId) {
+    return interrupted.get(String(guildId)) ?? null;
+}
+
+/** Somebody stops captions right after a restart, before they came back: they do not. The transcript is still posted. */
+export async function cancelInterrupted(guildId, reason = 'stopped') {
+    const row = interrupted.get(String(guildId));
+    if (!row) return false;
+    row.cancelled = reason;
+    await pool.execute('UPDATE voice_transcription_sessions SET end_reason = ? WHERE id = ? AND ended_at IS NULL', [reason, row.id])
+        .catch(err => logger.warn(`[Transcribe] Could not note that session ${row.id} was stopped: ${err.message}`));
+    return true;
+}
+
+/** Did a person end this server's last session on purpose? Throws when that cannot be read. */
+export async function lastStoppedByHand(guildId) {
+    const [rows] = await pool.execute('SELECT end_reason FROM voice_transcription_sessions WHERE guild_id = ? ORDER BY id DESC LIMIT 1', [guildId]);
+    return BY_HAND.includes(rows[0]?.end_reason);
 }
 
 /**
@@ -636,12 +713,12 @@ export async function handleVoiceStateUpdate(oldState, newState) {
         session.receiver.subscriptions.get(newState.id)?.finish();
     }
 
-    const humans = session.humansInChannel().size;
+    const humans = peopleIn(session.guild, session.channel.id).length;
     if (humans === 0 && !session.emptySince) {
         session.emptySince = Date.now();
         setTimeout(() => {
             const s = sessions.get(guildId);
-            if (s === session && s.emptySince && s.humansInChannel().size === 0) stopSession(guildId, 'channel_empty');
+            if (s === session && s.emptySince && peopleIn(s.guild, s.channel.id).length === 0) stopSession(guildId, 'channel_empty');
         }, EMPTY_STOP_MS);
     } else if (humans > 0) {
         session.emptySince = null;
@@ -655,11 +732,11 @@ async function purgeExpired() {
             DELETE seg FROM voice_transcription_segments seg
             JOIN voice_transcription_sessions s ON s.id = seg.session_id
             LEFT JOIN voice_transcription_config c ON c.guild_id = s.guild_id
-            WHERE s.started_at < NOW() - INTERVAL COALESCE(c.retention_days, 30) DAY`);
+            WHERE ${PAST_KEEPING}`);
         const [res2] = await pool.execute(`
             DELETE s FROM voice_transcription_sessions s
             LEFT JOIN voice_transcription_config c ON c.guild_id = s.guild_id
-            WHERE s.ended_at IS NOT NULL AND s.started_at < NOW() - INTERVAL COALESCE(c.retention_days, 30) DAY`);
+            WHERE s.ended_at IS NOT NULL AND ${PAST_KEEPING}`);
         if (res.affectedRows || res2.affectedRows) {
             logger.info(`[Transcribe] Retention purge removed ${res.affectedRows} segments, ${res2.affectedRows} sessions`);
         }
@@ -668,28 +745,71 @@ async function purgeExpired() {
     }
 }
 
-/** Once per process: opt-outs, orphaned sessions from a restart, the retention sweep. */
-export async function initTranscription() {
-    if (cleanupTimer) return;
-    await loadOptOuts().catch(() => {});
-    // A restart kills every live session without running stop(); close their rows honestly.
+/** The client that serves this guild here, once it is online: the server's own bot, or after a while any bot in it. */
+function clientFor(guildId, botId, waitedMs, fallback) {
+    const bm = global.botManager;
+    const online = c => (c && !c.isRemote && c.isReady?.() && c.guilds?.cache?.has(guildId) ? c : null);
+    const own = botId ? online(bm?.getClient?.(botId)) : null;
+    if (own || (botId && waitedMs < OWN_BOT_WAIT_MS)) return own;
+    return online(bm ? bm.getLocalClientForGuild?.(guildId) : fallback);
+}
+
+/** Sessions the last run left open (a restart kills them without stop()): core/voice-transcription-restore.js. */
+async function recoverInterrupted(client) {
     // Only sessions of guilds whose bot runs in THIS process (reliability phase 3: a custom-bot worker restarting must
     // not end the bot process's live sessions, nor the other way round). Without workers that is every session.
-    try {
-        const { ownedGuildPredicate } = await import('./bot-workers.js');
-        const owns = await ownedGuildPredicate({ db: pool });
-        const [open] = await pool.execute('SELECT id, guild_id FROM voice_transcription_sessions WHERE ended_at IS NULL');
-        const mine = open.filter((r) => owns(r.guild_id)).map((r) => r.id);
-        if (mine.length) await pool.query("UPDATE voice_transcription_sessions SET ended_at = NOW(), end_reason = 'restart' WHERE ended_at IS NULL AND id IN (?)", [mine]);
-    } catch (err) { logger.warn(`[Transcribe] Could not close orphaned sessions: ${err.message}`); }
+    const { ownedGuildPredicate } = await import('./bot-workers.js');
+    const owns = await ownedGuildPredicate({ db: pool });
+    const [open] = await pool.execute('SELECT * FROM voice_transcription_sessions WHERE ended_at IS NULL');
+    const mine = open.filter((r) => owns(r.guild_id));
+    if (!mine.length) return;
+    let rows = mine;
+    for (const row of rows) interrupted.set(String(row.guild_id), row);
+    const done = row => { if (interrupted.get(String(row.guild_id)) === row) interrupted.delete(String(row.guild_id)); };
+    logger.info(`[Transcribe] ${rows.length} session(s) were interrupted by the restart: ${rows.map(r => r.id).join(', ')}`);
+    const [bots] = await pool.query('SELECT guild_id, bot_id FROM guild_bot_mapping WHERE guild_id IN (?)', [rows.map(r => r.guild_id)]).catch(() => [[]]);
+    const botOf = new Map(bots.map(b => [String(b.guild_id), String(b.bot_id)]));
+    const since = Date.now();
+    const pass = async () => {
+        try {
+            rows = await recoverSessions(rows, {
+                db: pool, logger, now: Date.now, readConfig: readTranscriptionConfig, getSession, mayStart: canControl, startSession, stopSession, nameOf: displayNameFor, done,
+                clientFor: guildId => clientFor(guildId, botOf.get(guildId) ?? null, Date.now() - since, client),
+            });
+            if (!rows.length) return;
+            if (Date.now() - since > RECOVER_GIVE_UP_MS) {
+                logger.warn(`[Transcribe] ${rows.length} interrupted session(s) could not be picked up; closing them without posting anything`);
+                const again = await closeAbandoned(rows, { db: pool, logger, readConfig: readTranscriptionConfig });
+                rows.filter(r => !again.includes(r)).forEach(done);
+                rows = again;
+                if (!rows.length) return;
+            }
+        } catch (err) { logger.warn(`[Transcribe] Picking up interrupted sessions failed: ${err.message}`); }
+        setTimeout(pass, RECOVER_RETRY_MS).unref?.();
+    };
+    setTimeout(pass, RECOVER_FIRST_MS).unref?.();
+}
+
+/** Once per process: opt-outs, sessions a restart interrupted, the retention sweep, the summaries. */
+export async function initTranscription({ client = null } = {}) {
+    if (cleanupTimer) return;
+    await loadOptOuts().catch(() => {});
+    await recoverInterrupted(client).catch(err => logger.warn(`[Transcribe] Could not look for interrupted sessions: ${err.message}`));
     await purgeExpired();
     cleanupTimer = setInterval(purgeExpired, 60 * 60_000);
     cleanupTimer.unref?.();
+    startSummaries({
+        db: pool, logger, readConfig: readTranscriptionConfig,
+        ownerLive: async () => (await import('./highlights/index.js')).ownerLiveQuery(pool),
+        guildHere: guildId => clientFor(guildId, null, 0, client)?.guilds.cache.get(guildId) ?? null,
+    });
 }
 
+export { Session as _SessionForTests };
+
 export default {
-    startSession, stopSession, getSession, setOptOut, isOptedOut, isOptedOutStrict, canControl,
-    getTranscriptionConfig, invalidateTranscriptionConfig, handleVoiceStateUpdate, initTranscription,
+    startSession, stopSession, getSession, getInterrupted, cancelInterrupted, lastStoppedByHand, setOptOut, isOptedOut, isOptedOutStrict, canControl,
+    getTranscriptionConfig, readTranscriptionConfig, invalidateTranscriptionConfig, handleVoiceStateUpdate, initTranscription,
 };
 
 // Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).

@@ -13,6 +13,7 @@
  * No database import, so the tests can load it.
  */
 import { PermissionFlagsBits } from 'discord.js';
+import { channelTag, pickable } from './hidden-channels.js';
 
 /** Discord channel types, by number (discord.js ChannelType). */
 const TEXT = 0, ANNOUNCEMENT = 5, ANNOUNCEMENT_THREAD = 10, PUBLIC_THREAD = 11, PRIVATE_THREAD = 12, FORUM = 15, MEDIA = 16;
@@ -45,8 +46,8 @@ export function isFeedTarget(ch) {
 
 /** "#channel" or "#channel › thread". */
 export function targetLabel(ch, parent = ch?.parent) {
-    if (isThread(ch)) return `#${parent?.name || 'unknown-channel'} › ${ch.name}`;
-    return `#${ch?.name || 'unknown-channel'}`;
+    if (isThread(ch)) return `${channelTag(parent, '#unknown-channel')} › ${ch.name}`;
+    return channelTag(ch, '#unknown-channel');
 }
 
 /**
@@ -92,8 +93,9 @@ export function listFeedTargets(channels, threads = []) {
 /**
  * The picker list for a live guild. Active threads come from the API (the gateway cache misses threads
  * created while the bot was offline); if that call fails the cached threads are used.
+ * @param {Set<string>} [hiddenInUse]  ids of channels to keep listed although the bot cannot see them (hidden-channels.js)
  */
-export async function loadFeedTargets(guild) {
+export async function loadFeedTargets(guild, hiddenInUse) {
     if (!guild?.channels) return [];
     let threads = null;
     try {
@@ -109,7 +111,7 @@ export async function loadFeedTargets(guild) {
         const seen = new Set(threads.map((t) => String(t.id)));
         for (const t of cached) if (isThread(t) && !seen.has(String(t.id))) threads.push(t);
     }
-    return listFeedTargets(cached.filter((c) => !isThread(c)), threads);
+    return listFeedTargets(pickable(cached.filter((c) => !isThread(c)), hiddenInUse), threads);
 }
 
 /** The permission set of the bot in a channel, or null when it cannot be worked out. */
@@ -121,6 +123,15 @@ function botPerms(guild, channel) {
     } catch {
         return me.permissions || null;
     }
+}
+
+/**
+ * True for a channel that belongs to another server. Every poster asks this right before it posts: the dashboard refuses such ids
+ * (dashboard/middleware/same-server.js), but one may have been saved before it did, and somebody who runs one server must never
+ * have the bot write in another.
+ */
+export function isForeignChannel(channel, guildId) {
+    return !!channel && channel.guildId != null && String(channel.guildId) !== String(guildId);
 }
 
 /**
@@ -142,7 +153,7 @@ export async function resolveFeedTarget(client, channelId, { guildId = null } = 
         return { channel: null, problem: `channel ${id} cannot be fetched (${e?.message || 'unknown error'})` };
     }
     if (!channel) return { channel: null, problem: `channel ${id} not found` };
-    if (guildId && String(channel.guildId) !== String(guildId)) {
+    if (guildId && (channel.guildId == null || isForeignChannel(channel, guildId))) {
         return { channel: null, problem: `channel ${id} belongs to another server` };
     }
     if (isForum(channel)) {

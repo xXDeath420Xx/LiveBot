@@ -1,12 +1,11 @@
 /**
- * VC sound drop clips, managed from the dashboard (until 2026-11-18 only /admin vcsounds addsound could
- * add one, and a server that switched drops on without sounds got silence with no hint why).
+ * VC sound drop clips, managed from the dashboard. Clips are added with the Soundboard's form, on both pages
+ * (POST /api/guilds/:guildId/soundboard/sounds): one library, one form, one limit (core/soundboard-manager.js).
  *   GET    /api/guilds/:guildId/vc-sounds                 this server's clips + whether drops are on
- *   PUT    /api/guilds/:guildId/vc-sounds/:name           upload/replace a clip (raw audio body, max 5 MB)
  *   PATCH  /api/guilds/:guildId/vc-sounds/:name           { enabled }
  *   DELETE /api/guilds/:guildId/vc-sounds/:name
  *   GET    /api/guilds/:guildId/vc-sounds/:name/audio     the file, for the page's preview player
- * Files live where the slash command puts them: sounds/<guildId>/<name><ext>, same table (vc_sound_files).
+ * Files live in sounds/<guildId>/<name><ext>, their rows in vc_sound_files.
  */
 import express from 'express';
 import fs from 'fs';
@@ -17,22 +16,7 @@ import logger from '../../../../utils/logger.js';
 
 const router = express.Router({ mergeParams: true });
 const SOUNDS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'sounds');
-const MAX_BYTES = 5 * 1024 * 1024;
-const MAX_CLIPS = 50;
-const NAME = /^[a-z0-9_-]{1,40}$/;
-const TYPES = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
-
-/** Recognise the audio format from the file's first bytes rather than trusting a filename or header. */
-function sniff(buf) {
-    if (buf.length < 12) return null;
-    const head = buf.subarray(0, 4).toString('latin1');
-    if (head === 'OggS') return '.ogg';
-    if (head === 'fLaC') return '.flac';
-    if (head === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WAVE') return '.wav';
-    if (buf.subarray(0, 3).toString('latin1') === 'ID3') return '.mp3';
-    if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return '.mp3';   // MPEG frame sync
-    return null;
-}
+const TYPES = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.webm': 'audio/webm' };
 
 const guildDir = (guildId) => path.join(SOUNDS_DIR, guildId);
 /** Only ever touch files inside this server's own folder. */
@@ -54,44 +38,10 @@ router.get('/', async (req, res) => {
                 name: r.name, enabled: !!r.enabled, plays: r.play_count || 0, addedBy: r.added_by,
                 createdAt: r.created_at, missing: !fs.existsSync(r.file_path),
             })),
-            limits: { maxBytes: MAX_BYTES, maxClips: MAX_CLIPS, types: Object.keys(TYPES) },
         });
     } catch (error) {
         logger.error('[VCSounds API] list failed', { error: error.message });
         res.status(500).json({ error: 'Could not load the clips.' });
-    }
-});
-
-router.put('/:name', express.raw({ type: () => true, limit: MAX_BYTES + 1024 }), async (req, res) => {
-    const { guildId } = req.params;
-    const name = String(req.params.name || '').toLowerCase();
-    if (!NAME.test(name)) return res.status(400).json({ error: 'Name: letters, numbers, - and _ only, up to 40 characters.' });
-    const buf = Buffer.isBuffer(req.body) ? req.body : null;
-    if (!buf || !buf.length) return res.status(400).json({ error: 'No file received.' });
-    if (buf.length > MAX_BYTES) return res.status(413).json({ error: 'That file is over 5 MB.' });
-    const ext = sniff(buf);
-    if (!ext) return res.status(415).json({ error: 'That is not an MP3, WAV, OGG or FLAC file.' });
-    try {
-        const [[count]] = await pool.execute(
-            'SELECT COUNT(*) AS n, SUM(name = ?) AS mine FROM vc_sound_files WHERE guild_id = ?', [name, guildId]);
-        if (!Number(count.mine) && Number(count.n) >= MAX_CLIPS) return res.status(409).json({ error: `A server can have up to ${MAX_CLIPS} clips.` });
-
-        fs.mkdirSync(guildDir(guildId), { recursive: true });
-        // Replacing a clip with a different format leaves no stale file behind.
-        for (const e of Object.keys(TYPES)) {
-            const old = path.join(guildDir(guildId), name + e);
-            if (e !== ext && fs.existsSync(old)) fs.unlinkSync(old);
-        }
-        const file = path.join(guildDir(guildId), name + ext);
-        fs.writeFileSync(file, buf);
-        await pool.execute(
-            `INSERT INTO vc_sound_files (guild_id, name, file_path, added_by) VALUES (?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE file_path = VALUES(file_path), enabled = TRUE`,
-            [guildId, name, file, String(req.user?.id || '0')]);
-        res.json({ ok: true, name });
-    } catch (error) {
-        logger.error('[VCSounds API] upload failed', { error: error.message });
-        res.status(500).json({ error: 'Could not save the clip.' });
     }
 });
 

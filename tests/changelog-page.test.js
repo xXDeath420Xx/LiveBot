@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createViewEngine } from "../dashboard/services/view-engine.js";
 import { buildChangelog, plainText, USER_NOTES, FIRST_RECORDED } from "../dashboard/services/changelog.js";
 
 /*
@@ -19,12 +21,38 @@ test("plainText drops register, owner and file references and keeps the rest", (
     assert.equal(plainText("kept for 30 days (configurable)."), "kept for 30 days (configurable).");
 });
 
-test("every note reads as plain text for users", () => {
-    for (const id of [437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449]) {
-        const n = USER_NOTES[id];
-        assert.ok(n && n.title && n.desc, `note for ${id}`);
-        assert.doesNotMatch(`${n.title} ${n.desc}`, JARGON, `note ${id}`);
+test("every note reads as plain text for users, and belongs to a migration", async () => {
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith(".js"));
+    assert.ok(Object.keys(USER_NOTES).length >= 40);
+    for (const [key, n] of Object.entries(USER_NOTES)) {
+        assert.ok(n.title && n.desc, `note for ${key}`);
+        assert.doesNotMatch(`${n.title} ${n.desc}`, JARGON, `note ${key}`);
+        const mine = files.filter((f) => (/^\d+$/.test(key) ? f.startsWith(`${key}_`) : f === `${key}.js`));
+        assert.equal(mine.length, 1, `${key}: ${mine.length} files; a number used twice needs the file name`);
     }
+});
+
+test("visitors see what is written for people; the technical list is for the owner", async () => {
+    const entries = await buildChangelog(dir);
+    const engine = createViewEngine({ viewsDir: path.join(dir, "../dashboard/views"), cache: false });
+    const page = (locals) => engine.renderFile(path.join(dir, "../dashboard/views/changelog-tailwind.ejs"), { user: null, entries, updates: [], ...locals });
+    const technical = entries.find((e) => !e.written), written = entries.filter((e) => e.written);
+    const visitor = page({});
+    assert.equal((visitor.match(/class="cl-entry/g) || []).length, written.length);
+    assert.ok(visitor.includes("Server tune-up") && !visitor.includes(technical.title) && !visitor.includes("technical=1"));
+    assert.ok(!/class="cl-id"/.test(visitor), "no numbers");
+    assert.ok(page({ isOwner: true }).includes("/changelog?technical=1") && !page({ isOwner: true }).includes(technical.title), "the owner gets a link");
+    const all = page({ isOwner: true, technical: true });
+    assert.equal((all.match(/class="cl-entry/g) || []).length, entries.length);
+    const ids = [...all.matchAll(/class="cl-entry[^"]*" id="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(new Set(ids).size, ids.length, "two migrations with one number have a link each");
+});
+
+test("a change carries the day it ran, not the day its file was copied", async () => {
+    const recorded = new Map([["449_moderation_ticket_retention.js", new Date("2026-11-19T03:00:00Z")], ["565_tune_up.js", "2026-12-28 23:10:00"]]);
+    const shown = await buildChangelog(dir, { recorded });
+    assert.equal(shown.find((e) => e.id === 449).date, "2026-11-19");
+    assert.deepEqual(shown.filter((e) => e.id >= FIRST_RECORDED).map((e) => e.id), [565, 449], "and only recorded ones are listed");
 });
 
 test("notes replace the header; unrecorded migrations from 417 on are left off", async () => {

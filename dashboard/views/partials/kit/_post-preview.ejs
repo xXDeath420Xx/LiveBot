@@ -1,0 +1,38 @@
+<%#
+  What a feature that posts by itself is going to post: when the next one comes (or what is still missing), "Show me" and "Post a test".
+  Drawn with the settings as they stand in the form, by the function that makes the real post (core/post-previews, js/post-preview.js).
+  One local, so that nothing of the page around it slips in: pp = {
+      feature   its key in core/post-previews
+      form      a selector for the element the settings are in: the nearest one around this row, else the first on the page. Its controls
+                are sent under their data-f, data-key or name. A page that builds its form itself sets `cfForm` on that element, a
+                function that returns the values
+      fields    { setting: id of its control } for controls named otherwise
+      id        the row of a list it belongs to
+      label     the row's title
+      dm        true: members get it as a direct message, so the test is sent to whoever asks for it
+      open      true: drawn as soon as it is on the screen
+      later     true: a dialog that is filled later; the page's script calls CFPostPreview.show(row) or .reset(row)
+      plain     true: not a row of a .cf-rows panel, so without its padding
+      scripts   false: the page loads the two scripts itself, once for a whole list
+  }
+%>
+<% const _label = pp.label || 'What gets posted'; %>
+<div class="cf-pp<%= pp.plain ? '' : ' cf-row cf-row--stack' %>" role="group" aria-label="<%= _label %>"
+     data-post-preview="<%= pp.feature %>" data-guild-id="<%= guild.id %>" data-pp-form="<%= pp.form || '' %>"<% if (pp.id) { %> data-pp-id="<%= pp.id %>"<% } %><% if (pp.fields) { %> data-pp-fields="<%= JSON.stringify(pp.fields) %>"<% } %><% if (pp.open) { %> data-pp-open<% } %><% if (pp.later) { %> data-pp-later<% } %>>
+    <div class="cf-pp-head">
+        <div class="cf-row-text">
+            <span class="cf-row-label"><%= _label %></span>
+            <p class="cf-pp-line" data-pp="line" role="status">&nbsp;</p>
+        </div>
+        <div class="cf-pp-buttons">
+            <button type="button" class="btn btn-secondary" data-pp="show" aria-expanded="false">Show me</button>
+            <button type="button" class="btn btn-secondary" data-pp="test"><%= pp.dm ? 'Send me a test' : 'Post a test' %></button>
+        </div>
+    </div>
+    <span class="cf-status-line" data-pp="status" role="status" aria-live="polite"></span>
+    <div class="cf-pp-view" data-pp="view" hidden></div>
+</div>
+<% if (pp.scripts !== false) { %>
+<script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
+<% } %>

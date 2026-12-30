@@ -14,6 +14,20 @@
 
 const MANAGE_PATH = /^\/manage\/(\d{17,20})\/([a-z0-9][a-z0-9-]*)\/?$/i;
 
+/** Pages whose path is also the address of an old data endpoint (dashboard/routes/features). */
+export const DATA_PATHS = Object.freeze(['weather', 'achievements', 'confessions', 'serverstats', 'emojistats', 'sticky', 'timecapsules', 'event-schedule']);
+
+/**
+ * Somebody who opens /manage/<id>/achievements in the browser gets the page. The data endpoint of the same name answered first, so they
+ * saw raw text; the page's own requests (which do not ask for HTML) still reach it. Mounted before those routes.
+ */
+export function pageBeforeData(req, res, next) {
+    const m = /^\/manage\/(\d{15,25})\/([a-z0-9-]+)\/?$/.exec(req.path);
+    if (!m || !DATA_PATHS.includes(m[2]) || !['GET', 'HEAD'].includes(req.method)) return next();
+    if (req.headers['sec-fetch-dest'] !== 'document' && !/\btext\/html\b/.test(String(req.headers.accept || ''))) return next();
+    return res.redirect(302, managePathTarget(req.path, req.originalUrl.slice(req.originalUrl.indexOf('?') >>> 0), new Set(DATA_PATHS)));
+}
+
 /**
  * Where a path-form manage link should go, or null.
  *   /manage/<id>/logging          -> /manage/<id>?page=logging

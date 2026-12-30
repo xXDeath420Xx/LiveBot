@@ -23,7 +23,7 @@
 
                         <div class="col-md-6">
                             <label for="edit-team-live-role-id" class="form-label">Live Role</label>
-                            <select class="form-select" id="edit-team-live-role-id" name="liveRoleId">
+                            <select data-gives="some" class="form-select" id="edit-team-live-role-id" name="liveRoleId">
                                 <option value="">None</option>
                                 <% roles.forEach(role => { %>
                                     <option value="<%= role.id %>"><%= role.name %></option>

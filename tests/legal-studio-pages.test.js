@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import ejs from 'ejs';
+import { cfTime } from '../dashboard/services/time-tag.js';
 
 /*
  * The public CertiFried Studio pages, the legal hub and "Data we collect" (dashboard/routes/legal-pages.js,
@@ -29,7 +30,7 @@ const require = createRequire(import.meta.url);
 
 const inv = await import('../dashboard/content/legal/data-inventory.js');
 const { CATEGORIES, LEGAL_DOCS, STUDIO_FACTS, retentionText } = inv;
-const render = (view, locals) => ejs.render(fs.readFileSync(path.join(views, view + '.ejs'), 'utf8'), locals, { filename: path.join(views, view + '.ejs') });
+const render = (view, locals) => ejs.render(fs.readFileSync(path.join(views, view + '.ejs'), 'utf8'), { cfTime, ...locals }, { filename: path.join(views, view + '.ejs') });
 
 // ── Studio facts ──────────────────────────────────────────────────────────────────────────────
 
@@ -160,6 +161,61 @@ test('Studio 0.2.18: a trigger sends what it saw only when ticked, obs.read only
     assert.ok(html.includes('id="tr-send"> Send what it saw to the automation'), 'the window uses the same words');
 });
 
+test('/studio/privacy was checked against the newest Studio', () => {
+    const version = JSON.parse(fs.readFileSync(path.join(studio, 'package.json'), 'utf8')).version;
+    assert.equal(STUDIO_FACTS.checkedVersion, version, `Studio is ${version}: read what changed in desktop/studio/src, bring /studio/privacy up to date (what is kept, sent and looked up), then set STUDIO_FACTS.checkedVersion`);
+    assert.ok(render('studio-privacy', { user: null, facts: STUDIO_FACTS }).includes(`source code of Studio ${version}`));
+});
+
+test('control of the PC by voice: off, paused while live, nothing of it reaches CertiFried, and the pages say what is looked up', async () => {
+    const { DEFAULTS } = require(path.join(studio, 'src/main/config.js'));
+    assert.equal(DEFAULTS.voice.pc.enabled, false, 'off by default');
+    assert.equal(DEFAULTS.voice.pc.whileLive, false, 'paused while live by default');
+    assert.equal(DEFAULTS.tools.privacy.enabled, false, 'the privacy guard is off by default');
+
+    const { voiceSummary } = require(path.join(studio, 'src/main/voice-server-log.js'));
+    for (const outcome of ['pc-done', 'pc-refused', 'pc-confirm', 'pc-cancelled']) {
+        const line = voiceSummary({ id: 'a1', t: 5, outcome, heard: 'computer close my bank', phrase: 'my bank', closest: 'my bank', action: 'app.close', url: 'https://my-bank.example', error: 'my bank' }, { logAllSpeech: true, shareSpeechText: true });
+        assert.equal(line.outcome, 'noise');
+        assert.ok(!/bank|app\.close/.test(JSON.stringify(line)), `${outcome}: no words, no action`);
+    }
+
+    // The lookup in the order the page gives it: known addresses touch nothing; then DNS, the local AI, and only then a search.
+    const { createWebResolver } = require(path.join(studio, 'src/main/web-resolve.js'));
+    const seen = [];
+    let live = false, exists = false, settings = { sites: [{ name: 'kumabot', url: 'example.org' }] };
+    const web = createWebResolver({
+        lookup: async (host) => { seen.push(`dns ${host}`); return exists; },
+        fetchImpl: async (url) => { seen.push(`ai ${new URL(url).host}`); return { ok: true, json: async () => ({ response: 'none' }) }; },
+        getSettings: () => settings, isLiveLocked: () => live,
+    });
+    for (const [words, step] of [['example dot com', 0], ['kumabot', 1], ['youtube', 2]]) assert.equal((await web.resolve(words)).step, step, words);
+    assert.deepEqual(seen, [], 'nothing is looked up for a site Studio knows');
+    live = true;
+    assert.deepEqual(await web.resolve('blue garden club'), { ok: false, code: 'live' });
+    assert.deepEqual(seen, [], 'nor while streaming');
+    live = false;
+    const first = await web.resolve('blue garden club');
+    assert.deepEqual([...new Set(seen)].sort(), ['ai 127.0.0.1:11434', 'dns bluegardenclub.com']);
+    assert.equal(new URL(first.url).hostname, 'duckduckgo.com');
+    settings = { webGuessAi: false, webFirstResult: false };
+    seen.length = 0;
+    assert.equal(new URL((await web.resolve('blue garden club')).url).hostname, 'www.google.com');
+    assert.deepEqual(seen, ['dns bluegardenclub.com'], 'the AI guess can be turned off');
+    exists = true;
+    assert.equal((await web.resolve('blue garden club')).url, 'https://bluegardenclub.com');
+
+    const f = { user: null, facts: STUDIO_FACTS };
+    const privacy = render('studio-privacy', f);
+    assert.ok(privacy.includes('id="voice-web"') && privacy.includes('DuckDuckGo') && privacy.includes('that one name'), 'privacy: what is looked up');
+    assert.ok(!privacy.includes('It only opens addresses on certifriedmultitool.com'), 'privacy: the sentence that stopped being true');
+    assert.ok(render('studio-how-it-works', f).includes('id="pc-voice"'), 'how it works: a section');
+    assert.ok(render('studio-overview', f).includes('href="/studio/how-it-works#pc-voice"'), 'overview: a line');
+    assert.ok(render('studio-faq', f).includes('id="pc-voice-others"'), 'questions: who can use it');
+    const { getGuide } = await import('../dashboard/content/guides/index.js');
+    assert.ok(getGuide('studio').steps.some((s) => /by voice/.test(s.title)), 'the guide has a step');
+});
+
 test('stream bot retention on /legal/data equals the migrations, and every table row has a fallback', async () => {
     const rows = new Map();
     for (const m of ['454_stream_bot.js', '455_stream_bot_imports.js', '457_stream_bot_music.js', '462_stream_bot_device_retention.js', '464_stream_bot_viewers.js', '470_stream_bot_youtube.js', '475_stream_bot_community.js', '481_youtube_google_verification.js']) {
@@ -255,7 +311,7 @@ test('the legal documents cover the stream bot, Studio and song requests, keep t
     const privacy = render('privacy-tailwind', { user: null });
     const eula = render('eula-tailwind', { user: null });
     for (const [name, html] of [['terms', terms], ['privacy', privacy], ['eula', eula]]) {
-        assert.match(html, /Last updated (November (19|20|21|22|23)|December (1|8|10|20)), 2026/, `${name}: last updated`);   // terms: November 20 (YouTube, H-741); privacy and /legal/data: December 20 (viewer opt-out)
+        assert.match(html, /Last updated (November (19|20|21|22|23)|December (1|8|10|20|29|30)), 2026/, `${name}: last updated`);   // terms: December 29 (linked Spotify accounts); privacy and /legal/data: December 20 (viewer opt-out)
         assert.ok(html.includes('id="changelog"'), `${name}: changelog`);
         assert.ok(!/\bMIT\b/.test(html), `${name}: no MIT wording`);
     }

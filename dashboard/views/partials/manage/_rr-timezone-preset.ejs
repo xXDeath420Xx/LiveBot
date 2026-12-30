@@ -209,8 +209,8 @@ const tzChannels = (channels || []).filter(c => c.type === 0 || c.type === 5 || 
         const installed = state?.status?.installed && state.status.panelExists;
         const channel = $('tzpChannel').value;
         if (!installed && !channel) { setStatus('Pick the channel the panel goes in.', false); return; }
-        if (!confirm(installed ? 'Save these zones? Missing roles are created and the panel is updated.'
-            : `Create the missing roles and post the panel in ${$('tzpChannel').selectedOptions[0].textContent}?`)) return;
+        if (!await CFDialog.ask(installed ? 'Save these zones?' : `Post the panel in ${$('tzpChannel').selectedOptions[0].textContent.trim()}?`,
+            installed ? 'Save the zones' : 'Post the panel', installed ? 'Missing roles are created and the panel is updated.' : 'Missing roles are created first.')) return;
         $('tzpApply').disabled = true;
         setStatus('Working… creating roles can take a little while.');
         try {

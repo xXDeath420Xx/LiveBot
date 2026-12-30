@@ -13,8 +13,7 @@
  * can be flagged 'manual'. Pre-migration subs are indistinguishable from auto-pauses.
  */
 import { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
-import pool from '../../utils/db.js';
-import { listDeparted } from '../../core/streamer-departure.js';
+import { listDeparted, restartSubscriptions } from '../../core/streamer-departure.js';
 import { rescanGuildStreamers } from '../../core/stream-manager.js';
 
 const EPHEMERAL = { flags: 64 };
@@ -64,19 +63,13 @@ async function execute(interaction) {
     if (sc === 'restore') {
         await interaction.deferReply(EPHEMERAL);
         const mode = interaction.options.getString('mode');
-        const whereManual = mode === 'except-manual'
-            ? "AND (departed_reason IS NULL OR departed_reason <> 'manual')"
-            : '';
-        const [res] = await pool.query(
-            `UPDATE subscriptions SET paused = 0, departed_at = NULL, departed_reason = NULL
-              WHERE guild_id = ? AND departed_at IS NOT NULL ${whereManual}`,
-            [guildId]);
+        const restored = await restartSubscriptions(guildId, { departedOnly: true, exceptManual: mode === 'except-manual' });
         const embed = new EmbedBuilder()
-            .setColor(res.affectedRows ? 0x4fc38a : 0x7aa2f7)
-            .setTitle(res.affectedRows ? '✅ Subscriptions restored' : 'ℹ️ No subscriptions matched')
+            .setColor(restored ? 0x4fc38a : 0x7aa2f7)
+            .setTitle(restored ? '✅ Subscriptions restored' : 'ℹ️ No subscriptions matched')
             .setDescription([
                 `**Mode:** \`${mode}\``,
-                `**Restored:** ${res.affectedRows}`,
+                `**Restored:** ${restored}`,
                 mode === 'except-manual' ? '*Admin-removed (`departed_reason=manual`) subscriptions were left as-is.*' : '',
             ].filter(Boolean).join('\n'));
         return interaction.editReply({ embeds: [embed] });
@@ -84,13 +77,14 @@ async function execute(interaction) {
 
     if (sc === 'rescan') {
         await interaction.deferReply(EPHEMERAL);
-        const result = await rescanGuildStreamers(guildId, { forceLive: true });
+        const result = await rescanGuildStreamers(guildId);
         const embed = new EmbedBuilder()
             .setColor(result.announced ? 0x4fc38a : 0x7aa2f7)
             .setTitle(result.announced ? '✅ Rescan complete — found live streamers' : 'ℹ️ Rescan complete — nothing new')
             .setDescription([
                 `**${result.scope}** tracked streamer(s) scanned`,
                 result.announced ? `**${result.announced}** newly announced` : 'No streamers newly announced.',
+                result.noAnswer ? `${result.noAnswer} gave no answer; the bot asks them again every minute` : '',
                 result.errors ? `*${result.errors} error(s) during scan — see logs*` : '',
             ].filter(Boolean).join('\n'));
         if (result.newlyLive?.length) {

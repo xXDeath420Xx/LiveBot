@@ -21,12 +21,17 @@
  *   obs.color         { source, color: '#rrggbb' }  a Colour Source
  *   obs.record_chapter { name }  a chapter marker in the recording (OBS 30.2+, Hybrid MP4)
  *   obs.raw           { request, data: JSON text }  only when the streamer turned on "Allow raw OBS requests" (ctx.allowRaw()),
- *                     and never the requests in RAW_BLOCKED (stream key, profile and output settings, removing things)
+ *                     and only the requests in RAW_ALLOWED (scenes, transitions, mute, volume, filters on or off, whether a source
+ *                     shows and where, media control, reading status)
  * Reasons added: not_a_media_source, not_a_color_source, raw_off, raw_blocked.
+ *
+ * obs.browser_url opens no address on this PC or a private network (not_allowed), except the pages of CertiFried's own overlays:
+ * ctx.ownPages() → the addresses of the server Studio is connected to and of Studio's local pages (local-overlay.js).
  *
  * 0.2.18 (capability 'obsread'; stream bot wave 4, O18): obs.read { what, scene?, source?, input?, filter? } → { value } as text,
  * which the server puts into {args.<name>} for the automation's next steps. Read-only requests; `what` is one of OBS_READ.
  */
+const net = require('node:net');
 const path = require('node:path');
 
 const OBS_ACTIONS = Object.freeze([
@@ -42,11 +47,41 @@ const yesNo = (b) => (b ? 'yes' : 'no');
 const timecode = (t) => String(t || '').replace(/\.\d+$/, '') || '0:00:00';
 const OBS_EXTRA_ACTIONS = Object.freeze(['obs.media', 'obs.media_file', 'obs.transform', 'obs.random_source', 'obs.color', 'obs.record_chapter', 'obs.raw']);
 
-// Raw requests that could leak the stream key or change how OBS is set up, so they are never sent from an automation.
-const RAW_BLOCKED = new Set(['GetStreamServiceSettings', 'SetStreamServiceSettings', 'GetProfileParameter', 'SetProfileParameter', 'SetRecordDirectory',
-    'GetPersistentData', 'SetPersistentData', 'CreateProfile', 'RemoveProfile', 'SetCurrentProfile', 'CreateSceneCollection', 'SetCurrentSceneCollection',
-    'SetVideoSettings', 'SetOutputSettings', 'GetOutputSettings', 'CallVendorRequest', 'RemoveInput', 'RemoveScene', 'RemoveSourceFilter', 'RemoveSceneItem',
-    'SetInputSettings', 'GetInputSettings', 'SetSourceFilterSettings', 'SetSceneItemLocked']);
+// The raw requests an automation may send. A list of what is allowed, so a request OBS adds later is refused until somebody has looked
+// at it. Nothing that takes a settings object or a file path is on it, and nothing that adds, renames or removes things in OBS.
+// The website has the same list (core/stream-bot/devices/studio-extras.js).
+const RAW_ALLOWED = new Set([
+    // reading status
+    'GetVersion', 'GetStats', 'GetStreamStatus', 'GetRecordStatus', 'GetVirtualCamStatus', 'GetReplayBufferStatus', 'GetOutputStatus', 'GetStudioModeEnabled', 'GetSourceActive', 'GetInputList', 'GetSpecialInputs',
+    // scenes
+    'GetSceneList', 'GetGroupList', 'GetCurrentProgramScene', 'SetCurrentProgramScene', 'GetCurrentPreviewScene', 'SetCurrentPreviewScene', 'SetStudioModeEnabled',
+    // transitions
+    'GetTransitionKindList', 'GetSceneTransitionList', 'GetCurrentSceneTransitionCursor', 'SetCurrentSceneTransition', 'SetCurrentSceneTransitionDuration', 'TriggerStudioModeTransition', 'SetTBarPosition',
+    'GetSceneSceneTransitionOverride', 'SetSceneSceneTransitionOverride',
+    // mute, volume, filters on or off
+    'GetInputMute', 'SetInputMute', 'ToggleInputMute', 'GetInputVolume', 'SetInputVolume', 'SetSourceFilterEnabled',
+    // whether a source shows, and where
+    'GetSceneItemList', 'GetGroupSceneItemList', 'GetSceneItemId', 'GetSceneItemSource', 'GetSceneItemEnabled', 'SetSceneItemEnabled', 'GetSceneItemTransform', 'SetSceneItemTransform', 'GetSceneItemIndex', 'SetSceneItemIndex',
+    // media
+    'GetMediaInputStatus', 'SetMediaInputCursor', 'OffsetMediaInputCursor', 'TriggerMediaInputAction',
+]);
+
+// This PC and private networks, for obs.browser_url: numbers here, names in LOCAL_NAME (and any name without a dot).
+const LOCAL = new net.BlockList();
+for (const [ip, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]]) LOCAL.addSubnet(ip, bits, 'ipv4');
+for (const [ip, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10]]) LOCAL.addSubnet(ip, bits, 'ipv6');
+const LOCAL_NAME = /(^|\.)(localhost|local|internal|intranet|lan|corp|home\.arpa)$/i;
+/** Is this host on this PC or a private network? URL.hostname has already turned 2130706433 and 0x7f.1 into 127.0.0.1. */
+function localHost(hostname) {
+    const h = String(hostname || '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    const v = net.isIP(h);
+    if (v) return LOCAL.check(h, v === 6 ? 'ipv6' : 'ipv4');
+    return !h.includes('.') || LOCAL_NAME.test(h);
+}
+function isOwnPage(u, ownPages) {
+    try { return (typeof ownPages === 'function' ? ownPages() : []).some((x) => { try { return new URL(x).origin === u.origin; } catch { return false; } }); } catch { return false; }
+}
+
 const MEDIA_ACTION = { play: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY', pause: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE', stop: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP',
     restart: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART', next: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_NEXT', previous: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PREVIOUS' };
 const IMAGE_EXT = /\.(png|jpe?g|gif|bmp|webp|tga|psd)$/i;
@@ -253,6 +288,7 @@ async function runObsAction(obs, type, params = {}, ctx = {}) {
             let u;
             try { u = new URL(url); } catch { throw fail('bad_params', 'url is not a valid address'); }
             if (!['http:', 'https:'].includes(u.protocol)) throw fail('bad_params', 'url must start with http:// or https://');
+            if (localHost(u.hostname) && !isOwnPage(u, ctx.ownPages)) throw fail('not_allowed', 'an automation does not open an address on this PC or your own network');
             const cur = await call(obs, 'GetInputSettings', { inputName: source }, 'source_not_found');
             if (cur.inputKind !== 'browser_source') throw fail('not_a_browser_source', `${source} is not a browser source`);
             await call(obs, 'SetInputSettings', { inputName: source, inputSettings: { url: u.href }, overlay: true }, 'source_not_found');
@@ -353,7 +389,7 @@ async function runObsAction(obs, type, params = {}, ctx = {}) {
             if (typeof ctx.allowRaw !== 'function' || !ctx.allowRaw()) throw fail('raw_off', 'Raw OBS requests are off in CertiFried Studio (Settings, OBS)');
             const request = name(p.request, 'request', { max: 80 });
             if (!/^[A-Z][A-Za-z]{2,79}$/.test(request)) throw fail('bad_params', 'request must be an obs-websocket request name, such as GetSceneList');
-            if (RAW_BLOCKED.has(request)) throw fail('raw_blocked', `${request} is not allowed from an automation`);
+            if (!RAW_ALLOWED.has(request)) throw fail('raw_blocked', `${request} is not allowed from an automation`);
             let data = {};
             const text = String(p.data ?? '').trim();
             if (text) {
@@ -407,4 +443,4 @@ async function runObsAction(obs, type, params = {}, ctx = {}) {
     }
 }
 
-module.exports = { OBS_ACTIONS, OBS_EXTRA_ACTIONS, OBS_READ, RAW_BLOCKED, runObsAction, RS };
+module.exports = { OBS_ACTIONS, OBS_EXTRA_ACTIONS, OBS_READ, RAW_ALLOWED, runObsAction, RS };

@@ -9,9 +9,9 @@
     <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
     <meta name="robots" content="noindex, nofollow, noarchive">
     <meta name="referrer" content="no-referrer">
-    <title>Secure download · CertiFried</title>
-    <link rel="icon" type="image/png" href="/images/CertiFried.png">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <%- include('partials/site-title', { title: 'Secure download' }) %>
+    <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48.png">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/themes.css">
     <link rel="stylesheet" href="/css/cf-ui.css">
     <style>
@@ -40,7 +40,7 @@
 <body>
     <main class="panel">
         <a href="/" class="brand">
-            <img src="/images/CertiFried.png" alt="">
+            <img src="/images/logo-112.png" alt="">
             <span>CertiFried</span>
         </a>
 
@@ -74,7 +74,7 @@
             <div class="meta">
                 <div class="meta-row">
                     <span class="meta-label">Link expires</span>
-                    <span class="meta-value"><time datetime="<%= new Date(file.expiresAt).toISOString() %>" data-local-time><%= new Date(file.expiresAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }) %> UTC</time></span>
+                    <span class="meta-value"><%- cfTime(file.expiresAt) %></span>
                 </div>
                 <% if (file.remaining !== null) { %>
                 <div class="meta-row">
@@ -101,12 +101,5 @@
             Don't forward this link: it works for anyone who has it.
         </p>
     </main>
-    <script>
-        // Expiry in the visitor's own time zone.
-        document.querySelectorAll('time[data-local-time]').forEach(function (t) {
-            var d = new Date(t.getAttribute('datetime'));
-            if (!isNaN(d)) t.textContent = d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-        });
-    </script>
 </body>
 </html>

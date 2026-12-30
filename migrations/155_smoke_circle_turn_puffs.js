@@ -1,6 +1,6 @@
 // Smoke circle: puffs taken on the CURRENT turn.
 //
-// CannaFriend (the bot we replace in member30's Shit Cunts) lets you take up to TWO puffs before you
+// CannaFriend (the bot we replace in one server) lets you take up to TWO puffs before you
 // must pass — and it says so in the reply: "You can take one more or use `/pass`", then "Now you
 // must use `/pass`". Reproducing its wording without reproducing that rule would be a lie; the reply
 // would promise a second puff we never gated on.

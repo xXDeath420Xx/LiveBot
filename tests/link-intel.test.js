@@ -25,7 +25,7 @@ test('lookalike and disguised brand domains are flagged', () => {
     assert.ok(sig('https://discord.com@evil.ru/login').includes('link_userinfo'));
     assert.ok(sig('grabify.link/X1').includes('link_ip_logger'));
     assert.ok(sig('see bit.ly/abc').includes('link_shortener'));
-    assert.ok(sig('http://45.12.3.4/login').includes('link_ip_host'));
+    assert.ok(sig('http://203.0.113.4/login').includes('link_ip_host'));
 });
 
 test('real platforms and ordinary text raise nothing', () => {

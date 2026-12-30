@@ -13,6 +13,9 @@ import { seedClient as seedInviteCache } from '../core/invite-cache.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { resumePendingBackfills } from '../core/join-backfill-resume.js';
 import { runCaseNumberBackfill } from '../core/infraction-cases.js';
+import { sweepRooms } from '../core/voice-rooms.js';
+import { startVoiceRoles } from '../core/voice-roles.js';
+import { clearOldSongs } from '../core/music-voice-status.js';
 
 const DELETE_DELAY_MS = 1200; // ~1.2s between individual deletes to respect rate limits
 
@@ -212,6 +215,26 @@ export default {
         logger.warn(`[JoinGate] pending backfills failed: ${err.message}`);
       });
     }, 60_000).unref?.();
+
+    // Songs a crash left under a voice channel (core/music-voice-status.js). Every bot does its own servers.
+    setTimeout(() => {
+      clearOldSongs(client, { skip: client.isDefaultBot ? shouldIgnoreGuild : null }).catch(err => {
+        logger.warn(`[SongStatus] clean-up failed: ${err.message}`);
+      });
+    }, 10_000).unref?.();
+
+    // Voice rooms whose last person left while no bot was watching (core/voice-rooms.js). Every bot does its own servers.
+    setTimeout(() => {
+      sweepRooms(client, { skip: client.isDefaultBot ? shouldIgnoreGuild : null }).catch(err => {
+        logger.warn(`[TempChannels] sweep failed: ${err.message}`);
+      });
+    }, 20_000).unref?.();
+
+    // Roles for the time somebody is in a voice channel (core/voice-roles.js): who left or joined while no bot was watching, now and
+    // every 5 minutes. Every bot does its own servers.
+    startVoiceRoles(client, { skip: client.isDefaultBot ? shouldIgnoreGuild : null }).catch(err => {
+      logger.warn(`[VoiceRoles] start failed: ${err.message}`);
+    });
 
     if (client.isDefaultBot) {
       setPrimaryClient(client);

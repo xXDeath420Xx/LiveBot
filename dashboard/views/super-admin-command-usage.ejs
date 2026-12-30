@@ -1,8 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/super-admin-music.css?v=5">
 
     <style>
@@ -35,7 +34,7 @@
         .notes { display: grid; gap: 0.4rem; color: var(--text-muted); font-size: 0.82rem; margin-top: 1rem; max-width: 80ch; }
         .notes b { color: var(--text-secondary); }
     </style>
-<%- include('partials/site-head', { title: 'Command usage · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Command usage · Owner console', noindex: true }) %>
 </head>
 <body>
     <%- include('partials/site-header', { user }) %>

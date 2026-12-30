@@ -611,15 +611,23 @@ export function createMeta({ db, t, ledger, now = () => Date.now(), flags = null
         return Number.isSafeInteger(v) && v >= 1 && v <= 10000 ? v : SEASON.MIN_ACTIVE_PLAYERS;
     }
 
-    /** Start the next season (and its challenges) from today. Safe to race: UNIQUE (number). */
+    /**
+     * Start the next season (and its challenges) from today; null when one is running already. Starters wait for each
+     * other on the newest season's row and look again once they have it: a starter that only read the highest number used
+     * to add a second running season when another one had just finished. UNIQUE (number) decides for the very first season.
+     */
     async function startSeason() {
         const at = now();
-        const [[m]] = await db.query(`SELECT COALESCE(MAX(number), 0) AS n FROM ${t.seasons}`);
-        const number = Number(m.n) + 1;
         const w = seasonWindow(Math.floor(at / DAY_MS));
         const minActive = await minActivePlayers();
         try {
             return await withTx(db, async (conn) => {
+                const newest = `SELECT number FROM ${t.seasons} ORDER BY number DESC LIMIT 1 FOR UPDATE`;
+                await conn.query(newest);
+                const [[running]] = await conn.query(`SELECT id FROM ${t.seasons} WHERE status = 'active' LIMIT 1 FOR UPDATE`);
+                if (running) return null;
+                const [[last]] = await conn.query(newest);
+                const number = Number(last?.number || 0) + 1;
                 const [ins] = await conn.query(
                     `INSERT INTO ${t.seasons} (number, starts_at, ends_at, status, reward_config) VALUES (?, ?, ?, 'active', ?)`,
                     [number, date(w.startsAtMs), date(w.endsAtMs), JSON.stringify({ tiers: 'catalog.SEASON_TIERS', version: 1 })]);

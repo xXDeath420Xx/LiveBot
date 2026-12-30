@@ -7,15 +7,9 @@
  */
 import pool from '../../../../utils/db.js';
 import { isManager } from '../managers.js';
+import { isBotOwner } from '../accounts.js';
 import * as banlistCmds from './banlist-commands.js';
 import * as infoCmds from './info-commands.js';
-
-// Bot-owner platform ids (Kick/Twitch), from env — same source tokes-admin uses.
-const OWNER_PLATFORM_IDS = new Set(
-    [process.env.TOKES_OWNER_ID, process.env.TOKES_KICK_OWNER_ID]
-        .filter(Boolean)
-        .map(String)
-);
 
 export function meetsMinRole(minRole, { isBroadcaster, isManager: mgr, isAdmin }) {
     switch (minRole) {
@@ -46,14 +40,14 @@ export async function resolveTokesUser(platform, platformUserId) {
 
 /**
  * Build the permission context for a chat sender:
- *  - isAdmin: bot owner (env platform id) OR tokes role 'owner'
+ *  - isAdmin: bot owner (accounts.js) OR tokes role 'owner'
  *  - isManager: row in kbd_managers (or admin)
  *  - isBroadcaster: channel owner (from the chat event)
  */
 export async function resolvePermissionContext(ctx) {
     const tokesUser = await resolveTokesUser(ctx.platform, ctx.userId);
     const tokesUserId = tokesUser?.id ?? null;
-    const isAdmin = OWNER_PLATFORM_IDS.has(String(ctx.userId)) || tokesUser?.role === 'owner';
+    const isAdmin = isBotOwner(ctx.platform, ctx.userId) || tokesUser?.role === 'owner';
     const mgr = isAdmin || await isManager(tokesUserId);
     return { isBroadcaster: !!ctx.isBroadcaster, isManager: mgr, isAdmin, tokesUserId };
 }

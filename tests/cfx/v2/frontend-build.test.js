@@ -1,9 +1,9 @@
 // Greenhouse Tycoon (phase 3): the build and the Twitch panel package rules (audit B7 point 4, B8 row 3).
-//   - the zip holds exactly the five panel files; panel.html loads the Twitch helper first and no other remote
-//     script; no inline script, inline handler, inline style or absolute path; config.html says there is
-//     nothing to set up and does not use the panel's stylesheet
-//   - panel.js is readable (not minified), within the 120 KB budget, with no dynamic code or HTML sinks and
-//     only listed URLs; panel.css within 25 KB
+//   - the zip holds exactly the package files; panel.html and config.html load the Twitch helper first and no
+//     other remote script; no inline script, inline handler, inline style or absolute path; config.html says
+//     the game has nothing to set up and does not use the panel's stylesheet
+//   - panel.js and config.js are readable (not minified), within their budgets, with no dynamic code or HTML
+//     sinks and only listed URLs
 //   - each rule is shown to catch a broken package (the checker is not a no-op)
 //   - the website build: hashed assets, no inline script; the site's tokens are copied in
 //   - the source never writes HTML from strings
@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildWeb, buildPanel, checkPanel, tokensCss, PANEL_FILES, BUDGET, HELPER_URL, FONT_FILES } from '../../../frontend/greenhouse/build.mjs';
+import { buildWeb, buildPanel, checkPanel, tokensCss, PANEL_FILES, PANEL_VERSION, panelZipName, BUDGET, HELPER_URL, FONT_FILES } from '../../../frontend/greenhouse/build.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../..');
@@ -61,6 +61,31 @@ describe('Twitch panel package', () => {
         assert.ok(html.indexOf(HELPER_URL) < html.indexOf('panel.css'));
     });
 
+    test('config.html: helper first, then only its own script and stylesheet', () => {
+        const html = fs.readFileSync(path.join(panel.outDir, 'config.html'), 'utf8');
+        assert.deepEqual([...html.matchAll(/<script\b[^>]*src="([^"]+)"/g)].map(m => m[1]), [HELPER_URL, 'config.js']);
+        assert.match(html, /The game has nothing to set up/);
+        assert.ok(html.includes('href="config.css"'));
+    });
+
+    test('the leaderboard and text to speech are in the panel and not on the website; the zip carries its version', () => {
+        const panelJs = fs.readFileSync(path.join(panel.outDir, 'panel.js'), 'utf8');
+        const webJs = fs.readFileSync(path.join(web.outDir, 'assets', web.files.JS), 'utf8');
+        const webCss = fs.readFileSync(path.join(web.outDir, 'assets', web.files.CSS), 'utf8');
+        for (const part of ['tts/send', 'board/leaders']) {
+            assert.ok(panelJs.includes(part), part);
+            assert.ok(!webJs.includes(part), `the website has ${part}`);
+        }
+        assert.ok(!webCss.includes('parts-row'));
+        assert.equal(panel.version, PANEL_VERSION);
+        assert.equal(panelZipName(), `greenhouse-panel-${PANEL_VERSION}.zip`);
+        assert.match(PANEL_VERSION, /^\d{1,2}\.\d{1,2}\.\d{1,2}$/, 'the form Twitch\'s console asks for');
+    });
+
+    test('nothing can be bought: no script knows Twitch\'s Bits calls', () => {
+        for (const f of ['panel.js', 'config.js']) assert.doesNotMatch(fs.readFileSync(path.join(panel.outDir, f), 'utf8'), /ext\.bits|useBits|getProducts|onTransaction/);
+    });
+
     test('panel.js is readable and within budget', () => {
         const js = fs.readFileSync(path.join(panel.outDir, 'panel.js'), 'utf8');
         const lines = js.split('\n');
@@ -90,6 +115,13 @@ describe('Twitch panel package', () => {
                 fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\n\s*/g, ' '));
             }, /looks minified/],
             ['unlisted URL', (d) => fs.appendFileSync(path.join(d, 'panel.js'), '\nfetch("https://tracker.example.com/x");\n'), /unlisted URL/],
+            ['minified config script', (d) => {
+                const f = path.join(d, 'config.js');
+                fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\n\s*/g, ' '));
+            }, /config\.js looks minified/],
+            ['unlisted URL in the config script', (d) => fs.appendFileSync(path.join(d, 'config.js'), '\nfetch("https://tracker.example.com/x");\n'), /config\.js contains an unlisted URL/],
+            ['HTML sink in the config script', (d) => fs.appendFileSync(path.join(d, 'config.js'), '\ndocument.body.inner' + 'HTML = "x";\n'), /config\.js uses/],
+            ['a remote picture in the config stylesheet', (d) => fs.appendFileSync(path.join(d, 'config.css'), '\n.x { background: url(https://cdn.example.com/x.png); }\n'), /config\.css loads a remote resource/],
             ['HTML sink', (d) => fs.appendFileSync(path.join(d, 'panel.js'), '\ndocument.body.inner' + 'HTML = "x";\n'), /panel\.js uses/],
             ['extra file', (d) => fs.writeFileSync(path.join(d, 'notes.txt'), 'x'), /files must be exactly/],
             ['config uses panel.css', (d) => {
@@ -106,7 +138,8 @@ describe('Twitch panel package', () => {
             ['config without the setup sentence', (d) => {
                 const f = path.join(d, 'config.html');
                 fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/nothing to set up/gi, 'settings'));
-            }, /nothing to set up/]
+            }, /nothing to set up/],
+            ['config without its script', (d) => fs.rmSync(path.join(d, 'config.js')), /files must be exactly/]
         ];
         for (const [label, breakIt, expect] of cases) {
             const dir = copyPanel(`broken-${label.replace(/\W+/g, '-')}`);
@@ -115,6 +148,18 @@ describe('Twitch panel package', () => {
             assert.ok(problems.some(p => expect.test(p)), `${label}: ${JSON.stringify(problems)}`);
         }
     });
+});
+
+describe('the texts for the extension\'s page on Twitch (docs/twitch-review/listing.md)', () => {
+    // Twitch's limits: dev.twitch.tv/docs/extensions/managing/managing-versions, "Version Details".
+    for (const [field, most] of [['Summary', 140], ['Viewer summary', 140], ['Description', 1024]]) {
+        test(`${field}: the count in the heading is right and fits ${most} characters, also with two characters for a line break`, () => {
+            const md = fs.readFileSync(path.join(repo, 'docs/twitch-review/listing.md'), 'utf8').replace(/\r\n/g, '\n');
+            const [, count, text] = md.match(new RegExp(`^## ${field} \\((\\d+) characters\\)\\n\\n([\\s\\S]*?)\\n\\n## `, 'm'));
+            assert.equal(text.length, Number(count));
+            assert.ok(text.replace(/\n/g, '\r\n').length <= most, `${text.length} characters`);
+        });
+    }
 });
 
 describe('fonts (phase 3 follow-up, owner decision: Geist ships with the game)', () => {
@@ -132,7 +177,7 @@ describe('fonts (phase 3 follow-up, owner decision: Geist ships with the game)',
 
     test('no font host anywhere in either build', () => {
         const texts = [];
-        for (const f of ['panel.html', 'config.html', 'panel.css', 'panel.js']) texts.push([`panel/${f}`, fs.readFileSync(path.join(panel.outDir, f), 'utf8')]);
+        for (const f of ['panel.html', 'config.html', 'config.css', 'config.js', 'panel.css', 'panel.js']) texts.push([`panel/${f}`, fs.readFileSync(path.join(panel.outDir, f), 'utf8')]);
         texts.push(['web/index.html', fs.readFileSync(path.join(web.outDir, 'index.html'), 'utf8')]);
         for (const f of fs.readdirSync(path.join(web.outDir, 'assets')).filter(x => /\.(css|js)$/.test(x))) texts.push([f, fs.readFileSync(path.join(web.outDir, 'assets', f), 'utf8')]);
         for (const [name, text] of texts) assert.ok(!/fonts\.(googleapis|gstatic)\.com/.test(text), `${name} refers to a font host`);
@@ -153,7 +198,7 @@ describe('fonts (phase 3 follow-up, owner decision: Geist ships with the game)',
     });
 
     test('budgets: JS 170 KB, CSS 32 KB (raised in phase 4), font 100 KB', () => {
-        assert.deepEqual({ ...BUDGET }, { jsBytes: 170 * 1024, cssBytes: 32 * 1024, fontBytes: 100 * 1024 });
+        assert.deepEqual({ ...BUDGET }, { jsBytes: 170 * 1024, configJsBytes: 40 * 1024, cssBytes: 32 * 1024, fontBytes: 100 * 1024 });
         const cssBytes = fs.statSync(path.join(panel.outDir, 'panel.css')).size;
         assert.ok(cssBytes <= BUDGET.cssBytes, `${cssBytes} B`);
         console.log(`# panel.js ${panel.sizes['panel.js']} B of ${BUDGET.jsBytes}, panel.css ${cssBytes} B of ${BUDGET.cssBytes}`);

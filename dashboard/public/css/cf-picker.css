@@ -1,5 +1,5 @@
 /*
- * cf-picker.css — chip picker drawn by cf-picker.js over every <select multiple>.
+ * cf-picker.css — the boxes cf-picker.js draws over every <select multiple> and over long lists with one choice (.is-single).
  * Uses the cf-ui.css tokens only, so every theme (dark, light, slate, midnight…) styles it.
  */
 select.cf-pk-native {
@@ -7,12 +7,17 @@ select.cf-pk-native {
     padding: 0 !important; margin: -1px !important; overflow: hidden !important;
     clip: rect(0 0 0 0) !important; border: 0 !important; opacity: 0 !important; pointer-events: none !important;
 }
+/* Where the box stands on the page. Everything below is used inside its shadow root (cf-picker.js puts this file there). */
+cf-picker { display: block; position: relative; width: 100%; min-width: 0; font-family: var(--cf-font); }
+.cf-pk, .cf-pk * { box-sizing: border-box; }
 .cf-pk { position: relative; width: 100%; min-width: 0; }
+.cf-pk-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.cf-pk-shape { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
 .cf-pk-chips {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
     min-height: 40px; padding: 5px 8px;
     background: var(--cf-inset, var(--cf-surface-2));
-    border: 1px solid var(--cf-border-strong, var(--cf-border));
+    border: 1px solid var(--cf-field-line, var(--cf-border-strong));
     border-radius: var(--cf-radius);
     cursor: text;
     transition: border-color var(--cf-fast, 120ms) var(--cf-ease, ease), box-shadow var(--cf-fast, 120ms) var(--cf-ease, ease);
@@ -21,6 +26,12 @@ select.cf-pk-native {
 .cf-pk.is-open .cf-pk-chips,
 .cf-pk-chips:focus-within { border-color: var(--cf-accent-line, var(--cf-accent)); box-shadow: 0 0 0 3px var(--cf-accent-soft); }
 .cf-pk.is-disabled .cf-pk-chips { opacity: 0.55; cursor: not-allowed; }
+
+/* The ring of css/a11y.css, which does not reach into the shadow root. */
+cf-picker { --cf-pk-ring: #5865f2; }
+:root:not([data-theme="light"]):not([data-theme="sand"]) cf-picker { --cf-pk-ring: #a5b4fc; }
+.cf-pk-chips:has(.cf-pk-input:focus-visible) { outline: 3px solid var(--cf-pk-ring); outline-offset: 1px; }
+@media (forced-colors: active) { .cf-pk-chips:has(.cf-pk-input:focus-visible) { outline-color: Highlight; } }
 
 .cf-pk-chip {
     display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
@@ -50,6 +61,7 @@ select.cf-pk-native {
 .cf-pk-list {
     position: absolute; z-index: 60; left: 0; right: 0; top: calc(100% + 4px);
     max-height: 264px; overflow-y: auto; margin: 0; padding: 4px; list-style: none;
+    scroll-margin: 64px 0 calc(var(--cfs-bar-h, 0px) + 8px);   /* clear of the header and the menu bar */
     background: var(--cf-surface); border: 1px solid var(--cf-border-strong, var(--cf-border));
     border-radius: var(--cf-radius); box-shadow: var(--cf-shadow-pop, 0 8px 24px rgba(0,0,0,.35));
 }
@@ -61,8 +73,34 @@ select.cf-pk-native {
 .cf-pk-opt:hover, .cf-pk-opt.is-active { background: var(--cf-surface-2); color: var(--cf-text); }
 .cf-pk-empty { padding: 8px 10px; color: var(--cf-text-3); font-size: var(--cf-text-sm); }
 
+/* One choice: looks like a select, with the choice as its text. */
+.cf-pk.is-single .cf-pk-chips { position: relative; min-height: 36px; padding: 0; flex-wrap: nowrap; }
+.cf-pk.is-single .cf-pk-chips::after {
+    content: ""; position: absolute; right: 12px; top: 50%; width: 7px; height: 7px; margin-top: -6px;
+    border: solid var(--cf-text-2); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none;
+}
+.cf-pk.is-single .cf-pk-input { width: 100%; min-width: 0; height: 34px; padding: 0 30px 0 11px; font-size: inherit; text-overflow: ellipsis; cursor: pointer; }
+.cf-pk.is-single.is-open .cf-pk-input { cursor: text; }
+.cf-pk.is-single.is-small .cf-pk-chips { min-height: 31px; font-size: var(--cf-text-sm); }
+.cf-pk.is-single.is-small .cf-pk-input { height: 29px; }
+.cf-pk.is-single:has([aria-invalid="true"]) .cf-pk-chips { border-color: var(--cf-danger); }
+.cf-pk-opt.is-chosen { color: var(--cf-text); font-weight: 600; }
+.cf-pk-opt.is-chosen::after { content: ""; flex: 0 0 auto; width: 5px; height: 10px; margin: -3px 4px 0 auto; border: solid var(--cf-accent-fg, var(--cf-accent)); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.cf-pk-group { padding: 8px 10px 4px; color: var(--cf-text-3); font-size: var(--cf-text-xs); font-weight: 600; }
+/* No room below: the list opens upwards. */
+.cf-pk.is-up .cf-pk-list { top: auto; bottom: calc(100% + 4px); }
+/* A page that hides the select hides its box. */
+.cf-pk-native[hidden] + cf-picker, .cf-pk-native.d-none + cf-picker, .cf-pk-native[style*="display: none"] + cf-picker, .cf-pk-native[style*="display:none"] + cf-picker { display: none; }
+.cf-input-group > cf-picker, .input-group > cf-picker { flex: 1 1 auto; width: auto; }
+@media (pointer: coarse) {
+    .cf-pk.is-single .cf-pk-chips, .cf-pk.is-single.is-small .cf-pk-chips { min-height: 44px; }
+    .cf-pk.is-single .cf-pk-input, .cf-pk.is-single.is-small .cf-pk-input { height: 42px; font-size: 16px; }   /* below 16px the phone zooms in */
+    .cf-pk-opt { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .cf-pk-chips { transition: none; } }
+
 /* Rows that used to make room for a tall native list box. */
-.cf-rows .cf-row-control > .cf-pk { min-width: 260px; }
+.cf-rows .cf-row-control > cf-picker:not(.is-single) { min-width: 260px; }
 
 /* ---- cf-fields.js: character counter + variable chips under text fields ---- */
 .cf-fk { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--cf-2); margin-top: 6px; }

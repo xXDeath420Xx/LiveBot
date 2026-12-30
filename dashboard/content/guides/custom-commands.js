@@ -16,14 +16,14 @@ export default {
         caption: 'A member runs the custom command !cookie, then another asks where to get roles and an auto-response answers.',
     },
     before: [
-        'You need **Manage Server**. The pages are on the dashboard under **Custom commands & AI**: **Custom commands**, **Auto-responses** and **Tags**.',
+        'You need **Manage Server**. The pages are on the dashboard under **Automation**: **Custom commands**, **Auto-responses** and **Tags**.',
     ],
     steps: [
         {
             title: 'Create a custom command',
             text: [
                 'On **Custom commands**, give it a **Name**: letters, numbers, - and _, up to 30 characters, without the prefix. A name that is already a built-in command is refused.',
-                'Under **What it does**, pick **Reply**, **Give a role** or **Remove a role**. A role command gives or takes the role from whoever runs it, or from the member they mention; roles above the bot\'s highest role cannot be used. Write the **Reply** (up to 2,000 characters), select **Test** to see exactly what the bot will send, then **Create command**.',
+                'Under **What it does**, pick **Reply**, **Give a role** or **Remove a role**. A role command gives or takes the role from whoever runs it, or from the member they mention, when it is limited to certain roles or they could do that themselves in Discord. You can only choose a role you could give yourself; roles above the bot\'s highest role cannot be used. Write the **Reply** (up to 2,000 characters), select **Test** to see exactly what the bot will send, then **Create command**.',
                 '**Start from a template** fills in the editor with one of 10 ready-made commands, each under a name that is free to use. A name chat already answers, such as `welcome` (it runs the bot\'s own welcome commands), is refused.',
             ],
             image: 'custom-commands-page',
@@ -31,7 +31,7 @@ export default {
         {
             title: 'Use variables, API calls and storage',
             text: [
-                '`{user.mention}` pings the member mentioned (or whoever ran it), `{sender}` is the name of whoever ran it, and `{touser}` is the first person mentioned. `{args}` is everything typed after the name and `{arg1}` to `{arg9}` are single words. `{random:1-100}` and `{choice:a|b|c}` pick at random. Click a variable in the **Variables** panel to insert it.',
+                '`{user.mention}` pings the member mentioned (or whoever ran it), `{sender}` is the name of whoever ran it, and `{touser}` is the first person mentioned. `{args}` is everything typed after the name and `{arg1}` to `{arg9}` are single words. `{count}` is how often the command has been used. `{random:1-100}` and `{choice:a|b|c}` pick at random. Click a variable in the **Variables** panel to insert it.',
                 '`{api:https://...}` fetches a public web address and inserts the reply: up to 3 calls per reply, 5 seconds and 400 characters each, and 20 calls a minute per server. `{db:incr:cookies}` keeps a count for each member and `{sdb:...}` keeps one value for the whole server.',
             ],
         },
@@ -41,7 +41,7 @@ export default {
                 '**Only members with** takes up to 25 roles (any one of them will do) and **Only in** up to 25 channels; anywhere else the bot says where it can be used.',
                 'Members type the server prefix and the name, for example `!cookie`; the **Run with** box at the top of the page shows your prefix. They can also be used from Discord by typing `/cc list`, `/cc show` or `/cc run` as a message, which anyone can do; `/cc add` and `/cc remove` need **Manage Server**.',
             ],
-            command: '/cc add cookie {sender} has {db:incr:cookies} cookies',
+            command: '/cc add cookie {sender} has {db:incr:cookies} {plural:{db:get:cookies}|cookie|cookies}',
         },
         {
             title: 'Reply to phrases with auto-responses',

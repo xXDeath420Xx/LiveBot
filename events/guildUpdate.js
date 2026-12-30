@@ -6,15 +6,14 @@ import { logGuildUpdate } from '../core/log-manager.js';
 export default {
   name: Events.GuildUpdate,
   async execute(oldGuild, newGuild) {
-    try {
-      await logGuildUpdate(oldGuild, newGuild);
-    } catch (error) {
+    // Beside the rest, not before it: the log waits for Discord to say who did it (core/log-who.js).
+    const logged = logGuildUpdate(oldGuild, newGuild).catch((error) => {
       logger.error('[GuildUpdate] Error logging guild update', {
         error: error.message,
         stack: error.stack,
         guildId: newGuild.id
       });
-    }
+    });
 
     // Persist updated guild info to DB (catches renames in real-time)
     try {
@@ -34,5 +33,6 @@ export default {
         guildId: newGuild.id
       });
     }
+    await logged;
   }
 };

@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleTranslateReaction, _resetDedupe } from '../core/translate/reaction-translate.js';
+import { handleTranslateReaction, removePendingTranslations, _resetDedupe } from '../core/translate/reaction-translate.js';
 
 beforeEach(() => _resetDedupe());
 
@@ -216,4 +216,24 @@ test('flag for pb on a message libre calls pt: nothing is posted (already that l
     const s = setup({ emoji: '🇧🇷', cfg: { ...CFG, languages: ['en', 'pb'] }, result: { text: 'ola, como vai voce', from: 'pt', to: 'pb' } });
     assert.equal(await handleTranslateReaction(s.reaction, user, s.deps), true);
     assert.equal(s.replies.length, 0);
+});
+
+test('the bot stops before the time is up: the translation is removed then, and nothing is left for a timer', async () => {
+    await removePendingTranslations();   // what the tests before left waiting
+    const waits = setup(), over = setup({ msgId: 'm2' }), forever = setup({ msgId: 'm3', cfg: { ...CFG, reaction_delete_after_min: 0 } });
+    for (const s of [waits, over, forever]) await handleTranslateReaction(s.reaction, user, s.deps);
+    over.timers[0].fn();   // its time came as usual
+    over.sent.delete = async () => { throw new Error('not twice'); };
+    assert.equal(await removePendingTranslations(), 1);
+    assert.deepEqual([waits.sent.deleted, over.sent.deleted, forever.sent.deleted], [true, true, false], 'one a server keeps for good stays');
+    assert.equal(await removePendingTranslations(), 0);
+});
+
+test('stopping does not wait for a Discord that does not answer', async () => {
+    const s = setup();
+    s.sent.delete = () => new Promise(() => {});
+    await handleTranslateReaction(s.reaction, user, s.deps);
+    const started = Date.now();
+    assert.equal(await removePendingTranslations(30), 1);
+    assert.ok(Date.now() - started < 1000);
 });

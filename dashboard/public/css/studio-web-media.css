@@ -33,5 +33,13 @@
     .mw-filters, .mw-preview, .mw-doc, .mw-api { padding-left: var(--cf-4); padding-right: var(--cf-4); }
     .mw-code { width: calc(100% - 2 * var(--cf-4)); margin-left: var(--cf-4); margin-right: var(--cf-4); }
     .mw-actions { white-space: normal; }
-    .mw-actions .btn { margin: 0 var(--cf-1) var(--cf-1) 0; }
+    .mw-actions .btn, .mw-actions .btn + .btn { margin: 0 var(--cf-1) var(--cf-1) 0; }
+    /* The list of clips: the name across, the numbers in one line, the buttons below. */
+    .sw-table.mw-clips, .mw-clips tbody { display: block; }
+    .mw-clips thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .mw-clips tr { display: flex; flex-wrap: wrap; gap: var(--cf-1) var(--cf-4); padding: var(--cf-3) var(--cf-4); }
+    .mw-clips tr + tr { border-top: 1px solid var(--cf-border); }
+    .sw-table.mw-clips td { padding: 0; border: 0; }
+    .mw-clips td:first-child, .mw-clips .mw-actions { flex: 1 0 100%; }
+    .mw-clips td[data-label]::before { content: attr(data-label) ' '; color: var(--cf-text-3); }
 }

@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pool from '../../utils/db.js';
+import { clipMarked, helperSeen, pcHelpers } from '../pc-helpers.js';
 import { createVoiceCloneStore } from './store.js';
 import { createVoiceFiles } from './files.js';
 import { createSidecar, toWav, transcribe } from './audio.js';
@@ -43,7 +44,7 @@ async function build({ logger = null } = {}) {
     const files = createVoiceFiles();
     await files.init();
     await files.wipeShm();   // copies left by the last process
-    const sidecar = createSidecar();
+    const sidecar = createSidecar({ onMark: clipMarked });
     const pw = await import('../../utils/piper-worker.js');
     const piper = { speak: (text, modelPath, opts) => pw.synthesizeWithModel(text, modelPath, opts), stop: (modelPath) => pw.stopWorkersFor(modelPath),
         forget: (modelPath) => (pw.forgetModel ? pw.forgetModel(modelPath) : pw.stopWorkersFor(modelPath)) };
@@ -52,9 +53,10 @@ async function build({ logger = null } = {}) {
         transcribe: (wav) => transcribe(wav),
         decode: (buf, opts) => toWav(buf, opts),
         ownerLive: () => ownerLive(),
+        trainingHelper: async () => (await pcHelpers()).find((h) => h.key === 'voice-training') ?? null,
     });
     const synth = createOwnVoiceSynth({ service, store, files, sidecar, piper, logger });
-    const workerApi = createWorkerApi({ service, store, files, sidecar, piper, ownerLive: () => ownerLive(), logger });
+    const workerApi = createWorkerApi({ service, store, files, sidecar, piper, ownerLive: () => ownerLive(), logger, seen: (error) => helperSeen('voice-training', { error }) });
     const legacy = createLegacy({ service, store, files, sidecar, piper, logger, decode: (buf, opts) => toWav(buf, { ...opts, any: true }),
         piperModelsDir: path.join(HERE, '..', '..', 'piper_models') });
     return { service, synth, store, files, workerApi, sidecar, legacy, ready: true };
@@ -75,7 +77,7 @@ export async function startVoiceClone({ logger = null } = {}) {
         try {
             const r = await vc.service.runJanitor();
             await vc.workerApi.expireLeases();
-            if (r.samplesPurged || r.idleDeleted || r.draftsDeleted) logger?.info?.('[VoiceClone] janitor', r);
+            if (r.samplesPurged || r.idleDeleted || r.draftsDeleted || r.trainingsClosed) logger?.info?.('[VoiceClone] janitor', r);
         } catch (err) { logger?.warn?.('[VoiceClone] janitor failed', { error: err?.message }); }
     };
     timers.push(setTimeout(tick, 60_000), setInterval(tick, 10 * 60_000));

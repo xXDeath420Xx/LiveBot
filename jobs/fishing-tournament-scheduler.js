@@ -2,10 +2,11 @@
 // the tournament's start was announced (the Fishing page's "Tournament
 // announcements" channel, else the channel /fish tournament start was used in).
 // Runs every minute.
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { EmbedBuilder } from 'discord.js';
 import { endDueTournaments } from '../core/fishing-manager.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 const COIN = '🪙';
 const n = (x) => Number(x).toLocaleString();
@@ -23,7 +24,7 @@ async function tick(client) {
          custom-bot guilds — there, fetch returns null and the results are never
          announced. The same fault hid two Twitch clips for a day. */
       const guildClient = global.botManager?.getClientForGuild?.(tournament.guild_id) || client;
-      const channel = await guildClient.channels.fetch(tournament.channel_id).catch(() => null);
+      const channel = await channelIn(guildClient, tournament.guild_id, tournament.channel_id);
       if (!channel || !channel.isTextBased?.()) {
         logger.warn(`[FishTourney] #${tournament.id}: no bot can see channel ${tournament.channel_id} `
           + `in guild ${tournament.guild_id} — results not announced`);
@@ -50,7 +51,7 @@ async function tick(client) {
 
 export function startFishingTournamentScheduler(client) {
   if (task) return task;
-  task = cron.schedule('* * * * *', () => tick(client));
+  task = cron.schedule('* * * * *', () => tick(client), { name: 'fishing-tournaments' });
   logger.info('[FishTourney] Tournament scheduler started (every minute)');
   return task;
 }

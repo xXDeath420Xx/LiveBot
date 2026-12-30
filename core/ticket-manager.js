@@ -2,6 +2,7 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentB
 import pool from '../utils/db.js';
 import { ticketLabel, ticketNumber } from './ticket-number.js';
 import logger from '../utils/logger.js';
+import { guildChannel } from '../utils/guild-channel.js';
 import { generateTranscript } from '../utils/transcript-generator.js';
 import fs from 'fs';
 import path from 'path';
@@ -14,14 +15,13 @@ import {
     closePath, flagOn, panelStaffRoleIds, staffRoleIdsFor, ticketAccessPlan, ticketChannelNameFor,
     renamesOnStateChange, ticketButtonId, splitExistingRoles,
 } from './ticket-rules.js';
+import { UPLOAD_LIMIT } from './upload-limit.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const TRANSCRIPT_DIR = path.join(__dirname, '..', 'transcripts');
 const OPEN_ALLOW = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true };
-// Discord caps a bot upload at 10 MB; a transcript bigger than this goes by link only.
-const DM_FILE_MAX = 8 * 1024 * 1024;
 // A channel rename is limited to 2 per 10 minutes. discord.js waits out the limit, so a rename or move is
 // not awaited past this: it still happens, the person pressing the button just does not wait for it.
 const EDIT_WAIT_MS = 8000;
@@ -146,10 +146,10 @@ async function buildTicketTranscript(client, guild, channel, ticket, { save = tr
     return { html, url, messageCount: allMessages.length };
 }
 
-/** The transcript as a file to attach, or null when it is too big to send. */
+/** The transcript as a file for a direct message, or null when it is too big to send (it goes by link only then). */
 function transcriptAttachment(ticket, html) {
     const buffer = Buffer.from(html || '', 'utf8');
-    if (!buffer.length || buffer.length > DM_FILE_MAX) return null;
+    if (!buffer.length || buffer.length > UPLOAD_LIMIT) return null;
     return new AttachmentBuilder(buffer, { name: `ticket-${ticketNumber(ticket)}-transcript.html` });
 }
 
@@ -371,7 +371,7 @@ async function closeTicket(client, guild, channel, ticket, closer, panelConfig =
         // 6. Send close log to ticket-logs channel
         if (panelConfig?.log_channel_id) {
             try {
-                const logChannel = await client.channels.fetch(panelConfig.log_channel_id).catch(() => null);
+                const logChannel = await guildChannel(guild, panelConfig.log_channel_id);
                 if (logChannel) {
                     const logEmbed = new EmbedBuilder()
                         .setColor(themeColor(guild?.id, 'danger'))
@@ -470,6 +470,10 @@ async function reopenTicket({ client, guild, channel, ticket, panel, actor, db =
         [ticket.id, guild.id]);
     if (!res?.affectedRows) return { ok: false, error: 'This ticket is already open, or its channel is being deleted.' };
     rememberTicketChannel(channel.id, ticket.id, ticket.user_id);
+    // The days of quiet start again (core/ticket-quiet.js); the column comes with migration 617.
+    await db.execute('UPDATE tickets SET reopened_at = NOW() WHERE id = ?', [ticket.id]).catch(() => {});
+    // A question from before the close must not close it again (core/ticket-ask-close.js, migration 663).
+    await db.execute('UPDATE tickets SET close_asked_at = NULL, close_ask_message_id = NULL, close_due_at = NULL WHERE id = ?', [ticket.id]).catch(() => {});
 
     const reason = `Ticket ${ticketLabel(ticket)} reopened`;
     await applyTicketAccess(channel, ticketAccessPlan({
@@ -583,16 +587,17 @@ async function claimTicket({ client, channel, ticket, panel, staffMember, db = p
 /**
  * A ticket channel was deleted (channelDelete, or found missing): close its row if it was open and record
  * that the channel is gone, so the open-ticket limit never counts a ticket nobody can reach. Never throws.
+ * `guildId`: only this server's tickets (for a channel that may exist elsewhere).
  * @returns {Promise<number>} rows changed
  */
-async function markTicketChannelGone(channelId, db = pool) {
+async function markTicketChannelGone(channelId, db = pool, guildId = null) {
     if (!channelId) return 0;
     try {
         const [res] = await db.execute(
             `UPDATE tickets
                 SET status = 'closed', closed_at = COALESCE(closed_at, NOW()), channel_deleted_at = COALESCE(channel_deleted_at, NOW())
-              WHERE channel_id = ? AND (status = 'open' OR channel_deleted_at IS NULL)`,
-            [String(channelId)]);
+              WHERE channel_id = ? AND (status = 'open' OR channel_deleted_at IS NULL)${guildId ? ' AND guild_id = ?' : ''}`,
+            guildId ? [String(channelId), String(guildId)] : [String(channelId)]);
         return res?.affectedRows || 0;
     } catch (err) {
         if (err?.code !== 'ER_BAD_FIELD_ERROR') logger.warn(`[ticket] could not mark channel ${channelId} gone: ${err.message}`);
@@ -624,7 +629,7 @@ async function closeTicketsOnLeave(member) {
     for (const ticket of rows) {
         try {
             const panel = await loadTicketPanel(ticket);
-            const channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
+            const channel = await guildChannel(guild, ticket.channel_id);
             if (!channel) {
                 await pool.execute(
                     "UPDATE tickets SET status = 'closed', closed_at = NOW(), closed_by_id = ? WHERE id = ? AND status = 'open'",

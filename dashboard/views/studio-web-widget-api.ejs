@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Widget API · Studio Web · CertiFried', description: 'What your own overlay code can use.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Widget API · Studio Web', description: 'What your own overlay code can use.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-media.css">
@@ -56,7 +56,7 @@
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="wa-example-title">Example</h2>
             <p class="cf-section-desc">A banner an automation can flash with any text, and a running goal line. Paste it into a Custom widget's JavaScript box.</p></div>
             <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" data-copy="wa-example">Copy</button></div></header>
-        <textarea class="mw-code" id="wa-example" rows="14" readonly spellcheck="false">var banner = document.createElement('div');
+        <textarea class="mw-code" id="wa-example" aria-labelledby="wa-example-title" rows="14" readonly spellcheck="false">var banner = document.createElement('div');
 banner.style.cssText = 'position:absolute;left:50%;top:80px;transform:translateX(-50%);font:700 48px Segoe UI;color:#fff;text-shadow:0 2px 8px #000';
 document.body.appendChild(banner);
 

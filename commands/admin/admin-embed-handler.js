@@ -1,60 +1,29 @@
 import {
-    EmbedBuilder, ActionRowBuilder, ModalBuilder,
-    TextInputBuilder, TextInputStyle
+    EmbedBuilder
 } from 'discord.js';
 
 import { themeColor } from '../../core/guild-theme.js';
+import { actorIn, canReadChannel, refusePostBy } from '../../core/staff-rights.js';
+import { modalForm } from '../../core/modal-form.js';
+
+/** Answers, and returns true, when they could not write in that channel themselves: the bot does not post there for them. */
+async function cannotPost(interaction, channel) {
+    const why = await refusePostBy(interaction, channel);
+    if (why) await interaction.reply({ content: why, ephemeral: true });
+    return Boolean(why);
+}
+
 export async function handleCreate(interaction) {
-    const modal = new ModalBuilder()
-        .setCustomId(`embed_create_${interaction.options.getChannel('channel')?.id || interaction.channelId}`)
-        .setTitle('Create Embed');
-
-    const titleInput = new TextInputBuilder()
-        .setCustomId('embed_title')
-        .setLabel('Title')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(256)
-        .setRequired(false)
-        .setPlaceholder('Embed title');
-
-    const descInput = new TextInputBuilder()
-        .setCustomId('embed_description')
-        .setLabel('Description')
-        .setStyle(TextInputStyle.Paragraph)
-        .setMaxLength(4000)
-        .setRequired(false)
-        .setPlaceholder('Embed description (supports markdown)');
-
-    const colorInput = new TextInputBuilder()
-        .setCustomId('embed_color')
-        .setLabel('Color (hex code)')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(7)
-        .setRequired(false)
-        .setPlaceholder('#5865F2');
-
-    const imageInput = new TextInputBuilder()
-        .setCustomId('embed_image')
-        .setLabel('Image URL')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(false)
-        .setPlaceholder('https://example.com/image.png');
-
-    const footerInput = new TextInputBuilder()
-        .setCustomId('embed_footer')
-        .setLabel('Footer text')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(2048)
-        .setRequired(false)
-        .setPlaceholder('Footer text');
-
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(titleInput),
-        new ActionRowBuilder().addComponents(descInput),
-        new ActionRowBuilder().addComponents(colorInput),
-        new ActionRowBuilder().addComponents(imageInput),
-        new ActionRowBuilder().addComponents(footerInput)
-    );
+    if (await cannotPost(interaction, interaction.options.getChannel('channel') || interaction.channel)) return;
+    const modal = modalForm(`embed_create_${interaction.options.getChannel('channel')?.id || interaction.channelId}`, 'Create Embed', [
+        { id: 'embed_title', label: 'Title', required: false, placeholder: 'Embed title', max: 256 },
+        { id: 'embed_description', label: 'Description', help: 'Markdown works here.', type: 'paragraph', required: false, max: 4000 },
+        { id: 'embed_color', label: 'Colour', help: 'A hex code such as #5865F2. That one is used when this is empty.', required: false,
+            placeholder: '#5865F2', max: 7 },
+        { id: 'embed_image', label: 'Picture', help: 'A link to it that begins with https://', required: false,
+            placeholder: 'https://example.com/image.png' },
+        { id: 'embed_footer', label: 'Footer text', required: false, placeholder: 'Footer text', max: 2048 },
+    ]);
 
     await interaction.showModal(modal);
 }
@@ -67,6 +36,7 @@ export async function handleQuick(interaction) {
     const thumbnail = interaction.options.getString('thumbnail');
     const footer = interaction.options.getString('footer');
     const channel = interaction.options.getChannel('channel') || interaction.channel;
+    if (await cannotPost(interaction, channel)) return;
 
     const embed = new EmbedBuilder()
         .setTimestamp();
@@ -94,6 +64,7 @@ export async function handleQuick(interaction) {
 export async function handleEdit(interaction) {
     const messageId = interaction.options.getString('message_id');
     const channel = interaction.options.getChannel('channel') || interaction.channel;
+    if (await cannotPost(interaction, channel)) return;
 
     let message;
     try {
@@ -112,56 +83,16 @@ export async function handleEdit(interaction) {
 
     const existing = message.embeds[0];
 
-    const modal = new ModalBuilder()
-        .setCustomId(`embed_edit_${channel.id}_${messageId}`)
-        .setTitle('Edit Embed');
-
-    const titleInput = new TextInputBuilder()
-        .setCustomId('embed_title')
-        .setLabel('Title')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(256)
-        .setRequired(false)
-        .setValue(existing.title || '');
-
-    const descInput = new TextInputBuilder()
-        .setCustomId('embed_description')
-        .setLabel('Description')
-        .setStyle(TextInputStyle.Paragraph)
-        .setMaxLength(4000)
-        .setRequired(false)
-        .setValue(existing.description || '');
-
-    const colorInput = new TextInputBuilder()
-        .setCustomId('embed_color')
-        .setLabel('Color (hex code)')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(7)
-        .setRequired(false)
-        .setValue(existing.hexColor || '#5865F2');
-
-    const imageInput = new TextInputBuilder()
-        .setCustomId('embed_image')
-        .setLabel('Image URL')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(false)
-        .setValue(existing.image?.url || '');
-
-    const footerInput = new TextInputBuilder()
-        .setCustomId('embed_footer')
-        .setLabel('Footer text')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(2048)
-        .setRequired(false)
-        .setValue(existing.footer?.text || '');
-
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(titleInput),
-        new ActionRowBuilder().addComponents(descInput),
-        new ActionRowBuilder().addComponents(colorInput),
-        new ActionRowBuilder().addComponents(imageInput),
-        new ActionRowBuilder().addComponents(footerInput)
-    );
+    const modal = modalForm(`embed_edit_${channel.id}_${messageId}`, 'Edit Embed', [
+        { id: 'embed_title', label: 'Title', required: false, value: existing.title || '', max: 256 },
+        { id: 'embed_description', label: 'Description', help: 'Markdown works here.', type: 'paragraph', required: false,
+            value: existing.description || '', max: 4000 },
+        { id: 'embed_color', label: 'Colour', help: 'A hex code such as #5865F2. That one is used when this is empty.', required: false,
+            value: existing.hexColor || '#5865F2', max: 7 },
+        { id: 'embed_image', label: 'Picture', help: 'A link to it that begins with https://. Empty: no picture.', required: false,
+            value: existing.image?.url || '' },
+        { id: 'embed_footer', label: 'Footer text', required: false, value: existing.footer?.text || '', max: 2048 },
+    ]);
 
     await interaction.showModal(modal);
 }
@@ -169,6 +100,7 @@ export async function handleEdit(interaction) {
 export async function handleJson(interaction) {
     const data = interaction.options.getString('data');
     const channel = interaction.options.getChannel('channel') || interaction.channel;
+    if (await cannotPost(interaction, channel)) return;
 
     let parsed;
     try {
@@ -190,6 +122,10 @@ export async function handleCopy(interaction) {
     const messageId = interaction.options.getString('message_id');
     const sourceChannel = interaction.options.getChannel('source_channel') || interaction.channel;
     const targetChannel = interaction.options.getChannel('target_channel') || interaction.channel;
+    if (await cannotPost(interaction, targetChannel)) return;
+    if (!await canReadChannel(await actorIn(interaction.guild, interaction.user.id, { member: interaction.member }), sourceChannel.id)) {
+        return interaction.reply({ content: `You cannot read ${sourceChannel} yourself, so nothing can be copied from it.`, ephemeral: true });
+    }
 
     let message;
     try {

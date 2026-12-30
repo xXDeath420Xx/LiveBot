@@ -21,7 +21,11 @@ export function timestampFresh(ts, { now = Date.now(), windowMs = 10 * 60 * 1000
 }
 
 let redisPromise = null;
-async function defaultRedis() {
+/**
+ * This process's connection for short-lived keys and small one-off commands (also core/job-progress.js), made when first
+ * needed; null without REDIS_HOST. Throws when Redis does not answer.
+ */
+export async function defaultRedis() {
     if (!process.env.REDIS_HOST) return null;
     if (!redisPromise) {
         redisPromise = (async () => {

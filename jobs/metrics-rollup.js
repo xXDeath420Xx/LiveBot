@@ -9,7 +9,7 @@
  *
  * One log line per pass ("[MetricsRollup] ..."); never throws. Tables missing (before the migration) = nothing done.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { rollupActivityHour, rollupChannelDay, rollupWriteVolume, rollupMemberFlow, getState, setState, daysToRun } from '../core/insights/rollups.js';
@@ -65,8 +65,8 @@ const todayPass = guarded(() => runToday(), 'today rollup');
 
 export function startMetricsRollup() {
     if (nightly) return;
-    nightly = cron.schedule('35 2 * * *', () => { void nightlyPass(); }, { timezone: 'UTC' });
-    hourly = cron.schedule('23 * * * *', () => { void todayPass(); }, { timezone: 'UTC' });
+    nightly = cron.schedule('35 2 * * *', () => nightlyPass(), { name: 'metrics-nightly', timezone: 'UTC' });
+    hourly = cron.schedule('23 * * * *', () => todayPass(), { name: 'metrics-today', timezone: 'UTC' });
     bootTimer = setTimeout(async () => { await nightlyPass(); await todayPass(); }, 4 * 60_000);
     bootTimer.unref?.();
     logger.info(`${LOG} scheduled (nightly 02:35 UTC, today hourly)`);

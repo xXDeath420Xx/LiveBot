@@ -291,6 +291,55 @@ test('game connector handshake (Studio connects; the mod asks for a login): read
     await assert.rejects(off.start({ code: 'works' }), (e) => e.code === 'off');
 });
 
+test('a web page that posts to the ports of the games is no game: nothing it says counts, and the game stays', async () => {
+    // What a browser sends for fetch('http://127.0.0.1:<port>', { method: 'POST', mode: 'no-cors', body })
+    const post = (port, body) => new Promise((done) => {
+        const s = net.connect(port, '127.0.0.1', () => {
+            s.write(`POST / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\n\r\n`);
+            setTimeout(() => s.write(body), 30);
+        });
+        let got = '';
+        s.on('data', (d) => { got += d; });
+        s.on('error', () => {});
+        s.on('close', () => done(got));
+        setTimeout(() => s.destroy(), 600);
+    });
+    const free = async () => { const s = net.createServer(); const p = await listen(s); await new Promise((r) => s.close(r)); return p; };
+
+    const events = [], port = await free();
+    const c = createConnector({ getSettings: () => ({ enabled: true, mode: 'listen', port }), getSecret: () => 'modpass', onEvent: (e) => events.push(e.name) });
+    await c.configure();
+    const nul = String.fromCharCode(0);
+    const game = net.connect(port, '127.0.0.1');
+    await wait(350);
+    const heard = await post(port, `${nul}${JSON.stringify({ type: RESP.genericEvent, eventType: 'boss' })}${nul}${JSON.stringify({ type: RESP.login })}${nul}`);
+    assert.deepEqual(events, [], 'no event of a game');
+    assert.ok(!heard.includes('modpass'), 'and no password');
+    assert.equal(c.status().mods.length, 1, 'the game is still there');
+    game.write(encodeMessage({ type: RESP.genericEvent, eventType: 'boss' }));
+    await wait(50);
+    assert.deepEqual(events, ['boss']);
+    game.destroy();
+    await c.close();
+
+    const port2 = await free();
+    const b = createBizhawkBridge({ getSettings: () => ({ enabled: true, port: port2 }) });
+    await b.configure();
+    const script = net.connect(port2, '127.0.0.1');
+    let gone = false;
+    script.on('close', () => { gone = true; });
+    script.write(frame('hello'));
+    await wait(50);
+    await post(port2, frame('poll'));
+    assert.equal(gone, false, 'the emulator keeps its place');
+    const answer = b.run({ command: 'pause' });
+    script.once('data', () => script.write(frame('ok')));
+    script.write(frame('poll'));
+    assert.deepEqual(await answer, { answer: 'ok' });
+    script.destroy();
+    await b.close();
+});
+
 test('the Games wiring: capabilities, steps, everything off by default, the script ships, no password in the view', async () => {
     assert.deepEqual(DEFAULTS.games.servers, []);
     assert.equal(DEFAULTS.games.retroarch.enabled, false);

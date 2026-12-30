@@ -1,0 +1,174 @@
+<%#
+  The AI DJ's lists: presets, what it never plays, and favourites. Included by feature-config.ejs on the ai-dj page.
+  API: dashboard/routes/api/features/dj-library.js. /music settings djpreset, djblock and djfavorite change the same lists.
+  Everything people typed is written with textContent only.
+%>
+<%
+const dlLists = [
+    { key: 'presets', title: 'Presets', add: 'Add a preset', save: 'Save', empty: 'No presets yet.',
+      desc: 'Sessions set up in advance. Members start one with /music dj and its name under preset.',
+      fields: [
+        { name: 'name', label: 'Name', max: 100, need: true, hint: 'A name that is on the list already replaces that preset.' },
+        { name: 'description', label: 'Note', max: 500 },
+        { name: 'prompt', label: 'Prompt', max: 1000, wide: true, placeholder: 'rainy evening lo-fi', hint: 'Fill in this, or at least one of song, artist, genre and playlist link.' },
+        { name: 'song', label: 'Song', max: 200 }, { name: 'artist', label: 'Artist', max: 200 }, { name: 'genre', label: 'Genre', max: 100 },
+        { name: 'playlistLink', label: 'Playlist link', max: 500, hint: 'Spotify or YouTube.' },
+      ] },
+    { key: 'blocked', title: 'Never played', add: 'Add a song or an artist', save: 'Add', empty: 'Nothing is blocked.',
+      desc: 'The AI DJ does not pick these, and leaves them out of playlists it is started with. Members can still ask for them with /music play.',
+      fields: [
+        { name: 'type', label: 'What', options: [['song', 'A song'], ['artist', 'Everything by an artist']] },
+        { name: 'title', label: 'Song', max: 255, need: true, songOnly: true },
+        { name: 'artist', label: 'Artist', max: 255, hint: 'For a song: leave empty to block it by anybody.' },
+        { name: 'reason', label: 'Note', max: 255 },
+      ] },
+    { key: 'favorites', title: 'Favourites', add: 'Add a favourite', save: 'Add', empty: 'No favourites yet.',
+      desc: 'When the AI DJ is started without a prompt, song, artist, genre or preset, it picks a few of these and looks for similar music.',
+      fields: [
+        { name: 'title', label: 'Song', max: 255, need: true }, { name: 'artist', label: 'Artist', max: 255, need: true },
+        { name: 'weight', label: 'Weight', type: 'number', min: 1, max: 10, value: 1, hint: '1 to 10. A song with 10 is picked about ten times as often as one with 1.' },
+      ] },
+];
+%>
+<style>
+    #dl .cf-section + .cf-section { margin-top: var(--cf-8); }
+    #dl .dl-wide { grid-column: 1 / -1; }
+    #dl .dl-item { flex-wrap: wrap; }
+    #dl .dl-status { display: flex; }
+    #dl .dl-status:empty { margin: 0; }
+    #dl .dl-save { display: flex; justify-content: flex-end; margin-top: var(--cf-3); }
+</style>
+
+<div id="dl">
+    <% for (const l of dlLists) { %>
+    <section class="cf-section" data-list="<%= l.key %>" aria-labelledby="dl-<%= l.key %>-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="dl-<%= l.key %>-title"><%= l.title %></h2>
+                <p class="cf-section-desc"><%= l.desc %></p>
+                <p class="cf-section-desc cf-status-line dl-status" role="status" aria-live="polite" data-status></p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-list" data-items tabindex="-1"></div>
+            <div class="cf-state cf-state--compact" data-empty><p class="cf-state-text" data-none="<%= l.empty %>">Loading</p></div>
+            <details class="cf-expand">
+                <summary><%= l.add %></summary>
+                <form class="cf-expand-body" novalidate>
+                    <div class="cf-fields">
+                        <% for (const f of l.fields) { const id = `dl-${l.key}-${f.name}`; %>
+                        <div class="cf-field<%= f.wide ? ' dl-wide' : '' %>"<% if (f.songOnly) { %> data-song-only<% } %>>
+                            <label for="<%= id %>"><%= f.label %></label>
+                            <% if (f.options) { %>
+                            <select class="form-select" id="<%= id %>" name="<%= f.name %>"><% for (const [value, text] of f.options) { %><option value="<%= value %>"><%= text %></option><% } %></select>
+                            <% } else if (f.type === 'number') { %>
+                            <input class="form-control" type="number" id="<%= id %>" name="<%= f.name %>" min="<%= f.min %>" max="<%= f.max %>" value="<%= f.value %>" aria-describedby="<%= id %>-hint">
+                            <% } else { %>
+                            <input class="form-control" type="text" id="<%= id %>" name="<%= f.name %>" maxlength="<%= f.max %>" autocomplete="off"<% if (f.placeholder) { %> placeholder="<%= f.placeholder %>"<% } %><% if (f.need) { %> required<% } %><% if (f.hint) { %> aria-describedby="<%= id %>-hint"<% } %>>
+                            <% } %>
+                            <% if (f.hint) { %><span class="cf-field-hint" id="<%= id %>-hint"><%= f.hint %></span><% } %>
+                        </div>
+                        <% } %>
+                    </div>
+                    <div class="dl-save"><button type="submit" class="btn btn-primary"><%= l.save %></button></div>
+                </form>
+            </details>
+        </div>
+    </section>
+    <% } %>
+</div>
+
+<script>
+(function () {
+    const box = document.getElementById('dl');
+    if (!box || box.dataset.init) return;
+    box.dataset.init = '1';
+    const API = '/api/guilds/<%= guild.id %>/dj-library';
+    const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const sections = [...box.querySelectorAll('[data-list]')];
+    /** An entry in words: { title, meta, lines }. */
+    const SHOW = {
+        presets: (e) => ({ title: e.name, meta: [e.used ? 'Started ' + e.used + (e.used === 1 ? ' time' : ' times') : 'Not started yet'],
+            lines: [['Prompt', e.prompt], ['Song', e.song], ['Artist', e.artist], ['Genre', e.genre], ['Playlist', e.playlistLink], ['Note', e.description]] }),
+        blocked: (e) => ({ title: e.name, meta: [e.type === 'artist' ? 'Everything by this artist' : e.artist ? 'by ' + e.artist : 'By anybody'], lines: [['Note', e.reason]] }),
+        favorites: (e) => ({ title: e.name, meta: ['by ' + e.artist, 'Weight ' + e.weight], lines: [] }),
+    };
+
+    async function ask(path, method, body) {
+        const r = await fetch(API + path, { method: method || 'GET', credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }).catch(() => null);
+        const j = r ? await r.json().catch(() => ({})) : {};
+        return r && r.ok ? j : { error: j.error || 'Could not reach the server.' };
+    }
+    function say(section, text, kind) {
+        const s = section.querySelector('[data-status]');
+        s.textContent = text || '';
+        s.className = 'cf-section-desc cf-status-line dl-status' + (kind ? ' is-' + kind : '');
+    }
+    const field = (section, name) => section.querySelector('[name="' + name + '"]');
+    /** A block of a whole artist has no song. */
+    function songOrArtist(section) {
+        const type = field(section, 'type');
+        if (type) section.querySelector('[data-song-only]').hidden = type.value === 'artist';
+    }
+
+    function item(section, key, e) {
+        const show = SHOW[key](e), row = el('div', 'cf-list-item cf-list-item--multi dl-item'), main = el('div', 'cf-list-main'), meta = el('div', 'cf-list-meta'), actions = el('div', 'cf-list-actions');
+        main.append(el('div', 'cf-list-title', show.title), meta);
+        for (const text of show.meta) meta.appendChild(el('span', null, text));
+        for (const [label, text] of show.lines) if (text) main.appendChild(el('p', 'cf-list-body', label + ': ' + text));
+        const button = (text, onClick) => {
+            const b = el('button', 'btn btn-sm btn-secondary', text);
+            b.type = 'button';
+            b.setAttribute('aria-label', text + ' ' + show.title);
+            b.addEventListener('click', () => onClick(b));
+            actions.appendChild(b);
+        };
+        if (key === 'presets') button('Edit', () => {
+            for (const input of section.querySelectorAll('form [name]')) input.value = e[input.name] || '';
+            section.querySelector('details').open = true;
+            field(section, 'prompt').focus();
+        });
+        button('Remove', async (b) => {
+            if (!await CFDialog.ask('Remove ' + show.title + ' from this list?', 'Remove it')) return;
+            b.disabled = true;
+            const j = await ask('/' + key + '/' + e.id, 'DELETE');
+            say(section, j.error || j.message, j.error ? 'bad' : 'ok');
+            await load();
+            section.querySelector('[data-items]').focus();
+        });
+        row.append(main, actions);
+        return row;
+    }
+
+    async function load() {
+        const all = await ask('');
+        for (const section of sections) {
+            const key = section.dataset.list, empty = section.querySelector('[data-empty]'), text = empty.querySelector('[data-none]');
+            if (all.error) { empty.hidden = false; text.textContent = 'Could not load this list. Refresh to try again.'; continue; }
+            section.querySelector('[data-items]').replaceChildren(...all[key].map((e) => item(section, key, e)));
+            empty.hidden = all[key].length > 0;
+            text.textContent = text.dataset.none;
+        }
+    }
+
+    for (const section of sections) {
+        const form = section.querySelector('form'), key = section.dataset.list;
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const body = {}, submit = form.querySelector('[type="submit"]');
+            for (const input of form.querySelectorAll('[name]')) body[input.name] = input.value;
+            submit.disabled = true;
+            say(section, 'Saving', 'busy');
+            const j = await ask('/' + key, 'POST', body);
+            submit.disabled = false;
+            say(section, j.error || j.message, j.error ? 'bad' : 'ok');
+            if (j.error) return;
+            form.reset();
+            songOrArtist(section);
+            await load();
+        });
+        if (field(section, 'type')) field(section, 'type').addEventListener('change', () => songOrArtist(section));
+    }
+    load();
+})();
+</script>

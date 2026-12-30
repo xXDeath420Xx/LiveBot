@@ -62,6 +62,19 @@ export async function getStreamEndDefaults(guildId) {
 }
 
 /**
+ * What a streamer added from the dashboard gets: the switches of the form that showed them (`stream_end_shown`,
+ * partials/manage/add-streamer.ejs), else this server's default ("Add a platform" in the edit window asks nothing).
+ */
+export async function streamEndForNew(guildId, body = {}) {
+    if (!body.stream_end_shown && !body.edit_on_end && !body.keep_summary) {
+        const { edit_on_end, delete_on_end } = await getStreamEndDefaults(guildId);
+        return { edit_on_end, delete_on_end: edit_on_end ? 1 : delete_on_end };
+    }
+    // Edit wins over delete and keep, matching the precedence in core/stream-manager.js.
+    return { edit_on_end: body.edit_on_end ? 1 : 0, delete_on_end: body.edit_on_end || !body.keep_summary ? 1 : 0 };
+}
+
+/**
  * Persist the guild defaults. Returns the stored values.
  * Writes the pair together so the two toggles can never disagree with what the
  * UI showed.

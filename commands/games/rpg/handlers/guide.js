@@ -22,7 +22,7 @@ const HELP_PAGES = {
             .addFields(
                 {
                     name: '1️⃣ Create a Character',
-                    value: '```\n/rpg character create name:Thorin class:fighter species:dwarf background:soldier\n```',
+                    value: '```\n/rpg character create Thorin fighter dwarf background:soldier\n```\nThen choose how to set your ability scores.',
                     inline: false
                 },
                 {
@@ -76,21 +76,21 @@ const HELP_PAGES = {
         embed: () => new EmbedBuilder()
             .setColor(0x5865F2)
             .setTitle('🎲 Stat Rolling Methods')
-            .setDescription('Three ways to generate your ability scores!')
+            .setDescription('`/rpg character create` asks which of these three ways you want. A character made before this existed can use `/rpg character rollstats` once.')
             .addFields(
                 {
                     name: '🎯 Option 1: Roll for Stats (Classic)',
-                    value: '```\n/rpg statroll roll\n```\nRolls 4d6, drops the lowest die, 6 times.\n> Roll 1: [6, 5, 4, 2] → 6+5+4 = **15** (dropped 2)',
+                    value: 'Rolls 4d6, drops the lowest die, 6 times.\n> Roll 1: [6, 5, 4, 2] → 6+5+4 = **15** (dropped 2)\n`/rpg statroll roll` is a practice roll.',
                     inline: false
                 },
                 {
                     name: '📊 Option 2: Standard Array',
-                    value: '```\n/rpg statroll standard\n```\nUse the balanced array: **15, 14, 13, 12, 10, 8**',
+                    value: 'Use the balanced array: **15, 14, 13, 12, 10, 8**',
                     inline: false
                 },
                 {
                     name: '🛠️ Option 3: Point Buy',
-                    value: '```\n/rpg statroll pointbuy\n```\nBuild your stats with 27 points. All stats start at 8.',
+                    value: 'Build your stats with 27 points. All stats start at 8.',
                     inline: false
                 }
             )

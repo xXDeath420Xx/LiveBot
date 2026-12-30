@@ -1,8 +1,8 @@
 import { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getConfig as getFeatureConfig } from '../../core/feature-config.js';
+import { currentFreeGames } from '../../core/free-games-manager.js';
 
 /*
  * GamerPower was removed from this command along with its scraper. Its links are
@@ -22,25 +22,6 @@ const STORE_LABELS = {
     gog: 'GOG',
     prime: 'Prime Gaming',
 };
-
-/**
- * Free offers the bot is currently tracking, newest first.
- * Reads the same rows the notifier announces from, so /deals free and the alert channel can
- * never disagree about what is free right now.
- */
-async function currentlyFree(limit = 12) {
-    const [rows] = await pool.execute(
-        `SELECT title, store, url, org_price_usd, until_date, kind
-           FROM free_games_products
-          WHERE is_active = 1
-            AND store IN (?, ?, ?, ?)
-            AND (until_date IS NULL OR until_date > NOW())
-       ORDER BY created_at DESC
-          LIMIT ${Number(limit)}`,
-        TRACKED_STORES
-    );
-    return rows;
-}
 
 const ITAD_KEY = process.env.ITAD_API_KEY || '';
 // The Game Deals page's "Price region" (core/feature-config-spec.js deals.region): IsThereAnyDeal prices
@@ -128,7 +109,7 @@ async function handleSearch(interaction) {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(gameIds),
             }).then(r => r.json()).catch(() => []),
-            currentlyFree(40).catch(() => []),
+            currentFreeGames(40).catch(() => []),
         ]);
 
         // Build price map
@@ -379,7 +360,7 @@ async function handleFree(interaction) {
         // Our own tracked storefront offers, plus ITAD's 100%-off listings.
         const [itadFree, tracked] = await Promise.all([
             fetch(`https://api.isthereanydeal.com/deals/v2?key=${ITAD_KEY}&limit=10&filter=N4IgLgngDgpgTgSwPYBcoHcAOYC2YA2AxgBYIgA0IANjAhAC4wXECMTLADAEwPMBsAdh4BmAUIDMYgBwBOSQFYALKICsTKerZA`).then(r => r.json()).catch(() => ({})),
-            currentlyFree(24).catch(() => []),
+            currentFreeGames(24).catch(() => []),
         ]);
 
         const embed = new EmbedBuilder()
@@ -422,7 +403,7 @@ async function handleFree(interaction) {
             new ButtonBuilder().setLabel('Epic Free Games').setURL('https://store.epicgames.com/en-US/free-games').setStyle(ButtonStyle.Link),
             new ButtonBuilder().setLabel('Prime Gaming').setURL('https://gaming.amazon.com/home').setStyle(ButtonStyle.Link),
             new ButtonBuilder().setLabel('GOG Giveaway').setURL('https://www.gog.com/en/partner/free_games').setStyle(ButtonStyle.Link),
-            new ButtonBuilder().setLabel('IsThereAnyDeal').setURL('https://isthereanydeal.com/specials/#/filter:&giveaway').setStyle(ButtonStyle.Link),
+            new ButtonBuilder().setLabel('IsThereAnyDeal').setURL('https://isthereanydeal.com/giveaways/').setStyle(ButtonStyle.Link),
         );
 
         await interaction.editReply({ embeds: [embed], components: [buttons] });
@@ -475,7 +456,7 @@ async function handleTop(interaction) {
         embed.setFooter({ text: `Data from IsThereAnyDeal • ${region} prices` });
 
         const buttons = new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setLabel('Browse All Deals').setURL('https://isthereanydeal.com/specials/#/').setStyle(ButtonStyle.Link),
+            new ButtonBuilder().setLabel('Browse All Deals').setURL('https://isthereanydeal.com/deals/').setStyle(ButtonStyle.Link),
         );
 
         await interaction.editReply({ embeds: [embed], components: [buttons] });

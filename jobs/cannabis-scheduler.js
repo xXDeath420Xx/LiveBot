@@ -18,6 +18,7 @@ import logger from '../utils/logger.js';
 import { getCannabisSettings } from '../core/cannabis-settings.js';
 import { themeColor } from '../core/guild-theme.js';
 import { keepRowsWithFeatureOn, splitRowsByFeatureState } from '../core/opt-in-features.js';
+import { channelIn, noteNoChannel } from '../utils/guild-channel.js';
 
 const TURN_CHECK_MS = 10_000;
 const LEADERBOARD_MS = 10 * 60_000;
@@ -40,9 +41,9 @@ function clientFor(guildId) {
     return c?.guilds?.cache?.has(guildId) ? c : null;
 }
 
-async function sendTo(client, channelId, payload) {
-    const channel = client.channels.cache.get(channelId) || await client.channels.fetch(channelId).catch(() => null);
-    if (!channel?.isTextBased?.()) return null;
+async function sendTo(client, guildId, channelId, payload) {
+    const channel = await channelIn(client, guildId, channelId);
+    if (!channel?.isTextBased?.()) { noteNoChannel(guildId, channelId, 'a line about a smoke circle'); return null; }
     return channel.send(payload).catch(err => {
         logger.warn(`[Cannabis] Could not post in ${channelId}: ${err.message}`);
         return null;
@@ -119,7 +120,7 @@ async function advanceTurn(circle) {
         );
         idle.delete(id);
         if (res.affectedRows && client) {
-            await sendTo(client, circle.channel_id, { content: 'Nobody has puffed for a whole round, so the smoke circle has ended. Start a new one with `/smokecircle`.' });
+            await sendTo(client, circle.guild_id, circle.channel_id, { content: 'Nobody has puffed for a whole round, so the smoke circle has ended. Start a new one with `/smokecircle`.' });
         }
         return;
     }
@@ -141,7 +142,7 @@ async function advanceTurn(circle) {
     idle.set(id, { puffs, misses, turn: nextTurn });
 
     if (client) {
-        await sendTo(client, circle.channel_id, {
+        await sendTo(client, circle.guild_id, circle.channel_id, {
             content: `<@${holder}> held on to it for too long, so it passes to <@${next}>. You have ${settings.circleTurnSeconds} seconds to \`/puff\` or \`/pass\`.`,
             allowedMentions: { users: [next] },
         });
@@ -177,8 +178,8 @@ async function findBoard(client, channel) {
 export async function refreshLeaderboard(guildId, channelId) {
     const client = clientFor(guildId);
     if (!client) return 'no-client';
-    const channel = client.channels.cache.get(channelId) || await client.channels.fetch(channelId).catch(() => null);
-    if (!channel?.isTextBased?.() || channel.guildId !== guildId) return 'no-channel';
+    const channel = await channelIn(client, guildId, channelId);
+    if (!channel?.isTextBased?.()) { noteNoChannel(guildId, channelId, 'the toke leaderboard'); return 'no-channel'; }
 
     const text = await leaderboardText(guildId);
     const description = text || 'No tokes recorded in this server yet. Be the first with `/cannabis toke`.';

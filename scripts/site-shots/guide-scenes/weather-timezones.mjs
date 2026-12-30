@@ -32,7 +32,7 @@ export default async function ({ manage, discord, ctx, demo }) {
     });
 
     manage('weather-timezones-page', 'weather', {
-        weatherConfig: { enabled: 1, check_interval: 60 },
+        weatherConfig: { enabled: 1 },
         weatherStats: { totalUsers: 14, activeAlerts: 9, alertsSent: 27 },
     }, {
         alt: 'The Weather page: weather alerts switched on, how alerts are sent, and the commands members use to save their ZIP code.',

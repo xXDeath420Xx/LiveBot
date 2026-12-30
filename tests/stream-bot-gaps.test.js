@@ -199,7 +199,7 @@ test('Kick: title and category need channel:write, delete a message, read stream
     const K = (p) => `https://api.kick.com/public/v1${p}`;
     const fetchImpl = fakeFetch({
         [`PATCH ${K('/channels')}`]: () => ({ status: 204 }),
-        [`GET ${K('/categories')}`]: () => ({ status: 200, body: { data: [{ id: 15, name: 'Just Chatting' }] } }),
+        'GET https://api.kick.com/public/v2/categories': () => ({ status: 200, body: { data: [{ id: 15, name: 'Just Chatting', tags: [] }] } }),
         [`DELETE ${K('/chat/0b6c1d6e-0000-4000-8000-000000000001')}`]: () => ({ status: 204 }),
         [`GET ${K('/channels')}`]: () => ({ status: 200, body: { data: [{ stream_title: 'Hi', category: { name: 'Slots' }, stream: { is_live: true, viewer_count: 12, start_time: '2026-11-19T10:00:00Z' } }] } }),
     });
@@ -450,19 +450,19 @@ test('the grant asks for chat moderation and shoutouts, never analytics or user 
     // user:read:follows is asked for since 2026-11-23 (owner lifted the ban; core/stream-bot/scope-plan.js).
     assert.equal(STREAM_BOT_SCOPES.some((s) => /^analytics:|revenue|payout|subscriptions:read|user:read:subscriptions/.test(s)), false);
     const old = 'bits:read channel:edit:commercial channel:manage:broadcast channel:manage:polls channel:manage:predictions channel:manage:raids channel:manage:redemptions channel:read:ads channel:read:hype_train channel:read:redemptions channel:read:subscriptions clips:edit moderator:manage:announcements moderator:read:followers user:bot user:read:chat'.split(' ');
-    assert.deepEqual(reapproveNeeded(old), ['Clear chat, Delete messages', 'Shoutouts', 'Twitch blocked terms from imported banned words', 'Watch time for viewers who do not chat', 'Send chat messages as you', 'Time out and ban from the chat dock',
+    assert.deepEqual(reapproveNeeded(old), ['Clear chat, Delete messages', 'Shoutouts', 'Add words to your Twitch blocked terms', 'Watch time for viewers who do not chat', 'Send chat messages as you', 'Time out, ban and unban viewers',
         // Wave 2 group A (2026-11-20, core/stream-bot/control).
         'Ban, timeout and unban triggers', 'Moderator added or removed trigger', 'AutoMod held a message trigger', 'Suspicious user trigger', 'Change chat modes',
         'Add or remove VIPs', 'Add or remove moderators', 'Shield mode', 'Warn viewers', 'Creator goal triggers', 'Snooze ads',
         // Wave 3 (2026-11-21, core/stream-bot/extras).
         'Charity campaign triggers', 'Whisper received trigger',
         // Highlights (2026-11-21, core/highlights: Create Clip From VOD needs channel:manage:clips).
-        'Clips from past streams (Highlights)',
+        'Clips from past streams (Highlights), and downloading your clips',
         // Wave A (2026-11-23, core/stream-bot/channel-basics).
         'Edit your stream schedule', 'Send whispers from automations', 'Your own bot account posts with the bot badge',
         // 2026-11-23 scope plan (core/stream-bot/scope-plan.js); moderators + vips share one label.
         'Following list and follow-back check', 'Unban requests in Studio Web', 'Full moderation history from Twitch', 'AutoMod level changes (Lockdown)',
-        'Mark or clear suspicious users', 'Suggest your Twitch editors as Studio Web editors']);
+        'Mark or clear suspicious users (nothing uses it yet)', 'Suggest your Twitch editors as Studio Web editors']);
     assert.ok(STREAM_BOT_SCOPES.includes('moderator:read:chatters'), 'H-747: the chatters list counts watch time for viewers who do not chat');
     assert.ok(STREAM_BOT_SCOPES.includes('moderator:manage:blocked_terms'), 'H-763: the Import page can add banned words to Twitch blocked terms');
     assert.deepEqual(reapproveNeeded(STREAM_BOT_SCOPES), []);

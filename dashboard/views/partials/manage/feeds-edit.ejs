@@ -2,7 +2,8 @@
   The edit panel under one feed on the Social feeds page (partials/manage/feeds.ejs): channel, custom
   message, ping role and the filters that feed type has. Saved by the page script with
   PATCH /api/guilds/:guildId/feeds/:kind/:id (dashboard/routes/api/features/feeds.js); the controls
-  carry data-f (the API field) instead of a form name. Locals: kind ('reddit', 'youtube', 'twitter', 'bluesky' or 'rss'), feed,
+  carry data-f (the API field) instead of a form name. Under them what gets posted, drawn with the panel as it stands (kit/_post-preview).
+  Locals: kind ('reddit', 'youtube', 'twitter', 'bluesky' or 'rss'), feed,
   channels (the Post-to targets: { id, label } with threads as "#channel › thread"), roles, pingWarning (text or null).
 %>
 <%
@@ -17,14 +18,6 @@ const _vars = {
     bluesky: '{handle}, {name} and {url}',
     rss: '{feed}, {title}, {author} and {url}',
     fortnite: '',
-}[kind];
-const _source = {
-    reddit: 'r/' + (_feed.subreddit || 'subreddit'),
-    youtube: _feed.channel_name || 'The channel',
-    twitter: _feed.twitter_username || 'username',
-    bluesky: _feed.bluesky_handle || 'name.bsky.social',
-    rss: _feed.feed_title || (String(_feed.feed_url || '').replace(/^https?:\/\//, '').split('/')[0]) || 'The feed',
-    fortnite: 'Fortnite',
 }[kind];
 const _varList = {
     reddit: 'subreddit,title,author,flair,url',
@@ -41,7 +34,7 @@ const _placeholder = {
     rss: 'New on {feed}: {title}',
 }[kind];
 %>
-<div class="fd-edit" data-fd-source="<%= _source %>">
+<div class="fd-edit">
     <div class="cf-fields">
         <div class="cf-field">
             <label class="fd-ctl"><span>Post to</span>
@@ -71,6 +64,15 @@ const _placeholder = {
         </label>
         <span class="cf-field-hint">Sent above the post. You can use <%= _vars %>. <%= kind === 'youtube' ? 'Leave blank for the standard line.' : 'Leave blank to post the card on its own.' %></span>
     </div>
+    <% } %>
+    <% if (kind === 'fortnite') { %>
+    <fieldset class="fd-group">
+        <legend>Post these</legend>
+        <div class="cf-check-grid">
+            <% Object.entries(sources || {}).forEach(function (s) { %><label class="cf-choice"><input type="checkbox" data-f="source_<%= s[0] %>"<% if (String(_feed.sources || '').includes('"' + s[0] + '"')) { %> checked<% } %>><span><%= s[1] %></span></label>
+            <% }); %>
+        </div>
+    </fieldset>
     <% } %>
     <% if (kind === 'reddit' || kind === 'rss') { %>
     <div class="cf-fields">
@@ -123,10 +125,7 @@ const _placeholder = {
         </div>
     </fieldset>
     <% } %>
-    <div class="fd-preview">
-        <span class="fd-preview-label">Preview</span>
-        <div class="cf-mp-frame"><div data-fd-preview></div></div>
-    </div>
+    <%- include('../kit/_post-preview', { guild, pp: { feature: 'feed-' + kind, id: _feed.id, form: '.fd-edit', open: true, plain: true, scripts: false } }) %>
     <div class="fd-edit-foot">
         <button type="button" class="btn btn-sm btn-primary" data-fd-act="save">Save</button>
         <button type="button" class="btn btn-sm btn-secondary" data-fd-act="cancel">Cancel</button>

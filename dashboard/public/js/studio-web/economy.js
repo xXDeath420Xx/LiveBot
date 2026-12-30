@@ -13,7 +13,6 @@
     var opt = function (value, label) { var o = S.el('option', null, label); o.value = value; return o; };
     var REWARD = { badge: 'A badge', item: 'A store item (into the inventory)', points: 'Bonus points' };
     var BASIS = { watch: 'Hours watched', points: 'Points', grant: 'Given by hand only' };
-    var DELIVERY = { now: 'At once (runs its automation)', inventory: 'Into the inventory (!use later)', manual: 'By hand (waits for you)' };
 
     function field(labelText, input) { var l = S.el('label', 'eco-field'); l.appendChild(S.el('span', null, labelText)); l.appendChild(input); return l; }
     function num(value, min, max, step) { var i = document.createElement('input'); i.type = 'number'; i.min = min; i.max = max; i.step = step || 1; i.value = value; return i; }
@@ -166,7 +165,7 @@
         };
     }
 
-    // ── right now, store items, deliveries, grants ──
+    // ── right now, deliveries, grants ──
     function line(label, value, actions) {
         var row = S.el('div', 'cf-row eco-list-row');
         var t = S.el('div', 'cf-row-text');
@@ -218,20 +217,6 @@
         (data.passTop || []).forEach(function (t) { top.appendChild(S.el('li', null, t.name + ': ' + S.num(t.xp) + ' XP')); });
         if (!(data.passTop || []).length) top.appendChild(S.el('li', 'sw-muted', 'Nobody yet.'));
     }
-    function drawItems() {
-        var box = $('eco-items');
-        box.textContent = '';
-        if (!data.items.length) { box.appendChild(S.el('p', 'eco-pad eco-help', data.status.tablesReady ? 'Your store has no items yet.' : 'Available after the next CertiFried update.')); return; }
-        data.items.forEach(function (it) {
-            var sel = document.createElement('select'); sel.setAttribute('aria-label', 'Delivery of ' + it.name);
-            data.delivery.forEach(function (d) { sel.appendChild(opt(d, DELIVERY[d] || d)); });
-            sel.value = it.delivery;
-            var to = num(it.restockTo == null ? '' : it.restockTo, 1, 1000000, 1); to.setAttribute('aria-label', 'Refill to'); to.placeholder = 'refill to';
-            var hrs = num(it.restockHours == null ? '' : it.restockHours, 1, 720, 1); hrs.setAttribute('aria-label', 'Every how many hours'); hrs.placeholder = 'every h';
-            var save = button('Save', null, function () { act('PUT', '/stream/bot/api/economy/items/' + it.id, { delivery: sel.value, restockTo: to.value, restockHours: hrs.value }, 'eco-save-status'); });
-            box.appendChild(line(it.name, S.num(it.cost) + ' ' + data.currency + (it.stock == null ? ', no stock limit' : ', ' + S.num(it.stock) + ' in stock') + (it.enabled ? '' : ' · switched off'), [sel, field('Refill to', to), field('every (hours)', hrs), save]));
-        });
-    }
     function drawDeliveries() {
         var box = $('eco-deliveries');
         box.textContent = '';
@@ -270,7 +255,7 @@
             if (first || mode === 'full') fill();
             else if (keep) data.settings = keep;   // the form keeps what you are editing
             if (!$('eco-now').contains(document.activeElement)) drawNow();
-            if (mode !== 'tick') { drawItems(); drawDeliveries(); drawGrants(); drawCommands(); }
+            if (mode !== 'tick') { drawDeliveries(); drawGrants(); drawCommands(); }
         });
     }
 

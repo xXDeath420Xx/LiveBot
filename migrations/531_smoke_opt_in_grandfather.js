@@ -10,7 +10,7 @@
  *                     servers that set a cannabis command up: a guild_command_restrictions row with allowed = 1 for one of
  *                     CANNABIS_COMMANDS (owner ruling 2026-12-10: a server that set it up is a current user). Only where
  *                     the stored config has no `enabled` key or a null one. Other stored settings are kept (JSON_SET).
- *                     'join' is not a cannabis activity: 1000000000090693544's custom !join was shadowed by the smoke circle.
+ *                     'join' is not a cannabis activity: one server's custom !join was shadowed by the smoke circle.
  *   guild_scoped_commands  main-bot servers (no guild_bot_mapping row) where cannabis or grow ends up on and that have no
  *                     row get one with command_names '[]' (the switch alone decides cannabis/grow; '[]' adds nothing else).
  *                     The old code reads '[]' as "nothing", so this is safe before the new code lands. A row the bot owner

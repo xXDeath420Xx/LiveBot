@@ -12,7 +12,7 @@
  * usually a crash recovery from a prior version, or a desync we couldn't
  * resolve. Better to clear it than leave players staring at a frozen lobby.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { adminForceEndGame } from '../core/cah-manager.js';
@@ -81,12 +81,12 @@ export function startCahCleanup() {
     if (purgeTask && watchdogTask) return { purgeTask, watchdogTask };
     // Daily at 04:00 UTC — purge terminal games past retention
     if (!purgeTask) {
-        purgeTask = cron.schedule('0 4 * * *', runCleanup, { timezone: 'UTC' });
+        purgeTask = cron.schedule('0 4 * * *', runCleanup, { name: 'cah-cleanup', timezone: 'UTC' });
         logger.info(`[cah-cleanup] purge job scheduled daily at 04:00 UTC (${RETENTION_DAYS}d retention)`);
     }
     // Every 5 minutes — find and abandon stuck games
     if (!watchdogTask) {
-        watchdogTask = cron.schedule('*/5 * * * *', runStuckWatchdog, { timezone: 'UTC' });
+        watchdogTask = cron.schedule('*/5 * * * *', runStuckWatchdog, { name: 'cah-stuck-games', timezone: 'UTC' });
         logger.info(`[cah-cleanup] stuck-game watchdog scheduled every 5min (${STUCK_MINUTES}min active threshold, ${LOBBY_IDLE_HOURS}h lobby threshold)`);
     }
     return { purgeTask, watchdogTask };

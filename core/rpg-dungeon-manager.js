@@ -8,6 +8,8 @@ import logger from '../utils/logger.js';
 import { RPGDiceEngine } from './rpg-dice-engine.js';
 import { resolveEncounter } from './rpg-auto-combat.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
+import { recordKills } from './rpg-quest-goals.js';
+import { payOut } from './rpg-character-manager.js';
 
 /**
  * Record stats for a resolved dungeon encounter (player is side 'a' in every
@@ -205,7 +207,7 @@ class RPGDungeonManager {
      */
     static async getCurrentRoom(runId) {
         const [runs] = await pool.execute(
-            `SELECT dr.*, d.dungeon_name
+            `SELECT dr.*, d.dungeon_name, d.reward_exp_base, d.reward_gold_base
              FROM dnd_dungeon_runs dr
              JOIN dnd_dungeons d ON dr.dungeon_id = d.dungeon_id
              WHERE dr.run_id = ?`,
@@ -239,114 +241,53 @@ class RPGDungeonManager {
     }
 
     /**
-     * Complete current room and advance
+     * Clear the current room and go on to the next one, or end the run in the last one and pay it. What was found in the room, the way on
+     * and the pay for the whole run are written together: when the database gives up in the middle, the room is still there to be cleared.
      * @param {number} runId - Run ID
-     * @param {object} result - Room completion result
+     * @param {{ xp?: number, gold?: number, items?: Array<[number, number]>, health?: number }} result - what the room gave, and the
+     *        health the character has left
      * @returns {object} Next room or completion
      */
-    static async completeRoom(runId, result = {}) {
-        const { run, room } = await this.getCurrentRoom(runId);
-
-        // Update run stats
-        const xpGained = result.xp || 0;
-        const goldGained = result.gold || 0;
-
-        await pool.execute(
-            `UPDATE dnd_dungeon_runs
-             SET total_exp = COALESCE(total_exp, 0) + ?,
-                 total_gold = COALESCE(total_gold, 0) + ?,
-                 rooms_cleared = COALESCE(rooms_cleared, 0) + 1
-             WHERE run_id = ?`,
-            [xpGained, goldGained, runId]
-        );
-
-        // Get total rooms
-        const [totalRooms] = await pool.execute(
+    static async completeRoom(runId, { xp = 0, gold = 0, items = [], health = null } = {}) {
+        const { run } = await this.getCurrentRoom(runId);
+        const [[{ count: rooms }]] = await pool.execute(
             'SELECT COUNT(*) as count FROM dnd_dungeon_rooms WHERE dungeon_id = ?',
             [run.dungeon_id]
         );
+        const last = run.current_room >= rooms;
 
-        const isLastRoom = run.current_room >= totalRooms[0].count;
+        // XP and gold add up from room to room and are paid at the end
+        const found = { exp: (run.total_exp || 0) + xp, gold: (run.total_gold || 0) + gold };
+        const { xpMult, goldMult } = DIFFICULTY_MODIFIERS[run.difficulty] || DIFFICULTY_MODIFIERS.normal;
+        const reward = last && {
+            exp: Math.floor(found.exp * xpMult) + (run.reward_exp_base || 100),
+            gold: Math.floor(found.gold * goldMult) + (run.reward_gold_base || 0)
+        };
 
-        if (isLastRoom) {
-            // Complete the dungeon
-            return this.completeRun(runId);
-        }
+        await payOut(run.character_id, async (db) => {
+            // Whoever moves the run on from this room has cleared it
+            const [moved] = await db.execute(
+                `UPDATE dnd_dungeon_runs
+                 SET total_exp = ?, total_gold = ?, rooms_cleared = COALESCE(rooms_cleared, 0) + 1,
+                     ${last ? "status = 'completed', ended_at = NOW()" : 'current_room = current_room + 1'}
+                 WHERE run_id = ? AND current_room = ? AND status = 'active'`,
+                [(reward || found).exp, (reward || found).gold, runId, run.current_room]
+            );
+            if (!moved.affectedRows) throw new Error('You have cleared this room already.');
+            if (health !== null) await db.execute('UPDATE dnd_characters SET health = ? WHERE character_id = ?', [health, run.character_id]);
+            return { items, ...reward };
+        });
+        if (!last) return this.getCurrentRoom(runId);
 
-        // Advance to next room
-        await pool.execute(
-            'UPDATE dnd_dungeon_runs SET current_room = current_room + 1 WHERE run_id = ?',
-            [runId]
-        );
-
-        return this.getCurrentRoom(runId);
-    }
-
-    /**
-     * Complete a dungeon run
-     * @param {number} runId - Run ID
-     * @returns {object} Completion rewards
-     */
-    static async completeRun(runId) {
-        const [runs] = await pool.execute(
-            `SELECT dr.*, d.reward_exp_base, d.reward_gold_base, d.dungeon_name
-             FROM dnd_dungeon_runs dr
-             JOIN dnd_dungeons d ON dr.dungeon_id = d.dungeon_id
-             WHERE dr.run_id = ?`,
-            [runId]
-        );
-
-        if (runs.length === 0) {
-            throw new Error('Run not found');
-        }
-
-        const run = runs[0];
-        const diffMod = DIFFICULTY_MODIFIERS[run.difficulty] || DIFFICULTY_MODIFIERS.normal;
-
-        // Calculate final rewards
-        const totalXP = Math.floor((run.total_exp || 0) * diffMod.xpMult);
-        const totalGold = Math.floor((run.total_gold || 0) * diffMod.goldMult);
-        const completionBonus = run.reward_exp_base || 100;
-        const completionGold = run.reward_gold_base || 0;
-
-        // Update run status
-        await pool.execute(
-            `UPDATE dnd_dungeon_runs
-             SET status = 'completed',
-                 ended_at = NOW(),
-                 total_exp = ?,
-                 total_gold = ?
-             WHERE run_id = ?`,
-            [totalXP + completionBonus, totalGold + completionGold, runId]
-        );
-
-        logger.info('[Dungeon] Completed run', { runId, totalXP, totalGold });
-
-        // dungeons_completed for the solo runner, or every member of the party
-        try {
-            let runners = [];
-            if (run.character_id) {
-                runners = [run.character_id];
-            } else if (run.party_id) {
-                const [members] = await pool.execute(
-                    'SELECT character_id FROM dnd_characters WHERE party_id = ?',
-                    [run.party_id]
-                );
-                runners = members.map(m => m.character_id);
-            }
-            for (const cid of runners) RPGLeaderboardManager.trackStat(cid, 'dungeons_completed', 1);
-        } catch (err) {
-            logger.error('[Dungeon] Completion stat tracking failed', { runId, error: err.message });
-        }
-
+        logger.info('[Dungeon] Completed run', { runId, xp: reward.exp, gold: reward.gold });
+        RPGLeaderboardManager.trackStat(run.character_id, 'dungeons_completed', 1);
         return {
             completed: true,
             dungeon_name: run.dungeon_name,
             difficulty: run.difficulty,
             rooms_cleared: Number(run.rooms_cleared || 0) + 1,
-            total_xp: totalXP + completionBonus,
-            total_gold: totalGold + completionGold,
-            time_taken: run.ended_at ? Math.floor((new Date(run.ended_at) - new Date(run.started_at)) / 1000) : null
+            total_xp: reward.exp,
+            total_gold: reward.gold
         };
     }
 
@@ -589,6 +530,7 @@ class RPGDungeonManager {
 
         // Kills / bosses / damage / crits count whether or not the room was won
         trackEncounterStats(character.character_id, enemies, outcome);
+        const quests = await recordKills(character.character_id, enemies.filter((_, i) => outcome.log?.[i]?.defeated).map((e) => e.name));
 
         if (outcome.victory) {
             // Roll room loot (gold + items) on top of the enemy xp/gold.
@@ -596,17 +538,9 @@ class RPGDungeonManager {
             const xpGained = outcome.xpEarned;
             const goldGained = outcome.goldEarned + (loot.gold || 0);
 
-            // Persist the character's surviving HP.
-            await pool.execute(
-                'UPDATE dnd_characters SET health = ? WHERE character_id = ?',
-                [Math.max(0, outcome.playerHp), character.character_id]
-            );
-
-            // Grant the rolled loot items into the character's inventory.
-            const lootGrant = await this.grantLoot(character.character_id, loot, characterManager);
-
-            // Advance the run (folds xp/gold into totals; completes on last room).
-            const advance = await this.completeRoom(runId, { xp: xpGained, gold: goldGained });
+            // Advance the run with the loot and the HP that are left (folds xp/gold into totals; completes and pays on the last room).
+            const lootGrant = await this.lootItems(loot);
+            const advance = await this.completeRoom(runId, { xp: xpGained, gold: goldGained, items: lootGrant.items, health: Math.max(0, outcome.playerHp) });
 
             return {
                 combat: true,
@@ -620,6 +554,7 @@ class RPGDungeonManager {
                 xpGained,
                 goldGained,
                 advance,
+                quests,
             };
         }
 
@@ -641,6 +576,7 @@ class RPGDungeonManager {
             outcome,
             xpGained: 0,
             goldGained: 0,
+            quests,
         };
     }
 
@@ -762,19 +698,17 @@ class RPGDungeonManager {
     }
 
     /**
-     * Grant a loot object's items into a character's inventory, resolving each
-     * loot reference to a real dnd_items row. Loot refs are authored data and are
+     * The items of a loot object, resolving each loot reference to a real dnd_items row. Loot refs are authored data and are
      * messy: most are exact item names ("Iron Sword"), some are slugs
      * ("shortsword_1", "potion_healing"). We match on a normalized name (alnum,
      * trailing digits stripped) plus a small alias map for semantic slugs.
-     * Resolved items are added via characterManager.addItem (same path the shop
-     * uses); unresolved refs are reported (shown in the embed) but not granted.
-     * @returns {Promise<{granted:string[], unresolved:string[]}>}
+     * completeRoom() puts them into the bag; unresolved refs are reported (shown in the embed) but not granted.
+     * @returns {Promise<{granted:string[], unresolved:string[], items:Array<[number, number]>}>}
      */
-    static async grantLoot(characterId, loot, characterManager) {
-        const out = { granted: [], unresolved: [] };
+    static async lootItems(loot) {
+        const out = { granted: [], unresolved: [], items: [] };
         const items = (loot && loot.items) || [];
-        if (!items.length || !characterManager?.addItem) return out;
+        if (!items.length) return out;
 
         const [catalog] = await pool.execute('SELECT item_id, item_name FROM dnd_items');
         const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '').replace(/\d+$/, '');
@@ -789,12 +723,8 @@ class RPGDungeonManager {
             if (ALIASES[key]) key = ALIASES[key];
             const hit = byNorm.get(key);
             if (!hit) { out.unresolved.push(name); continue; }
-            try {
-                await characterManager.addItem(characterId, hit.item_id, 1);
-                out.granted.push(hit.item_name);
-            } catch {
-                out.unresolved.push(name);
-            }
+            out.items.push([hit.item_id, 1]);
+            out.granted.push(hit.item_name);
         }
         return out;
     }

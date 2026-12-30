@@ -3,7 +3,8 @@
  */
 import { SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
-import { postRecapIfDue } from '../../core/weekly-recap-manager.js';
+import { postRecapIfDue, nextRecap } from '../../core/weekly-recap-manager.js';
+import { RECAP_DAYS } from '../../core/recap-schedule.js';
 
 const data = new SlashCommandBuilder()
     .setName('weekly-recap')
@@ -17,7 +18,7 @@ const data = new SlashCommandBuilder()
             .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
         .addIntegerOption(o => o.setName('day').setDescription('Day of week (0=Sun ... 6=Sat; default 1=Mon)')
             .setMinValue(0).setMaxValue(6))
-        .addIntegerOption(o => o.setName('hour').setDescription('Hour UTC (0-23; default 9)')
+        .addIntegerOption(o => o.setName('hour').setDescription('Hour in the server\'s timezone (0-23; default 9)')
             .setMinValue(0).setMaxValue(23)))
     .addSubcommand(sub => sub
         .setName('disable')
@@ -45,11 +46,11 @@ async function execute(interaction) {
              VALUES (?, ?, 1, ?, ?, ?)
              ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id), enabled = 1,
                                      day_of_week = VALUES(day_of_week), hour = VALUES(hour),
-                                     created_by = VALUES(created_by)`,
+                                     created_by = VALUES(created_by), last_posted_at = NULL`,
             [guildId, channel.id, day, hour, interaction.user.id]);
-        const dayName = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][day];
+        const next = await nextRecap(guildId, { day_of_week: day, hour });
         return interaction.reply({
-            content: `✓ Weekly recap enabled in ${channel}. First post: next ${dayName} at ${String(hour).padStart(2, '0')}:00 UTC.`,
+            content: `✓ Weekly recap enabled in ${channel}. First post: ${next.discord}.`,
             ephemeral: true,
         });
     }
@@ -70,14 +71,14 @@ async function execute(interaction) {
             return interaction.reply({ content: 'Not configured. Set up with `/weekly-recap enable channel:#channel`.', ephemeral: true });
         }
         const r = rows[0];
-        const dayName = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][r.day_of_week];
+        const next = await nextRecap(guildId, r);
         const embed = new EmbedBuilder()
             .setColor(r.enabled ? 0x2ECC71 : 0x8A929B)
             .setTitle('Weekly Recap')
             .addFields(
                 { name: 'Status',  value: r.enabled ? 'Enabled' : 'Disabled', inline: true },
                 { name: 'Channel', value: `<#${r.channel_id}>`, inline: true },
-                { name: 'When',    value: `${dayName} ${String(r.hour).padStart(2, '0')}:00 UTC`, inline: true },
+                { name: 'When',    value: `${RECAP_DAYS[r.day_of_week]} ${String(r.hour).padStart(2, '0')}:00${r.enabled ? `, next ${next.discord}` : ''}`, inline: true },
                 { name: 'Last posted', value: r.last_posted_at ? `<t:${Math.floor(new Date(r.last_posted_at).getTime() / 1000)}:R>` : 'Never', inline: true },
             );
         return interaction.reply({ embeds: [embed], ephemeral: true });
@@ -85,11 +86,7 @@ async function execute(interaction) {
 
     if (sub === 'preview') {
         await interaction.deferReply({ ephemeral: true });
-        // Clear last_posted_at so the manager considers it due.
-        await pool.execute(
-            `UPDATE weekly_recap_config SET last_posted_at = NULL WHERE guild_id = ?`,
-            [guildId]);
-        const out = await postRecapIfDue(guildId);
+        const out = await postRecapIfDue(guildId, { now: true });
         if (out.posted) return interaction.editReply({ content: '✓ Preview posted to the configured channel.' });
         return interaction.editReply({ content: `Couldn’t post: ${out.reason || 'unknown'}${out.error ? ` — ${out.error}` : ''}` });
     }

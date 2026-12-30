@@ -177,10 +177,20 @@
             });
         });
     });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-delete-timer]'), function (b) {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-post-timer]'), function (b) {
         b.addEventListener('click', function () {
+            b.disabled = true;
+            setStatus(listStatus, 'Posting', 'busy');
+            call('POST', '/stream/bot/api/timers/' + encodeURIComponent(b.getAttribute('data-post-timer')) + '/post', {}).then(function (r) {
+                b.disabled = false;
+                setStatus(listStatus, r.ok ? r.data.message : errorText(r, 'Not posted. Try again in a minute.'), r.ok ? 'ok' : 'bad');
+            });
+        });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-delete-timer]'), function (b) {
+        b.addEventListener('click', async function () {
             var name = b.getAttribute('data-name') || 'this timer';
-            if (!window.confirm('Delete "' + name + '"? This cannot be undone.')) return;
+            if (!await CFDialog.ask('Delete "' + name + '"?', 'Delete the timer', 'It cannot be brought back.')) return;
             b.disabled = true;
             call('DELETE', '/stream/bot/api/timers/' + encodeURIComponent(b.getAttribute('data-delete-timer'))).then(function (r) {
                 if (r.ok) { window.location.reload(); return; }

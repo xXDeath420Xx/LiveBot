@@ -137,7 +137,7 @@ export const STUDIO_TOOL_ACTIONS = Object.freeze([
             out.cut = s.cut === 'no' ? 'no' : 'yes';
         } },
     { type: 'serial.send', label: 'Send to a serial device', target: 'studio', capability: 'printer', group: 'Studio', phase: 2, execute: noop,
-        fields: [f('device', 'text', 'Device (its name in Studio, Tools tab)'), f('text', 'template', 'Text, or hex bytes such as 01 FF 0A'),
+        fields: [f('device', 'text', 'Device (its name in Studio, Tools tab)'), f('text', 'template', 'Text, or hex bytes such as 01 FF 0A', { fill: 'line' }),
             f('mode', 'select', 'Send as', { options: ['text', 'hex'], default: 'text', rerender: true, optionLabels: { text: 'Text', hex: 'Hex bytes' } }),
             f('ending', 'select', 'Line ending', { options: ['lf', 'crlf', 'cr', 'none'], default: 'lf', showWhen: { mode: ['text'] }, optionLabels: { lf: 'New line (\\n)', crlf: 'Carriage return + new line (\\r\\n)', cr: 'Carriage return (\\r)', none: 'None' } })],
         templates: ['text'],

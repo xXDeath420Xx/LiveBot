@@ -14,12 +14,12 @@
  * Templates that match are offered first and marked; the rest stay available, because a rule is a
  * suggestion and the human clicking the button is the one who decides.
  */
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder,
-         StringSelectMenuBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, StringSelectMenuBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
 import { describeDmError } from './form-dm.js';
+import { modalForm } from './modal-form.js';
 
 /** Discord's embed description cap, which is what a reply body is rendered into. */
 export const REPLY_BODY_LIMIT = 4000;
@@ -137,18 +137,10 @@ export function buildReplyComponents(submissionId, ranked, { alreadyReplied = 0 
  * where it came from, even after the sender edited it.
  */
 export function buildReplyModal(submissionId, prefill, templateId = null) {
-    const input = new TextInputBuilder()
-        .setCustomId('body')
-        .setLabel('Your reply')
-        .setStyle(TextInputStyle.Paragraph)
-        .setRequired(true)
-        .setMaxLength(4000)
-        .setPlaceholder('Sent to them as a DM from the bot.');
-    if (prefill) input.setValue(String(prefill).slice(0, 4000));
-    return new ModalBuilder()
-        .setCustomId(`formrep_m_${submissionId}${templateId ? `_${templateId}` : ''}`)
-        .setTitle('Reply to this applicant')
-        .addComponents(new ActionRowBuilder().addComponents(input));
+    return modalForm(`formrep_m_${submissionId}${templateId ? `_${templateId}` : ''}`, 'Reply to this applicant', [
+        { id: 'body', label: 'Your reply', help: 'The bot sends it to them as a direct message.', type: 'paragraph',
+            value: prefill ? String(prefill).slice(0, 4000) : null, max: 4000 },
+    ]);
 }
 
 /**

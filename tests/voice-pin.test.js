@@ -21,9 +21,13 @@ import { buildIndex, resolve, parseOptions, needsSubReply } from '../core/univer
 import { MessageContextAdapter } from '../core/message-context-adapter.js';
 import { buildShortcutJson, applyShortcut, namesFor, SHORTCUTS } from '../core/guild-shortcuts.js';
 import { TEXT_ALIASES } from '../core/command-registration.js';
+import { privateValue } from '../core/private-values.js';
 import voiceCommand from '../commands/voice/voice.js';
 
-const Member73_GUILD = '1000000000090693544';
+// The real servers stand in config/private, which the public copy does not have: the tests use one of their own.
+const REAL_SHORTCUT_GUILDS = SHORTCUTS.joinvc.guilds;
+const SHORTCUT_GUILD = '100000000000000042';
+SHORTCUTS.joinvc.guilds = [SHORTCUT_GUILD];
 setLeavePolicyDeps({ is247: async () => false, transcribing: () => false, reading: () => false });
 const flush = () => new Promise(r => setImmediate(r));
 
@@ -39,6 +43,7 @@ function world() {
         id: 'g1', ownerId: 'owner',
         channels: { cache: channels },
         members: { me: { id: 'bot', voice: { channelId: null } }, cache: new Map() },
+        voiceStates: { cache: new Map() },   // who is where; as in a large server, without the members themselves
         roles: { cache: new Map() },
     };
     const vc = (id) => {
@@ -51,10 +56,11 @@ function world() {
     const member = (id, channel = null, permList = []) => {
         const m = { id, user: { id, bot: false }, voice: { channelId: channel?.id ?? null, channel }, permissions: perms(permList) };
         guild.members.cache.set(id, m);
-        if (channel) channel.members.set(id, m);
+        if (channel) joinChannel(m, channel);
         return m;
     };
-    const leaveChannel = (m, channel) => { channel.members.delete(m.id); m.voice = { channelId: null, channel: null }; };
+    const joinChannel = (m, channel) => { guild.voiceStates.cache.set(m.id, { id: m.id, channelId: channel.id, member: null }); };
+    const leaveChannel = (m) => { guild.voiceStates.cache.delete(m.id); m.voice = { channelId: null, channel: null }; };
     const calls = { acquire: [], left: [], sql: [] };
     const conn = new EventEmitter();
     const state = { queue: null, rows: [] };
@@ -73,7 +79,7 @@ function world() {
         readerDisown: async () => {},
         readerSkip: async () => {},
     });
-    return { guild, client, vc, member, leaveChannel, calls, conn, state };
+    return { guild, client, vc, member, joinChannel, leaveChannel, calls, conn, state };
 }
 
 const voiceState = (guild, id, channelId, client) => ({ id, guild, channelId, client, member: { id } });
@@ -94,13 +100,13 @@ test('anyone in the channel with Connect may pin; staff may pin anywhere; others
 test('pin: the bot joins, the connection is held for music, and the pin is saved', async () => {
     const w = world();
     const a = w.vc('a');
-    const crispy = w.member('crispy', a);
-    const res = await pinChannel({ client: w.client, channel: a, member: crispy });
+    const maple = w.member('maple', a);
+    const res = await pinChannel({ client: w.client, channel: a, member: maple });
     assert.equal(res.channelId, 'a');
     assert.deepEqual(w.calls.acquire, ['a']);
-    assert.deepEqual(getPin('g1') && { channelId: getPin('g1').channelId, pinnedBy: getPin('g1').pinnedBy }, { channelId: 'a', pinnedBy: 'crispy' });
+    assert.deepEqual(getPin('g1') && { channelId: getPin('g1').channelId, pinnedBy: getPin('g1').pinnedBy }, { channelId: 'a', pinnedBy: 'maple' });
     assert.equal(await voiceToolHolding('g1'), `held by ${PIN_HOLD}`, 'the music leave policy stays (no idle/empty leave)');
-    assert.ok(w.calls.sql.some(([verb, p]) => verb === 'INSERT' && p[0] === 'g1' && p[2] === 'a' && p[3] === 'crispy'));
+    assert.ok(w.calls.sql.some(([verb, p]) => verb === 'INSERT' && p[0] === 'g1' && p[2] === 'a' && p[3] === 'maple'));
     await unpin('g1');
     assert.equal(await voiceToolHolding('g1'), null, 'unpinning releases the hold');
     assert.ok(w.calls.sql.some(([verb, p]) => verb === 'DELETE' && p[0] === 'g1'));
@@ -109,11 +115,11 @@ test('pin: the bot joins, the connection is held for music, and the pin is saved
 test('unpinning by someone else is refused; the pinner and staff may', async () => {
     const w = world();
     const a = w.vc('a');
-    const crispy = w.member('crispy', a);
-    await pinChannel({ client: w.client, channel: a, member: crispy });
+    const maple = w.member('maple', a);
+    await pinChannel({ client: w.client, channel: a, member: maple });
     const pin = getPin('g1');
     assert.equal(canUnpin(w.member('rando', a), pin), false);
-    assert.equal(canUnpin(crispy, pin), true);
+    assert.equal(canUnpin(maple, pin), true);
     assert.equal(canUnpin(w.member('mod', null, [PermissionFlagsBits.MoveMembers]), pin), true);
     assert.equal(canUnpin(w.member('admin', null, [PermissionFlagsBits.ManageGuild]), pin), true);
     await unpin('g1');
@@ -134,7 +140,7 @@ test('the reader\'s 5-minute idle leave does nothing while pinned', (t) => {
     // Pinned: no timer at all.
     return (async () => {
         const a = w.vc('a');
-        await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+        await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
         _scheduleIdleLeaveForTests(client, 'g1', { ownsConnection: true, busy: false, queue: [] });
         t.mock.timers.tick(10 * 60_000);
         assert.equal(deleted, 1, 'no idle leave while pinned');
@@ -145,7 +151,7 @@ test('the reader\'s 5-minute idle leave does nothing while pinned', (t) => {
 test('follow_author: a message from someone in another voice channel is not read there (no move)', async () => {
     const w = world();
     const a = w.vc('a'), b = w.vc('b');
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
     assert.equal(pinnedTarget(w.guild, b, b), null, 'author sits in b: skipped, the bot stays in a');
     assert.equal(pinnedTarget(w.guild, a, a), a, 'author in the pinned channel: read there');
     assert.equal(pinnedTarget(w.guild, b, null), a, 'author not in voice (server reader channel b): read into a');
@@ -164,7 +170,7 @@ test('music from another voice channel is refused with where the bot is pinned; 
     let played = 0;
     const player = { play: async () => { played++; return 'ok'; }, events: new EventEmitter() };
     installPinGuards(player, FakeQueue);
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
 
     await assert.rejects(player.play(b, 'song'), (err) => {
         assert.ok(err instanceof PinnedError);
@@ -194,24 +200,24 @@ test('the last person leaving starts a 30 s grace; a rejoin cancels it; then it 
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const w = world();
     const a = w.vc('a');
-    const crispy = w.member('crispy', a);
-    await pinChannel({ client: w.client, channel: a, member: crispy });
+    const maple = w.member('maple', a);
+    await pinChannel({ client: w.client, channel: a, member: maple });
 
-    w.leaveChannel(crispy, a);
-    handlePinVoiceState(voiceState(w.guild, 'crispy', 'a', w.client), voiceState(w.guild, 'crispy', null, w.client));
+    w.leaveChannel(maple, a);
+    handlePinVoiceState(voiceState(w.guild, 'maple', 'a', w.client), voiceState(w.guild, 'maple', null, w.client));
     t.mock.timers.tick(EMPTY_GRACE_MS - 1000);
     await flush();
     assert.ok(isPinned('g1'), 'still pinned inside the grace');
 
-    a.members.set('crispy', crispy);   // quick rejoin
-    handlePinVoiceState(voiceState(w.guild, 'crispy', null, w.client), voiceState(w.guild, 'crispy', 'a', w.client));
+    w.joinChannel(maple, a);   // quick rejoin
+    handlePinVoiceState(voiceState(w.guild, 'maple', null, w.client), voiceState(w.guild, 'maple', 'a', w.client));
     t.mock.timers.tick(EMPTY_GRACE_MS * 2);
     await flush();
     assert.ok(isPinned('g1'), 'the rejoin cancelled the leave');
     assert.deepEqual(w.calls.left, []);
 
-    w.leaveChannel(crispy, a);
-    handlePinVoiceState(voiceState(w.guild, 'crispy', 'a', w.client), voiceState(w.guild, 'crispy', null, w.client));
+    w.leaveChannel(maple, a);
+    handlePinVoiceState(voiceState(w.guild, 'maple', 'a', w.client), voiceState(w.guild, 'maple', null, w.client));
     t.mock.timers.tick(EMPTY_GRACE_MS + 1);
     await flush(); await flush();
     assert.equal(isPinned('g1'), false, 'unpinned once everyone was gone for 30 s');
@@ -222,17 +228,17 @@ test('the last person leaving starts a 30 s grace; a rejoin cancels it; then it 
 test('someone moving or disconnecting the bot, or deleting the channel, ends the pin', async () => {
     const w = world();
     const a = w.vc('a'); w.vc('b');
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
     handlePinVoiceState(voiceState(w.guild, 'bot', 'a', w.client), voiceState(w.guild, 'bot', 'b', w.client));
     await flush();
     assert.equal(isPinned('g1'), false, 'moved');
 
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
     handlePinVoiceState(voiceState(w.guild, 'bot', 'a', w.client), voiceState(w.guild, 'bot', null, w.client));
     await flush();
     assert.equal(isPinned('g1'), false, 'disconnected');
 
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
     w.guild.channels.cache.delete('a');
     handlePinVoiceState(voiceState(w.guild, 'bot', 'a', w.client), voiceState(w.guild, 'bot', null, w.client));
     await flush();
@@ -243,7 +249,7 @@ test('a dropped connection is rejoined while people are in the channel', async (
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const w = world();
     const a = w.vc('a');
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
     assert.equal(w.calls.acquire.length, 1);
     // The voice connection dies (network, voice server move); the gateway still shows the bot in `a`.
     w.state.queue = null;
@@ -258,18 +264,18 @@ test('a dropped connection is rejoined while people are in the channel', async (
 test('restart: a saved pin is restored when people are still there and dropped when not', async () => {
     const w = world();
     const a = w.vc('a'), b = w.vc('b');
-    w.member('crispy', a);
+    w.member('maple', a);
     w.state.rows = [
-        { guild_id: 'g1', channel_id: 'a', pinned_by: 'crispy', pinned_at: new Date('2026-11-21T10:00:00Z') },
+        { guild_id: 'g1', channel_id: 'a', pinned_by: 'maple', pinned_at: new Date('2026-11-21T10:00:00Z') },
     ];
     const res = await restorePins(w.client);
     assert.deepEqual(res, { restored: 1, dropped: 0 });
     assert.equal(getPin('g1').channelId, 'a');
-    assert.equal(getPin('g1').pinnedBy, 'crispy');
+    assert.equal(getPin('g1').pinnedBy, 'maple');
     assert.deepEqual(w.calls.acquire, ['a']);
     await unpin('g1');
 
-    w.state.rows = [{ guild_id: 'g1', channel_id: 'b', pinned_by: 'crispy', pinned_at: new Date() }];
+    w.state.rows = [{ guild_id: 'g1', channel_id: 'b', pinned_by: 'maple', pinned_at: new Date() }];
     w.calls.sql.length = 0;
     assert.deepEqual(await restorePins(w.client), { restored: 0, dropped: 1 }, 'b is empty');
     assert.ok(w.calls.sql.some(([verb]) => verb === 'DELETE'));
@@ -309,7 +315,7 @@ buildIndex({ commands: new Map([['voice', voiceCommand]]) });
 test('typed `/voice join` reaches the pin handler and pins the caller\'s channel', async () => {
     const w = world();
     const a = w.vc('a');
-    const { hit, replies } = await runTyped(w, w.member('crispy', a), '/voice join');
+    const { hit, replies } = await runTyped(w, w.member('maple', a), '/voice join');
     assert.equal(hit.path, 'voice join');
     assert.equal(getPin('g1')?.channelId, 'a');
     assert.match(replies.at(-1), /📌 Pinned to <#a>/);
@@ -327,7 +333,7 @@ test('typed `/voice join #channel` pins the named channel; `/joinvc` is the same
     await unpin('g1');
 
     assert.equal(TEXT_ALIASES.joinvc, 'voice join');
-    const r2 = await runTyped(w, w.member('crispy', a), '/joinvc');
+    const r2 = await runTyped(w, w.member('maple', a), '/joinvc');
     assert.equal(r2.hit.path, 'voice join');
     assert.equal(getPin('g1')?.channelId, 'a');
 
@@ -348,9 +354,10 @@ test('typed `/voice join #channel` by someone not in it and not staff is refused
     assert.equal(isPinned('g1'), false);
 });
 
-test('slash: /joinvc is registered only in Member72\'s server and arrives as /voice join', async () => {
-    assert.deepEqual(SHORTCUTS.joinvc, { parent: 'voice', sub: 'join', guilds: [Member73_GUILD] });
-    assert.ok(namesFor(Member73_GUILD, new Map()).includes('joinvc'));
+test('slash: /joinvc is registered only in Maple\'s server and arrives as /voice join', async () => {
+    assert.deepEqual(REAL_SHORTCUT_GUILDS, privateValue('joinvcServers', []), 'the servers come from config/private, none without it');
+    assert.deepEqual(SHORTCUTS.joinvc, { parent: 'voice', sub: 'join', guilds: [SHORTCUT_GUILD] });
+    assert.ok(namesFor(SHORTCUT_GUILD, new Map()).includes('joinvc'));
     assert.ok(!namesFor('1', new Map()).includes('joinvc'), 'not in any other server');
 
     // /voice is text only, so the shortcut is cut from the module itself.
@@ -363,10 +370,10 @@ test('slash: /joinvc is registered only in Member72\'s server and arrives as /vo
 
     const w = world();
     const a = w.vc('a');
-    const member = w.member('crispy', a);
+    const member = w.member('maple', a);
     const replies = [];
     const interaction = {
-        commandName: 'joinvc', commandGuildId: Member73_GUILD, guild: w.guild, guildId: 'g1', member, user: member.user,
+        commandName: 'joinvc', commandGuildId: SHORTCUT_GUILD, guild: w.guild, guildId: 'g1', member, user: member.user,
         client: w.client, memberPermissions: member.permissions, replied: false, deferred: false,
         options: { getSubcommand: () => null, getSubcommandGroup: () => null, getChannel: () => null },
         reply: async (p) => { replies.push(p.content); },

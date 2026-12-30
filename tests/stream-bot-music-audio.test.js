@@ -17,7 +17,7 @@ let upstream, upstreamUrl, app, appServer, base, seen = [];
 test.before(async () => {
     upstream = http.createServer((req, res) => {
         seen.push({ url: req.url, range: req.headers.range || null, cookie: req.headers.cookie || null });
-        if (req.url === '/fail') { res.writeHead(500); return res.end('boom'); }
+        if (req.url === '/audio/fail') { res.writeHead(500); return res.end('boom'); }
         const m = String(req.headers.range || '').match(/^bytes=(\d+)-(\d*)$/);
         const head = { 'content-type': 'audio/webm', 'accept-ranges': 'bytes', 'set-cookie': 'secret=1', 'x-resolver': 'server2' };
         if (m) {
@@ -30,9 +30,10 @@ test.before(async () => {
     });
     await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
     upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
+    process.env.MUSIC_RESOLVERS = `server2=${upstreamUrl}|http://127.0.0.1:1`;   // only a relay of our own may be on this machine
     app = express();
-    app.get('/a/:path', (req, res) => proxyAudio(req, res, `${upstreamUrl}/${req.params.path}`));
-    app.get('/dead', (req, res) => proxyAudio(req, res, 'http://127.0.0.1:1/never'));
+    app.get('/a/:path', (req, res) => proxyAudio(req, res, `${upstreamUrl}/audio/${req.params.path}`));
+    app.get('/dead', (req, res) => proxyAudio(req, res, 'http://127.0.0.1:1/audio/never'));
     appServer = app.listen(0, '127.0.0.1');
     await new Promise((r) => appServer.once('listening', r));
     base = `http://127.0.0.1:${appServer.address().port}`;

@@ -20,12 +20,16 @@
  * called (index.js, the dashboard and worker entries), so tests and scripts that import these modules open no Redis
  * connection. CF_CACHE_BUS=0 turns it off. Redis down: the local call still works, the publish is counted as dropped.
  *
+ * Something that rewrites many of a server's settings at once (a backup restore) calls invalidateServer(guildId): every
+ * process then runs each of its '#invalidate...' functions for that server.
+ *
  * Args must be JSON (guild ids, names). Tested in tests/cache-bus.test.js.
  */
 import os from 'node:os';
 import crypto from 'node:crypto';
 
 export const CHANNEL = 'cf:invalidate';
+const WHOLE_SERVER = 'core/cache-bus.js#wholeServer';
 
 /**
  * A bus over a pub and a sub connection (ioredis-shaped: publish(channel, msg), subscribe(channel), on('message')).
@@ -109,7 +113,23 @@ export function createCacheBus({ origin = `${os.hostname()}:${process.pid}:${cry
         return { ...stats, origin, names: handlers.size };
     }
 
-    return { register, publish, receive, attach, stop, status, origin, handlers };
+    /** Drop what this process's caches hold for one server. Names that are no cache ('#reload', '#announceNow') do not run. */
+    function dropServer(guildId) {
+        for (const [name, set] of handlers) {
+            if (!/#_?invalidate/.test(name)) continue;
+            for (const fn of set) {
+                try { Promise.resolve(fn(guildId)).catch((err) => { stats.errors++; stats.lastError = `${name}: ${err.message}`; }); } catch (err) { stats.errors++; stats.lastError = `${name}: ${err.message}`; }
+            }
+        }
+    }
+    register(WHOLE_SERVER, dropServer);
+
+    function invalidateServer(guildId) {
+        dropServer(String(guildId));
+        return publish(WHOLE_SERVER, [String(guildId)]);
+    }
+
+    return { register, publish, receive, attach, stop, status, origin, handlers, invalidateServer };
 }
 
 // ---------------------------------------------------------------- the process-wide bus
@@ -118,8 +138,11 @@ let starting = null;
 
 export function registerInvalidator(name, fn) { return bus.register(name, fn); }
 export function publishInvalidate(name, args) { return bus.publish(name, args); }
+/** Many of a server's settings were rewritten in the database: every process reads them again. */
+export function invalidateServer(guildId) { return bus.invalidateServer(guildId); }
 export function cacheBusStatus() { return bus.status(); }
 export function receiveForTest(raw) { return bus.receive(raw); }
+export function attachForTest(connections) { return bus.attach(connections); }
 
 /**
  * Wrap a local invalidator: the returned function runs it, then publishes. For modules that build their invalidator

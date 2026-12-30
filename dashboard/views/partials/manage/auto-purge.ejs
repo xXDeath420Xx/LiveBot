@@ -6,7 +6,6 @@
 const configs = typeof purgeConfigs !== 'undefined' ? purgeConfigs : [];
 const apTextChannels = (channels || []).filter(c => c.type === 0 || c.type === 5);
 const apRunning = configs.filter(c => c.enabled).length;
-const apWhen = (v) => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC'; };
 %>
 <style>
     .ap-actions form { display: inline; margin: 0; }
@@ -19,7 +18,7 @@ const apWhen = (v) => { const d = new Date(v); return isNaN(d) ? '' : d.toLocale
         <div>
             <div class="page-section-title">
                 <i class="fas fa-clock"></i>
-                <span>Scheduled channel purge</span>
+                <h1><%= locals.pageTitle || 'Scheduled channel purge' %></h1>
             </div>
             <div class="page-section-subtitle">Pinned messages are always kept.</div>
         </div>
@@ -56,8 +55,8 @@ const apWhen = (v) => { const d = new Date(v); return isNaN(d) ? '' : d.toLocale
                         </p>
                         <p class="cf-list-meta">
                             <span><% if (cfg.interval_hours) { %>Every <%= cfg.interval_hours %> hour<%= cfg.interval_hours > 1 ? 's' : '' %><% } else { %>Daily at <%= cfg.purge_time %>, server time<% } %></span>
-                            <span><% if (cfg.last_purge_at) { %>Last purge <%= apWhen(cfg.last_purge_at) %><% } else { %>Not run yet<% } %></span>
-                            <% if (nextMs && nextMs > Date.now()) { %><span>Next about <%= apWhen(nextMs) %></span><% } %>
+                            <span><% if (cfg.last_purge_at) { %>Last purge <%- cfTime(cfg.last_purge_at) %><% } else { %>Not run yet<% } %></span>
+                            <% if (nextMs && nextMs > Date.now()) { %><span>Next about <%- cfTime(nextMs) %></span><% } %>
                         </p>
                     </div>
                     <div class="cf-list-actions ap-actions">
@@ -67,7 +66,7 @@ const apWhen = (v) => { const d = new Date(v); return isNaN(d) ? '' : d.toLocale
                             <input type="hidden" name="enabled" value="<%= cfg.enabled ? '0' : '1' %>">
                             <button type="submit" class="btn btn-sm btn-secondary"><%= cfg.enabled ? 'Pause' : 'Resume' %></button>
                         </form>
-                        <form action="/manage/<%= guild.id %>/remove-purge" method="POST" onsubmit="return confirm('Remove this auto-purge schedule?')">
+                        <form action="/manage/<%= guild.id %>/remove-purge" method="POST" data-ask="Remove this auto-purge schedule?" data-ask-go="Remove it">
                             <input type="hidden" name="purgeId" value="<%= cfg.id %>">
                             <button type="submit" class="btn btn-sm btn-danger">Remove</button>
                         </form>

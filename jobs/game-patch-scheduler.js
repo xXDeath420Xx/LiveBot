@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 
 let scheduledTask = null;
@@ -42,7 +42,7 @@ export function startGamePatchScheduler(client) {
     } catch (error) {
       logger.error('[GamePatchScheduler] Poll cycle failed', { error: error.message, stack: error.stack });
     }
-  });
+  }, { name: 'game-patches' });
   scheduledTask.start();
   logger.info('[GamePatchScheduler] Started (every 15 minutes)');
 

@@ -27,18 +27,18 @@ test('ordinary error text survives, and long text is cut', () => {
 });
 
 test('paths lose ids and query strings', () => {
-    assert.equal(scrubPath('/manage/1000000000008308203/feeds?page=2'), '/manage/:id/feeds');
-    assert.equal(scrubPath('/api/guilds/1000000000008308203'), '/api/guilds/:id');
+    assert.equal(scrubPath('/manage/1000000000000200010/feeds?page=2'), '/manage/:id/feeds');
+    assert.equal(scrubPath('/api/guilds/1000000000000200010'), '/api/guilds/:id');
 });
 
 test('an event keeps the exception and frames and loses request data, user, breadcrumbs and extra', () => {
     const e = scrubEvent({
         message: 'msg to user@example.com',
         user: { id: '1', email: 'a@example.com', ip_address: '192.0.2.4' },
-        request: { method: 'POST', url: 'https://certifriedmultitool.com/manage/1000000000008308203/x?code=1', headers: { cookie: 'sid=1' }, data: { content: 'hello' }, cookies: { sid: '1' } },
+        request: { method: 'POST', url: 'https://certifriedmultitool.com/manage/1000000000000200010/x?code=1', headers: { cookie: 'sid=1' }, data: { content: 'hello' }, cookies: { sid: '1' } },
         breadcrumbs: [{ message: 'user said hi' }],
-        extra: { content: 'a message', route: '/manage/1000000000008308203', status: 500 },
-        tags: { app: 'certifried-bot', guild: '1000000000008308203', handler: 'express' },
+        extra: { content: 'a message', route: '/manage/1000000000000200010', status: 500 },
+        tags: { app: 'certifried-bot', guild: '1000000000000200010', handler: 'express' },
         contexts: { runtime: { name: 'node', version: 'v22' }, trace: { trace_id: 'x' } },
         server_name: 'host.example',
         exception: { values: [{ type: 'Error', value: `bad ${FAKE_TOKEN}`, stacktrace: { frames: [
@@ -96,14 +96,14 @@ test('a captured error reaches the ingest endpoint scrubbed', async () => {
     process.env.SENTRY_DASHBOARD_DSN = `http://publickey@127.0.0.1:${port}/2`;
     try {
         const mod = await import(`../utils/error-tracking.js?e2e=${Date.now()}`);
-        mod.captureError('dashboard', new Error(`boom for someone@example.com ${FAKE_TOKEN}`), { tags: { handler: 'express', guild: '1000000000008308203' }, extra: { route: '/manage/1000000000008308203/x', content: 'secret words' } });
+        mod.captureError('dashboard', new Error(`boom for someone@example.com ${FAKE_TOKEN}`), { tags: { handler: 'express', guild: '1000000000000200010' }, extra: { route: '/manage/1000000000000200010/x', content: 'secret words' } });
         for (let i = 0; i < 50 && !bodies.length; i++) await new Promise((r) => setTimeout(r, 100));
         await mod.flushErrorTracking(2000);
         assert.ok(bodies.length >= 1, 'nothing arrived');
         const all = bodies.map((b) => b.body).join('\n');
         assert.match(bodies[0].url, /\/api\/2\/envelope\//);
         assert.match(all, /boom for \[email\] \[token\]/);
-        for (const leak of ['someone@example.com', FAKE_TOKEN, 'secret words', '1000000000008308203']) assert.ok(!all.includes(leak), `leaked ${leak}`);
+        for (const leak of ['someone@example.com', FAKE_TOKEN, 'secret words', '1000000000000200010']) assert.ok(!all.includes(leak), `leaked ${leak}`);
         assert.match(all, /"app":"certifried-dashboard"/);
     } finally {
         delete process.env.SENTRY_DASHBOARD_DSN;

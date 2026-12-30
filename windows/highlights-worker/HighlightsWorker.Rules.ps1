@@ -4,10 +4,10 @@
 #
 #   Test-HighlightBlockers $state -> array of @{ Code; Text }   (empty = may run)
 #     $state keys (a missing value counts against running):
-#       ObsRunning [bool]  obs64.exe is running (treated as live: never while the owner streams or records)
+#       OwnerLive [bool]   the owner streams or records on this PC (LiveState.ps1). An open Studio or OBS alone does not count
 #       ServerPause [string] the server's refusal from a lease (owner_live)
 #       DenyRunning [string[]] deny-listed processes (games, editors) that are running
-#       GpuUtil [int] %, GpuFreeMb [int]       from nvidia-smi
+#       GpuUtil [int] %    what other programs use, without the Studio's own capture engine (LiveState.ps1); GpuFreeMb [int]
 #       GpuSecondsToday [int]                   seconds this worker used the GPU today
 #       ManualPause [bool]                      the pause file exists (highlights-worker.ps1 -Pause)
 #       Config: MaxIdleUtil (30), MinFreeMb (2500), MaxSecondsPerDay (3600)
@@ -27,7 +27,7 @@ function Test-HighlightBlockers([hashtable]$s) {
     $c = Get-HighlightRuleConfig $s.Config
     $out = [System.Collections.Generic.List[hashtable]]::new()
     if ($s.ManualPause -eq $true) { $out.Add(@{ Code = 'manual'; Text = 'Paused by hand.' }) }
-    if ($s.ObsRunning -ne $false) { $out.Add(@{ Code = 'owner_live'; Text = 'OBS is open (the owner may be live or recording).' }) }
+    if ($s.OwnerLive -ne $false) { $out.Add(@{ Code = 'owner_live'; Text = 'The owner is live or recording on this PC, or that could not be checked.' }) }
     if ($s.ServerPause) { $out.Add(@{ Code = [string]$s.ServerPause; Text = "The server says: $($s.ServerPause)." }) }
     if ($s.DenyRunning -and @($s.DenyRunning).Count -gt 0) { $out.Add(@{ Code = 'game'; Text = ('Running: ' + (@($s.DenyRunning) -join ', ')) }) }
     if ($null -eq $s.GpuUtil -or $null -eq $s.GpuFreeMb) { $out.Add(@{ Code = 'gpu_unknown'; Text = 'nvidia-smi did not answer.' }) }

@@ -9,6 +9,8 @@ import express from 'express';
 import { createRelay, attachRelay, decide, formatLine, BUCKETS } from '../core/stream-bot/relay/index.js';
 import { relayOf, cleanRelay, targetsFor, defaultRelay, ROUTES } from '../core/stream-bot/relay/settings.js';
 import { createRelayRouter } from '../dashboard/routes/studio-web-relay.js';
+import { createIo } from '../core/stream-bot/live.js';
+import { PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
 import { createFeed } from '../core/stream-bot/feed.js';
 
 /*
@@ -35,6 +37,7 @@ function rig(settings, o = {}) {
         channelsFor: async () => [{ platform: 'twitch', platform_user_id: '900', login: 'maple' }, { platform: 'kick', platform_user_id: 'k1', login: 'maple' }, { platform: 'youtube', platform_user_id: 'UCx', login: 'Maple' }],
         sendChat: async (m) => { sent.push(m); return { ok: true }; },
         postDiscord: async (m) => { posted.push(m); return { ok: true }; },
+        mayReadDiscord: o.mayRead || (async () => true),
         profileOf: async () => ({ id: 7, enabled: true, ownerDiscordId: OWNER }),
         profilesForDiscord: async () => [7],
         isEcho: o.isEcho || (() => false), isOwnBot: o.isOwnBot || (() => false), ignoreLogins: ['certifriedbot'],
@@ -166,6 +169,59 @@ test('Discord as a source: only the chosen channel, never bot authors, filters a
     assert.deepEqual(r.sent.map((m) => [m.platform, m.text]), [['twitch', '[Discord] Kit: hello stream']]);
 });
 
+test('Discord as a source: nothing is passed on for a streamer who cannot read that channel now', async () => {
+    const asked = []; let may = true;
+    const r = rig(on(['discord>twitch'], { discord: { guildId: GUILD, channelId: CHAN } }), { mayRead: async (m) => { asked.push(m); return may; } });
+    const says = (content) => r.relay.onDiscord({ guildId: GUILD, channelId: CHAN, author: { username: 'kit' }, content });
+    assert.equal(await says('for everybody'), 1);
+    assert.deepEqual(asked, [{ ownerId: OWNER, guildId: GUILD, channelId: CHAN }]);
+    may = false;   // they left, lost Manage Server, or the channel was closed to them
+    assert.equal(await says('between ourselves'), 0);
+    assert.deepEqual(r.sent.map((m) => m.text), ['[Discord] kit: for everybody']);
+    assert.equal(r.relay.stats(7).dropped.access, 1);
+    const unasked = createRelay({ settingsOf: async () => on(['discord>twitch'], { discord: { guildId: GUILD, channelId: CHAN } }), profileOf: async () => ({ enabled: true, ownerDiscordId: OWNER }), profilesForDiscord: async () => [7],
+        channelsFor: async () => [{ platform: 'twitch', platform_user_id: '900', login: 'maple' }], sendChat: async () => ({ ok: true }) });
+    assert.equal(await unasked.onDiscord({ guildId: GUILD, channelId: CHAN, author: { username: 'kit' }, content: 'x' }), 0, 'without the question the answer is no');
+});
+
+test('who may have a Discord channel passed on: somebody who manages the server and can read the channel, asked live', async (t) => {
+    const pool = (await import('../utils/db.js')).default;
+    const real = pool.execute;
+    pool.execute = async () => [[]];
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T12:00:00Z') });
+    const later = () => t.mock.timers.tick(6 * 60_000);
+    t.after(() => { pool.execute = real; delete globalThis.botManager; });
+    const [STAFF, THEIRS] = ['300000000000000002', '300000000000000003'];
+    let rights = [P.ManageGuild]; let there = true; let reads = [CHAN]; let fetches = 0;
+    const channel = (id) => ({ id, guildId: GUILD, type: 0, permissionsFor: () => new PermissionsBitField(reads.includes(id) ? [P.ViewChannel] : []) });
+    const member = () => ({ id: OWNER, permissions: new PermissionsBitField(rights), roles: { cache: new Map(), highest: { position: 1 } } });
+    const guild = { id: GUILD, ownerId: '100000000000000001', members: { me: {}, fetch: async () => { fetches++; if (!there) throw Object.assign(new Error('Unknown Member'), { code: 10007 }); return member(); } },
+        channels: { cache: new Map([[CHAN, channel(CHAN)], [STAFF, channel(STAFF)]]), fetch: async (id) => { const c = guild.channels.cache.get(id); if (!c) throw Object.assign(new Error('not of this server'), { code: 'GuildChannelUnowned' }); return c; } } };
+    globalThis.botManager = { getClientForGuild: (id) => (id === GUILD ? { guilds: { cache: new Map([[GUILD, guild]]) } } : null) };
+    const io = createIo({ store: {}, hub: {} });
+    const may = (channelId = CHAN, guildId = GUILD) => io.mayReadDiscord({ ownerId: OWNER, guildId, channelId });
+
+    assert.equal(await may(), true);
+    const before = fetches;
+    assert.equal(await may(), true);
+    assert.equal(fetches, before, 'a busy channel does not ask Discord for every message');
+    assert.equal(await may(STAFF), false, 'managing the server does not open a channel that is closed to them');
+    assert.equal(await may(THEIRS), false, 'a channel of another server');
+    assert.equal(await may(CHAN, '200000000000000002'), false, 'a server CertiFried is not in');
+    reads = [];
+    later();
+    assert.equal(await may(), false, 'the channel was closed to them');
+    reads = [CHAN]; rights = [];
+    later();
+    assert.equal(await may(), false, 'no Manage Server any more');
+    rights = [P.Administrator];
+    later();
+    assert.deepEqual([await may(), await may(STAFF), await may(THEIRS)], [true, true, false], 'an administrator reads every channel of this server, and none of another');
+    there = false;
+    later();
+    assert.equal(await may(), false, 'left the server');
+});
+
 test('attachRelay wraps feed.publish: the feed still gets every event, and chat is relayed', async () => {
     const feed = createFeed();
     const got = []; const sent = [];
@@ -183,16 +239,17 @@ test('attachRelay wraps feed.publish: the feed still gets every event, and chat 
 });
 
 // ── the page and its API ──
-function appFor({ user = { id: OWNER, username: 'juniper', guilds: [{ id: GUILD, name: 'Maple', owner: true }] }, theme = 'dark' } = {}) {
+function appFor({ user = { id: OWNER, username: 'juniper', guilds: [{ id: GUILD, name: 'Maple', owner: true }] }, theme = 'dark', mayRead = true } = {}) {
+    const asked = [];
     const profile = { id: 7, enabled: true, ownerDiscordId: OWNER, settings: {} };
     const sb = { store: { ensureProfile: async () => profile, getSettingsKey: async (p, k) => profile.settings[k] ?? null, setSettingsKey: async (p, k, v) => { profile.settings[k] = v; },
-        listChannels: async () => [{ platform: 'twitch' }, { platform: 'kick' }] }, relay: null };
+        listChannels: async () => [{ platform: 'twitch' }, { platform: 'kick' }] }, relay: null, io: { mayReadDiscord: async (m) => { asked.push(m); return m.guildId === GUILD && m.channelId === CHAN && mayRead; } } };
     const a = express();
     a.set('view engine', 'ejs');
     a.set('views', path.join(root, 'dashboard/views'));
     a.use((req, res, next) => { req.isAuthenticated = () => !!user; req.user = user; req.session = {}; res.locals.uiTheme = theme; next(); });
     a.use('/', createRelayRouter({ getSb: async () => sb }));
-    return { a, profile };
+    return { a, profile, asked };
 }
 function req(a, method, url, body) {
     return new Promise((resolve, reject) => {
@@ -243,4 +300,14 @@ test('relay routes: off by default; a save is checked; the Discord server must b
     assert.equal(r.status, 200, r.text);
     assert.equal(profile.settings.relay.routes['twitch>discord'], true);
     assert.equal(profile.settings.relay.discord.channelId, CHAN);
+
+    // The list of servers from the sign-in says owner, Discord says no: somebody who was demoted since.
+    const old = appFor({ mayRead: false });
+    const save = (more) => req(old.a, 'PUT', '/stream/bot/api/relay', { enabled: true, routes: { 'discord>twitch': true }, discord: { guildId: GUILD, channelId: CHAN }, ...more });
+    r = await save();
+    assert.equal(r.status, 403);
+    assert.match(r.body.message, /you can read in Discord yourself/);
+    assert.equal(old.profile.settings.relay, undefined);
+    assert.deepEqual(old.asked, [{ ownerId: OWNER, guildId: GUILD, channelId: CHAN }]);
+    assert.equal((await save({ enabled: false })).status, 200, 'switching the relay off always works');
 });

@@ -198,7 +198,7 @@ async function handleLeave(interaction) {
 }
 
 async function handleEnd(interaction) {
-    const r = await cahAction('end', { channelId: interaction.channelId, userId: interaction.user.id, isAdmin: isAdminHere(interaction) });
+    const r = await cahAction('end', { channelId: interaction.channelId, guildId: interaction.guildId, userId: interaction.user.id, isAdmin: isAdminHere(interaction) });
     if (r.reason === 'no_such_game') return interaction.reply({ content: '❌ No CAH game here.', ephemeral: true });
     if (r.reason === 'not_host') return interaction.reply({ content: '❌ Only the host or a guild admin can end the game.', ephemeral: true });
     if (!r.ok) return interaction.reply({ content: `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`, ephemeral: true });
@@ -222,7 +222,8 @@ async function handleDeckAdd(interaction) {
         if (r.error) logger.warn(`[cah] deck import ${code} failed: ${r.reason}: ${r.error}`);
         return interaction.editReply(`❌ Import failed: ${cahErrorText(r.reason, r)}`);
     }
-    return interaction.editReply(`✅ Imported deck #${r.deckId} — ${r.white} white, ${r.black} black cards.`);
+    return interaction.editReply(`✅ Imported deck #${r.deckId} — ${r.white} white, ${r.black} black cards.`
+        + (r.nsfw && !nsfw ? ' It is marked NSFW: it has adult cards, or it could not be checked. A game needs its NSFW option on to use it.' : ''));
 }
 
 async function handleDeckBulkAdd(interaction) {
@@ -251,7 +252,7 @@ async function handleDeckDiscover(interaction) {
     const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
     if (!isAdmin) return interaction.reply({ content: '❌ Admin only — discovery hits the upstream API hard.', ephemeral: true });
     const sort = interaction.options.getString('sort') || 'popular';
-    const r = startDiscoveryAndImport({ importedBy: interaction.user.id, sort });
+    const r = await startDiscoveryAndImport({ importedBy: interaction.user.id, sort });
     if (!r.ok) {
         return interaction.reply({ content: `⚠️ Discovery is already running. Check \`/cah decks discover_status\`.`, ephemeral: true });
     }
@@ -262,7 +263,7 @@ async function handleDeckDiscover(interaction) {
 }
 
 async function handleDeckDiscoverStatus(interaction) {
-    const s = getDiscoveryStatus();
+    const s = await getDiscoveryStatus();
     if (!s.running && !s.phase) return interaction.reply({ content: 'No discovery job has run yet.', ephemeral: true });
     const lines = [
         `**Status:** ${s.running ? '🟡 running' : (s.phase === 'done' ? '🟢 done' : s.phase === 'failed' ? '🔴 failed' : '⚪️ idle')}`,

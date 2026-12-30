@@ -72,5 +72,6 @@ export function describeSkipped(skipped) {
     if (skipped.excluded.length) parts.push(`${skipped.excluded.length} on the exclude list`);
     if (skipped.missing.length) parts.push(`${skipped.missing.length} deleted since`);
     if (skipped.managed.length) parts.push(`${skipped.managed.length} managed by an integration`);
+    if (skipped.staff?.length) parts.push(`${skipped.staff.length} with staff rights (${skipped.staffWhy}; give it by hand if they should have it)`);
     return parts.join(', ');
 }

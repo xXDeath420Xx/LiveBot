@@ -124,6 +124,13 @@ router.put('/:guildId/self-promo/config', ensureAuth, ensureGuildPerms, async (r
             announce_required_role_ids = existing.announce_required_role_ids ?? null;
         }
 
+        // The gate guards the announcement channel; with none set it guards nothing (it used to save and do nothing).
+        if (announce_gate_enabled && !announcement_channel_id && (has('announce_gate_enabled') || has('announcement_channel_id'))) {
+            return res.status(400).json({ error: same_channel
+                ? 'The announcement gate guards the announcement channel. Turn off "Same channel" and choose one first.'
+                : 'Choose an announcement channel for the gate to guard first.' });
+        }
+
         const announce_delete_unauthorized = has('announce_delete_unauthorized')
             ? (body.announce_delete_unauthorized ? 1 : 0)
             : (existing.announce_delete_unauthorized ?? 1);

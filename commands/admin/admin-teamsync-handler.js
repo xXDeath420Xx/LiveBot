@@ -1,192 +1,134 @@
 import { EmbedBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
-import { syncAllTeams } from '../../jobs/team-sync-scheduler.js';
+import { TEAM_SYNC_MINUTE, syncAllTeams } from '../../jobs/team-sync-scheduler.js';
 import {
-    syncTwitchTeam, addTeamExclusion, removeTeamExclusion, listTeamExclusions,
+    syncTwitchTeam, excludeStreamer, removeTeamExclusion, listTeamExclusions,
 } from '../../core/team-sync.js';
 import { normaliseLogin } from '../../core/team-sync-exclusions.js';
-import { getTwitchUser } from '../../utils/platforms/twitch.js';
 import pool from '../../utils/db.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { isSuperAdmin } from '../../utils/constants.js';
+
+/** The teams of every server are for the bot owner. Anybody else sees and checks the teams their own server follows. */
+const everywhere = (interaction) => isSuperAdmin(interaction.user.id);
+
+/** Teams this person may work with, by name; `typed`: only those containing it. */
+async function teamsFor(interaction, { typed = '', limit = 100 } = {}) {
+    const all = everywhere(interaction);
+    const [teams] = await pool.execute(
+        `SELECT id, guild_id, team_name FROM twitch_teams WHERE LOWER(team_name) LIKE ?${all ? '' : ' AND guild_id = ?'} ORDER BY team_name LIMIT ${Number(limit)}`,
+        all ? [`%${typed.toLowerCase()}%`] : [`%${typed.toLowerCase()}%`, interaction.guildId]
+    );
+    return teams;
+}
+
+/** "maples: 2 new members, 1 left" */
+function teamLine(team, result) {
+    const n = (count, one, many) => (count ? `${count} ${count === 1 ? one : many}` : null);
+    if (!result.success) return `**${team.team_name}**: Twitch did not answer for this team. It is tried again every hour.`;
+    return `**${team.team_name}**: ${[n(result.added, 'new member', 'new members'), n(result.removed, 'left', 'left')].filter(Boolean).join(', ') || 'no changes'}`;
+}
+
+const NO_TEAMS = 'This server does not follow a Twitch team. Add one on the Stream teams page of the dashboard.';
 
 export async function handleAutocomplete(interaction) {
     const focused = interaction.options.getFocused(true);
     if (focused.name === 'streamer') return autocompleteStreamer(interaction, String(focused.value || '').toLowerCase());
 
-    const focusedValue = String(focused.value || '').toLowerCase();
-
     try {
-        const [teams] = await pool.execute(
-            'SELECT id, team_name FROM twitch_teams WHERE team_name LIKE ? LIMIT 25',
-            [`%${focusedValue}%`]
-        );
-
-        await interaction.respond(
-            teams.map(team => ({
-                name: team.team_name,
-                value: team.id.toString()
-            }))
-        );
+        const teams = await teamsFor(interaction, { typed: String(focused.value || ''), limit: 25 });
+        await interaction.respond(teams.map(team => ({ name: team.team_name, value: team.id.toString() })));
     } catch (error) {
         logger.error('[TeamSync Command] Autocomplete error:', { error: error.message });
-        await interaction.respond([]);
+        await interaction.respond([]).catch(() => {});
     }
 }
 
+/** Check these teams now, one after the other, and say what changed. */
+async function checkNow(interaction, teams) {
+    const lines = [];
+    let ok = true;
+    for (const team of teams) {
+        const result = await syncTwitchTeam(team.id, interaction.client);
+        ok &&= result.success;
+        lines.push(teamLine(team, result));
+    }
+    await interaction.editReply({
+        embeds: [new EmbedBuilder()
+            .setColor(themeColor(interaction.guildId, ok ? 'success' : 'warning'))
+            .setTitle(teams.length === 1 ? 'Team checked' : `${teams.length} teams checked`)
+            .setDescription(lines.join('\n').slice(0, 4000))],
+    });
+}
+
+/** /admin teamsync all: every team of this server; for the bot owner, every team of every server. */
 export async function handleAll(interaction) {
-    await interaction.deferReply();
-
+    await interaction.deferReply({ ephemeral: true });
     try {
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'warning'))
-            .setTitle('Team Sync In Progress')
-            .setDescription('Synchronizing all teams across all bots...\nThis may take a moment.')
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-
-        const result = await syncAllTeams();
-
-        const resultEmbed = new EmbedBuilder()
-            .setColor(result.success ? '#00FF00' : '#FF0000')
-            .setTitle(result.success ? 'Team Sync Complete' : 'Team Sync Failed')
-            .setDescription(result.message)
-            .setTimestamp();
-
-        if (result.results && result.results.length > 0) {
-            const successBots = result.results.filter(r => r.success).map(r => r.botId);
-            const failedBots = result.results.filter(r => !r.success);
-
-            if (successBots.length > 0) {
-                resultEmbed.addFields({
-                    name: 'Successfully Synced',
-                    value: successBots.join(', ') || 'None',
-                    inline: true
-                });
-            }
-
-            if (failedBots.length > 0) {
-                resultEmbed.addFields({
-                    name: 'Failed',
-                    value: failedBots.map(r => `${r.botId}: ${r.error}`).join('\n') || 'None',
-                    inline: true
-                });
-            }
+        if (!everywhere(interaction)) {
+            const teams = await teamsFor(interaction);
+            return teams.length ? await checkNow(interaction, teams) : await interaction.editReply(NO_TEAMS);
         }
-
-        await interaction.editReply({ embeds: [resultEmbed] });
-
+        const result = await syncAllTeams();
+        const failed = result.results.filter(r => !r.success);
+        await interaction.editReply({
+            embeds: [new EmbedBuilder()
+                .setColor(themeColor(interaction.guildId, result.success && !failed.length ? 'success' : 'warning'))
+                .setTitle('Teams of every server checked')
+                .setDescription([result.message, ...failed.map(r => `${r.team}: ${r.message || 'no reason given'}`)].join('\n').slice(0, 4000))],
+        });
     } catch (error) {
         logger.error('[TeamSync Command] Error during sync all:', { error: error.message });
-
-        const errorEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'danger'))
-            .setTitle('Team Sync Error')
-            .setDescription(`An error occurred: ${error.message}`)
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [errorEmbed] });
+        await interaction.editReply('The teams could not be checked. They are checked every hour anyway.').catch(() => {});
     }
 }
 
+/** /admin teamsync team: one of them, picked from the list (its id) or typed. */
 export async function handleTeam(interaction) {
-    await interaction.deferReply();
-
-    const teamIdOrName = interaction.options.getString('team_name');
-
+    await interaction.deferReply({ ephemeral: true });
+    const wanted = interaction.options.getString('team_name').trim();
     try {
-        let teamId = parseInt(teamIdOrName);
-
-        if (isNaN(teamId)) {
-            const [teams] = await pool.execute(
-                'SELECT id FROM twitch_teams WHERE team_name = ?',
-                [teamIdOrName]
-            );
-            if (teams.length === 0) {
-                await interaction.editReply({
-                    embeds: [new EmbedBuilder()
-                        .setColor(themeColor(interaction.guildId, 'danger'))
-                        .setTitle('Team Not Found')
-                        .setDescription(`No team found with name: ${teamIdOrName}`)
-                    ]
-                });
-                return;
-            }
-            teamId = teams[0].id;
+        const teams = await teamsFor(interaction, { limit: 1000 });
+        const team = teams.find(t => String(t.id) === wanted) || teams.find(t => t.team_name.toLowerCase() === wanted.toLowerCase());
+        if (!team) {
+            return await interaction.editReply(teams.length && !everywhere(interaction)
+                ? `This server does not follow a team called "${wanted.slice(0, 50).replace(/[@`*_~|]/g, '')}". It follows ${teams.slice(0, 20).map(t => `**${t.team_name}**`).join(', ')}.`
+                : teams.length ? 'There is no team with that name.' : NO_TEAMS);
         }
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'warning'))
-            .setTitle('Syncing Team')
-            .setDescription(`Synchronizing team ID ${teamId}...`)
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-
-        const result = await syncTwitchTeam(teamId, interaction.client);
-
-        const resultEmbed = new EmbedBuilder()
-            .setColor(result.success ? '#00FF00' : '#FF0000')
-            .setTitle(result.success ? 'Team Sync Complete' : 'Team Sync Failed')
-            .setDescription(result.message)
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [resultEmbed] });
-
+        await checkNow(interaction, [team]);
     } catch (error) {
         logger.error('[TeamSync Command] Error syncing team:', { error: error.message });
-
-        const errorEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'danger'))
-            .setTitle('Team Sync Error')
-            .setDescription(`An error occurred: ${error.message}`)
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [errorEmbed] });
+        await interaction.editReply('That team could not be checked. It is checked every hour anyway.').catch(() => {});
     }
 }
 
+/** /admin teamsync status: what this server follows and when it is checked next; for the bot owner, everything. */
 export async function handleStatus(interaction) {
     try {
-        const [teams] = await pool.execute('SELECT COUNT(*) as count FROM twitch_teams');
-        const [members] = await pool.execute(`
-            SELECT COUNT(DISTINCT s.streamer_id) as count
-            FROM subscriptions sub
-            JOIN streamers s ON sub.streamer_id = s.streamer_id
-            WHERE sub.team_subscription_id IS NOT NULL
-        `);
+        const all = everywhere(interaction);
+        const teams = await teamsFor(interaction, { limit: 1000 });
+        const [[members]] = await pool.execute(
+            `SELECT COUNT(DISTINCT streamer_id) AS count FROM subscriptions WHERE team_subscription_id IS NOT NULL${all ? '' : ' AND guild_id = ?'}`,
+            all ? [] : [interaction.guildId]
+        );
+        if (!teams.length) return await interaction.reply({ content: NO_TEAMS, ephemeral: true });
 
-        const now = new Date();
-        const nextRun = new Date(now);
-        nextRun.setMinutes(0, 0, 0);
-        nextRun.setHours(nextRun.getHours() + 1);
-
-        let botCount = 1;
-        if (global.botManager?.clients) {
-            botCount = global.botManager.clients.size;
-        }
-
+        const next = new Date();
+        next.setMinutes(TEAM_SYNC_MINUTE, 0, 0);
+        if (next <= new Date()) next.setHours(next.getHours() + 1);
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle('Team Sync Status')
+            .setTitle(all ? 'Twitch teams of every server' : 'Twitch teams of this server')
             .addFields(
-                { name: 'Tracked Teams', value: teams[0].count.toString(), inline: true },
-                { name: 'Team Members', value: members[0].count.toString(), inline: true },
-                { name: 'Active Bots', value: botCount.toString(), inline: true },
-                { name: 'Schedule', value: 'Every hour at :00', inline: true },
-                { name: 'Next Run', value: `<t:${Math.floor(nextRun.getTime() / 1000)}:R>`, inline: true }
-            )
-            .setFooter({ text: 'Use /admin teamsync all to manually trigger a sync' })
-            .setTimestamp();
-
-        await interaction.reply({ embeds: [embed] });
-
+                all ? { name: 'Teams', value: `${teams.length} in ${new Set(teams.map(t => t.guild_id)).size} servers`, inline: true }
+                    : { name: 'Teams', value: teams.map(t => t.team_name).join(', ').slice(0, 1000), inline: true },
+                { name: 'Members followed', value: String(members.count), inline: true },
+                { name: 'Next check', value: `<t:${Math.floor(next.getTime() / 1000)}:R>, then every hour`, inline: true }
+            );
+        await interaction.reply({ embeds: [embed], ephemeral: true });
     } catch (error) {
         logger.error('[TeamSync Command] Error getting status:', { error: error.message });
-        await interaction.reply({
-            content: `Error getting status: ${error.message}`,
-            ephemeral: true
-        });
+        await interaction.reply({ content: 'The teams could not be read. Try again in a minute.', ephemeral: true }).catch(() => {});
     }
 }
 
@@ -234,29 +176,10 @@ export async function handleExclude(interaction) {
     await interaction.deferReply({ ephemeral: true });
     const raw = interaction.options.getString('streamer', true);
     const reason = interaction.options.getString('reason');
-    const login = normaliseLogin(raw);
-    if (!login) {
-        return interaction.editReply({ content: `\`${raw.slice(0, 50)}\` is not a valid Twitch username.` });
-    }
-
     try {
-        // Resolve the permanent Twitch id so a later rename does not undo the exclusion. When the
-        // API is unavailable, fall back to what streamers already knows, then to the login itself.
-        let platformUserId = null;
-        let discordUserId = null;
-        const twitchUser = await getTwitchUser(login).catch(() => null);
-        if (twitchUser?.id) platformUserId = String(twitchUser.id);
-        const [known] = await pool.execute(
-            `SELECT platform_user_id, discord_user_id FROM streamers WHERE platform = 'twitch' AND LOWER(username) = ? LIMIT 1`,
-            [login]
-        );
-        if (!platformUserId && known.length) platformUserId = known[0].platform_user_id;
-        if (known.length && known[0].discord_user_id) discordUserId = known[0].discord_user_id;
-
-        const result = await addTeamExclusion({
-            guildId: interaction.guildId, login, platformUserId, discordUserId, reason, addedBy: interaction.user.id,
-        });
+        const result = await excludeStreamer({ guildId: interaction.guildId, streamer: raw, reason, addedBy: interaction.user.id });
         if (!result.ok) return interaction.editReply({ content: result.error });
+        const { login } = result;
 
         const released = result.deleted + result.detached;
         const embed = new EmbedBuilder()
@@ -267,14 +190,14 @@ export async function handleExclude(interaction) {
                 released
                     ? `Released ${released} team subscription(s) here: ${result.deleted} removed, ${result.detached} kept as this server's own tracking.`
                     : 'They had no team subscriptions in this server.',
-                platformUserId ? null : '⚠️ Twitch did not confirm this account; the exclusion matches the username only.',
+                result.confirmed ? null : '⚠️ Twitch did not confirm this account; the exclusion matches the username only.',
             ].filter(Boolean).join('\n\n'))
             .setFooter({ text: 'Undo with /admin teamsync include' })
             .setTimestamp();
         if (reason) embed.addFields({ name: 'Reason', value: reason.slice(0, 255) });
         return interaction.editReply({ embeds: [embed] });
     } catch (error) {
-        logger.error('[TeamSync Command] Exclude failed', { guildId: interaction.guildId, login, error: error.message });
+        logger.error('[TeamSync Command] Exclude failed', { guildId: interaction.guildId, error: error.message });
         return interaction.editReply({ content: 'Could not save the exclusion. Please try again.' });
     }
 }

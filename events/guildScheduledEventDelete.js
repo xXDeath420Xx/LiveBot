@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 import { handleEventDelete } from '../core/event-reminder-manager.js';
 
 export default {
@@ -28,15 +29,17 @@ export default {
                 category: 'scheduledEvent'
             });
 
+            const by = await whoDid(guild, asks.thing(guild, 'event', 'Delete', event.id));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(guild?.id, 'danger'))
                 .setTitle('📅 Scheduled Event Deleted')
                 .setDescription(`Event **${event.name}** was deleted`)
                 .addFields(
                     { name: 'Event', value: event.name, inline: true },
-                    { name: 'Event ID', value: event.id, inline: true }
+                    { name: 'Event ID', value: event.id, inline: true },
+                    ...whoFields(by, { label: 'Deleted by' })
                 )
-                .setTimestamp();
+                .setTimestamp(by.at);
 
             await sendLogEmbed(guild, 'scheduledEventDelete', embed);
 
@@ -51,7 +54,8 @@ export default {
                 null,
                 event.name,
                 null,
-                {}
+                {},
+                by
             );
         } catch (error) {
             logger.error('[ScheduledEvent] Error logging event delete:', { error: error.message });

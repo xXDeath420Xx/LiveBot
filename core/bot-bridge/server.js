@@ -6,11 +6,12 @@
  * the bots:
  *
  *   GET  /v1/state                      bots (connected, ping, user, guild ids), guild -> bot mapping, supervisor
- *   GET  /v1/guilds?bot=ID              every cached guild of one bot as GUILD_CREATE-shaped payloads (raw.js)
+ *   GET  /v1/guilds?bot=ID              every cached guild of one bot as GUILD_CREATE-shaped payloads (raw.js); ?aux=KEY
+ *                                       for a bot that runs one feature only (BotManager.auxClients: the audit bot)
  *   GET  /v1/guild?bot=ID&guild=ID[&members=1]   one guild; members=1 adds every cached member + online presences
  *   POST /v1/rpc {method, args}         whitelisted actions (RPC below): add/remove/re-login a bot, guild mapping,
  *                                       command deploy, named manager methods (Fourthwall, global bans, polls,
- *                                       giveaways, reaction-role panels), a permission-drift re-check, and CAH clicks
+ *                                       giveaways, reaction-role panels), a permission-drift re-check, erasing former members, and CAH clicks
  *                                       from a worker for a game this process holds (cah.action)
  *
  * Deltas: while at least one consumer has its heartbeat key in Redis (cf:bridge:consumer:*), gateway events that
@@ -26,7 +27,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { rawGuild, rawUser, rawChannel, rawRole, rawEmoji, rawMember } from './raw.js';
 import { OWNER } from '../bot-session-lease.js';
-import { CID_HEADER, acceptCorrelationId, runWithCorrelation } from '../correlation.js';
+import { CID_HEADER, FOR_HEADER, acceptCorrelationId, acceptRequester, runWithCorrelation } from '../correlation.js';
+import { guildHere } from './owner.js';
 
 export const DELTA_CHANNEL = 'cf:guild-delta';
 export const CONSUMER_PREFIX = 'cf:bridge:consumer:';
@@ -67,14 +69,21 @@ export const MANAGER_METHODS = {
     // resolveUsername / reviewAppeal / getNetworkCheck / getNetworkStats were missing (H-884): the super-admin
     // "Add entry" and report approval threw "manager.resolveUsername is not a function", and appeal review and the
     // per-server check / network panels got no manager. tests/bot-bridge.test.js now reads the dashboard's calls.
-    globalBanManager: ['loadBanCache', 'submitAppeal', 'reportUser', 'resolveUsername', 'reviewAppeal', 'getNetworkCheck', 'getNetworkStats'],
+    globalBanManager: ['loadBanCache', 'submitAppeal', 'reportUser', 'voteOnReport', 'resolveUsername', 'reviewAppeal', 'acceptAppealHere', 'getNetworkCheck', 'getNetworkStats',
+        'recordCrossGuildAction'],   // core/member-actions.js: a timeout, kick or ban from the member page
     pollsManager: ['createPoll', 'editPoll', 'endPoll'],
     giveawayManager: ['createGiveaway', 'endGiveaway'],
     reactionRoleManager: ['createReactionPanel'],
+    // Member XP and XP events on the Leveling page. The last three are what shared code asks of the bot that serves a
+    // server (games, achievements and level gates), whichever process that bot runs in.
+    levelingManager: ['adjustMemberXP', 'resetServer', 'giveEarnedRewards', 'getActiveXPEvent', 'listXPEvents', 'startXPEvent', 'stopXPEvents', 'addXP', 'getUserRank', 'isEnabledForGuild'],
     // The main bot only (index.js): a Cannabis/Grow switch saved in the dashboard asks it to update that server's
     // per-server slash commands, 3 s after the last request (core/guild-scoped-deploy.js, core/opt-in-features.js).
     guildScopedDeployer: ['requestDeploy'],
 };
+
+/** Calls that open pages make over and over: logged at debug, here and at the caller. */
+export const QUIET_RPC = new Set(['music.state']);
 
 /** The whitelisted RPC methods, run against the real BotManager in this process. */
 export function rpcHandlers(botManager) {
@@ -104,17 +113,36 @@ export function rpcHandlers(botManager) {
             const { runCahAction, ownsCahGames } = await import('../cah-actions.js');
             return { ok: true, result: await runCahAction(action, params || {}, { rehydrate: ownsCahGames() }) };
         },
+        // What the players in this process are playing (the super-admin Music activity page asks every process).
+        'music.live': async () => { const { livePlays } = await import('../music-play-log.js'); return { ok: true, plays: livePlays() }; },
         // Re-run the permission-drift check for one server with notify: false (core/perm-drift-recheck.js): it stores
         // the new state for the overview banner and never posts or DMs. Runs only where the server's bot has its session.
         'permDrift.check': async ({ guildId, botId } = {}) => {
             if (!/^\d{17,20}$/.test(String(guildId || ''))) return { ok: false, error: 'bad guild id' };
-            const c = (botId ? botManager.getClient(botId) : null)
-                || (typeof botManager.getLocalClientForGuild === 'function' ? botManager.getLocalClientForGuild(guildId) : botManager.getClientForGuild(guildId));
-            const guild = c && !c.isRemote ? c.guilds.cache.get(guildId) : null;
+            const guild = guildHere(botManager, guildId, botId);
             if (!guild?.members?.me) return { ok: false, error: 'no bot in this process serves that server' };
             const { checkGuild } = await import('../perm-drift.js');
             const state = await checkGuild(guild, { notify: false });
             return state ? { ok: true, state } : { ok: false, error: 'check did not run' };
+        },
+        // Erasing former members (the Moderation page): counting and deleting take minutes, so they run where the server's bot has its
+        // session. core/member-erase.js asks for the rights of `by` itself and answers with { ok, text | jobId }.
+        'erase.call': async ({ guildId, botId, action, ...args } = {}) => {
+            const guild = guildHere(botManager, guildId, botId);
+            if (!guild?.members?.me) return { ok: false, error: 'no bot in this process serves that server' };
+            const { AT_BOT } = await import('../member-erase.js');
+            if (!Object.hasOwn(AT_BOT, action)) return { ok: false, error: `not allowed: erase ${action}` };
+            return { ok: true, result: await AT_BOT[action](guild, args) };
+        },
+        // The web player (core/music-web.js): what plays in a server as one of its members may see it, what that member does
+        // with it, looking for songs, and lyrics. Runs where the server's bot has its session and its music.
+        ...Object.fromEntries(['state', 'do', 'search', 'lyrics'].map((method) => [`music.${method}`,
+            async (args) => (await import('../music-web.js')).answerMusic(botManager, method, args)])),
+        // A button of a list on a dashboard page (a goal, a tournament, a word game channel ...) that has to work where the server's bot
+        // is: core/page-lists. The dashboard has checked who pressed it and what was typed. Its refusals are answers, not failures.
+        'lists.run': async (what = {}) => {
+            const { runAtOwner } = await import('../page-lists/index.js');
+            return { ok: true, result: await runAtOwner(botManager, what) };
         },
     };
 }
@@ -146,8 +174,14 @@ export function stateOf(botManager) {
             status: memoStatus(botManager, key), readyAt: c.readyTimestamp || null,
         });
     }
+    // Bots that run one feature only (the audit bot): the dashboard shows their own page and nothing else.
+    const aux = [...(botManager.auxClients?.values?.() || [])].filter((a) => a.client && !a.client.isRemote).map((a) => ({
+        key: a.key, label: a.label, page: a.page, connected: typeof a.client.isReady === 'function' ? a.client.isReady() : false,
+        ping: a.client.ws?.ping ?? -1, user: rawUser(a.client.user), applicationId: a.client.application?.id || null,
+        guilds: [...a.client.guilds.cache.keys()], status: a.key === 'audit' ? global.auditWatcherStatus || null : null,
+    }));
     return {
-        owner: OWNER, pid: process.pid, defaultBotId: botManager.defaultBotId || null,
+        owner: OWNER, pid: process.pid, defaultBotId: botManager.defaultBotId || null, aux,
         starting: typeof botManager.isStarting === 'function' ? botManager.isStarting() : false,
         mapping: [...(botManager.guildBotMapping || new Map())].filter(([, k]) => local(k)),
         supervisor: botManager.supervisor?.summary?.() || null,
@@ -239,11 +273,12 @@ export async function startBridge({ botManager, port = Number(process.env.CF_BRI
     };
 
     // Each request runs under the caller's correlation id (X-CF-Cid, core/correlation.js), so what it logs here joins
-    // the dashboard request (or other process) that made the call.
+    // the dashboard request (or other process) that made the call. X-CF-For says for whom; without the bridge's secret
+    // nothing runs at all (handle).
     const server = http.createServer((req, res) => {
         const cid = acceptCorrelationId(req.headers[CID_HEADER]);
         if (!cid) return handle(req, res);
-        return runWithCorrelation(cid, () => handle(req, res));
+        return runWithCorrelation(cid, () => handle(req, res), acceptRequester(req.headers[FOR_HEADER]));
     });
     async function handle(req, res) {
         counters.requests++;
@@ -254,9 +289,11 @@ export async function startBridge({ botManager, port = Number(process.env.CF_BRI
             if (req.method === 'GET' && url.pathname === '/v1/health') return json(res, 200, { ok: true, owner: OWNER, counters, deltas: publisher.stats });
             if (req.method === 'GET' && (url.pathname === '/v1/guilds' || url.pathname === '/v1/guild')) {
                 const key = url.searchParams.get('bot') || 'default';
-                const c = key === 'default' ? botManager.getDefaultClient() : botManager.getClient(key);
+                const auxKey = url.searchParams.get('aux');
+                const c = auxKey ? botManager.auxClients?.get(auxKey)?.client
+                    : key === 'default' ? botManager.getDefaultClient() : botManager.getClient(key);
                 if (!c) return json(res, 404, { error: 'unknown bot' });
-                if (url.pathname === '/v1/guilds') return json(res, 200, { botId: key, guilds: [...c.guilds.cache.values()].map((g) => rawGuild(g)) });
+                if (url.pathname === '/v1/guilds') return json(res, 200, { botId: auxKey || key, guilds: [...c.guilds.cache.values()].map((g) => rawGuild(g)) });
                 const g = c.guilds.cache.get(url.searchParams.get('guild') || '');
                 if (!g) return json(res, 404, { error: 'guild not cached for this bot' });
                 return json(res, 200, { botId: key, guild: rawGuild(g, { members: url.searchParams.get('members') === '1' }) });
@@ -271,7 +308,7 @@ export async function startBridge({ botManager, port = Number(process.env.CF_BRI
                 const t0 = Date.now();
                 try {
                     const out = toWire(await fn(...(Array.isArray(args) ? args : [args])));
-                    log.info?.(`[BotBridge] rpc ${method} ${out?.ok === false ? 'refused' : 'ok'} in ${Date.now() - t0} ms`);
+                    log[QUIET_RPC.has(method) ? 'debug' : 'info']?.(`[BotBridge] rpc ${method} ${out?.ok === false ? 'refused' : 'ok'} in ${Date.now() - t0} ms`);
                     return json(res, 200, out);
                 } catch (err) {
                     counters.rpcErrors++;

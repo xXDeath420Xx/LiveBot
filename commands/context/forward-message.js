@@ -21,6 +21,8 @@ import {
     ChannelSelectMenuBuilder,
 } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { guildChannel } from '../../utils/guild-channel.js';
+import { actorIn, canReadChannel, refusePosting } from '../../core/staff-rights.js';
 
 const FORWARD_SELECT_ID = 'forward-msg:dst';
 
@@ -81,6 +83,12 @@ export default {
             const destChannel = await interaction.guild.channels.fetch(destChannelId).catch(() => null);
             if (!destChannel?.isTextBased?.()) {
                 return interaction.update({ content: 'That channel can\'t receive messages.', components: [] });
+            }
+            const actor = await actorIn(interaction.guild, interaction.user.id, { member: interaction.member });
+            const refused = await refusePosting(actor, destChannel);
+            if (refused) return interaction.update({ content: refused, components: [] });
+            if (!await guildChannel(interaction.guild, sourceChannelId) || !await canReadChannel(actor, sourceChannelId)) {
+                return interaction.update({ content: 'You cannot read the channel this message is in, so it was not forwarded.', components: [] });
             }
             const me = interaction.guild.members.me;
             if (!destChannel.permissionsFor(me)?.has(PermissionFlagsBits.SendMessages)) {

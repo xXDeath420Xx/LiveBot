@@ -16,6 +16,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as demo from './demo-data.mjs';
 import { makeAvatars, rankCard, streamCard, welcomePost, artwork, calendarPoster } from './assets.mjs';
+import { commonAnswers } from './answers.mjs';
 import { scenes } from './scenes.mjs';
 
 const { guild, user, roles, role, channels, channel, voiceChannels, categories, member: M, D } = demo;
@@ -23,15 +24,16 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 
 export async function buildShots({ root, views, publicDir, tmp }) {
     const imp = (rel) => import(pathToFileURL(path.join(root, rel)).href);
-    const [{ createViewEngine }, { manageTemplateFor }, nav, spec, prefs, checklist, settingsIndex, help] = await Promise.all([
+    const [{ createViewEngine }, nav, spec, prefs, checklist, settingsIndex, help, { layoutLocals }, { uploadLimit, uploadSize }] = await Promise.all([
         imp('dashboard/services/view-engine.js'),
-        imp('dashboard/services/classic-style.js'),
         imp('core/manage-nav.js'),
         imp('core/feature-config-spec.js'),
         imp('core/user-preferences.js'),
         imp('core/setup-checklist.js'),
         imp('core/settings-index.js'),
         imp('core/page-help.js'),
+        imp('core/site-places.js'),
+        imp('core/upload-limit.js'),
     ]);
     const engine = createViewEngine({ viewsDir: views, publicDir, cache: true });
     const avatars = makeAvatars(tmp);
@@ -45,16 +47,22 @@ export async function buildShots({ root, views, publicDir, tmp }) {
         userPrefs: { pinnedPages: [], recentPages: ['leveling', 'streamers', 'welcome'], siteStyle: style, theme, dashboardLayout: 'grid', density: 'comfortable' },
         csrfToken: 'site-shots', clientId: demo.BOT_ID,
     };
-    const manageNav = nav.buildManageNav(spec.FEATURE_SPECS);
-    const render = (template, locals) => engine.renderFile(path.join(views, `${template}.ejs`), { ...common, ...locals, settings: locals.settings || {}, _locals: {} });
+    const manageNav = nav.buildManageNav(spec.FEATURE_SPECS), manageAreas = nav.manageAreas(manageNav);
+    /** The menus (core/site-places.js) of the page at this address, without the line about their new order. */
+    const menus = (at) => ({ ...layoutLocals(at, { everybody: true }), sitePath: at, layoutSwitchUntil: null, layoutNoteEverywhere: false });
+    /** The address a template is shown at, so that the menu is open at the page: Studio Web and the stream bot by their names, the others from the list. */
+    const AT = { stream: '/stream', 'servers-tailwind': '/dashboard', 'home-places': '/home', 'settings-accounts': '/settings/accounts', 'settings-notifications': '/settings/notifications', 'settings-tools': '/settings/tools',
+        'kick/panel': '/kick', 'twitch-analytics': `/manage/${guild.id}/twitch-analytics`, 'stream-bot/overview': '/stream/bot', 'stream-bot/automation-edit': '/stream/bot/automations/32', 'stream-bot/overlay-edit': '/stream/bot/overlays/1',
+        'stream-bot/viewer': '/stream/bot/viewers', 'stream-bot/viewers-settings': '/stream/bot/viewers/settings' };
+    const whereIs = (template) => AT[template] || (template.startsWith('stream-bot/') ? `/stream/bot/${template.slice(11).replace(/^community-/, 'community/')}`
+        : template.startsWith('studio-web-') ? `/studio/web/${template.slice(11)}` : '/');
+    const render = (template, locals) => engine.renderFile(path.join(views, `${template}.ejs`), { ...common, uploadLimit, uploadSize, ...locals, settings: locals.settings || {}, _locals: {} });
     const manageLocals = (page, extra = {}) => {
-        const template = manageTemplateFor(style);
         return {
-            template,
+            template: 'manage-tailwind',
             locals: {
-                classicCss: template === 'manage-classic',
                 siteStyles: prefs.STYLES.map((s) => ({ value: s.value, label: s.label })),
-                guild, page, manageNav,
+                ...menus(`/manage/${guild.id}?page=${page}`), guild, page, manageNav, manageAreas, areaSections: nav.areaSections(manageAreas),
                 relatedPages: page === 'overview' ? [] : nav.relatedPages(page, manageNav),
                 settingsIndexVersion: 1,
                 featureConfigKeys: spec.FEATURE_KEYS,
@@ -78,7 +86,7 @@ export async function buildShots({ root, views, publicDir, tmp }) {
     });
     const page = (id, template, locals, { alt, guides, width = 1200, height = 760, dpr = 1, clip = null, prepare = null, outWidth = null }) => shots.push({
         id, kind: 'page', alt, guides, width, height, dpr, clip, outWidth,
-        html: () => render(template, typeof locals === 'function' ? locals() : locals),
+        html: () => render(template, { ...menus(whereIs(template)), placeName: guild.name, placeIcon: null, ...(typeof locals === 'function' ? locals() : locals) }),
         prepare: prepare || { fn: hideNoise },
     });
     /** Discord messages in a channel window `width` CSS px wide, taken at 2x and written at outWidth. */
@@ -116,8 +124,9 @@ export async function buildShots({ root, views, publicDir, tmp }) {
     const index = settingsIndex.getSettingsIndex({ viewsDir: views, nav: manageNav, specs: spec.FEATURE_SPECS, generation: 1 });
     const titles = {};
     for (const sec of manageNav) for (const it of sec.items) if (index[it.page]) titles[it.page] = it.title;
+    const answers = commonAnswers(demo);
     const api = (pathname, req) => {
-        for (const [re, fn] of stubs) if (re.test(pathname)) return fn(pathname, req);
+        for (const [re, fn] of [...stubs, ...answers]) if (re.test(pathname)) return fn(pathname, req);
         if (pathname === '/api/me/servers') return { servers: [{ id: guild.id, name: guild.name, icon: null }, ...demo.otherGuilds.map((name, i) => ({ id: `10000000000000010${i}`, name, icon: null }))] };
         if (/^\/api\/guilds\/\d+\/insight\/checklist$/.test(pathname)) {
             return { ...checklist.buildChecklist({ grid, basics: { modLog: true, serverLog: true, welcome: true, automod: false } }), hidden: false };
@@ -137,8 +146,8 @@ export async function buildShots({ root, views, publicDir, tmp }) {
             };
         }
         const fc = pathname.match(/^\/api\/guilds\/\d+\/feature-config\/([a-z-]+)$/);
-        if (fc && spec.FEATURE_SPECS[fc[1]] && (!req || req.method === 'GET')) {
-            const s = spec.FEATURE_SPECS[fc[1]];
+        const s = fc && (spec.FEATURE_SPECS[fc[1]] || spec.PART_SPECS[fc[1]]);   // a page of its own, or a list on another page
+        if (s && (!req || req.method === 'GET')) {
             const config = Object.fromEntries(s.fields.map((f) => [f.key, f.default ?? null]));
             return {
                 success: true, config, rows: [],
@@ -171,15 +180,14 @@ function scrollIntoViewTop(sel) {
 }
 
 /**
- * A Discord channel window: header with the channel name, then the messages. `scene.emojiFont: true` adds Noto
- * Color Emoji (Google Fonts) for shots that need colour emoji such as flags, which the server has no font for.
+ * A Discord channel window: header with the channel name, then the messages. Emoji: fonts.mjs.
  */
 function discordHtml(scene, width) {
     const data = JSON.stringify(scene).replace(/</g, '\\u003c');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <link rel="stylesheet" href="/css/cf-msgpreview.css">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700${scene.emojiFont ? '&family=Noto+Color+Emoji' : ''}&display=swap">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700&display=swap">
 <style>
 html,body{margin:0;background:#0b0d10}
 body{padding:0 24px 24px 24px;font-family:"Noto Sans",sans-serif}
@@ -196,9 +204,8 @@ body{padding:0 24px 24px 24px;font-family:"Noto Sans",sans-serif}
 .dc-ephemeral{margin-top:4px;font-size:12px;color:#949ba4}
 .dc-ephemeral i{margin-right:4px}
 .cf-dc-btn .em{font-size:15px;margin-right:2px}
-${scene.emojiFont ? '.cf-dc{font-family:"Noto Sans","Noto Color Emoji",sans-serif}' : ''}
 </style></head><body>
-<div id="shot"><div class="dc-chan"><span class="h">#</span><span>${esc(scene.channel || 'general')}</span>${scene.topic ? `<span class="topic">${esc(scene.topic)}</span>` : ''}</div><div class="dc-msgs" id="msgs"></div></div>
+<div id="shot"><div class="dc-chan"><span class="h">${scene.dm ? '@' : '#'}</span><span>${esc(scene.channel || 'general')}</span>${scene.topic ? `<span class="topic">${esc(scene.topic)}</span>` : ''}</div><div class="dc-msgs" id="msgs"></div></div>
 <script src="/js/cf-msgpreview.js"></script>
 <script>
 (function () {

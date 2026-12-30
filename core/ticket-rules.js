@@ -88,6 +88,19 @@ export function isTicketStaff(member, roleIds, { allowAdmin = false } = {}) {
     return !!(allowAdmin && member.permissions?.has?.('Administrator'));
 }
 
+/**
+ * What is said when somebody is not on a ticket's support team: which role it takes. The roles are written as mentions, so send it
+ * privately and with allowedMentions: { parse: [] }.
+ * @param {import('discord.js').Guild} guild
+ * @param {string[]} roleIds   the ticket's staff roles (core/ticket-manager.js ticketStaffContext)
+ * @param {'You'|'They'} [who]
+ */
+export function staffRoleMissing(guild, roleIds, who = 'You') {
+    const roles = splitExistingRoles(roleIds, guild).kept.map((id) => `<@&${id}>`);
+    if (!roles.length) return 'This ticket has no support role. Somebody with Manage Server chooses one on the Tickets page of the dashboard or with /support ticket setup.';
+    return `${who} are not on this ticket's support team: that takes ${roles.length === 1 ? `the role ${roles[0]}` : `one of the roles ${roles.slice(0, -1).join(', ')} or ${roles.at(-1)}`}.`;
+}
+
 /** What Close does for this panel: 'archive' (closed category set) or 'delete' (today). */
 export function closePath(panel) {
     return panel?.closed_category_id ? 'archive' : 'delete';
@@ -170,8 +183,8 @@ export function ticketAccessPlan({ state, openerId, claimerId = null, formerClai
 
 // ── Buttons ─────────────────────────────────────────────────────────────────────────────────────
 export const TICKET_BUTTON_PREFIX = 'tkt_';
-/** claim, close confirm / cancel, and the staff controls on a closed ticket: transcript, reopen, delete. */
-export const TICKET_BUTTON_ACTIONS = Object.freeze(['claim', 'cfm', 'cxl', 'tr', 'reo', 'del']);
+/** claim, close confirm / cancel, the staff controls on a closed ticket (transcript, reopen, delete), and "Ask to close" with its yes / no. */
+export const TICKET_BUTTON_ACTIONS = Object.freeze(['claim', 'cfm', 'cxl', 'tr', 'reo', 'del', 'ask', 'acy', 'acn']);
 
 export function ticketButtonId(action, ticketId) {
     return `${TICKET_BUTTON_PREFIX}${action}:${ticketId}`;

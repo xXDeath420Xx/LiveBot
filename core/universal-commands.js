@@ -17,31 +17,32 @@
  *
  * "/" is the prefix of the text commands from the slash/text split (core/command-registration.js):
  * commands that are not registered with Discord are typed as `/owo hunt` and arrive here as a message.
- * TEXT_MERGE folds trees together (`/owo shards` runs /owo2), TEXT_ALIASES adds natural names
+ * TEXT_MERGE folds trees together (`/owo shards` runs /owo2), OTHER_NAMES leads the doubles of a command to it
+ * (`/knowledge jokes dad` runs /fun dadjoke), TEXT_ALIASES adds natural names
  * (`/joke` runs /fun joke). Usage and restriction keys always use the command's own path.
  */
-import { PermissionsBitField, PermissionFlagsBits } from 'discord.js';
 import { MessageContextAdapter, ModalUnsupportedError } from './message-context-adapter.js';
 import configCache from '../utils/configCache.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { isSuperAdmin } from '../utils/constants.js';
-import { getRestriction, evaluate, replyPolicy } from './command-restrictions.js';
-import { featureForCommand, featureGateFailure } from './feature-config-spec.js';
-import { checkAccess as checkFeatureAccess } from './feature-config.js';
-import { flagGateFor } from './feature-flags.js';
-import { translatorFor, tMaybe } from '../utils/i18n.js';
+import { commandRefusal } from './command-access.js';
+import { getRestriction, replyPolicy } from './command-restrictions.js';
 import { recordCommandUse, errorCodeOf } from './command-usage.js';
-import { TEXT_MERGE, TEXT_ALIASES, BUILTIN_NAMES, isPrivateTextPath, isSlashPath } from './command-registration.js';
+import { logTypedUse, commandName } from './command-log.js';
+import { setRequester } from './correlation.js';
+import { TEXT_MERGE, TEXT_ALIASES, OTHER_NAMES, BUILTIN_NAMES, isPrivateTextPath, isSlashPath } from './command-registration.js';
 import { themeReplies } from './guild-theme.js';
+import { leadToMain } from './command-pairs.js';
 import { buildDeployJson, MOUNTS } from './command-mounts.js';
 import { SHORTCUTS } from './guild-shortcuts.js';
 import { retiredMessage } from './retired-commands.js';
 import { isScopedCommandAvailable } from './guild-scoped-access.js';
-
-// Kept identical to events/interactionCreate.js — categories that need ManageGuild when
-// a guild has no explicit restriction row.
-const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
+import { adultRefusal } from './adult-channels.js';
+import { namedValues, choiceLength, fitsOption, choiceNamed, looseName, isVoiceNameOption, looksLikeUser, looksLikeChannel, looksLikeRole, TRUE, FALSE } from './typed-values.js';
+import { failureText } from './friendly-errors.js';
+import { typedWordsRefused } from './own-words.js';
+import { isPersonalCommand } from './personal-install.js';
 
 // Discord ApplicationCommandOptionType
 const SUB = 1, GROUP = 2, STRING = 3, INTEGER = 4, BOOLEAN = 5,
@@ -99,6 +100,7 @@ export function buildIndex(client) {
   for (const [name, command] of client.commands ?? []) {
     let json;
     try { json = command.data.toJSON(); } catch { continue; }
+    if (isPersonalCommand(json)) continue;   // /my answers only the person; in a chat everybody would see it
     const opts = json.options ?? [];
     const subs = [];
 
@@ -152,6 +154,21 @@ export function buildIndex(client) {
       into.subs.push(merged.slice(m.into.length + 1));
       into.hasSubs = true;
     }
+  }
+
+  // Other names of a command: no list shows them, and what was typed there is read as before.
+  for (const [name, other] of Object.entries(OTHER_NAMES)) {
+    const main = paths.get(other.run);
+    if (!main || paths.has(name)) continue;
+    const options = other.takes?.map(([was, is, choices]) => ({
+      ...main.options.find(o => o.name === is), name: was,
+      ...(choices ? { choices: Object.entries(choices).map(([label, value]) => ({ name: label, value })) } : {}),
+    })) ?? main.options;
+    const nameThere = new Map(other.takes?.map(([was, is]) => [was, is]));
+    const forMain = args => ({ ...Object.fromEntries(Object.entries(args).map(([k, v]) => [nameThere.get(k) ?? k, v])), ...other.with });
+    paths.set(name, { ...main, options, canonical: other.run, typedAs: name, forMain });
+    const last = name.split(' ').pop();
+    if (!ambiguous.has(last) && ![tops, groups, flat].some(m => m.has(last))) flat.set(last, name);
   }
 
   // Natural names for text commands. Skipped when the name is already taken by a real path,
@@ -235,7 +252,7 @@ export function resolve(tokens, _aliasDepth = 0) {
       const entry = paths.get(`${group.prefix} ${t[1]}`);
       // Only claim it if the second token really is one of the group's subcommands. Otherwise
       // fall through — `!birthday 03-15` must still reach the legacy set-shortcut.
-      if (entry) return { entry, rest: tokens.slice(2), path: `${group.prefix} ${t[1]}`, depth: 2, viaGroup: true };
+      if (entry) return { entry, rest: tokens.slice(2), path: entry.canonical || `${group.prefix} ${t[1]}`, depth: 2, viaGroup: true };
       return null;
     }
     // Bare group name — list what it can do instead of guessing.
@@ -251,73 +268,22 @@ export function resolve(tokens, _aliasDepth = 0) {
 
   // Bare shortcut: `!play`, `!inventory`.
   const shortcut = flat.get(t[0]);
-  if (shortcut) return { entry: paths.get(shortcut), rest: tokens.slice(1), path: shortcut, depth: 1 };
+  if (shortcut) return { entry: paths.get(shortcut), rest: tokens.slice(1), path: paths.get(shortcut).canonical || shortcut, depth: 1 };
 
   return null;
 }
 
 // ── Option parsing, generated from the slash schema ──────────────────────────
 
-const TRUE = new Set(['true', 'yes', 'y', '1', 'on', 'enable', 'enabled']);
-const FALSE = new Set(['false', 'no', 'n', '0', 'off', 'disable', 'disabled']);
-
-const looksLikeUser = s => /^<@!?\d+>$/.test(s);
-const looksLikeChannel = s => /^<#\d+>$/.test(s);
-const looksLikeRole = s => /^<@&\d+>$/.test(s);
-// A channel option limited to voice and stage channels (2, 13), whose names may contain spaces (text channel
-// names cannot): typed `/voice join Chill Lounge` keeps the whole name for it (2026-11-22).
-const isVoiceNameOption = def => def?.type === CHANNEL && Array.isArray(def.channel_types) && def.channel_types.length > 0
-  && def.channel_types.every(t => t === 2 || t === 13);
-const isNamedToken = (tok, byName) => {
-  const m = /^--([a-z0-9_-]+)$/i.exec(tok) || /^([a-z0-9_-]+):/i.exec(tok);
-  return !!(m && byName.has(m[1].toLowerCase()));
-};
-
-/** Whether a typed word clearly belongs to this option rather than to free text before it. */
-function fitsOption(def, word) {
-  const w = String(word ?? '');
-  if (Array.isArray(def.choices) && def.choices.length) {
-    return def.choices.some(c => String(c.value).toLowerCase() === w.toLowerCase() || String(c.name).toLowerCase() === w.toLowerCase());
-  }
-  if (def.type === BOOLEAN) return TRUE.has(w.toLowerCase()) || FALSE.has(w.toLowerCase());
-  if (def.type === INTEGER) return /^-?\d+$/.test(w);
-  if (def.type === NUMBER) return /^-?\d+(\.\d+)?$/.test(w);
-  if (def.type === USER) return looksLikeUser(w);
-  if (def.type === CHANNEL) return looksLikeChannel(w);
-  if (def.type === ROLE) return looksLikeRole(w);
-  if (def.type === MENTIONABLE) return looksLikeUser(w) || looksLikeRole(w);
-  return false;
-}
-
 /**
- * Fill an option schema from positional tokens, `name:value` pairs and `--name value`.
- * The final STRING option greedily absorbs the remaining words, so
+ * Fill an option schema from positional tokens, `name:value` pairs and `--name value` (core/typed-values.js says where a
+ * named value ends). The final STRING option greedily absorbs the remaining words, so
  * `!ban @user being annoying` puts "being annoying" in `reason`.
  */
-export function parseOptions(optionDefs, tokens, message = null) {
-  const args = {};
-  if (!optionDefs?.length) return args;
+export function parseOptions(optionDefs, tokens, message = null, path = '') {
+  if (!optionDefs?.length) return {};
 
-  const byName = new Map(optionDefs.map(o => [o.name, o]));
-  const positional = [];
-
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    let m = /^--([a-z0-9_-]+)$/i.exec(tok);
-    if (m && byName.has(m[1].toLowerCase())) { args[m[1].toLowerCase()] = tokens[++i] ?? ''; continue; }
-    m = /^([a-z0-9_-]+):(.*)$/i.exec(tok);
-    // Only treat `x:y` as a named arg when `x` is a real option — URLs contain colons.
-    if (m && byName.has(m[1].toLowerCase())) {
-      const name = m[1].toLowerCase();
-      args[name] = m[2] || (tokens[++i] ?? '');
-      // `channel:Chill Lounge`: a voice channel's name runs until the next named option.
-      if (isVoiceNameOption(byName.get(name)) && !looksLikeChannel(args[name])) {
-        while (i + 1 < tokens.length && !isNamedToken(tokens[i + 1], byName)) args[name] += ` ${tokens[++i]}`;
-      }
-      continue;
-    }
-    positional.push(tok);
-  }
+  const { args, rest: positional } = namedValues(optionDefs, tokens, { guild: message?.guild, path });
 
   const remaining = optionDefs.filter(o => !(o.name in args));
   // File options take the message's attachments in order (required ones first). They use no typed
@@ -336,6 +302,9 @@ export function parseOptions(optionDefs, tokens, message = null) {
     const def = ordered[i];
     const isLast = i === ordered.length - 1;
 
+    // A number or a yes/no that was left out, when the word clearly is a later option: `/level leaderboard week` (page, period).
+    if (!def.required && [INTEGER, NUMBER, BOOLEAN].includes(def.type) && !fitsOption(def, positional[0])
+      && ordered.slice(i + 1).some(o => fitsOption(o, positional[0]) || fitsOption(o, positional.join(' ')))) continue;
 
     // Prefer a token that actually looks like the mention type we need.
     const wanted =
@@ -356,9 +325,9 @@ export function parseOptions(optionDefs, tokens, message = null) {
     if (isLast && isVoiceNameOption(def)) { args[def.name] = positional.join(' '); positional.length = 0; continue; }
     // An option with fixed choices (`class`) takes ONE value: it must not swallow the words meant for the options
     // after it (`!rpg character create Patch cleric Bear <story>` put the whole story in `class` and then failed the
-    // choice check). A multi-word choice name ("Far Traveler") still matches when all the words together are one.
+    // choice check). A choice name with several words ("Far Traveler") is one value, also with more words behind it.
     if (def.type === STRING && def.choices?.length && positional.length > 1 && !fitsOption(def, positional.join(' '))) {
-      args[def.name] = positional.shift();
+      args[def.name] = positional.splice(0, choiceLength(def, positional)).join(' ');
       continue;
     }
     // The last REQUIRED text option takes the rest of the words too (H-809): `/notes remind me 2h Stretch
@@ -400,9 +369,9 @@ function missingRequired(optionDefs, args) {
 }
 
 /** The one choice whose plain name or value starts with what was typed ("voidforged" for "Voidforged Rod"), else undefined. */
-function uniquePrefixChoice(choices, typed, loose) {
+function uniquePrefixChoice(choices, typed) {
   if (typed.length < 3) return undefined;
-  const found = choices.filter(c => loose(c.name).startsWith(typed) || loose(c.value).startsWith(typed));
+  const found = choices.filter(c => looseName(c.name).startsWith(typed) || looseName(c.value).startsWith(typed));
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -423,14 +392,9 @@ export function validateOptions(optionDefs, args) {
     if (raw == null || raw === '') continue;
 
     if (def.choices?.length) {
-      const want = String(raw).trim().toLowerCase();
       // Accept either the value users see (name) or the value handlers receive, then the name without a trailing
       // " — price" and ignoring case, spaces and punctuation: "carbon rod" for "Carbon Rod — 5,000 🪙".
-      const loose = x => String(x).split(' — ')[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-      const hit = def.choices.find(c =>
-        String(c.value).toLowerCase() === want || String(c.name).toLowerCase() === want)
-        ?? (loose(want) ? def.choices.find(c => loose(c.value) === loose(want) || loose(c.name) === loose(want)) : undefined)
-        ?? uniquePrefixChoice(def.choices, loose(want), loose);
+      const hit = choiceNamed(def.choices, raw) ?? uniquePrefixChoice(def.choices, looseName(String(raw).trim()));
       if (!hit) {
         // The names people see ("Voidforged Rod"), without the price; the value when a choice has no name.
         const list = def.choices.slice(0, 12).map(c => `\`${String(c.name ?? c.value).split(' — ')[0]}\``).join(', ');
@@ -484,83 +448,8 @@ function usageFor(path, optionDefs) {
 
 // ── Permission gating ────────────────────────────────────────────────────────
 //
-// Slash commands get two protections we must reproduce by hand, because neither
-// applies to a plain chat message:
-//   1. Discord itself enforces `default_member_permissions` before dispatching.
-//   2. events/interactionCreate.js enforces `guild_command_restrictions`.
-// Without these, `!globalban` would be reachable by anyone in a locked-down guild.
-
-/** @returns {Promise<string|null>} a denial message, or null if allowed. */
-async function checkAccess(message, entry, path) {
-  const member = message.member;
-  if (!member) return null;
-  if (isSuperAdmin(message.author.id)) return null; // owner keeps a repair path
-
-  // 1. The command's own default_member_permissions (discord.js `has()` already
-  //    treats Administrator as satisfying everything).
-  let json;
-  try { json = entry.command.data.toJSON(); } catch { json = null; }
-  const dmp = json?.default_member_permissions;
-  if (dmp) {
-    const required = new PermissionsBitField(BigInt(dmp));
-    if (!member.permissions.has(required)) {
-      return `You don't have permission to use \`${path}\`.`;
-    }
-  }
-
-  // 2. Per-guild restrictions, same keys interactionCreate.js uses.
-  const cmdName = entry.command.data.name;
-  const subKey = entry.group ? `${cmdName}:${entry.group}` : (entry.sub ? `${cmdName}:${entry.sub}` : null);
-  const restriction = await getRestriction(message.guildId, cmdName, subKey);
-
-  if (restriction) {
-    // Same reader and same evaluation order as the slash path. This used to be a
-    // hand-copied subset that only understood allowed/admin_only/channel_id, so
-    // a guild that set a role allowlist or a cooldown got it enforced on `/cmd`
-    // and silently ignored on `!cmd` — the exact gap the bridge exists to close.
-    const verdict = evaluate(restriction, {
-      member,
-      channelId: message.channelId,
-      userId: message.author.id,
-      guildId: message.guildId,
-      commandKey: subKey || cmdName,
-    });
-
-    if (!verdict.ok) {
-      const tr = await translatorFor(message).catch(() => null);
-      return verdict.custom
-        || (tr ? tMaybe(verdict.reasonKey, verdict.vars, { locale: tr.locale }) : null)
-        || "You can't use that command here.";
-    }
-  } else if (ADMIN_CATEGORIES.has(entry.command.category) && !member.permissions.has(PermissionFlagsBits.ManageGuild)) {
-    return 'This command is restricted to moderators.';
-  }
-
-  // 3. Per-feature settings, same gate the slash path applies. Without this a server could
-  // disable /grow or lock it to one channel and `!grow` would sail straight past — the same
-  // class of bypass the restriction gate above was written to close.
-  let gate = null;
-  try {
-    gate = featureForCommand(cmdName, subKey);
-    if (gate) {
-      const access = await checkFeatureAccess(gate.feature, {
-        guild: message.guild,
-        channelId: message.channelId,
-        member,
-      }, gate.enabledKey);
-      if (!access.allowed) return access.reason;
-    }
-    // Turned off in the feature catalog with no switch of its own (core/feature-flags.js SWITCHES `flag`).
-    const flaggedOff = await flagGateFor(message.guildId, cmdName, subKey);
-    if (flaggedOff) return `**${flaggedOff.name}** is turned off in this server.`;
-  } catch (err) {
-    logger.error(`[UniversalCommands] Feature-access check failed for ${path}: ${err.message}`);
-    const refuse = featureGateFailure(gate);
-    if (refuse) return refuse;
-  }
-
-  return null;
-}
+// core/command-access.js: what a server has set for a command (and Discord's default permissions of it, which Discord checks
+// for slash commands only) counts for the typed one too. Without it, `!globalban` would be reachable by anyone.
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 
@@ -706,9 +595,17 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
     // shadow a real command. The words after the name are its {args}/{arg1}…
     if (message.guild && tokens.length >= 1) {
       const { handleCustomPrefixCommand } = await import('./custom-command-handler.js');
+      if (tokens.length > 1 && await typedWordsRefused(message, 'cc run')) return true;
       return handleCustomPrefixCommand(message, tokens[0].toLowerCase(), tokens.slice(1));
     }
     return false;
+  }
+
+  // Cannabis and grow: only in channels marked 18+, the list of their subcommands too.
+  const adultOnly = scoped && adultRefusal(scoped.data.name, message.channel);
+  if (adultOnly) {
+    await message.reply({ content: adultOnly, allowedMentions: { repliedUser: false } }).catch(() => {});
+    return true;
   }
 
   if (hit.needsSub) {
@@ -718,7 +615,7 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
 
   const { entry, rest, path } = hit;
 
-  const denial = await checkAccess(message, entry, path)
+  const denial = await commandRefusal(message, entry, { path })
     || await defaultCooldownDenial(message, entry.command);
   if (denial) {
     await message.reply({ content: denial, allowedMentions: { repliedUser: false } }).catch(() => {});
@@ -735,8 +632,8 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
     return true;
   }
   const usageText = () => (typeof entry.command.textUsage === 'function' && entry.command.textUsage(path))
-    || `Usage: \`${prefixUsed}${usageFor(path, entry.options)}\``;
-  const args = own?.args ?? parseOptions(entry.options, rest, message);
+    || `Usage: \`${prefixUsed}${usageFor(entry.typedAs || path, entry.options)}\``;
+  const args = own?.args ?? parseOptions(entry.options, rest, message, path);
 
   const missing = missingRequired(entry.options, args);
   if (missing) {
@@ -759,13 +656,19 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
     return true;
   }
 
-  const ctx = new MessageContextAdapter(message, entry.command.data.name, args, {
+  // What the bot would show to others passes the server's word and link filters first (core/own-words.js)
+  if (await typedWordsRefused(message, [entry.command.data.name, entry.group, entry.sub].filter(Boolean).join(' '))) return true;
+
+  const ctx = new MessageContextAdapter(message, entry.command.data.name, entry.forMain ? entry.forMain(args) : args, {
     subcommand: entry.sub, subcommandGroup: entry.group,
     // A few text paths reply with something only the member should see (a generated password):
     // those replies go by DM instead of into the channel.
-    privateDm: isPrivateTextPath(path),
+    privateDm: isPrivateTextPath(path, args),
   });
+  leadToMain(ctx);
   themeReplies(ctx);   // the Embed theme footer on its embeds, as for slash commands (H-719)
+  logTypedUse(message, path, entry.options, args, ctx.options);
+  setRequester(message.author.id, commandName(path));
 
   const usageStart = Date.now();
   try {
@@ -801,13 +704,13 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
       stack: err.stack, guildId: message.guildId, userId: message.author.id, category: 'prefix',
     });
     if (await tryAiFallback(message)) return true;
-    await message.reply({ content: 'Something went wrong running that command.' }).catch(() => {});
+    await message.reply({ content: failureText(err, { guild: message.guild, channel: message.channel }), allowedMentions: { repliedUser: false } }).catch(() => {});
   }
   return true;
 }
 
 /** The guildScoped command module a resolved hit would run (or list subcommands of), else null. */
-function scopedCommandOf(hit) {
+export function scopedCommandOf(hit) {
   if (!hit) return null;
   const command = hit.entry
     ? hit.entry.command
@@ -843,6 +746,12 @@ export function listCommandPaths() {
 export function getGroups() {
   primeIndex();
   return new Map([...groups.entries()].map(([name, g]) => [name, g.prefix]));
+}
+
+/** The options one command path takes, as its own definition has them. */
+export function optionDefs(path) {
+  primeIndex();
+  return paths.get(String(path || '').trim().toLowerCase())?.options ?? [];
 }
 
 /** Does this path exist? Used to reject aliases that point nowhere. */
@@ -935,7 +844,10 @@ function textFormFor(p, registered) {
 
 /** The dashboard can be queried before any message has triggered indexing. */
 function primeIndex() {
-  if (!paths.size && global.client?.commands?.size) buildIndex(global.client);
+  if (paths.size) return;
+  // The website runs without a bot session of its own: its commands are the shared ones (services/dashboard/run.js).
+  const commands = global.client?.commands?.size ? global.client.commands : global.botManager?.sharedCommands;
+  if (commands?.size) buildIndex({ commands });
 }
 
 export const _internals = { CURATED, resolve, parseOptions, buildIndex, validateOptions, missingRequired };

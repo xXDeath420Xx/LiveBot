@@ -58,6 +58,18 @@ test('gambling: saved settings are shown as saved', async () => {
     assert.doesNotMatch(html, /Not saved yet/);
 });
 
+test('gambling: a switch per game, on until somebody switches it off, and what the page sends', async () => {
+    const boxes = (html) => Object.fromEntries([...html.matchAll(/<input type="checkbox"[^>]*name="games" value="(\w+)"[^>]*>/g)].map((m) => [m[1], / checked/.test(m[0])]));
+    const all = { coinflip: true, dice: true, slots: true, roulette: true, highlow: true, blackjack: true };
+    const never = await render('gambling', gamblingLocals({}, false));
+    assert.deepEqual(boxes(never), all);
+    const some = await render('gambling', gamblingLocals({ enabled: 1, slots_enabled: 0, highlow_enabled: null, dice_enabled: '1' }, true));
+    assert.deepEqual(boxes(some), { ...all, slots: false });
+    for (const key of Object.keys(all)) assert.match(some, new RegExp(`<label class="cf-row-label" for="gb-game-${key}">[A-Z]`), `${key} has a label`);
+    assert.match(some, /<input type="hidden" name="games" value="">/, 'with every game off the page still says so');
+    assert.equal((some.match(/<form action="\/manage\/\d+\/gambling\/config"/g) || []).length, 1, 'one form for limits and games');
+});
+
 test('economy: a starting balance of 0 is kept, and the bank still has room', async () => {
     const guildId = '000000000000000097';
     const userId = '000000000000000098';

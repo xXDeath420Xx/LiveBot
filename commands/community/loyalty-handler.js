@@ -5,6 +5,7 @@ import { getSettings, updateSettings } from '../../core/bgames-settings.js';
 import * as loyalty from '../../core/loyalty-manager.js';
 import { REWARD_TYPES } from '../../core/loyalty-logic.js';
 import { formatCoins } from '../../core/bgames-rewards.js';
+import { refuseCurrency, refuseSwitchOn } from '../../core/given-roles.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 
@@ -92,7 +93,7 @@ export async function handleRewards(interaction) {
             .setColor(themeColor(interaction.guildId, 'accent'))
             .setTitle(`🎁 Spend your ${s.points_name}`)
             .setDescription(lines.join('\n').slice(0, 4000))
-            .setFooter({ text: 'Redeem with /loyalty redeem' });
+            .setFooter({ text: 'Redeem with /level loyalty redeem' });
         return interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
     } catch (err) {
         logger.error('[Loyalty] /rewards failed', { guildId: interaction.guildId, error: err.message });
@@ -159,6 +160,8 @@ export async function handleAdjust(interaction, sign) {
     const amount = interaction.options.getInteger('amount');
     if (user.bot) return interaction.editReply({ content: '❌ Bots don\'t collect points.' });
     try {
+        const no = sign > 0 ? await refuseCurrency({ guild: interaction.guild, guildId: interaction.guildId, userId: interaction.user.id }, 'points') : null;
+        if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
         const a = await loyalty.adjust(interaction.guildId, user.id, sign * amount);
         logger.info('[Loyalty] Staff adjusted points', { guildId: interaction.guildId, staff: interaction.user.id, target: user.id, delta: sign * amount });
         return interaction.editReply({
@@ -195,6 +198,8 @@ export async function handleConfig(interaction) {
         patch[key] = getter === 'getChannel' ? v.id : v;
     }
     try {
+        const no = patch.enabled ? await refuseSwitchOn({ guild: interaction.guild, guildId: interaction.guildId, userId: interaction.user.id }, 'loyalty') : null;   // the rewards on offer are given again
+        if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
         const s = Object.keys(patch).length
             ? await updateSettings('loyalty', interaction.guildId, patch, interaction.user.id)
             : await getSettings('loyalty', interaction.guildId);

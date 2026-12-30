@@ -1,10 +1,10 @@
-<%# Live announcement style: platform preview or custom card, per server, live channel and streamer
-    (GET/POST /api/guilds/:id/live-style). Rows are drawn by the script below. %>
+<%# Live announcement style: platform preview or custom card, per server, live channel and streamer, and the button
+    "Tell me next time" (GET/POST /api/guilds/:id/live-style, POST .../tell-me). Rows are drawn by the script below. %>
 <section class="cf-section" id="liveStyleCard" data-guild-id="<%= guild.id %>" aria-labelledby="ls-title">
     <header class="cf-section-head">
         <div>
             <h2 class="cf-section-title" id="ls-title">Live announcement style</h2>
-            <p class="cf-section-desc">How a "now live" post is drawn. Platform preview, the default, shows the stream's own live thumbnail with the streamer's avatar. Custom card posts an image the bot draws: the same layout on every platform and never a missing thumbnail. Components V2 uses Discord's newer message layout, with the preview in a gallery and a Watch button. Set it for the server, a live channel or one streamer; the most specific setting wins.</p>
+            <p class="cf-section-desc">How a "now live" post is drawn. Platform preview, the default, shows the stream's own live thumbnail with the streamer's avatar. Custom card posts an image the bot draws: the same layout on every platform and never a missing thumbnail. Set it for the server, a live channel or one streamer; the most specific setting wins.</p>
         </div>
     </header>
 
@@ -18,6 +18,17 @@
             </div>
             <div class="cf-row-control">
                 <select id="lsGuildStyle" class="form-select ls-select"></select>
+            </div>
+        </div>
+
+        <div class="cf-row" id="cfk-tell-me-row" hidden>
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-tell-me">Button &ldquo;Tell me next time&rdquo;</label>
+                <p class="cf-row-desc" id="cfk-tell-me-desc">Puts a button under every go-live post. A member who presses it is mentioned in the server when that streamer goes live again; pressing it again stops that. Only those members are mentioned, next to any role you mention already. Nobody gets a direct message.</p>
+                <p class="cf-row-desc" id="cfk-tell-me-use" role="status"></p>
+            </div>
+            <div class="cf-row-control">
+                <input type="checkbox" class="cf-switch" role="switch" id="cfk-tell-me" aria-describedby="cfk-tell-me-desc">
             </div>
         </div>
 
@@ -116,6 +127,8 @@
         ? 'Explicitly set for this server.'
         : 'Not set — using the built-in default.';
 
+      showTellMe();
+
       $('lsChannelCount').textContent = `(${data.channels.length})`;
       $('lsStreamerCount').textContent = `(${data.streamers.length})`;
 
@@ -132,6 +145,28 @@
       renderStreamers();
     } catch (err) {
       showError(err.message);
+    }
+  }
+
+  function showTellMe() {
+    const t = data.tellMe;
+    $('cfk-tell-me-row').hidden = !t;
+    if (!t) return;
+    $('cfk-tell-me').checked = t.on;
+    const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+    $('cfk-tell-me-use').textContent = !t.members ? ''
+      : `${n(t.members, 'member', 'members')} chose ${n(t.streamers, 'streamer', 'streamers')}.${t.on ? '' : ' The choices are kept while the button is off.'}`;
+  }
+  async function saveTellMe(box) {
+    showError('');
+    box.disabled = true;
+    try {
+      data.tellMe.on = (await req(`${api}/tell-me`, { method: 'POST', body: JSON.stringify({ on: box.checked }) })).on;
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      box.disabled = false;
+      showTellMe();
     }
   }
 
@@ -170,6 +205,7 @@
   }
 
   root.addEventListener('change', (e) => {
+    if (e.target.id === 'cfk-tell-me') return saveTellMe(e.target);
     const sel = e.target.closest('select.ls-select');
     if (!sel) return;
     if (sel.id === 'lsGuildStyle') return save('guild', '', sel.value, sel);

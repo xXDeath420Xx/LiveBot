@@ -251,7 +251,9 @@
       ],
       "hookIds": [],
       "hookClasses": [],
-      "urls": [],
+      "urls": [
+        "/api/guilds/222222222222222222/birthdays"
+      ],
       "search": [
         "birthdayEnabled",
         "f-birthday-announcement_channel_id",
@@ -530,7 +532,7 @@
         "POST /manage/222222222222222222/suggestions/tags/create"
       ],
       "handlers": [
-        "onclick=return confirm('Delete this suggestion?')",
+        "onclick=return confirm('Delete this suggestion and its post in Discord?')",
         "onclick=return confirm('Delete this tag? It is removed from every suggestion that has it.')"
       ],
       "hookIds": [],
@@ -648,10 +650,12 @@
     },
     "minigames": {
       "ids": [
+        "fc-commands",
+        "fc-page",
+        "fc-root",
         "mg-cat-title",
         "mg-catopts-title",
         "mg-preview-title",
-        "mg-tree-title",
         "mg-tz-title",
         "mgCatAdd",
         "mgCatChannel",
@@ -669,7 +673,6 @@
         "mgOptStatus",
         "mgPvAppear",
         "mgPvCaught",
-        "mgTree",
         "mgTz",
         "mgTz-desc",
         "mgTzStatus",
@@ -694,20 +697,21 @@
         "mgOptStatus",
         "mgPvAppear",
         "mgPvCaught",
-        "mgTree",
         "mgTz",
         "mgTzStatus",
         "minigamesPage"
       ],
       "hookClasses": [],
       "urls": [
-        "/api/guilds/:x/minigames:x"
+        "/api/guilds/",
+        "/api/guilds/:x/minigames:x",
+        "/api/voice-preview/",
+        "/manage/"
       ],
       "search": [
         "mg-cat-title",
         "mg-catopts-title",
         "mg-preview-title",
-        "mg-tree-title",
         "mg-tz-title",
         "mgCatChannel",
         "mgTz"
@@ -894,7 +898,10 @@
     },
     "rpg": {
       "ids": [
-        "f-rpg-channel_id"
+        "f-rpg-channel_id",
+        "fc-commands",
+        "fc-page",
+        "fc-root"
       ],
       "names": [
         "channel_id"
@@ -906,7 +913,11 @@
       "handlers": [],
       "hookIds": [],
       "hookClasses": [],
-      "urls": [],
+      "urls": [
+        "/api/guilds/",
+        "/api/voice-preview/",
+        "/manage/"
+      ],
       "search": [
         "text:Character Management",
         "text:D&D 5e Classes",
@@ -942,6 +953,10 @@
         "editShopItemModal",
         "f-economy-allow_gifting",
         "f-economy-allow_trading",
+        "f-economy-coins-action",
+        "f-economy-coins-amount",
+        "f-economy-coins-member",
+        "f-economy-coins-note",
         "f-economy-crime_fine_multiplier",
         "f-economy-crime_max_amount",
         "f-economy-crime_min_amount",
@@ -974,8 +989,10 @@
         "sellValueDiv"
       ],
       "names": [
+        "action",
         "allow_gifting",
         "allow_trading",
+        "amount",
         "crime_fine_multiplier",
         "crime_max_amount",
         "crime_min_amount",
@@ -994,6 +1011,8 @@
         "item_type",
         "max_bank_capacity",
         "max_per_user",
+        "member",
+        "note",
         "price",
         "rob_fine_amount",
         "rob_max_amount",
@@ -1016,18 +1035,22 @@
         "data-bs-target",
         "data-bs-toggle",
         "data-item",
+        "data-member",
+        "data-no-savebar",
         "data-user-id",
         "data-user-name"
       ],
       "forms": [
+        "POST /manage/222222222222222222/economy/coins/edit",
         "POST /manage/222222222222222222/economy/config",
         "POST /manage/222222222222222222/economy/shop/add",
         "POST /manage/222222222222222222/economy/shop/delete",
         "POST /manage/222222222222222222/economy/shop/edit"
       ],
       "handlers": [
+        "onclick=ecPickMember(this)",
         "onclick=editShopItem(this)",
-        "onclick=return confirm('Delete this item? Members who own it keep it.')"
+        "onclick=return confirm('Delete this item? If members own it, they keep it and it stays here as hidden.')"
       ],
       "hookIds": [
         "editItemDescription",
@@ -1077,11 +1100,18 @@
         "f-gambling-cooldown",
         "f-gambling-max_bet",
         "f-gambling-min_bet",
-        "gamblingEnabled"
+        "gamblingEnabled",
+        "gb-game-blackjack",
+        "gb-game-coinflip",
+        "gb-game-dice",
+        "gb-game-highlow",
+        "gb-game-roulette",
+        "gb-game-slots"
       ],
       "names": [
         "cooldown",
         "enabled",
+        "games",
         "max_bet",
         "min_bet"
       ],
@@ -1124,7 +1154,10 @@
       ],
       "hookIds": [],
       "hookClasses": [],
-      "urls": [],
+      "urls": [
+        "/api/guilds/",
+        "/manage/"
+      ],
       "search": [
         "text:Active Trades",
         "text:Recent Trade History (Last 50)"
@@ -1136,7 +1169,6 @@
         "f-free-games-custom_message",
         "f-free-games-mention_role_id",
         "fg-add-form",
-        "fg-author",
         "fg-edit-channel",
         "fg-edit-id",
         "fg-edit-message",
@@ -1191,7 +1223,6 @@
       "ids": [
         "gn-add-form",
         "gn-appid",
-        "gn-author",
         "gn-channel",
         "gn-channel-options",
         "gn-count",
@@ -1207,7 +1238,6 @@
         "gn-list",
         "gn-preset",
         "gn-preset-note",
-        "gn-preview",
         "gn-provider",
         "gn-role",
         "gn-role-options",
@@ -1386,7 +1416,6 @@
         "cf-departed-card",
         "cf-departed-close",
         "cf-departed-list",
-        "cf-history-list",
         "cf-rescan-live-btn",
         "cf-restore-all",
         "cf-restore-except-manual",
@@ -1552,9 +1581,9 @@
         "cross_pollinate_form",
         "customMessage",
         "custom_message",
+        "discordEvents",
         "discord_user_id",
         "edit_on_end",
-        "enabled",
         "grant_streamer_role",
         "isEnabled",
         "keep_summary",
@@ -1577,10 +1606,12 @@
         "role_id",
         "role_ids",
         "stream_end",
+        "stream_end_shown",
         "stream_ignored_roles",
         "streamerId",
         "syncId",
         "syncIntervalMinutes",
+        "sync_roles",
         "teamId",
         "teamName",
         "templateId",
@@ -1598,8 +1629,6 @@
       ],
       "data": [
         "data-auto-id",
-        "data-bot-avatar",
-        "data-bot-name",
         "data-bs-dismiss",
         "data-bs-target",
         "data-bs-toggle",
@@ -1658,7 +1687,7 @@
         "onclick=trsGrantRole('mod', 'add')",
         "onclick=trsGrantRole('vip', 'add')",
         "onsubmit=return confirm('Are you sure? This will remove all associated streamers.');",
-        "onsubmit=return confirm('Disconnect broadcaster account? This will stop role sync.')"
+        "onsubmit=return confirm('Disconnect the Twitch channel? Role sync, Twitch analytics and /stream stop.')"
       ],
       "hookIds": [
         "add-channel",
@@ -1682,7 +1711,6 @@
         "cf-departed-card",
         "cf-departed-close",
         "cf-departed-list",
-        "cf-history-list",
         "cf-rescan-live-btn",
         "cf-restore-all",
         "cf-restore-except-manual",
@@ -1699,8 +1727,6 @@
         "edit-team-webhook-name",
         "eoe-status",
         "execute-bulk-update",
-        "f-streaming-announcement_channel_id",
-        "f-streaming-announcement_message",
         "ignored-roles-count-streaming",
         "ignored-roles-select-streaming",
         "liveStyleCard",
@@ -1736,8 +1762,7 @@
         "twitch-sched-edit-modal",
         "twitch-sched-edit-paused",
         "twitch-sched-edit-role",
-        "twitch-sched-edit-weekly",
-        "webhook-persona-check"
+        "twitch-sched-edit-weekly"
       ],
       "hookClasses": [
         "active",
@@ -1751,6 +1776,7 @@
         "streaming-tab-content"
       ],
       "urls": [
+        "/api/guilds/222222222222222222",
         "/api/guilds/222222222222222222/stream-ended/defaults",
         "/api/guilds/222222222222222222/stream-ended/subscriptions/bulk",
         "/api/guilds/222222222222222222/streamer-blocklist",
@@ -1759,11 +1785,13 @@
         "/api/guilds/:x/auto-track/configs/:x/toggle",
         "/api/guilds/:x/live-routing/:x",
         "/api/guilds/:x/live-style",
+        "/api/guilds/:x/role-guesses",
+        "/api/guilds/:x/role-guesses/not-same",
+        "/api/guilds/:x/shared-live",
         "/api/guilds/:x/streaming",
         "/api/guilds/:x/streaming/live-role-check",
         "/api/guilds/:x/streaming/subscriptions/:x/username",
         "/api/guilds/:x/streaming/subscriptions/bulk-update",
-        "/api/guilds/:x/streaming/test-alert",
         "/manage/222222222222222222/add-streamer",
         "/manage/222222222222222222/delete-subscription",
         "/manage/222222222222222222/edit-consolidated-streamer",
@@ -1919,7 +1947,6 @@
         "live_role_id",
         "mention_role_id",
         "ping_role_id",
-        "streamer_id",
         "subscription_id",
         "tiktok_embed_video",
         "username",
@@ -1928,6 +1955,7 @@
       ],
       "data": [],
       "forms": [
+        "GET (none)",
         "POST /manage/222222222222222222/tiktok/add-creator",
         "POST /manage/222222222222222222/tiktok/edit",
         "POST /manage/222222222222222222/tiktok/feed-settings",
@@ -1936,11 +1964,13 @@
       ],
       "handlers": [
         "onclick=this.closest('.tiktok-creator-row').querySelector('.tiktok-edit-panel').style.display = this.closest('.tiktok-creator-row').querySelector('.tiktok-edit-panel').style.display === 'none' ? 'block' : 'none'",
-        "onsubmit=return confirm('Remove @pixelpal from TikTok tracking?');"
+        "onsubmit=return confirm('Remove @pixelpal? Nothing is posted for them any more. The Streamers page keeps them under Recently removed for 30 days.');"
       ],
       "hookIds": [],
       "hookClasses": [],
-      "urls": [],
+      "urls": [
+        "/api/guilds/:x/tiktok-captions"
+      ],
       "search": [
         "f-tiktok-announcement_channel_id",
         "f-tiktok-channel_id",
@@ -2005,7 +2035,8 @@
         "/manage/222222222222222222/event-schedule",
         "/manage/222222222222222222/event-schedule/category",
         "/manage/222222222222222222/event-schedule/category/",
-        "/manage/222222222222222222/event-schedule/config"
+        "/manage/222222222222222222/event-schedule/config",
+        "/manage/222222222222222222/event-schedule/event/"
       ],
       "search": [
         "es-cat-color",
@@ -2085,7 +2116,8 @@
       ],
       "hookClasses": [],
       "urls": [
-        "/api/guilds/222222222222222222/self-promo/config"
+        "/api/guilds/222222222222222222/self-promo/config",
+        "/api/guilds/:x/staff-links"
       ],
       "search": [
         "f-self-promo-announcement_channel_id",
@@ -2136,7 +2168,7 @@
       "urls": [],
       "search": [
         "f-feeds-bluesky_handle",
-        "f-feeds-channel_id",
+        "f-feeds-discord_channel_id",
         "f-feeds-subreddit",
         "f-feeds-twitter_username",
         "f-feeds-youtube_channel_id",
@@ -2295,12 +2327,15 @@
         "autoplayEnabled",
         "djEnabled",
         "f-music-autoplaysource",
+        "f-music-channels",
         "f-music-djroleid",
         "f-music-djvoice",
         "f-music-maxplaylists",
         "f-music-maxsongsperplaylist",
         "f-music-requestchannelid",
+        "f-music-startvolume",
         "f-music-voteskippercentage",
+        "f-music-webplayer",
         "filter-8D",
         "filter-bassboost",
         "filter-flanger",
@@ -2319,9 +2354,17 @@
         "filter-tremolo",
         "filter-vaporwave",
         "filter-vibrato",
+        "mu-panel-channel",
+        "mu-panel-post",
+        "mu-panel-remove",
+        "mu-panel-status",
+        "mu-panel-where",
+        "muPanel",
         "musicEnabled",
         "preview-status",
         "preview-voice-btn",
+        "songStatus",
+        "songStatus-desc",
         "voteSkipEnabled"
       ],
       "names": [
@@ -2334,9 +2377,14 @@
         "filters[]",
         "maxPlaylists",
         "maxSongsPerPlaylist",
+        "musicChannelIds",
         "requestChannelId",
+        "songStatus",
+        "songStatusWas",
+        "startVolume",
         "voteSkipEnabled",
-        "voteSkipPercentage"
+        "voteSkipPercentage",
+        "webPlayer"
       ],
       "data": [],
       "forms": [
@@ -2344,7 +2392,8 @@
         "POST /manage/222222222222222222/music/config",
         "POST /manage/222222222222222222/music/dj",
         "POST /manage/222222222222222222/music/filters",
-        "POST /manage/222222222222222222/music/playlists"
+        "POST /manage/222222222222222222/music/playlists",
+        "POST /manage/222222222222222222/music/web-player"
       ],
       "handlers": [
         "onclick=previewVoice()"
@@ -2355,6 +2404,7 @@
       ],
       "hookClasses": [],
       "urls": [
+        "/api/guilds/222222222222222222/music-panel",
         "/api/voice-preview/:x"
       ],
       "search": [
@@ -2378,6 +2428,10 @@
     },
     "soundboard": {
       "ids": [
+        "sb-access-save",
+        "sb-access-status",
+        "sb-play-roles",
+        "sb-upload-roles",
         "sbCount",
         "sbDrop",
         "sbDropText",
@@ -2419,6 +2473,10 @@
   },
   "_changes": [
     "wave 22 kit-polish: rpg lost its 12 inline onmouseover/onmouseout handlers (they repainted a border the kit no longer draws), so its handlers list is empty; starboard is rebuilt on the kit and checked with the rest (its entry is the pre-rebuild capture, unchanged).",
+    "game-news: the drawing of the add form and the \"Test\" button of the list became the shared \"What gets posted\" row (core/post-previews), which reads the source itself",
+    "free-games (2026-12-29): its own drawing of the alert (#fg-author, data-fg-preview) was replaced by kit/_post-preview.",
+    "streaming (2026-12-29): its own drawing of the go-live post (data-bot-name, data-bot-avatar) was replaced by kit/_post-preview, which draws what the bot really posts.",
+    "feeds (2026-12-29): the drawing in each panel is kit/_post-preview now, with the newest item of the feed (its own copy of the messages was dropped).",
     "gap wave 1 (2026-11-18): starboard became several boards with more options (multi-board editor, emoji list, watched and ignored channels, per-channel thresholds, bot/age/removal rules). Its entry gained the new field names, ids and script hooks; nothing it had was dropped.",
     "2026-11-18 UI pass follow-up: achievements gained #ach-save-status (save result shown inline).",
     "2026-11-18 kit-drift review, removals: birthday's per-card customise fields are now f-birthday-<field>-<card id> (they were repeated for every card, so ids clashed and labels focused the first card's control); the settings search skips EJS-built ids by design, so they left it, and the page's dead .card-type-option script went with the old choice cards. games: the counting reset form went (counting has its own page with Set count). owo: the sub-command lists, top hunters list and commands table became #owoSubs, the leaderboard tabs (#owoLbBody) and the shared command list; the settings search finds the number inputs now (#owoCooldownNum and the three multipliers, same labels). feeds: the add-a-subreddit form (subreddit, #f-feeds-subreddit, #f-feeds-channel_id, POST add-reddit-feed) only renders when REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET are set (the owner retired Reddit). community-support: the affiliate / non-affiliate link channels are hidden inputs (nothing in the bot reads them), so the search no longer lists them. economy: the delete confirm says members keep the item. free-games: the inline fg* onclick handlers became delegated data-fg-act buttons. streaming: the team modal posts teamId to update-team (since the 2026-11-07 team live board), not teamSubscriptionId.",
@@ -2426,8 +2484,22 @@
     "fixwave B (2026-11-19, H-662): suggestions gained the Anonymous suggestions switch (#allowAnonymous, field allow_anonymous; the dashboard save never set it) and the hidden suggestions_form_v2 marker, so a page loaded before the switch existed does not turn anonymous suggestions off.",
     "accuracy pass (2026-11-19, levels and engagement): birthday cards gained the hidden subtitle_font_color_shown field. The subtitle colour picker was given #ffffff99, which a colour input reads as black, so saving a card made an unset subtitle black; the picker now shows a valid colour and the save keeps the stored colour unless the picker was changed.",
     "2026-11-19 final-b (H-715): giveaways gained the Create giveaway panel control (#gw-panel-channel with #gw-panel-channel-desc, #gw-panel-status, #gw-panel-save); its script calls GET/PUT /api/guilds/:id/giveaways/panel (core/giveaway-panel.js), which posts, updates, moves or removes the panel the host roles gate.",
+    "2026-12-29: birthday adds, changes and removes a member's birthday and posts the sign-up panel, through /api/guilds/:id/birthdays (#cfk-bd-*).",
     "2026-11-19 licence cleanup (clean-room critters rewrite): the owo page (page key owo) renders the new partial critters.ejs; the old owo.ejs entry is replaced by a capture of critters.ejs taken when it was written. It is a new page, not a rebuild of the old one.",
     "2026-11-20 fix wave 5: streaming gained the auto-track Minimum level fields (min_level, #f-streaming-min_level, #at-minlevel-<id>; H-810); self-promo gained the live-promotion switch (live_promo_filter, #sp-live-filter, section sp-livefilter-title; H-811); achievements lost data-feature-switch on its announcements switch (it is not a master switch, H-808); minigames reworded. Entries re-captured.",
-    "2026-12-11: streaming gained POST /api/guilds/:x/streaming/subscriptions/:x/username (the edit dialog’s Change by an account name, for a streamer who renamed on the platform); nothing it had was dropped."
+    "2026-12-11: streaming gained POST /api/guilds/:x/streaming/subscriptions/:x/username (the edit dialog’s Change by an account name, for a streamer who renamed on the platform); nothing it had was dropped.",
+    "2026-12-29 (GAME-24): economy: the delete confirm says what happens to an item members own; the item types lost Tool (it did nothing) and say under the picker what each does.",
+    "2026-12-29 (GAME-21): the server tree on minigames (#mgTree) and the campaigns on rpg are drawn by the generic partial (PART_SPECS in core/feature-config-spec.js, core/page-lists), with buttons to plant, post, rename and chop the tree and to add, change and end campaigns.",
+    "2026-12-29 (GAME-26): economy gained Give or take coins (POST economy/coins/edit) and a button for it next to each of the richest members.",
+    "music (2026-12-29): gained \"Only in these channels\" (musicChannelIds, #f-music-channels), \"Start volume\" (startVolume, #f-music-startvolume) and the player panel section (#muPanel, #mu-panel-*, /api/guilds/:id/music-panel). Nothing it had was dropped.",
+    "soundboard (2026-12-29): gained the section \"Who may use it\" (#sb-play-roles, #sb-upload-roles, #sb-access-save, #sb-access-status), saved through the shared settings API.",
+    "streaming (2026-12-29): the schedule forms gained \"Also add the next streams to Discord events\" (discordEvents, #cfk-events-new, #cfk-events-edit). Nothing it had was dropped.",
+    "streaming (2026-12-29): gained the section \"One live channel for several servers\" (live-shared.ejs, #cfk-shared-live-*, /api/guilds/:id/shared-live). Nothing it had was dropped.",
+    "tiktok (2026-12-29): gained the section \"Send some videos to another channel\" (tiktok-captions.ejs, #cfk-captions-*, /api/guilds/:id/tiktok-captions). Nothing it had was dropped.",
+    "self-promo (2026-12-29): gained the section \"Links staff post themselves\" (self-promo-staff.ejs, #cfk-staff-links-*, /api/guilds/:id/staff-links) with a form and Save of its own. Nothing it had was dropped.",
+    "streaming (2026-12-29): the Role sync tab gained the list \"Who are they on Twitch?\" (role-guesses.ejs, #cfk-role-guesses-*, /api/guilds/:id/role-guesses). A guess in the list of moderators and VIPs has \"Not the same\" where it had \"Remove\"; links that count keep \"Remove\".",
+    "gambling (2026-12-29): a switch per game, #gb-game-<game>, all named games, and a hidden empty games, so that a page loaded before the switches existed changes none of them.",
+    "music: the switch 'Show the song under the voice channel' (songStatus) and what it showed when the page was opened (songStatusWas) were added on 29 December 2026.",
+    "streaming (2026-12-29): its own drawing of the go-live post (data-bot-name, data-bot-avatar) was replaced by kit/_post-preview, which draws what the bot really posts."
   ]
 }

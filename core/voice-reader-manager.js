@@ -42,21 +42,15 @@ import { getConfig as getTtsConfig } from './tts-config.js';
 import { displayNameFor } from '../utils/display-name.js';
 import { acquireVoice, getGuildConnection, isConnectionBusy } from './voice-connection-share.js';
 import { getSession as getTranscriptionSession, isOptedOut } from './voice-transcription-manager.js';
-import { readerVoiceAllowed } from './voice-clone/policy.js';
+import { PLACES, canSpeakNow, voiceRules, _setPersonalVoiceDepsForTests } from './voice-clone/personal-voices.js';
 import { getPin, isPinned } from './voice-pin.js';
+import { peopleIn } from './voice-people.js';
+import { channelName } from './hidden-channels.js';
+import { blockedWordIn } from './word-filter.js';
+import { getUserSpokenName, getUserVoice, setUserSpokenName, setUserVoice } from './spoken-names.js';
 
-/**
- * Own-voice rules for a voice trained from a real person (its .onnx.json "certifried".ownerId; core/voice-clone/legacy.js):
- * { ownerUserId, status, viewerText, iSaid } from its voice_clone record, or null when it has none (then: the owner's
- * own messages only, and "I said" as before). Tests replace this with setOwnVoiceRulesForTests.
- */
-let ownVoiceRules = async (voice) => {
-    try {
-        const vc = await (await import('./voice-clone/index.js')).getVoiceClone();
-        return vc?.legacy ? await vc.legacy.rulesFor(voice) : null;
-    } catch { return null; }
-};
-export function setOwnVoiceRulesForTests(fn) { ownVoiceRules = fn; }
+/** Tests: replace the record of a voice made from a real person (core/voice-clone/personal-voices.js voiceRules). */
+export function setOwnVoiceRulesForTests(fn) { _setPersonalVoiceDepsForTests({ rules: fn }); }
 // A typed command is never read aloud (core/prefix-command-manager.js#isCommandMessage). Loaded on first use:
 // that module pulls in the whole command layer. Tests swap it.
 let commandCheck = async (message) => (await import('./prefix-command-manager.js')).isCommandMessage(message);
@@ -69,7 +63,6 @@ const NAME_REPEAT_WINDOW_MS = 30_000;
 const PLAY_TIMEOUT_MS = 45_000;
 const IDLE_LEAVE_MS = 5 * 60_000;    // leave a connection the reader opened after this long with nothing to say
 const ALONE_LEAVE_MS = 15_000;       // ...or this soon after everyone else has left the channel
-const USER_VOICE_TTL_MS = 5 * 60_000;
 const REACT_SPEAKING = '🗣️';
 const REACT_DONE = '🙊';
 
@@ -80,6 +73,7 @@ const DEFAULTS = {
     follow_author: 1,
     voice: null,
     read_names: 1,
+    chosen_names: 1,
     require_in_voice: 1,
     max_length: 600,
     allowed_roles: null,
@@ -89,7 +83,6 @@ const DEFAULTS = {
 
 const configCache = new Map();       // guildId -> { value, expires }
 const guildState = new Map();        // guildId -> { queue: [], busy, player, lastQueued, lastQueuedAt }
-const userVoices = new Map();        // userId -> { voice|null, spokenName|null, expires }
 
 const truthy = v => v === 1 || v === true || v === '1';
 
@@ -100,6 +93,8 @@ function idList(v) {
     if (s.startsWith('[')) { try { return JSON.parse(s).map(String); } catch { return []; } }
     return s.split(',').map(x => x.trim()).filter(Boolean);
 }
+
+export { getUserSpokenName, getUserVoice, setUserSpokenName, setUserVoice };
 
 export async function getReaderConfig(guildId) {
     const hit = configCache.get(guildId);
@@ -119,47 +114,20 @@ function invalidateReaderConfigInProcess(guildId) {
     configCache.delete(guildId);
 }
 
-async function getUserPrefs(userId) {
-    const hit = userVoices.get(userId);
-    if (hit && hit.expires > Date.now()) return hit;
-    let prefs = { voice: null, spokenName: null };
-    try {
-        const [rows] = await pool.execute('SELECT voice, spoken_name FROM voice_reader_user_voices WHERE user_id = ?', [userId]);
-        if (rows[0]) prefs = { voice: rows[0].voice ?? null, spokenName: rows[0].spoken_name ?? null };
-    } catch (err) {
-        logger.debug(`[VoiceReader] Could not read user prefs for ${userId}: ${err.message}`);
-    }
-    const entry = { ...prefs, expires: Date.now() + USER_VOICE_TTL_MS };
-    userVoices.set(userId, entry);
-    return entry;
+/**
+ * The name somebody chose (/setnick), where it may be said: a server can have Discord names only ("Use the names members choose"
+ * on the Voice chat reader page), and a name with a word its filter does not allow is never said there. Null: say the Discord name.
+ */
+export async function chosenNameIn(guildId, userId) {
+    const name = await getUserSpokenName(userId);
+    if (!name || !truthy((await getReaderConfig(guildId)).chosen_names)) return null;
+    return await blockedWordIn(guildId, name).catch(() => null) ? null : name;
 }
 
-/** A member's own reader voice (set with /voice reader my-voice), used in every server. */
-export async function getUserVoice(userId) {
-    return (await getUserPrefs(userId)).voice;
-}
-
-/** How a member's name is said (set with /voice reader my-name), used in every server. */
-export async function getUserSpokenName(userId) {
-    return (await getUserPrefs(userId)).spokenName;
-}
-
-async function saveUserPref(userId, column, value) {
-    await pool.execute(
-        `INSERT INTO voice_reader_user_voices (user_id, ${column}) VALUES (?, ?) ON DUPLICATE KEY UPDATE ${column} = VALUES(${column})`,
-        [userId, value]
-    );
-    // A row holding neither setting is just noise.
-    await pool.execute('DELETE FROM voice_reader_user_voices WHERE user_id = ? AND voice IS NULL AND spoken_name IS NULL', [userId]);
-    userVoices.delete(userId);
-}
-
-export async function setUserVoice(userId, voice) {
-    await saveUserPref(userId, 'voice', voice || null);
-}
-
-export async function setUserSpokenName(userId, name) {
-    await saveUserPref(userId, 'spoken_name', name ? String(name).slice(0, 64) : null);
+/** The chosen names of the people a message mentions: "Hi @xX_Kha0s_Xx" is read "Hi Otto". */
+async function chosenNamesIn(message) {
+    const ids = [...new Set([...message.content.matchAll(/<@!?(\d{17,20})>/g)].map((m) => m[1]))].slice(0, 20);
+    return new Map(await Promise.all(ids.map(async (id) => [id, await chosenNameIn(message.guild.id, id)])));
 }
 
 /** Save selected columns (commands use this; the dashboard writes the same table). */
@@ -180,23 +148,23 @@ export async function saveReaderConfig(guildId, patch) {
  * Turn a Discord message into something worth hearing — see utils/speech-text.js for the rules
  * (fancy fonts, emoji, chat shorthand, line breaks as pauses, cut at sentence ends).
  */
-export function speakableText(message, { skipLinks = true, maxLength = 600 } = {}) {
+export function speakableText(message, { skipLinks = true, maxLength = 600, names = null } = {}) {
     const guild = message.guild;
     return speakableBody(message.content, {
         skipLinks,
         maxLength,
         resolve: {
-            user: id => displayNameFor(id, guild),
+            user: id => names?.get(id) || displayNameFor(id, guild),
             role: id => guild?.roles?.cache?.get(id)?.name,
-            channel: id => guild?.channels?.cache?.get(id)?.name,
+            channel: id => channelName(guild?.channels?.cache?.get(id), undefined),
         },
     });
 }
 
-/** The author's name as it should be said: their own override, else the cleaned display name. */
+/** The author's name as it should be said: the one they chose, else the cleaned display name. */
 async function spokenNameFor(message) {
-    const override = await getUserSpokenName(message.author.id);
-    if (override) return override;
+    const chosen = await chosenNameIn(message.guild.id, message.author.id);
+    if (chosen) return chosen;
     return speakableName(displayNameFor(message.member ?? message.author, message.guild))
         || speakableName(message.author.globalName)
         || speakableName(message.author.username)
@@ -208,6 +176,7 @@ const speechDeps = { renderAudio, playOnce, acquireVoice, getGuildConnection, is
 export function _setSpeechDepsForTests(over) { Object.assign(speechDeps, over); }
 /** Tests: drop every guild's queue and state. */
 export function _resetReaderForTests() { guildState.clear(); }
+export const _readerStateForTests = (guildId) => stateFor(guildId);
 
 function stateFor(guildId) {
     let s = guildState.get(guildId);
@@ -252,10 +221,15 @@ export function pinnedTarget(guild, target, authorVoice, sourceChannel = null) {
     return pinned?.isVoiceBased?.() ? pinned : null;
 }
 
+const quietIn = new Set();           // servers where the reader keeps quiet for now
+/** While a music quiz plays its songs nothing is read aloud: that would be every guess, and the next song would wait for it. */
+export function quietReader(guildId, quiet) { if (quiet) quietIn.add(guildId); else quietIn.delete(guildId); }
+
 /** messageCreate entry point. Never throws; never blocks the rest of message handling. */
 export async function handleReaderMessage(message) {
     try {
         if (!message.guild || message.author.bot || message.system || !message.content) return;
+        if (quietIn.has(message.guild.id)) return;
         // /voice privacy opt-out keeps a member out of every voice tool: never transcribed, never read aloud.
         if (isOptedOut(message.author.id)) return;
         // "/voice disconnect" typed in the voice chat used to be read out, which pulled the bot straight back in.
@@ -269,7 +243,7 @@ export async function handleReaderMessage(message) {
         const target = resolveTarget(message, config);
         if (!target) return;
 
-        const body = speakableText(message, { skipLinks: truthy(config.skip_links), maxLength: config.max_length });
+        const body = speakableText(message, { skipLinks: truthy(config.skip_links), maxLength: config.max_length, names: await chosenNamesIn(message) });
         if (!body || !/[\p{L}\p{N}]/u.test(body)) return;
 
         // Everything awaited happens before the queue is touched, so the name-once rule and the
@@ -290,7 +264,7 @@ export async function handleReaderMessage(message) {
 
         // Start synthesising now, so the next message is ready the moment this one finishes.
         // Failures surface when the item is spoken.
-        const item = { message, target, config, chunks: renderAudio(spoken, voice) };
+        const item = { message, target, config, chunks: renderAudio(spoken, voice, whereOf(message)) };
         state.queue.push(item);
         drain(message.guild.id).catch(err => logger.warn(`[VoiceReader] Drain error in ${message.guild.id}: ${err.message}`));
     } catch (err) {
@@ -306,7 +280,7 @@ async function drain(guildId) {
         while (state.queue.length) {
             const item = state.queue.shift();
             await (item.run ? item.run(state) : speakItem(state, item)).catch(err =>
-                logger.warn(`[VoiceReader] Could not read ${item.message ? `message ${item.message.id}` : 'spoken text'} in ${guildId}: ${err.message}`));
+                logger.warn(`[VoiceReader] Could not ${item.file ? 'play a sound' : `read ${item.message ? `message ${item.message.id}` : 'spoken text'}`} in ${guildId}: ${err.message}`));
         }
     } finally {
         state.busy = false;
@@ -324,27 +298,16 @@ async function pickVoice(message, config) {
     return 'ryan';
 }
 
+/** Whose words these are and where they are heard, for the voices made from a real person. */
+const whereOf = (message) => ({ place: PLACES.CHAT_READER, speakerId: message.author.id, guild: message.guild });
+
 /**
  * A voice trained from a real person reads that person's own messages; other people's messages only if its owner
  * opted in (features.viewerText) and this is the owner's own server (they own it or can manage it). Owner decision
- * 2026-11-21. A suspended or withdrawn voice reads nothing.
+ * 2026-11-21. A suspended or withdrawn voice reads nothing, and neither does one whose clips cannot be marked now.
  */
 export async function ownVoiceUsable(message, voice) {
-    const ownerId = getVoiceInfo(voice)?.ownerId;
-    if (!ownerId) return true;
-    const rules = await ownVoiceRules(voice);
-    if (rules && ['suspended', 'deleted'].includes(rules.status)) return false;
-    if (String(message.author.id) === String(ownerId)) return true;
-    if (!rules?.viewerText) return false;
-    // the owner's own servers, or ones the CertiFried owner added for this voice (features.readerGuilds, audited)
-    let manages = String(message.guild?.ownerId || '') === String(ownerId) || (rules.readerGuilds || []).includes(String(message.guild?.id));
-    if (!manages) {
-        try {
-            const m = message.guild?.members?.cache?.get(ownerId) || await message.guild?.members?.fetch?.(ownerId);
-            manages = !!m?.permissions?.has?.('ManageGuild');
-        } catch { manages = false; }
-    }
-    return readerVoiceAllowed({ voiceOwnerId: ownerId, authorId: message.author.id, viewerTextAllowed: true, ownerManagesGuild: manages });
+    return canSpeakNow(voice, whereOf(message));
 }
 
 /**
@@ -355,15 +318,18 @@ export async function introFor(message, voice) {
     const ownerId = voice ? getVoiceInfo(voice)?.ownerId : null;
     // "I said" is a per-voice toggle (features.iSaid, set by the voice owner or the CertiFried owner); a voice without a
     // record keeps the earlier behaviour (on).
-    if (ownerId && ownerId === message.author.id && ((await ownVoiceRules(voice))?.iSaid ?? true)) return 'I said';
+    if (ownerId && ownerId === message.author.id && ((await voiceRules(voice))?.iSaid ?? true)) return 'I said';
     return `${await spokenNameFor(message)} says`;
 }
 
-/** Returns a chunk stream of WAV files at once (one per sentence for Kokoro, one for Piper). */
-function renderAudio(spoken, voice) {
+/**
+ * Returns a chunk stream of WAV files at once (one per sentence for Kokoro, one for Piper). `where` is for a voice made
+ * from a real person (whereOf); without it, as for a knock or a spoken translation, such a voice is never used.
+ */
+function renderAudio(spoken, voice, where = null) {
     const out = createChunkStream();
     (async () => {
-        const src = synthesizeFastStream(spoken, voice);
+        const src = synthesizeFastStream(spoken, voice, { where });
         for await (const file of src) out.push(file);
         out.end(src.error && !out.produced ? src.error : null);
     })().catch(err => out.end(err));
@@ -456,13 +422,56 @@ async function speakText(state, { client, guild, channel, chunks, authorId }) {
     }
 }
 
+const ONE_FILE = { next: async () => ({ done: true, value: undefined }) };
+
+/**
+ * Play one short sound file in `channel` (the music quiz, core/music-quiz-voice.js) through the reader's queue, connection
+ * sharing and player: after what is being read, never over music, and over the moment music starts. The bot is not taken
+ * out of another voice channel for it. The file is deleted afterwards, played or not.
+ * Returns { started, done, stop }: `started` is true once it can be heard and false when it will not be, `done` resolves
+ * when it is over.
+ */
+export function playFileInVoice({ client, guild, channel, file }) {
+    const state = stateFor(guild.id);
+    let heard, over, phase = 'waiting', stopped = false;     // waiting, running (joining or playing), over
+    const started = new Promise((resolve) => { heard = resolve; });
+    const done = new Promise((resolve) => { over = resolve; });
+    const end = () => { phase = 'over'; heard(false); over(); };
+    const item = {
+        file,
+        chunks: { discard: (drop) => drop(file) },
+        cancel: end,
+        run: async (st) => {
+            phase = 'running';
+            try {
+                await joinAndPlay(st, client, channel, guild.id, ONE_FILE, file, { allowMove: false, onPlaying: () => (stopped ? false : heard(true)) });
+            } finally {
+                end();
+                scheduleIdleLeave(client, guild.id, st);
+            }
+        },
+    };
+    const drop = () => { item.chunks.discard(unlinkQuietly); end(); };
+    if (state.queue.length >= MAX_QUEUE) drop();
+    else { state.queue.push(item); drain(guild.id); }
+    return {
+        started,
+        done,
+        stop() {
+            stopped = true;                                     // while it is still joining: onPlaying says no
+            if (phase === 'running') { state.interrupted = true; state.player?.stop(true); }
+            else if (phase === 'waiting') { state.queue.splice(state.queue.indexOf(item), 1); drop(); }
+        },
+    };
+}
+
 /**
  * The reader's shared join-and-play path: stay quiet when music is playing, join (or share) the voice
  * connection, then play the WAV chunks one after another. Returns 'finished' / 'interrupted', or null
  * when nothing was played. Owns (and deletes) every file it is handed or pulls from `reader`.
- * `onPlaying` runs once the connection is ours, just before the first chunk plays.
+ * `onPlaying` runs once the connection is ours, just before the first chunk plays; it can still say no (false).
  */
-async function joinAndPlay(state, client, target, guildId, reader, firstWav, { onPlaying } = {}) {
+async function joinAndPlay(state, client, target, guildId, reader, firstWav, { onPlaying, allowMove = true } = {}) {
     let wavPath = firstWav;
     try {
         const existing = speechDeps.getGuildConnection(client, guildId);
@@ -471,15 +480,15 @@ async function joinAndPlay(state, client, target, guildId, reader, firstWav, { o
         const transcribing = getTranscriptionSession(guildId);
         clearTimeout(state.idleTimer);
         const { connection, created } = await speechDeps.acquireVoice(client, target, {
-            // Never deafen a connection the transcriber is listening on.
-            selfDeaf: !transcribing,
+            // Never deafen a connection the transcriber or a recording is listening on.
+            selfDeaf: !transcribing && existing?.joinConfig?.selfDeaf !== false,
             // Don't drag the bot out of a room that is being transcribed.
-            allowMove: !transcribing,
+            allowMove: allowMove && !transcribing,
         });
         if (created) state.ownsConnection = true;
         if (speechDeps.isConnectionBusy(connection, state.player)) return null;
 
-        await onPlaying?.();
+        if (await onPlaying?.() === false) return null;
         // Sentence by sentence: the next one is usually ready before this one ends.
         let outcome = 'finished';
         while (wavPath) {
@@ -600,12 +609,12 @@ export function handleReaderVoiceState(oldState, newState) {
     const channel = me?.voice?.channel;
     if (!channel) { state.ownsConnection = false; return; }
     if (oldState.channelId !== channel.id && newState.channelId !== channel.id) return;
-    if (channel.members.some(m => !m.user.bot)) return;
+    if (peopleIn(newState.guild, channel.id).length) return;
 
     clearTimeout(state.idleTimer);
     state.idleTimer = setTimeout(() => {
         const live = newState.guild.members.me?.voice?.channel;
-        if (!live || live.members.some(m => !m.user.bot)) return scheduleIdleLeave(newState.client, guildId, state);
+        if (!live || peopleIn(newState.guild, live.id).length) return scheduleIdleLeave(newState.client, guildId, state);
         if (getTranscriptionSession(guildId)) return;
         const queue = (newState.client.player || global.player)?.nodes?.get(guildId);
         if (!queue || queue.isPlaying() || queue.tracks?.size || queue.metadata?.camp) { state.ownsConnection = false; return; }

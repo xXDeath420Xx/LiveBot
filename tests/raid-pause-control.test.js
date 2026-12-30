@@ -6,7 +6,7 @@ import { MOUNTS } from '../core/command-mounts.js';
 
 /*
  * Raid detection wording and the DM / invite pause (register H-660).
- *   - /protection raid|selfbot config say what the columns really default to (purge off, alert only)
+ *   - /protection raid config and /utilities selfbot config say what the columns really default to (purge off, alert only)
  *   - "Time out raiders (lockdown)" is gone: it never started a lockdown; migration 447 moved its rows to
  *     'mute', which does the same, and points to /lockdown for a real one
  *   - one pause control: /lockdown dms|invites and the dashboard switches (keep_* columns). /lockdown dm-pause
@@ -18,7 +18,7 @@ const ROOT = path.join(import.meta.dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 test('help text matches the column defaults', () => {
-    const src = read('commands/admin/protection.js');
+    const src = read('commands/admin/protection.js') + read('commands/admin/selfbot.js');   // selfbot was a group of /protection
     assert.doesNotMatch(src, /purge_messages'\)\.setDescription\('[^']*\(default: true\)/, 'purge is off by default');
     assert.equal((src.match(/Purge messages from detected (raiders|self-bots) \(default: off\)/g) || []).length, 2);
     assert.doesNotMatch(src, /value: 'lockdown'/, 'no lockdown choice that only times raiders out');

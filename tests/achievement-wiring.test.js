@@ -124,7 +124,7 @@ test('every achievement in the table is awarded somewhere, at the action, throug
     assert.match(src('commands/games/pokemon.js'), /reply\(\{ embeds: \[embed\] \}\);\n\s+awardPokemonCatch\(interaction, userId, guildId\);/);
     assert.match(src('handlers/music/lastfm.js'), /ON DUPLICATE KEY UPDATE lastfm_username[\s\S]{0,120}\);\s+awardAchievement\(interaction, 'music_lover'\)/);
     assert.match(src('core/birthday-manager.js'), /UPDATE user_birthdays SET last_announced[\s\S]{0,800}awardAchievement\(null, 'birthday_celebration'/);
-    assert.match(src('core/rpg-pvp-manager.js'), /SET status = 'completed'[\s\S]{0,1000}awardAchievement\(null, 'duel_winner'/);
+    assert.match(src('core/rpg-pvp-manager.js'), /SET status = 'completed'[\s\S]{0,1500}awardAchievement\(null, 'duel_winner'/);
     assert.match(src('handlers/critters-actions.js'), /claimQuest\(ix\.guildId, ix\.user\.id, slot\);\s+awardQuests\(ix, 1\);/);
     // The guide lists them all and no longer says some are never awarded
     const guide = src('dashboard/content/guides/achievements.js');

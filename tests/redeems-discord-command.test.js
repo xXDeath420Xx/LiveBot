@@ -125,7 +125,7 @@ test('no channel connected; not linked; unknown reward', async () => {
     setup({ linkedTwitch: async () => null });
     const b = fakeInteraction({});
     await cmd.execute(b);
-    assert.equal(b.replied.content, 'Link your Twitch account first: https://dash.example/auth/twitch/link?guildId=800000000000000001');
+    assert.equal(b.replied.content, 'Link your Twitch account first: https://dash.example/link/twitch');
     if (prevUrl === undefined) delete process.env.DASHBOARD_URL; else process.env.DASHBOARD_URL = prevUrl;
     const c = fakeInteraction({ staff: true, strings: { reward: 'zzzz nothing' } });
     await cmd.execute(c);
@@ -140,7 +140,7 @@ test('a member with no linked Twitch who names a Twitch login (maybe their own) 
         const counts = setup({ linkedTwitch: async () => null });
         const i = fakeInteraction({ strings: { reward: 'song', twitch: 'MyOwnName' } });
         await cmd.execute(i);
-        assert.equal(i.replied.content, 'Link your Twitch account first: https://dash.example/auth/twitch/link?guildId=800000000000000001');
+        assert.equal(i.replied.content, 'Link your Twitch account first: https://dash.example/link/twitch');
         assert.equal(i.deferred.flags, MessageFlags.Ephemeral);
         assert.equal(dataCalls(counts).length, 0, 'nothing is looked up');
         const j = fakeInteraction({ users: { member: { id: '900000000000000002', username: 'x' } } });

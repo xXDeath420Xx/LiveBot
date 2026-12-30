@@ -2,9 +2,9 @@
  * Cat Bot minigames — the Discord layer.
  *
  * Pure rules live in minigames.js; this file stakes coins, renders, and settles. The three
- * stateful games (blackjack, pig, tic-tac-toe) keep their table in memory keyed by the
- * message id, and their buttons are ignored once the table has expired — so a restart
- * never leaves a half-played hand that could pay out twice.
+ * stateful games (blackjack, pig, tic-tac-toe) keep their table in core/open-games.js, keyed by
+ * the message id: a restart does not end them, exactly one click can settle a table, and one that
+ * nobody touches for five minutes is finished for the player instead of taking the stake.
  */
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
 import logger from '../../utils/logger.js';
@@ -12,6 +12,7 @@ import {
   getWallet, addCoins, spendCoins, recordGame, getGameProfile, updateGameProfile, bumpGameProfile,
 } from './economy.js';
 import { advance as advanceQuests, questLine } from './battlepass.js';
+import { word } from './constants.js';
 import {
   playSlots, playCoinflip, spinRoulette, playScratch, playRps, rollChaos,
   startBlackjack, blackjackHit, blackjackStand, handValue,
@@ -21,6 +22,8 @@ import {
 } from './minigames.js';
 
 import { themeColor } from '../guild-theme.js';
+import { openGames, editGameMessage } from '../open-games.js';
+import { inTurn } from '../only-once.js';
 export const COLOR = 0xF2A65A;
 export const MIN_BET = 10;
 export const MAX_BET = 100_000;
@@ -33,31 +36,67 @@ export function normalizeBet(bet) {
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_BET;
 }
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
-const SESSION_TTL_MS = 5 * 60 * 1000;
 
-// ── Sessions ─────────────────────────────────────────────────────────────────
-// messageId -> { userId, guildId, game, state, timer }
-const sessions = new Map();
+// ── Tables ───────────────────────────────────────────────────────────────────
+const MINUTES_TO_MOVE = 5;
+const LATE = `No move for ${MINUTES_TO_MOVE} minutes`;
 
-function openSession(messageId, session) {
-  const timer = setTimeout(() => sessions.delete(messageId), SESSION_TTL_MS);
-  if (timer.unref) timer.unref();
-  sessions.set(messageId, { ...session, timer });
+// What happens to a table nobody touches: a hand of cards is played as Stand and a pot is banked (so waiting is never better
+// than playing), and a game without anything on the table gives the stake back.
+const blackjackTables = openGames('cat-blackjack', {
+  minutes: MINUTES_TO_MOVE,
+  timeout: t => finishBlackjack(t, blackjackStand(t.state), m => editGameMessage(t, m), `${LATE}, so your hand was played as Stand.`),
+});
+const pigTables = openGames('cat-pig', {
+  minutes: MINUTES_TO_MOVE,
+  timeout: t => (t.state.pot > 0 ? bankPig(t, m => editGameMessage(t, m), `${LATE}, so your pot was banked.`) : stakeBack(t, '🐷 Pig')),
+});
+const tttTables = openGames('cat-tictactoe', { minutes: MINUTES_TO_MOVE, timeout: t => stakeBack(t, '⭕ Tic-Tac-Toe') });
+
+/** A game that ran out of time before anything was decided. */
+async function stakeBack(table, title) {
+  await addCoins(table.guildId, table.userId, table.state.bet);
+  const embed = new EmbedBuilder().setColor(COLOR).setTitle(title)
+    .setDescription(`${LATE}, so the game ended. Your stake of **${table.state.bet.toLocaleString()}** 🪙 is back.`)
+    .setFooter(await balanceFooter(table.guildId, table.userId));
+  return editGameMessage(table, { embeds: [embed], components: [] });
 }
 
-function closeSession(messageId) {
-  const s = sessions.get(messageId);
-  if (s?.timer) clearTimeout(s.timer);
-  sessions.delete(messageId);
+/**
+ * Post a new table and keep it under the message its buttons are on. Without that message the table
+ * can never be played, so the stake goes straight back.
+ */
+async function openTable(interaction, tables, state, payload) {
+  const sent = await interaction.reply({ ...payload, withResponse: true })
+    .catch(err => { logger.warn(`[CatBot] could not post a table: ${err.message}`); });
+  const message = sent?.resource?.message;
+  if (message?.id) {
+    return tables.open({ key: message.id, guildId: interaction.guildId, userId: interaction.user.id, channelId: interaction.channelId, messageId: message.id, state });
+  }
+  await addCoins(interaction.guildId, interaction.user.id, state.bet);
+  await interaction.followUp({ content: 'Could not open the table — your stake was returned.', ...EPHEMERAL }).catch(() => {});
+  return null;
 }
 
-/** The session, but only for the player it belongs to. */
-function claimSession(interaction, game) {
-  const s = sessions.get(interaction.message.id);
-  if (!s || s.game !== game) return null;
-  if (s.userId !== interaction.user.id) return 'not-yours';
-  return s;
+/**
+ * Run `turn` for a pressed button on the presser's own table. One turn at a time: a second click
+ * that arrives while the first is still being dealt with is ignored.
+ */
+async function takeTurn(interaction, tables, { over, notYours }, turn) {
+  const table = await tables.get(interaction.message.id);
+  if (!table) return interaction.reply({ content: over, ...EPHEMERAL });
+  if (table.userId !== interaction.user.id) return interaction.reply({ content: notYours, ...EPHEMERAL });
+  if (table.busy) return interaction.deferUpdate().catch(() => {});
+  table.busy = true;
+  try {
+    return await turn(table);
+  } finally {
+    table.busy = false;
+  }
 }
+
+/** Everything that looks at a member's cat profile and pays from it: two in the same moment would both see the old one. */
+const oneByOne = (run) => (interaction, ...args) => inTurn(`cat:${interaction.guildId}:${interaction.user.id}`, () => run(interaction, ...args));
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
@@ -188,7 +227,7 @@ export async function runChaos(interaction, bet) {
 
 // ── Fishing ──────────────────────────────────────────────────────────────────
 
-export async function runFish(interaction) {
+export const runFish = oneByOne(async (interaction) => {
   const guildId = interaction.guildId, userId = interaction.user.id;
   const profile = await getGameProfile(guildId, userId);
   const since = Date.now() - Number(profile.last_fish_at || 0);
@@ -200,7 +239,6 @@ export async function runFish(interaction) {
   const fish = castLine();
   await updateGameProfile(guildId, userId, { last_fish_at: Date.now() });
   await bumpGameProfile(guildId, userId, 'fish_caught', 1);
-  await addCoins(guildId, userId, fish.coins);
 
   let record = '';
   const bestCoins = FISH.find(f => f.name === profile.best_fish)?.coins ?? 0;
@@ -215,7 +253,7 @@ export async function runFish(interaction) {
     .setDescription(`You reel in a ${fish.emoji} **${fish.name}** — worth **${fish.coins.toLocaleString()}** 🪙${record}${quests}`)
     .setFooter(await balanceFooter(guildId, userId));
   return interaction.reply({ embeds: [embed] });
-}
+});
 
 // ── Cookie + bakery ──────────────────────────────────────────────────────────
 
@@ -228,12 +266,12 @@ export async function runCookie(interaction) {
 
   const total = Number(profile.cookies) + cookies;
   return interaction.reply({
-    content: `🍪 ${crit ? '**CRITICAL BAKE!** ' : ''}+**${cookies}** cookies. You have **${total.toLocaleString()}**.${quests}`,
+    content: `🍪 ${crit ? '**CRITICAL BAKE!** ' : ''}+**${cookies}** ${word(cookies, 'cookie')}. You have **${total.toLocaleString()}**.${quests}`,
   });
 }
 
 /** `action` is 'view' | 'collect' | 'upgrade'. Cookies convert 1:1 to coins on sale. */
-export async function runBakery(interaction, action) {
+export const runBakery = oneByOne(async (interaction, action) => {
   const guildId = interaction.guildId, userId = interaction.user.id;
   const profile = await getGameProfile(guildId, userId);
   const level = Number(profile.bakery_level);
@@ -255,8 +293,8 @@ export async function runBakery(interaction, action) {
     await updateGameProfile(guildId, userId, {
       bakery_level: level + 1,
       bakery_at: Date.now(),
-      cookies: Number(profile.cookies) + pending,
     });
+    if (pending) await bumpGameProfile(guildId, userId, 'cookies', pending);   // added, so cookies clicked meanwhile stay
     return interaction.reply({
       content: `🏭 Bakery upgraded to level **${level + 1}** — **${bakeryRate(level + 1)}** cookies/min.` +
         (pending ? ` Banked **${pending.toLocaleString()}** cookies from the old line.` : ''),
@@ -288,26 +326,12 @@ export async function runBakery(interaction, action) {
     })
     .setFooter(await balanceFooter(guildId, userId));
   return interaction.reply({ embeds: [embed], ...EPHEMERAL });
-}
-
-/**
- * Key a session on the message the buttons will arrive on. If we can't resolve that
- * message the table can never be played, so hand the stake straight back.
- */
-async function attachSession(interaction, session, bet) {
-  const msg = await interaction.fetchReply().catch(() => null);
-  if (!msg?.id) {
-    await addCoins(interaction.guildId, interaction.user.id, bet);
-    await interaction.followUp({ content: 'Could not open the table — your stake was returned.', ...EPHEMERAL }).catch(() => {});
-    return false;
-  }
-  openSession(msg.id, { userId: interaction.user.id, guildId: interaction.guildId, ...session });
-  return true;
-}
+});
 
 // ── Blackjack ────────────────────────────────────────────────────────────────
 
-function blackjackEmbed(state, { reveal }) {
+/** A hand as an embed; `money` writes an amount (the coin game shows the server's own currency). */
+export function blackjackEmbed(state, { reveal, money = n => `${n.toLocaleString()} 🪙` }) {
   const dealer = reveal ? state.dealer.join(' ') : `${state.dealer[0]} ❔`;
   const dealerValue = reveal ? ` (**${handValue(state.dealer)}**)` : '';
   const embed = new EmbedBuilder().setColor(state.done ? resultColour(state.net) : COLOR)
@@ -321,16 +345,17 @@ function blackjackEmbed(state, { reveal }) {
       bust: 'You busted.', 'dealer-bust': 'Dealer busted — you win!',
       win: 'You win!', loss: 'Dealer wins.', push: 'Push — stake returned.',
     }[state.outcome];
-    embed.setDescription(`${state.blackjack ? '**BLACKJACK!** ' : ''}${verdict}\n**${sign(state.net)}** 🪙`);
+    embed.setDescription(`${state.blackjack ? '**BLACKJACK!** ' : ''}${verdict}\n**${state.net > 0 ? '+' : ''}${money(state.net)}**`);
   } else {
-    embed.setDescription(`Bet: **${state.bet.toLocaleString()}** 🪙`);
+    embed.setDescription(`Bet: **${money(state.bet)}**`);
   }
   return embed;
 }
 
-const bjRow = (disabled = false) => new ActionRowBuilder().addComponents(
-  new ButtonBuilder().setCustomId('cbg:bj:hit').setLabel('Hit').setStyle(ButtonStyle.Primary).setDisabled(disabled),
-  new ButtonBuilder().setCustomId('cbg:bj:stand').setLabel('Stand').setStyle(ButtonStyle.Secondary).setDisabled(disabled),
+/** Hit and Stand. The prefix says whose table it is: cbg:bj for Cat Bot, gbj for /economy gamble. */
+export const blackjackRow = (prefix = 'cbg:bj', disabled = false) => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(`${prefix}:hit`).setLabel('Hit').setStyle(ButtonStyle.Primary).setDisabled(disabled),
+  new ButtonBuilder().setCustomId(`${prefix}:stand`).setLabel('Stand').setStyle(ButtonStyle.Secondary).setDisabled(disabled),
 );
 
 export async function runBlackjack(interaction, bet) {
@@ -347,30 +372,30 @@ export async function runBlackjack(interaction, bet) {
     return interaction.reply({ embeds: [embed] });
   }
 
-  await interaction.reply({ embeds: [blackjackEmbed(state, { reveal: false })], components: [bjRow()] });
-  await attachSession(interaction, { game: 'blackjack', state }, bet);
+  await openTable(interaction, blackjackTables, state, { embeds: [blackjackEmbed(state, { reveal: false })], components: [blackjackRow()] });
+}
+
+/** Pay a finished hand, once, and show it. `show` edits the message the table is on. */
+async function finishBlackjack(table, final, show, note = '') {
+  const quests = await settle(table.guildId, table.userId, 'blackjack',
+    { bet: final.bet, payout: final.payout, won: final.won });
+  const embed = blackjackEmbed(final, { reveal: true });
+  embed.setDescription(`${note ? `${note}\n` : ''}${embed.data.description}${quests}`);
+  embed.setFooter(await balanceFooter(table.guildId, table.userId));
+  return show({ embeds: [embed], components: [blackjackRow('cbg:bj', true)] });
 }
 
 export async function handleBlackjackButton(interaction, action) {
-  const session = claimSession(interaction, 'blackjack');
-  if (!session) return interaction.reply({ content: 'That hand has already been settled.', ...EPHEMERAL });
-  if (session === 'not-yours') return interaction.reply({ content: "That's not your hand.", ...EPHEMERAL });
-
-  await interaction.deferUpdate().catch(() => {});
-  const next = action === 'hit' ? blackjackHit(session.state) : blackjackStand(session.state);
-
-  if (!next.done) {
-    session.state = next;
-    return interaction.editReply({ embeds: [blackjackEmbed(next, { reveal: false })], components: [bjRow()] });
-  }
-
-  closeSession(interaction.message.id);
-  const quests = await settle(session.guildId, session.userId, 'blackjack',
-    { bet: next.bet, payout: next.payout, won: next.won });
-  const embed = blackjackEmbed(next, { reveal: true });
-  embed.setDescription(`${embed.data.description}${quests}`);
-  embed.setFooter(await balanceFooter(session.guildId, session.userId));
-  return interaction.editReply({ embeds: [embed], components: [bjRow(true)] });
+  const texts = { over: 'That hand has already been settled.', notYours: "That's not your hand." };
+  return takeTurn(interaction, blackjackTables, texts, async table => {
+    await interaction.deferUpdate().catch(() => {});
+    table.state = action === 'hit' ? blackjackHit(table.state) : blackjackStand(table.state);
+    if (table.state.done) {
+      if (await blackjackTables.close(table)) await finishBlackjack(table, table.state, m => interaction.editReply(m));
+    } else if (await blackjackTables.save(table)) {
+      await interaction.editReply({ embeds: [blackjackEmbed(table.state, { reveal: false })], components: [blackjackRow()] });
+    }
+  });
 }
 
 // ── Pig ──────────────────────────────────────────────────────────────────────
@@ -392,44 +417,43 @@ function pigEmbed(state, extra = '') {
 export async function runPig(interaction, bet) {
   if (!await stake(interaction, bet)) return;
   const state = { bet, pot: 0 };
-  await interaction.reply({ embeds: [pigEmbed(state)], components: [pigRow()] });
-  await attachSession(interaction, { game: 'pig', state }, bet);
+  await openTable(interaction, pigTables, state, { embeds: [pigEmbed(state)], components: [pigRow()] });
+}
+
+/** Pay the pot, once the table is closed. */
+async function bankPig({ guildId, userId, state: { bet, pot } }, show, note = '') {
+  const payout = pigPayout(bet, pot);
+  const quests = await settle(guildId, userId, 'pig', { bet, payout, won: payout > bet });
+  if (pot > Number((await getGameProfile(guildId, userId)).best_pig)) await updateGameProfile(guildId, userId, { best_pig: pot });
+  const embed = new EmbedBuilder().setColor(resultColour(payout - bet)).setTitle('🐷 Pig')
+    .setDescription(`${note ? `${note}\n` : ''}🏦 You bank a pot of **${pot}** for **${payout.toLocaleString()}** 🪙.\n**${sign(payout - bet)}** 🪙${quests}`)
+    .setFooter(await balanceFooter(guildId, userId));
+  return show({ embeds: [embed], components: [pigRow(true)] });
 }
 
 export async function handlePigButton(interaction, action) {
-  const session = claimSession(interaction, 'pig');
-  if (!session) return interaction.reply({ content: 'That game has already ended.', ...EPHEMERAL });
-  if (session === 'not-yours') return interaction.reply({ content: "That's not your game.", ...EPHEMERAL });
-
-  await interaction.deferUpdate().catch(() => {});
-  const { bet } = session.state;
-
-  if (action === 'roll') {
-    const r = pigRoll(session.state.pot);
-    if (!r.busted) {
-      session.state.pot = r.pot;
-      return interaction.editReply({ embeds: [pigEmbed(session.state, `🎲 You rolled a **${r.die}**.`)], components: [pigRow()] });
+  const texts = { over: 'That game has already ended.', notYours: "That's not your game." };
+  return takeTurn(interaction, pigTables, texts, async table => {
+    await interaction.deferUpdate().catch(() => {});
+    const { bet, pot } = table.state;
+    if (action !== 'roll') {
+      if (await pigTables.close(table)) await bankPig(table, m => interaction.editReply(m));
+      return;
     }
-    closeSession(interaction.message.id);
-    const quests = await settle(session.guildId, session.userId, 'pig', { bet, payout: 0, won: false });
+
+    const r = pigRoll(pot);
+    if (!r.busted) {
+      table.state = { bet, pot: r.pot };
+      if (await pigTables.save(table)) await interaction.editReply({ embeds: [pigEmbed(table.state, `🎲 You rolled a **${r.die}**.`)], components: [pigRow()] });
+      return;
+    }
+    if (!await pigTables.close(table)) return;
+    const quests = await settle(table.guildId, table.userId, 'pig', { bet, payout: 0, won: false });
     const embed = new EmbedBuilder().setColor(themeColor(interaction.guildId, 'danger')).setTitle('🐷 Pig')
       .setDescription(`🎲 You rolled a **1**. The pig eats it all.\n**${sign(-bet)}** 🪙${quests}`)
-      .setFooter(await balanceFooter(session.guildId, session.userId));
-    return interaction.editReply({ embeds: [embed], components: [pigRow(true)] });
-  }
-
-  // Bank.
-  closeSession(interaction.message.id);
-  const payout = pigPayout(bet, session.state.pot);
-  const won = payout > bet;
-  const quests = await settle(session.guildId, session.userId, 'pig', { bet, payout, won });
-  if (session.state.pot > Number((await getGameProfile(session.guildId, session.userId)).best_pig)) {
-    await updateGameProfile(session.guildId, session.userId, { best_pig: session.state.pot });
-  }
-  const embed = new EmbedBuilder().setColor(resultColour(payout - bet)).setTitle('🐷 Pig')
-    .setDescription(`🏦 You bank a pot of **${session.state.pot}** for **${payout.toLocaleString()}** 🪙.\n**${sign(payout - bet)}** 🪙${quests}`)
-    .setFooter(await balanceFooter(session.guildId, session.userId));
-  return interaction.editReply({ embeds: [embed], components: [pigRow(true)] });
+      .setFooter(await balanceFooter(table.guildId, table.userId));
+    await interaction.editReply({ embeds: [embed], components: [pigRow(true)] });
+  });
 }
 
 // ── Tic-tac-toe ──────────────────────────────────────────────────────────────
@@ -457,47 +481,49 @@ function tttEmbed(bet, body, net = null) {
 export async function runTicTacToe(interaction, bet) {
   if (!await stake(interaction, bet)) return;
   const board = Array(9).fill(null);
-  await interaction.reply({
+  await openTable(interaction, tttTables, { board, bet }, {
     embeds: [tttEmbed(bet, 'The cat plays perfectly. A **draw** returns your stake; a **win** is impossible… probably.')],
     components: tttRows(board),
   });
-  await attachSession(interaction, { game: 'tictactoe', state: { board, bet } }, bet);
 }
 
 export async function handleTicTacToeButton(interaction, cellRaw) {
-  const session = claimSession(interaction, 'tictactoe');
-  if (!session) return interaction.reply({ content: 'That game has already ended.', ...EPHEMERAL });
-  if (session === 'not-yours') return interaction.reply({ content: "That's not your game.", ...EPHEMERAL });
+  const texts = { over: 'That game has already ended.', notYours: "That's not your game." };
+  return takeTurn(interaction, tttTables, texts, async table => {
+    const cell = Number(cellRaw);
+    const { bet } = table.state;
+    if (!Number.isInteger(cell) || cell < 0 || cell > 8 || table.state.board[cell]) {
+      return interaction.reply({ content: 'That square is taken.', ...EPHEMERAL });
+    }
 
-  const cell = Number(cellRaw);
-  const { board, bet } = session.state;
-  if (!Number.isInteger(cell) || cell < 0 || cell > 8 || board[cell]) {
-    return interaction.reply({ content: 'That square is taken.', ...EPHEMERAL });
-  }
+    await interaction.deferUpdate().catch(() => {});
+    const board = [...table.state.board];
+    board[cell] = 'X';
+    let winner = tttWinner(board);
+    if (!winner) {
+      board[tttBotMove(board)] = 'O';
+      winner = tttWinner(board);
+    }
+    table.state = { board, bet };
+    if (!winner) {
+      if (await tttTables.save(table)) await interaction.editReply({ embeds: [tttEmbed(bet, 'Your move.')], components: tttRows(board) });
+      return;
+    }
 
-  await interaction.deferUpdate().catch(() => {});
-  board[cell] = 'X';
+    if (!await tttTables.close(table)) return;
+    // A draw refunds; a loss keeps the stake. Perfect play means 'X' shouldn't happen.
+    const payout = winner === 'X' ? bet * 3 : (winner === 'draw' ? bet : 0);
+    const quests = await settle(table.guildId, table.userId, 'tictactoe', { bet, payout, won: winner === 'X' });
 
-  let winner = tttWinner(board);
-  if (!winner) {
-    board[tttBotMove(board)] = 'O';
-    winner = tttWinner(board);
-  }
-  if (!winner) return interaction.editReply({ embeds: [tttEmbed(bet, 'Your move.')], components: tttRows(board) });
-
-  closeSession(interaction.message.id);
-  // A draw refunds; a loss keeps the stake. Perfect play means 'X' shouldn't happen.
-  const payout = winner === 'X' ? bet * 3 : (winner === 'draw' ? bet : 0);
-  const quests = await settle(session.guildId, session.userId, 'tictactoe', { bet, payout, won: winner === 'X' });
-
-  const body = {
-    X: '🎉 You **beat** the cat. That should not be possible.',
-    O: '😼 The cat wins.',
-    draw: '🤝 A draw — stake returned.',
-  }[winner];
-  const embed = tttEmbed(bet, `${body}\n**${sign(payout - bet)}** 🪙${quests}`, payout - bet)
-    .setFooter(await balanceFooter(session.guildId, session.userId));
-  return interaction.editReply({ embeds: [embed], components: tttRows(board, true) });
+    const body = {
+      X: '🎉 You **beat** the cat. That should not be possible.',
+      O: '😼 The cat wins.',
+      draw: '🤝 A draw — stake returned.',
+    }[winner];
+    const embed = tttEmbed(bet, `${body}\n**${sign(payout - bet)}** 🪙${quests}`, payout - bet)
+      .setFooter(await balanceFooter(table.guildId, table.userId));
+    await interaction.editReply({ embeds: [embed], components: tttRows(board, true) });
+  });
 }
 
 // ── Button router ────────────────────────────────────────────────────────────
@@ -506,9 +532,9 @@ export async function handleTicTacToeButton(interaction, cellRaw) {
 export async function handleCatGameButton(interaction) {
   try {
     const [, game, action] = interaction.customId.split(':');
-    if (game === 'bj') return handleBlackjackButton(interaction, action);
-    if (game === 'pig') return handlePigButton(interaction, action);
-    if (game === 'ttt') return handleTicTacToeButton(interaction, action);
+    if (game === 'bj') return await handleBlackjackButton(interaction, action);
+    if (game === 'pig') return await handlePigButton(interaction, action);
+    if (game === 'ttt') return await handleTicTacToeButton(interaction, action);
   } catch (err) {
     logger.error(`[CatBot] game button failed: ${err.message}`);
     if (!interaction.replied && !interaction.deferred) {
@@ -516,5 +542,3 @@ export async function handleCatGameButton(interaction) {
     }
   }
 }
-
-export const _internals = { sessions, openSession, closeSession };

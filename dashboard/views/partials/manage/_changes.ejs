@@ -1,0 +1,95 @@
+<%#
+  "Recent changes" at the bottom of a manage page (core/dashboard-changes.js, GET/POST /api/guilds/:id/changes):
+  who saved what on this page and when, newest first, with Revert on settings saves that kept their before
+  values and a line saying why on the others. Loads when opened. Self-contained (markup, style, script) so both manage templates include it.
+  Locals: guild, page.
+%>
+<% if (page && page !== 'overview') { %>
+<details class="cf-changes" id="cfChanges" data-guild="<%= guild.id %>" data-page="<%= page %>">
+    <summary class="cf-changes-head">Recent changes</summary>
+    <div class="cf-changes-body">
+        <label class="cf-changes-all"><input type="checkbox" id="cfChangesAll"> Show changes on every page</label>
+        <p class="cf-changes-status" id="cfChangesStatus" role="status" aria-live="polite"></p>
+        <ol class="cf-changes-list" id="cfChangesList"></ol>
+    </div>
+</details>
+<style>
+    .cf-changes { margin: var(--cf-6, 24px) 0 0; padding: var(--cf-3, 12px) var(--cf-5, 20px); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg, 12px); }
+    .cf-changes-head { cursor: pointer; font-size: var(--cf-text-md, 15px); font-weight: 600; color: var(--cf-text); }
+    .cf-changes-body { margin-top: var(--cf-3, 12px); }
+    .cf-changes-all { display: inline-flex; gap: 6px; align-items: center; font-size: var(--cf-text-sm, 14px); color: var(--cf-text-2); }
+    .cf-changes-status { margin: var(--cf-2, 8px) 0 0; font-size: var(--cf-text-sm, 14px); color: var(--cf-text-3); }
+    .cf-changes-status:empty { display: none; }
+    .cf-changes-list { list-style: none; margin: var(--cf-2, 8px) 0 0; padding: 0; display: grid; gap: 0; }
+    .cf-changes-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px var(--cf-3, 12px); align-items: center; padding: var(--cf-2, 8px) 0; border-top: 1px solid var(--cf-border); }
+    .cf-change-meta { font-size: var(--cf-text-xs, 13px); color: var(--cf-text-3); }
+    .cf-change-text { font-size: var(--cf-text-sm, 14px); color: var(--cf-text-2); overflow-wrap: anywhere; }
+    .cf-change-tag { font-size: var(--cf-text-xs, 13px); color: var(--cf-text-3); }
+</style>
+<script>
+(function () {
+    var box = document.getElementById('cfChanges');
+    if (!box) return;
+    var guild = box.getAttribute('data-guild');
+    var page = box.getAttribute('data-page');
+    var list = document.getElementById('cfChangesList');
+    var status = document.getElementById('cfChangesStatus');
+    var all = document.getElementById('cfChangesAll');
+    var loaded = false;
+
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+    function row(c) {
+        var li = el('li');
+        var left = el('div');
+        var when = new Date(c.created_at);
+        var meta = (c.user_name || 'Someone') + ' · ' + (isNaN(when) ? '' : when.toLocaleString()) + (all.checked && c.page ? ' · ' + c.page : '');
+        left.appendChild(el('div', 'cf-change-meta', meta));
+        left.appendChild(el('div', 'cf-change-text', c.summary || c.route));
+        if (c.no_undo) left.appendChild(el('div', 'cf-change-meta', c.no_undo));
+        li.appendChild(left);
+        if (c.reverted_at) li.appendChild(el('span', 'cf-change-tag', 'Reverted'));
+        else if (c.revertable) {
+            var b = el('button', 'btn btn-secondary btn-sm', 'Revert');
+            b.type = 'button';
+            var armed = null;
+            b.addEventListener('click', function () {
+                if (!armed) {
+                    b.textContent = 'Click again to revert';
+                    armed = setTimeout(function () { armed = null; b.textContent = 'Revert'; }, 4000);
+                    return;
+                }
+                clearTimeout(armed); armed = null;
+                b.disabled = true; b.textContent = 'Reverting...';
+                fetch('/api/guilds/' + guild + '/changes/' + c.id + '/revert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                    .then(function (r) { return r.json().catch(function () { return {}; }); })
+                    .then(function (d) {
+                        if (d && d.success) { status.textContent = (d.message || 'Reverted') + '. Reloading the page...'; setTimeout(function () { location.reload(); }, 900); }
+                        else { status.textContent = (d && d.error) || 'Could not revert that change.'; b.disabled = false; b.textContent = 'Revert'; }
+                    })
+                    .catch(function () { status.textContent = 'Could not reach the dashboard.'; b.disabled = false; b.textContent = 'Revert'; });
+            });
+            li.appendChild(b);
+        } else li.appendChild(el('span'));
+        return li;
+    }
+
+    function load() {
+        loaded = true;
+        status.textContent = 'Loading...';
+        list.textContent = '';
+        var q = all.checked ? '' : '&page=' + encodeURIComponent(page);
+        fetch('/api/guilds/' + guild + '/changes?limit=20' + q, { credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                var rows = (d && d.changes) || [];
+                status.textContent = rows.length ? '' : (all.checked ? 'No dashboard changes recorded yet.' : 'No changes recorded on this page yet.');
+                rows.forEach(function (c) { list.appendChild(row(c)); });
+            })
+            .catch(function () { status.textContent = 'Could not load the change history.'; });
+    }
+    box.addEventListener('toggle', function () { if (box.open && !loaded) load(); });
+    all.addEventListener('change', load);
+}());
+</script>
+<% } %>

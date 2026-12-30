@@ -130,8 +130,9 @@ test('accent tint: CSS overrides the accent only, per mode, and leaves Custom al
 test('ui_options: parse, defaults, checklist hide/show', () => {
     assert.equal(DEFAULTS.serverAccent, false);
     assert.deepEqual(DEFAULTS.hiddenChecklists, []);
-    assert.deepEqual(parseUiOptions(null), { serverAccent: false, hiddenChecklists: [] });
-    assert.deepEqual(parseUiOptions('{"serverAccent":true,"hiddenChecklists":["123456789012345678","x"]}'), { serverAccent: true, hiddenChecklists: ['123456789012345678'] });
+    assert.deepEqual(parseUiOptions(null), { serverAccent: false, signInMessages: true, restreamMessages: true, newLayout: false, oldLayout: false, menusNoteClosed: false, lastServer: null, hiddenChecklists: [] });
+    assert.deepEqual(parseUiOptions('{"serverAccent":true,"hiddenChecklists":["123456789012345678","x"]}'), { serverAccent: true, signInMessages: true, restreamMessages: true, newLayout: false, oldLayout: false, menusNoteClosed: false, lastServer: null, hiddenChecklists: ['123456789012345678'] });
+    assert.equal(parseUiOptions('{"signInMessages":false}').signInMessages, false, 'on unless it was turned off');
     assert.deepEqual(parseUiOptions('{"serverAccent":"yes"}').serverAccent, false, 'only a real true turns it on');
     const a = '111111111111111111', b = '222222222222222222';
     assert.deepEqual(nextHiddenChecklists([], { hideChecklist: a }), [a]);
@@ -346,7 +347,7 @@ function renderManage(file, locals) {
 }
 
 test('manage pages: switcher, checklist, related pages, settings search and the server colour', () => {
-    for (const file of ['manage-tailwind.ejs', 'manage-classic.ejs']) {
+    for (const file of ['manage-tailwind.ejs']) {
         const ov = renderManage(file, { settingsIndexVersion: 7 });
         assert.match(ov, /id="cfSwitcherBtn"/, `${file}: server switcher`);
         assert.match(ov, /id="cfChecklist"/, `${file}: setup checklist`);
@@ -364,7 +365,6 @@ test('manage pages: switcher, checklist, related pages, settings search and the 
     assert.match(tw, /"indexVersion":7/);
     assert.match(tw, /placeholder="Go to a page or setting"/);
     assert.match(read('dashboard/public/js/cf-manage.js'), /CFFields\.highlightFromUrl\(\)/);
-    assert.match(read('dashboard/views/manage-classic.ejs'), /CFFields\.highlightFromUrl\(\)/);
 });
 
 test('settings page: Auto theme, hover preview, server colour switch, extension note', () => {
@@ -387,7 +387,7 @@ test('settings page: Auto theme, hover preview, server colour switch, extension 
 
 test('server.js: switcher list, settings index, preferences and checklist routes', () => {
     const server = read('dashboard/server.js');
-    assert.match(server, /async function manageableGuildsFor\(req\)/);
+    assert.match(server, /async function manageableGuildsFor\(req, \{ ask = true \} = \{\}\)/);
     assert.match(server, /app\.get\('\/dashboard', checkAuth, async \(req, res\) => \{\s+try \{\s+const manageableGuilds = await manageableGuildsFor\(req\);/);
     assert.match(server, /app\.get\('\/api\/me\/servers', checkAuth/);
     assert.match(server, /app\.get\('\/api\/settings-index', checkAuth/);

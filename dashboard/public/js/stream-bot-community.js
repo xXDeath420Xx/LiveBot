@@ -251,9 +251,9 @@
             });
         };
         Array.prototype.forEach.call(document.querySelectorAll('[data-lineup]'), function (b) {
-            b.addEventListener('click', function () {
+            b.addEventListener('click', async function () {
                 var a = b.getAttribute('data-lineup');
-                if (a === 'clear' && !window.confirm('Empty the line-up? Everyone in it is taken out.')) return;
+                if (a === 'clear' && !await CFDialog.ask('Empty the line-up?', 'Empty it', 'Everyone in it is taken out.')) return;
                 lineup(a);
             });
         });
@@ -271,9 +271,9 @@
             });
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-raffle]'), function (b) {
-            b.addEventListener('click', function () {
+            b.addEventListener('click', async function () {
                 var a = b.getAttribute('data-raffle');
-                if (a === 'cancel' && !window.confirm('Cancel the raffle? Nobody pays and nobody wins.')) return;
+                if (a === 'cancel' && !await CFDialog.ask('Cancel the raffle?', 'Cancel the raffle', { text: 'Nobody pays and nobody wins.', keep: 'Let it run', danger: true })) return;
                 setStatus('sbc-live-status', a === 'draw' ? 'Drawing…' : 'Working…', 'busy');
                 call('POST', API + '/raffle', { action: a }).then(function (r) {
                     if (!r.ok) { setStatus('sbc-live-status', errorText(r, 'That did not work.'), 'bad'); return; }
@@ -404,8 +404,8 @@
             });
         });
         var rmBtn = $('sbc-panel-remove');
-        if (rmBtn) rmBtn.addEventListener('click', function () {
-            if (!window.confirm('Take the panel down? Its message is deleted in Discord.')) return;
+        if (rmBtn) rmBtn.addEventListener('click', async function () {
+            if (!await CFDialog.ask('Take the panel down?', 'Take it down', { text: 'Its message is deleted in Discord.', keep: 'Keep it', danger: true })) return;
             rmBtn.disabled = true;
             panelHold = true;
             setStatus('sbc-panel-state', 'Removing…', 'busy');
@@ -436,6 +436,9 @@
             $('sbc-item-window').value = it ? it.limitWindow : 'day';
             $('sbc-item-cool').value = it ? it.cooldownSec : 0;
             $('sbc-item-automation').value = it && it.automationId ? String(it.automationId) : '';
+            $('sbc-item-delivery').value = (it && it.delivery) || 'now';
+            $('sbc-item-refill').value = it && it.restockTo ? it.restockTo : '';
+            $('sbc-item-hours').value = it && it.restockHours ? it.restockHours : '';
             $('sbc-item-on').checked = it ? !!it.enabled : true;
             $('sbc-item-title').textContent = it ? 'Edit ' + it.name : 'Add an item';
             $('sbc-item-save').textContent = it ? 'Save the item' : 'Add the item';
@@ -457,16 +460,46 @@
             showErrors([]);
             setStatus('sbc-item-status', 'Saving…', 'busy');
             var body = { name: val('sbc-item-name'), description: val('sbc-item-desc'), cost: val('sbc-item-cost'), stock: val('sbc-item-stock'), perUserLimit: val('sbc-item-limit'),
-                limitWindow: val('sbc-item-window'), cooldownSec: val('sbc-item-cool'), automationId: val('sbc-item-automation'), enabled: checked('sbc-item-on') };
+                limitWindow: val('sbc-item-window'), cooldownSec: val('sbc-item-cool'), automationId: val('sbc-item-automation'), enabled: checked('sbc-item-on'),
+                delivery: val('sbc-item-delivery'), restockTo: val('sbc-item-refill'), restockHours: val('sbc-item-hours') };
             call(editing ? 'PUT' : 'POST', API + '/store/items' + (editing ? '/' + encodeURIComponent(editing) : ''), body).then(function (r) {
                 if (!r.ok) { setStatus('sbc-item-status', 'Not saved.', 'bad'); showErrors(r.data.errors || [errorText(r, 'Not saved.')]); return; }
                 setStatus('sbc-item-status', 'Saved.', 'ok');
                 reloadSoon();
             });
         });
-        Array.prototype.forEach.call(document.querySelectorAll('[data-item-delete]'), function (b) {
+        // Up and Down: the row moves at once and the button keeps the focus, so an item can be walked to its place.
+        var itemRows = $('sbc-item-rows');
+        var moveButtons = Array.prototype.slice.call(document.querySelectorAll('[data-item-move]'));
+        var ends = function () {
+            moveButtons.forEach(function (b) { var tr = b.closest('tr'); b.disabled = !(b.getAttribute('data-item-move') === '-1' ? tr.previousElementSibling : tr.nextElementSibling); });
+        };
+        moveButtons.forEach(function (b) {
             b.addEventListener('click', function () {
-                if (!window.confirm('Delete ' + b.getAttribute('data-name') + '? Its past redemptions stay in the list.')) return;
+                var tr = b.closest('tr');
+                var up = b.getAttribute('data-item-move') === '-1';
+                var other = up ? tr.previousElementSibling : tr.nextElementSibling;
+                if (!other) return;
+                itemRows.insertBefore(up ? tr : other, up ? other : tr);
+                ends();
+                if (b.disabled) tr.querySelector('[data-item-move]:not([disabled])').focus(); else b.focus();
+                setStatus('sbc-order-status', 'Saving…', 'busy');
+                var ids = Array.prototype.map.call(itemRows.querySelectorAll('[data-item-move="1"]'), function (x) { return Number(x.getAttribute('data-id')); });
+                call('PUT', API + '/store/order', { ids: ids }).then(function (r) { setStatus('sbc-order-status', r.ok ? 'Order saved.' : errorText(r, 'The order was not saved.'), r.ok ? 'ok' : 'bad'); });
+            });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-delivered]'), function (b) {
+            b.addEventListener('click', function () {
+                b.disabled = true;
+                call('POST', '/stream/bot/api/economy/deliveries/' + encodeURIComponent(b.getAttribute('data-delivered')) + '/delivered', {}).then(function (r) {
+                    if (!r.ok) { b.disabled = false; notice(r.data.message || errorText(r, 'Not saved.'), 'bad'); return; }
+                    reloadSoon();
+                });
+            });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-item-delete]'), function (b) {
+            b.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Delete ' + b.getAttribute('data-name') + '?', 'Delete it', 'Its past redemptions stay in the list.')) return;
                 call('DELETE', API + '/store/items/' + encodeURIComponent(b.getAttribute('data-item-delete'))).then(function (r) {
                     if (!r.ok) { notice(errorText(r, 'Not deleted.'), 'bad'); return; }
                     reloadSoon();
@@ -474,8 +507,8 @@
             });
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-refund]'), function (b) {
-            b.addEventListener('click', function () {
-                if (!window.confirm('Give the points back for this redemption?')) return;
+            b.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Give the points back for this redemption?', 'Give them back')) return;
                 b.disabled = true;
                 call('POST', API + '/store/redemptions/' + encodeURIComponent(b.getAttribute('data-refund')) + '/refund').then(function (r) {
                     if (!r.ok) { b.disabled = false; notice(errorText(r, 'Not refunded.'), 'bad'); return; }
@@ -526,8 +559,8 @@
             });
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-quote-delete]'), function (b) {
-            b.addEventListener('click', function () {
-                if (!window.confirm('Delete quote #' + b.getAttribute('data-number') + '? The numbers of the others stay as they are.')) return;
+            b.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Delete quote #' + b.getAttribute('data-number') + '?', 'Delete the quote', 'The numbers of the others stay as they are.')) return;
                 call('DELETE', API + '/quotes/' + encodeURIComponent(b.getAttribute('data-quote-delete'))).then(function (r) {
                     if (!r.ok) { notice(errorText(r, 'Not deleted.'), 'bad'); return; }
                     reloadSoon();
@@ -585,8 +618,8 @@
             else { input.select(); }
         });
         var nk = $('sbc-page-new');
-        if (nk) nk.addEventListener('click', function () {
-            if (!window.confirm('Make a new address? The old one stops working at once, so update the source in OBS.')) return;
+        if (nk) nk.addEventListener('click', async function () {
+            if (!await CFDialog.ask('Make a new address?', 'Make a new address', { text: 'The old one stops working at once, so update the source in OBS.', keep: 'Keep this one', danger: true })) return;
             call('POST', API + '/media/key').then(function (r) {
                 if (!r.ok) { notice(errorText(r, 'No new address.'), 'bad'); return; }
                 $('sbc-page-url').value = r.data.url;

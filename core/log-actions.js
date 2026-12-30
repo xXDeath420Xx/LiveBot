@@ -44,6 +44,10 @@ export const LOG_ACTIONS = Object.freeze({
     ],
     memberLeave: one('memberLeave', 'Left', hex('#FEE75C')),
     memberKick: one('memberKick', 'Kicked', slot('danger')),
+    memberPrune: [   // Discord's own "Prune members" (events/guildAuditLogEntryCreate.js)
+        { key: 'memberPrune.done', label: 'Pruned', color: hex('#E2B23A') },
+        { key: 'memberPrune.large', label: '25 or more at once', color: hex('#E35858') },
+    ],
     memberTimeout: [
         { key: 'memberTimeout.applied', label: 'Timed out', color: hex('#FEE75C') },
         { key: 'memberTimeout.removed', label: 'Timeout removed', color: hex('#57F287') },
@@ -72,6 +76,10 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'voiceVideo.off', label: 'Off', color: hex('#FEE75C') },
     ],
     voiceChannelEffect: one('voiceChannelEffect', 'Effect sent', slot('accent')),
+    voiceChannelStatus: [   // events/guildAuditLogEntryCreate.js
+        { key: 'voiceChannelStatus.update', label: 'Set', color: slot('primary') },
+        { key: 'voiceChannelStatus.delete', label: 'Cleared', color: slot('danger') },
+    ],
     stageInstanceCreate: one('stageInstanceCreate', 'Started', slot('success')),
     stageInstanceUpdate: one('stageInstanceUpdate', 'Updated', slot('primary')),
     stageInstanceDelete: one('stageInstanceDelete', 'Ended', slot('danger')),
@@ -79,6 +87,7 @@ export const LOG_ACTIONS = Object.freeze({
     channelCreate: one('channelCreate', 'Created', slot('success')),   // events/channelCreate.js
     channelDelete: one('channelDelete', 'Deleted', slot('danger')),    // events/channelDelete.js
     channelUpdate: one('channelUpdate', 'Updated', hex('#5865F2')),
+    channelReorder: one('channelReorder', 'Reordered', hex('#5865F2')),   // events/guildAuditLogEntryCreate.js
     threadCreate: one('threadCreate', 'Created', hex('#57F287')),
     threadDelete: one('threadDelete', 'Deleted', hex('#ED4245')),
     threadUpdate: one('threadUpdate', 'Updated', hex('#5865F2')),
@@ -115,6 +124,7 @@ export const LOG_ACTIONS = Object.freeze({
         // Security guards (2026-11-22): leaked secrets (core/secret-scanner.js) and anti-nuke (core/anti-nuke-manager.js).
         { key: 'automod.secretRemoved', label: 'Leaked secret removed', color: hex('#C0392B') },
         { key: 'automod.antiNuke', label: 'Anti-nuke triggered', color: hex('#C0392B') },
+        { key: 'automod.antiNukeSettings', label: 'Anti-nuke changed', color: hex('#E67E22') },   // core/anti-nuke-settings.js
     ],
     automodAction: one('automodAction', 'Action taken', slot('danger')),
     automodRuleCreate: one('automodRuleCreate', 'Created', slot('success')),
@@ -126,6 +136,7 @@ export const LOG_ACTIONS = Object.freeze({
     roleCreate: one('roleCreate', 'Created', hex('#57F287')),
     roleDelete: one('roleDelete', 'Deleted', hex('#ED4245')),
     roleUpdate: one('roleUpdate', 'Updated', hex('#5865F2')),
+    roleReorder: one('roleReorder', 'Reordered', hex('#5865F2')),   // events/guildAuditLogEntryCreate.js
 
     owoRareCatch: [
         { key: 'owoRareCatch.epic', label: 'Epic', color: hex('#9C27B0') },
@@ -270,6 +281,7 @@ export const LOG_ACTIONS = Object.freeze({
     system: [
         { key: 'system.rejoined', label: 'Bot rejoined', color: slot('success') },
         { key: 'system.permissionProblem', label: 'Missing permission', color: slot('danger') },
+        { key: 'system.throneGiftWaiting', label: 'Throne gift waiting', color: slot('warning') },
         { key: 'system.featureDisabled', label: 'Feature disabled', color: slot('warning') },
         { key: 'system.commandsFailed', label: 'Commands failed', color: slot('danger') },
         { key: 'system.setupApplied', label: 'Setup applied', color: slot('primary') },
@@ -279,11 +291,14 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'system.customApiFailed', label: 'Custom command API failed', color: slot('warning') },
         { key: 'system.insultFiltered', label: 'Insult filtered', color: slot('info') },
         { key: 'system.aiBudgetReached', label: 'Paid AI budget reached', color: slot('warning') },
+        { key: 'system.feedGone', label: 'Followed account gone', color: slot('warning') },
+        { key: 'system.xSessionStopped', label: 'Spare X account refused', color: slot('warning') },
     ],
     'twitch-schedule': [
         { key: 'twitch-schedule.posted', label: 'Posted', color: slot('success') },
         { key: 'twitch-schedule.updated', label: 'Updated', color: slot('primary') },
         { key: 'twitch-schedule.weekly', label: 'Weekly refresh', color: slot('info') },
+        { key: 'twitch-schedule.events', label: 'Discord events', color: slot('info') },
         { key: 'twitch-schedule.added', label: 'Sync added', color: slot('success') },
         { key: 'twitch-schedule.removed', label: 'Sync removed', color: slot('danger') },
         { key: 'twitch-schedule.failed', label: 'Failed', color: slot('warning') },
@@ -308,7 +323,7 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'http.settingsChanged', label: 'Settings changed', color: slot('primary') },
         { key: 'http.itemDeleted', label: 'Deleted', color: slot('danger') },
         { key: 'http.botProfile', label: 'Bot profile changed', color: slot('primary') },
-        { key: 'http.staffAction', label: 'Staff action', color: hex('#95A5A6') },
+        { key: 'http.staffAction', label: 'CertiFried staff (changes and look-ups)', color: hex('#95A5A6') },
     ],
     tickets: [
         { key: 'tickets.opened', label: 'Opened', color: slot('success') },
@@ -343,10 +358,12 @@ export const NOT_POSTED = Object.freeze({
  * Categories that only started posting on 2026-10-06. Saved settings from before then had them ticked by the old
  * page's default rather than by choice, so they post only once the server has saved the Logging page since
  * (logging_config.events_saved_at is set) with them ticked; until then the page shows them unticked.
+ * A log line added later belongs here too, so that it starts nowhere by itself (reordered roles and channels, 2026-12-29).
  */
 export const OPT_IN_CATEGORIES = Object.freeze([
     'moderation', 'join-gate', 'system', 'xp', 'giveaway', 'poll', 'starboard', 'temp-channels',
     'twitch-schedule', 'auto-publisher', 'autorole', 'tickets', 'backup', 'team-sync', 'http',
+    'channelReorder', 'roleReorder',
 ]);
 const OPT_IN = new Set(OPT_IN_CATEGORIES);
 export const isOptInCategory = (category) => OPT_IN.has(category);
@@ -354,6 +371,27 @@ export const isOptInCategory = (category) => OPT_IN.has(category);
 /** Whether an opt-in category may post for a guild: ticked, and the Logging page saved since it was wired. */
 export function optInAllowed(category, enabledEvents, eventsSavedAt) {
     return !OPT_IN.has(category) || (!!eventsSavedAt && Array.isArray(enabledEvents) && enabledEvents.includes(category));
+}
+
+/** Every category with a switch on the Logging page. A log line whose category is not here has no switch: nobody could turn it on or off. */
+export const LOG_CATEGORIES = Object.freeze([...Object.keys(LOG_ACTIONS), ...Object.keys(NOT_POSTED)]);
+
+/**
+ * Is this category logged? One rule for the log manager and for the switches on the page: the saved list (none saved = every
+ * category), for an opt-in category a save since it exists, and the category's own row (log_event_config), which can say no.
+ */
+export function categoryOn(category, { list = [], savedAt = null, row = null } = {}) {
+    if (list.length && !list.includes(category)) return false;
+    return optInAllowed(category, list, savedAt) && row?.enabled !== 0;
+}
+
+/** The switches that are on: from the server's logging_config row and its log_event_config rows. */
+export function categoriesOn(config, rows = []) {
+    let list = config?.enabled_events ?? [];
+    if (!Array.isArray(list)) try { list = JSON.parse(list); } catch { list = []; }
+    if (!Array.isArray(list)) list = [];
+    const own = new Map(rows.map(r => [r.event_type, r]));
+    return LOG_CATEGORIES.filter(c => categoryOn(c, { list, savedAt: config?.events_saved_at, row: own.get(c) }));
 }
 
 const ACTIONS = new Map(Object.values(LOG_ACTIONS).flat().map(a => [a.key, a]));

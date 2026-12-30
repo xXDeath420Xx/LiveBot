@@ -1,7 +1,7 @@
 <%#
   Global bans: how this server enforces the shared ban network (PUT /api/guilds/:id/global-ban/config),
-  network numbers and recent additions, a privacy-safe user check, the global ban list and this
-  server's action log (all JSON, loaded by the script below). Built on the settings-row kit
+  network numbers and recent additions, a privacy-safe user check, open reports to vote on, the global
+  ban list and this server's action log (all JSON, loaded by the script below). Built on the settings-row kit
   (cf-settings.css, partials/kit/); ids and field names are unchanged.
 %>
 <%
@@ -51,7 +51,7 @@ const gbSel = (field, value, isDefault) => (gbc && gbc[field] === value) ? 'sele
         <div>
             <div class="page-section-title">
                 <i class="fas fa-globe"></i>
-                <span>Global bans</span>
+                <h1><%= locals.pageTitle || 'Global bans' %></h1>
             </div>
             <div class="page-section-subtitle">How this server acts on network bans, and a lookup for any user.</div>
         </div>
@@ -111,14 +111,28 @@ const gbSel = (field, value, isDefault) => (gbc && gbc[field] === value) ? 'sele
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-global-ban-alert_channel_id">Alert channel</label>
-                        <p class="cf-row-desc" id="f-global-ban-alert_channel_id-desc">Where network hits and actions are reported.</p>
+                        <p class="cf-row-desc" id="f-global-ban-alert_channel_id-desc">Where network hits and actions are reported. With none chosen they go to your mod log, or else the server log.</p>
                     </div>
                     <div class="cf-row-control">
                         <select id="f-global-ban-alert_channel_id" name="alert_channel_id" class="form-select" aria-describedby="f-global-ban-alert_channel_id-desc">
-                            <option value="">No alerts</option>
+                            <option value="">Mod log or server log</option>
                             <% gbTextChannels.forEach(ch => { %>
                                 <option value="<%= ch.id %>" data-kind="text" <%= (gbc && gbc.alert_channel_id === ch.id) ? 'selected' : '' %>>#<%= ch.name %></option>
                             <% }); %>
+                        </select>
+                    </div>
+                </div>
+                <%- include('../kit/_test-alert', { test: 'globalban', name: 'global ban', field: 'f-global-ban-alert_channel_id' }) %>
+                <% let gbExempt = (locals.globalBanConfig || {}).exempt_roles || []; if (typeof gbExempt === 'string') { try { gbExempt = JSON.parse(gbExempt); } catch { gbExempt = []; } } %>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-gb-exempt">Roles the global ban leaves alone</label>
+                        <p class="cf-row-desc" id="cfk-gb-exempt-desc">Nobody with one of these roles is removed or reported because of the shared list.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="cfk-gb-exempt" class="form-select" name="exempt_roles" multiple size="5" aria-describedby="cfk-gb-exempt-desc">
+                            <% (locals.roles || []).forEach(r => { %><option value="<%= r.id %>" data-kind="role" data-color="<%= r.hexColor && r.hexColor !== '#000000' ? r.hexColor : '' %>"<%= Array.isArray(gbExempt) && gbExempt.map(String).includes(String(r.id)) ? ' selected' : '' %>><%= r.name %></option>
+                            <% }) %>
                         </select>
                     </div>
                 </div>
@@ -253,6 +267,22 @@ const gbSel = (field, value, isDefault) => (gbc && gbc[field] === value) ? 'sele
             <div class="cf-row cf-row--stack" id="gbCheckResult" aria-live="polite"></div>
         </div>
     </section>
+
+    <section class="cf-section" aria-labelledby="gb-reports-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="gb-reports-title">Open reports</h2>
+                <p class="cf-section-desc">People somebody reported who are not on the list yet. Approvals from 3 moderators in at least 2 servers put them on it for every server; 3 refusals drop the report. Votes from accounts or servers younger than 30 days, and from servers with fewer than 50 members, count for less. Who reported them, and where, is never shown.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div id="cfk-gb-reports" class="cf-list" aria-live="polite">
+                <div class="cf-state cf-state--loading cf-state--compact" role="status"><span class="cf-spinner" aria-hidden="true"></span><p class="cf-state-title">Loading open reports</p></div>
+            </div>
+        </div>
+    </section>
+
+    <%- include('_global-ban-cases') %>
 
     <section class="cf-section" aria-labelledby="gb-list-title">
         <header class="cf-section-head">
@@ -407,31 +437,21 @@ const gbSel = (field, value, isDefault) => (gbc && gbc[field] === value) ? 'sele
 
                     var tdEvidence = cell('Evidence');
                     var noEvidence = function () { tdEvidence.textContent = '-'; tdEvidence.classList.add('gb-muted'); };
-                    if (e.evidence) {
-                        try {
-                            var urls = typeof e.evidence === 'string' ? JSON.parse(e.evidence) : e.evidence;
-                            if (Array.isArray(urls) && urls.length > 0) {
-                                var wrap = document.createElement('span');
-                                wrap.className = 'gb-evidence';
-                                urls.forEach(function(url, i) {
-                                    var a = document.createElement('a');
-                                    a.href = url;
-                                    a.target = '_blank';
-                                    a.rel = 'noopener';
-                                    if (url.match(/\.(png|jpg|jpeg|gif|webp)/i)) {
-                                        a.textContent = 'Image ' + (i + 1);
-                                    } else if (url.includes('discord.com/channels/')) {
-                                        a.textContent = 'Message ' + (i + 1);
-                                    } else {
-                                        a.textContent = 'Link ' + (i + 1);
-                                    }
-                                    wrap.appendChild(a);
-                                });
-                                tdEvidence.appendChild(wrap);
-                            } else {
-                                noEvidence();
-                            }
-                        } catch { noEvidence(); }
+                    // Texts from strangers: a web address becomes a link, everything else stays text. Links to Discord messages are not sent at all.
+                    if (e.evidence && e.evidence.length) {
+                        var wrap = document.createElement('span');
+                        wrap.className = 'gb-evidence';
+                        e.evidence.forEach(function (text, i) {
+                            var part = document.createElement(/^https?:\/\/\S+$/i.test(text) ? 'a' : 'span');
+                            if (part.localName === 'a') {
+                                part.href = text; part.target = '_blank'; part.rel = 'noopener noreferrer';
+                                part.textContent = (/\.(png|jpe?g|gif|webp)\b/i.test(text) ? 'Image ' : 'Link ') + (i + 1);
+                            } else if (text === '[a message in the server that reported them]') {
+                                part.className = 'gb-muted'; part.textContent = 'Message, not shown'; part.title = 'A link to it would say which server reported them.';
+                            } else { part.className = 'gb-truncate'; part.textContent = part.title = text; }
+                            wrap.appendChild(part);
+                        });
+                        tdEvidence.appendChild(wrap);
                     } else {
                         noEvidence();
                     }
@@ -517,8 +537,8 @@ const gbSel = (field, value, isDefault) => (gbc && gbc[field] === value) ? 'sele
             check_on_message: document.getElementById('check_on_message').checked,
             auto_aggregate_opt_in: document.getElementById('auto_aggregate').checked,
             mode: (form.querySelector('[name="gb_mode"]:checked') || {}).value || 'protect',
-            confidence_threshold: Number(document.getElementById('gb_threshold').value)
-            // exempt_roles is left out on purpose: the save is partial, so it keeps the roles set elsewhere.
+            confidence_threshold: Number(document.getElementById('gb_threshold').value),
+            exempt_roles: Array.from(document.getElementById('cfk-gb-exempt').options).filter(function (o) { return o.selected; }).map(function (o) { return o.value; })
         };
 
         try {
@@ -566,10 +586,7 @@ const gbSel = (field, value, isDefault) => (gbc && gbc[field] === value) ? 'sele
         };
     }
 
-    function showToast(msg, type) {
-        if (window.showToast) return window.showToast(msg, type);
-        alert(msg);
-    }
+    const showToast = (msg, type) => CFDialog.say(msg, type);
 
     // ── mode, network, check (built as DOM nodes) ──
     var thr = document.getElementById('gb_threshold');
@@ -649,16 +666,72 @@ const gbSel = (field, value, isDefault) => (gbc && gbc[field] === value) ? 'sele
                     kv('Pending reports', c.pendingReports),
                     kv('This server reported them', c.ownSignal ? 'Yes' : 'No')),
                 c.decision ? el('p', { className: 'gb-check-decision' }, el('strong', { textContent: 'If they join here: ' }),
-                    (what[c.decision.action] || c.decision.action) + ' (' + c.decision.mode + ' mode): ' + c.decision.why) : null);
+                    (what[c.decision.action] || c.decision.action) + ' (' + c.decision.mode + ' mode): ' + c.decision.why) : '');
         } catch (err) {
             out.replaceChildren(el('p', { className: 'gb-error', role: 'alert', textContent: err.message }));
         }
     }
+    // ── open reports (texts from strangers: textContent only, and links stay plain text) ──
+    async function loadReports() {
+        var box = document.getElementById('cfk-gb-reports');
+        var note = function (kind, title, text) {
+            return el('div', { className: 'cf-state cf-state--' + kind + ' cf-state--compact' },
+                el('p', { className: 'cf-state-title', textContent: title }), text ? el('p', { className: 'cf-state-text', textContent: text }) : null);
+        };
+        try {
+            var res = await fetch('/api/guilds/' + guildId + '/global-ban/reports');
+            var data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed');
+            if (!data.canVote && data.open) box.replaceChildren(note('empty', data.open === 1 ? '1 open report' : data.open + ' open reports', 'Only moderators can see them and vote. ' + data.why));
+            else if (!data.reports.length) box.replaceChildren(note('empty', 'No open reports'));
+            else box.replaceChildren.apply(box, data.reports.map(reportRow));
+        } catch (err) {
+            box.replaceChildren(note('error', 'Could not load the open reports', err.message));
+        }
+    }
+    function reportRow(r) {
+        var done = r.own ? 'You reported them' : r.my_vote === 'approve' ? 'You approved this' : r.my_vote ? 'You refused this' : null;
+        return el('div', { className: 'cf-list-item cf-list-item--multi' },
+            el('div', { className: 'cf-list-main' },
+                el('div', { className: 'cf-list-title' }, sevPill(r.severity),
+                    window.CFUser ? CFUser.cell(r.user_id, { size: 'sm' }) : el('span', { className: 'gb-mono', textContent: r.user_id })),
+                el('p', { className: 'cf-list-meta', textContent: 'Report ' + r.id + ', ' + String(r.category).replace(/_/g, ' ') + ', ' + new Date(r.created_at).toLocaleDateString()
+                    + '. ' + r.approve + ' of ' + r.needed + ' approvals, ' + r.deny + ' of ' + r.needed + ' refusals.' }),
+                el('p', { className: 'cf-list-body', textContent: r.reason }),
+                r.evidence.length ? el('p', { className: 'cf-list-body', textContent: 'Evidence: ' + r.evidence.join(', ') }) : null),
+            done ? el('div', { className: 'cf-list-actions' }, el('span', { className: 'cf-pill', textContent: done }))
+                : el('div', { className: 'cf-list-actions' }, voteButton(r, 'approve', 'Approve'), voteButton(r, 'deny', 'Refuse')));
+    }
+    function voteButton(r, vote, label) {
+        var btn = el('button', { type: 'button', className: 'btn btn-sm btn-secondary', textContent: label });
+        btn.addEventListener('click', async function () {
+            if (vote === 'approve' && !await CFDialog.ask('Approve this report?', 'Approve it', 'Once enough moderators approve, this person is on the global ban list, and every server that uses the list can act on them. You cannot change your vote.')) return;
+            btn.disabled = true;
+            try {
+                var res = await fetch('/api/guilds/' + guildId + '/global-ban/reports/' + r.id + '/vote', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken }, body: JSON.stringify({ vote: vote })
+                });
+                var data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Your vote could not be saved.');
+                showToast(data.message, 'success');
+                loadReports();
+                if (data.listed) loadEntries(1);
+            } catch (err) {
+                btn.disabled = false;
+                showToast(err.message, 'error');
+            }
+        });
+        return btn;
+    }
+
     document.getElementById('gbCheckBtn').addEventListener('click', runCheck);
     document.getElementById('gbCheckInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') runCheck(); });
+
+    document.addEventListener('cf-gb-reported', loadReports);
 
     loadEntries(1);
     loadActionLog();
     loadNetwork();
+    loadReports();
 })();
 </script>

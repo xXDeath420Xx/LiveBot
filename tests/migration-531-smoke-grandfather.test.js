@@ -14,26 +14,26 @@ const EMPTY = { cannabisActive: [], scopedRows: [], customGuilds: [], holidayRow
 const NONE = { growActive: [], featureRows: [], chatChannels: [], activeChatChannelIds: [] };
 
 // Production, 2026-12-09.
-const CANNABIS_14 = ['1000000000098542478', '1000000000012856241', '1000000000062162212', '1000000000033015132',
-    '1000000000037340270', '1000000000071774088', '1000000000055205509', '1000000000056371725', '100000000008898903',
-    '100000000092168012', '100000000042305080', '100000000017126262', '100000000031002678', '100000000006961696'];
-// + Server 4: no activity, but /cannabis and /cheers set up in guild_command_restrictions (allowed = 1); ruling 2026-12-10.
-const GARUDA = '100000000079832950';
+const CANNABIS_14 = ['1000000000000200100', '1000000000000200110', '1000000000000200120', '1000000000000200130',
+    '1000000000000200140', '1000000000000200150', '1000000000000200160', '1000000000000200170', '100000000000020018',
+    '100000000000020019', '100000000000020020', '100000000000020004', '100000000000020021', '100000000000020009'];
+// + one server: no activity, but /cannabis and /cheers set up in guild_command_restrictions (allowed = 1); ruling 2026-12-10.
+const GARUDA = '100000000000020022';
 const CANNABIS_15 = [...CANNABIS_14, GARUDA];
 const GROW_ROWS = [
-    { guild_id: '1000000000063827691', feature_key: 'grow', config: '{"enabled":1,"require_age_gate":0,"age_role_id":null,"allowed_channels":"[\\"1000000000082926127\\"]","journal_channel_id":"1000000000082926127","competition_channel_id":null,"reminder_dm":1,"public_journals_default":0}' },
-    { guild_id: '1000000000041540936', feature_key: 'grow', config: '{"enabled":1,"allowed_channels":"[]","require_age_gate":0,"age_role_id":null}' },
-    { guild_id: '1000000000037873485', feature_key: 'grow', config: '{"enabled":0,"require_age_gate":0,"age_role_id":null,"allowed_channels":"[]","journal_channel_id":null,"competition_channel_id":null,"reminder_dm":0,"public_journals_default":0}' },
+    { guild_id: '1000000000000200230', feature_key: 'grow', config: '{"enabled":1,"require_age_gate":0,"age_role_id":null,"allowed_channels":"[\\"1516339023373664286\\"]","journal_channel_id":"1516339023373664286","competition_channel_id":null,"reminder_dm":1,"public_journals_default":0}' },
+    { guild_id: '1000000000000200030', feature_key: 'grow', config: '{"enabled":1,"allowed_channels":"[]","require_age_gate":0,"age_role_id":null}' },
+    { guild_id: '1000000000000200240', feature_key: 'grow', config: '{"enabled":0,"require_age_gate":0,"age_role_id":null,"allowed_channels":"[]","journal_channel_id":null,"competition_channel_id":null,"reminder_dm":0,"public_journals_default":0}' },
 ];
 const SCOPED_ROWS = [
-    { guild_id: '1000000000008308203', enabled: 1 }, { guild_id: '1000000000062162212', enabled: 1 },
-    { guild_id: '1000000000033015132', enabled: 1 }, { guild_id: '1000000000071774088', enabled: 1 },
-    { guild_id: '100000000031002678', enabled: 1 },
+    { guild_id: '1000000000000200010', enabled: 1 }, { guild_id: '1000000000000200120', enabled: 1 },
+    { guild_id: '1000000000000200130', enabled: 1 }, { guild_id: '1000000000000200150', enabled: 1 },
+    { guild_id: '100000000000020021', enabled: 1 },
 ];
 // guild_bot_mapping, the servers that matter here (custom bots).
-const CUSTOM = [GARUDA, '1000000000098542478', '1000000000012856241', '1000000000037340270', '1000000000041540936',
-    '1000000000055205509', '1000000000056371725', '100000000008898903', '100000000092168012', '100000000042305080',
-    '100000000017126262', '100000000006961696', '1000000000090693544', '1000000000008308203'];
+const CUSTOM = [GARUDA, '1000000000000200100', '1000000000000200110', '1000000000000200140', '1000000000000200030',
+    '1000000000000200160', '1000000000000200170', '100000000000020018', '100000000000020019', '100000000000020020',
+    '100000000000020004', '100000000000020009', '1000000000000200250', '1000000000000200010'];
 const CHAT = [
     { id: 1, features_enabled: '{"tokes": true, "spark": true, "sessions": true, "trivia": false, "shoutout": false, "commands": true}' },
     { id: 2, features_enabled: '{"tokes": true, "spark": true, "sessions": true, "trivia": false, "shoutout": false, "emote_filter": false, "commands": true}' },
@@ -69,7 +69,7 @@ function written(input, plan) {
 
 test('never overrides an explicit choice', async () => {
     const { planGrandfather } = await mig();
-    const p = planGrandfather({ growActive: ['1000000000037873485'], featureRows: [{ guild_id: '1000000000037873485', feature_key: 'grow', config: '{"enabled":0}' }], chatChannels: [{ id: 1, features_enabled: '{"commands":true,"tokes":true,"spark":true,"sessions":true,"trivia":false}' }], activeChatChannelIds: [1], ...EMPTY });
+    const p = planGrandfather({ growActive: ['1000000000000200240'], featureRows: [{ guild_id: '1000000000000200240', feature_key: 'grow', config: '{"enabled":0}' }], chatChannels: [{ id: 1, features_enabled: '{"commands":true,"tokes":true,"spark":true,"sessions":true,"trivia":false}' }], activeChatChannelIds: [1], ...EMPTY });
     assert.deepEqual(p.growOn, []); assert.deepEqual(p.chatSwitches, [{ id: 1, keys: ['strains'] }]);
 });
 
@@ -121,9 +121,9 @@ test('grow activity switches grow on where no choice is stored; only grow', asyn
 test('main-bot server without a row gets one; custom-bot or existing rows do not', async () => {
     const { planGrandfather } = await mig();
     const p = planGrandfather(PROD);
-    // 1000000000063827691: grow already on, main bot, no row (plan Decision 3). 1000000000041540936: grow on, custom bot.
+    // 1000000000000200230: grow already on, main bot, no row (plan Decision 3). 1000000000000200030: grow on, custom bot.
     // The 15 cannabis servers: a custom bot or a NULL row already.
-    assert.deepEqual(p.scopedInserts, ['1000000000063827691']);
+    assert.deepEqual(p.scopedInserts, ['1000000000000200230']);
 
     const q = planGrandfather({ ...NONE, ...EMPTY, cannabisActive: ['m1', 'm2', 'm3', 'c1'],
         scopedRows: [{ guild_id: 'm2', enabled: 1 }, { guild_id: 'm3', enabled: 0 }], customGuilds: ['c1'] });
@@ -135,7 +135,7 @@ test('4/20 kept for cannabis servers only', async () => {
     const { planGrandfather } = await mig();
     const p = planGrandfather(PROD);
     assert.deepEqual([...p.holidayInserts].sort(), [...CANNABIS_15].sort());
-    assert.ok(!p.holidayInserts.includes('1000000000063827691'), 'grow is not cannabis');
+    assert.ok(!p.holidayInserts.includes('1000000000000200230'), 'grow is not cannabis');
 
     const q = planGrandfather({ ...NONE, ...EMPTY,
         cannabisActive: ['k1', 'k2'],
@@ -196,10 +196,10 @@ test('production 2026-12-09: the expected plan', async () => {
     const p = planGrandfather(PROD);
     assert.deepEqual([...p.cannabisOn].sort(), [...CANNABIS_15].sort());
     assert.deepEqual(p.growOn, []);
-    assert.deepEqual(p.scopedInserts, ['1000000000063827691']);
+    assert.deepEqual(p.scopedInserts, ['1000000000000200230']);
     assert.equal(p.holidayInserts.length, 15);
     assert.deepEqual(p.chatSwitches, [{ id: 1, keys: ['strains'] }, { id: 2, keys: ['strains'] }]);
-    assert.deepEqual(p.skipped, [], 'nothing explicit stands in the way today (1000000000037873485 grow off has no grow activity)');
+    assert.deepEqual(p.skipped, [], 'nothing explicit stands in the way today (1000000000000200240 grow off has no grow activity)');
 });
 
 test('lists are hard-coded and match the brief', async () => {
@@ -207,7 +207,7 @@ test('lists are hard-coded and match the brief', async () => {
     assert.deepEqual(m.CANNABIS_ACTIVITY_TABLES, ['daily_joints', 'joint_claims', 'tokes', 'smoke_circles', 'toke_sessions', 'toke_user_stats', 'toke_user_achievements', 'fourtwenty_panels']);
     assert.deepEqual(m.GROW_ACTIVITY_TABLES, ['grow_journals', 'grow_reminders', 'grow_timers', 'grow_competitions', 'grow_harvest_stats']);
     assert.deepEqual(m.SMOKE_GAME_KEYS, ['tokes', 'spark', 'sessions', 'strains', 'trivia']);
-    assert.ok(!m.CANNABIS_COMMANDS.includes('join'), "'join' is left out (!join shadowing in 1000000000090693544)");
+    assert.ok(!m.CANNABIS_COMMANDS.includes('join'), "'join' is left out (!join shadowing in 1000000000000200250)");
     assert.ok(m.CANNABIS_COMMANDS.includes('puff') && m.CANNABIS_COMMANDS.includes('dailyjoint'));
     assert.equal(typeof m.down, 'function');
 });

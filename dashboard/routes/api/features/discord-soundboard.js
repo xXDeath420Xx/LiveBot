@@ -4,19 +4,20 @@
  *
  * CRUD operations:
  *   GET    /                 — list every custom sound on the guild
- *   POST   /                 — create one (name, sound base64, volume, emoji)
+ *   POST   /                 — create one (a form: the file as "sound", name, volume, emojiId or emojiName, reason)
  *   PATCH  /:soundId         — rename / re-emoji / adjust volume
  *   DELETE /:soundId         — remove a sound
  *
- * Sound size limit: 512 KB raw MP3/OGG (Discord's cap). We rely on Discord's
- * server-side validation for rejects (bad format, oversized) rather than
- * duplicating the check here.
+ * Sound size limit: 512 KB MP3/OGG (Discord's cap). How long it may be is
+ * left to Discord.
  *
  * All routes gated by `apiCheckGuildAdmin` at the parent router.
  */
 import express from 'express';
-import { PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
+import { mayChange, whatIsMissing } from '../../../../core/bot-permissions.js';
+import { sniffAudio } from '../../../../core/stream-bot/sounds.js';
+import { oneFile } from '../../../middleware/one-file.js';
 
 const router = express.Router({ mergeParams: true });
 const SNOWFLAKE = /^\d{15,25}$/;
@@ -35,48 +36,47 @@ function serialiseSound(s) {
     };
 }
 
-function requireManageExpressions(req, res) {
-    const me = req.guildObject?.members?.me;
-    // Discord treats soundboard sounds as "expressions" for permission purposes.
-    const ok = me?.permissions?.any(
-        PermissionFlagsBits.CreateGuildExpressions | PermissionFlagsBits.ManageGuildExpressions
-    );
-    if (!ok) {
-        res.status(403).json({ error: 'The bot needs Create Expressions or Manage Expressions to touch soundboard sounds.' });
-        return false;
-    }
-    return true;
+// Discord counts soundboard sounds as "expressions", like emoji and stickers.
+const cannotAdd = (guild) => whatIsMissing(guild, 'add sounds', ['CreateGuildExpressions']);
+
+/** 403 with the reason when the bot may not change this sound: one somebody else added needs Manage Expressions. */
+async function mayTouch(req, res, soundId) {
+    const guild = req.guildObject;
+    const sound = await guild.soundboardSounds.fetch(soundId);
+    if (mayChange(guild.members.me, 'GuildExpressions', sound.user?.id ?? sound.userId)) return true;
+    res.status(403).json({ error: whatIsMissing(guild, 'change sounds that others added', ['ManageGuildExpressions']) });
+    return false;
 }
 
 /** GET / — list all sounds. */
 router.get('/', async (req, res) => {
     try {
-        if (!requireManageExpressions(req, res)) return;
         const sounds = await req.guildObject.soundboardSounds.fetch();
-        res.json({ sounds: [...sounds.values()].map(serialiseSound) });
+        res.json({ missing: cannotAdd(req.guildObject), sounds: [...sounds.values()].map(serialiseSound) });
     } catch (err) {
         logger.error('[API soundboard GET] failed', { err: err.message });
         res.status(500).json({ error: err?.message ?? 'Failed to fetch sounds' });
     }
 });
 
-/** POST / — upload a new sound. Body: { name, sound (data URL or base64), volume, emoji? } */
-router.post('/', async (req, res) => {
-    try {
-        if (!requireManageExpressions(req, res)) return;
-        const { name, sound, volume, emoji, reason } = req.body || {};
-        if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'A name is required (2–32 chars).' });
-        if (typeof sound !== 'string' || !sound) return res.status(400).json({ error: 'A sound payload is required (base64 or data URL).' });
+const mayAdd = (req, res, next) => {
+    const missing = cannotAdd(req.guildObject);
+    return missing ? res.status(403).json({ error: missing }) : next();
+};
 
-        const opts = {
-            name: name.trim().slice(0, 32),
-            sound,
-        };
-        if (typeof volume === 'number' && volume >= 0 && volume <= 1) opts.volume = volume;
-        if (emoji) {
-            if (emoji.id && SNOWFLAKE.test(String(emoji.id))) opts.emojiId = String(emoji.id);
-            else if (emoji.name) opts.emojiName = String(emoji.name);
-        }
+/** POST / — upload a new sound. */
+router.post('/', mayAdd, oneFile('sound', 512 * 1024), async (req, res) => {
+    try {
+        const { name, volume, emojiId, emojiName, reason } = req.body;
+        if (typeof name !== 'string' || name.trim().length < 2) return res.status(400).json({ error: 'A name is required (2–32 chars).' });
+        // Only ever the file that was sent: discord.js takes a text for an address, or for a file of ours, and opens it.
+        const contentType = sniffAudio(req.file.buffer)?.mime;
+        if (contentType !== 'audio/mpeg' && contentType !== 'audio/ogg') return res.status(400).json({ error: 'That file is not an MP3 or OGG sound.' });
+
+        const opts = { name: name.trim().slice(0, 32), file: req.file.buffer, contentType };
+        if (volume && Number(volume) >= 0 && Number(volume) <= 1) opts.volume = Number(volume);
+        if (SNOWFLAKE.test(String(emojiId))) opts.emojiId = String(emojiId);
+        else if (emojiName) opts.emojiName = String(emojiName);
         if (reason) opts.reason = String(reason).slice(0, 512);
 
         const created = await req.guildObject.soundboardSounds.create(opts);
@@ -93,9 +93,9 @@ router.post('/', async (req, res) => {
 /** PATCH /:soundId — rename / recolor / change emoji / change volume. */
 router.patch('/:soundId', async (req, res) => {
     try {
-        if (!requireManageExpressions(req, res)) return;
         const soundId = req.params.soundId;
         if (!SNOWFLAKE.test(String(soundId))) return res.status(400).json({ error: 'Invalid sound id.' });
+        if (!(await mayTouch(req, res, soundId))) return;
 
         const patch = {};
         if (req.body?.name !== undefined) {
@@ -125,9 +125,9 @@ router.patch('/:soundId', async (req, res) => {
 /** DELETE /:soundId — remove a sound. */
 router.delete('/:soundId', async (req, res) => {
     try {
-        if (!requireManageExpressions(req, res)) return;
         const soundId = req.params.soundId;
         if (!SNOWFLAKE.test(String(soundId))) return res.status(400).json({ error: 'Invalid sound id.' });
+        if (!(await mayTouch(req, res, soundId))) return;
         await req.guildObject.soundboardSounds.delete(soundId, req.body?.reason ? String(req.body.reason).slice(0, 512) : undefined);
         logger.info('[API soundboard DELETE] removed', { guildId: req.params.guildId, soundId, by: req.user?.id });
         res.json({ success: true });

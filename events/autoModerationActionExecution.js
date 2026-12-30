@@ -15,12 +15,13 @@ import { handleBlockedMessage } from '../core/word-filter.js';
 export default {
     name: Events.AutoModerationActionExecution,
     async execute(action) {
+        const guild = action.guild;
+        if (!guild) return;
+        // discord.js gives this object no `client` of its own; the server has it. Reading it from the object
+        // threw on every hit, so nothing below ever ran.
+        if (guild.client.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
+
         try {
-            const guild = action.guild;
-            if (!guild) return;
-
-            if (action.client.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
-
             const actionTypes = {
                 1: 'Block Message',
                 2: 'Send Alert',
@@ -97,9 +98,7 @@ export default {
         }
 
         // Escalation runs even when the log above failed; it never throws.
-        if (action.guild && !(action.client.isDefaultBot && await shouldIgnoreGuild(action.guild.id).catch(() => false))) {
-            await handleAutoModExecution(action);
-            await handleBlockedMessage(action);
-        }
+        await handleAutoModExecution(action);
+        await handleBlockedMessage(action);
     }
 };

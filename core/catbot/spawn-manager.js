@@ -64,6 +64,7 @@ const belated = new Map();
 const activity = new Map();
 // Enabled cat-channel ids, refreshed by the sweeper — lets the per-message hook skip a DB round-trip.
 const catChannelIds = new Set();
+export const isCatChannel = (channelId) => catChannelIds.has(channelId);
 const randInt = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
 
 let sweeper = null;
@@ -83,9 +84,12 @@ export async function setupChannel(guildId, channelId) {
     [channelId, guildId, nowSec()]);
 }
 
-export async function forgetChannel(channelId) {
-  clearTimer(channelId);
-  const [r] = await pool.execute('DELETE FROM catbot_channels WHERE channel_id = ?', [channelId]);
+/** With `guildId`, only when the channel is that server's. */
+export async function forgetChannel(channelId, guildId = null) {
+  const [r] = guildId
+    ? await pool.execute('DELETE FROM catbot_channels WHERE channel_id = ? AND guild_id = ?', [channelId, guildId])
+    : await pool.execute('DELETE FROM catbot_channels WHERE channel_id = ?', [channelId]);
+  if (r.affectedRows > 0) clearTimer(channelId);
   return r.affectedRows > 0;
 }
 
@@ -222,6 +226,13 @@ export async function spawnCat(channelId, forcedType = null) {
     return null;
   }
 
+  // A channel never moves to another server, so this row was made for a channel that is not this server's.
+  if (channel.guildId !== row.guild_id) {
+    logger.warn(`[CatBot] channel ${channelId} belongs to another server than its row; removed`);
+    await pool.execute('DELETE FROM catbot_channels WHERE channel_id = ? AND guild_id = ?', [channelId, row.guild_id]);
+    return null;
+  }
+
   // We attach a sprite, so Attach Files is as load-bearing as Send Messages. Report what is
   // missing instead of failing silently — a channel that has quietly stopped spawning cats with
   // no explanation is the single most confusing way for this to break.
@@ -237,7 +248,7 @@ export async function spawnCat(channelId, forcedType = null) {
   const template = row.appear_msg || '{emoji} {type} cat has appeared! Type "cat" to catch it!';
   const content = template.replace(/{emoji}/g, emoji).replace(/{type}/g, type);
 
-  const payload = { content };
+  const payload = { content, allowedMentions: { parse: [] } };   // the wording is the server's own; a cat pings nobody
   const sprite = spriteFor(type);
   if (sprite) payload.files = [{ attachment: sprite, name: `${type.toLowerCase()}_cat.png` }];
 

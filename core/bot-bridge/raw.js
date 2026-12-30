@@ -12,6 +12,7 @@
  * round trip: raw -> discord.js -> raw -> second client, comparing what the dashboard reads.
  */
 import { Client, ClientUser, ClientApplication, Status, Options, Collection } from 'discord.js';
+import { PEOPLE_ONLY } from '../ping-rules.js';
 
 const iso = (ts) => (ts ? new Date(ts).toISOString() : null);
 const bitsStr = (b) => (b?.bitfield ?? 0n).toString();
@@ -153,6 +154,7 @@ export function rawGuild(g, { members = false } = {}) {
 export function createRestClient({ token, user, applicationId, botId, botName, isDefaultBot = false, assignedGuilds = [] }) {
     const client = new Client({
         intents: [],
+        allowedMentions: PEOPLE_ONLY,   // the same default as the bot's own client (core/bot-manager.js createClient)
         // members/users come from snapshots; keep discord.js from sweeping them
         makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings }),
     });
@@ -270,7 +272,8 @@ export function hydrateGuild(client, raw) {
     if (me) guild.members._add(me);
     if (owner) guild.members._add(owner);
     installRestMemberFetch(guild.members);
-    guild.bridgeMembersComplete = Array.isArray(payload.members);
+    // The owner sends the members it has in memory: everyone in a small server, a sample of a larger one.
+    guild.bridgeMembersComplete = Array.isArray(payload.members) && payload.members.length >= (payload.member_count || 0);
     guild.bridgeHydratedAt = Date.now();
     return guild;
 }

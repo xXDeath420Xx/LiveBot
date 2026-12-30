@@ -6,7 +6,8 @@
  *   toWav(buf, { rate = 22050, trim = false }) → Buffer          ffmpeg, mono 16-bit; pipe in and out only (no files, no
  *                                                                network protocols), 20 s timeout, nice 10, 2 threads
  *   wavInfo(buf) → { rate, channels, bits, durationMs }
- *   createSidecar({ socket }) → { health, embed(wav), watermark(wav, id), detect(wav) }   Unix socket HTTP (sidecar/server.py)
+ *   createSidecar({ socket, onMark }) → { health, embed(wav), watermark(wav, id), detect(wav) }   Unix socket HTTP (sidecar/server.py)
+ *                                          health: it can really mark a clip. onMark(err | null): after every clip
  *   transcribe(wav, { url }) → text                               whisper.cpp server on loopback (whisper-accurate, small.en)
  */
 import { spawn } from 'node:child_process';
@@ -111,11 +112,18 @@ function unixRequest(socket, method, path, body = null, { timeoutMs = 60_000, bi
     });
 }
 
-export function createSidecar({ socket = SIDECAR_SOCKET } = {}) {
+export function createSidecar({ socket = SIDECAR_SOCKET, onMark = () => {} } = {}) {
     return {
-        async health() { try { return (await unixRequest(socket, 'GET', '/health', null, { timeoutMs: 3000 })).ok === true; } catch { return false; } },
+        // It marks a short clip for this now and then, and waits for its turn: a long one of somebody else takes two seconds.
+        async health() { try { return (await unixRequest(socket, 'GET', '/health', null, { timeoutMs: 10_000 })).ok === true; } catch { return false; } },
         embed: (wav) => unixRequest(socket, 'POST', '/embed', wav),
-        watermark: (wav, wmId) => unixRequest(socket, 'POST', `/watermark?msg=${Number(wmId) & 0xFFFF}`, wav, { binary: true }),
+        async watermark(wav, wmId) {
+            try {
+                const marked = await unixRequest(socket, 'POST', `/watermark?msg=${Number(wmId) & 0xFFFF}`, wav, { binary: true });
+                void onMark(null);
+                return marked;
+            } catch (err) { void onMark(err); throw err; }
+        },
         detect: (wav) => unixRequest(socket, 'POST', '/detect', wav),
     };
 }

@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { runRoleReminders } from '../core/role-reminder.js';
 
@@ -17,7 +17,7 @@ async function tick() {
 
 export function startRoleReminderScheduler() {
     if (task) return task;
-    task = cron.schedule('7,37 * * * *', tick);
+    task = cron.schedule('7,37 * * * *', tick, { name: 'role-reminders' });
     logger.info('[RoleReminder] scheduler started (every 30 minutes)');
     return task;
 }

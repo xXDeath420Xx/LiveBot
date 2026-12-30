@@ -1,6 +1,5 @@
 import { EmbedBuilder } from 'discord.js';
-import TagsManager from '../../core/tags-manager.js';
-import logger from '../../utils/logger.js';
+import TagsManager, { tagMessage } from '../../core/tags-manager.js';
 import { themeColor } from '../../core/guild-theme.js';
 
 let tagsManager = null;
@@ -61,27 +60,7 @@ export async function handleGet(interaction) {
         return await interaction.editReply(`\u274c Tag \`${tagName}\` not found.`);
     }
 
-    const messageOptions = {};
-
-    if (tag.content) {
-        messageOptions.content = tag.content;
-    }
-
-    if (tag.embed_data) {
-        try {
-            const embedData = JSON.parse(tag.embed_data);
-            const embed = new EmbedBuilder(embedData);
-            messageOptions.embeds = [embed];
-        } catch (error) {
-            logger.error('[Tags] Failed to parse embed data', {
-                error: error.message,
-                tagName,
-                guildId
-            });
-        }
-    }
-
-    await interaction.editReply(messageOptions);
+    await interaction.editReply(await tagMessage(tag, interaction));
 }
 
 export async function handleEdit(interaction) {

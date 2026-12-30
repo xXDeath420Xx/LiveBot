@@ -2,6 +2,8 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { logFeatureEvent } from './feature-log.js';
 import { getFollowerCount } from '../utils/platforms/twitch.js';
+import { MEMBERS_IN_MEMORY, everyone, holdersOf } from './all-members.js';
+import { isHiddenChannel } from './hidden-channels.js';
 import {
     getGuildTimezone,
     isIanaTimezone,
@@ -9,30 +11,18 @@ import {
     getLocalDateParts
 } from '../utils/guild-timezone.js';
 
-// Stats computed from the member cache; only these justify a gateway member fetch (opcode 8).
-const MEMBER_CACHE_STATS = new Set(['humans', 'bots', 'online', 'role']);
+/** What a display can show. The database column has the same list (migrations 052 to 065 and 717). */
+export const STAT_TYPES = Object.freeze(['members', 'humans', 'bots', 'online', 'channels', 'roles', 'boosts', 'time', 'date', 'role', 'twitch_followers', 'youtube_subscribers']);
+
+// Stats counted from the member list; only these justify a gateway member fetch (opcode 8). When Discord does not send
+// the list, the caller leaves these channels alone rather than writing a count of the members in memory.
+const MEMBER_STATS = new Set(['humans', 'bots', 'online', 'role']);
 
 // Shared by every bot client's manager. Each client walks every stat guild it is in, so a guild
 // with both the main bot and a custom bot was updated twice per cycle: two member fetches (which
 // tripped Discord's opcode-8 rate limit) and racing renames against the 2-per-10-min budget.
 const guildLastUpdated = new Map();
 const GUILD_UPDATE_MIN_INTERVAL_MS = 4 * 60 * 1000;
-
-/**
- * Make the member cache usable for member-derived stats. Returns false when it is incomplete and
- * could not be filled — the caller then leaves those channels alone rather than writing a count
- * taken from a partial cache.
- */
-async function ensureMemberCache(guild) {
-    if (guild.members.cache.size >= guild.memberCount) return true;
-    try {
-        await guild.members.fetch();
-        return true;
-    } catch (err) {
-        logger.warn(`[StatDisplayManager] Member fetch deferred for ${guild.name} (${guild.id}): ${err.message}`);
-        return false;
-    }
-}
 
 /**
  * Stat Display Manager - Updates voice channel names with live server stats.
@@ -48,19 +38,22 @@ class StatDisplayManager {
 
     /**
      * Get the current value for a stat type
+     * @param {Map<string, object>} [members]  the whole member list (core/all-members.js), for MEMBER_STATS
      */
-    async getStatValue(guild, statType, config) {
+    async getStatValue(guild, statType, config, members = guild.members.cache) {
         switch (statType) {
             case 'members':
                 return guild.memberCount;
             case 'humans':
-                return guild.members.cache.filter(m => !m.user.bot).size;
+                return [...members.values()].filter(m => !m.user.bot).length;
             case 'bots':
-                return guild.members.cache.filter(m => m.user.bot).size;
+                return [...members.values()].filter(m => m.user.bot).length;
             case 'online':
-                return guild.members.cache.filter(m =>
+                // Statuses are kept for so many members only; of a larger server Discord gives the number itself.
+                if (guild.memberCount > MEMBERS_IN_MEMORY) return (await guild.fetch()).approximatePresenceCount ?? null;
+                return [...members.values()].filter(m =>
                     m.presence?.status && m.presence.status !== 'offline'
-                ).size;
+                ).length;
             case 'channels':
                 return guild.channels.cache.filter(c => c.type !== 4).size; // exclude categories
             case 'roles':
@@ -75,7 +68,7 @@ class StatDisplayManager {
                 const roleId = config?.role_id;
                 if (!roleId) return 0;
                 const role = guild.roles.cache.get(roleId);
-                return role ? role.members.size : 0;
+                return role ? holdersOf(members, role.id).length : 0;
             }
             case 'twitch_followers': {
                 const twitchUsername = config?.twitch_username;
@@ -83,6 +76,8 @@ class StatDisplayManager {
                 const count = await getFollowerCount(twitchUsername);
                 return count !== null ? count.toLocaleString() : null;
             }
+            case 'youtube_subscribers':   // read once an hour for every server by core/youtube-subscribers.js
+                return typeof config?.subscribers === 'number' ? config.subscribers.toLocaleString('en-US') : null;
             default:
                 return 0;
         }
@@ -210,7 +205,8 @@ class StatDisplayManager {
 
     /**
      * Schedule a single delayed recheck for a stat channel that returned a suspicious 0/null.
-     * Waits 60s, re-fetches members, and retries. Accepts the value on second attempt even if still 0.
+     * Waits 60s, re-fetches members, and retries. Accepts the value on second attempt even if still 0; a count that
+     * could not be read (null: Twitch did not answer) is not 0, so then the name stays as it is.
      */
     _scheduleRecheck(guild, row, config) {
         const channelId = row.channel_id;
@@ -231,16 +227,21 @@ class StatDisplayManager {
                 const channel = freshGuild.channels.cache.get(channelId);
                 if (!channel) return;
 
-                if (MEMBER_CACHE_STATS.has(row.stat_type) && !(await ensureMemberCache(freshGuild))) return;
-                const value = await this.getStatValue(freshGuild, row.stat_type, config);
+                const { members, complete } = MEMBER_STATS.has(row.stat_type) ? await everyone(freshGuild) : { complete: true };
+                if (!complete) return;
+                const value = await this.getStatValue(freshGuild, row.stat_type, config, members);
 
-                if (value === 0 || value === null) {
+                if (value === null) {
+                    logger.warn(`[StatDisplayManager] "${row.stat_type}" could not be read again in ${freshGuild.name}, the name stays as it is`);
+                    return;
+                }
+                if (value === 0) {
                     logger.warn(`[StatDisplayManager] Recheck for "${row.stat_type}" still returned ${value} in ${freshGuild.name}, accepting`);
                 } else {
                     logger.info(`[StatDisplayManager] Recheck for "${row.stat_type}" recovered: ${value} in ${freshGuild.name}`);
                 }
 
-                const newName = row.template.replace('{value}', value ?? 0);
+                const newName = row.template.replace('{value}', value);
                 if (channel.name !== newName) {
                     await channel.setName(newName);
                     logger.info(`[StatDisplayManager] Recheck updated ${row.stat_type} → "${newName}" in ${freshGuild.name}`);
@@ -273,8 +274,7 @@ class StatDisplayManager {
 
             logger.info(`[StatDisplayManager] Processing ${rows.length} stat channels for guild ${guild.name} (${guild.id})`);
 
-            const needsMembers = rows.some(r => MEMBER_CACHE_STATS.has(r.stat_type));
-            const membersReady = needsMembers ? await ensureMemberCache(guild) : true;
+            const { members, complete } = rows.some(r => MEMBER_STATS.has(r.stat_type)) ? await everyone(guild) : { complete: true };
 
             let updated = 0;
             for (const row of rows) {
@@ -282,15 +282,16 @@ class StatDisplayManager {
                     // Time + date rows are owned by updateClocks() (every 5min). Skipping them
                     // here prevents the overlap that trips Discord's 2-renames-per-10min cap.
                     if (row.stat_type === 'time' || row.stat_type === 'date') continue;
-                    if (MEMBER_CACHE_STATS.has(row.stat_type) && !membersReady) continue; // retry next cycle
+                    if (MEMBER_STATS.has(row.stat_type) && !complete) continue; // retry next cycle
                     const channel = guild.channels.cache.get(row.channel_id);
                     if (!channel) {
                         await this._handleMissingChannel(guild, row);
                         continue;
                     }
+                    if (isHiddenChannel(channel)) continue; // Discord refuses the rename until the bot can see it again
 
                     const config = row.config ? (typeof row.config === 'string' ? JSON.parse(row.config) : row.config) : null;
-                    const value = await this.getStatValue(guild, row.stat_type, config);
+                    const value = await this.getStatValue(guild, row.stat_type, config, members);
 
                     // Skip writing suspicious 0/null and schedule a recheck instead
                     if (this._shouldRecheck(row.stat_type, value)) {
@@ -298,6 +299,7 @@ class StatDisplayManager {
                         continue;
                     }
 
+                    if (value === null) continue;   // no number to show (YouTube: hidden, or the channel is gone): the name stays
                     const newName = row.template.replace('{value}', value);
 
                     // Only rename if the name actually changed
@@ -341,7 +343,7 @@ class StatDisplayManager {
                 if (!guild) continue;
 
                 const channel = guild.channels.cache.get(row.channel_id);
-                if (!channel) continue;
+                if (!channel || isHiddenChannel(channel)) continue;
 
                 const value = await this.getStatValue(guild, row.stat_type);
                 const newName = row.template.replace('{value}', value);

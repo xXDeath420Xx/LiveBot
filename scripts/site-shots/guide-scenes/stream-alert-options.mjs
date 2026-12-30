@@ -6,14 +6,13 @@ export default async function ({ manage, ctx, demo }) {
     const STYLES = [
         { value: 'twitch', label: 'Platform preview (Twitch-style thumbnail)' },
         { value: 'card', label: 'Custom rendered card' },
-        { value: 'v2', label: 'Components V2 (new Discord layout — container, media gallery, watch button)' },
     ];
     ctx.stub(/^\/api\/guilds\/\d+\/live-style$/, () => ({
         defaultStyle: 'twitch', styles: STYLES,
         current: { guild: 'card', channels: {}, streamers: {} },
         channels: [
             { channel_id: channel['stream-alerts'].id, name: 'stream-alerts', streamer_count: 3, style: null },
-            { channel_id: channel['new-videos'].id, name: 'new-videos', streamer_count: 1, style: 'v2' },
+            { channel_id: channel['new-videos'].id, name: 'new-videos', streamer_count: 1, style: null },
         ],
         streamers: [
             { streamer_id: '21', username: S.bramble.name, platform: 'kick', subscription_count: 1, style: 'twitch' },
@@ -27,7 +26,7 @@ export default async function ({ manage, ctx, demo }) {
         consolidatedStreamers: [], teamSubscriptions: [], twitchScheduleSyncs: [], scheduleTemplates: [], autoTrackConfigs: [], streamEndedSubs: [],
         settings: { announcement_channel_id: channel['stream-alerts'].id, live_role_id: role.live.id, default_edit_on_end: 1, default_delete_on_end: 0 },
     }, {
-        alt: 'Live announcement style: the server default set to the custom card, #new-videos set to Components V2, and one streamer kept on the platform preview.',
+        alt: 'Live announcement style: the server default set to the custom card, and one streamer kept on the platform preview.',
         guides: ['stream-alert-options'], scrollTo: '#liveStyleCard',
     });
 }

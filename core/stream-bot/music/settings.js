@@ -7,7 +7,7 @@
  *   withDefaults(raw)   stored value → complete settings (unknown keys dropped, bad values replaced)
  *   validateSettings(input) → { ok, errors[], value }   a dashboard save (messages and limits included)
  *
- * 2026-12-23 (Member72): saveTo (a playlist id) keeps every song the streamer adds on the Music page in that playlist, and
+ * 2026-12-23 (Maple): saveTo (a playlist id) keeps every song the streamer adds on the Music page in that playlist, and
  * saveRequests adds viewer requests there once they start playing; inOrder plays playlists first to last and round again
  * (off: shuffled, as before).
  *

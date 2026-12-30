@@ -9,7 +9,8 @@
  *   scan(guild, { db })               both, then findings() and notes()
  */
 import logger from '../../utils/logger.js';
-import { BACKUP_CONFIG_TABLES } from '../../utils/backup-utils.js';
+import { SETTINGS_TABLES, readSettings } from '../backup-settings.js';
+import { channelName, isHiddenChannel } from '../hidden-channels.js';
 import { findings, notes, usageByRole, activityWindowDays, ACTIVITY_DAYS, DAY_MS } from './tune-up-logic.js';
 
 const AUDIT_PAGES = 10;            // 1000 entries: Discord keeps 45 days of them
@@ -75,9 +76,9 @@ export async function readModel(guild) {
         let viewable = true;
         try { viewable = c.viewable !== false; } catch { viewable = true; }
         channels.push({
-            id: String(c.id), name: c.name, type: Number(c.type), parentId: thread ? null : str(c.parentId), threadParentId: thread ? str(c.parentId) : null,
+            id: String(c.id), name: channelName(c), hidden: isHiddenChannel(c), type: Number(c.type), parentId: thread ? null : str(c.parentId), threadParentId: thread ? str(c.parentId) : null,
             position: Number(c.position) || 0, createdAt: c.createdTimestamp || 0, viewable, topic: c.topic || null,
-            overwrites: thread ? [] : [...(c.permissionOverwrites?.cache?.values?.() || [])].map(o => ({ id: String(o.id), type: Number(o.type), allow: bits(o.allow), deny: bits(o.deny) })),
+            overwrites: thread || isHiddenChannel(c) ? [] : [...(c.permissionOverwrites?.cache?.values?.() || [])].map(o => ({ id: String(o.id), type: Number(o.type), allow: bits(o.allow), deny: bits(o.deny) })),
         });
     }
     const community = (guild.features || []).includes('COMMUNITY');
@@ -110,17 +111,16 @@ export async function readModel(guild) {
 }
 
 /** Every id mentioned in a row of the bot's own settings for this server, so findings never touch what a feature uses. */
-export async function referencedIds(db, guildId, tables = BACKUP_CONFIG_TABLES) {
+export async function referencedIds(db, guildId, tables = SETTINGS_TABLES) {
     const out = new Set();
     const add = (v) => { for (const m of String(v ?? '').matchAll(SNOWFLAKE)) out.add(m[0]); };
-    for (const t of [...tables, 'guild_feature_config']) {
-        if (!/^[a-z0-9_]+$/.test(t)) continue;
+    for (const t of tables) {
         try {
-            // The tune-up's own record of what it last reported is not a feature's setting.
-            const own = t === 'guild_feature_config' ? " AND feature_key <> 'tune_up'" : '';
-            const [rows] = await db.query(`SELECT * FROM \`${t}\` WHERE guild_id = ?${own}`, [String(guildId)]);
-            for (const r of rows) for (const [k, v] of Object.entries(r)) if (k !== 'guild_id' && v != null) add(typeof v === 'object' && !(v instanceof Date) ? JSON.stringify(v) : v);
-        } catch { /* a table without guild_id, or not on this database: skip it */ }
+            for (const r of await readSettings(db, guildId, t)) {
+                if (r.feature_key === 'tune_up') continue;   // the tune-up's own record of what it last reported
+                for (const [k, v] of Object.entries(r)) if (k !== 'guild_id' && v != null) add(typeof v === 'object' && !(v instanceof Date) ? JSON.stringify(v) : v);
+            }
+        } catch { /* not on this database: skip it */ }
     }
     out.delete(String(guildId));
     return out;

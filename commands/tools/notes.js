@@ -1,6 +1,9 @@
 import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../../utils/db.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
+import { pingsOf } from '../../core/ping-rules.js';
+import { MOST_CHARS, opensAfter, sealCapsule } from '../../core/time-capsules.js';
 
 export default {
     category: 'tools',
@@ -53,7 +56,7 @@ export default {
                 .addSubcommand(sub =>
                     sub.setName('create')
                         .setDescription('Create a time capsule')
-                        .addStringOption(opt => opt.setName('message').setDescription('Message to reveal in the future').setRequired(true).setMaxLength(1000))
+                        .addStringOption(opt => opt.setName('message').setDescription('Message to reveal in the future').setRequired(true).setMaxLength(MOST_CHARS))
                         .addStringOption(opt => opt.setName('duration').setDescription('When to reveal').setRequired(true)
                             .addChoices(
                                 { name: '1 Day', value: '1d' },
@@ -197,7 +200,11 @@ async function handleSticky(interaction, subcommand) {
         const message = interaction.options.getString('message');
         await interaction.deferReply({ ephemeral: true });
 
-        const stickyMsg = await interaction.channel.send(message);
+        // Posted once with the pings of whoever set it (core/ping-rules.js); the reposts ping nobody (H-117).
+        const stickyMsg = await interaction.channel.send({
+            content: message,
+            allowedMentions: await pingsOf(message, { guild: interaction.guild, channel: interaction.channel, authorId: interaction.user.id })
+        });
 
         await pool.execute(
             `INSERT INTO sticky_messages (guild_id, channel_id, message_content, last_message_id, created_by)
@@ -234,24 +241,9 @@ async function handleTimeCapsule(interaction, subcommand) {
 
         await interaction.deferReply({ ephemeral: true });
 
-        let revealDate = new Date();
-        switch (duration) {
-            case '1d': revealDate.setDate(revealDate.getDate() + 1); break;
-            case '1w': revealDate.setDate(revealDate.getDate() + 7); break;
-            case '1mo': revealDate.setMonth(revealDate.getMonth() + 1); break;
-            case '3mo': revealDate.setMonth(revealDate.getMonth() + 3); break;
-            case '6mo': revealDate.setMonth(revealDate.getMonth() + 6); break;
-            case '1y': revealDate.setFullYear(revealDate.getFullYear() + 1); break;
-        }
-
-        await pool.execute(
-            `INSERT INTO time_capsules (guild_id, creator_id, channel_id, message_content, reveal_date)
-             VALUES (?, ?, ?, ?, ?)`,
-            [interaction.guild.id, interaction.user.id, interaction.channel.id, message, revealDate]
-        );
-
+        const { opensAt, error } = await sealCapsule({ guild: interaction.guild, userId: interaction.user.id, channel: interaction.channel, message, opensAt: opensAfter(duration) });
         return interaction.editReply({
-            content: `\u2705 Time capsule created! It will be revealed <t:${Math.floor(revealDate.getTime() / 1000)}:R>`
+            content: error ? `\u274c ${error}` : `\u2705 Time capsule created! It will be revealed <t:${Math.floor(opensAt.getTime() / 1000)}:R>`
         });
 
     } else if (subcommand === 'list') {
@@ -274,12 +266,11 @@ async function handleTimeCapsule(interaction, subcommand) {
             .setTitle('\u23f0 Upcoming Time Capsules')
             .setTimestamp();
 
-        const capsuleList = await Promise.all(capsules.map(async (capsule) => {
-            const creator = await interaction.client.users.fetch(capsule.creator_id).catch(() => null);
-            const creatorName = creator ? creator.username : 'Unknown';
+        const name = await namesFor(interaction.guild, interaction.client, capsules.map((capsule) => capsule.creator_id));
+        const capsuleList = capsules.map((capsule) => {
             const revealTimestamp = Math.floor(new Date(capsule.reveal_date).getTime() / 1000);
-            return `**By ${creatorName}**\nReveals <t:${revealTimestamp}:R>`;
-        }));
+            return `**By ${name(capsule.creator_id)}**\nReveals <t:${revealTimestamp}:R>`;
+        });
 
         embed.setDescription(capsuleList.join('\n\n'));
 

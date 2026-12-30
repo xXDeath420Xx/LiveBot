@@ -46,11 +46,12 @@ export default {
       // is the strongest single lurker-filter signal — other owners' bans ARE our vote. Fire-and-forget.
       if (ban.user?.id) recordNetworkBan(ban.user.id).catch(() => {});
 
-      // Erase their traces, if this server has asked for that. Queued behind the grace window and
-      // de-duplicated against the guildMemberRemove a ban also raises.
+      // Erase their traces, if this server has asked for that (core/member-erase.js): after the waiting
+      // time, and once, although a ban also raises guildMemberRemove. First here and without anything slow
+      // before it, so that the other event finds out that it was a ban.
       try {
-        const { schedulePurge } = await import('../core/member-purge.js');
-        await schedulePurge(guild, ban.user.id, 'ban');
+        const { eraseLater } = await import('../core/member-erase.js');
+        await eraseLater(guild, ban.user.id, 'ban');
       } catch (error) {
         logger.warn(`[GuildBanAdd] purge scheduling failed for ${ban.user?.id}: ${error.message}`);
       }

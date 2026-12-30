@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     classifyBanSource, contextFromLabel, contextFromReason, guildTrust, isBurst, signalStrength, computeConfidence,
-    shouldCreateEntry, entryConfidence, severityForConfidence, decideEnforcement, decideMessageEnforcement,
+    shouldCreateEntry, entryConfidence, countVotes, severityForConfidence, decideEnforcement, decideMessageEnforcement,
     normaliseMode, normaliseThreshold, strongerSource, publicSummary, TRUSTED_BOT_IDS, DEFAULT_THRESHOLD,
 } from '../core/global-ban-confidence.js';
 import {
@@ -59,7 +59,7 @@ test('ban sources: our protection > staff > known bot > unknown bot', () => {
     assert.equal(classifyBanSource({ executorId: 'u1', executorBot: false }).source, 'moderator');
     const carl = [...TRUSTED_BOT_IDS][0];
     assert.equal(classifyBanSource({ executorId: carl, executorBot: true, reason: 'Art Scammer!' }).source, 'trusted_bot');
-    assert.equal(classifyBanSource({ executorId: carl, executorBot: true, reason: 'Banned by member62' }).source, 'moderator', 'a bot acting for a person');
+    assert.equal(classifyBanSource({ executorId: carl, executorBot: true, reason: 'Banned by rowanvale' }).source, 'moderator', 'a bot acting for a person');
     assert.equal(classifyBanSource({ executorId: 'x', executorBot: true, executorName: 'Dyno' }).source, 'trusted_bot');
     assert.equal(classifyBanSource({ executorId: 'x', executorBot: true, executorName: 'RandomBot' }).source, 'bot');
     assert.equal(classifyBanSource({}).source, 'unknown');
@@ -405,4 +405,33 @@ test('migration 329 adds only columns and an index, idempotently', async () => {
     const back = fakeDb(all);
     await down(back);
     assert.equal(back.sql.filter(q => /DROP COLUMN/.test(q)).length, COLUMNS.length);
+});
+
+// ── votes on a report ────────────────────────────────────────────────────────
+
+const NOW = Date.UTC(2026, 11, 29);
+/** An id made that many days ago. */
+const made = (days, n = 0) => String((BigInt(NOW - days * DAY - 1420070400000) << 22n) + BigInt(n));
+const vote = (n, server, over = {}) => ({ voter_id: made(900, n), voter_guild_id: made(800, server), vote: 'approve', owner_id: `owner-${server}`, member_count: 400, ...over });
+const counted = (votes) => countVotes(votes, { now: NOW });
+
+test('votes: three from two settled servers decide as before, one server alone does not', () => {
+    assert.deepEqual(counted([vote(1, 1), vote(2, 1), vote(3, 2)]), { approved: true, denied: false, approvals: 3, refusals: 0, less: false });
+    assert.equal(counted([vote(1, 1), vote(2, 2)]).approved, false);
+    assert.equal(counted([1, 2, 3, 4, 5].map((n) => vote(n, 1))).approved, false, 'one server');
+    assert.equal(counted([vote(1, 1), vote(2, 1), vote(3, 2, { owner_id: 'owner-1' })]).approved, false, 'two servers of one owner are one voice');
+    const no = (n, s, over) => vote(n, s, { vote: 'deny', ...over });
+    assert.deepEqual(counted([no(1, 1), no(2, 1), no(3, 1), vote(4, 2)]), { approved: false, denied: true, approvals: 1, refusals: 3, less: false }, 'three moderators of one server can refuse, as before');
+});
+
+test('votes: new accounts and new, tiny or unknown servers count for less, for and against', () => {
+    const tiny = { member_count: 4 };
+    assert.equal(counted([1, 2, 3].map((n) => vote(n, n, tiny))).approved, false);
+    assert.equal(counted([1, 2, 3].map((n) => vote(n, n, { voter_id: made(3, n) }))).approved, false, 'accounts made this week');
+    assert.equal(counted([1, 2, 3].map((n) => vote(n, n, { voter_guild_id: made(3, n) }))).approved, false, 'servers made this week');
+    assert.equal(counted([1, 2, 3].map((n) => vote(n, n, { member_count: null, owner_id: null }))).approved, false, 'a server we know nothing about');
+    assert.equal(counted([1, 2, 3].map((n) => vote(n, n, { vote: 'deny', ...tiny }))).denied, false, 'nobody clears themselves that way either');
+    assert.equal(counted(Array.from({ length: 40 }, (_, n) => vote(n, n % 2, tiny))).approved, false, 'forty accounts in two tiny servers');
+    assert.equal(counted([1, 2, 3, 4, 5, 6].map((n) => vote(n, n, { member_count: 30 }))).approved, true, 'six small servers that agree do count');
+    assert.equal(counted([vote(1, 1), vote(2, 2, tiny)]).less, true);
 });

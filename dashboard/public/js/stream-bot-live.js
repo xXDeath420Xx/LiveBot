@@ -124,7 +124,7 @@
                 return;
             }
             var list = el('div', { cls: 'cf-list' });
-            r.rows.forEach(function (x) { list.appendChild(redemptionRow(x, r.importUrl)); });
+            r.rows.forEach(function (x) { list.appendChild(redemptionRow(x, r.rewardsUrl)); });
             box.appendChild(list);
         }
         function note(title, text, href) {
@@ -135,7 +135,7 @@
             s.appendChild(p);
             return s;
         }
-        function redemptionRow(x, importUrl) {
+        function redemptionRow(x, rewardsUrl) {
             var item = el('div', { cls: 'cf-list-item cf-list-item--multi' });
             var main = el('div', { cls: 'cf-list-main' });
             var t = el('p', { cls: 'cf-list-title', text: x.reward + ' ' });
@@ -153,7 +153,7 @@
             if (x.manageable === false) {
                 var why = el('p', { cls: 'cf-list-meta' });
                 why.appendChild(el('span', { text: 'Twitch only lets CertiFried change rewards it created. ' }));
-                why.appendChild(el('a', { text: 'Recreate under CertiFried', attrs: { href: importUrl || '/stream/bot/import' } }));
+                why.appendChild(el('a', { text: 'Make a CertiFried copy', attrs: { href: rewardsUrl || '/studio/web/rewards' } }));
                 main.appendChild(why);
             }
             item.appendChild(main);
@@ -168,8 +168,8 @@
             item.appendChild(actions);
             return item;
         }
-        function act(x, action, btn) {
-            if (action === 'refund' && !window.confirm('Refund ' + x.reward + ' for ' + x.user + '? They get their points back.')) return;
+        async function act(x, action, btn) {
+            if (action === 'refund' && !await CFDialog.ask('Refund ' + x.reward + ' for ' + x.user + '?', 'Refund it', 'They get their points back.')) return;
             btn.disabled = true;
             status(st, action === 'fulfil' ? 'Marking done' : 'Refunding', 'busy');
             call('POST', '/stream/bot/api/redemptions/update', { rewardId: x.rewardId, redemptionId: x.redemptionId, action: action }).then(function (r) {

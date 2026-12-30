@@ -30,10 +30,8 @@
   const recent = ad.recent || [];
   const gb = ad.globalBan || { enabled: false, threshold: 0 };
   const bf = ad.backfill || null;
-  const bfRunning = !!(bf && !bf.finishedAt);
+  const bfRunning = !!(bf && bf.running);
   const lookup = ad.lookup || null;
-  const iso = (d) => d ? new Date(d).toISOString() : '';
-  const utc = (d) => d ? new Date(d).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '';
   const needsQuarantine = medium === 'quarantine' || high === 'quarantine';
   const needsReview = medium === 'apply' || high === 'apply';
   const NOTICE_TEXT = {
@@ -45,7 +43,7 @@
   };
 %>
 <style>
-    .ad-time, .ad-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    time[data-cf-time] { font-variant-numeric: tabular-nums; white-space: nowrap; }
     .ad-reasons { margin: 0; padding-left: 1.1em; font-size: var(--cf-text-sm); color: var(--cf-text-2); line-height: 1.5; }
     .ad-reasons li + li { margin-top: 2px; }
     .ad-match { display: flex; align-items: center; gap: var(--cf-2); min-width: 0; }
@@ -77,7 +75,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-people-arrows"></i>
-                <span>Alt detection</span>
+                <h1><%= locals.pageTitle || 'Alt detection' %></h1>
             </div>
             <div class="page-section-subtitle">Flags new accounts that look like an account this server banned: the same avatar, a near-identical name, made or joined soon after the ban.</div>
         </div>
@@ -116,7 +114,7 @@
         </div>
         <div class="cf-kpi">
             <dt>Ban list read</dt>
-            <dd class="cf-kpi-value"><% if (s.backfilledAt) { %><time class="ad-date" datetime="<%= iso(s.backfilledAt) %>"><%= utc(s.backfilledAt).slice(0, 10) %></time><% } else { %>Not yet<% } %></dd>
+            <dd class="cf-kpi-value"><% if (s.backfilledAt) { %><%- cfTime(s.backfilledAt, { day: true }) %><% } else { %>Not yet<% } %></dd>
             <dd class="cf-kpi-sub">done when you switch it on</dd>
         </div>
     </dl>
@@ -201,18 +199,18 @@
                     <tbody>
                         <% open.forEach(f => { %>
                         <tr>
-                            <td data-label="Joined"><%- include('_user-cell', { cfUser: null, cfUserId: f.userId, cfUserName: f.name || null, cfUserSize: 'sm' }) %><time class="ad-time ad-sub" datetime="<%= iso(f.createdAt) %>"><%= utc(f.createdAt) %></time></td>
+                            <td data-label="Joined"><%- include('_user-cell', { cfUser: null, cfUserId: f.userId, cfUserName: f.name || null, cfUserSize: 'sm' }) %><span class="ad-sub"><%- cfTime(f.createdAt) %></span></td>
                             <td data-label="Looks like"><span class="ad-match"><% if (f.matchedAvatar) { %><img src="<%= f.matchedAvatar %>" alt="" loading="lazy" referrerpolicy="no-referrer"><% } %><span><%= f.matchedName || f.matchedUserId %><span class="ad-sub"><%= f.matchedUserId %>, <%= SOURCE_TEXT[f.matchedSource] || 'removed' %></span></span></span></td>
                             <td data-label="Level"><span class="cf-pill <%= LEVEL_TONE[f.level] || '' %>"><%= LEVEL_TEXT[f.level] || f.level %></span><span class="ad-sub">score <%= f.score %></span></td>
                             <td data-label="Why"><ul class="ad-reasons"><% f.reasons.forEach(r => { %><li><%= r.text %></li><% }) %></ul></td>
                             <td data-label="What happened"><%= OUTCOME_TEXT[f.outcome] || f.outcome %><% if (f.problem) { %><span class="ad-sub"><%= f.problem %></span><% } %></td>
                             <td class="cf-cell-end">
                                 <div class="ad-actions">
-                                    <form action="/manage/<%= guild.id %>/alts/flags/<%= f.id %>/dismiss" method="POST" data-no-ajax="1" onsubmit="return confirm('Mark this as not an alt? The pair will not be flagged again<%= f.outcome === 'quarantined' ? ', and the quarantine is lifted' : f.outcome === 'banned' ? ', and the ban is lifted' : '' %>.');">
+                                    <form action="/manage/<%= guild.id %>/alts/flags/<%= f.id %>/dismiss" method="POST" data-no-ajax="1" data-ask="Mark this as not an alt?" data-ask-go="Not an alt" data-ask-text="The pair is not flagged again<%= f.outcome === 'quarantined' ? ', and the quarantine is lifted' : f.outcome === 'banned' ? ', and the ban is lifted' : '' %>.">
                                         <button type="submit" class="btn btn-sm btn-secondary">Not an alt</button>
                                     </form>
                                     <% if (f.outcome !== 'banned') { %>
-                                    <form action="/manage/<%= guild.id %>/alts/flags/<%= f.id %>/confirm" method="POST" data-no-ajax="1" onsubmit="return confirm('Ban this account as an alt?');">
+                                    <form action="/manage/<%= guild.id %>/alts/flags/<%= f.id %>/confirm" method="POST" data-no-ajax="1" data-ask="Ban this account as an alt?" data-ask-go="Ban it">
                                         <button type="submit" class="btn btn-sm btn-danger">Confirm and ban</button>
                                     </form>
                                     <% } else { %>
@@ -266,7 +264,7 @@
             </div>
             <div class="cf-row cf-row--stack">
                 <p class="ad-text">
-                    Account made <time class="ad-time" datetime="<%= iso(lookup.user.createdAt) %>"><%= utc(lookup.user.createdAt) %></time>.
+                    Account made <%- cfTime(lookup.user.createdAt) %>.
                     <%= !lookup.user.hasAvatar ? 'They use a default avatar, so their picture is not compared.' : (!lookup.user.avatarUsable ? 'Their avatar could not be read or is too plain to compare.' : '') %>
                     <% if (lookup.onWatch) { %>This account is itself on the watch list (<%= SOURCE_TEXT[lookup.onWatch.source] || 'removed' %>).<% } %>
                 </p>
@@ -313,7 +311,7 @@
                             <td data-label="Level"><span class="cf-pill <%= LEVEL_TONE[f.level] || '' %>"><%= LEVEL_TEXT[f.level] || f.level %></span></td>
                             <td data-label="Decision"><%= STATUS_TEXT[f.status] || f.status %></td>
                             <td data-label="By"><% if (f.decidedBy) { %><%- include('_user-cell', { cfUser: null, cfUserId: f.decidedBy, cfUserName: null, cfUserSize: 'sm' }) %><% } else { %>—<% } %></td>
-                            <td data-label="When"><time class="ad-time" datetime="<%= iso(f.decidedAt || f.createdAt) %>"><%= utc(f.decidedAt || f.createdAt) %></time></td>
+                            <td data-label="When"><%- cfTime(f.decidedAt || f.createdAt) %></td>
                         </tr>
                         <% }) %>
                     </tbody>
@@ -348,15 +346,3 @@
         </div>
     </section>
 </div>
-
-<script>
-// Show times in the viewer's own timezone; the server renders UTC as the fallback.
-document.querySelectorAll('.ad-page time.ad-time, .ad-page time.ad-date').forEach(function (el) {
-    var d = new Date(el.getAttribute('datetime'));
-    if (isNaN(d)) return;
-    el.title = el.textContent;
-    el.textContent = el.classList.contains('ad-date')
-        ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-        : d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-});
-</script>

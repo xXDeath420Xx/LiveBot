@@ -3,17 +3,18 @@
  * !commands in several of them; the preview keeps one of each and lists the others as alternatives.
  *
  *   dedupeCommands(bundles, prefer) → { bundles, duplicates: [{ name, kept, others, same, why, othersSame }] }
- *   why: 'choice' (the streamer picked it) | 'newer' (newest updatedAt) | 'order' (no date decides; the earlier bot in SOURCES).
+ *   why: 'choice' (the streamer picked it) | 'newer' (newest updatedAt) | 'order' (no date decides; the earlier one in ORDER).
  *   othersSame: the others whose every command has the same steps as the kept one.
  *
  * Commands clash when they share any trigger (name or alias, case-insensitive) and come from different bots. Clashing
  * commands form a group; one wins: the source named in `prefer` (by any clashing trigger), otherwise the newest
- * `updatedAt` (a missing date loses to a present one), otherwise the earlier bot in SOURCES. The losers are removed and
+ * `updatedAt` (a missing date loses to a present one), otherwise the earlier one in ORDER. The losers are removed and
  * listed in that bundle's `dropped`. The input is never changed.
  */
 import { SOURCE_LABEL } from './mapper.js';
 
-const ORDER = ['firebot', 'streamerbot', 'nightbot', 'streamelements', 'moobot'];
+/** A list somebody typed is what they want, so it wins over a bot's old version of the same command. */
+const ORDER = ['list', 'firebot', 'streamerbot', 'nightbot', 'streamelements', 'moobot'];
 const rank = (s) => { const i = ORDER.indexOf(s); return i < 0 ? ORDER.length : i; };
 const label = (s) => SOURCE_LABEL[s] || s;
 // The whole step list, text trimmed and keys sorted, so two commands are the same only when every step matches

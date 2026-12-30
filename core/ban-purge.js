@@ -12,6 +12,7 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { guildChannel } from '../utils/guild-channel.js';
 
 export const PURGE_DAYS = 14;
 export const BAN_DELETE_SECONDS = 7 * 24 * 3600;          // Discord's maximum for a ban
@@ -51,10 +52,6 @@ export function planPurge(rows, window) {
         out.get(ch).push(id);
     }
     return out;
-}
-
-async function resolveChannel(guild, id) {
-    return guild.channels?.cache?.get(id) ?? await guild.client?.channels?.fetch?.(id).catch(() => null) ?? null;
 }
 
 /** Delete these ids in one channel: bulk 100 at a time (a lone message on its own). @returns number deleted */
@@ -116,13 +113,13 @@ export async function purgeAfterBan(guild, userId, { nativeSeconds = BAN_DELETE_
     const gaps = (stats || []).map(r => String(r.channel_id)).filter(c => !loggedChannels.has(c)).slice(0, MAX_SCAN_CHANNELS);
 
     for (const [chId, ids] of plan) {
-        const ch = await resolveChannel(guild, chId);
+        const ch = await guildChannel(guild, chId);
         if (!ch?.messages) continue;
         const n = await deleteIds(ch, ids);
         if (n) { out.deleted += n; out.channels++; }
     }
     for (const chId of gaps) {
-        const ch = await resolveChannel(guild, chId);
+        const ch = await guildChannel(guild, chId);
         if (!ch?.messages) continue;
         out.scanned++;
         const ids = await scanChannel(ch, uid, window);

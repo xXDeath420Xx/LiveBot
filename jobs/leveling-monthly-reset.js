@@ -1,7 +1,10 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { PermissionFlagsBits } from 'discord.js';
+import { jobBoard } from '../core/job-progress.js';
+import { forgetDays } from '../core/level-periods.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { linkedUserSql } from '../core/streamer-links.js';
 
 let task = null;
 
@@ -33,8 +36,27 @@ function collectStaffIds(guild, members) {
     return staff;
 }
 
+/** One reset per server at a time, the scheduled one or "Reset all levels" on the Leveling page: { members, roles, rolesKept, paused, error }. */
+const resets = jobBoard('level-reset');
+export const levelResetStatus = (guildId) => resets.status(guildId);
+
+/**
+ * Reset one server's levels now, and count the days to the next scheduled reset from today.
+ * @returns {Promise<{ done: Promise<void> }|null>} null while one is running for this server
+ */
+export async function startLevelReset(client, guildId, { exemptStaff = false } = {}) {
+    const job = await resets.start(guildId, { members: 0, roles: 0, rolesKept: 0, paused: 0 });
+    if (!job) return null;
+    const done = resetGuild(client, guildId, { exemptStaff, job })
+        .then(() => pool.execute('UPDATE level_config SET last_reset_at = NOW() WHERE guild_id = ?', [guildId]))
+        .then(() => {}, (err) => { job.error = err.message; throw err; })
+        .finally(() => resets.finish(guildId, job));
+    return { done };
+}
+
 // Opt-in via level_config.monthly_reset_enabled. Cron runs daily at 00:05 UTC
-// and per-guild gating compares `reset_interval_days` against `last_reset_at`.
+// and per-guild gating compares `reset_interval_days` against `last_reset_at`. A server without that
+// date (its row was made with the switch on) starts counting tonight; it is never reset for it.
 // `force` + `guildIds` are escape hatches for manual verification runs.
 export async function runMonthlyReset(client, { force = false, guildIds = null } = {}) {
     logger.info('[LevelingMonthlyReset] Starting reset sweep', { force, scope: guildIds?.length || 'all' });
@@ -49,12 +71,12 @@ export async function runMonthlyReset(client, { force = false, guildIds = null }
             guildIds
         );
     } else {
+        await pool.execute('UPDATE level_config SET last_reset_at = NOW() WHERE monthly_reset_enabled = 1 AND last_reset_at IS NULL');
         [rows] = await pool.execute(
             `SELECT guild_id, reset_interval_days, last_reset_at, reset_exempt_staff
              FROM level_config
              WHERE monthly_reset_enabled = 1
-               AND (last_reset_at IS NULL
-                    OR TIMESTAMPDIFF(DAY, last_reset_at, NOW()) >= reset_interval_days)`
+               AND TIMESTAMPDIFF(DAY, last_reset_at, NOW()) >= reset_interval_days`
         );
     }
 
@@ -66,11 +88,9 @@ export async function runMonthlyReset(client, { force = false, guildIds = null }
     for (const row of rows) {
         const { guild_id: guildId, reset_interval_days, last_reset_at } = row;
         try {
-            await resetGuild(client, guildId, { exemptStaff: Number(row.reset_exempt_staff) === 1 });
-            await pool.execute(
-                'UPDATE level_config SET last_reset_at = NOW() WHERE guild_id = ?',
-                [guildId]
-            );
+            const run = await startLevelReset(client, guildId, { exemptStaff: Number(row.reset_exempt_staff) === 1 });
+            if (!run) continue; // "Reset all levels" is on it right now
+            await run.done;
             logger.info(`[LevelingMonthlyReset] ${guildId}: reset complete (interval=${reset_interval_days}d, prev_reset=${last_reset_at || 'never'})`);
         } catch (err) {
             logger.error(`[LevelingMonthlyReset] Failed for guild ${guildId}: ${err.message}`, { stack: err.stack });
@@ -79,7 +99,7 @@ export async function runMonthlyReset(client, { force = false, guildIds = null }
     logger.info('[LevelingMonthlyReset] Sweep complete');
 }
 
-async function resetGuild(client, guildId, { exemptStaff = false } = {}) {
+async function resetGuild(client, guildId, { exemptStaff = false, job = {} } = {}) {
     let guild = client.guilds.cache.get(guildId);
     if (!guild && global.botManager?.clients) {
         for (const [, c] of global.botManager.allClientEntries()) {
@@ -106,6 +126,8 @@ async function resetGuild(client, guildId, { exemptStaff = false } = {}) {
         `DELETE FROM user_levels WHERE guild_id = ? ${keepClause}`,
         [guildId, ...keep]
     );
+    await forgetDays(guildId, { keep });   // this week's and this month's board start again as well
+    job.members = delRes.affectedRows;
     logger.info(`[LevelingMonthlyReset] ${guildId}: cleared ${delRes.affectedRows} user_levels rows${exemptStaff ? ` (${keep.length} staff kept)` : ''}`);
 
     if (!guild) {
@@ -121,17 +143,14 @@ async function resetGuild(client, guildId, { exemptStaff = false } = {}) {
     );
     const rewardRoleIds = rewards.map(r => r.role_id);
 
-    let stripCount = 0;
     for (const m of members.values()) {
         if (exemptStaff && staff.has(String(m.id))) continue;
         for (const rid of rewardRoleIds) {
-            if (m.roles.cache.has(rid)) {
-                await m.roles.remove(rid, 'Leveling reset').catch(() => {});
-                stripCount++;
-            }
+            if (!m.roles.cache.has(rid)) continue;
+            await m.roles.remove(rid, 'Leveling reset').then(() => { job.roles++; }, () => { job.rolesKept++; });
         }
     }
-    logger.info(`[LevelingMonthlyReset] ${guildId}: stripped ${stripCount} role-reward grants`);
+    logger.info(`[LevelingMonthlyReset] ${guildId}: took back ${job.roles} reward roles${job.rolesKept ? `, ${job.rolesKept} could not be taken` : ''}`);
 
     // 3. Pause stream subscriptions whose owner is below the signup level gate.
     //
@@ -154,13 +173,14 @@ async function resetGuild(client, guildId, { exemptStaff = false } = {}) {
     }
 
     const exemptArr = Array.from(staff);
+    const linked = await linkedUserSql();
     const notInClause = exemptArr.length
-        ? `AND (s.discord_user_id IS NULL OR s.discord_user_id NOT IN (${exemptArr.map(() => '?').join(',')}))`
+        ? `AND (${linked} IS NULL OR ${linked} NOT IN (${exemptArr.map(() => '?').join(',')}))`
         : '';
     const [pausedRes] = await pool.execute(
         `UPDATE subscriptions sub
          JOIN streamers s ON s.streamer_id = sub.streamer_id
-         LEFT JOIN user_levels ul ON ul.guild_id = sub.guild_id AND ul.user_id = s.discord_user_id
+         LEFT JOIN user_levels ul ON ul.guild_id = sub.guild_id AND ul.user_id = ${linked}
          SET sub.paused = 1
          WHERE sub.guild_id = ?
            AND sub.tracking_origin <> 'external'
@@ -168,15 +188,14 @@ async function resetGuild(client, guildId, { exemptStaff = false } = {}) {
            ${notInClause}`,
         [guildId, gate, ...exemptArr]
     );
+    job.paused = pausedRes.affectedRows;
     logger.info(`[LevelingMonthlyReset] ${guildId}: paused ${pausedRes.affectedRows} subscriptions below lvl ${gate} (opt-in, ${exemptArr.length} staff exempted, external skipped)`);
 }
 
 export function startMonthlyResetScheduler(client) {
     if (task) return;
     // 00:05 every day UTC — per-guild eligibility is gated by reset_interval_days inside runMonthlyReset.
-    task = cron.schedule('5 0 * * *', () => {
-        runMonthlyReset(client).catch(err => logger.error('[LevelingMonthlyReset] fatal', { err: err.message }));
-    }, { timezone: 'UTC' });
+    task = cron.schedule('5 0 * * *', () => runMonthlyReset(client).catch(err => logger.error('[LevelingMonthlyReset] fatal', { err: err.message })), { name: 'level-reset', timezone: 'UTC' });
     logger.info('[LevelingMonthlyReset] scheduler started (5 0 * * * UTC, per-guild reset_interval_days)');
 }
 

@@ -6,7 +6,7 @@
  * panel is in. /manage giveaway start needs Manage Server, which Discord checks before the bot sees the
  * command, so the button is how members with a host role but without Manage Server start one.
  *
- * Only a one-off script for one server (scripts/kitsune-giveaway-panel.mjs) ever posted the panel, so the
+ * Only a one-off script for one server ever posted the panel, so the
  * roles did nothing anywhere else. The Giveaways page now posts it in any server, in the channel chosen
  * there (the server's giveaways channel, where members enter by reacting), and keeps one per server:
  * saving again edits it, choosing another channel moves it, and choosing none removes it.
@@ -22,7 +22,7 @@ export const PANEL_CUSTOM_ID = 'giveaway_create';
 const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 const NEEDED = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
 
-/** The panel message: the wording scripts/kitsune-giveaway-panel.mjs posted, with the server's theme colour. */
+/** The panel message: the wording that script posted, with the server's theme colour. */
 export function panelPayload(guildId) {
     return {
         embeds: [{
@@ -97,7 +97,7 @@ export async function postGiveawayPanel({ guild, channelId, userId = null, db = 
     }
 
     if (!message) {
-        // A panel posted before this was tracked (scripts/kitsune-giveaway-panel.mjs) is reused, not doubled.
+        // A panel posted before this was tracked is reused, not doubled.
         const prior = await findUntrackedPanel(channel, me?.id ?? guild.client?.user?.id);
         if (prior?.edit) {
             message = await prior.edit(payload);

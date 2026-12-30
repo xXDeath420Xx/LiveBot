@@ -36,10 +36,10 @@ const data = new SlashCommandBuilder()
   .addSubcommand(s => s.setName('phrases').setDescription('List the phrases currently being matched'))
   .addSubcommand(s => s.setName('exemptions').setDescription('Show what moderators have told the filter to stop catching'))
   .addSubcommand(s => s.setName('unexempt').setDescription('Remove an exemption so the filter can catch it again')
-    .addStringOption(o => o.setName('value').setDescription('The exemption key shown by /commission-filter exemptions').setRequired(true)))
+    .addStringOption(o => o.setName('value').setDescription('The exemption key shown by /moderation commission-filter exemptions').setRequired(true)))
   .addSubcommand(s => s.setName('removals').setDescription('Recent removals, with what triggered each one'))
   .addSubcommand(s => s.setName('undo').setDescription('Reverse a removal the filter got wrong')
-    .addIntegerOption(o => o.setName('removal_id').setDescription('The #id from /commission-filter removals').setRequired(true))
+    .addIntegerOption(o => o.setName('removal_id').setDescription('The #id from /moderation commission-filter removals').setRequired(true))
     .addStringOption(o => o.setName('mode').setDescription('What to undo (default: restore this message)')
       .addChoices(
         { name: 'restore — put the message back and never remove it again', value: 'restore' },

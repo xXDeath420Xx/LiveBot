@@ -34,6 +34,8 @@ const LOG = '[TwitchAI]';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 // Free key first, paid key only on quota errors, monthly cap on the paid key: utils/gemini-client.js.
 import { geminiModel, geminiConfigured } from '../utils/gemini-client.js';
+import { resolveFeedTarget } from './feed-target.js';
+import { firstTodayFor } from '../utils/announce-template.js';
 
 /**
  * The local chain used when a broadcaster saved no Ollama URL: the owner's PC (5080) first, then server2 (3050) through
@@ -46,7 +48,7 @@ export const DEFAULT_LOCAL_CHAIN = process.env.TWITCH_AI_OLLAMA_URL
 async function configForBroadcaster(broadcasterId) {
     const select = (consent) => pool.execute(
         `SELECT guild_id, ai_enabled, ai_provider_preference, ai_ollama_url, ai_ollama_model,
-                ai_daily_call_cap${consent ? ', ai_cloud_consent' : ''}
+                ai_daily_call_cap, ai_pii_redaction${consent ? ', ai_cloud_consent' : ''}
            FROM twitch_analytics_alerts_config WHERE broadcaster_id = ? LIMIT 1`,
         [String(broadcasterId)]);
     let rows;
@@ -87,11 +89,11 @@ function logSkip(broadcasterId, feature, why) {
     logger.info(`${LOG} skipped ${feature} for broadcaster ${broadcasterId}: ${why}`, { category: 'twitch', broadcasterId, feature });
 }
 
-/** Did this broadcaster hit the daily AI call cap? */
+/** Did this broadcaster hit the daily AI call cap? A try nobody answered does not use it up: with one AI down every call has one. */
 async function overCap(broadcasterId, cap) {
     const [[r]] = await pool.execute(
         `SELECT COUNT(*) AS n FROM twitch_ai_provider_log
-          WHERE broadcaster_id = ? AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
+          WHERE broadcaster_id = ? AND ok = 1 AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
         [String(broadcasterId)]);
     return Number(r.n || 0) >= cap;
 }
@@ -137,9 +139,9 @@ async function callGemini(prompt, { feature, broadcasterId, guildId, schema, tem
  * Parse the ai_ollama_url chain. Entries are comma/pipe separated; each may pin its own model
  * with "url#model" (2026-11-16: desktop 5080 runs qwen3.6:35b-a3b, server2's 6 GB 3050 can only
  * hold qwen2.5:7b, so one shared ai_ollama_model sent the wrong model to one of them).
- * Entries without "#model" use defaultModel. "!feature" suffixes keep a feature off that endpoint,
- * e.g. "http://127.0.0.1:11435#qwen2.5:7b!chat_moderate": in the 2026-11-16 eval the 7B caught
- * 2 of 14 must-flag messages (missed threats, doxxing, "kys"), so moderation skips it for Gemini.
+ * Entries without "#model" use defaultModel. "!feature" suffixes keep a feature off that endpoint
+ * as long as another one answers, e.g. "http://127.0.0.1:11435#qwen2.5:7b!chat_moderate": in the
+ * 2026-11-16 eval the 7B caught 2 of 14 must-flag messages (missed threats, doxxing, "kys").
  */
 export function parseOllamaEndpoints(raw, defaultModel) {
     return String(raw || '').split(/[,|]/).map(s => s.trim()).filter(Boolean).map(entry => {
@@ -156,8 +158,11 @@ async function callOllama(prompt, { feature, broadcasterId, guildId, url, model,
     // url may be a single endpoint OR a comma/pipe-separated chain. We try each in order
     // (short connect timeout per candidate) so a down endpoint doesn't block the chain.
     const defaultModel = model || process.env.OLLAMA_MODEL || 'qwen2.5:14b';
-    const endpoints = parseOllamaEndpoints(url || process.env.OLLAMA_URL || '', defaultModel)
-        .filter(e => !(e.skip || []).includes(feature));
+    // The ones this feature is kept off come last: asked only when no better one answers. Without that, nobody checked chat
+    // from the day the better one went silent (LIVE-16, 2026-12-29).
+    const keptOff = (e) => (e.skip || []).includes(feature);
+    const all = parseOllamaEndpoints(url || process.env.OLLAMA_URL || '', defaultModel);
+    const endpoints = [...all.filter(e => !keptOff(e)), ...all.filter(keptOff)];
     if (!endpoints.length) {
         const err = 'ollama not configured (no URL set)';
         await logCall(broadcasterId, guildId, 'ollama', model || 'none', feature, prompt.length, 0, 0, false, err);
@@ -201,9 +206,15 @@ async function callOllama(prompt, { feature, broadcasterId, guildId, url, model,
 
 /**
  * Core dispatcher. Resolves the broadcaster's provider preference and runs the appropriate
- * provider (with fallback for `fallback_chain`).
+ * provider (with fallback for `fallback_chain`). Personal details are taken out of the answer here, before any feature
+ * shows or stores it, unless the channel switched that off (ai_pii_redaction).
  */
-async function callAI(promptOrBuilder, { feature, broadcasterId, schema, maxTokens, temperature }) {
+async function callAI(promptOrBuilder, opts) {
+    const { cfg, ...r } = await askProviders(promptOrBuilder, opts);
+    return r.ok && Number(cfg?.ai_pii_redaction ?? 1) !== 0 ? { ...r, text: redactAnswer(r.text) } : r;
+}
+
+async function askProviders(promptOrBuilder, { feature, broadcasterId, schema, maxTokens, temperature }) {
     const promptFor = typeof promptOrBuilder === 'function' ? promptOrBuilder : () => promptOrBuilder;
     const cfg = await configForBroadcaster(broadcasterId);
     if (!cfg) return { ok: false, error: 'no AI config row (configure Alerts first)' };
@@ -215,11 +226,11 @@ async function callAI(promptOrBuilder, { feature, broadcasterId, schema, maxToke
     const ollamaOpts = { feature, broadcasterId, guildId: cfg.guild_id, url: cfg.ai_ollama_url || DEFAULT_LOCAL_CHAIN, model: cfg.ai_ollama_model, schema, maxTokens, temperature };
     const geminiOpts = { feature, broadcasterId, guildId: cfg.guild_id, schema, temperature };
 
-    if (plan.cloudFirst) return callGemini(promptFor('gemini'), geminiOpts);
+    if (plan.cloudFirst) return { cfg, ...await callGemini(promptFor('gemini'), geminiOpts) };
     const ollamaRes = await callOllama(promptFor('ollama'), ollamaOpts);
-    if (ollamaRes.ok) return ollamaRes;
+    if (ollamaRes.ok) return { cfg, ...ollamaRes };
     // Only with the broadcaster's explicit consent (ai_cloud_consent): otherwise nothing goes to Google.
-    if (plan.cloud) return callGemini(promptFor('gemini'), geminiOpts);
+    if (plan.cloud) return { cfg, ...await callGemini(promptFor('gemini'), geminiOpts) };
     logSkip(broadcasterId, feature, `no local model answered (${String(ollamaRes.error || '').slice(0, 200)}) and Gemini is not allowed for this broadcaster`);
     return { ok: false, skipped: true, error: 'local AI unavailable; Gemini not allowed (no consent)', provider: 'none' };
 }
@@ -310,12 +321,29 @@ export async function generateSessionRecap(sessionId) {
 }
 
 /**
- * Score sentiment for a batch of up to 50 chat messages. Returns { scores: [...], ok: true }.
- * Uses structured JSON output so we never have to regex-parse.
+ * How many messages one question about the mood holds. The small AI, which answers while the better one is off, writes about one
+ * score a second: 50 at once took it up to 56 of the 60 seconds a question may take, and longer lines ran out of time (27 to 28
+ * December 2026: 8 of 23 questions). Twenty stay well inside.
+ */
+export const MOOD_BATCH = 20;
+
+/**
+ * Score the mood of up to 50 chat messages, MOOD_BATCH at a time and one question after the other. What was scored is kept when a
+ * later question fails. Returns { ok, scored, provider }. Uses structured JSON output so we never have to regex-parse.
  */
 export async function scoreSentimentBatch(broadcasterId, samples) {
     if (!samples?.length) return { ok: true, scored: 0 };
-    const limited = samples.slice(0, 50);
+    let scored = 0, provider;
+    for (let i = 0; i < Math.min(samples.length, 50); i += MOOD_BATCH) {
+        const r = await scoreSome(broadcasterId, samples.slice(i, Math.min(i + MOOD_BATCH, 50)));
+        if (!r.ok) return { ...r, scored };
+        scored += r.scored;
+        provider = r.provider;
+    }
+    return { ok: true, scored, provider };
+}
+
+async function scoreSome(broadcasterId, limited) {
     // Prompt + temperature chosen by the 2026-11-16 eval (487 hand-labelled messages): 99% agreement and
     // 2 false "hostile" vs 7 for the old prompt at 0.7, which called "!so @x" lines and emotes hostile.
     const prompt = [
@@ -431,14 +459,28 @@ export function redactPII(text) {
     if (!text) return text;
     return String(text)
         .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
-        .replace(/\+?\d[\d\s().-]{7,}\d/g, '[phone]')
+        // 9 to 15 digits is a phone number, unless it starts as a date ("2026-12-29 14:30").
+        .replace(/(?<!\w)\+?\d[\d\s().-]{7,}\d/g, (m) => { const n = m.replace(/\D/g, '').length; return n < 9 || n > 15 || /^\d{4}-\d{2}-\d{2}/.test(m) ? m : '[phone]'; })
         .replace(/https?:\/\/[^\s<>")]+/g, '[url]')
         .replace(/\b(?:\d[ -]*?){13,19}\b/g, '[card]');
 }
 
 /**
- * Daily budget tally. Called after every logged AI call to update the budget_history row
- * and trigger a super-admin DM when the broadcaster is at ≥ their configured threshold.
+ * An AI answer without personal details. Answers are JSON, so only the words inside change, never a number or the shape.
+ * `quote` stays as written: moderation finds the message by it (resolveFlaggedSample) and does not store it.
+ */
+export function redactAnswer(text) {
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { return redactPII(text); }
+    const clean = (v, key) => (typeof v === 'string' ? (key === 'quote' ? v : redactPII(v))
+        : Array.isArray(v) ? v.map((x) => clean(x, key))
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x, k)])) : v);
+    return JSON.stringify(clean(parsed, null));
+}
+
+/**
+ * Daily budget tally. Called after every logged AI call to update the budget_history row, and logs once a day when a
+ * channel nears its limit. The limit is the bot owner's, so the server is not told.
  */
 export async function updateBudget(broadcasterId) {
     const day = new Date().toISOString().slice(0, 10);
@@ -465,11 +507,7 @@ export async function updateBudget(broadcasterId) {
             await pool.execute(
                 `UPDATE twitch_ai_budget_history SET alerted_at = NOW() WHERE broadcaster_id = ? AND day = ?`,
                 [String(broadcasterId), day]);
-            // Non-blocking DM to the configured channel.
-            import('./twitch-analytics-alerts.js').then(({ dispatchAnomaly }) => {
-                dispatchAnomaly(null, broadcasterId, 'ai_budget_near_cap', 'critical', count / cap,
-                    `AI usage at ${count}/${cap} today (${Math.round((count/cap)*100)}%).`).catch(() => {});
-            }).catch(() => {});
+            logger.warn(`${LOG} AI use of broadcaster ${broadcasterId} is at ${count} of ${cap} calls today`, { category: 'twitch', broadcasterId });
         }
     }
 }
@@ -769,12 +807,11 @@ export async function detectBigMoments(broadcasterId) {
     // z >= 3 is "unusual" — the model will decide if it's worth DMing.
     if (zScore < 3) return { ok: true, live: true, zScore, note: 'nothing unusual' };
 
-    // Check we haven't already alerted in the last 30 min — in-memory dedup.
-    if (!detectBigMoments._lastAlert) detectBigMoments._lastAlert = new Map();
-    const lastKey = `${bid}:bigmoment`;
-    if (detectBigMoments._lastAlert.get(lastKey) && (Date.now() - detectBigMoments._lastAlert.get(lastKey)) < 1_800_000) {
-        return { ok: true, live: true, zScore, note: 'dedup — recent alert' };
-    }
+    // Not twice within 30 minutes. Every alert is stored below, so a restart does not forget it.
+    const [again] = await pool.execute(
+        `SELECT id FROM twitch_ai_insights
+          WHERE broadcaster_id = ? AND type = 'big_moment' AND created_at > DATE_SUB(NOW(), INTERVAL 30 MINUTE) LIMIT 1`, [bid]);
+    if (again.length) return { ok: true, live: true, zScore, note: 'dedup — recent alert' };
 
     const prompt = [
         'Classify a Twitch stream event. The broadcaster is live right now and something is unusual.',
@@ -795,7 +832,6 @@ export async function detectBigMoments(broadcasterId) {
     if (!r.ok) return r;
     let parsed = null; try { parsed = JSON.parse(r.text); } catch {}
     if (parsed?.worth_alerting && parsed?.message) {
-        detectBigMoments._lastAlert.set(lastKey, Date.now());
         await pool.execute(
             `INSERT INTO twitch_ai_insights (broadcaster_id, type, subject_id, payload_json, provider, model)
              VALUES (?, 'big_moment', ?, ?, ?, ?)`,
@@ -1073,6 +1109,32 @@ export async function classifyChatBatch(broadcasterId, samples, depth = 0) {
     return { ok: true, flags, provider: r.provider };
 }
 
+/**
+ * Does the AI check of chat work? For the review page.
+ *   silent   no AI has answered for a day or more, although it was asked; since: the first try without an answer
+ *   small    the better AI does not answer, the one that finds less does
+ *   ok       otherwise, also while nobody streams and nothing is asked
+ */
+export const chatCheckStatus = (broadcasterId, now) => aiCheckStatus(broadcasterId, 'chat_moderate', now);
+/** The same for the mood in chat. */
+export const moodCheckStatus = (broadcasterId, now) => aiCheckStatus(broadcasterId, 'sentiment_batch', now);
+
+async function aiCheckStatus(broadcasterId, feature, now = Date.now()) {
+    const bid = String(broadcasterId);
+    const [[last]] = await pool.execute(
+        `SELECT model, created_at FROM twitch_ai_provider_log
+          WHERE feature = ? AND broadcaster_id = ? AND ok = 1 ORDER BY created_at DESC LIMIT 1`, [feature, bid]);
+    const [[unanswered]] = await pool.execute(
+        `SELECT MIN(created_at) AS since FROM twitch_ai_provider_log
+          WHERE feature = ? AND broadcaster_id = ? AND ok = 0 AND created_at > ?`, [feature, bid, last?.created_at || new Date(0)]);
+    if (unanswered?.since && now - new Date(unanswered.since).getTime() >= 86_400_000) return { state: 'silent', since: unanswered.since };
+    if (!last) return { state: 'ok' };
+    const cfg = await configForBroadcaster(bid);
+    const small = parseOllamaEndpoints(cfg?.ai_ollama_url || DEFAULT_LOCAL_CHAIN, cfg?.ai_ollama_model)
+        .some(e => e.model === last.model && (e.skip || []).includes(feature));
+    return { state: small ? 'small' : 'ok' };
+}
+
 export async function moderateChat(broadcasterId) {
     const bid = String(broadcasterId);
     const [[cfg]] = await pool.execute(
@@ -1089,10 +1151,15 @@ export async function moderateChat(broadcasterId) {
             AND ${sqlNotBot('m.chatter_user_login')}
           ORDER BY m.id DESC LIMIT 50`, [bid]);
     if (!samples.length) return { ok: true, flagged: 0, scanned: 0 };
-    if (!samples.length) return { ok: true, flagged: 0 };
 
     const c = await classifyChatBatch(bid, samples);
-    if (!c.ok) return c;
+    if (!c.ok) {
+        const { state, since } = await chatCheckStatus(bid).catch(() => ({}));
+        if (state === 'silent' && firstTodayFor(`chat-check:${bid}`)) {
+            logger.warn(`${LOG} no AI has answered the chat check of broadcaster ${bid} since ${new Date(since).toISOString()}: nothing is being flagged`, { category: 'twitch', broadcasterId: bid });
+        }
+        return c;
+    }
     let count = 0;
     for (const flag of c.flags) {
         const sample = flag.sample;
@@ -1162,8 +1229,8 @@ export async function commentaryForPrediction(broadcasterId, predictionEvent) {
     try {
         const client = globalThis.botManager?.getClientForGuild?.(cfg.guild_id);
         if (client) {
-            const ch = client.channels.cache.get(cfg.alert_channel_id) || await client.channels.fetch(cfg.alert_channel_id).catch(() => null);
-            if (ch?.isTextBased?.()) {
+            const { channel: ch } = await resolveFeedTarget(client, cfg.alert_channel_id, { guildId: cfg.guild_id });
+            if (ch) {
                 const { EmbedBuilder } = await import('discord.js');
                 const embed = new EmbedBuilder()
                     .setTitle('🎲 Prediction result')

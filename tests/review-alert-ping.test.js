@@ -11,7 +11,7 @@ import { settingsFrom, cleanSettingsPatch, reviewPingMessage, MAX_REVIEW_PINGS }
 import { up, down } from '../migrations/535_review_alert_pings.js';
 
 const ROLE = '123456789012345678';
-const USER = '100000000096328245';
+const USER = '761284628660092971';
 
 test('settings: no columns / NULL ping nobody; stored JSON lists read back, bad ids dropped', () => {
     assert.deepEqual(settingsFrom(null).reviewPing, { roles: [], users: [] });

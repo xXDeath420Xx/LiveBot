@@ -3,11 +3,8 @@
 <head>
     <%# Older page styles (Bootstrap and the pre-design-system sheets) first; partials/site-head.ejs
         loads the design system after them so its tokens and the site frame win. %>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="/vendor/bootstrap-5.3.3/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/modern-framework.css">
     <link rel="stylesheet" href="/css/unified-dark-theme.css">
     <link rel="stylesheet" href="/css/unified-components.css">
@@ -15,7 +12,7 @@
     <link rel="stylesheet" href="/css/dropdown-fix.css">
     <link rel="stylesheet" href="/css/output.css">
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: event.name + ' · My schedules · CertiFried', description: 'Edit the runs, times and public page of an event schedule.' }) %>
+<%- include('partials/site-head', { title: event.name + ' · My schedules', description: 'Edit the runs, times and public page of an event schedule.' }) %>
     <script src="/js/csrf.js"></script>
 </head>
 <body class="dark-theme">
@@ -356,6 +353,8 @@
     grid-template-columns: 1fr 1fr;
     gap: var(--spacing-4);
 }
+    .schedule-toggle { all: unset; cursor: pointer; }
+    .schedule-toggle:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 3px; border-radius: var(--cf-radius-sm); }
 </style>
 
 <div class="editor-page">
@@ -388,12 +387,14 @@
                         <div class="schedule-card-header" onclick="toggleSchedule(<%= schedule.id %>)">
                             <div>
                                 <div class="schedule-card-title">
-                                    <i class="fas fa-chevron-right" id="chevron-<%= schedule.id %>"></i>
-                                    <%= schedule.name %>
+                                    <button type="button" class="schedule-toggle" aria-expanded="false" aria-controls="schedule-body-<%= schedule.id %>">
+                                        <i class="fas fa-chevron-right" id="chevron-<%= schedule.id %>" aria-hidden="true"></i>
+                                        <%= schedule.name %>
+                                    </button>
                                 </div>
                                 <div class="schedule-card-meta">
                                     <% if (schedule.start_time) { %>
-                                        <i class="fas fa-clock"></i> <%= new Date(schedule.start_time).toLocaleString() %>
+                                        <i class="fas fa-clock"></i> <%- cfTime(schedule.start_time, { weekday: true, zone: schedule.timezone || 'UTC' }) %>
                                     <% } else { %>
                                         <i class="fas fa-clock"></i> No start time set
                                     <% } %>
@@ -403,8 +404,8 @@
                                 <button class="btn btn-sm btn-primary" onclick="showAddRunModal(<%= schedule.id %>)">
                                     <i class="fas fa-plus"></i> Add Run
                                 </button>
-                                <button class="btn btn-sm btn-danger" onclick="deleteSchedule(<%= schedule.id %>)">
-                                    <i class="fas fa-trash"></i>
+                                <button class="btn btn-sm btn-danger" onclick="deleteSchedule(<%= schedule.id %>)" title="Delete" aria-label="Delete the schedule <%= schedule.name %>">
+                                    <i class="fas fa-trash" aria-hidden="true"></i>
                                 </button>
                             </div>
                         </div>
@@ -437,14 +438,14 @@
     <div class="modal-content" style="max-width: 700px;">
         <div class="modal-header">
             <h3>Create a New Schedule</h3>
-            <button class="modal-close" onclick="hideModal('addScheduleModal')">&times;</button>
+            <button class="modal-close" onclick="hideModal('addScheduleModal')" aria-label="Close">&times;</button>
         </div>
         <form id="addScheduleForm" action="javascript:void(0)" onsubmit="return handleAddSchedule(event)">
             <div class="modal-body">
                 <h4 style="color: var(--color-text-muted); margin-bottom: var(--spacing-4); border-bottom: 1px solid var(--color-dark-400); padding-bottom: var(--spacing-2);">Schedule Information</h4>
                 <div class="form-group">
                     <label class="form-label">Belongs to</label>
-                    <input type="text" class="form-control" value="<%= event.name %>" disabled style="opacity: 0.7;">
+                    <input type="text" class="form-control" aria-label="Belongs to" value="<%= event.name %>" disabled style="opacity: 0.7;">
                 </div>
                 <div class="form-row">
                     <div class="form-group">
@@ -455,7 +456,7 @@
                         <label class="form-label">Slug</label>
                         <div style="display: flex; align-items: center;">
                             <span style="background: var(--color-dark-500); padding: var(--spacing-3); border-radius: var(--radius-md) 0 0 var(--radius-md); border: 1px solid var(--color-dark-400); border-right: none; color: var(--color-text-muted); font-size: var(--font-size-xs);">/<%= event.slug %>/</span>
-                            <input type="text" class="form-control" name="slug" required placeholder="schedule" pattern="[a-z0-9\-]+" style="border-radius: 0 var(--radius-md) var(--radius-md) 0;">
+                            <input type="text" class="form-control" name="slug" aria-label="Address (slug)" required placeholder="schedule" pattern="[a-z0-9\-]+" style="border-radius: 0 var(--radius-md) var(--radius-md) 0;">
                         </div>
                     </div>
                 </div>
@@ -469,7 +470,7 @@
                         <label class="form-label">Twitch Stream</label>
                         <div style="display: flex; align-items: center;">
                             <span style="background: var(--color-dark-500); padding: var(--spacing-3); border-radius: var(--radius-md) 0 0 var(--radius-md); border: 1px solid var(--color-dark-400); border-right: none; color: var(--color-text-muted);">twitch.tv/</span>
-                            <input type="text" class="form-control" name="twitchChannel" placeholder="<%= event.twitch_channel || 'channel' %>" style="border-radius: 0 var(--radius-md) var(--radius-md) 0;">
+                            <input type="text" class="form-control" name="twitchChannel" aria-label="Twitch channel" placeholder="<%= event.twitch_channel || 'channel' %>" style="border-radius: 0 var(--radius-md) var(--radius-md) 0;">
                         </div>
                         <div class="form-help">Leave empty to use event's stream</div>
                     </div>
@@ -477,7 +478,7 @@
                         <label class="form-label">X account</label>
                         <div style="display: flex; align-items: center;">
                             <span style="background: var(--color-dark-500); padding: var(--spacing-3); border-radius: var(--radius-md) 0 0 var(--radius-md); border: 1px solid var(--color-dark-400); border-right: none; color: var(--color-text-muted);">@</span>
-                            <input type="text" class="form-control" name="twitter" placeholder="username" style="border-radius: 0 var(--radius-md) var(--radius-md) 0;">
+                            <input type="text" class="form-control" name="twitter" aria-label="X account" placeholder="username" style="border-radius: 0 var(--radius-md) var(--radius-md) 0;">
                         </div>
                         <div class="form-help">Leave empty to use event's account</div>
                     </div>
@@ -524,7 +525,7 @@
     <div class="modal-content">
         <div class="modal-header">
             <h3>Add Run</h3>
-            <button class="modal-close" onclick="hideModal('addRunModal')">&times;</button>
+            <button class="modal-close" onclick="hideModal('addRunModal')" aria-label="Close">&times;</button>
         </div>
         <form id="addRunForm" action="javascript:void(0)" onsubmit="return handleAddRun(event)">
             <input type="hidden" name="scheduleId" id="runScheduleId">
@@ -567,8 +568,8 @@
 </div>
 
 <%- include('partials/site-footer') %>
-<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script src="/vendor/jquery-3.6.0/jquery.min.js"></script>
+<script src="/vendor/bootstrap-5.3.3/bootstrap.bundle.min.js"></script>
 <script src="/js/modal-fix.js"></script>
 
 <script>
@@ -592,6 +593,7 @@ function hideModal(modalId) {
 function toggleSchedule(scheduleId) {
     const body = document.getElementById(`schedule-body-${scheduleId}`);
     const chevron = document.getElementById(`chevron-${scheduleId}`);
+    chevron.parentElement.setAttribute('aria-expanded', String(!body.classList.contains('expanded')));
 
     if (body.classList.contains('expanded')) {
         body.classList.remove('expanded');
@@ -710,19 +712,19 @@ function handleAddSchedule(e) {
         if (data.success) {
             window.location.reload();
         } else {
-            alert(data.error || 'Failed to add schedule');
+            CFDialog.say(data.error || 'The schedule was not added. Try again.', 'error');
         }
     })
     .catch(error => {
         console.error('Error adding schedule:', error);
-        alert('Failed to add schedule');
+        CFDialog.say('The schedule was not added. Try again.', 'error');
     });
 
     return false;
 }
 
 async function deleteSchedule(scheduleId) {
-    if (!confirm('Delete this schedule and all its runs?')) return;
+    if (!await CFDialog.ask('Delete this schedule and all its runs?', 'Delete the schedule', 'They cannot be brought back.')) return;
 
     try {
         const response = await fetch(`/api/my-schedules/schedules/${scheduleId}`, { method: 'DELETE' });
@@ -730,11 +732,11 @@ async function deleteSchedule(scheduleId) {
         if (data.success) {
             window.location.reload();
         } else {
-            alert(data.error || 'Failed to delete schedule');
+            CFDialog.say(data.error || 'The schedule was not deleted. Try again.', 'error');
         }
     } catch (error) {
         console.error('Error deleting schedule:', error);
-        alert('Failed to delete schedule');
+        CFDialog.say('The schedule was not deleted. Try again.', 'error');
     }
 }
 
@@ -768,12 +770,12 @@ function handleAddRun(e) {
             hideModal('addRunModal');
             loadRuns(scheduleId);
         } else {
-            alert(data.error || 'Failed to add run');
+            CFDialog.say(data.error || 'The run was not added. Try again.', 'error');
         }
     })
     .catch(error => {
         console.error('Error adding run:', error);
-        alert('Failed to add run');
+        CFDialog.say('The run was not added. Try again.', 'error');
     });
 
     return false;
@@ -791,7 +793,7 @@ async function setRunStatus(itemId, status, scheduleId) {
         if (data.success) {
             loadRuns(scheduleId);
         } else {
-            alert(data.error || 'Failed to update status');
+            CFDialog.say(data.error || 'The status was not changed. Try again.', 'error');
         }
     } catch (error) {
         console.error('Error updating status:', error);
@@ -799,7 +801,7 @@ async function setRunStatus(itemId, status, scheduleId) {
 }
 
 async function deleteRun(itemId, scheduleId) {
-    if (!confirm('Delete this run?')) return;
+    if (!await CFDialog.ask('Delete this run?', 'Delete the run')) return;
 
     try {
         const response = await fetch(`/api/my-schedules/items/${itemId}`, { method: 'DELETE' });
@@ -807,7 +809,7 @@ async function deleteRun(itemId, scheduleId) {
         if (data.success) {
             loadRuns(scheduleId);
         } else {
-            alert(data.error || 'Failed to delete run');
+            CFDialog.say(data.error || 'The run was not deleted. Try again.', 'error');
         }
     } catch (error) {
         console.error('Error deleting run:', error);
@@ -847,6 +849,6 @@ document.querySelectorAll('.custom-modal').forEach(modal => {
 </script>
 
 <!-- Bootstrap JS -->
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script src="/vendor/bootstrap-5.3.3/bootstrap.bundle.min.js"></script>
 </body>
 </html>

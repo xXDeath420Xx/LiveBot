@@ -12,7 +12,7 @@
 import { SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import { LOGS_CATEGORY_NAME, FALLBACK_CHANNEL, logsSetupPlan, planLoggingConfig } from '../../core/logs-setup-plan.js';
+import { LOGS_CATEGORY_NAME, FALLBACK_CHANNEL, logsSetupPlan, planLoggingConfig, privateOverwrites } from '../../core/logs-setup-plan.js';
 
 const data = new SlashCommandBuilder()
     .setName('logs-setup')
@@ -21,28 +21,6 @@ const data = new SlashCommandBuilder()
     .setDMPermission(false)
     .addSubcommand(sub => sub.setName('preview').setDescription('Show what apply would do, without changing anything.'))
     .addSubcommand(sub => sub.setName('apply').setDescription('Create the missing channels and write the routing. Safe to re-run.'));
-
-// Roles that moderate (and so read logs). Administrators see every channel anyway.
-const STAFF_PERMS = [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ModerateMembers, PermissionFlagsBits.KickMembers,
-    PermissionFlagsBits.BanMembers, PermissionFlagsBits.ManageMessages];
-const BOT_ALLOW = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
-    PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ReadMessageHistory];
-const STAFF_ALLOW = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
-const MAX_STAFF_ROLES = 20;
-
-/** Hidden from @everyone; the bot and the server's moderator roles can read. */
-function privateOverwrites(guild) {
-    const staff = guild.roles.cache
-        .filter(r => r.id !== guild.id && !r.managed && !r.permissions.has(PermissionFlagsBits.Administrator)
-            && STAFF_PERMS.some(p => r.permissions.has(p)))
-        .sort((a, b) => b.position - a.position)
-        .first(MAX_STAFF_ROLES);
-    return [
-        { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] },
-        { id: guild.members.me.id, allow: BOT_ALLOW },
-        ...staff.map(r => ({ id: r.id, allow: STAFF_ALLOW })),
-    ];
-}
 
 const findCategory = (guild) => guild.channels.cache.find(c => c.type === ChannelType.GuildCategory && c.name === LOGS_CATEGORY_NAME);
 const findText = (guild, name) => guild.channels.cache.find(c => c.type === ChannelType.GuildText && c.name === name);

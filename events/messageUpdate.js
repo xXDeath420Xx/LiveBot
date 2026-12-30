@@ -10,6 +10,20 @@ export function isRealEdit(oldMessage, newMessage) {
     if (oldMessage && !oldMessage.partial && oldMessage.editedTimestamp === newMessage.editedTimestamp) return false;
     return true;
 }
+
+// Discord sends these events for old messages too (a pin, an unfurled link), with the time of an edit long ago.
+const FRESH_EDIT_MS = 5 * 60 * 1000;
+
+/**
+ * The text before an edit somebody just made, or null when there is nothing to compare: no edit, an old one sent again,
+ * the same text, or a message that is neither in memory nor stored (a member who opted out of message logging). Without
+ * it nobody can tell what the edit added from what was judged when the message was posted.
+ */
+export function textBeforeEdit(oldMessage, newMessage, prior, now = Date.now()) {
+    if (!isRealEdit(oldMessage, newMessage) || now - newMessage.editedTimestamp > FRESH_EDIT_MS) return null;
+    const before = oldMessage && !oldMessage.partial ? oldMessage.content : prior?.content;
+    return typeof before === 'string' && before !== newMessage.content ? before : null;
+}
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import logger from '../utils/logger.js';
 import { logMessageUpdate } from '../core/log-manager.js';
@@ -17,9 +31,15 @@ import { saveMessage, queueMessage, getMessageById } from '../utils/message-cach
 import { recordEdit } from '../core/message-revisions.js';
 import { isMessageLoggingOptedOut } from '../core/privacy-settings.js';
 import { checkMessage as checkWordFilter } from '../core/word-filter.js';
+import { checkEditedMessage } from '../core/edited-message-checks.js';
+import inviteFilter from './inviteLinkFilter.js';
+import rickrollFilter from './rickrollFilter.js';
 import { scanMessage as scanSecrets } from '../core/secret-scanner.js';
 import { containsSecret } from '../core/secret-scan-logic.js';
 import { handleAutoTranslateEdit } from '../core/translate/auto-translate.js';
+import { markStage } from '../core/nsfw-protection.js';
+import { marksOf } from '../core/nsfw-logic.js';
+import { DISBOARD_ID, onDisboardMessage } from '../core/bump-reminder.js';
 
 export default {
   name: Events.MessageUpdate,
@@ -42,6 +62,8 @@ export default {
           return;
         }
       }
+
+      if (newMessage.author?.id === DISBOARD_ID) onDisboardMessage(newMessage);   // an answer to /bump that arrives as an edit
 
       // An edit that adds a bot token, webhook URL or API key (core/secret-scanner.js): the message is removed and
       // nothing below sees it (no edit log with the secret, no AI moderation). The stored copy is redacted either way.
@@ -72,10 +94,17 @@ export default {
         }
       }
 
-      // An edit can add a filtered word to a message that was clean when it was sent.
+      // Discord can finish looking at a picture after it was posted: the mark comes in an update that is not an edit.
+      if (newMessage.guild && marksOf(newMessage) && !(newMessage.client.isDefaultBot && await shouldIgnoreGuild(newMessage.guild.id))
+        && await markStage(newMessage)) return;
+
+      // An edit can add a filtered word, an invite or a blocked link to a message that was clean when it was sent.
       if (newMessage.guild && oldMessage.content !== newMessage.content
         && !(newMessage.client.isDefaultBot && await shouldIgnoreGuild(newMessage.guild.id))) {
-        await checkWordFilter(newMessage);
+        if (await checkWordFilter(newMessage)) return;
+        const before = textBeforeEdit(oldMessage, newMessage, prior);
+        if (before !== null && (await inviteFilter.execute(newMessage, { before }) || await rickrollFilter.execute(newMessage, { before })
+          || await checkEditedMessage(newMessage, before))) return;
         // ...or turn a clean message into a scam (core/ai-moderation.js; not awaited).
         import('../core/ai-moderation.js').then(m => m.screenMessage(newMessage, { edited: true })).catch(() => {});
       }

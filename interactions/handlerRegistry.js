@@ -9,26 +9,29 @@ import { handleSelfPromoJoin } from './buttons/selfpromo_join.js';
 import { handleShowcaseUploadButton } from './buttons/showcase_upload.js';
 import { handleSelfPromoJoinModal } from './modals/selfpromo_join_modal.js';
 import { handleSelfPromoFriend, handleSelfPromoFriendModal } from './buttons/selfpromo_friend.js';
+import { handleTellMeButton } from './buttons/golive_tell.js';
 import { handleTicketCreate } from './buttons/ticket_create.js';
 import { handleVoiceKnockButton } from './buttons/voice_knock.js';
+import { handleRoomButton, handleRoomForm, handleRoomPick } from '../core/voice-room-panel.js';
 import { handleTicketClose } from './buttons/ticket_close.js';
 import { handleTicketFeedback, handleTicketFeedbackModal } from './buttons/ticket_feedback.js';
 import { handleTicketControlButton } from './buttons/ticket_controls.js';
 import { handleSuggestionUpvote } from './buttons/suggestion_upvote.js';
 import { handleSuggestionDownvote } from './buttons/suggestion_downvote.js';
 import { handleSuggestionReviewButton, handleSuggestionRejectModal } from './buttons/suggestion_review.js';
+import { handleConfessionReview } from './buttons/confession_review.js';
 import { handleButton as handleTriviaButton } from '../core/trivia-manager.js';
 import { handleButton as handleBoardGameButton } from '../core/board-games/manager.js';
+import { handleLyricsButton } from '../core/music-lyrics-live.js';
 import { handleBattleAttack, handleBattleFlee } from './buttons/rpg_battle.js';
-import { handleQuickAttack, handleQuickSearch, handleQuickTalk, handleQuickRest } from './buttons/rpg_quick_actions.js';
+import { handleQuickAttack, handleQuickSearch, handleQuickTalk, handleQuickRest, handleQuickDefend, handleQuickStealth } from './buttons/rpg_quick_actions.js';
 import RPGLeaderboardManager from '../core/rpg-leaderboard-manager.js';
 
 // RPG buttons: achievements earned during the action are announced to the player afterwards
 // (one ephemeral follow-up). The handler's return value is passed through unchanged.
 const withRpgAchievementNotices = (handler) => (interaction, ...args) =>
   RPGLeaderboardManager.withAchievementNotices(interaction, () => handler(interaction, ...args));
-import { handleRequestAnnouncementButton } from './buttons/request_announcement.js';
-import { handleApproveAnnouncement, handleDenyAnnouncement } from './buttons/announcement_approval.js';
+import { handleOldAnswer, handleOldRequestButton, handleRequestForm, handleRequestNo, handleRequestOpen, handleRequestWhy, handleRequestYes } from './buttons/stream_requests.js';
 import { handlePanelCreateBasic } from './buttons/panel_create_basic.js';
 import { handlePollWriteIn } from './buttons/poll_write_in.js';
 import { handleStaffIntroButton } from './buttons/staff_intro.js';
@@ -47,9 +50,13 @@ import { handleScheduleStyle, handleScheduleLayout, handleScheduleBackground,
          handleScheduleStyleModal, handleScheduleNow } from './buttons/schedule_style.js';
 import { handleTreeGrow, handleTreeRefresh } from './buttons/tree_grow.js';
 import { handleTradeButton as handleDigimonTrade } from '../commands/games/digimon.js';
+import { handleTradeAnswer as handlePokemonTradeAnswer } from '../commands/games/pokemon.js';
 import { handleButton as handleLfgButton, handlePanelButton as handleLfgPanelButton, handlePanelModal as handleLfgPanelModal } from '../commands/games/arcade-lfg-handler.js';
 import { handleTreeCatch } from './buttons/tree_catch.js';
 import { handleCatGameButton, handleCatQuestButton } from './buttons/catbot_game.js';
+import { handleBlackjackClick } from '../commands/economy/economy-gamble-handler.js';
+import { handleShopPage } from '../commands/economy/economy-shop-handler.js';
+import { handleAreYouSure } from './buttons/are_you_sure.js';
 import { handleBossButton as handleGuildBossButton } from '../core/critters/views.js';
 import { handleTakeoverButton } from '../commands/admin/takeover.js';
 import { handleCommissionReview } from './buttons/commission_review.js';
@@ -64,9 +71,10 @@ import { handleNameFilterSave, handleNameFilterForce, handleNameFilterCancel, ha
 import { handleAvatarFilterForce, handleAvatarFilterCancel, handleAvatarFilterImport } from './buttons/avatar_filter.js';
 import { handleMessageThreatButton } from './buttons/message_threats.js';
 import { handleWordFilterButton, handleWordFilterModal } from './buttons/word_filter.js';
-import { handleDomainReportButton, handleDomainReportModal } from './buttons/domain_report.js';
+import { handleDomainReportButton, handleDomainReportModal, handlePhishingWrong } from './buttons/domain_report.js';
 import { handleLockdownConfirm, handleLockdownCancel } from './buttons/raid_lockdown.js';
 import { handleEventReminderOptOut } from './buttons/event_reminder_optout.js';
+import { handleWordAlertStop } from './buttons/word_alert.js';
 import { handleGiveawayCreateButton } from './buttons/giveaway_create.js';
 import { handleGiveawayCreateModal } from './modals/giveaway_create_modal.js';
 import { handlePvpAct } from './buttons/pvp_act.js';
@@ -83,14 +91,13 @@ import { handleCahPick } from './select-menus/cah_pick.js';
 
 // Pre-load all modal handlers
 import { handleTicketFormSubmit } from './modals/ticket_form_submit.js';
-import { handleFormOpen, handleFormNav, handleFormText } from './buttons/form_flow.js';
+import { handleFormOpen, handleFormNav, handleFormText, handleFormPick } from './buttons/form_flow.js';
 import { handleFormAnswer } from './select-menus/form_answer.js';
 import { handleFormTextAnswer } from './modals/form_text_answer.js';
 import {
   handleFormReplyTemplate, handleFormReplyWrite, handleFormReplyModal,
   handleFormReplyConfirm, handleFormReplyEdit, handleFormReplyCancel
 } from './buttons/form_reply.js';
-import { handleAnnouncementRequestForm } from './modals/announcement_request_form.js';
 import { handlePanelCreateModal } from './modals/panel_create_modal.js';
 import { handlePollWriteInSubmit } from './modals/poll_write_in_submit.js';
 import { handleEmbedCreate, handleEmbedEdit } from './modals/embed_modal.js';
@@ -121,6 +128,7 @@ import { handleFishAgain, handleFishSellAll, handleFishInv, handleFishPrestige }
 import { handleSoundboardPlay, handleSoundboardPage } from './buttons/soundboard_play.js';
 import { handleSteamLibraryButton, handleSteamLibraryPasteModal } from './buttons/steam_library.js';
 import { handleDiscoverSelect } from './discover-handler.js';
+import { handleHelpCategorySelect, handleHelpPage } from '../commands/tools/help.js';
 import { handleHeistButton, handleHeistStakeModal } from './buttons/heist_buttons.js';
 import { handleTradeButton, handleTradeCounterModal } from './buttons/trade_buttons.js';
 import { handlePollBetSubmit } from './modals/poll_bet_submit.js';
@@ -143,6 +151,9 @@ async function handleLastfmVerify(interaction) {
  * Maps button customId prefixes to their handlers
  */
 export const buttonHandlers = {
+  // Lyrics that follow the song: the player panel, /music lyrics and the message itself
+  'music_lyrics': handleLyricsButton,
+
   // DM-spam report review buttons (core/dm-spam-reports.js). `dmsr:confirm:<id>` /
   // `dmsr:reject:<id>` land here from the per-guild review channel embed.
   'dmsr:': handleDmSpamReportReview,
@@ -170,6 +181,8 @@ export const buttonHandlers = {
   // Knock to join card (core/voice-knock.js): Come in / Not now. Channel and knocker ride in the customId.
   'vknock_in:': handleVoiceKnockButton,
   'vknock_no:': handleVoiceKnockButton,
+  // The message in the chat of a member's own voice room (core/voice-room-panel.js): vroom:<what>. Its room is the channel it is in.
+  'vroom:': handleRoomButton,
   'jgate_ok:': handleJoinGateDecision,
   'jgate_no:': handleJoinGateDecision,
   // `/protection joingate spammer-scan` confirm / cancel (core/spammer-guard.js keeps the list).
@@ -188,11 +201,15 @@ export const buttonHandlers = {
   // `/tools checkurl` report / dispute buttons (core/domain-reports.js).
   'domrep_report:': handleDomainReportButton,
   'domrep_dispute:': handleDomainReportButton,
+  // "This was wrong" on a phishing alert (core/phishing-notice.js).
+  'phish_wrong:': handlePhishingWrong,
   // `/lockdown start|stop` confirm / cancel (interactions/buttons/raid_lockdown.js keeps the request).
   'rlock_go:': handleLockdownConfirm,
   'rlock_no:': handleLockdownCancel,
   // Event reminder DM "stop reminders from this server" (pressed in a DM; guild id rides in the customId).
   'evrem_optout:': handleEventReminderOptOut,
+  // "Stop following" on a word alert (core/word-alerts.js), pressed in a private message.
+  'wordalert:': handleWordAlertStop,
 
   // /setup wizard buttons
   'setup_on_': handleSetupButton,
@@ -240,6 +257,7 @@ export const buttonHandlers = {
   'formq_next_': handleFormNav,
   'formq_submit_': handleFormNav,
   'formq_txt_': handleFormText,
+  'formq_pick_': handleFormPick,
   // Replying to an applicant from the notification DM itself. `_t_` only PREVIEWS; `_c_` is the
   // single path that actually sends, so no one press can put a message in front of a real person.
   'formrep_t_': handleFormReplyTemplate,
@@ -254,6 +272,8 @@ export const buttonHandlers = {
   // Approve / Reject on a held suggestion's review card (core/suggestion-review.js).
   'sgr:approve:': handleSuggestionReviewButton,
   'sgr:reject:': handleSuggestionReviewButton,
+  // Approve / Reject on the card of a confession that waits for staff (core/confession-review.js).
+  'cfr:': handleConfessionReview,
 
   // Trivia handler
   'trivia_answer_': handleTriviaButton,
@@ -271,11 +291,17 @@ export const buttonHandlers = {
   'rpg_quick_search': withRpgAchievementNotices(handleQuickSearch),
   'rpg_quick_talk': withRpgAchievementNotices(handleQuickTalk),
   'rpg_quick_rest': withRpgAchievementNotices(handleQuickRest),
+  'rpg_quick_defend': withRpgAchievementNotices(handleQuickDefend),
+  'rpg_quick_stealth': withRpgAchievementNotices(handleQuickStealth),
 
-  // Announcement handlers
-  'request_announcement_button_': handleRequestAnnouncementButton,
-  'approve_announcement_': handleApproveAnnouncement,
-  'deny_announcement_': handleDenyAnnouncement,
+  // Requests to be announced (core/stream-requests.js); the last three are messages from before migration 715
+  'stream_request_open': handleRequestOpen,
+  'stream_request_new': handleRequestOpen,
+  'stream_request_yes:': handleRequestYes,
+  'stream_request_no:': handleRequestNo,
+  'request_announcement_button_': handleOldRequestButton,
+  'approve_announcement_': handleOldAnswer,
+  'deny_announcement_': handleOldAnswer,
 
   // Panel handlers
   'panel_create_basic': handlePanelCreateBasic,
@@ -313,6 +339,14 @@ export const buttonHandlers = {
   'gat_basket': handleTreeCatch,
   'tree_refresh': handleTreeRefresh,
 
+  // "Are you sure?" before something that cannot be undone: sure:<yes|no>:<what>:<asker id>:<asked at>:<arg>
+  'sure:': handleAreYouSure,
+  // Pages of /economy shop browse and inventory: eshop:<shop|bag>:<asker id>:<category or member id>:<page>
+  'eshop:': handleShopPage,
+  // /pokemon trade start: pktrade:<yes|no>:<asker id>:<partner id>
+  'pktrade:': handlePokemonTradeAnswer,
+  // /economy gamble blackjack: gbj:<hit|stand> (core/gambling-blackjack.js)
+  'gbj:': handleBlackjackClick,
   // Cat Bot: cbg:<game>:<action> tables, cbq:<claim|season> battlepass.
   'cbg:': handleCatGameButton,
   'cbq:': handleCatQuestButton,
@@ -338,6 +372,9 @@ export const buttonHandlers = {
 
   // Self-promo "add me" button (level-gated → opens paste-links modal)
   'selfpromo_join': handleSelfPromoJoin,
+  // "Tell me next time" under a go-live post
+  'golive_tell:': handleTellMeButton,
+
   // "Track a friend's stream" — same flow, but never links the clicker's Discord
   'selfpromo_friend': handleSelfPromoFriend,
   'showcase_upload': handleShowcaseUploadButton,
@@ -352,6 +389,8 @@ export const buttonHandlers = {
   'fw_shop_page:': handleFourthwallShopPage,
   // /server role members pages (core/role-tools.js): rlist:<invoker>:<role ids>:<page>
   'rlist:': handleRoleListPage,
+  // Previous / Next under a /help category: help_page:<who ran it>:<category>:<page>
+  'help_page:': handleHelpPage,
 
   // Birthday admin entry button
   'bday:adminstart': handleBirthdayAdminStart,
@@ -415,6 +454,8 @@ async function handleForwardMessageSelect(interaction) {
 }
 
 export const selectMenuHandlers = {
+  // "Invite" in a member's own voice room: the people chosen (core/voice-room-panel.js).
+  'vroomi:': handleRoomPick,
   // Go Fish's "Ask for…" menu in a player's private hand view (core/board-games/manager.js): bgm:<matchId>:ask
   'bgm:': handleBoardGameButton,
   'forward-msg:dst:': handleForwardMessageSelect,
@@ -435,6 +476,8 @@ export const selectMenuHandlers = {
   // stateless (the customId carries everything), so it keeps working
   // across restarts without reposting the message.
   'discover:': handleDiscoverSelect,
+  // The category menu under /help. Older messages have the bare id, newer ones ':<who ran it>' after it.
+  'help_category_select': handleHelpCategorySelect,
   'fw_shop_pick:': handleFourthwallShopPick,
 
   // Birthday panel selects
@@ -472,6 +515,8 @@ export const selectMenuHandlers = {
  * Maps modal customId prefixes to their handlers
  */
 export const modalHandlers = {
+  // Rename, limit and topic of a member's own voice room (core/voice-room-panel.js): vroomf:<what>
+  'vroomf:': handleRoomForm,
   // The LFG sign-up panel's form: `lfgpm:<activity>:<role id>:<game>` posts the LFG card.
   'lfgpm:': handleLfgPanelModal,
   // Reason for rejecting a suggestion from its review card.
@@ -501,7 +546,8 @@ export const modalHandlers = {
   'formq_mod_': handleFormTextAnswer,
   'formrep_m_': handleFormReplyModal,
   'ticket_feedback_comment_': handleTicketFeedbackModal,
-  'announcement_request_form_': handleAnnouncementRequestForm,
+  'stream_request_form': handleRequestForm,
+  'stream_request_why:': handleRequestWhy,
   'panel_create_modal': handlePanelCreateModal,
   'poll_write_in_submit_': handlePollWriteInSubmit,
   'announce_modal:': handleAnnounceModal,

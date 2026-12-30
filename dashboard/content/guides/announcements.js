@@ -3,7 +3,7 @@
 // dashboard/views/partials/manage/custom-embeds.ejs, dashboard/server.js (create-custom-embed, customEmbeds,
 // update-autopublisher), commands/admin/admin.js (embed group),
 // dashboard/views/partials/manage/scheduled-messages.ejs, dashboard/routes/api/features/scheduled-messages.js,
-// core/scheduled-announcements-manager.js, jobs/announcement-scheduler.js, commands/admin/alerts.js,
+// core/scheduled-announcements-manager.js, core/post-previews/scheduled-message.js, jobs/announcement-scheduler.js, commands/admin/alerts.js,
 // commands/admin/alerts/announce.js, dashboard/views/partials/manage/sticky.ejs,
 // dashboard/routes/features/content-management.js, commands/tools/notes.js, events/messageCreate.js (sticky repost),
 // dashboard/views/partials/manage/utilities.ejs, commands/admin/alerts/autopublish.js, core/auto-publisher.js,
@@ -18,13 +18,13 @@ export default {
         caption: 'The Announce page: the announcement on the left, and on the right a preview of how it will look in Discord.',
     },
     before: [
-        'You need **Manage Server**. Everything here is on the dashboard under **Scheduling & automation**: **Announce**, **Custom embeds**, **Scheduled messages**, **Sticky messages** and **Utilities**.',
+        'You need **Manage Server**. Everything here is on the dashboard under **Automation**: **Announce**, **Custom embeds**, **Scheduled messages**, **Sticky messages** and **Utilities**.',
     ],
     steps: [
         {
             title: 'Post an announcement with a picture',
             text: [
-                'Open **Announce**. Pick the **Channel**, add a **Picture** if you want one (PNG, JPEG, GIF or WebP, up to 10 MB) and write the **Title** and **Text**. Blank lines make paragraphs, and Discord formatting works. **Small print** goes under a line at the bottom, **Ping** mentions a role or @everyone, and **Stripe colour** sets the colour down the side.',
+                'Open **Announce**. Pick the **Channel**, add a **Picture** if you want one (PNG, JPEG, GIF or WebP, up to 20 MB) and write the **Title** and **Text**. Blank lines make paragraphs, and Discord formatting works. **Small print** goes under a line at the bottom, **Ping** mentions a role or @everyone, and **Stripe colour** sets the colour down the side.',
                 'The picture sits above the text. Title, text, small print and ping share a limit of 4,000 characters, and the counter under the form shows how many you have used. Nothing is posted until you press **Post**.',
                 'Your posts are listed under **Recent announcements**. **Edit** changes the message in Discord, and **Delete** removes it from Discord.',
             ],
@@ -41,7 +41,7 @@ export default {
         {
             title: 'Repeat a post on a schedule',
             text: [
-                'Open **Scheduled messages** and select **New message**. Pick the **Channel**, write the **Message**, or turn on **Add an embed** for a boxed post, and choose a **Ping** if you want one.',
+                'Open **Scheduled messages** and select **New message**. Pick the **Channel**, write the **Message**, or turn on **Add an embed** for a boxed post, and choose a **Ping** if you want one. The bot posts and pings for you only what you could post and ping yourself. **What gets posted** draws it and says when the next one comes; **Post a test** posts it once, marked as a test and without the ping.',
                 'Under **When to post** pick **Repeat every** (from every 10 minutes to every 90 days), **On days** (the weekdays you tick, at one time), **Monthly** (a day of the month) or **Once**. Times are in the server\'s timezone. **End date** and **Stop after** end it on their own, and **Send now** posts it once without changing its schedule. For a poll, Send now asks first: post it **instead of** the next scheduled one (so members vote on one poll, not two), or as an extra.',
             ],
             image: 'announcements-scheduled',

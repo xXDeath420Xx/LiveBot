@@ -1,9 +1,10 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { getConfig } from '../core/feature-config.js';
 import { themeColor } from '../core/guild-theme.js';
+import { channelIn, noteNoChannel } from '../utils/guild-channel.js';
 
 let scheduledTask = null;
 let reminderTask = null;
@@ -136,8 +137,8 @@ export async function postDailyChallenges() {
       const client = clientFor(guildId);
       if (!client) continue;
       const channelId = String(cfg.daily_challenge_channel_id);
-      const channel = client.channels.cache.get(channelId) || await client.channels.fetch(channelId).catch(() => null);
-      if (!channel?.isTextBased?.() || channel.guildId !== guildId) continue;
+      const channel = await channelIn(client, guildId, channelId);
+      if (!channel?.isTextBased?.()) { noteNoChannel(guildId, channelId, 'the daily challenges'); continue; }
       const embed = dailyChallengeEmbed(guildId, await challengeSummary(guildId));
       await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
       posted++;
@@ -163,12 +164,10 @@ export function startHabitTrackerScheduler(client) {
 
   // Self-Care page settings. Both run on the server clock (UTC), the same day habits and
   // daily challenges use.
-  reminderTask = cron.schedule('0 20 * * *', () => {
-    sendHabitReminders().catch(error => logger.error('[HabitTrackerScheduler] Habit reminders failed', { error: error.message }));
-  });
-  challengeTask = cron.schedule('1 0 * * *', () => {
-    postDailyChallenges().catch(error => logger.error('[HabitTrackerScheduler] Daily challenge posts failed', { error: error.message }));
-  });
+  reminderTask = cron.schedule('0 20 * * *', () => sendHabitReminders()
+    .catch(error => logger.error('[HabitTrackerScheduler] Habit reminders failed', { error: error.message })), { name: 'habit-reminders', again: false });
+  challengeTask = cron.schedule('1 0 * * *', () => postDailyChallenges()
+    .catch(error => logger.error('[HabitTrackerScheduler] Daily challenge posts failed', { error: error.message })), { name: 'daily-challenges', again: false });
 
   // Run daily at midnight to check for broken streaks
   scheduledTask = cron.schedule('0 0 * * *', async () => {
@@ -224,7 +223,7 @@ export function startHabitTrackerScheduler(client) {
         stack: error.stack
       });
     }
-  });
+  }, { name: 'habit-streaks' });
 
   logger.info('[HabitTrackerScheduler] Scheduler started (runs daily at midnight)');
   scheduledTask.start();

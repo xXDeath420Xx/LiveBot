@@ -20,8 +20,10 @@ export default {
             // moment its last use is taken, so it is kept briefly as a candidate for that join.
             noteInviteDelete(invite);
 
-            // Log to Discord channel
-            await logInviteDelete(invite);
+            // Log to Discord channel. Beside the rest, not before it: the log waits for Discord to say who did it.
+            const logged = logInviteDelete(invite).catch((error) => {
+                logger.error('[InviteDelete] Error logging invite delete:', { error: error.message, inviteCode: invite.code });
+            });
 
             // Update database - mark invite as deleted/used
             try {
@@ -42,6 +44,7 @@ export default {
             } catch (dbError) {
                 logger.warn(`[InviteDelete] Could not retire temp-access invite: ${dbError.message}`);
             }
+            await logged;
 
         } catch (error) {
             logger.error('[InviteDelete] Error handling invite delete:', {

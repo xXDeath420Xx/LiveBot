@@ -51,7 +51,7 @@ const arSample = {
         <div>
             <div class="page-section-title">
                 <i class="fas fa-robot"></i>
-                <span>Auto-responses</span>
+                <h1><%= locals.pageTitle || 'Auto-responses' %></h1>
             </div>
             <div class="page-section-subtitle">Match modes, limits, cooldowns, and text, embed or reaction replies.</div>
         </div>
@@ -311,7 +311,7 @@ const arSample = {
     const SAMPLE = <%- (JSON.stringify(arSample) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const BOT_NAME = <%- (JSON.stringify(String(arBotName)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const MATCH_LABELS = { contains: 'contains', exact: 'exact', starts_with: 'starts with', ends_with: 'ends with', wildcard: 'wildcard', regex: 'regex' };
-    const toast = (m, k) => (window.showToast ? window.showToast(m, k) : alert(m));
+    const toast = (m, k) => CFDialog.say(m, k);
     const $ = (id) => document.getElementById(id);
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
@@ -519,7 +519,8 @@ const arSample = {
         items.forEach((ar) => {
             const tr = el('tr');
             tr.dataset.id = ar.id;
-            if (!ar.enabled) tr.classList.add('is-off');
+            const why = ar.enabled ? null : ar.disabled_reason;   // the bot switched it off itself
+            if (!ar.enabled && !why) tr.classList.add('is-off');
             if (String(ar.id) === String(editingId)) tr.classList.add('is-editing');
             const t = el('td', 'ar-trigger', ar.trigger_text); t.dataset.label = 'Trigger'; t.title = ar.trigger_text;
             const m = el('td'); m.dataset.label = 'Match';
@@ -527,6 +528,7 @@ const arSample = {
             pills.appendChild(el('span', 'cf-pill', MATCH_LABELS[ar.match_type] || ar.match_type));
             if (!ar.enabled) pills.appendChild(el('span', 'cf-pill is-bad', 'Off'));
             m.appendChild(pills);
+            if (why) m.appendChild(el('div', 'ar-muted', why + '. Write it more simply, then turn it on.'));
             const r = el('td', 'ar-response', replySummary(ar)); r.dataset.label = 'Reply'; r.title = replySummary(ar);
             const u = el('td', 'ar-uses', Number(ar.use_count || 0).toLocaleString('en-US')); u.dataset.label = 'Uses';
             const a = el('td', 'cf-cell-end ar-actions');
@@ -536,7 +538,7 @@ const arSample = {
             tog.addEventListener('click', () => toggle(ar.id, tog));
             const del = el('button', 'btn btn-sm btn-danger', 'Delete'); del.type = 'button';
             del.setAttribute('aria-label', 'Delete auto-response ' + ar.trigger_text);
-            del.addEventListener('click', () => { if (confirm('Delete the auto-response for "' + ar.trigger_text + '"?')) remove(ar.id); });
+            del.addEventListener('click', async () => { if (await CFDialog.ask('Delete the auto-response for "' + ar.trigger_text + '"?', 'Delete it')) remove(ar.id); });
             a.append(edit, tog, del);
             tr.append(t, m, r, u, a);
             tbody.appendChild(tr);

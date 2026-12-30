@@ -16,10 +16,12 @@ import logger from '../utils/logger.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { observeFlags, getFirstFlaggedAt, FLAG_BITS } from './user-flag-observations.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
+import { keptOutProblem } from './reward-roles.js';
 import {
     protectionHold, isExempt, isPaused, getState as protectionState,
     listAllowlist, addAllow as addProtectionAllow, removeAllow as removeProtectionAllow,
 } from './protection-exempt.js';
+import { everyone } from './all-members.js';
 import {
     isFlaggedSpammer, normaliseSpammerAction, planSpammerScan, spammerReason, spammerEventAction,
 } from './spammer-flag.js';
@@ -92,8 +94,10 @@ export function isStaff(member) {
 /** The configured role, or a "Flagged Spammer" role created (and saved) the first time it is needed. */
 async function flagRole(guild, cfg) {
     const existing = cfg.spammer_role_id ? guild.roles.cache.get(cfg.spammer_role_id) : null;
+    const byName = existing || guild.roles.cache.find(r => r.name === FLAG_ROLE_NAME && !r.managed);
+    const problem = keptOutProblem(byName, 'spammers');
+    if (problem) throw new Error(problem.line);   // the card says it
     if (existing) return existing;
-    const byName = guild.roles.cache.find(r => r.name === FLAG_ROLE_NAME && !r.managed);
     const role = byName || await guild.roles.create({
         name: FLAG_ROLE_NAME, color: 0xC0392B, permissions: [], mentionable: false,
         reason: 'Spammer check: role for members Discord flagged as spammers',
@@ -298,14 +302,8 @@ export async function checkSpammerJoin(member, cfg) {
  */
 export async function scanGuild(guild, cfg) {
     const action = normaliseSpammerAction(cfg?.spammer_action);
-    let complete = true;
-    try {
-        await guild.members.fetch({ time: 60_000 });
-    } catch (err) {
-        logger.warn(`[Spammer] member fetch failed in ${guild.id}: ${err.message}`);
-        complete = guild.members.cache.size >= guild.memberCount;
-    }
-    const members = [...guild.members.cache.values()];
+    const { members: list, complete } = await everyone(guild, { timeMs: 60_000 });
+    const members = [...list.values()];
 
     // Flags missing from the cached payload: fetch a bounded number individually.
     let fetched = 0;
@@ -337,7 +335,7 @@ export async function scanGuild(guild, cfg) {
     return {
         action,
         total: members.length,
-        targets: plan.targets.map(id => guild.members.cache.get(id)).filter(Boolean),
+        targets: plan.targets.map(id => list.get(id)).filter(Boolean),
         skipped: plan.skipped,
         unknown: plan.unknown.length,
         complete,

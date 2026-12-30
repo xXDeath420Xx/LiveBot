@@ -11,6 +11,7 @@ import { PermissionFlagsBits } from 'discord.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { getChannelConfig, setMode, setCount } from '../../../../core/counting-manager.js';
+import { rowName } from '../../../../core/hidden-channels.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -35,7 +36,7 @@ router.get('/', async (req, res) => {
             announce_milestones: !!r.announce_milestones,
             delete_chatter: !!r.delete_chatter,
             allow_math: !!r.allow_math,
-            channel_name: guild?.channels?.cache?.get(r.channel_id)?.name ?? null,
+            channel_name: rowName(guild?.channels?.cache?.get(r.channel_id)),
             next_number: Number(r.current_count) + 1,
         }));
         res.json({ channels });

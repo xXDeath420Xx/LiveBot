@@ -5,7 +5,7 @@ import {
 } from 'discord.js';
 import * as jf from '../../utils/jellyfin.js';
 import { getConfig } from '../../handlers/cinema/state.js';
-import pool from '../../utils/db.js';
+import { setConfig } from '../../core/feature-config.js';
 
 export default {
   data: new SlashCommandBuilder()
@@ -57,16 +57,14 @@ export default {
       }
       const enabled = interaction.options.getBoolean('enabled') ? 1 : 0;
       const role = interaction.options.getRole('control_role');
-      await pool.execute(
-        `INSERT INTO cinema_config (guild_id, enabled, control_role_id, watch_mode) VALUES (?,?,?,'activity')
-         ON DUPLICATE KEY UPDATE enabled=VALUES(enabled), control_role_id=VALUES(control_role_id)`,
-        [interaction.guildId, enabled, role?.id ?? null]);
+      // Only what was given is saved: without a role, the one that is set stays (the Cinema page can remove it).
+      await setConfig('cinema', interaction.guildId, { enabled, ...(role ? { control_role_id: role.id } : {}) }, interaction.user.id);
       return interaction.reply({ content: `Cinema ${enabled ? 'enabled' : 'disabled'}${role ? `, control role <@&${role.id}>` : ''}.`, ephemeral: true });
     }
 
     const config = await getConfig(interaction.guildId);
     if (!config?.enabled) {
-      return interaction.reply({ content: 'Cinema is not enabled in this server.', ephemeral: true });
+      return interaction.reply({ content: 'Films are not switched on in this server. An admin can switch them on: open the dashboard, **Voice and music**, then **Cinema**, or use `/watch config enabled:True`.', ephemeral: true });
     }
 
     // Watch Together (the Discord Activity, docs/activities.md) replaces the Go Live stream in a server whose Cinema
@@ -81,8 +79,8 @@ export default {
       const { presentSelection: present } = await import('../../handlers/cinema/panel.js');
       return present(interaction, pick);
     }
-    // Not reached: getConfig always says 'activity' since the Go Live stream (the CertiFried-Cinema selfbot) was
-    // retired on 2026-11-20. Kept as a plain answer in case that ever changes.
+    // Not reached: getConfig always says 'activity' since the Go Live player was retired on 2026-11-20. Kept as a plain
+    // answer in case that ever changes.
     return interaction.reply({ content: 'Cinema plays films with Watch Together now. Join a voice channel and use `/movie open`.', ephemeral: true });
   },
 };

@@ -22,8 +22,6 @@ router.get('/:guildId/tickets', ensureAuth, ensureGuildPerms, async (req, res) =
         ticket_category_id: null,
         support_role_id: null,
         log_channel_id: null,
-        auto_close_hours: null,
-        use_threads: false,
         thread_parent_channel_id: null,
         form_id: null
       });
@@ -45,16 +43,9 @@ router.patch('/:guildId/tickets', ensureAuth, ensureGuildPerms, async (req, res)
       ticket_category_id,
       support_role_id,
       log_channel_id,
-      auto_close_hours,
-      use_threads,
       thread_parent_channel_id,
       form_id
     } = req.body;
-
-    // Validate inputs
-    if (auto_close_hours !== undefined && auto_close_hours !== null && (auto_close_hours < 1 || auto_close_hours > 720)) {
-      return res.status(400).json({ error: 'Auto close hours must be between 1 and 720 (30 days)' });
-    }
 
     // Check if config exists
     const [existing] = await pool.execute(
@@ -67,9 +58,8 @@ router.patch('/:guildId/tickets', ensureAuth, ensureGuildPerms, async (req, res)
       await pool.execute(
         `INSERT INTO ticket_config (
           guild_id, panel_channel_id, panel_message_id, ticket_category_id,
-          support_role_id, log_channel_id, auto_close_hours, use_threads,
-          thread_parent_channel_id, form_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          support_role_id, log_channel_id, thread_parent_channel_id, form_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           req.guildId,
           panel_channel_id || null,
@@ -77,8 +67,6 @@ router.patch('/:guildId/tickets', ensureAuth, ensureGuildPerms, async (req, res)
           ticket_category_id || null,
           support_role_id || null,
           log_channel_id || null,
-          auto_close_hours || null,
-          use_threads !== undefined ? use_threads : false,
           thread_parent_channel_id || null,
           form_id || null
         ]
@@ -107,14 +95,6 @@ router.patch('/:guildId/tickets', ensureAuth, ensureGuildPerms, async (req, res)
       if (log_channel_id !== undefined) {
         updates.push('log_channel_id = ?');
         values.push(log_channel_id);
-      }
-      if (auto_close_hours !== undefined) {
-        updates.push('auto_close_hours = ?');
-        values.push(auto_close_hours);
-      }
-      if (use_threads !== undefined) {
-        updates.push('use_threads = ?');
-        values.push(use_threads);
       }
       if (thread_parent_channel_id !== undefined) {
         updates.push('thread_parent_channel_id = ?');

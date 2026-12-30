@@ -1,13 +1,15 @@
 import {
-    ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
-    EmbedBuilder, PermissionFlagsBits,
+    ActionRowBuilder, EmbedBuilder, PermissionFlagsBits,
     ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder
 } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { storefrontClient } from '../../utils/fourthwall-api.js';
 import fourthwallScraper from '../../utils/scrapers/fourthwall-scraper.js';
 import shopTracker from '../../core/fourthwall-shop-tracker.js';
-import { sanitizeUserText, truncate, formatCurrency, EMBED_DEFAULT_COLOR, parseHexColor } from '../../core/fourthwall-helpers.js';
+import { sanitizeUserText, truncate, formatCurrency, money, EMBED_DEFAULT_COLOR } from '../../core/fourthwall-helpers.js';
+import { discountText, readEvent } from '../../core/fourthwall-events.js';
+import { isSuperAdmin } from '../../utils/constants.js';
+import { modalForm } from '../../core/modal-form.js';
 
 function requireManage(interaction) {
     if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
@@ -24,45 +26,15 @@ function mgr(interaction) {
 export async function handleSetup(interaction) {
     requireManage(interaction);
 
-    // Pre-fill from .env defaults so the bot owner doesn't have to retype their own creds.
-    // FW_DEFAULT_API_USERNAME / FW_DEFAULT_API_PASSWORD / FW_DEFAULT_STOREFRONT_TOKEN.
-    // Discord limits TextInput defaults to 4000 chars; our values are far shorter.
-    const defaultUser = process.env.FW_DEFAULT_API_USERNAME || '';
-    const defaultPass = process.env.FW_DEFAULT_API_PASSWORD || '';
-    const defaultStorefront = process.env.FW_DEFAULT_STOREFRONT_TOKEN || '';
-
-    const handleInput = new TextInputBuilder()
-        .setCustomId('handle').setLabel('Shop handle (URL slug)')
-        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)
-        .setPlaceholder('e.g. member-13');
-
-    const apiUserInput = new TextInputBuilder()
-        .setCustomId('api_user').setLabel('Platform API username')
-        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(255)
-        .setPlaceholder('fw_api_xxxxx@fourthwall.com');
-    if (defaultUser) apiUserInput.setValue(defaultUser);
-
-    const apiPassInput = new TextInputBuilder()
-        .setCustomId('api_pass').setLabel('Platform API password')
-        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(255);
-    if (defaultPass) apiPassInput.setValue(defaultPass);
-
-    const storefrontInput = new TextInputBuilder()
-        .setCustomId('storefront_token').setLabel('Storefront token (optional)')
-        .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(255)
-        .setPlaceholder('ptkn_...');
-    if (defaultStorefront) storefrontInput.setValue(defaultStorefront);
-
-    const modal = new ModalBuilder()
-        .setCustomId('fourthwall_setup_submit')
-        .setTitle('Connect Fourthwall Shop')
-        .addComponents(
-            new ActionRowBuilder().addComponents(handleInput),
-            new ActionRowBuilder().addComponents(apiUserInput),
-            new ActionRowBuilder().addComponents(apiPassInput),
-            new ActionRowBuilder().addComponents(storefrontInput)
-        );
-    await interaction.showModal(modal);
+    // The bot owner's own login from the environment, for the bot owner only: everybody who manages a server can open this form.
+    const own = (name) => (isSuperAdmin(interaction.user.id) && process.env[name]) || '';
+    const input = (id, label, help, { required = true, value = '' } = {}) => ({ id, label, help, required, value, max: 255 });
+    await interaction.showModal(modalForm('fourthwall_setup_submit', 'Connect your Fourthwall shop', [
+        input('api_user', 'API username', 'In Fourthwall under Settings, For developers, Open API.', { value: own('FW_DEFAULT_API_USERNAME') }),
+        input('api_pass', 'API password', 'It is shown with the API username.', { value: own('FW_DEFAULT_API_PASSWORD') }),
+        input('signing_secret', 'Webhook signing secret', 'On the same page, under Webhooks.'),
+        input('storefront_token', 'Storefront token (optional)', 'It begins with ptkn_.', { required: false, value: own('FW_DEFAULT_STOREFRONT_TOKEN') }),
+    ]));
 }
 
 export async function handleDisconnect(interaction) {
@@ -70,7 +42,7 @@ export async function handleDisconnect(interaction) {
     await interaction.deferReply({ ephemeral: true });
     const shop = interaction.options.getString('shop');
     const result = await mgr(interaction).disconnectShop({ guildId: interaction.guildId, shopHandle: shop });
-    await interaction.editReply(`Disconnected **${shop}**. Removed ${result.removed} webhooks, orphaned ${result.orphaned}.`);
+    await interaction.editReply(`Disconnected **${sanitizeUserText(result.shopName)}**. Its orders are no longer posted here.`);
 }
 
 export async function handleList(interaction) {
@@ -96,29 +68,19 @@ export async function handleResync(interaction) {
     const hours = interaction.options.getInteger('hours') || 24;
     const conn = await mgr(interaction).getConnection(interaction.guildId, shop);
     if (!conn) throw new Error(`No connection for shop ${shop}`);
+    // Posts again whatever Fourthwall has for these hours, also what is in the channel already: a way to catch up, not a routine.
     const platform = mgr(interaction).platformForConnection(conn);
-    const since = new Date(Date.now() - hours * 3600 * 1000).toISOString();
-    // Resync deliberately re-fires events that may already have been delivered via webhook.
-    // It is a recovery tool, not a normal flow — we accept duplicate Discord posts in exchange
-    // for guaranteeing that anything FW recorded in the window ends up in the channel.
-    let replayed = 0;
-    try {
-        const orders = await platform.listOrders({ since, limit: 25 });
-        for (const o of (orders.items || orders || [])) {
-            await mgr(interaction).handleEvent('ORDER_PLACED', o, conn);
-            replayed++;
-        }
-        const donations = await platform.listDonations({ since, limit: 25 });
-        for (const d of (donations.items || donations || [])) {
-            await mgr(interaction).handleEvent('ORDER_DONATION', d, conn);
-            replayed++;
-        }
-    } catch (err) {
-        logger.warn('[FW resync] partial', { err: err.message });
-    }
+    const since = new Date(Date.now() - hours * 3600 * 1000);
+    const orders = (await platform.listOrders({ since: since.toISOString(), size: 100 })).results || [];
+    const donations = (await platform.listDonations({ size: 100 })).results || [];
+    const events = [
+        ...orders.filter(o => o.status !== 'CANCELLED').map(o => ({ type: 'ORDER_PLACED', createdAt: o.createdAt, data: o })),
+        ...donations.filter(d => d.status === 'COMPLETED' && new Date(d.createdAt) > since).map(d => ({ type: 'DONATION', createdAt: d.createdAt, data: d })),
+    ].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    for (const e of events) await mgr(interaction).handleEvent(readEvent(e, interaction.guildId), conn);
     await interaction.editReply(
-        `Replayed ${replayed} events from the last ${hours}h. ` +
-        `Note: this may produce duplicate posts for events already delivered via webhook.`
+        `Went through ${events.length} orders and donations from the last ${hours} hours. ` +
+        'Those with a channel were posted, also when they had been posted before.'
     );
 }
 
@@ -131,7 +93,7 @@ export async function handleRoute(interaction) {
     const enabled = interaction.options.getBoolean('enabled') ?? true;
     const conn = await mgr(interaction).getConnection(interaction.guildId, shop);
     if (!conn) throw new Error(`No connection for shop ${shop}`);
-    await mgr(interaction).setRouting({ connectionId: conn.id, category, channelId: channel.id, enabled });
+    await mgr(interaction).setRouting({ guildId: interaction.guildId, connectionId: conn.id, category, channelId: channel.id, enabled });
     await interaction.editReply(`✓ ${category} for **${shop}** → <#${channel.id}> (${enabled ? 'enabled' : 'disabled'})`);
 }
 
@@ -181,7 +143,7 @@ async function resolveBrowseTarget(interaction, explicitInput) {
     // No explicit handle: fall back to first connected shop in this guild.
     const conns = await mgr(interaction).listConnections(interaction.guildId);
     const first = conns[0];
-    if (!first) throw new Error('Pass a shop handle (e.g. `member-13`) or a full URL.');
+    if (!first) throw new Error('Pass a shop handle (e.g. `maple-hollow-shop`) or a full URL.');
     const full = await mgr(interaction).getConnection(interaction.guildId, first.shop_handle);
     if (full?.storefront_token) return { mode: 'api', token: full.storefront_token, handle: first.shop_handle };
     return { mode: 'scrape', handle: first.shop_handle };
@@ -374,10 +336,9 @@ export async function handlePromotions(interaction) {
     }
     if (!conn) throw new Error('No connected shop. Pass a shop handle or run /fourthwall setup.');
     const platform = mgr(interaction).platformForConnection(conn);
-    const promos = await platform.listPromotions();
-    const list = (promos.items || promos || []).slice(0, 10);
-    const lines = list.map(p => `\`${p.code}\` — ${p.discount} · expires ${p.expiresAt ? `<t:${Math.floor(new Date(p.expiresAt).getTime()/1000)}:R>` : 'never'}`).join('\n');
-    const embed = new EmbedBuilder().setColor(EMBED_DEFAULT_COLOR).setTitle('Promotions').setDescription(lines || '_(none)_');
+    const promos = (await platform.listPromotions({ size: 10 })).results || [];
+    const lines = promos.map(p => `\`${p.code || p.codes?.[0]?.code || p.title}\` ${[discountText(p.discount), p.status].filter(Boolean).join(', ')}`).join('\n');
+    const embed = new EmbedBuilder().setColor(EMBED_DEFAULT_COLOR).setTitle('Promotions').setDescription(lines || 'No promotions.');
     await interaction.editReply({ embeds: [embed] });
 }
 
@@ -390,24 +351,23 @@ export async function handleStats(interaction) {
     if (!conn) throw new Error(`No connection for shop ${shop}`);
     const platform = mgr(interaction).platformForConnection(conn);
     const sinceDays = period === '7d' ? 7 : period === '30d' ? 30 : null;
-    const since = sinceDays ? new Date(Date.now() - sinceDays * 86400_000).toISOString() : undefined;
+    const since = sinceDays ? new Date(Date.now() - sinceDays * 86400_000) : null;
 
-    const orders = await platform.listOrders({ since, limit: 25 }).catch(() => ({ items: [] }));
-    const donations = await platform.listDonations({ since, limit: 25 }).catch(() => ({ items: [] }));
-    const members = await platform.listMembers({ limit: 25 }).catch(() => ({ items: [] }));
-
-    const orderItems = orders.items || orders || [];
-    const donationItems = donations.items || donations || [];
-    const memberItems = members.items || members || [];
-    const revenue = orderItems.reduce((acc, o) => acc + (o.total || 0), 0);
+    // Fourthwall gives 100 at a time with the total beside it; what is added up is the 100 it gave.
+    const orders = await platform.listOrders({ since: since?.toISOString(), size: 100 });
+    const donations = ((await platform.listDonations({ size: 100 })).results || []).filter(d => d.status === 'COMPLETED' && (!since || new Date(d.createdAt) > since));
+    const members = await platform.listMembers({ size: 1 });
+    const list = (orders.results || []).filter(o => o.status !== 'CANCELLED');
+    const sum = items => money({ value: items.reduce((n, i) => n + (Number(i.amounts?.total?.value) || 0), 0), currency: items[0]?.amounts?.total?.currency || 'USD' });
+    const total = Number(orders.total ?? list.length);
 
     const embed = new EmbedBuilder().setColor(EMBED_DEFAULT_COLOR)
-        .setTitle(`Stats — ${shop} (${period})`)
+        .setTitle(`${conn.shop_name || shop}: ${sinceDays ? `last ${sinceDays} days` : 'all time'}`)
         .addFields(
-            { name: 'Orders', value: String(orderItems.length), inline: true },
-            { name: 'Revenue', value: formatCurrency(revenue, orderItems[0]?.currency || 'USD'), inline: true },
-            { name: 'Donations', value: String(donationItems.length), inline: true },
-            { name: 'Members (recent)', value: String(memberItems.length), inline: true }
+            { name: 'Orders', value: String(total), inline: true },
+            { name: total > 100 ? 'Revenue of 100 orders' : 'Revenue', value: sum(list), inline: true },
+            { name: 'Donations', value: donations.length ? `${donations.length} (${sum(donations)})` : '0', inline: true },
+            { name: 'Members', value: String(members.total ?? 0), inline: true }
         );
     await interaction.editReply({ embeds: [embed] });
 }
@@ -421,41 +381,17 @@ export async function handleRecent(interaction) {
     const conn = await mgr(interaction).getConnection(interaction.guildId, shop);
     if (!conn) throw new Error(`No connection for shop ${shop}`);
     const platform = mgr(interaction).platformForConnection(conn);
-    let items = [];
-    if (kind === 'orders') {
-        const r = await platform.listOrders({ limit });
-        items = (r.items || r || []).map(o => `• ${o.orderNumber || o.id} — ${formatCurrency(o.total || 0, o.currency)}`);
-    } else if (kind === 'donations') {
-        const r = await platform.listDonations({ limit });
-        items = (r.items || r || []).map(d => `• ${formatCurrency(d.amount || 0, d.currency)} — ${sanitizeUserText(d.customerName || 'anon')}`);
-    } else {
-        const r = await platform.listMembers({ limit });
-        items = (r.items || r || []).map(m => `• ${sanitizeUserText(m.customerName || m.email || '?')} — ${sanitizeUserText(m.tierName || '?')}`);
-    }
+    const from = { orders: 'listOrders', donations: 'listDonations', members: 'listMembers' }[kind];
+    const line = {
+        orders: o => `- ${o.friendlyId || o.id}: ${money(o.amounts?.total) || 'no amount'}`,
+        donations: d => `- ${money(d.amounts?.total) || 'no amount'} from ${sanitizeUserText(d.username || 'somebody')}`,
+        members: x => `- ${sanitizeUserText(x.nickname || 'somebody')}: ${money(x.subscription?.variant?.amount) || 'no membership now'}`,
+    }[kind];
+    const items = ((await platform[from]({ size: limit })).results || []).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(line);
     const embed = new EmbedBuilder().setColor(EMBED_DEFAULT_COLOR)
-        .setTitle(`Recent ${kind} — ${shop}`)
-        .setDescription(items.join('\n') || '_(none)_');
+        .setTitle(`${conn.shop_name || shop}: recent ${kind}`)
+        .setDescription(truncate(items.join('\n'), 4000) || `No ${kind} yet.`);
     await interaction.editReply({ embeds: [embed] });
-}
-
-export async function handleGiveaway(interaction, sub) {
-    requireManage(interaction);
-    await interaction.deferReply({ ephemeral: true });
-    const shop = interaction.options.getString('shop');
-    const conn = await mgr(interaction).getConnection(interaction.guildId, shop);
-    if (!conn) throw new Error(`No connection for shop ${shop}`);
-    const platform = mgr(interaction).platformForConnection(conn);
-
-    if (sub === 'draw') {
-        const id = interaction.options.getString('id');
-        const result = await platform.triggerGiveawayDraw(id);
-        await interaction.editReply(`Drew giveaway **${id}** — winner: ${sanitizeUserText(result.winner || '?')}`);
-    } else if (sub === 'list') {
-        const r = await platform.listGiveaways();
-        const items = (r.items || r || []).slice(0, 10).map(g => `• ${g.id} — ${sanitizeUserText(g.prize || '?')}`);
-        const embed = new EmbedBuilder().setColor(EMBED_DEFAULT_COLOR).setTitle(`Giveaways — ${shop}`).setDescription(items.join('\n') || '_(none)_');
-        await interaction.editReply({ embeds: [embed] });
-    }
 }
 
 // ─── Public shop tracking (no API key needed — works on any FW shop) ────────

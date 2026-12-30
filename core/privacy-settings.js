@@ -118,4 +118,9 @@ export function leaderboardOptOutClause(column = 'user_id') {
     return `${column} NOT IN (SELECT user_id FROM user_privacy_settings WHERE opt_out_leaderboards = 1)`;
 }
 
-export default { isMessageLoggingOptedOut, getPrivacySettings, setPrivacySettings, leaderboardOptOutClause };
+/** The same for a page or a picture that names members by how much they write: also without who turned message logging off. */
+export function mayBeNamedClause(column = 'user_id') {
+    return `${column} NOT IN (SELECT user_id FROM user_privacy_settings WHERE opt_out_message_logging = 1 OR opt_out_leaderboards = 1)`;
+}
+
+export default { isMessageLoggingOptedOut, getPrivacySettings, setPrivacySettings, leaderboardOptOutClause, mayBeNamedClause };

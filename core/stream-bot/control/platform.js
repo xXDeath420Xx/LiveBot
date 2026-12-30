@@ -3,7 +3,7 @@
  *
  *   createTwitchControl({ helix })   every call goes through helix.call (the Stream bot grant, refreshed before use; the
  *                                    broadcaster acts on their own channel, so moderator_id is the grant's own user)
- *   createKickControl({ resolveChannel?, fetchImpl? })   the Kick channel bot sign-in (Kick Defender), as kick-api.js
+ *   createKickControl({ resolveChannel?, fetchImpl? })   the Kick channel bot sign-in, as kick-api.js
  *   friendlyError(err)               { status, detail }: a missing scope says "Reconnect Twitch to enable"
  *
  * Scopes (core/stream-bot/scopes.js, added 2026-11-20 for wave 2 group A):

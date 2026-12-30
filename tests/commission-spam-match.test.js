@@ -7,7 +7,7 @@ import {
 const hit = (s, opts) => matchCommissionAd(s, opts);
 const caught = (s, opts) => hit(s, opts) !== null;
 
-// ── the message that started this: guild 1000000000041540936, 2026-08-03 04:34 UTC ──────────────
+// ── the message that started this: guild 1000000000000200030, 2026-08-03 04:34 UTC ──────────────
 // Substring matching had `hmu for prices` and still let this through, because "more" sits between
 // "for" and the ask. This is the regression test for the whole rewrite.
 const ESCAPED = '***Custom Animated Emotes Done 🪻 \nHMU for more Details and Pricing!! 💜  ***';
@@ -142,7 +142,7 @@ test('empty and non-string content is safe', () => {
   assert.equal(hit('🎨🎨🎨'), null);
 });
 
-// ── the second bypass: guild 100000000017126262, message 1000000000044444048 ─────────────────────
+// ── the second bypass: guild 100000000000020004, message 1543121334450520076 ─────────────────────
 // The first rewrite tolerated filler AFTER the preposition ("hmu for more details and pricing") but
 // still demanded that the preposition follow the contact word immediately. One adverb defeated it:
 // "DM me for details" was caught, "DM me NOW for details" was not. Same advertiser, same server,
@@ -202,7 +202,7 @@ test('a discount is a price signal', () => {
   assert.ok(hasCommerceSignal('30% off this week'));
 });
 
-// ── the third bypass: guild 1000000000041540936, 2026-12-28 ─────────────────────────────────────
+// ── the third bypass: guild 1000000000000200030, 2026-12-28 ─────────────────────────────────────
 // Same advertiser as an ad the filter removed a week earlier. No "dm", no ask: "reach me out and get
 // your Model", and the product had three words between "custom" and "model", so nothing corroborated.
 const REACH_OUT_BYPASS = '**Custom Live 2d Vtube Model Ready For Stream **\n*Are you looking for live 2d Vtube '

@@ -6,8 +6,9 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { guildChannel, channelIn } from '../../../../utils/guild-channel.js';
 import socketService from '../../../services/SocketService.js';
-import { refreshPanelMessage, panelCapacity } from '../../../../core/reaction-role-manager.js';
+import { refreshPanelMessage, panelCapacity, deleteStoredPanel } from '../../../../core/reaction-role-manager.js';
 import {
     applyTimezonePreset, presetStatus, dbStore as tzPresetStore,
     ZONE_CATALOGUE, DEFAULT_ZONES, MAX_PRESET_ZONES, describeZone,
@@ -15,6 +16,8 @@ import {
 import { parseMappingList, capacityFor, MAX_LABEL_LENGTH } from '../../../../core/reaction-role-bulk.js';
 import { preparePanelSave, isPanelColumnsUnknown } from '../../../../core/reaction-role-embed.js';
 import { scheduleOnboardingSync, syncGuildOnboarding } from '../../../../core/onboarding-sync.js';
+import { refuseNewRewards, refuseReward } from '../../../../core/reward-roles.js';
+import { refusePanel } from '../../../services/given-roles.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -43,6 +46,8 @@ router.post('/panels/:panelId/onboarding', async (req, res) => {
     const guildId = guildOf(req);
     const on = req.body?.on === true || req.body?.on === 1 || req.body?.on === '1';
     try {
+        const no = on ? await refusePanel(req, req.params.panelId) : null;   // everybody who joins can take its roles then
+        if (no) return res.status(400).json({ error: no });
         const [r] = await pool.execute('UPDATE reaction_role_panels SET onboarding_sync = ? WHERE id = ? AND guild_id = ?', [on ? 1 : 0, req.params.panelId, guildId]);
         if (!r.affectedRows) return res.status(404).json({ error: 'Panel not found' });
         const result = await syncGuildOnboarding(guildId);
@@ -162,6 +167,10 @@ router.post('/panels', async (req, res) => {
             }
         }
 
+        // Members take these roles themselves: only ones this person could give by hand (core/reward-roles.js).
+        const no = await refuseNewRewards(guild, req.user.id, { panel: cleanMappings.map(m => m.role_id) });
+        if (no) return res.status(400).json({ error: no });
+
         // Links are http(s) only (anything else is saved empty). Author, title link, footer and "list
         // the roles" (migration 515) are written only when they differ from the defaults, so a plain
         // panel inserts exactly the row it always did, and never into columns this database lacks.
@@ -238,6 +247,13 @@ router.put('/panels/:panelId', async (req, res) => {
         const [[before]] = await pool.execute(
             'SELECT channel_id, message_id FROM reaction_role_panels WHERE id = ? AND guild_id = ?', [panelId, guildId]);
         if (!before) return res.status(404).json({ error: 'Panel not found' });
+        // In another channel other people see the panel, so then all its roles are asked about as if they were new. This comes before
+        // anything is changed: moving it takes the old message down.
+        const moving = !!channel_id && channel_id !== before.channel_id;
+        const [held] = moving || Array.isArray(mappings) ? await pool.execute('SELECT role_id, min_level FROM reaction_role_mappings WHERE panel_id = ?', [panelId]) : [[]];
+        const no = await refuseNewRewards(req.guildObject, req.user.id,
+            { panel: (Array.isArray(mappings) ? mappings : held).map(m => m?.role_id) }, { panel: held.map(m => m.role_id) }, { anew: moving });
+        if (no) return res.status(400).json({ error: no });
 
         // Checked before anything is changed (the move below deletes a message), so a refused save
         // leaves the panel exactly as it was. Links are http(s) only; anything else is saved empty
@@ -245,14 +261,17 @@ router.put('/panels/:panelId', async (req, res) => {
         const { images, embed: embedWritable, ignored, unsupported } = await preparePanelSave(pool, req.body);
         if (unsupported.length) logger.warn(`[API Reaction Roles Panels PUT] Migration 515 not applied; not saved: ${unsupported.join(', ')}`, { guildId, panelId });
 
+        if (moving && !(await guildChannel(req.guildObject, channel_id))) {
+            return res.status(400).json({ error: 'That channel is not in this server.' });
+        }
+
         // Moving a posted panel to another channel: the old message has to go, or it stays live
         // in the old channel handing out roles from a panel that no longer exists there.
-        let movedChannel = false;
-        if (channel_id && channel_id !== before.channel_id) {
-            movedChannel = true;
+        const movedChannel = moving;
+        if (moving) {
             if (before.message_id && before.message_id !== 'PENDING') {
                 try {
-                    const oldChannel = await req.botClient?.channels.fetch(before.channel_id).catch(() => null);
+                    const oldChannel = await channelIn(req.botClient, guildId, before.channel_id);
                     const oldMessage = oldChannel ? await oldChannel.messages.fetch(before.message_id).catch(() => null) : null;
                     if (oldMessage) await oldMessage.delete().catch(() => {});
                 } catch { /* old message may already be gone */ }
@@ -291,18 +310,20 @@ router.put('/panels/:panelId', async (req, res) => {
         }
 
         if (mappings && Array.isArray(mappings)) {
+            const levels = new Map(held.map(m => [String(m.role_id), m.min_level]));   // the level a role needs is not on this form: it stays
             await pool.execute('DELETE FROM reaction_role_mappings WHERE panel_id = ?', [panelId]);
             for (const mapping of mappings) {
                 await pool.execute(`
                     INSERT INTO reaction_role_mappings
-                        (panel_id, role_id, emoji_id, label, button_style)
-                    VALUES (?, ?, ?, ?, ?)
+                        (panel_id, role_id, emoji_id, label, button_style, min_level)
+                    VALUES (?, ?, ?, ?, ?, ?)
                 `, [
                     panelId,
                     mapping.role_id,
                     mapping.emoji_id || mapping.emoji || null,
                     mapping.label || null,
-                    mapping.button_style || mapping.style || 'primary'
+                    mapping.button_style || mapping.style || 'primary',
+                    levels.get(String(mapping.role_id)) ?? null
                 ]);
             }
         }
@@ -334,68 +355,12 @@ router.put('/panels/:panelId', async (req, res) => {
 router.delete('/panels/:panelId', async (req, res) => {
     try {
         const { guildId, panelId } = req.params;
-
-        // Delete mappings first
-        await pool.execute(
-            'DELETE FROM reaction_role_mappings WHERE panel_id = ?',
-            [panelId]
-        );
-
-        // Delete panel
-        await pool.execute(
-            'DELETE FROM reaction_role_panels WHERE id = ? AND guild_id = ?',
-            [panelId, guildId]
-        );
+        if (!(await deleteStoredPanel({ guildId, panelId, botClient: req.botClient }))) return res.status(404).json({ error: 'Panel not found' });
 
         res.json({ success: true, message: 'Panel deleted' });
     } catch (error) {
         logger.error('[API Reaction Roles Panels DELETE] Error:', error);
         res.status(500).json({ error: 'Failed to delete panel' });
-    }
-});
-
-/**
- * POST /api/guilds/:guildId/reaction-roles/panels/:panelId/deploy
- * Deploy a panel to Discord
- */
-router.post('/panels/:panelId/deploy', async (req, res) => {
-    try {
-        const { guildId, panelId } = req.params;
-        const guild = req.guildObject;
-
-        // Get panel data
-        const [panels] = await pool.execute(
-            'SELECT * FROM reaction_role_panels WHERE id = ? AND guild_id = ?',
-            [panelId, guildId]
-        );
-
-        if (panels.length === 0) {
-            return res.status(404).json({ error: 'Panel not found' });
-        }
-
-        const panel = panels[0];
-        const channel = guild.channels.cache.get(panel.channel_id);
-
-        if (!channel) {
-            return res.status(400).json({ error: 'Channel not found' });
-        }
-
-        // Get mappings
-        const [mappings] = await pool.execute(
-            'SELECT * FROM reaction_role_mappings WHERE panel_id = ?',
-            [panelId]
-        );
-
-        // This would normally call the reaction role manager to deploy
-        // For now, just return success
-        res.json({
-            success: true,
-            message: 'Panel deployment initiated',
-            note: 'The panel will be sent to the channel by the bot'
-        });
-    } catch (error) {
-        logger.error('[API Reaction Roles Deploy POST] Error:', error);
-        res.status(500).json({ error: 'Failed to deploy panel' });
     }
 });
 
@@ -475,6 +440,9 @@ router.post('/panels/:panelId/mappings', async (req, res) => {
             return res.status(400).json({ error: `This panel is full — Discord allows ${capacity} roles on a ${interactionType.replace('_', ' ')} panel.` });
         }
 
+        const no = await refuseReward(req.guildObject, req.user.id, String(role_id));   // members take it themselves
+        if (no) return res.status(400).json({ error: no });
+
         await pool.execute(
             'INSERT INTO reaction_role_mappings (panel_id, role_id, emoji_id, label, button_style) VALUES (?, ?, ?, ?, ?)',
             [panel.id, String(role_id), emoji_id || null, label || null,
@@ -516,11 +484,18 @@ router.post('/panels/:panelId/mappings/bulk', async (req, res) => {
         const guildRoles = [...(req.guildObject?.roles?.cache?.values() ?? [])]
             .filter(r => !r.managed && r.id !== req.params.guildId);
 
-        const { entries, errors } = parseMappingList(text, {
+        const { entries: parsed, errors } = parseMappingList(text, {
             guildRoles,
             interactionType,
             existingRoleIds: new Set(mappings.map(m => m.role_id)),
         });
+        // Members take these roles themselves: only ones this person could give by hand (core/reward-roles.js), line by line.
+        const entries = [];
+        for (const entry of parsed) {
+            const no = await refuseReward(req.guildObject, req.user.id, entry.role_id);
+            if (no) errors.push({ line: entry.line, text: entry.role_name, error: no });
+            else entries.push(entry);
+        }
 
         // Capacity is a panel-wide limit, so it's checked against what's already there.
         const capacity = panelCapacity(panel);
@@ -589,7 +564,7 @@ router.delete('/panels/:panelId/mappings/:mappingId', async (req, res) => {
         // Reaction panels: pull the bot's own reaction so the emoji stops inviting clicks.
         if ((panel.interaction_type || 'reaction') === 'reaction' && target.emoji_id && panel.message_id) {
             try {
-                const channel = await req.botClient?.channels.fetch(panel.channel_id).catch(() => null);
+                const channel = await channelIn(req.botClient, req.params.guildId, panel.channel_id);
                 const message = channel ? await channel.messages.fetch(panel.message_id).catch(() => null) : null;
                 const reaction = message?.reactions.cache.find(r => r.emoji.name === target.emoji_id || r.emoji.id === target.emoji_id);
                 if (reaction) await reaction.remove().catch(() => reaction.users.remove(req.botClient.user.id));
@@ -642,7 +617,7 @@ async function runPreset(req, res, { zones, channelId, placeAll = false }) {
     if (channelId && !guild.channels.cache.get(String(channelId))?.isTextBased?.()) {
         return res.status(400).json({ error: 'That channel no longer exists, or I cannot see it.' });
     }
-    const result = await applyTimezonePreset({ guild, channelId: channelId ? String(channelId) : undefined, zones, botClient: req.botClient, placeAll });
+    const result = await applyTimezonePreset({ guild, userId: req.user.id, channelId: channelId ? String(channelId) : undefined, zones, botClient: req.botClient, placeAll });
     if (!result.ok) return res.status(400).json({ error: result.errors.join(' '), errors: result.errors });
     socketService?.emitToGuild?.(req.params.guildId, 'reaction-roles:changed', { panelId: result.panelId });
     res.json({ success: true, result, status: await presetStatus(guild) });

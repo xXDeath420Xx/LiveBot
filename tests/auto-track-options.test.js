@@ -54,15 +54,15 @@ test('the Streamer role: given by default, never when the mapping turns it off',
     assert.equal(rules.findStreamerRole([{ id: 'x', name: 'streamer', managed: false }]), null, 'case-sensitive, as before');
     assert.equal(rules.shouldGrantStreamerRole({}, role, false), true, 'no column = today: give it');
     assert.equal(rules.shouldGrantStreamerRole({ grant_streamer_role: 1 }, role, false), true);
-    assert.equal(rules.shouldGrantStreamerRole({ grant_streamer_role: 0 }, role, false), false, 'TMC: the role is self-assign');
+    assert.equal(rules.shouldGrantStreamerRole({ grant_streamer_role: 0 }, role, false), false, 'MAPLE: the role is self-assign');
     assert.equal(rules.shouldGrantStreamerRole({ grant_streamer_role: 1 }, role, true), false, 'already has it');
     assert.equal(rules.shouldGrantStreamerRole({ grant_streamer_role: 1 }, null, false), false, 'no such role');
 });
 
 test('the Streamer role is never a separator, a live role, a "Non Streamer" or a ping role', () => {
-    // Real names from servers that use auto-track (2026-12-22). JLD gave its "<--Streamer Roles-->" divider to a member.
+    // Real names from servers that use auto-track (2026-12-22). One server gave its "<--Streamer Roles-->" divider to a member.
     const pick = (...names) => rules.findStreamerRole(names.map((name, i) => ({ id: String(i), name, managed: false })))?.name ?? null;
-    assert.equal(pick('<--Streamer Roles-->'), null, 'JLD divider');
+    assert.equal(pick('<--Streamer Roles-->'), null, 'a divider');
     assert.equal(pick('✴ ⊶▬▬⊶▬Streamer Roles▬⊷▬▬⊷ ✴', '🔴Twitch Streamer'), '🔴Twitch Streamer', 'Stab Crazies: divider listed first');
     assert.equal(pick('Non Streamer', 'Streamer'), 'Streamer', 'never the opposite role');
     assert.equal(pick('StreamerAnnouncement'), null, 'a ping role');

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
 import { GUIDES, AREAS, getGuide, guideImage, inline, linksIn, imagesIn } from '../dashboard/content/guides/index.js';
+import { CHANNEL_MENU } from '../core/site-places.js';
 
 /*
  * The how-to guides (/docs/guides, dashboard/content/guides/, views/docs-guides.ejs), the docs overview
@@ -173,10 +174,14 @@ for (const dir of fs.readdirSync(path.join(root, 'commands'))) {
     }
 }
 
+// The pages about your channels share one route for several addresses; tests/site-places.test.js holds this list against the menus.
+const channelPages = new Set(CHANNEL_MENU.flatMap((s) => s.pages.map((p) => p.href)));
+
 function resolves(href) {
     const [p, hash] = href.split('#');
     const pathname = p.split('?')[0];
     if (pathname === '/commands' && hash) return commandNames.has(decodeURIComponent(hash));
+    if (channelPages.has(pathname)) return true;
     if (/^\/docs\/guides\/[^/]+$/.test(pathname)) return !!getGuide(pathname.split('/').pop());
     if (fs.existsSync(path.join(pub, pathname)) && fs.statSync(path.join(pub, pathname)).isFile()) return true;
     const q = (s) => `['"\`]${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`;

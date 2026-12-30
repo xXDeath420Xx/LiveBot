@@ -7,16 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { renameSubscriptionAccount } from '../utils/platforms/resolve-identity.js';
 
 /*
- * Streamers page: change a streamer's username after they renamed on the platform (2026-12-11, Member72's TikTok
- * member34 → member20). The shared streamers row is renamed only when the new name is the same platform account
+ * Streamers page: change a streamer's username after they renamed on the platform (2026-12-11, Maple's TikTok
+ * laurelmaple → mapletide18). The shared streamers row is renamed only when the new name is the same platform account
  * (same user id); anything else is refused so one server cannot repoint another's alerts. Fake pool and resolver: nothing
  * reaches the database or a platform.
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 
-const GUILD = '1000000000090693544';
-function fakePool({ row = { streamer_id: 7862, platform: 'tiktok', username: 'member34', platform_user_id: '6814232146389025798' }, taken = null } = {}) {
+const GUILD = '1000000000000200250';
+function fakePool({ row = { streamer_id: 7862, platform: 'tiktok', username: 'laurelmaple', platform_user_id: '6814232146389025798' }, taken = null } = {}) {
     const calls = [];
     return {
         calls,
@@ -30,15 +30,15 @@ function fakePool({ row = { streamer_id: 7862, platform: 'tiktok', username: 'me
     };
 }
 const resolver = (map) => async (platform, name) => map[`${platform}:${name.toLowerCase()}`] || null;
-const Member73 = { 'tiktok:member20': { platformUserId: '6814232146389025798', canonicalUsername: 'member20', profileImageUrl: 'https://p.example/a.jpg' } };
+const MAPLE = { 'tiktok:mapletide18': { platformUserId: '6814232146389025798', canonicalUsername: 'mapletide18', profileImageUrl: 'https://p.example/a.jpg' } };
 
 test('the same account under a new name: the shared row is renamed (guarded by its id) and the server is told', async () => {
     const pool = fakePool();
-    const r = await renameSubscriptionAccount(pool, { guildId: GUILD, subscriptionId: 55, username: ' @member20 ', resolve: resolver(Member73) });
-    assert.deepEqual(r, { ok: true, platform: 'tiktok', from: 'member34', to: 'member20' });
+    const r = await renameSubscriptionAccount(pool, { guildId: GUILD, subscriptionId: 55, username: ' @mapletide18 ', resolve: resolver(MAPLE) });
+    assert.deepEqual(r, { ok: true, platform: 'tiktok', from: 'laurelmaple', to: 'mapletide18' });
     const upd = pool.calls.find((c) => /^\s*UPDATE streamers/.test(c.sql));
     assert.ok(upd, 'renamed');
-    assert.deepEqual(upd.params, ['member20', 'https://p.example/a.jpg', 'member20', 7862, '6814232146389025798']);
+    assert.deepEqual(upd.params, ['mapletide18', 'https://p.example/a.jpg', 'mapletide18', 7862, '6814232146389025798']);
     assert.match(upd.sql, /WHERE streamer_id = \? AND platform_user_id = \?/);
 });
 
@@ -47,9 +47,9 @@ test('refused: a different account, no such account, another server\'s announcem
     const cases = [
         [{ username: 'someoneelse', resolve: resolver(other) }, 409, 'different_account', /different TikTok account/],
         [{ username: 'nobodyhere', resolve: resolver({}) }, 404, 'no_account', /no TikTok account called nobodyhere/],
-        [{ username: 'member20', resolve: resolver(Member73), guildId: '900000000000000001' }, 404, 'not_found', /not in this server/],
-        [{ username: 'bad name!', resolve: resolver(Member73) }, 400, 'bad_name', /letters, numbers/],
-        [{ username: '', resolve: resolver(Member73) }, 400, 'bad_name', /new username/],
+        [{ username: 'mapletide18', resolve: resolver(MAPLE), guildId: '900000000000000001' }, 404, 'not_found', /not in this server/],
+        [{ username: 'bad name!', resolve: resolver(MAPLE) }, 400, 'bad_name', /letters, numbers/],
+        [{ username: '', resolve: resolver(MAPLE) }, 400, 'bad_name', /new username/],
     ];
     for (const [args, status, code, re] of cases) {
         const pool = fakePool();
@@ -61,7 +61,7 @@ test('refused: a different account, no such account, another server\'s announcem
         assert.ok(!pool.calls.some((c) => /^\s*UPDATE/.test(c.sql)), `${code}: nothing written`);
     }
     const taken = fakePool({ taken: { streamer_id: 9000 } });
-    const t = await renameSubscriptionAccount(taken, { guildId: GUILD, subscriptionId: 55, username: 'member20', resolve: resolver(Member73) });
+    const t = await renameSubscriptionAccount(taken, { guildId: GUILD, subscriptionId: 55, username: 'mapletide18', resolve: resolver(MAPLE) });
     assert.equal(t.code, 'name_taken');
     assert.ok(!taken.calls.some((c) => /^\s*UPDATE/.test(c.sql)));
 });
@@ -71,10 +71,10 @@ test('no stable id to compare (YouTube, a temp_ placeholder) is never treated as
     const ytName = { 'youtube:ucxyz': { platformUserId: 'UCxyz', canonicalUsername: 'UCxyz' } };
     assert.equal((await renameSubscriptionAccount(yt, { guildId: GUILD, subscriptionId: 55, username: 'UCxyz', resolve: resolver(ytName) })).code, 'different_account');
     const temp = fakePool({ row: { streamer_id: 2, platform: 'tiktok', username: 'old', platform_user_id: 'temp_old' } });
-    assert.equal((await renameSubscriptionAccount(temp, { guildId: GUILD, subscriptionId: 55, username: 'member20', resolve: resolver(Member73) })).code, 'different_account');
+    assert.equal((await renameSubscriptionAccount(temp, { guildId: GUILD, subscriptionId: 55, username: 'mapletide18', resolve: resolver(MAPLE) })).code, 'different_account');
     const same = fakePool();
-    const r = await renameSubscriptionAccount(same, { guildId: GUILD, subscriptionId: 55, username: 'member34', resolve: async () => { throw new Error('not called'); } });
-    assert.deepEqual(r, { ok: true, unchanged: true, platform: 'tiktok', from: 'member34', to: 'member34' });
+    const r = await renameSubscriptionAccount(same, { guildId: GUILD, subscriptionId: 55, username: 'Laurelmaple', resolve: async () => { throw new Error('not called'); } });
+    assert.deepEqual(r, { ok: true, unchanged: true, platform: 'tiktok', from: 'laurelmaple', to: 'laurelmaple' });
 });
 
 test('wired: the API route, and the edit dialog\'s Change button, form and request', () => {

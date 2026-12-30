@@ -3,6 +3,8 @@ import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import SteamAPIService from '../../../utils/services/steam-api.js';
 import { triggerManualSteamWatchCheck } from '../../../jobs/steam-watch-scheduler.js';
+import { WATCH_TYPES, needsGame, addWatcher, removeWatcher, listWatchers, withoutPrice } from '../../../core/steam-watchers.js';
+import { refusePingBy, refusePostBy } from '../../../core/staff-rights.js';
 
 const steamAPI = new SteamAPIService();
 
@@ -38,92 +40,46 @@ async function handleWatch(interaction) {
     const watcherType = interaction.options.getString('type');
     const channel = interaction.options.getChannel('channel');
     const mentionRole = interaction.options.getRole('mention-role');
-    let appId = appQuery;
+    const no = await refusePostBy(interaction, channel) || (mentionRole && await refusePingBy(interaction, mentionRole));
+    if (no) return interaction.editReply({ content: no });
 
     try {
-        let appName = null;
-        if (!['free_promotions', 'valve_news'].includes(watcherType)) {
-            if (!/^\d+$/.test(appQuery)) {
-                const searchResults = await steamAPI.searchApps(appQuery, 5);
-
-                if (searchResults.length === 0) {
-                    return interaction.editReply({
-                        content: `❌ No Steam apps found matching "${appQuery}". Try searching with a more specific name or use the App ID.`
-                    });
-                }
-
-                if (searchResults.length > 1) {
-                    const resultsList = searchResults
-                        .map((app, index) => `${index + 1}. **${app.name}** (ID: ${app.app_id})`)
-                        .join('\n');
-
-                    return interaction.editReply({
-                        content: `❓ Multiple apps found for "${appQuery}". Please use the App ID for the one you want:\n\n${resultsList}\n\nExample: \`/media steam watch app:${searchResults[0].app_id}\``
-                    });
-                }
-
-                appId = searchResults[0].app_id.toString();
-                logger.info(`[Steam Watch] Resolved "${appQuery}" to app ID ${appId} (${searchResults[0].name})`);
-            }
-
-            const appDetails = await steamAPI.getAppDetails(appId);
-            if (!appDetails) {
-                return interaction.editReply({
-                    content: `❌ Could not find Steam app "${appQuery}". Please verify the App ID is correct.`
-                });
-            }
-            appName = appDetails.name;
-        } else {
-            appName = watcherType === 'free_promotions' ? 'Free Promotions' : 'Valve News';
+        const added = await addWatcher(interaction.guild.id, {
+            type: watcherType, game: appQuery, channelId: channel.id, roleIds: mentionRole ? [mentionRole.id] : []
+        }, { api: steamAPI });
+        if (added.games) {
+            const resultsList = added.games.map((app, index) => `${index + 1}. **${app.name}** (ID: ${app.id})`).join('\n');
+            return interaction.editReply({
+                content: `❓ Multiple apps found for "${appQuery}". Please use the App ID for the one you want:\n\n${resultsList}\n\nExample: \`/media steam watch app:${added.games[0].id}\``
+            });
         }
-
-        const [[existing]] = await pool.execute(
-            'SELECT id FROM steam_watchers WHERE guild_id = ? AND discord_channel_id = ? AND watcher_type = ? AND steam_id = ?',
-            [interaction.guild.id, channel.id, watcherType, appId]
-        );
-
-        if (existing) {
+        if (added.twice) {
             return interaction.editReply({
                 content: `❌ A watcher already exists for this app/type combination in ${channel}.\n\nUse \`/media steam watchers\` to see all watchers or \`/media steam unwatch\` to remove it.`
             });
         }
+        if (!added.ok) return interaction.editReply({ content: `❌ ${added.error}` });
 
-        const mentionRoles = mentionRole ? JSON.stringify([mentionRole.id]) : null;
-
-        await pool.execute(
-            `INSERT INTO steam_watchers (
-          guild_id, discord_channel_id, watcher_type, steam_id, steam_name,
-          mention_role_ids, check_interval_minutes, is_enabled
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)`,
-            [interaction.guild.id, channel.id, watcherType, appId, appName, mentionRoles, 30]
-        );
-
-        const typeNames = {
-            'app_news': 'News Updates',
-            'app_price': 'Price Changes',
-            'app_workshop': 'Workshop Items',
-            'free_promotions': 'Free Promotions',
-            'valve_news': 'Valve News'
-        };
-
+        const { watcher } = added;
         const embed = new EmbedBuilder()
             .setColor('#1B2838')
             .setTitle('✅ Steam Watcher Added')
-            .setDescription(`Now watching **${appName}** for ${typeNames[watcherType]}`)
+            .setDescription(`Now watching **${watcher.steam_name}** for ${WATCH_TYPES[watcherType]}`)
             .addFields(
                 { name: 'Channel', value: `${channel}`, inline: true },
-                { name: 'Type', value: typeNames[watcherType], inline: true },
-                { name: 'App ID', value: appId, inline: true }
+                { name: 'Type', value: WATCH_TYPES[watcherType], inline: true },
+                ...(needsGame(watcherType) ? [{ name: 'App ID', value: String(watcher.steam_id), inline: true }] : [])
             )
             .setFooter({ text: 'Checks will start within 5 minutes. Use /media steam check for immediate check.' })
             .setTimestamp();
+
+        if (added.note) embed.addFields({ name: 'No price', value: added.note, inline: false });
 
         if (mentionRole) {
             embed.addFields({ name: 'Mentions', value: `${mentionRole}`, inline: false });
         }
 
         await interaction.editReply({ embeds: [embed] });
-        logger.info(`[Steam] Watcher created: ${watcherType}:${appId} in guild ${interaction.guild.id}`);
 
     } catch (error) {
         logger.error('[Steam Watch] Error:', { error: error.message, stack: error.stack });
@@ -137,10 +93,7 @@ async function handleUnwatch(interaction) {
     const watcherId = interaction.options.getInteger('watcher-id');
 
     try {
-        const [[watcher]] = await pool.execute(
-            'SELECT * FROM steam_watchers WHERE id = ? AND guild_id = ?',
-            [watcherId, interaction.guild.id]
-        );
+        const watcher = await removeWatcher(interaction.guild.id, watcherId);
 
         if (!watcher) {
             return interaction.editReply({
@@ -148,13 +101,9 @@ async function handleUnwatch(interaction) {
             });
         }
 
-        await pool.execute('DELETE FROM steam_watchers WHERE id = ?', [watcherId]);
-
         await interaction.editReply({
             content: `✅ Removed watcher for **${watcher.steam_name}** (${watcher.watcher_type}).`
         });
-
-        logger.info(`[Steam] Watcher removed: ${watcherId} from guild ${interaction.guild.id}`);
 
     } catch (error) {
         logger.error('[Steam Unwatch] Error:', { error: error.message, stack: error.stack });
@@ -168,17 +117,7 @@ async function handleWatchers(interaction) {
     const filterChannel = interaction.options.getChannel('channel');
 
     try {
-        let query = 'SELECT * FROM steam_watchers WHERE guild_id = ?';
-        const params = [interaction.guild.id];
-
-        if (filterChannel) {
-            query += ' AND discord_channel_id = ?';
-            params.push(filterChannel.id);
-        }
-
-        query += ' ORDER BY created_at DESC';
-
-        const [watchers] = await pool.execute(query, params);
+        const watchers = await listWatchers(interaction.guild.id, { channelId: filterChannel?.id || null, limit: 500 });
 
         if (watchers.length === 0) {
             return interaction.editReply({
@@ -200,6 +139,7 @@ async function handleWatchers(interaction) {
             'valve_news': '📢 Valve News'
         };
 
+        const notes = await withoutPrice(interaction.guild.id, watchers.slice(0, 10));
         for (const watcher of watchers.slice(0, 10)) {
             const channel = await interaction.guild.channels.fetch(watcher.discord_channel_id).catch(() => null);
             const channelMention = channel ? `<#${watcher.discord_channel_id}>` : '⚠️ Channel not found';
@@ -221,6 +161,7 @@ async function handleWatchers(interaction) {
             fieldValue += `**Type:** ${typeNames[watcher.watcher_type] || watcher.watcher_type}\n`;
             fieldValue += `**Status:** ${status} | **Interval:** ${intervalText} (${checkInterval}m)\n`;
             fieldValue += `**Mentions:** ${mentions}`;
+            if (notes.has(watcher.id)) fieldValue += `\n**No price:** ${notes.get(watcher.id)}`;
 
             embed.addFields({ name: `${watcher.steam_name || watcher.steam_id}`, value: fieldValue, inline: false });
         }
@@ -389,11 +330,11 @@ async function handlePrice(interaction) {
         } else if (price.discount_percent > 0) {
             embed.addFields(
                 { name: 'Discount', value: `**${price.discount_percent}% OFF**`, inline: true },
-                { name: 'Original Price', value: `~~${steamAPI.constructor.prototype.formatPrice.call(steamAPI, price.initial, price.currency)}~~`, inline: true },
+                { name: 'Original Price', value: `~~${price.initial_formatted}~~`, inline: true },
                 { name: 'Sale Price', value: `**${price.formatted}**`, inline: true }
             );
         } else {
-            embed.addFields({ name: 'Price', value: price.formatted || 'Not available', inline: true });
+            embed.addFields({ name: 'Price', value: price.formatted || { packages: 'Sold only in packages', soon: 'Not out yet' }[price.why] || 'Not available', inline: true });
         }
 
         if (appDetails.short_description) {
@@ -524,6 +465,8 @@ async function handleMentions(interaction) {
             });
         }
 
+        const no = addRole && await refusePingBy(interaction, addRole);
+        if (no) return interaction.editReply({ content: no });
         if (addRole) {
             const currentRoles = watcher.mention_role_ids ? JSON.parse(watcher.mention_role_ids) : [];
             if (!currentRoles.includes(addRole.id)) {

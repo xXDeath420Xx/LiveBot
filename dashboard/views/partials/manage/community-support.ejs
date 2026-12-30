@@ -19,13 +19,16 @@ const csOpts = (selected) => csText.map(c => ({ id: c.id, name: c.name, sel: Str
         <div>
             <div class="page-section-title">
                 <i class="fas fa-hands-helping" aria-hidden="true"></i>
-                <span>Community support</span>
+                <h1><%= locals.pageTitle || 'Community support' %></h1>
             </div>
             <div class="page-section-subtitle">Points for raids and support posts, counted per calendar month.</div>
         </div>
         <a class="btn btn-secondary btn-sm" href="/supporters/<%= guild.id %>" target="_blank" rel="noopener">Public leaderboard</a>
     </div>
 
+    <% const again = locals.supportersToAddAgain || []; if (again.length) { %>
+    <div class="cf-notice is-info"><div class="cf-notice-body">Former top supporters can be followed again. Until 29 December 2026 the bot removed their stream alerts at every restart, also ones you had added yourselves; now they stay. Add them on the <a href="/manage/<%= guild.id %>?page=streamers">Streamers page</a>. Not followed at the moment: <%= again.join(', ') %>.</div></div>
+    <% } %>
     <form id="cs-form" novalidate>
         <%# Not used by the bot; kept as stored so saving here never clears them. %>
         <input type="hidden" id="f-community-support-affiliate_link_channel_id" name="affiliate_link_channel_id" value="<%= csConfig.affiliate_link_channel_id || '' %>">
@@ -130,6 +133,7 @@ const csOpts = (selected) => csText.map(c => ({ id: c.id, name: c.name, sel: Str
                         </div>
                     </div>
                 </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'community-support', form: '#cs-form', label: 'The summary of the month' } }) %>
                 <div class="cf-section-foot">
                     <span class="cf-status-line" id="cs-status" role="status" aria-live="polite"></span>
                     <button type="submit" class="btn btn-primary">Save</button>

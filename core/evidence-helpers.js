@@ -69,12 +69,6 @@ export function trimUrl(url, max = 500) {
     return noQuery.length <= max ? noQuery : null;
 }
 
-/** Per-message upload limit by server boost tier (bytes), with headroom for the multipart body. */
-export function uploadLimitBytes(premiumTier = 0) {
-    const mb = { 2: 50, 3: 100 }[Number(premiumTier)] ?? 10;
-    return Math.floor(mb * 1024 * 1024 * 0.95);
-}
-
 /**
  * Split files into upload batches: at most `maxFiles` per message and `limitBytes` in total.
  * A single file larger than the limit is returned in `tooLarge` rather than sent.

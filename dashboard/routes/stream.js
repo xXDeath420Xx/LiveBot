@@ -1,4 +1,4 @@
-// Free multicast UI + JSON API.
+// The Restream page + JSON API.
 //   GET  /stream                      — dashboard (Discord-authed)
 //   GET  /stream/quick                — guest landing (creates a temp key)
 //   GET  /stream/api/destinations     — list current key's destinations
@@ -20,11 +20,17 @@ import {
 import { getRelayStatus } from '../services/relay-client.js';
 import { listConnectable } from '../services/platforms/registry.js';
 import { accountStore } from '../services/platforms/accounts.js';
+import { getPreferences } from '../../core/user-preferences.js';
 
 const router = express.Router();
 const db = { query };
-const PUBLIC_HOST = process.env.STREAM_PUBLIC_HOST || 'certifriedmultitool.com';
-const RTMP_PORT = process.env.STREAM_RTMP_PORT || '1936';
+/**
+ * The server address OBS streams to (stream-relay). The default is the host name that leads straight to the server: the site's own
+ * name goes through Cloudflare, which passes on web pages but not RTMP, so nothing could connect there.
+ */
+export function ingestServer(env = process.env) {
+  return `rtmp://${env.STREAM_PUBLIC_HOST || 'server.certifriedmultitool.com'}:${env.STREAM_RTMP_PORT || '1936'}/live`;
+}
 
 function ensureDiscordAuthed(req, res, next) {
   if (req.isAuthenticated && req.isAuthenticated() && req.user?.id) return next();
@@ -53,11 +59,12 @@ router.get('/stream', ensureDiscordAuthed, async (req, res) => {
   const connectable = listConnectable({ enableGated: process.env.STREAM_ENABLE_GATED_PLATFORMS === '1' });
   res.render('stream', {
     user: req.user,
-    ingestUrl: `rtmp://${PUBLIC_HOST}:${RTMP_PORT}/live/${key.stream_key}`,
+    ingestUrl: `${ingestServer()}/${key.stream_key}`,
     streamKey: key.stream_key,
     destinations,
     platforms: PLATFORMS,
     isGuest: false,
+    messages: (await getPreferences(req.user.id)).restreamMessages !== false,
     connections,
     connectable,
     notice: { ok: req.query.ok || null, error: req.query.error || null, platform: req.query.platform || null }
@@ -79,7 +86,7 @@ router.get('/stream/quick', guestLimiter, async (req, res) => {
   const destinations = await listDestinations(db, key.id);
   res.render('stream', {
     user: null,
-    ingestUrl: `rtmp://${PUBLIC_HOST}:${RTMP_PORT}/live/${key.stream_key}`,
+    ingestUrl: `${ingestServer()}/${key.stream_key}`,
     streamKey: key.stream_key,
     destinations,
     platforms: PLATFORMS,
@@ -136,7 +143,7 @@ router.delete('/stream/api/destinations/:id', async (req, res) => {
 router.post('/stream/api/key/regenerate', ensureDiscordAuthed, async (req, res) => {
   const newKey = generateStreamKey();
   await db.query('UPDATE stream_keys SET stream_key = ?, stream_key_hash = ? WHERE owner_type = "discord" AND owner_id = ?', [await sealSecret(newKey), lookupHash(newKey), req.user.id]);
-  res.json({ ok: true, streamKey: newKey, ingestUrl: `rtmp://${PUBLIC_HOST}:${RTMP_PORT}/live/${newKey}` });
+  res.json({ ok: true, streamKey: newKey, ingestUrl: `${ingestServer()}/${newKey}` });
 });
 
 router.get('/stream/api/status', async (req, res) => {

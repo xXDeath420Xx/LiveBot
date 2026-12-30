@@ -105,7 +105,7 @@ router.get('/auth/discord/linked-role/callback', async (req, res) => {
             await pool.execute('UPDATE user_linked_role_tokens SET last_pushed_at = NOW() WHERE discord_user_id = ?', [userId]);
         }
 
-        await sendFramed(req, res, linkedRolePage({ fieldCount: metadata ? Object.keys(metadata).length : 0 }));
+        await sendFramed(req, res, linkedRolePage({ fieldCount: metadata ? Object.keys(metadata).length - 1 : 0 }));
     } catch (err) {
         logger.warn(`[linked-role] callback error: ${err.message}`);
         if (!res.headersSent) failPage(req, res, 500, 'Something went wrong on our side. Try again, or ask on the support server.');

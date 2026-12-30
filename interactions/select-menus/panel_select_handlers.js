@@ -1,6 +1,7 @@
 import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { stepRefusal } from '../../core/command-access.js';
 
 // Temporary storage for panel configuration
 if (!global.panelConfigState) {
@@ -11,6 +12,8 @@ if (!global.panelConfigState) {
  * Handle category selection
  */
 export async function handlePanelSelectCategory(interaction) {
+    const no = await stepRefusal(interaction, 'support', 'panel', 'create');
+    if (no) return interaction.reply({ content: no, ephemeral: true });
     const categoryId = interaction.values[0];
     const cacheKey = `${interaction.guild.id}-${interaction.user.id}`;
 
@@ -37,6 +40,8 @@ export async function handlePanelSelectCategory(interaction) {
  * Handle channel selection
  */
 export async function handlePanelSelectChannel(interaction) {
+    const no = await stepRefusal(interaction, 'support', 'panel', 'create');
+    if (no) return interaction.reply({ content: no, ephemeral: true });
     const channelId = interaction.values[0];
     const cacheKey = `${interaction.guild.id}-${interaction.user.id}`;
 
@@ -63,6 +68,8 @@ export async function handlePanelSelectChannel(interaction) {
  * Handle role selection
  */
 export async function handlePanelSelectRole(interaction) {
+    const no = await stepRefusal(interaction, 'support', 'panel', 'create');
+    if (no) return interaction.reply({ content: no, ephemeral: true });
     const roleId = interaction.values[0];
     const cacheKey = `${interaction.guild.id}-${interaction.user.id}`;
 
@@ -102,7 +109,9 @@ async function checkAndCreatePanel(interaction) {
         return; // Still waiting for selections
     }
 
-    // All required fields present - create the panel
+    // All required fields present - create the panel. Taken out first: two choices in the same moment make one panel.
+    global.panelConfigState.delete(cacheKey);
+    global.panelCreationCache.delete(cacheKey);
     try {
         const [result] = await pool.execute(
             `INSERT INTO ticket_panels (
@@ -137,10 +146,6 @@ async function checkAndCreatePanel(interaction) {
             category: 'tickets'
         });
 
-        // Clear cache
-        global.panelConfigState.delete(cacheKey);
-        global.panelCreationCache?.delete(cacheKey);
-
         const embed = new EmbedBuilder()
             .setColor('#22c55e')
             .setTitle('✅ Panel Created Successfully')
@@ -150,12 +155,12 @@ async function checkAndCreatePanel(interaction) {
                 { name: 'Category', value: `<#${state.ticket_category_id}>`, inline: true },
                 { name: 'Support Role', value: `<@&${state.support_role_id}>`, inline: true }
             )
-            .setFooter({ text: 'Use /panel deploy ' + panelId + ' to deploy this panel to a channel' })
+            .setFooter({ text: 'Use /support panel deploy panel_id:' + panelId + ' to deploy this panel to a channel' })
             .setTimestamp();
 
         if (state.panel_channel_id) {
             embed.addFields({ name: 'Panel Channel', value: `<#${state.panel_channel_id}>`, inline: false });
-            embed.setFooter({ text: 'Use /panel deploy ' + panelId + ' to deploy this panel' });
+            embed.setFooter({ text: 'Use /support panel deploy panel_id:' + panelId + ' to deploy this panel' });
         } else {
             embed.addFields({ name: 'Panel Channel', value: 'Not configured (deploy manually later)', inline: false });
         }
@@ -168,6 +173,8 @@ async function checkAndCreatePanel(interaction) {
 
     } catch (error) {
         logger.error('[Panel Creation Error]', error);
+        global.panelConfigState.set(cacheKey, state);
+        global.panelCreationCache.set(cacheKey, cachedData);
 
         const errorEmbed = new EmbedBuilder()
             .setColor('#ef4444')

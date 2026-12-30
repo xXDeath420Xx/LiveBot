@@ -23,12 +23,14 @@ export async function execute(interaction) {
   }
 }
 
+// The house plants /weather plant identify can tell apart. It looks for words, it does not recognise plants.
+const KNOWN_PLANTS = ['succulent', 'snake', 'pothos', 'monstera', 'peacelily', 'spider', 'aloe'];
+
 async function handleIdentify(interaction) {
   await interaction.deferReply();
 
   const description = interaction.options.getString('description').toLowerCase();
 
-  // Simple keyword-based identification (in production, use Plant.id API or similar)
   let identified = null;
 
   if (description.includes('succulent') || description.includes('thick leaves') || description.includes('desert')) {
@@ -51,8 +53,8 @@ async function handleIdentify(interaction) {
     const careInfo = getPlantCare(identified);
     const embed = new EmbedBuilder()
       .setColor(themeColor(interaction.guildId, 'success'))
-      .setTitle(`🌿 Possible Match: ${careInfo.name}`)
-      .setDescription(`Based on your description, this might be a ${careInfo.name}!`)
+      .setTitle(`🌿 Closest house plant: ${careInfo.name}`)
+      .setDescription(`This command knows ${KNOWN_PLANTS.length} common house plants, and your words fit this one best. Many other plants look alike: to be sure, use a plant app with a photo.`)
       .addFields(
         {
           name: '💧 Watering',
@@ -82,14 +84,13 @@ async function handleIdentify(interaction) {
   } else {
     const embed = new EmbedBuilder()
       .setColor(themeColor(interaction.guildId, 'warning'))
-      .setTitle('🌿 Plant Identification')
-      .setDescription('I couldn\'t identify the plant from your description.')
+      .setTitle('🌿 None of the plants I know')
+      .setDescription(`This command knows ${KNOWN_PLANTS.length} common house plants, and none of them fits your description. For any other plant, use a plant app with a photo.`)
       .addFields({
-        name: '💡 Tips for Better Identification',
-        value: '• Describe leaf shape and color\n• Mention any flowers or fruits\n• Note the plant\'s size\n• Describe growing conditions\n• Mention any unique features',
+        name: 'The plants it knows',
+        value: KNOWN_PLANTS.map(key => getPlantCare(key).name).join('\n'),
         inline: false
       })
-      .setFooter({ text: '🔬 For accurate identification, consider using a plant identification app with photos!' })
       .setTimestamp();
 
     return interaction.editReply({ embeds: [embed] });

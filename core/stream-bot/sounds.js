@@ -9,7 +9,7 @@
  *     .filePath(profileId, sound)            absolute path of the stored file
  *     .removeAll(profileId)                  privacy delete: the profile's folder
  *   sniffAudio(buffer)                       { ext, mime } from the magic bytes, or null
- *   SOUND_LIMITS                             5 MB each, 50 per profile, 100 MB per profile
+ *   SOUND_LIMITS                             5 MB each and 100 MB per profile (disk space); 500 files, which nobody comes near
  *
  * Files: <dir>/<profileId>/<16 hex>.<ext>, dir = STREAM_BOT_SOUNDS_DIR or /home/death/certifried-data/stream-bot-sounds.
  * The index lives in the profile's settings JSON under `sounds` (no table of its own); writes for one profile are
@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-export const SOUND_LIMITS = Object.freeze({ fileBytes: 5 * 1024 * 1024, count: 50, totalBytes: 100 * 1024 * 1024, nameMax: 80 });
+export const SOUND_LIMITS = Object.freeze({ fileBytes: 5 * 1024 * 1024, count: 500, totalBytes: 100 * 1024 * 1024, nameMax: 80 });
 export const DEFAULT_SOUNDS_DIR = '/home/death/certifried-data/stream-bot-sounds';
 const ID = /^[0-9a-f]{16}$/;
 

@@ -1,0 +1,64 @@
+<%# The server's list of known scam pictures (GET, POST, DELETE /api/guilds/:id/scam-pictures, core/image-blocklist.js). Part of Phishing links;
+    the same as /admin blocklist. The bot keeps a fingerprint of a picture, never the picture, so there is nothing to show but its name. %>
+<%- include('_list-kit') %>
+<section class="cf-section" aria-labelledby="cfk-scampic-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-scampic-title">Scam pictures</h2>
+            <p class="cf-section-desc" id="cfk-scampic-desc">Copies of these pictures are recognised even when they are resized or saved again. The bot adds pictures itself when it reads a scam in one. It keeps a fingerprint of a picture, not the picture.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-list" id="cfk-scampic-rows"></div>
+        <form id="cfk-scampic-form" hidden>
+            <div class="cf-row cf-row--stack"><div class="cf-fields">
+                <div class="cf-field"><label for="cfk-scampic-message">Block the pictures of a message</label>
+                    <input class="form-control" type="url" id="cfk-scampic-message" placeholder="https://discord.com/channels/…" autocomplete="off">
+                    <span class="cf-field-hint">Paste its link while the message is still there. Discord deletes the picture with it.</span></div>
+                <div class="cf-field"><label for="cfk-scampic-file">Or upload the picture</label>
+                    <input class="form-control" type="file" id="cfk-scampic-file" accept="image/png,image/jpeg,image/webp,image/gif">
+                    <span class="cf-field-hint">Up to 8 MB.</span></div>
+                <div class="cf-field"><label for="cfk-scampic-label">Name on the list</label>
+                    <input class="form-control" type="text" id="cfk-scampic-label" maxlength="200" placeholder="For example: fake casino, blue" autocomplete="off"></div>
+            </div></div>
+            <div class="cf-section-foot" id="cfk-scampic-add-rows"><button type="submit" class="btn btn-secondary">Block it</button></div>
+        </form>
+    </div>
+</section>
+<script>
+(function () {
+    const { el, when, button, call, state, item, line, run } = window.cfKit;
+    const $ = (id) => document.getElementById(id);
+    const api = '/api/guilds/<%= guild.id %>/scam-pictures';
+    const status = line();
+    const about = $('cfk-scampic-desc').textContent;   // what happens to a copy depends on the server's settings and is added to it
+    $('cfk-scampic-add-rows').prepend(status);
+
+    async function load() {
+        let d;
+        try { d = await call(api + '/'); } catch (err) { $('cfk-scampic-rows').replaceChildren(state('error', 'The list could not be loaded', err.message)); return; }
+        $('cfk-scampic-form').hidden = !d.canChange;
+        $('cfk-scampic-desc').textContent = [about, d.copies, d.why].filter(Boolean).join(' ');
+        $('cfk-scampic-rows').replaceChildren(...(d.pictures.length ? d.pictures.map((p) => item(p.label || 'Picture ' + p.id, {
+            meta: [p.shared ? 'On the list in every server' : p.automatic ? 'Found by the bot' : p.by ? 'Added by ' + p.by : 'Added', when(p.at)].join(', '),
+            actions: d.canChange && !p.shared ? [button('Remove', (e) => run(e.currentTarget, status, () => call(api + '/' + p.id, 'DELETE'), load), { 'aria-label': 'Remove ' + (p.label || 'picture ' + p.id) })] : [],
+        })) : [state('empty', 'No pictures yet')]));
+    }
+
+    $('cfk-scampic-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        run(e.currentTarget.querySelector('button[type="submit"]'), status, () => {
+            const file = $('cfk-scampic-file').files && $('cfk-scampic-file').files[0];
+            const message = $('cfk-scampic-message').value.trim();
+            if (!file && !message) throw new Error('Paste the link of a message or choose a picture first.');
+            if (!file) return call(api + '/', 'POST', { message, label: $('cfk-scampic-label').value });
+            const form = new FormData();
+            form.append('label', $('cfk-scampic-label').value);
+            form.append('picture', file);
+            return call(api + '/', 'POST', form);
+        }, () => { $('cfk-scampic-form').reset(); return load(); });
+    });
+    $('cfk-scampic-rows').replaceChildren(state('loading', 'Loading the list'));
+    load();
+})();
+</script>

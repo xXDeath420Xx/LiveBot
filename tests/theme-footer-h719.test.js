@@ -77,7 +77,7 @@ test('themeReplies puts it on reply, editReply and followUp of a command', async
 
 test('slash, right-click and typed commands all run through it, and the page says so', () => {
     const events = read('events/interactionCreate.js');
-    assert.equal((events.match(/themeReplies\(interaction\);[^\n]*\n\s*try \{\n\s*await command\.execute\(interaction\);/g) || []).length, 2);
+    assert.equal((events.match(/themeReplies\(interaction\);[^\n]*\n\s*try \{\n(?:\s*\/\/[^\n]*\n)?[^\n]*await command\.execute\(interaction\);/g) || []).length, 2);
     assert.match(read('core/universal-commands.js'), /themeReplies\(ctx\);/);
     const page = read('dashboard/views/partials/manage/theme.ejs');
     assert.doesNotMatch(page, /do not add it yet/);

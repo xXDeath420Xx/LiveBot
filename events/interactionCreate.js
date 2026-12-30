@@ -1,32 +1,40 @@
-import { Events, Collection, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import { Events, Collection, PermissionFlagsBits } from 'discord.js';
+import { failureText } from '../core/friendly-errors.js';
+import { giveBack, typedIn } from '../core/long-text.js';
 import logger from '../utils/logger.js';
 import { shouldIgnoreGuild, customBotNameForGuild } from '../utils/custom-bot-check.js';
-import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
+import { saveAuditLog } from '../core/log-manager.js';
 import { getButtonHandler, getSelectMenuHandler, getModalHandler } from '../interactions/handlerRegistry.js';
 import pool from '../utils/db.js';
 import configCache from '../utils/configCache.js';
 import { isSuperAdmin } from '../utils/constants.js';
 import { translatorFor, tMaybe } from '../utils/i18n.js';
-import { getRestriction, evaluate, ephemeralPreference, applyReplyPolicy } from '../core/command-restrictions.js';
+import { getRestriction, evaluate, ephemeralPreference, applyReplyPolicy, needsManageServer } from '../core/command-restrictions.js';
 import { featureForCommand, featureGateFailure } from '../core/feature-config-spec.js';
 import { checkAccess as checkFeatureAccess } from '../core/feature-config.js';
+import { adultRefusal } from '../core/adult-channels.js';
 import { checkAccess as checkContextMenuAccess } from '../core/context-menu-config.js';
 import crypto from 'crypto';
-import { themeColor, themeReplies } from '../core/guild-theme.js';
+import { themeReplies } from '../core/guild-theme.js';
+import { leadToMain } from '../core/command-pairs.js';
 import { updateChallengeProgress } from '../core/daily-challenges-manager.js';
 import { applyMount } from '../core/command-mounts.js';
 import { applyShortcut } from '../core/guild-shortcuts.js';
 import { flagGateFor } from '../core/feature-flags.js';
+import { isPersonalUse } from '../core/personal-install.js';
 import { recordCommandUse, interactionPath, errorCodeOf } from '../core/command-usage.js';
+import { logSlashUse } from '../core/command-log.js';
 import { instrumentInteraction } from '../core/perf/perf-metrics.js';
 import { noteSettingsInteraction } from '../core/perm-drift-recheck.js';
-
-// Commands in these categories require ManageGuild by default (no DB row needed)
-const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
+import { countPress, HAS_CHANGED, isOnItsMessage } from '../core/pressed-component.js';
+import { wordsRefused } from '../core/own-words.js';
 
 // Discord interaction error codes worth naming.
 const UNKNOWN_INTERACTION = 10062;   // token expired — the handler took >3s before acking
 const ALREADY_ACKNOWLEDGED = 40060;  // something replied/deferred twice
+
+/** Where an interaction came from, for a log line. Somebody's own use says nothing about the place (core/personal-install.js). */
+const placeOf = (interaction) => (isPersonalUse(interaction) ? 'own account' : interaction.guildId);
 
 /**
  * Is this client in a state where running a handler can actually succeed?
@@ -46,9 +54,10 @@ function isClientReadyForWork(client) {
  * Buffered and fire-and-forget: it cannot slow down or break the command.
  */
 function trackUse(interaction, kind, startedAt, error) {
+  const personal = isPersonalUse(interaction);   // where somebody uses their own tools is not kept
   recordCommandUse({
-    guildId: interaction.guildId,
-    channelId: interaction.channelId,
+    guildId: personal ? null : interaction.guildId,
+    channelId: personal ? null : interaction.channelId,
     userId: interaction.user?.id,
     appId: interaction.applicationId || interaction.client?.application?.id || interaction.client?.user?.id,
     command: interaction.commandName,
@@ -108,7 +117,7 @@ async function replyStartingUp(interaction) {
  * name / customId), the 3-second-timeout case is named explicitly, and the user gets a clean
  * message instead of the scary native one.
  */
-async function handleInteractionFailure(interaction, err) {
+export async function handleInteractionFailure(interaction, err) {
   let kind;
   try {
     kind = interaction.isChatInputCommand?.() ? `command /${interaction.commandName}`
@@ -122,25 +131,30 @@ async function handleInteractionFailure(interaction, err) {
   if (err?.code === UNKNOWN_INTERACTION) {
     // The token died before we answered. Almost always: >3s of work (network / yt-dlp / AI)
     // ran before the first deferReply/reply. This IS the "This action failed" the user sees.
-    logger.error(`[Interaction] TIMED OUT (Unknown Interaction 10062) on ${kind} — handler took >3s before acknowledging. Defer earlier. Guild ${interaction.guildId}, user ${interaction.user?.tag}`, { stack: err.stack });
+    logger.error(`[Interaction] TIMED OUT (Unknown Interaction 10062) on ${kind} — handler took >3s before acknowledging. Defer earlier. Guild ${placeOf(interaction)}, user ${interaction.user?.tag}`, { stack: err.stack });
     return;
   }
   if (err?.code === ALREADY_ACKNOWLEDGED) {
-    logger.warn(`[Interaction] double-acknowledge (40060) on ${kind} — a handler replied/deferred twice. Guild ${interaction.guildId}, user ${interaction.user?.tag}`);
+    logger.warn(`[Interaction] double-acknowledge (40060) on ${kind} — a handler replied/deferred twice. Guild ${placeOf(interaction)}, user ${interaction.user?.tag}`);
     return;
   }
 
   logger.error(`[Interaction] Unhandled error on ${kind}: ${err?.message}`, {
-    stack: err?.stack, guildId: interaction.guildId, user: interaction.user?.tag, customId: interaction.customId,
+    stack: err?.stack, guildId: placeOf(interaction), user: interaction.user?.tag, customId: interaction.customId,
   });
 
   // Replace Discord's raw "This interaction failed" with something the user can act on.
   const notice = '⚠️ Something went wrong with that action — it has been logged. Please try again.';
   try {
     if (!interaction.isRepliable?.()) return;
-    if (interaction.deferred && !interaction.replied) await interaction.editReply({ content: notice });
-    else if (interaction.replied) await interaction.followUp({ content: notice, flags: 64 });
-    else await interaction.reply({ content: notice, flags: 64 });
+    // A form is gone once it was sent, so what they typed goes back to them, where nobody else can read it.
+    const answer = interaction.isModalSubmit?.() ? giveBack(notice, typedIn(interaction)) : { content: notice };
+    if (interaction.deferred && !interaction.replied) {
+      const alone = interaction.ephemeral === true || !answer.files;
+      await interaction.editReply(alone ? answer : { content: notice });
+      if (!alone) await interaction.followUp({ ...answer, flags: 64 });
+    } else if (interaction.replied) await interaction.followUp({ ...answer, flags: 64 });
+    else await interaction.reply({ ...answer, flags: 64 });
   } catch { /* interaction already dead — nothing more we can do */ }
 }
 
@@ -155,8 +169,14 @@ export default {
    // Time to first answer, for the [PerfMetrics] minute line (core/perf/perf-metrics.js). Never throws.
    instrumentInteraction(interaction);
    try {
+    // Looked up before anything waits: the message is a shared object that a later edit changes.
+    const onMessage = interaction.isMessageComponent?.() ? isOnItsMessage(interaction) : true;
+    // Somebody who added CertiFried to their own account (core/personal-install.js): their tool, only for them. The server
+    // they are in may not have CertiFried, or a bot of its own; its settings, log and numbers have no part in it.
+    const personal = isPersonalUse(interaction);
+
     // Log ALL interactions for debugging
-    console.log(`[INTERACTION] Guild: ${interaction.guildId} | Type: ${interaction.type} | CustomId: ${interaction.customId || 'N/A'} | User: ${interaction.user.tag}`);
+    console.log(`[INTERACTION] Guild: ${placeOf(interaction)} | Type: ${interaction.type} | CustomId: ${interaction.customId || 'N/A'} | User: ${interaction.user.tag}`);
 
     // Check if a custom bot is assigned to this guild
     // Only the default bot should ignore guilds with custom bots
@@ -165,7 +185,7 @@ export default {
     // interaction.guild is null there and the old check let the command run and crash (2026-12-01, /systems).
     // The stream bot line-up panel's buttons and note form (sblineup:) answer from the bot that posted the panel, which may be
     // this bot in a server that has a custom bot since (core/stream-bot/community/lineup-discord.js checks the panel's bot).
-    if (interaction.client.isDefaultBot && interaction.guildId && !String(interaction.customId || '').startsWith('sblineup:') && await shouldIgnoreGuild(interaction.guildId)) {
+    if (!personal && interaction.client.isDefaultBot && interaction.guildId && !String(interaction.customId || '').startsWith('sblineup:') && await shouldIgnoreGuild(interaction.guildId)) {
       console.log(`[INTERACTION] Ignoring guild ${interaction.guildId} - custom bot assigned`);
       // Reply so Discord doesn't show "interaction failed" if the user somehow
       // triggered the main bot's command instead of the custom bot's
@@ -185,7 +205,7 @@ export default {
 
     // An admin's command, button or form may change what the permission check reads: re-check this server a few
     // seconds later so the dashboard banner is current (core/perm-drift-recheck.js; debounced, never posts).
-    noteSettingsInteraction(interaction);
+    if (!personal) noteSettingsInteraction(interaction);
 
     // Refuse work until this client is actually able to do it.
     //
@@ -200,8 +220,19 @@ export default {
     if (!isClientReadyForWork(interaction.client)) {
       logger.warn(`[Interaction] Refused during startup (managersReady=${interaction.client.managersReady === true}, `
         + `gatewayReady=${interaction.client.isReady?.() === true}): ${describeInteraction(interaction)} `
-        + `in guild ${interaction.guildId} by ${interaction.user?.tag}`);
+        + `in guild ${placeOf(interaction)} by ${interaction.user?.tag}`);
       await replyStartingUp(interaction);
+      return;
+    }
+
+    // The button or choice is not on its message: mostly a redraw a moment ago, otherwise made up (core/pressed-component.js).
+    // A message that came without its buttons says nothing; the handler decides then.
+    if (onMessage !== true) {
+      logger.warn(`[Interaction] ${onMessage === null ? 'Message without buttons, let through' : 'Not on its message, refused'} `
+        + `(${countPress(onMessage === null ? 'through' : 'refused', interaction.customId)}): ${describeInteraction(interaction)} in guild ${interaction.guildId}`);
+    }
+    if (onMessage === false) {
+      await interaction.reply({ content: HAS_CHANGED, flags: 64 }).catch(() => {});
       return;
     }
 
@@ -221,7 +252,7 @@ export default {
       }
 
       try {
-        if (interaction.guild) {
+        if (interaction.guild && !personal) {
           const access = await checkContextMenuAccess(
             interaction.guild.id, interaction.commandName, interaction.member
           );
@@ -288,6 +319,10 @@ export default {
         return interaction.reply({ content: 'This command only works in a server.', ephemeral: true });
       }
 
+      // Cannabis and grow: only in channels marked 18+. Discord's rule, so before the server's own and for the bot owner too.
+      const adultOnly = adultRefusal(interaction.commandName, interaction.channel);
+      if (adultOnly) return interaction.reply({ content: adultOnly, ephemeral: true });
+
       // Locale-bound translator, attached before the gates below rather than
       // just before dispatch. The restriction and cooldown messages are some of
       // the most-seen strings the bot produces, and a user who has set their
@@ -300,7 +335,7 @@ export default {
       // Failure here is non-fatal — t() falls back to English, and an English
       // reply beats no reply.
       try {
-        interaction.t = await translatorFor(interaction);
+        interaction.t = await translatorFor(personal ? { user: interaction.user, locale: interaction.locale } : interaction);
       } catch (localeError) {
         logger.debug(`[i18n] Could not attach translator: ${localeError.message}`);
       }
@@ -312,9 +347,9 @@ export default {
       // Per-guild command restrictions (including channel locks)
       // Bot owner / super admins bypass ALL per-guild gates in EVERY guild a
       // CertiFried bot lives in. Reason: the dev must always be able to
-      // diagnose/repair a guild even after a heavy lockdown (e.g. YYZ Studio).
+      // diagnose/repair a guild even after a heavy lockdown.
       const ownerBypass = isSuperAdmin(interaction.user.id);
-      if (interaction.guild && !ownerBypass) {
+      if (interaction.guild && !personal && !ownerBypass) {
         // Per-guild command gating. One shared reader (core/command-restrictions.js)
         // so slash commands and the prefix bridge cannot disagree about what
         // "restricted" means — they used to each carry their own copy of this.
@@ -347,7 +382,7 @@ export default {
           // Private replies and "delete the reply after N seconds" (Commands page drawer), for
           // every command: the interaction's reply methods are wrapped before it runs.
           applyReplyPolicy(interaction, restriction);
-        } else if (ADMIN_CATEGORIES.has(command.category) && !interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
+        } else if (needsManageServer(command) && !interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
           // No explicit rule, but the category is admin-only by default.
           return interaction.reply({ content: tr('errors.admin_only') || 'This command is restricted to moderators.', ephemeral: true });
         }
@@ -383,7 +418,7 @@ export default {
 
       // The owner skips the gates above, but the server's reply settings still apply, so the
       // owner sees what members see. A lookup failure never blocks the owner's repair path.
-      if (interaction.guild && ownerBypass) {
+      if (interaction.guild && !personal && ownerBypass) {
         try {
           const g = interaction.options?.getSubcommandGroup?.(false);
           const s = interaction.options?.getSubcommand?.(false);
@@ -447,51 +482,16 @@ export default {
           : `Custom Bot ${interaction.client.botId}`;
 
         logger.info(`[Command] [${botIdentifier}] ${interaction.user.tag} executed /${interaction.commandName}`, {
-          guild: interaction.guild?.name,
-          guildId: interaction.guild?.id,
+          guild: personal ? 'own account' : interaction.guild?.name,
+          guildId: personal ? undefined : interaction.guild?.id,
           userId: interaction.user.id,
           botId: interaction.client.botId || 'default'
         });
 
-        // Log command usage to Discord channel
-        if (interaction.guild) {
-          const options = interaction.options.data.map(o => `${o.name}: ${o.value}`).join(', ');
-          const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle('⚡ Command Used')
-            .setDescription(`${interaction.user} used a slash command`)
-            .addFields(
-              { name: 'Command', value: `\`/${interaction.commandName}\``, inline: true },
-              { name: 'User', value: `${interaction.user.tag} (${interaction.user.id})`, inline: true },
-              { name: 'Channel', value: `${interaction.channel}`, inline: true }
-            )
-            .setThumbnail(interaction.user.displayAvatarURL({ dynamic: true }))
-            .setTimestamp();
-
-          if (options) {
-            embed.addFields({ name: 'Options', value: options.substring(0, 1024), inline: false });
-          }
-
-          // Not awaited (feed-latency work, 2026-11-21): the log-channel post and the audit row used to run
-          // BEFORE the command, so every slash command waited for a Discord send and a DB insert before it
-          // could even defer. Both catch and log their own errors, as on the context-menu path above.
-          Promise.resolve(sendLogEmbed(interaction.guild, 'commandUsage', embed, 'commandUsage',
-            { channel: interaction.channel, member: interaction.member, user: interaction.user }))
-            .catch(err => logger.debug(`[Command] usage log embed failed: ${err.message}`));
-
-          Promise.resolve(saveAuditLog(
-            interaction.guild.id,
-            'COMMAND_USAGE',
-            interaction.user.id,
-            null,
-            null,
-            interaction.channelId,
-            `/${interaction.commandName}`,
-            null,
-            null,
-            null,
-            { options: interaction.options.data.map(o => ({ name: o.name, value: o.value })) }
-          )).catch(err => logger.debug(`[Command] usage audit row failed: ${err.message}`));
+        if (interaction.guild && !personal) {
+          // The card in the log channel and the row in the Action log (core/command-log.js). Not awaited: they used to run
+          // before the command, so every slash command waited for a Discord send and a DB insert before it could even defer.
+          logSlashUse(interaction);
 
           // Daily "Commands Used" counter behind /server stats (activity_stats.commands_used).
           // Not awaited — it catches and logs its own errors.
@@ -502,9 +502,11 @@ export default {
         }
 
         const usageStart = Date.now();
+        leadToMain(interaction);
         themeReplies(interaction);   // the Embed theme footer on its embeds (H-719)
         try {
-          await command.execute(interaction);
+          // What the bot would show to others for this person passes the server's word and link filters first
+          if (personal || !await wordsRefused(interaction)) await command.execute(interaction);
         } catch (runError) {
           trackUse(interaction, 'slash', usageStart, runError);
           throw runError;
@@ -522,15 +524,16 @@ export default {
           botId: interaction.client.botId || 'default'
         });
 
+        // Say what went wrong when Discord told us (a missing permission, a deleted channel …): core/friendly-errors.js.
         const errorMessage = {
-          content: 'There was an error executing this command!',
+          content: failureText(error, { guild: interaction.guild, channel: interaction.channel }),
           ephemeral: true
         };
 
         if (interaction.replied || interaction.deferred) {
-          await interaction.followUp(errorMessage);
+          await interaction.followUp(errorMessage).catch(() => {});
         } else {
-          await interaction.reply(errorMessage);
+          await interaction.reply(errorMessage).catch(() => {});
         }
       }
     }
@@ -544,6 +547,7 @@ export default {
       if (!command || !command.autocomplete) {
         return;
       }
+      if (adultRefusal(interaction.commandName, interaction.channel)) return interaction.respond([]).catch(() => {});
 
       try {
         await command.autocomplete(interaction);
@@ -808,7 +812,7 @@ export default {
       // Check pre-loaded modal handler registry first
       const modalHandler = getModalHandler(interaction.customId);
       if (modalHandler) {
-        await modalHandler(interaction);
+        if (personal || !await wordsRefused(interaction)) await modalHandler(interaction);
         return;
       }
 
@@ -818,7 +822,7 @@ export default {
         logger.info(`[Modal] Music modal received: ${interaction.customId} from ${interaction.user.tag}`);
         try {
           if (interaction.customId === 'add-song-modal') {
-            let songQuery = interaction.fields.getTextInputValue('song-input');
+            const songQuery = interaction.fields.getTextInputValue('song-input');
 
             // Pinned (/voice join) and the member is not in the pinned channel: say where, before searching.
             const { pinnedRefusalForMember } = await import('../core/voice-pin.js');
@@ -832,18 +836,20 @@ export default {
               });
             }
 
-            // Check music permissions (same as slash command)
+            // Same rules as /music play, except "Only in these channels": the server has put the panel here itself.
             try {
               const { checkMusicPermissions } = await import('../utils/music_helpers.js');
-              const permissionCheck = await checkMusicPermissions(interaction);
+              const permissionCheck = await checkMusicPermissions(interaction, { anyChannel: true });
               if (!permissionCheck.permitted) {
                 return interaction.reply({ content: permissionCheck.message, ephemeral: true });
               }
             } catch (permError) {
               logger.warn('[Music Panel] Could not check music permissions:', permError.message);
+              return interaction.reply({ content: 'Could not check whether you can add songs here. Try again shortly.', ephemeral: true });
             }
 
-            await interaction.deferReply({ ephemeral: true });
+            const { addSongs, lookingUp } = await import('../handlers/music/player.js');
+            await interaction.reply({ content: lookingUp(songQuery), ephemeral: true, allowedMentions: { parse: [] } });
 
             const player = interaction.client.player || global.player;
             if (!player) {
@@ -853,182 +859,41 @@ export default {
             }
 
             try {
-              // Sanitize YouTube URLs - strip tracking params, convert shorts to watch URLs
-              if (songQuery.includes('youtube.com') || songQuery.includes('youtu.be')) {
-                try {
-                  // Convert shorts URLs to regular watch URLs
-                  const shortsMatch = songQuery.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]+)/);
-                  if (shortsMatch) {
-                    songQuery = `https://www.youtube.com/watch?v=${shortsMatch[1]}`;
-                  }
-                  const url = new URL(songQuery);
-                  url.searchParams.delete('si');
-                  url.searchParams.delete('playnext');
-                  url.searchParams.delete('start_radio');
-                  songQuery = url.toString();
-                } catch (urlError) {
-                  logger.debug(`[Music Panel] URL parsing failed, using original query: ${urlError.message}`);
-                }
-              }
-
-              // Sanitize Spotify URLs — share-flow params like `flow_ctx` break
-              // discord-player's auto-routing (track resolves to 0 results).
-              if (songQuery.includes('open.spotify.com/') || songQuery.startsWith('spotify:')) {
-                try {
-                  const url = new URL(songQuery);
-                  for (const key of [...url.searchParams.keys()]) url.searchParams.delete(key);
-                  songQuery = url.toString();
-                } catch (urlError) {
-                  logger.debug(`[Music Panel] Spotify URL parsing failed: ${urlError.message}`);
-                }
-              }
-
-              // Same as /music play: a typed song name resolves to the real Spotify track first,
-              // so it plays through the linked Spotify account (go-librespot) rather than YouTube.
-              if (!/^https?:\/\//i.test(songQuery) && !songQuery.startsWith('spotify:')) {
-                try {
-                  const { searchSpotifyTrack } = await import('../core/spotify-resolver.js');
-                  const hit = await searchSpotifyTrack(songQuery);
-                  if (hit?.url) {
-                    logger.info(`[Music Panel] search "${songQuery}" resolved to Spotify: ${hit.artist} - ${hit.title}`);
-                    songQuery = hit.url;
-                  }
-                } catch (e) { logger.warn(`[Music Panel] Spotify search failed, using YouTube search: ${e.message}`); }
-              }
-
-              const searchResult = await player.search(songQuery, {
-                requestedBy: interaction.user
-              });
-
-              if (!searchResult.hasTracks()) {
-                return interaction.editReply({
-                  content: `No results found for your query: ${songQuery}`
-                });
-              }
-
-              // Spotify: recover the full (un-truncated) list + make explicit tracks
-              // bridge to the uncensored YouTube upload instead of a radio edit.
-              if (songQuery.includes('spotify.com/')) {
-                try {
-                  const { enrichSpotifySearchResult } = await import('../core/spotify-resolver.js');
-                  await enrichSpotifySearchResult(player, searchResult, songQuery, interaction.user);
-                } catch (e) { logger.warn(`[Music Panel] Spotify enrich failed: ${e.message}`); }
-              }
-
-              // Convert any shorts URLs in results to regular watch URLs
-              let validTracks = searchResult.tracks.map(t => {
-                if (t.url?.includes('youtube.com/shorts/')) {
-                  const match = t.url.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]+)/);
-                  if (match) t.url = `https://www.youtube.com/watch?v=${match[1]}`;
-                }
-                return t;
-              });
-              // player.play() only queues tracks[0] of a non-playlist result — keep dedup and the
-              // reply honest (and stop dedup from swapping in search result #2).
-              if (!searchResult.playlist) validTracks = validTracks.slice(0, 1);
-              if (validTracks.length === 0) {
-                return interaction.editReply({
-                  content: `No playable results found for: ${songQuery}`
-                });
-              }
-
-              // Deduplication: filter out tracks already in queue
-              let skippedCount = 0;
-              try {
-                const { filterDuplicates, getQueuedTracks } = await import('../handlers/music/player.js');
-                const existingQueue = player.nodes.get(interaction.guildId);
-                const queuedTracks = getQueuedTracks(existingQueue);
-                const { accepted, rejected } = filterDuplicates(validTracks, queuedTracks);
-                skippedCount = rejected.length;
-
-                if (accepted.length === 0) {
-                  const isPlaylist = searchResult.playlist || validTracks.length > 1;
-                  if (isPlaylist) {
-                    return interaction.editReply({
-                      content: `All ${validTracks.length} tracks are already in the queue or are duplicates.`
-                    });
-                  } else {
-                    return interaction.editReply({
-                      content: `**${validTracks[0].title}** is already in the queue.`
-                    });
-                  }
-                }
-
-                // Update search result with only unique tracks
-                searchResult.tracks.length = 0;
-                searchResult.tracks.push(...accepted);
-                if (searchResult.playlist) {
-                  searchResult.playlist.tracks.length = 0;
-                  searchResult.playlist.tracks.push(...accepted);
-                }
-              } catch (dedupeError) {
-                logger.warn('[Music Panel] Deduplication failed, continuing without:', dedupeError.message);
-              }
-
-              // Load DJ settings from database. The AI DJ switch is ai_dj_config.enabled (H-667).
+              // The AI DJ settings are for a queue this song starts. The AI DJ switch is ai_dj_config.enabled (H-667).
               let djEnabled = false;
               let djVoice = 'amy';
               try {
-                const pool = (await import('../utils/db.js')).default;
-                const [rows] = await pool.query(
-                  'SELECT dj_voice FROM music_config WHERE guild_id = ?',
-                  [interaction.guildId]
-                );
-                if (rows && rows.length > 0) {
-                  djVoice = rows[0].dj_voice || 'amy';
-                }
-                const { isAIDJEnabled } = await import('../utils/music_helpers.js');
+                const { getMusicConfig, isAIDJEnabled } = await import('../utils/music_helpers.js');
+                djVoice = (await getMusicConfig(interaction.guildId))?.dj_voice || 'amy';
                 djEnabled = await isAIDJEnabled(interaction.guildId);
               } catch (error) {
                 logger.error('[Music Panel] Error loading DJ settings:', error);
               }
 
-              const { getLeaveOptions } = await import('../utils/music_helpers.js');
-              const { track } = await player.play(interaction.member.voice.channel, searchResult, {
-                nodeOptions: {
-                  metadata: {
-                    channelId: interaction.channelId,
-                    djMode: djEnabled,
-                    djVoice: djVoice,
-                    djInitiatorId: interaction.user.id,
-                    voiceChannelId: interaction.member.voice.channel.id,
-                    playedTracks: []
-                  },
-                  selfDeaf: true,
-                  volume: 80,
-                  ...(await getLeaveOptions(interaction.guildId))
-                }
+              // The same way in as /music play: names, links, whole playlists, duplicates, the pin.
+              const added = await addSongs({
+                client: interaction.client, guild: interaction.guild, member: interaction.member,
+                textChannelId: interaction.channelId, query: songQuery,
+                metadata: { djMode: djEnabled, djVoice, djInitiatorId: interaction.user.id }
               });
 
               // Reply FIRST so the user always gets a response before any DJ commentary
-              const skippedInfo = skippedCount > 0 ? `\n*(Skipped ${skippedCount} duplicate${skippedCount > 1 ? 's' : ''})*` : '';
-              let responseMsg;
-              if (searchResult.playlist) {
-                const trackCount = searchResult.tracks.length;
-                responseMsg = `Added **${trackCount}** tracks from **${searchResult.playlist.title}** to the queue!${skippedInfo}`;
-              } else {
-                responseMsg = `Added **${searchResult.tracks[0].title}** to the queue!${skippedInfo}`;
-              }
-
-              await interaction.editReply({ content: responseMsg });
+              await interaction.editReply({ content: added.message, allowedMentions: { parse: [] } });
 
               // Generate DJ commentary AFTER replying (fire-and-forget so it never blocks)
-              if (djEnabled && (interaction.client.djManager || global.djManager) && searchResult.playlist && searchResult.tracks.length > 1) {
+              const djManager = interaction.client.djManager || global.djManager;
+              if (djEnabled && djManager && added.playlist && added.tracks.length > 1) {
                 const queue = player.nodes.get(interaction.guildId);
                 if (queue) {
-                  const remainingTracks = searchResult.tracks.slice(1);
+                  const remainingTracks = added.tracks.slice(1);
                   logger.info(`[DJ Mode] Generating commentary for playlist with ${remainingTracks.length} remaining track(s)`);
-                  (interaction.client.djManager || global.djManager).playPlaylistIntro(queue, remainingTracks, queue.isPlaying())
+                  djManager.playPlaylistIntro(queue, remainingTracks, queue.isPlaying())
                     .catch(djError => logger.error('[DJ Mode] Error generating commentary:', djError));
                 }
               }
             } catch (error) {
               logger.error('[Music Panel] Error adding song:', error);
-              await interaction.editReply({
-                // a PinnedError (the pin changed while searching) is the whole reply
-                content: error?.code === 'VOICE_PINNED' ? error.message : `Failed to add song: ${error.message}`,
-                allowedMentions: { parse: [] }
-              });
+              await interaction.editReply({ content: `Failed to add song: ${error.message}`, allowedMentions: { parse: [] } });
             }
           } else if (interaction.customId === 'ai-dj-modal') {
             // DETAILED DIAGNOSTICS - figure out why interaction is failing
@@ -1058,11 +923,11 @@ export default {
               }
             }
 
-            // The panel's Start DJ form obeys the same switches as /music dj: Music, the music channels,
-            // the DJ role and the AI DJ switch (H-667).
+            // The panel's Start DJ form obeys the same switches as /music dj: Music, the DJ role and the AI DJ
+            // switch (H-667). Not "Only in these channels": the server has put the panel here itself.
             try {
               const { checkAIDJAccess } = await import('../utils/music_helpers.js');
-              const access = await checkAIDJAccess(interaction);
+              const access = await checkAIDJAccess(interaction, { anyChannel: true });
               if (!access.permitted) return interaction.editReply({ content: access.message });
             } catch (accessError) {
               logger.warn('[AI DJ Modal] Could not check AI DJ access:', accessError.message);
@@ -1109,7 +974,8 @@ export default {
               // PLAYLIST LINK MODE: If a playlist URL was provided, use it directly
               // ================================================================
               if (playlistLink && playlistLink.trim()) {
-                const cleanPlaylistLink = playlistLink.trim();
+                const { typedSong } = await import('../utils/music_helpers.js');
+                const cleanPlaylistLink = typedSong(playlistLink);
                 logger.info(`[AI DJ] Playlist link provided: ${cleanPlaylistLink}`);
 
                 await interaction.editReply({
@@ -1475,6 +1341,7 @@ export default {
 
                   const { getLeaveOptions } = await import('../utils/music_helpers.js');
                   const playResult = await player.play(interaction.member.voice.channel, firstPlayUrl, {
+                    ...(firstPlayUrl === commentaryPath ? { searchEngine: 'ext:com.certifried.local-file' } : {}),
                     nodeOptions: {
                       metadata: {
                         channelId: interaction.channelId,

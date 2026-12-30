@@ -56,8 +56,44 @@ test('every bot is graded on every row with a known mark', () => {
     for (const id of COMPARE.defaultCompare) assert.ok(ids.has(id), `default ${id} is not a bot`);
 });
 
+const page = () => ejs.render(fs.readFileSync(view, 'utf8'), { user: null, compare: COMPARE }, { filename: view });
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+test('hovering a mark in the CertiFried column shows our own note, for a tick too', () => {
+    const html = page();
+    const missing = rowIds.filter((id) => {
+        const c = COMPARE.certifried.cells[id];
+        return !html.includes(`aria-label="${c.v === 'y' ? 'Free' : 'Partly'}: ${esc(c.note)}"`);
+    });
+    assert.deepEqual(missing, []);
+});
+
+test('our own notes name nothing that is switched off and no tool behind it', () => {
+    const wrong = rowIds.filter((id) => /trovo|rumble|subreddit feeds with|yt-dlp|fxtwitter|eventsub/i.test(COMPARE.certifried.cells[id].note));
+    assert.deepEqual(wrong, []);
+});
+
+test('"Where it beats CertiFried" credits nobody with something CertiFried has', () => {
+    // Each of these is a page or a file of ours: Social feeds, reaction XP, Server insights, Emoji stats, Stat roles,
+    // TikTok, Stream teams, When a stream ends, AutoMod heat, Avatar protection, Name filters, the stream bot.
+    const ours = /bluesky|podcast|reaction xp|heat ?map|emoji stats|activity-based roles|tiktok|twitch teams|vod link|heat-score|avatar matching|fuzzy names|points and predictions|audio filters/i;
+    const wrong = COMPARE.bots.flatMap((b) => b.vsCertifried.filter((s) => ours.test(s)).map((s) => `${b.id}: ${s}`));
+    assert.deepEqual(wrong, []);
+});
+
+test('a bot whose pages were read again carries that day on its card, the others the first day', () => {
+    const html = page();
+    const day = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    for (const b of COMPARE.bots) {
+        if (b.checked) assert.ok(/^\d{4}-\d\d-\d\d$/.test(b.checked) && b.checked >= COMPARE.checked, `${b.id}: ${b.checked}`);
+        const at = html.indexOf(`id="bot-${b.id}"`);
+        const card = html.slice(at, html.indexOf('</details>', at));
+        assert.ok(card.includes(`checked ${b.checked ? day(b.checked) : COMPARE.checkedText}`), b.id);
+    }
+});
+
 test('the page renders a column per bot in each table and a profile per bot', () => {
-    const html = ejs.render(fs.readFileSync(view, 'utf8'), { user: null, compare: COMPARE }, { filename: view });
+    const html = page();
     for (const b of COMPARE.bots) {
         assert.ok(html.includes(`id="bot-${b.id}"`), `profile ${b.id}`);
         const cols = html.match(new RegExp(`<th scope="col" data-bot="${b.id}"`, 'g')) || [];

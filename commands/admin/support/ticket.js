@@ -11,7 +11,8 @@ import logger from '../../../utils/logger.js';
 import { themeColor } from '../../../core/guild-theme.js';
 import { logFeatureEvent, userLabel } from '../../../core/feature-log.js';
 import { ticketStaffContext, claimTicket, syncClaimedChannel, claimArchiveClose, releaseArchiveClose } from '../../../core/ticket-manager.js';
-import { isTicketStaff, closePath } from '../../../core/ticket-rules.js';
+import { isTicketStaff, staffRoleMissing, closePath } from '../../../core/ticket-rules.js';
+import { askToClose, askedText } from '../../../core/ticket-ask-close.js';
 
 // Website Stream Team applications store user_id '0' (no Discord account behind them).
 const ticketOwnerLabel = (ticket) => (ticket.user_id && ticket.user_id !== '0' ? userLabel(ticket.user_id) : 'Website applicant');
@@ -148,11 +149,10 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
 
         // Staff: any of the ticket's panel support roles (support_role_id + support_role_ids) or the
         // default panel's role (ticket_config), which was the only one checked before migration 514.
+        // Administrators too, as on the ticket's own buttons.
         const { panel, staffRoleIds } = await ticketStaffContext(ticket);
-        const isSupportStaff = isTicketStaff(staffMember, staffRoleIds);
-
-        if (!isSupportStaff) {
-            await interaction.editReply("You do not have the required support role to manage tickets.");
+        if (!isTicketStaff(staffMember, staffRoleIds, { allowAdmin: true })) {
+            await interaction.editReply({ content: staffRoleMissing(interaction.guild, staffRoleIds), allowedMentions: { parse: [] } });
             return;
         }
 
@@ -228,7 +228,7 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
             const newStaff = interaction.options.getMember("member");
 
             if (!newStaff || !isTicketStaff(newStaff, staffRoleIds)) {
-                await interaction.editReply("The selected user is not a valid support staff member.");
+                await interaction.editReply({ content: staffRoleMissing(interaction.guild, staffRoleIds, 'They'), allowedMentions: { parse: [] } });
                 return;
             }
 
@@ -261,6 +261,10 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
                 ],
                 url: `https://discord.com/channels/${guildId}/${channelId}`,
             }));
+
+        } else if (subcommand === "ask-close") {
+            const asked = await askToClose({ guild: interaction.guild, channel: interaction.channel, ticket, panel, actor: interaction.user });
+            await interaction.editReply(asked.ok ? askedText(asked) : asked.error);
 
         } else if (subcommand === "close") {
             const reason = interaction.options.getString("reason");

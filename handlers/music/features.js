@@ -1,17 +1,23 @@
-import { EmbedBuilder } from 'discord.js';
+import { ActionRowBuilder, EmbedBuilder, escapeMarkdown } from 'discord.js';
 import pool from '../../utils/db.js';
-import { checkMusicPermissions, useMainPlayer, getLeaveOptions } from '../../utils/music_helpers.js';
-import axios from 'axios';
+import { checkMusicPermissions, useMainPlayer, getPlayOptions, typedSong } from '../../utils/music_helpers.js';
 import logger from '../../utils/logger.js';
+import { themeColor } from '../../core/guild-theme.js';
+import { lyricsFor, LyricsBusy, songOf } from '../../core/music-lyrics.js';
+import { fitted, lyricsButton } from '../../core/music-lyrics-live.js';
+import { plainTitle } from '../../core/music-queue-snapshot.js';
 import djLibrary from '../../core/dj-blocklist.cjs';
-import { loadPreset, markPresetUsed, loadBlocklist, loadFavorites, stripBlockedFromResult } from './dj-library.js';
+import { loadBlocklist, loadFavorites, loadPreset, markPresetUsed } from '../../core/dj-library.js';
+import { stripBlockedFromResult } from './dj-library.js';
 import { handleRecord as handleRecordCommand } from './recording.js';
 
 /**
- * Handles fetching lyrics for the currently playing song
+ * /music lyrics: the words of the song that plays, for everybody (core/music-lyrics.js). When it is known when each line is
+ * sung, a button opens them as a private message that follows the song (core/music-lyrics-live.js), as on the player panel.
  */
-export async function handleLyrics(interaction) {
-    const permissionCheck = await checkMusicPermissions(interaction);
+export async function handleLyrics(interaction, { find = lyricsFor } = {}) {
+    // Reading along is for every listener, with a DJ role too.
+    const permissionCheck = await checkMusicPermissions(interaction, { requireDJ: false });
     if (!permissionCheck.permitted) {
         return interaction.reply({ content: permissionCheck.message, ephemeral: true });
     }
@@ -23,29 +29,22 @@ export async function handleLyrics(interaction) {
 
     await interaction.deferReply();
     const track = queue.currentTrack;
-    const trackTitle = track.title.replace(/\(official.*?\)/i, "").replace(/\(feat.*?\)/i, "").trim();
-
-    try {
-        const response = await axios.get(`https://api.lyrics.ovh/v1/${encodeURIComponent(track.author)}/${encodeURIComponent(trackTitle)}`);
-        const lyrics = response.data.lyrics;
-
-        if (!lyrics) {
-            return interaction.editReply({ content: `No lyrics found for **${track.title}**.` });
-        }
-
-        const embed = new EmbedBuilder()
-            .setColor("#3498DB")
-            .setAuthor({ name: `Lyrics for ${track.title}` })
-            .setDescription(lyrics.length > 4096 ? lyrics.substring(0, 4093) + "..." : lyrics);
-
-        await interaction.editReply({ embeds: [embed] });
-    } catch (error) {
-        if (error.response && error.response.status === 404) {
-            return interaction.editReply({ content: `No lyrics found for **${track.title}**.` });
-        }
-        console.error("[Lyrics Command Error]", error.message);
-        await interaction.editReply({ content: `An error occurred: ${error.message}` });
+    const say = (content) => interaction.editReply({ content, allowedMentions: { parse: [] } });
+    let words;
+    try { words = await find(songOf(track)); } catch (error) {
+        if (!(error instanceof LyricsBusy)) logger.error(`[Lyrics] /music lyrics failed: ${error.message}`);
+        return say('The lyrics service does not answer right now. Try again in a minute.');
     }
+    if (!words) return say(`No lyrics found for **${track.title}**.`);
+    if (words.instrumental || !words.plain) return say(`**${track.title}** has no words.`);
+
+    const embed = new EmbedBuilder()
+        .setColor(themeColor(interaction.guildId))
+        .setTitle(`Lyrics: ${plainTitle(track)}`.slice(0, 256))
+        .setDescription(fitted(escapeMarkdown(words.plain)))
+        .setFooter({ text: `Lyrics from ${words.source}.` });
+    const follow = words.synced ? [new ActionRowBuilder().addComponents(lyricsButton().setLabel('Follow the song'))] : [];
+    return interaction.editReply({ embeds: [embed], components: follow, allowedMentions: { parse: [] } });
 }
 
 /**
@@ -57,7 +56,7 @@ export async function handleSearch(interaction) {
         return interaction.reply({ content: permissionCheck.message, ephemeral: true });
     }
 
-    let query = interaction.options.getString("query");
+    let query = typedSong(interaction.options.getString("query"));
     const { member } = interaction;
 
     if (!member.voice.channel) {
@@ -105,7 +104,7 @@ export async function handleSearch(interaction) {
                 await interaction.client.player.play(member.voice.channel, track, {
                     nodeOptions: {
                         metadata: { channelId: interaction.channel.id },
-                        ...(await getLeaveOptions(interaction.guildId))
+                        ...(await getPlayOptions(interaction.client.player, interaction.guildId))
                     }
                 });
                 await interaction.editReply({ content: `Added **${track.title}** to the queue.`, embeds: [] });
@@ -254,7 +253,7 @@ export async function handleDJ(interaction) {
 
         // If a playlist link is provided, handle it as a playlist
         if (playlistLink) {
-            const searchResult = await player.search(playlistLink, { requestedBy: member.user });
+            const searchResult = await player.search(typedSong(playlistLink), { requestedBy: member.user });
             if (!searchResult.hasTracks()) {
                 return interaction.editReply({ content: "Could not find that playlist. Please check the link and try again." });
             }

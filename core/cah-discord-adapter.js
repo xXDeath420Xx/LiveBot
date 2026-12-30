@@ -20,6 +20,7 @@ import {
 } from 'discord.js';
 import logger from '../utils/logger.js';
 import { endReasonLabel, phaseLabel } from './cah-text.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 const adapterState = new Map();   // gameId -> { clientId, channelId, mainMessageId, lastSubmissions, lastBlack }
 
@@ -59,9 +60,7 @@ export function attachDiscordAdapter(game, client) {
     adapterState.set(game.id, state);
 
     const getChannel = async () => {
-        const c = discord();
-        if (!c?.channels) return null;
-        return c.channels.fetch(game.channelId).catch(() => null);
+        return channelIn(discord(), game.guildId, game.channelId);
     };
 
     const editMain = async (payload) => {

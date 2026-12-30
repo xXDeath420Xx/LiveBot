@@ -5,7 +5,7 @@
  * or kept with tracking removed), no new post is made for the same guild/platform/streamer/channel key for
  * RE_ANNOUNCE_COOLDOWN_MS. That stops a stream whose API status flickers from being announced again and again.
  *
- * Restart exception (GoLiveSlow 2026-11-23, member58): a streamer whose post was REMOVED by the offline cleanup and
+ * Restart exception (GoLiveSlow 2026-11-23, gravelpath): a streamer whose post was REMOVED by the offline cleanup and
  * who is live again with a NEW broadcast (a different started_at) gets the new post at once, the first time. The
  * cooldown held that post back for up to 10 minutes. A further flap within RESTART_BYPASS_WINDOW_MS of that immediate
  * post waits out the cooldown as before, so a flapping stream still cannot spam the channel. Not covered by the

@@ -45,7 +45,7 @@ function interaction(guildId, opts = {}) {
     const voice = { id: 'vc', members: others, isVoiceBased: () => true, guild: { id: guildId } };
     return {
         replies,
-        guild: { id: guildId, channels: { cache: new Map() } },
+        guild: { id: guildId, channels: { cache: new Map() }, voiceStates: { cache: new Map([['1', { channelId: 'vc' }], ['2', { channelId: 'vc' }]]) } },
         guildId,
         channelId: 'c1',
         user: { id: '999000000000006670' },

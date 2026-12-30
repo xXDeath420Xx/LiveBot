@@ -106,7 +106,7 @@ test('every group is reachable and none is empty', () => {
 
 test('the 2026-09-13 lacewin wave scores well clear of the bar', () => {
   // Verbatim tesseract output from the screenshots posted into nine channels of guild
-  // 100000000026385524 — OCR noise and all, because that is what the classifier is handed in
+  // 100000000000020029 — OCR noise and all, because that is what the classifier is handed in
   // production. The classifier was never the reason this wave got through (it scores seven groups
   // here); the scanners never reached it. Pinned so a retune cannot make that excuse true later.
   const lacewinOcr = 'I am pleased to announce the launch of my own cryptocurrency casino '

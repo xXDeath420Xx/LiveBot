@@ -502,6 +502,23 @@ export async function markMessagesDeleted(messageIds, eventType = 'DELETE', dele
 }
 
 /**
+ * Forget the stored copies of these messages, their versions and attachment rows with them (ON DELETE CASCADE): erasing a former member
+ * (core/member-purge.js) must not leave the text behind here. Callers remove cached picture files first.
+ * @returns {Promise<number>} rows removed
+ */
+export async function forgetMessages(messageIds) {
+    const ids = messageIds.map(String);
+    await settle(ids);
+    let total = 0;
+    for (let i = 0; i < ids.length; i += 500) {
+        const part = ids.slice(i, i + 500);
+        const [result] = await pool.query(`DELETE FROM message_logs WHERE message_id IN (${part.map(() => '?').join(',')})`, part);
+        total += result?.affectedRows || 0;
+    }
+    return total;
+}
+
+/**
  * Remove a member's cached (never-deleted) messages — /privacy opt-out and /privacy delete.
  * Batched so a prolific member cannot hold a long lock on message_logs. Attachment rows go
  * with them (ON DELETE CASCADE); callers purge cached image files first.

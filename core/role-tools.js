@@ -218,9 +218,9 @@ export function sortMembers(entries) {
 // Zero-width and direction-control characters: a name could otherwise reorder or hide the rest of its line.
 const INVISIBLE = /[​-‏‪-‮⁦-⁩]/g;
 
-/** A name that cannot format, link, mention, ping or reorder anything. */
-export function safeName(name) {
-    return escapeName(name == null ? name : String(name).replace(INVISIBLE, '')).replace(/</g, '\\<').replace(/\r?\n/g, ' ');
+/** A name that cannot format, link, mention, ping or reorder anything. Discord links a bare address by itself, so :// is broken up. */
+export function safeName(name, max = 80) {
+    return escapeName(name == null ? name : String(name).replace(INVISIBLE, ''), max).replace(/</g, '\\<').replace(/:\/\//g, ':\u200b//').replace(/\r?\n/g, ' ');
 }
 
 export function memberLine(entry, n, width) {

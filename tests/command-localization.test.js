@@ -12,16 +12,29 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  *     field; one command over it fails the whole bulk PUT, so localizeCommand trims to LOCALIZED_BUDGET
  *   - the translation files: valid JSON, flat keys, 1-100 characters, placeholders and `code` kept
  *   - every key is a description path that is really deployed, and every deployed description is translated
- *   - the real payload (every command, all bots) fits after localization
+ *   - the real payload (every command, all bots) fits after localization, with room for what comes next
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { discordCommandSize, fitLocalizedSize, localizeCommand, DISCORD_COMMAND_LIMIT, LOCALIZED_BUDGET } = await import('../utils/command-localization.js');
 const { localizationMap } = await import('../utils/i18n-catalogue.js');
 const { buildDeployJson, commandChars } = await import('../core/command-mounts.js');
+const { LASTFM_WORKS } = await import('../core/lastfm-status.js');
 
 const LOCALES = ['de', 'es-ES', 'fr', 'ja', 'pt-BR'];
 const DISCORD_LOCALES = ['de', 'es-ES', 'es-419', 'fr', 'ja', 'pt-BR'];
 const files = Object.fromEntries(LOCALES.map((l) => [l, JSON.parse(fs.readFileSync(path.join(root, 'locales/commands', `${l}.json`), 'utf8'))]));
+
+// The real payload: every command module, as runCommandDeploy builds it. Before the first test: a test that is registered after an await
+// is never run when the runner ends the file (--test-force-exit).
+const modules = [];
+for (const dir of fs.readdirSync(path.join(root, 'commands'))) {
+    const d = path.join(root, 'commands', dir);
+    if (!fs.statSync(d).isDirectory()) continue;
+    for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.js'))) {
+        const m = await import(pathToFileURL(path.join(d, f)).href);
+        if (m.default?.data?.toJSON) modules.push(m.default);
+    }
+}
 
 test('size: the longest version of each field counts, choices included', () => {
     const cmd = {
@@ -66,17 +79,6 @@ test('translation files: flat keys, valid lengths, placeholders and code kept', 
     assert.equal(localizationMap('commands.help.description', { discordLocales: DISCORD_LOCALES })['es-419'], files['es-ES']['help.description'], 'es-419 is served from es-ES');
 });
 
-// The real payload: every command module, as runCommandDeploy builds it.
-const modules = [];
-for (const dir of fs.readdirSync(path.join(root, 'commands'))) {
-    const d = path.join(root, 'commands', dir);
-    if (!fs.statSync(d).isDirectory()) continue;
-    for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.js'))) {
-        const m = await import(pathToFileURL(path.join(d, f)).href);
-        if (m.default?.data?.toJSON) modules.push(m.default);
-    }
-}
-
 test('every deployed description is translated, and every translation is for a deployed description', () => {
     const payload = buildDeployJson(modules);
     const paths = new Map();
@@ -92,7 +94,8 @@ test('every deployed description is translated, and every translation is for a d
     for (const l of LOCALES) {
         const missing = [...paths.keys()].filter((k) => !files[l][k]);
         assert.deepEqual(missing, [], `${l}: untranslated (node scripts/check-command-localizations.mjs --missing)`);
-        const stale = Object.keys(files[l]).filter((k) => !k.startsWith('_') && !paths.has(k));
+        // While Last.fm refuses us its group is not sent to Discord; its translations wait.
+        const stale = Object.keys(files[l]).filter((k) => !k.startsWith('_') && !paths.has(k) && (LASTFM_WORKS || !k.startsWith('music.lastfm.')));
         assert.deepEqual(stale, [], `${l}: translations for paths that are not deployed`);
     }
     // Placeholders and `code` in the English must survive translation.
@@ -116,6 +119,17 @@ test('the localized payload fits Discord: every command at or under the limit', 
     }
     assert.deepEqual(over, []);
     assert.ok(localized > 10000, `${localized} description localizations applied`);
+});
+
+// /admin once had 51 characters left, so nothing could be added to it any more (audit of 29 December 2026, COM-30).
+const ROOM = 600;
+test(`every command has at least ${ROOM} of Discord's ${DISCORD_COMMAND_LIMIT} characters free`, () => {
+    const tight = buildDeployJson(modules).map((json) => {
+        localizeCommand(json, { names: 0, descriptions: 0 });
+        return [json.name, DISCORD_COMMAND_LIMIT - discordCommandSize(json)];
+    }).filter(([, free]) => free < ROOM).map(([name, free]) => `/${name}: ${free} left`);
+    assert.deepEqual(tight, [], 'Make room before anything is added: move a group to a command of its own (MOUNTS in core/command-mounts.js, and '
+        + 'its old path in core/retired-commands.js), or shorten its texts and their translations. One command over the limit and Discord refuses them all.');
 });
 
 // The command modules open the database pool and a few listeners that keep the process alive; end this file once

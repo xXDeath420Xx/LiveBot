@@ -2,6 +2,9 @@ import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { EmbedBuilder } from 'discord.js';
+import { pingsOf } from './ping-rules.js';
+import { safeRegexTest } from './automod-patterns.js';
+import { logFeatureEvent } from './feature-log.js';
 
 /**
  * Auto-Response Manager — triggers on user messages matching configured phrases
@@ -36,7 +39,7 @@ class AutoResponseManager {
           catch { ar._regex = null; }
         } else if (ar.match_type === 'wildcard') {
           try {
-            const escaped = ar.trigger_text.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+            const escaped = ar.trigger_text.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.');
             ar._regex = new RegExp(`^${escaped}$`, ar.case_sensitive ? '' : 'i');
           } catch { ar._regex = null; }
         }
@@ -65,7 +68,9 @@ class AutoResponseManager {
       const content = message.content;
 
       for (const ar of responses) {
-        if (!this.matchesTrigger(ar, content)) continue;
+        const matched = this.matchesTrigger(ar, content);
+        if (matched === null) await this.switchOffSlow(ar, message.guild);
+        if (!matched) continue;
         if (!this.passesRestrictions(ar, message)) continue;
         if (this.isOnCooldown(ar, message)) continue;
 
@@ -89,9 +94,17 @@ class AutoResponseManager {
     }
   }
 
+  /**
+   * Whether the message sets this response off; null when its pattern ran out of time. A pattern is an admin's own, and
+   * one that never finishes would hold up every server this process serves (core/automod-patterns.js).
+   */
   matchesTrigger(ar, content) {
     if (ar.match_type === 'regex' || ar.match_type === 'wildcard') {
-      return ar._regex ? ar._regex.test(content) : false;
+      if (!ar._regex) return false;
+      let result = safeRegexTest(ar._regex, content);
+      // The limit is wall-clock time, so a busy machine can use it up once. Twice in a row is the pattern.
+      if (result.timedOut) result = safeRegexTest(ar._regex, content);
+      return result.timedOut ? null : result.matched;
     }
 
     const check = ar.case_sensitive ? content : content.toLowerCase();
@@ -104,6 +117,24 @@ class AutoResponseManager {
       case 'ends_with': return check.endsWith(trigger);
       default: return check.includes(trigger);
     }
+  }
+
+  /** It would take as long again on the next message, so it goes off. The page shows why, and the server's log says so. */
+  async switchOffSlow(ar, guild) {
+    ar._regex = null; // this copy stops at once
+    logger.warn(`[AutoResponseManager] The pattern of auto-response ${ar.id} timed out, switching it off`, { guildId: guild.id });
+    const off = (reason, params) => pool.execute(`UPDATE autoresponders SET enabled = 0${reason} WHERE id = ? AND guild_id = ?`, [...params, ar.id, guild.id]);
+    await off(', disabled_reason = ?', ['Its pattern took too long to check a message']).catch((error) => {
+      if (error.code !== 'ER_BAD_FIELD_ERROR') throw error; // before migration 610
+      return off('', []);
+    });
+    this.invalidateCache(guild.id);
+    const trigger = ar.trigger_text.replaceAll('`', "'").slice(0, 200);
+    void logFeatureEvent(() => guild, 'system.featureDisabled', () => ({
+      title: 'Auto-response switched off',
+      description: 'Its pattern took too long to check a message. Write it more simply on the Auto-responses page, then turn it on again.',
+      fields: [['Trigger', `\`${trigger}\``, false]],
+    }));
   }
 
   passesRestrictions(ar, message) {
@@ -193,13 +224,16 @@ class AutoResponseManager {
         return;
       }
 
-      // Default: text response
-      let responseText = this.parseVariables(ar.response_text, message);
-
+      // Default: text response. It may ping what the person who wrote it may ping; {displayname} and the other variables,
+      // which the member who set it off chose, never ping more than people (core/ping-rules.js).
+      const reply = {
+        content: this.parseVariables(ar.response_text, message),
+        allowedMentions: await pingsOf(ar.response_text, { guild: message.guild, channel: message.channel, authorId: ar.created_by })
+      };
       if (ar.reply_to_user) {
-        await message.reply(responseText);
+        await message.reply(reply);
       } else {
-        await message.channel.send(responseText);
+        await message.channel.send(reply);
       }
     } catch (error) {
       logger.error(`[AutoResponseManager] Failed to execute response: ${error.message}`, {
@@ -316,6 +350,13 @@ export default AutoResponseManager;
 
 // Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js):
 // one manager per bot client, so a message from another process clears it on every client this process runs.
-registerInvalidator('core/auto-response-manager.js#invalidateCache', (guildId) => {
+function dropInProcess(guildId) {
   for (const client of global.botManager?.clients?.values?.() || []) client.autoResponseManager?.invalidateCacheInProcess?.(guildId);
-});
+}
+registerInvalidator('core/auto-response-manager.js#invalidateCache', dropInProcess);
+
+/** The dashboard's "something changed": it runs in a process without a manager of its own, so the bots are told over the bus. */
+export function invalidateAutoResponses(guildId) {
+  dropInProcess(guildId);
+  publishInvalidate('core/auto-response-manager.js#invalidateCache', [String(guildId)]);
+}

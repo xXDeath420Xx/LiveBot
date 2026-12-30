@@ -1,8 +1,9 @@
 <%#
-  Soundboard: upload clips and manage the server's sounds, all through
+  Soundboard: upload clips (_sound-upload.ejs) and manage the server's sounds, all through
   /api/guilds/:guildId/soundboard/sounds. The library is shared with VC sound drops (vc_sound_files,
   sounds/<guildId>/), so a clip's preview uses that page's player route
-  (/api/guilds/:guildId/vc-sounds/:name/audio). Built on the settings-row kit (cf-settings.css).
+  (/api/guilds/:guildId/vc-sounds/:name/audio). Who may play and upload is saved through the shared settings API
+  (/api/guilds/:guildId/feature-config/soundboard). Built on the settings-row kit (cf-settings.css).
 %>
 <style>
   /* A sound row stays one line on phones: play, its emoji and name, delete. */
@@ -13,7 +14,6 @@
   .sb-wrap .sb-play[aria-pressed="true"] { border-color: var(--cf-accent); color: var(--cf-accent-fg, var(--cf-accent)); }
   .sb-wrap .sb-count { margin-left: 6px; font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
   .sb-wrap .sb-search { width: 16rem; max-width: 100%; }
-  .sb-wrap .sb-emoji { max-width: 8rem; }
 </style>
 
 <div class="page-section sb-wrap" data-guild="<%= guild.id %>">
@@ -21,49 +21,47 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-volume-high"></i>
-                <span>Soundboard</span>
+                <h1><%= locals.pageTitle || 'Soundboard' %></h1>
             </div>
-            <div class="page-section-subtitle">Played in voice with <code>/soundboard play</code> or the <code>/soundboard panel</code> buttons.</div>
+            <div class="page-section-subtitle">Played in voice with <code>/soundboard play</code> or the <code>/soundboard panel</code> buttons. <code>/soundboard-play</code> plays one of the server's own Discord sounds.</div>
         </div>
     </div>
 
-    <section class="cf-section" aria-labelledby="sb-upload-title">
+    <%- include('_sound-upload', { guild: guild }) %>
+
+    <section class="cf-section" aria-labelledby="sb-access-title">
         <header class="cf-section-head">
             <div>
-                <h2 class="cf-section-title" id="sb-upload-title">Upload sounds</h2>
-                <p class="cf-section-desc">MP3, WAV, OGG, FLAC, M4A or WebM, up to 10 MB each. Drop several files to upload them together.</p>
+                <h2 class="cf-section-title" id="sb-access-title">Who may use it</h2>
+                <p class="cf-section-desc">Members with Manage Server always can. Nobody but them can replace or delete a sound somebody else added.</p>
             </div>
         </header>
         <div class="cf-rows">
-            <div class="cf-row cf-row--stack">
-                <label class="cf-dropzone" id="sbDrop">
-                    <input type="file" id="sbFile" accept=".mp3,.wav,.ogg,.flac,.m4a,.webm" multiple aria-label="Audio files">
-                    <span class="cf-dropzone-icon" aria-hidden="true"><i class="fas fa-upload"></i></span>
-                    <span class="cf-dropzone-text" id="sbDropText">Drop audio here or click to browse</span>
-                    <span class="cf-dropzone-hint">One file or several</span>
-                </label>
-            </div>
             <div class="cf-row">
                 <div class="cf-row-text">
-                    <label class="cf-row-label" for="sbName">Name</label>
-                    <p class="cf-row-desc">Optional. The file name is used when this is empty, and always when uploading several files.</p>
+                    <label class="cf-row-label" for="sb-play-roles">Play sounds</label>
+                    <p class="cf-row-desc" id="sb-play-roles-desc">With /soundboard play, /soundboard-play and the panel. Leave empty for everybody.</p>
                 </div>
                 <div class="cf-row-control">
-                    <input type="text" id="sbName" class="form-control" placeholder="File name" maxlength="100" data-no-fieldkit>
+                    <select id="sb-play-roles" class="form-select" multiple size="4" data-key="play_role_ids" aria-describedby="sb-play-roles-desc">
+                        <%- include('../kit/_pick-options', { items: typeof roles !== 'undefined' ? roles : [], selected: null, kind: 'role' }) %>
+                    </select>
                 </div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text">
-                    <label class="cf-row-label" for="sbEmoji">Emoji</label>
-                    <p class="cf-row-desc">Optional. Shown on the sound's button in the soundboard panel.</p>
+                    <label class="cf-row-label" for="sb-upload-roles">Upload sounds</label>
+                    <p class="cf-row-desc" id="sb-upload-roles-desc">With /soundboard upload. Leave empty for everybody.</p>
                 </div>
                 <div class="cf-row-control">
-                    <input type="text" id="sbEmoji" class="form-control sb-emoji" placeholder="None" maxlength="8">
+                    <select id="sb-upload-roles" class="form-select" multiple size="4" data-key="upload_role_ids" aria-describedby="sb-upload-roles-desc">
+                        <%- include('../kit/_pick-options', { items: typeof roles !== 'undefined' ? roles : [], selected: null, kind: 'role' }) %>
+                    </select>
                 </div>
             </div>
             <div class="cf-section-foot">
-                <span class="cf-foot-note cf-status-line" id="cfk-sb-status" role="status" aria-live="polite"></span>
-                <button type="button" class="btn btn-primary" id="sbUpload" disabled>Upload</button>
+                <span class="cf-foot-note cf-status-line" id="sb-access-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-primary" id="sb-access-save" disabled>Save</button>
             </div>
         </div>
     </section>
@@ -107,53 +105,10 @@
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
   function icon(name) { var i = el('i', 'fas ' + name); i.setAttribute('aria-hidden', 'true'); return i; }
 
-  var drop = document.getElementById('sbDrop'), fileInput = document.getElementById('sbFile'), dropText = document.getElementById('sbDropText');
-  var nameInput = document.getElementById('sbName'), emojiInput = document.getElementById('sbEmoji'), uploadBtn = document.getElementById('sbUpload');
   var grid = document.getElementById('sbGrid'), search = document.getElementById('cfk-sb-search');
-  var pending = [], all = [], audio = null, playing = null;
+  var all = [], audio = null, playing = null;
 
   function status(text, kind) { var s = document.getElementById('cfk-sb-status'); if (!s) return; s.textContent = text || ''; s.className = 'cf-foot-note cf-status-line' + (kind ? ' is-' + kind : ''); }
-
-  function setPending(files) {
-    pending = Array.prototype.slice.call(files || []);
-    if (!pending.length) { dropText.textContent = 'Drop audio here or click to browse'; uploadBtn.disabled = true; return; }
-    dropText.textContent = pending.length === 1 ? pending[0].name : (pending.length + ' files selected');
-    uploadBtn.disabled = false;
-    if (pending.length === 1 && !nameInput.value) nameInput.value = pending[0].name.replace(/\.[^.]+$/, '');
-  }
-  drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('is-dragover'); });
-  drop.addEventListener('dragleave', function () { drop.classList.remove('is-dragover'); });
-  drop.addEventListener('drop', function (e) { e.preventDefault(); drop.classList.remove('is-dragover'); setPending(e.dataTransfer.files); });
-  fileInput.addEventListener('change', function () { setPending(fileInput.files); });
-
-  async function uploadOne(file, name, emoji) {
-    var fd = new FormData();
-    fd.append('file', file);
-    if (name) fd.append('name', name);
-    if (emoji) fd.append('emoji', emoji);
-    var resp = await fetch(API, { method: 'POST', credentials: 'include', body: fd });
-    var data = await resp.json().catch(function () { return {}; });
-    if (!resp.ok) throw new Error(data.error || ('Upload failed (' + resp.status + ')'));
-    return data.sound;
-  }
-
-  uploadBtn.addEventListener('click', async function () {
-    if (!pending.length) return;
-    var tooBig = pending.filter(function (f) { return f.size > 10 * 1024 * 1024; });
-    if (tooBig.length) { status(tooBig[0].name + ' is over 10 MB.', 'bad'); return; }
-    uploadBtn.disabled = true;
-    status('Uploading…', 'busy');
-    var emoji = emojiInput.value.trim();
-    var ok = 0, failed = [];
-    for (var i = 0; i < pending.length; i++) {
-      try { await uploadOne(pending[i], pending.length === 1 ? nameInput.value.trim() : '', emoji); ok++; }
-      catch (e) { failed.push(pending[i].name + ': ' + e.message); }
-    }
-    if (failed.length) status((ok ? ok + ' uploaded. ' : '') + failed.join('; '), 'bad');
-    else status(ok + ' sound' + (ok === 1 ? '' : 's') + ' uploaded.', 'ok');
-    nameInput.value = ''; emojiInput.value = ''; fileInput.value = ''; setPending([]);
-    load();
-  });
 
   function stop() {
     if (audio) { audio.pause(); audio = null; }
@@ -173,7 +128,7 @@
   }
 
   async function del(s) {
-    if (!confirm('Delete "' + s.name + '"? It is removed from VC sound drops too.')) return;
+    if (!await CFDialog.ask('Delete "' + s.name + '"?', 'Delete the sound', 'It is removed from VC sound drops too.')) return;
     try {
       var resp = await fetch(API + '/' + encodeURIComponent(s.id), { method: 'DELETE', credentials: 'include' });
       if (!resp.ok) { var d = await resp.json().catch(function () { return {}; }); throw new Error(d.error || 'Delete failed'); }
@@ -226,6 +181,37 @@
     }
   }
   search.addEventListener('input', render);
+  document.addEventListener('cf:sounds', load);
   load();
+
+  // Who may play and upload. Saving waits until the saved roles were read, so it can never clear them by accident.
+  var ACCESS = '/api/guilds/' + guildId + '/feature-config/soundboard';
+  var pickers = [document.getElementById('sb-play-roles'), document.getElementById('sb-upload-roles')];
+  var saveBtn = document.getElementById('sb-access-save');
+  function accessStatus(text, kind) { var s = document.getElementById('sb-access-status'); s.textContent = text || ''; s.className = 'cf-foot-note cf-status-line' + (kind ? ' is-' + kind : ''); }
+  function ids(v) { if (Array.isArray(v)) return v.map(String); try { return JSON.parse(v || '[]').map(String); } catch (e) { return []; } }
+  function access(init) {
+    return fetch(ACCESS, Object.assign({ credentials: 'same-origin' }, init)).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Try again in a minute.'); return d; });
+    });
+  }
+  access().then(function (d) {
+    pickers.forEach(function (p) {
+      var saved = ids((d.config || {})[p.dataset.key]);
+      Array.prototype.forEach.call(p.options, function (o) { o.selected = saved.indexOf(o.value) !== -1; });
+      p.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    accessStatus('');
+    saveBtn.disabled = false;
+  }).catch(function () { accessStatus('Could not load who may use it. Refresh to try again.', 'bad'); });
+  saveBtn.addEventListener('click', function () {
+    var body = {};
+    pickers.forEach(function (p) { body[p.dataset.key] = Array.prototype.filter.call(p.options, function (o) { return o.selected; }).map(function (o) { return o.value; }); });
+    saveBtn.disabled = true;
+    accessStatus('Saving', 'busy');
+    access({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function () { accessStatus('Saved.', 'ok'); }, function (e) { accessStatus(e.message, 'bad'); })
+      .then(function () { saveBtn.disabled = false; });
+  });
 })();
 </script>

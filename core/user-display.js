@@ -8,7 +8,7 @@
  * dashboard/public/js/cf-user.js (CFUser.cell). One lookup order everywhere:
  *
  *   1. the guild's member cache   (display name = server nickname, server avatar)
- *   2. the client's user cache    (username, user avatar; inServer false)
+ *   2. the client's user cache    (display name or username, user avatar; inServer false)
  *   3. a stored name the caller already has (a username column on its own table)
  *   4. nothing: the id alone (the page shows it with a copy button)
  *
@@ -35,7 +35,7 @@ function avatarOf(thing) {
 }
 
 /**
- * { id, username, displayName, avatar, inServer } for one id.
+ * { id, username, displayName, avatar, inServer } for one id, and `bot: true` for a bot.
  * @param {object} guild         a discord.js Guild (or anything with members.cache / client.users.cache)
  * @param {string} id
  * @param {object} [o]
@@ -49,9 +49,10 @@ export function userBits(guild, id, { storedName = null } = {}) {
     return {
         id: key,
         username: user?.username ?? stored,
-        displayName: member?.displayName ?? user?.username ?? stored,
+        displayName: member?.displayName ?? user?.globalName ?? user?.username ?? stored,
         avatar: avatarOf(member) ?? avatarOf(user),
         inServer: !!member,
+        ...(user?.bot ? { bot: true } : {}),
     };
 }
 

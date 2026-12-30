@@ -14,7 +14,7 @@ export default {
         caption: 'Testing the name "Jun1per V4le": with lookalikes folded it matches the protected staff name Juniper Vale.',
     },
     before: [
-        'You need **Manage Server**. The pages are under **Protection & anti-raid**: **Name filters**, **Avatar protection** and **Quarantine**. The name commands are under `/moderation namefilter`; the avatar commands are `/avatarfilter`.',
+        'You need **Manage Server**. The pages are under **Safety**: **Name filters**, **Avatar protection** and **Quarantine**. The name commands are under `/moderation namefilter`; the avatar commands are `/avatarfilter`.',
         'Name and avatar checks are off until you turn them on, and new filters only log until you give them another action.',
     ],
     steps: [
@@ -53,7 +53,7 @@ export default {
         {
             title: 'Hold a suspect in quarantine',
             text: [
-                'On **Quarantine**, turn on the switch at the top of the page, pick a **Quarantine role** below the bot\'s highest role and select **Save**. Give that role as few permissions as possible, ideally one channel where they can talk to staff.',
+                'On **Quarantine**, turn on the switch at the top of the page, pick a **Quarantine role** below the bot\'s highest role and select **Save**. Give that role as few permissions as possible, ideally one channel where they can talk to staff. A role with staff permissions is not given to somebody in quarantine: they get a timeout of 28 days instead, and the bot says why.',
                 'Quarantining a member saves and removes their roles (managed roles such as boosts stay) and gives them the quarantine role. Releasing them, with `enable:False` or the **Release** button, gives back the saved roles the bot can still assign. The optional `reason:` is saved with the quarantine and shown in the audit log. **In quarantine now** lists everyone held.',
             ],
             command: '/admin mod quarantine user:@name enable:True reason:Copying a moderator\'s name',

@@ -184,6 +184,16 @@ export async function getSeason(guildId, userId) {
 }
 
 export async function addSeasonXp(guildId, userId, xp) {
+  await pool.execute('INSERT IGNORE INTO catbot_season (guild_id, user_id, level, xp) VALUES (?, ?, 1, 0)', [guildId, userId]);
+  for (let attempt = 1; attempt <= 10; attempt++) {
+    const result = await tryAddSeasonXp(guildId, userId, xp);
+    if (result) return result;
+  }
+  throw new Error('the season row changed ten times in a row');
+}
+
+/** Only on the points that were read: null when two quests were claimed in the same moment and the other one was first. */
+async function tryAddSeasonXp(guildId, userId, xp) {
   const current = await getSeason(guildId, userId);
   let { level } = current;
   let total = current.xp + xp;
@@ -196,12 +206,11 @@ export async function addSeasonXp(guildId, userId, xp) {
   }
   if (level >= MAX_SEASON_LEVEL) total = Math.min(total, SEASON_XP_PER_LEVEL);
 
-  await pool.execute(
-    `INSERT INTO catbot_season (guild_id, user_id, level, xp) VALUES (?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE level = VALUES(level), xp = VALUES(xp)`,
-    [guildId, userId, level, total]);
+  const [saved] = await pool.execute(
+    'UPDATE catbot_season SET level = ?, xp = ? WHERE guild_id = ? AND user_id = ? AND level = ? AND xp = ?',
+    [level, total, guildId, userId, current.level, current.xp]);
 
-  return { level, xp: total, levelsGained: gained };
+  return saved.affectedRows ? { level, xp: total, levelsGained: gained } : null;
 }
 
 /** Reward for reaching a season level. Every 5th level pays a pack. */

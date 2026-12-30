@@ -5,7 +5,8 @@
  * either service. Names in those files are matched to Twitch accounts with CertiFried's app token (import/resolve-logins.js).
  *
  *   Page  GET  /stream/bot/import                              upload, preview (mapping report), import, saved rewards, history
- *   API   POST /stream/bot/api/import/upload?name=…            the file (or a pasted Streamer.bot import string) as the body;
+ *   API   POST /stream/bot/api/import/upload?name=…            the file (or a pasted Streamer.bot import string) as the body; &as=list:
+ *                                                              a typed or pasted list of commands (typed-list.js);
  *                                                              parsed on the server (core/stream-bot/import), kept as a preview
  *         POST /stream/bot/api/import/public                   no body: looks up the public command lists of the profile's own
  *                                                              connected Twitch channel (Nightbot, StreamElements, Moobot); kept as a preview
@@ -13,7 +14,9 @@
  *         GET  /stream/bot/api/import/preview                  the current preview
  *         DELETE /stream/bot/api/import/preview                start over
  *         POST /stream/bot/api/import/run                      { categories: [], viewers: bool } → everything created switched off
- *         GET  /stream/bot/api/import/history/:id              one past import's report
+ *         GET  /stream/bot/api/import/history/:id              one past import's report, and how much of it can be removed again
+ *         DELETE /stream/bot/api/import/history/:id            "Remove what this import added": only what nobody turned on, used or
+ *                                                              changed since (core/stream-bot/import/remove.js)
  *         POST /stream/bot/api/import/rewards/:id/recreate     the owner's explicit "Recreate under CertiFried" for one saved reward
  *         POST /stream/bot/api/import/words/:id/apply          { channelBotId } the owner's explicit "Apply to Kick automod" for a
  *                                                              saved banned word list (imports only save it: H-742)
@@ -26,6 +29,7 @@
  * change only through the apply route. Literal paths come before /:param paths.
  */
 import express from 'express';
+import { ownCommandsHref } from './stream-bot-channel.js';
 import rateLimit from 'express-rate-limit';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
@@ -83,11 +87,11 @@ async function load(req) {
 const idOf = (v) => (/^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null);
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
 
-/** Where imported channel commands and timers are managed: the Kick channel page, or the stream bot's Twitch commands page. */
+/** Where imported channel commands and timers are managed: the Kick channel page, or for Twitch your own commands on Studio Web. */
 export function channelHrefs(bots) {
     const map = new Map();
     for (const b of bots) {
-        map.set(b.id, b.platform === 'kick' ? `/kick/channel/${encodeURIComponent(b.channelId)}/commands` : `/stream/bot/commands/${encodeURIComponent(b.channelId)}`);
+        map.set(b.id, b.platform === 'kick' ? `/kick/channel/${encodeURIComponent(b.channelId)}/commands` : ownCommandsHref(b));
     }
     return (c) => map.get(c.id) || null;
 }
@@ -189,7 +193,7 @@ router.post('/stream/bot/api/import/upload', needApi, uploadLimiter, (req, res, 
 }), apiRoute(async (req, res) => {
     const { profile, svc } = await load(req);
     const buffer = Buffer.isBuffer(req.body) ? req.body : null;
-    const preview = await svc.upload(profile.id, { name: str(req.query.name, 200), buffer });
+    const preview = await svc.upload(profile.id, { name: str(req.query.name, 200), buffer, as: req.query.as === 'list' ? 'list' : null });
     const file = Object.values(preview.files).find((f) => f.name === str(req.query.name, 120)) || null;
     logger.info(`${LOG} preview`, { profileId: profile.id, size: buffer?.length || 0, kind: file?.kind || null, stripped: preview.stripped });
     res.json({ ok: true, preview });
@@ -210,11 +214,21 @@ router.post('/stream/bot/api/import/run', needApi, apiRoute(async (req, res) => 
 }));
 
 router.get('/stream/bot/api/import/history/:id', needApi, apiRoute(async (req, res) => {
-    const { profile, importStore } = await load(req);
+    const { profile, svc } = await load(req);
     const id = idOf(req.params.id);
-    const row = id ? await importStore.getImport(profile.id, id) : null;
-    if (!row) return res.status(404).json({ ok: false, error: 'That import does not exist.' });
-    res.json({ ok: true, import: row });
+    const past = id ? await svc.past(profile.id, id) : null;
+    if (!past) return res.status(404).json({ ok: false, error: 'That import does not exist.' });
+    res.json({ ok: true, ...past });
+}));
+
+router.delete('/stream/bot/api/import/history/:id', needApi, apiRoute(async (req, res) => {
+    const { sb, profile, svc } = await load(req);
+    const id = idOf(req.params.id);
+    const out = id ? await svc.remove(profile.id, id) : null;
+    if (!out) return res.status(404).json({ ok: false, error: 'That import does not exist.' });
+    logger.info(`${LOG} import removed`, { profileId: profile.id, importId: id, removed: out.removed, left: out.left.length });
+    if (out.removed) { try { sb.hub.notify(profile.id, 'studio', { type: 'automations_changed' }); } catch { /* the hub is not attached in tests */ } }
+    res.json({ ok: true, removed: out.removed, left: out.left.slice(0, 200), results: out.report?.results || [] });
 }));
 
 router.post('/stream/bot/api/import/rewards/:id/recreate', needApi, apiRoute(async (req, res) => {

@@ -18,12 +18,15 @@
  *   {{lastfm}}              what the streamer is playing on Last.fm (their own verified Last.fm link)
  *   {{charity}}             the Twitch charity campaign's progress (channel:read:charity)
  *   {{queue}}               the viewer's place in the channel point reward queue (rewards CertiFried manages; Twitch)
+ *   {{session:followers}}   a number of this stream (core/stream-bot/stream-numbers.js SESSION_VARS: followers, subs, bits, summary …)
  * Automations: {math …} is not added there (steps and counters cover it); the rest are {stream.downtime}, {stream.games},
  * {youtube.latest}, {lastfm.track}, {charity.progress}, {user.followed_on}, {user.created_on}, {chatters.count}.
  *
  * Only tokens present in the text are looked up; each lookup is cached briefly and fails to a short plain note, never an error.
  * A missing Twitch scope says "(reconnect Twitch on CertiFried to show this)". Tested in tests/wave-h-vars.test.js.
  */
+import { LASTFM_WORKS } from '../../core/lastfm-status.js';
+
 export const VARS2 = Object.freeze([
     ['math:2*(3+4)', 'Arithmetic: numbers, + - * / % ^ and brackets'],
     ['random:1-100', 'A whole number in the range'],
@@ -37,12 +40,13 @@ export const VARS2 = Object.freeze([
     ['command:name', 'Another of your commands, its reply filled in'],
     ['emotes', 'Your channel\'s own emotes (Twitch)'],
     ['youtube_latest', 'Your newest YouTube upload'],
-    ['lastfm', 'What you are playing on Last.fm (your verified Last.fm link)'],
+    ...(LASTFM_WORKS ? [['lastfm', 'What you are playing on Last.fm (your verified Last.fm link)']] : []),
     ['charity', 'Your Twitch charity campaign\'s progress'],
     ['queue', 'The viewer\'s place in the channel point reward queue (Twitch)'],
+    ['session:followers', 'This stream\'s numbers: followers, subs, gifted, members, bits, tips, kicks, raids, raiders, viewers.max, viewers.avg, length, newchatters, or summary for all in one line'],
 ]);
 export const RECONNECT_NOTE = '(reconnect Twitch on CertiFried to show this)';
-const ASYNC_NAMES = new Set(['chatter', 'chatters', 'followed_on', 'created_on', 'games', 'downtime', 'command', 'emotes', 'youtube_latest', 'lastfm', 'charity', 'queue']);
+const ASYNC_NAMES = new Set(['chatter', 'chatters', 'followed_on', 'created_on', 'games', 'downtime', 'command', 'emotes', 'youtube_latest', 'lastfm', 'charity', 'queue', 'session']);
 const TOKEN = /\{\{([a-z_]+)(?::([^{}]{0,200}))?\}\}/gi;
 
 // ── pure parts ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -139,7 +143,8 @@ export function charityText(c) {
  * channelId, userId }) → ISO; twitchUser(id) → { created_at }; streamInfo({ platform, channelId }) → { live, startedAt, category };
  * categorySamples(broadcasterId, sinceIso) → [{ at, game }]; lastStreamEnd(profileId) → ISO; commandReply(channelRowId, name) → text;
  * emotes(platform, channelId) → [names]; youtubeLatest(profileId) → { title, url }; lastfmNow(profileId) → text; charity(profileId) →
- * campaign; queuePosition(profileId, userId) → { position, total }; profileFor(platform, channelId) → profileId.
+ * campaign; queuePosition(profileId, userId) → { position, total }; sessionValue(profileId, name) → text; profileFor(platform, channelId) →
+ * profileId.
  */
 export function createVars2(deps = {}, { now = () => Date.now(), rng = Math.random, cacheMs = 30_000 } = {}) {
     const cache = new Map();
@@ -197,6 +202,7 @@ export function createVars2(deps = {}, { now = () => Date.now(), rng = Math.rand
                 const q = pid ? await deps.queuePosition?.(pid, String(ctx.userId)) : null;
                 return q?.position ? `${q.position} of ${q.total}` : 'not in the queue';
             });
+            case 'session': return safe(async () => (pid ? await deps.sessionValue?.(pid, String(arg || 'summary').trim().toLowerCase().replace(/[\s_]+/g, '.')) : ''));
             default: return '';
         }
     }
@@ -241,7 +247,7 @@ export const SB_VARS = Object.freeze([
 export function registerVars2(renderMod, resolver) {
     return renderMod.registerTemplateVars?.({
         names: SB_VARS.map((v) => v[0]),
-        vars: SB_VARS.map(([n, , d]) => ({ token: `{${n}}`, description: d })),
+        vars: SB_VARS.filter(([, name]) => LASTFM_WORKS || name !== 'lastfm').map(([n, , d]) => ({ token: `{${n}}`, description: d })),
         values: async ({ ev, profileId, template = '' }) => {
             const out = {};
             const used = SB_VARS.filter(([n]) => String(template).toLowerCase().includes(`{${n}}`));

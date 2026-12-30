@@ -16,6 +16,7 @@
 // First poll after row creation does NOT post — it primes last_seen_ids with the
 // currently-visible items so the next poll only fires on what's actually new.
 
+import { publicFetch } from '../utils/safe-fetch.js';
 import { EmbedBuilder } from 'discord.js';
 import { XMLParser } from 'fast-xml-parser';
 import pool from '../utils/db.js';
@@ -42,12 +43,14 @@ export function backoffMinutes(intervalMinutes, failures) {
 // once more saying honestly what we are: a feed reader.
 const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
 export const READER_UA = 'CertiFriedBot/1.0 (+https://certifriedmultitool.com; RSS reader)';
+const FEED_MAX_BYTES = 25 * 1024 * 1024;   // PC Gamer's feed alone is 6 MB
 const FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8';
 
-export async function fetchFeed(url, { fetchImpl = fetch } = {}) {
-  let res = await fetchImpl(url, { headers: { 'User-Agent': BROWSER_UA, Accept: FEED_ACCEPT } });
+// The address is typed by a server admin: public hosts only, on every redirect too (utils/safe-fetch.js).
+export async function fetchFeed(url, { fetchImpl = publicFetch } = {}) {
+  let res = await fetchImpl(url, { headers: { 'User-Agent': BROWSER_UA, Accept: FEED_ACCEPT }, maxBytes: FEED_MAX_BYTES });
   if (res.status === 401 || res.status === 403) {
-    res = await fetchImpl(url, { headers: { 'User-Agent': READER_UA, Accept: FEED_ACCEPT } });
+    res = await fetchImpl(url, { headers: { 'User-Agent': READER_UA, Accept: FEED_ACCEPT }, maxBytes: FEED_MAX_BYTES });
   }
   return res;
 }
@@ -156,35 +159,40 @@ class GamePatchWatcherManager {
       return;
     }
 
-    // Per-watcher colour wins; otherwise the preset's brand colour; otherwise the provider default.
-    const providerColors = {
-      'cod-blog':      0xC72C41,
-      'fortnite-news': 0x751F1F,
-      'steam-news':    0x1B2838,
-      'twitter-rss':   0x1DA1F2,
-      'rss':           0xEE802F,
-    };
-    const color = parseColor(row.embed_color)
-      ?? presetColor(row.preset_key)
-      ?? providerColors[row.provider]
-      ?? 0x5865F2;
-
-    const embed = new EmbedBuilder()
-      .setColor(color)
-      .setAuthor({ name: row.game_label })
-      .setTitle(item.title?.slice(0, 256) || '(untitled)')
-      .setURL(item.url || null)
-      .setDescription((item.description || '').slice(0, 1900) || '​');
-    if (item.image) embed.setImage(item.image);
-    if (item.posted_at) embed.setTimestamp(new Date(item.posted_at));
-
-    const content = row.role_ping_id ? `<@&${row.role_ping_id}>` : '';
-    await channel.send({
-      content,
-      embeds: [embed],
-      allowedMentions: { roles: row.role_ping_id ? [row.role_ping_id] : [] },
-    });
+    await channel.send(itemPost(row, item));
   }
+}
+
+/** The post for one item; also what the Game news page shows (core/post-previews/game-news.js). */
+export function itemPost(row, item) {
+  // Per-watcher colour wins; otherwise the preset's brand colour; otherwise the provider default.
+  const providerColors = {
+    'cod-blog':      0xC72C41,
+    'fortnite-news': 0x751F1F,
+    'steam-news':    0x1B2838,
+    'twitter-rss':   0x1DA1F2,
+    'rss':           0xEE802F,
+  };
+  const color = parseColor(row.embed_color)
+    ?? presetColor(row.preset_key)
+    ?? providerColors[row.provider]
+    ?? 0x5865F2;
+
+  const embed = new EmbedBuilder()
+    .setColor(color)
+    .setAuthor({ name: row.game_label })
+    .setTitle(item.title?.slice(0, 256) || '(untitled)')
+    .setURL(item.url || null)
+    .setDescription((item.description || '').slice(0, 1900) || '​');
+  if (item.image) embed.setImage(item.image);
+  if (item.posted_at) embed.setTimestamp(new Date(item.posted_at));
+
+  const content = row.role_ping_id ? `<@&${row.role_ping_id}>` : '';
+  return {
+    content,
+    embeds: [embed],
+    allowedMentions: { roles: row.role_ping_id ? [row.role_ping_id] : [] },
+  };
 }
 
 // --- Providers ----------------------------------------------------------

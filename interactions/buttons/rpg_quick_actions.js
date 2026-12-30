@@ -37,6 +37,17 @@ function buildQuickButtons() {
         );
 }
 
+/** /rpg play menu: the four above and two more. Every button here needs a handler below and a line in interactions/handlerRegistry.js. */
+export function buildQuickMenu() {
+    return [
+        buildQuickButtons(),
+        new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('rpg_quick_defend').setLabel('Defend').setStyle(ButtonStyle.Primary),
+            new ButtonBuilder().setCustomId('rpg_quick_stealth').setLabel('Stealth').setStyle(ButtonStyle.Secondary)
+        )
+    ];
+}
+
 /**
  * Process a quick action and return the response
  */
@@ -184,10 +195,35 @@ export async function handleQuickRest(interaction) {
     );
 }
 
+/**
+ * Handle Defend button
+ */
+export async function handleQuickDefend(interaction) {
+    await processQuickAction(
+        interaction,
+        'takes a defensive stance, watching the enemies and dodging whatever comes at them',
+        'combat'
+    );
+}
+
+/**
+ * Handle Stealth button
+ */
+export async function handleQuickStealth(interaction) {
+    await processQuickAction(
+        interaction,
+        'moves quietly and tries to stay out of sight of anyone nearby',
+        'action'
+    );
+}
+
 export default {
     handleQuickAttack,
     handleQuickSearch,
     handleQuickTalk,
     handleQuickRest,
-    buildQuickButtons
+    handleQuickDefend,
+    handleQuickStealth,
+    buildQuickButtons,
+    buildQuickMenu
 };

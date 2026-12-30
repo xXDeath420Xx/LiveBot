@@ -36,9 +36,9 @@ export const EMULATOR_COMMANDS = Object.freeze({
 
 export const STUDIO_GAME_ACTIONS = Object.freeze([
     { type: 'game.rcon', label: 'Game server: send a command (RCON or telnet)', target: 'studio', capability: 'gameserver', group: 'Games', phase: 2, execute: noop,
-        fields: [f('server', 'text', 'Server (its name in Studio, Games tab)'), f('command', 'template', 'Command, such as say Hello {user.name} or weather rain')],
+        fields: [f('server', 'text', 'Server (its name in Studio, Games tab)'), f('command', 'template', 'Command, such as say Hello {user.name} or weather rain', { fill: 'console' })],
         templates: ['command'],
-        help: 'Studio connects to the server on your PC or network with the password you typed in Studio. The password never leaves your PC.',
+        help: 'Studio connects to the server on your PC or network with the password you typed in Studio. The password never leaves your PC. In what a viewer typed, quotes, ; and @ are replaced, so that it stays text.',
         validate(s, out, err) {
             out.server = txt(s.server, 40).trim();
             if (!SERVER_NAME.test(out.server)) err('enter the server\'s name as it is in Studio (Games tab).');

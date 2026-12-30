@@ -16,6 +16,7 @@ import {
     PollLayoutType,
 } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { refusePostBy } from '../../core/staff-rights.js';
 
 export default {
     category: 'discord',
@@ -60,6 +61,9 @@ export default {
         if (!target?.isTextBased?.()) {
             return interaction.reply({ content: 'That channel can\'t receive polls.', flags: MessageFlags.Ephemeral });
         }
+
+        const no = await refusePostBy(interaction, target);
+        if (no) return interaction.reply({ content: no, flags: MessageFlags.Ephemeral });
 
         // Permission preflight — the bot needs Send Messages in the target channel.
         const me = interaction.guild.members.me;

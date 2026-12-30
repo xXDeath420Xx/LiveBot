@@ -46,6 +46,16 @@ export async function getConfig(feature, guildId) {
     return (await loadConfig(feature, guildId)).value;
 }
 
+/**
+ * getConfig plus whether the read failed ({ value, failed }; then value is only the spec defaults). fresh: read the
+ * database now, not this process's cache. For callers that act on the exact saved values: the dashboard's change
+ * history and Revert, which must never write a default back as if it had been the server's own setting.
+ */
+export async function readConfig(feature, guildId, { fresh = false } = {}) {
+    if (fresh) cache.delete(cacheKey(feature, guildId));
+    return loadConfig(feature, guildId);
+}
+
 /** getConfig plus whether the read failed (then value is only the spec defaults and is not cached). */
 async function loadConfig(feature, guildId) {
     const spec = getSpec(feature);
@@ -58,8 +68,9 @@ async function loadConfig(feature, guildId) {
     let stored = {};
     try {
         if (spec.storage.kind === 'table') {
+            const columns = spec.storage.only?.map((c) => `\`${c}\``).join(', ') ?? '*';   // `only`: a table that holds much else besides
             const [rows] = await db.execute(
-                `SELECT * FROM \`${spec.storage.table}\` WHERE \`${spec.storage.key}\` = ? LIMIT 1`,
+                `SELECT ${columns} FROM \`${spec.storage.table}\` WHERE \`${spec.storage.key}\` = ? LIMIT 1`,
                 [guildId]
             );
             stored = rows[0] ?? {};
@@ -83,6 +94,8 @@ async function loadConfig(feature, guildId) {
     for (const [k, v] of Object.entries(stored)) {
         if (v !== null && v !== undefined) value[k] = v;
     }
+    // A saved row from before the column of a field: `before` is what that server has, not the default for new ones.
+    if (Object.keys(stored).length) for (const f of spec.fields) if (f.before !== undefined && !(f.key in stored)) value[f.key] = f.before;
 
     cache.set(key, { value, expires: Date.now() + CACHE_TTL_MS });
     return { value, failed: false };
@@ -102,15 +115,24 @@ export async function setConfig(feature, guildId, patch, updatedBy = null) {
 
     if (spec.storage.kind === 'table') {
         // Column names come from the spec, never from the request body.
-        const cols = Object.keys(clean);
-        const placeholders = cols.map(() => '?').join(', ');
-        const updates = cols.map(c => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
-        await db.execute(
+        const write = (cols) => db.execute(
             `INSERT INTO \`${spec.storage.table}\` (\`${spec.storage.key}\`, ${cols.map(c => `\`${c}\``).join(', ')})
-             VALUES (?, ${placeholders})
-             ON DUPLICATE KEY UPDATE ${updates}`,
+             VALUES (?, ${cols.map(() => '?').join(', ')})
+             ON DUPLICATE KEY UPDATE ${cols.map(c => `\`${c}\` = VALUES(\`${c}\`)`).join(', ')}`,
             [guildId, ...cols.map(c => clean[c])]
         );
+        const cols = Object.keys(clean);
+        try {
+            await write(cols);
+        } catch (err) {
+            // The page sends every field. One whose column comes with a migration that has not run yet must not keep the others
+            // from being saved, as long as nothing was chosen in it (then the save has to fail: it would be lost). What the page shows
+            // without anybody choosing is the field's default.
+            const missing = err?.code === 'ER_BAD_FIELD_ERROR' ? /Unknown column '([^']+)'/.exec(err.message)?.[1] : null;
+            const rest = cols.filter(c => c !== missing);
+            if (!missing || rest.length === cols.length || !rest.length || (clean[missing] && Number(clean[missing]) !== spec.fields.find(f => f.key === missing)?.default)) throw err;
+            await write(rest);
+        }
     } else {
         const current = await getRawManaged(guildId, feature);
         const merged = { ...current, ...clean };
@@ -240,7 +262,7 @@ export async function listGuildsWithFeatureOn(feature) {
 /** Test seam: swap the db handle and drop cached reads. */
 export function _setDb(next) { db = next ?? pool; cache.clear(); }
 
-export default { getConfig, setConfig, checkAccess, isFeatureOn, featureState, listGuildsWithFeatureOn, invalidate, invalidateGuild, normaliseIdList };
+export default { getConfig, readConfig, setConfig, checkAccess, isFeatureOn, featureState, listGuildsWithFeatureOn, invalidate, invalidateGuild, normaliseIdList };
 
 // Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
 export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/feature-config.js#invalidate', args); return r; }

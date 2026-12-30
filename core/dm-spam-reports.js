@@ -7,31 +7,36 @@
  * to the server's review channel, and (when enough reports converge) auto-promotes the reported
  * user into the network-scoped blacklist that join-gate reads on every join.
  *
- * The auto-promotion rule is "N confirmed-or-pending reports from M distinct guilds within W hours",
- * all three tunable per-guild via join_gate_config.network_report_threshold /
- * network_report_window_hours. The reporting guild's config decides whether the report counts
- * (dm_report_enabled); the target guilds (which read the resulting blacklist) decide what action
- * to take on it (network_blacklist_action), so a lax reporter cannot force a strict guild to ban.
+ * The auto-promotion rule: within W hours, at least N servers AND at least N different members
+ * reported the account, and staff of each of those servers confirmed the report. N and W are
+ * join_gate_config.network_report_threshold / network_report_window_hours of the servers that
+ * reported (N is never below 2: one server or one person never puts anybody on the shared list). A
+ * server that switched reports off (dm_report_enabled) takes none. The servers that read the list
+ * decide what to do with it (network_blacklist_action).
  */
 import crypto from 'node:crypto';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { isManager } from './protection-exempt.js';
 import { getConfig as getJoinGateConfig } from './join-gate.js';
 import { recordNetworkBan, getNetworkActivity } from './network-intel.js';
 
 const MAX_FULL = 2000;
 const MAX_PREVIEW = 500;
+/** The fewest servers, and different members, that can put somebody on the shared list. The Security page offers no less. */
+export const MIN_REPORT_THRESHOLD = 2;
 
-function hashContent(content) {
+/** The same text in another server is another report: its staff decide on their own. */
+function hashContent(guildId, content) {
   if (!content) return null;
   const normalised = content.toLowerCase().replace(/\s+/g, ' ').trim();
-  return crypto.createHash('sha256').update(normalised).digest('hex');
+  return crypto.createHash('sha256').update(`${guildId}\n${normalised}`).digest('hex');
 }
 
 /**
- * Create a new report. Returns the inserted row (or the duplicate it collided with). Fires the
- * blacklist check post-insert.
+ * Create a new report. Returns the inserted row (or the same report they sent before). It counts
+ * towards the shared list once staff of this server confirmed it (setVerdict).
  *
  *  reporter        — the user running /report-dm
  *  reported        — the user whose DM is being reported
@@ -50,10 +55,26 @@ export async function createReport({ reporter, reported, guildId, content, attac
   if (reported.bot) {
     return { ok: false, reason: 'bot_target' };
   }
+  // "Accept scam DM reports from members" (Security page). No row yet = on, as the page shows it.
+  const cfg = await getJoinGateConfig(guildId);
+  if (cfg && cfg.dm_report_enabled !== undefined && !Number(cfg.dm_report_enabled)) {
+    return { ok: false, reason: 'switched_off' };
+  }
 
   const trimmedContent = (content || '').slice(0, MAX_FULL) || null;
   const preview = trimmedContent ? trimmedContent.slice(0, MAX_PREVIEW) : null;
-  const contentHash = hashContent(trimmedContent);
+  const contentHash = hashContent(guildId, trimmedContent);
+
+  // The same report again while staff still have it, or right after (a double click), is that report: not counted and not posted twice.
+  // Later on it is news: scammers send the same text again.
+  const [[before]] = await pool.query(
+    'SELECT id, verdict, created_at FROM dm_spam_reports WHERE reported_user_id = ? AND reporter_user_id = ? AND content_hash = ? AND guild_id = ? LIMIT 1',
+    [reported.id, reporter.id, contentHash, guildId]
+  ).catch(() => [[]]);
+  // What staff have confirmed stays confirmed for as long as it counts for the shared list.
+  const age = before ? Date.now() - new Date(before.created_at).getTime() : 0;
+  const counts = before?.verdict === 'confirmed' && age < (Number(cfg?.network_report_window_hours) || 72) * 3_600_000;
+  if (before && (before.verdict === 'pending' || counts || age < 10 * 60_000)) return { ok: true, reportId: before.id };
 
   // Resolve how long after the reported user joined this guild. Small values ("joined 90 seconds
   // ago, DM arrived immediately") are the single strongest "they're here to DM, not chat" signal.
@@ -76,7 +97,7 @@ export async function createReport({ reporter, reported, guildId, content, attac
          (reported_user_id, reporter_user_id, guild_id, content_hash, content_preview,
           content_full, attachments, verdict, join_delta_seconds)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-       ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`,
+       ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), verdict = 'pending', created_at = NOW(), reviewed_by = NULL, reviewed_at = NULL`,
       [reported.id, reporter.id, guildId, contentHash, preview, trimmedContent,
        attachments || null, joinDelta]
     );
@@ -101,15 +122,12 @@ export async function createReport({ reporter, reported, guildId, content, attac
   deliverReport({ reportId, reporter, reported, guildId, preview, joinDelta, client })
     .catch((e) => logger.warn(`[DmSpamReports] deliver failed: ${e.message}`));
 
-  // Check whether this report tips the user over the auto-blacklist threshold.
-  const blacklistResult = await evaluateForBlacklist(reported.id);
-
-  return { ok: true, reportId, blacklist: blacklistResult };
+  return { ok: true, reportId };
 }
 
 /**
- * Set a report's verdict. Called from the review buttons (confirm/reject). Confirmed reports stay
- * in the auto-blacklist tally; rejected reports are discounted.
+ * Set a report's verdict, from the review buttons or the Network intel page; both check first that the
+ * reviewer is staff of the server the report was made in. Only confirmed reports count.
  */
 export async function setVerdict(reportId, verdict, reviewerUserId) {
   if (!['confirmed', 'rejected', 'duplicate'].includes(verdict)) {
@@ -122,8 +140,7 @@ export async function setVerdict(reportId, verdict, reviewerUserId) {
         WHERE id = ?`,
       [verdict, reviewerUserId, reportId]
     );
-    // After a confirmed verdict, re-run the blacklist check — the confirmed count may now
-    // meet threshold even if pending counts previously fell short.
+    // A confirmed report is what can move somebody over the threshold.
     const [[row]] = await pool.query(
       `SELECT reported_user_id FROM dm_spam_reports WHERE id = ?`, [reportId]);
     if (row?.reported_user_id && verdict === 'confirmed') {
@@ -137,22 +154,15 @@ export async function setVerdict(reportId, verdict, reviewerUserId) {
 }
 
 /**
- * The core promotion rule.
- *
- * A user is network-blacklisted when, within the longest configured window across all opted-in
- * guilds, there are at least THRESHOLD distinct-guild reports whose verdict is confirmed or still
- * pending. The threshold is read from join_gate_config of each guild that filed a report, and we
- * use the MINIMUM across those — the strictest guild's floor rules.
- *
- * Rejected / duplicate reports are excluded. Also any guild that has filed multiple reports from
- * the SAME reporter counts once per guild, not per report (sybil-resistance against one angry
- * member filing ten reports from one account).
+ * The core promotion rule (see the top of this file): confirmed reports, from enough servers and from enough
+ * different members, in the widest window of the servers that reported. When they set different numbers the
+ * lowest applies, but never less than MIN_REPORT_THRESHOLD.
  */
 export async function evaluateForBlacklist(reportedUserId) {
   if (!reportedUserId) return { tripped: false };
 
-  // Find the strictest configured threshold + widest window among guilds that have reported this
-  // user. If no guild has configured one, default (3 reports / 72h) applies.
+  // The lowest configured threshold + widest window among guilds that have reported this user. If no
+  // guild has configured one, the default (3 reports / 72h) applies.
   let threshold = 3;
   let windowHours = 72;
   try {
@@ -165,32 +175,33 @@ export async function evaluateForBlacklist(reportedUserId) {
       [reportedUserId]
     );
     if (cfgs.length) {
-      threshold = Math.min(...cfgs.map(c => c.network_report_threshold || 3));
+      threshold = Math.max(MIN_REPORT_THRESHOLD, Math.min(...cfgs.map(c => c.network_report_threshold || 3)));
       windowHours = Math.max(...cfgs.map(c => c.network_report_window_hours || 72));
     }
   } catch { /* best effort — defaults apply */ }
 
-  // Count distinct guilds that reported this user in the window with non-rejected verdict.
+  // The servers, and the different members, behind the confirmed reports in the window.
   let distinctGuilds = 0;
+  let distinctReporters = 0;
   let evidenceReportIds = [];
   try {
     const [rows] = await pool.query(
-      `SELECT guild_id, COUNT(*) AS n, GROUP_CONCAT(id) AS ids
+      `SELECT id, guild_id, reporter_user_id
          FROM dm_spam_reports
         WHERE reported_user_id = ?
-          AND verdict IN ('pending', 'confirmed')
-          AND created_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)
-        GROUP BY guild_id`,
+          AND verdict = 'confirmed'
+          AND created_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)`,
       [reportedUserId, windowHours]
     );
-    distinctGuilds = rows.length;
-    evidenceReportIds = rows.flatMap(r => (r.ids || '').split(',').map(Number).filter(Boolean));
+    distinctGuilds = new Set(rows.map(r => String(r.guild_id))).size;
+    distinctReporters = new Set(rows.map(r => String(r.reporter_user_id))).size;
+    evidenceReportIds = rows.map(r => Number(r.id));
   } catch (e) {
     logger.error(`[DmSpamReports] threshold query failed: ${e.message}`);
     return { tripped: false };
   }
 
-  if (distinctGuilds < threshold) return { tripped: false, distinctGuilds, threshold, windowHours };
+  if (Math.min(distinctGuilds, distinctReporters) < threshold) return { tripped: false, distinctGuilds, distinctReporters, threshold, windowHours };
 
   // Already blacklisted? Just update evidence; don't create duplicate.
   let existing = null;
@@ -206,6 +217,7 @@ export async function evaluateForBlacklist(reportedUserId) {
   const evidenceJson = JSON.stringify({
     report_ids: evidenceReportIds,
     distinct_guilds: distinctGuilds,
+    distinct_reporters: distinctReporters,
     threshold_met: threshold,
     window_hours: windowHours,
     computed_at: new Date().toISOString(),
@@ -227,7 +239,7 @@ export async function evaluateForBlacklist(reportedUserId) {
          VALUES ('discord', ?, ?, 'SYSTEM:NETWORK_INTEL', NOW(),
                  '0', ?, 'network', 'network_intel', ?, ?)`,
         [reportedUserId, reportedUserId,
-         `Auto-blacklist: ${distinctGuilds} DM-spam reports from ${distinctGuilds} guilds in ${windowHours}h`,
+         `Reported for scam DMs in ${distinctGuilds} servers and confirmed by their staff`,
          evidenceReportIds.length, evidenceJson]
       );
     }
@@ -240,19 +252,21 @@ export async function evaluateForBlacklist(reportedUserId) {
       );
     }
     logger.info(`[DmSpamReports] auto-blacklisted ${reportedUserId}: ${distinctGuilds} guild(s), ${evidenceReportIds.length} report(s)`);
-    return { tripped: true, distinctGuilds, threshold, windowHours, reportIds: evidenceReportIds };
+    return { tripped: true, distinctGuilds, distinctReporters, threshold, windowHours, reportIds: evidenceReportIds };
   } catch (e) {
     logger.error(`[DmSpamReports] blacklist write failed: ${e.message}`);
     return { tripped: false, reason: 'db_error' };
   }
 }
 
-async function deliverReport({ reportId, reporter, reported, guildId, preview, joinDelta, client }) {
+export async function deliverReport({ reportId, reporter, reported, guildId, preview, joinDelta, client }) {
   const cfg = await getJoinGateConfig(guildId);
   if (!cfg?.dm_report_enabled) return;
   const channelId = cfg?.dm_report_channel_id || cfg?.log_channel_id;
   if (!channelId || !client) return;
-  const channel = client.channels.cache.get(channelId) || await client.channels.fetch(channelId).catch(() => null);
+  // Looked up in the server the report was made in: a channel id of another server is never written to.
+  const channels = client.guilds.cache.get(guildId)?.channels;
+  const channel = channels?.cache.get(channelId) ?? await channels?.fetch(channelId).catch(() => null);
   if (!channel?.send) return;
 
   const activity = await getNetworkActivity(reported.id);
@@ -296,9 +310,18 @@ export async function handleReviewButton(interaction) {
   const verdict = action === 'confirm' ? 'confirmed' : action === 'reject' ? 'rejected' : null;
   if (!verdict) return true;
 
+  // A confirmed report counts for every server, so the card decides nothing for somebody who only happens to see the channel.
+  const refuse = (content) => interaction.reply({ content, ephemeral: true }).then(() => true, () => true);
+  const { isStaffMember } = await import('./message-threats.js');
+  if (!isStaffMember(interaction.member) && !await isManager(interaction.member)) {
+    return refuse('Only staff of this server can decide on a report (a moderation permission, Manage Server or a bot-manager role).');
+  }
+  const [[own]] = await pool.query('SELECT id FROM dm_spam_reports WHERE id = ? AND guild_id = ? LIMIT 1', [reportId, interaction.guildId]);
+  if (!own) return refuse('This report was not made in this server.');
+
   const res = await setVerdict(reportId, verdict, interaction.user.id);
   const msg = res.ok
-    ? (verdict === 'confirmed' ? 'Report confirmed. Counted toward network blacklist.' : 'Report marked false positive.')
+    ? (verdict === 'confirmed' ? 'Report confirmed. It now counts towards the network blacklist.' : 'Report marked false positive.')
     : 'Could not update report.';
   await interaction.reply({ content: msg, ephemeral: true }).catch(() => {});
   // Disable the buttons so no-one re-votes.

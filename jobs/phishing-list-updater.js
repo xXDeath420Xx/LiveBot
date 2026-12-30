@@ -1,11 +1,11 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { isSafeDomain, SAFE_DOMAINS, overrideSafeDomains } from '../core/safe-domains.js';
+import { isSafeDomain, SAFE_DOMAINS, overrideSafeDomains, listEntry } from '../core/safe-domains.js';
+import { reloadPhishingList } from '../core/phishing-detection-manager.js';
 
 let scheduledTask = null;
 let isInitialized = false;
-let clientRef = null;
 
 const SOURCES = {
     'discord-phishing-links': 'https://raw.githubusercontent.com/nikolaischunk/discord-phishing-links/main/domain-list.json',
@@ -99,6 +99,11 @@ async function fetchDomainList(url, source) {
     }
 }
 
+// A domain that is still on its feed is marked as seen again only once its mark is this old. Marking all ~430,000 on
+// every run (every 4 hours) was two thirds of all rows the database wrote, and the 30-day prune needs nothing finer.
+// source is decided first: MariaDB applies the assignments in order, and it depends on the old mark.
+export const SEEN_REFRESH_DAYS = 7;
+
 /**
  * Batch upsert domains into phishing_domains table
  * @param {Array<{domain: string, source: string}>} entries - Domains to upsert
@@ -126,7 +131,9 @@ async function batchUpsert(entries) {
             await pool.execute(
                 `INSERT INTO phishing_domains (domain, source, last_seen_at)
                  VALUES ${placeholders}
-                 ON DUPLICATE KEY UPDATE last_seen_at = NOW(), source = IF(source = 'manual', source, VALUES(source))`,
+                 ON DUPLICATE KEY UPDATE
+                    source = IF(source = 'manual' OR last_seen_at >= NOW() - INTERVAL ${SEEN_REFRESH_DAYS} DAY, source, VALUES(source)),
+                    last_seen_at = IF(last_seen_at >= NOW() - INTERVAL ${SEEN_REFRESH_DAYS} DAY, last_seen_at, NOW())`,
                 values
             );
         } catch (error) {
@@ -164,7 +171,9 @@ export async function updateLists() {
         for (const domain of domains) {
             // ~430k domains: pause every 10k so the sync does not hold the event loop for most of a second.
             if (++handled % 10000 === 0) await new Promise((resolve) => setImmediate(resolve));
-            const normalized = domain.toLowerCase().trim();
+            // The same form the bots match on (host, or host/page on a shared host), so a lookup by name in the
+            // database finds it. Lines stored as written before this age out with the 30-day prune.
+            const normalized = listEntry(domain);
             if (!normalized || seen.has(normalized)) continue;
             // Dropped at ingest, not just at load: otherwise clearing a false
             // positive out of the table only holds until the next 4-hourly sync
@@ -224,16 +233,9 @@ export async function updateLists() {
         logger.error('[PhishingUpdater] Prune error', { error: error.message });
     }
 
-    // Reload the in-memory Set.
-    //
-    // force is required: loadDomains() now skips a reload when the shared list
-    // is under 30 minutes old, which is what stops 41 bots each re-fetching it
-    // at startup. This call runs immediately *after* writing new domains, so the
-    // freshness check would be exactly wrong here — it would decide the list is
-    // current and quietly throw away the domains we just fetched.
-    if (clientRef?.phishingDetectionManager) {
-        await clientRef.phishingDetectionManager.loadDomains({ force: true });
-    }
+    // Every process that keeps the list in memory loads it again: this one now, the custom-bot workers when
+    // the message reaches them.
+    await reloadPhishingList();
 
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
     logger.info(`[PhishingUpdater] Synced ${allEntries.length} domains (${newCount} new) in ${elapsed}s${safeSkipped ? ` — dropped ${safeSkipped} never-flag domains` : ''}${tooLong ? `, ${tooLong} over ${MAX_DOMAIN_LENGTH} chars` : ''}`);
@@ -242,15 +244,13 @@ export async function updateLists() {
 /**
  * Start the phishing list updater
  * Runs every 4 hours, initial run 10 seconds after startup
- * @param {Client} client - Discord client instance
  */
-export function startPhishingListUpdater(client) {
+export function startPhishingListUpdater() {
     if (isInitialized) {
         logger.debug('[PhishingUpdater] Already initialized, skipping');
         return;
     }
 
-    clientRef = client;
     isInitialized = true;
     logger.info('[PhishingUpdater] Initializing phishing list updater...');
 
@@ -264,7 +264,7 @@ export function startPhishingListUpdater(client) {
                 stack: error.stack
             });
         }
-    });
+    }, { name: 'phishing-lists' });
 
     scheduledTask.start();
     logger.info('[PhishingUpdater] Scheduler started — updating every 4 hours');
@@ -288,6 +288,5 @@ export function stopPhishingListUpdater() {
         scheduledTask.stop();
         logger.info('[PhishingUpdater] Scheduler stopped');
     }
-    clientRef = null;
     isInitialized = false;
 }

@@ -1,0 +1,20 @@
+<%#
+  The menu of a server: eight areas (core/manage-nav.js manageAreas), each with its pages under the names of their groups.
+  js/places.js finds pages in it (data-page). Locals: areas, guild, navPageKey, pageState, stateLabel.
+%>
+<% areas.forEach((a) => { const open = a.groups.some((g) => g.items.some((it) => it.page === navPageKey)); %>
+<details class="cf-sidenav-group" data-sec="<%= a.color %>"<% if (open) { %> open<% } %>>
+    <summary class="cf-sidenav-link">
+        <i class="fas <%= a.icon %>" aria-hidden="true"></i><span><%= a.label %></span>
+        <i class="fas fa-chevron-right cf-sidenav-caret" aria-hidden="true"></i>
+    </summary>
+    <% a.groups.forEach((g) => { %>
+    <% if (a.groups.length > 1) { %><p class="cf-sidenav-sub"><%= g.label %></p><% } %>
+    <ul class="cf-sidenav-items">
+        <% g.items.forEach((it) => { const st = stateLabel[pageState[it.page]] ? pageState[it.page] : null; %>
+        <li><a href="/manage/<%= guild.id %>?page=<%= it.page %>" data-page="<%= it.page %>"<% if (it.page === navPageKey) { %> aria-current="page"<% } %><% if (st) { %> class="has-dot"<% } %>><%= it.title %><% if (st) { %><span class="cf-nav-dot is-<%= st %>" title="<%= stateLabel[st] %>"></span><span class="sr-only"> (<%= stateLabel[st] %>)</span><% } %></a></li>
+        <% }) %>
+    </ul>
+    <% }) %>
+</details>
+<% }) %>

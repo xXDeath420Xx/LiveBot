@@ -9,16 +9,8 @@
  * Default same_channel=1 preserves the historical behavior (announcements in
  * the signup channel) for every existing guild.
  *
- * Also seeds guild 1000000000045137195, whose admin had configured a separate
- * announcement channel via the dashboard but the value never persisted because
- * the columns didn't exist. Backfills its already-created subscriptions and
- * removes any live_announcements rows still pinned to the old (signup) channel
- * so the next live tick doesn't try to edit messages there.
+ * (It also carried over the value one server had tried to save; that is done, and a new copy does not need it.)
  */
-
-const TARGET_GUILD = '1000000000045137195';
-const SIGNUP_CHANNEL = '1000000000026583694';
-const LIVE_NOTIFIER_CHANNEL = '1000000000016340842';
 
 async function hasColumn(db, column) {
     const allowed = new Set(['announcement_channel_id', 'same_channel']);
@@ -47,35 +39,7 @@ export async function up(db) {
         `);
     }
 
-    const [seedResult] = await db.execute(
-        `UPDATE self_promo_config
-            SET same_channel = 0, announcement_channel_id = ?
-          WHERE guild_id = ?`,
-        [LIVE_NOTIFIER_CHANNEL, TARGET_GUILD]
-    );
-
-    const [subResult] = await db.execute(
-        `UPDATE subscriptions
-            SET announcement_channel_id = ?
-          WHERE guild_id = ?
-            AND announcement_channel_id = ?
-            AND team_subscription_id IS NULL`,
-        [LIVE_NOTIFIER_CHANNEL, TARGET_GUILD, SIGNUP_CHANNEL]
-    );
-
-    const [liveResult] = await db.execute(
-        `DELETE FROM live_announcements
-          WHERE guild_id = ?
-            AND channel_id = ?`,
-        [TARGET_GUILD, SIGNUP_CHANNEL]
-    );
-
-    console.log(
-        `[Migration 095] Self-promo announcement channel columns added. ` +
-        `Seeded guild ${TARGET_GUILD}: config rows updated=${seedResult.affectedRows}, ` +
-        `subscriptions backfilled=${subResult.affectedRows}, ` +
-        `stale live_announcements cleared=${liveResult.affectedRows}`
-    );
+    console.log('[Migration 095] Self-promo announcement channel columns added.');
 }
 
 export async function down(db) {

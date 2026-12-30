@@ -111,6 +111,7 @@ test('gives up after the hold: 503 page for browsers, JSON for the API', async (
     assert.equal(page.headers['retry-after'], '5');
     assert.match(page.headers['content-type'], /text\/html/);
     assert.match(page.body, /Back in a moment/);
+    assert.equal(page.headers['cache-control'], 'no-store, no-transform', 'Cloudflare adds no script: the address may be a private one');
     const api = await request(edgePort, { path: '/api/health' });
     assert.equal(api.status, 503);
     assert.equal(JSON.parse(api.body).restarting, true);
@@ -192,13 +193,16 @@ test('drain lets an in-flight request finish and refuses new connections', async
     await close(be);
 });
 
-test('/__edge/health reports the pools', async () => {
+test('/__edge/health reports the pools to this machine only', async () => {
     const { edge, edgePort } = await setup();
     const r = await request(edgePort, { path: '/__edge/health' });
     assert.equal(r.status, 200);
     const j = JSON.parse(r.body);
     assert.equal(j.ok, true);
     assert.ok(j.pools.bot);
+    // Through nginx, for somebody outside: that it answers, not which ports and processes there are.
+    const outside = await request(edgePort, { path: '/__edge/health', headers: { 'x-real-ip': '203.0.113.9' } });
+    assert.deepEqual([outside.status, JSON.parse(outside.body)], [200, { ok: true }]);
     const cf = await request(edgePort, { path: '/__edge/cloudflare-5xx.html' });
     assert.equal(cf.status, 200);
     assert.match(cf.body, /::CLOUDFLARE_ERROR_500S_BOX::/);

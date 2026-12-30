@@ -4,6 +4,7 @@ import logger from '../../utils/logger.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getCannabisDayClock } from '../../core/cannabis-settings.js';
+import { refusedHere } from '../../core/adult-channels.js';
 
 const XP_PER_TOKE = 10;
 const XP_PER_LEVEL = 100;
@@ -345,7 +346,11 @@ export async function handleTokeLeaderboard(interaction, guildId) {
     await interaction.editReply({ embeds: [embed] });
 }
 
-export async function handleTokeGlobalStats(interaction) {
+/**
+ * Every server together: totals only. Who uses cannabis stays in the server where they noted it, so no names here;
+ * a server's own board is /cannabis stats leaderboard.
+ */
+export async function handleTokeGlobalStats(interaction, guildId) {
     await interaction.deferReply();
 
     const [[globalStats]] = await pool.execute(
@@ -360,24 +365,15 @@ export async function handleTokeGlobalStats(interaction) {
          FROM toke_user_stats`
     );
 
-    const [topGlobal] = await pool.execute(
-        `SELECT user_id, SUM(total_tokes) as total FROM toke_user_stats
-         GROUP BY user_id ORDER BY total DESC LIMIT 5`
-    );
-
-    const leaderboard = topGlobal.length > 0
-        ? topGlobal.map((row, i) => {
-            const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`;
-            return `${medal} <@${row.user_id}> - **${row.total.toLocaleString()}** tokes`;
-        }).join('\n')
-        : 'No tokes recorded yet!';
+    const [[here]] = await pool.execute('SELECT SUM(total_tokes) AS total FROM toke_user_stats WHERE guild_id = ?', [guildId]);
 
     const embed = new EmbedBuilder()
         .setColor(0x9c27b0)
         .setTitle('🌍 Global Toke Statistics')
-        .setDescription(leaderboard)
+        .setDescription('All servers together, without names. The board of this server is `/cannabis stats leaderboard`.')
         .addFields(
-            { name: '💨 Total Tokes', value: (globalStats.total_tokes || 0).toLocaleString(), inline: true },
+            { name: '💨 Total Tokes', value: Number(globalStats.total_tokes || 0).toLocaleString(), inline: true },
+            { name: '🏠 This Server', value: Number(here?.total || 0).toLocaleString(), inline: true },
             { name: '👥 Unique Tokers', value: (globalStats.unique_users || 0).toLocaleString(), inline: true },
             { name: '🌐 Servers', value: (globalStats.server_count || 0).toLocaleString(), inline: true }
         )
@@ -449,6 +445,7 @@ export async function handleTokeAchievements(interaction, guildId) {
     if (embeds.length > 1) {
         const collector = message.createMessageComponentCollector({ filter: i => i.user.id === interaction.user.id, time: 120000 });
         collector.on('collect', async i => {
+            if (await refusedHere(i)) return;
             if (i.customId === 'ach_prev') currentPage--;
             else if (i.customId === 'ach_next') currentPage++;
             await i.update({ embeds: [embeds[currentPage]], components: [generateButtons()] });

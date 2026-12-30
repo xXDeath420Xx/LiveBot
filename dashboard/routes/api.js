@@ -4,6 +4,7 @@ import os from 'os';
 import logger from '../../utils/logger.js';
 import { isSuperAdmin, INPUT_LIMITS } from '../../utils/constants.js';
 import { apiCheckAuth, apiCheckSuperAdmin, managerAccess } from '../middleware/auth.js';
+import { channelUrl } from '../../utils/channel-url.js';
 import {
     getNetworkStats,
     getDiskStats,
@@ -365,11 +366,9 @@ router.get('/status-data', async (req, res) => {
       if (!streamerMap.has(key)) {
         streamerMap.set(key, {
           username: ann.username,
-          discord_user_id: ann.discord_user_id,
           profile_image_url: ann.profile_image_url,
           platforms: [],
-          startedAt: ann.earliest_start,
-          discord_avatar_url: null // Will be populated below
+          startedAt: ann.earliest_start
         });
       }
 
@@ -377,25 +376,13 @@ router.get('/status-data', async (req, res) => {
       if (!streamer.platforms.some(p => p.platform === ann.platform)) {
         streamer.platforms.push({
           platform: ann.platform,
-          url: getPlatformUrl(ann.platform, ann.username)
+          url: channelUrl(ann.platform, ann.username) || '#'
         });
       }
     }
 
-    // Fetch Discord avatars for users with discord_user_id
+    // Anybody can ask for this: no Discord ids of streamers, and no request to Discord for each of them.
     const liveStreamers = Array.from(streamerMap.values());
-    for (const streamer of liveStreamers) {
-      if (streamer.discord_user_id) {
-        try {
-          const discordUser = await client.users.fetch(streamer.discord_user_id);
-          if (discordUser) {
-            streamer.discord_avatar_url = discordUser.displayAvatarURL({ size: 512, extension: 'png' });
-          }
-        } catch (error) {
-          logger.debug('[API] Failed to fetch Discord avatar', { userId: streamer.discord_user_id, error: error.message });
-        }
-      }
-    }
 
     // Format uptime
     const uptime = process.uptime();
@@ -414,19 +401,6 @@ router.get('/status-data', async (req, res) => {
     res.status(500).json({ error: 'Failed to fetch status data' });
   }
 });
-
-// Helper function to generate platform URLs
-function getPlatformUrl(platform, username) {
-  const urls = {
-    twitch: `https://twitch.tv/${username}`,
-    youtube: `https://youtube.com/@${username}`,
-    kick: `https://kick.com/${username}`,
-    tiktok: `https://tiktok.com/@${username}`,
-    facebook: `https://facebook.com/${username}`,
-    rumble: `https://rumble.com/user/${username}`
-  };
-  return urls[platform.toLowerCase()] || `#`;
-}
 
 export default router;
 

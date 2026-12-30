@@ -13,14 +13,13 @@ const mmRoles = (typeof roles !== 'undefined' && Array.isArray(roles)) ? roles :
 const mmEnabled = Number(mmConfig.enabled) === 1;
 const mmRole = mmRoles.find(r => r.id === mmConfig.staff_role_id);
 const mmCategory = mmCategories.find(c => c.id === mmConfig.category_id);
-const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' }) + ' UTC' : '—';
 %>
 <div class="page-section" id="modmail-page" data-guild-id="<%= guild.id %>">
     <div class="page-section-header">
         <div>
             <div class="page-section-title">
                 <i class="fas fa-envelope-open-text"></i>
-                <span>Modmail</span>
+                <h1><%= locals.pageTitle || 'Modmail' %></h1>
             </div>
             <div class="page-section-subtitle">
                 Members DM the bot to reach your staff privately; staff answer from a private channel
@@ -99,13 +98,18 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
                 <textarea class="form-control" id="mmClose" rows="2" maxlength="2000" placeholder="This modmail thread has been closed. Thank you for contacting us."><%= mmConfig.close_message || '' %></textarea>
                 <div class="mm-help">Sent to the member when a conversation is closed (with the reason, if staff give one).</div>
             </div>
+            <div style="margin-bottom: var(--spacing-4);">
+                <%- include('../kit/_post-preview', { pp: { feature: 'modmail', fields: { enabled: 'mmEnabled', greeting_message: 'mmGreeting', close_message: 'mmClose' }, label: 'What a member gets', dm: true, plain: true } }) %>
+            </div>
 
             <% if (mmEnabled) { %>
                 <div class="mm-note mm-note-ok">
-                    <i class="fas fa-check-circle"></i>
-                    Modmail is on. Conversations open in <strong><%= mmCategory ? mmCategory.name : 'the top of the channel list' %></strong>
-                    and are answered by <strong><%= mmRole ? '@' + mmRole.name : 'administrators' %></strong>.
-                    In each conversation channel, start a message with <code>//</code> to keep it as a staff-only note.
+                    <i class="fas fa-check-circle" aria-hidden="true"></i>
+                    <div>
+                        Modmail is on. Conversations open in <strong><%= mmCategory ? mmCategory.name : 'the top of the channel list' %></strong>
+                        and are answered by <strong><%= mmRole ? '@' + mmRole.name : 'administrators' %></strong>.
+                        In each conversation channel, start a message with <code>//</code> to keep it as a staff-only note.
+                    </div>
                 </div>
             <% } %>
 
@@ -135,7 +139,7 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
         </div>
 
         <% if (mmThreads.length > 0) { %>
-            <input type="text" id="mmThreadSearch" class="form-control" placeholder="Filter by member or #number…" style="margin-bottom: var(--spacing-4);">
+            <input type="text" id="mmThreadSearch" class="form-control" aria-label="Filter the open conversations" placeholder="Filter by member or #number…" style="margin-bottom: var(--spacing-4);">
             <div class="table-container">
                 <table class="data-table">
                     <thead>
@@ -155,8 +159,8 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
                                         <span class="badge badge-danger">channel missing</span>
                                     <% } %>
                                 </td>
-                                <td><%= fmtDate(t.created_at) %></td>
-                                <td><%= fmtDate(t.last_activity) %></td>
+                                <td><%- cfTime(t.created_at) %></td>
+                                <td><%- cfTime(t.last_activity) %></td>
                                 <td><span class="badge badge-primary"><%= t.message_count %></span></td>
                                 <td class="text-end">
                                     <div style="display: flex; gap: var(--spacing-2); justify-content: flex-end;">
@@ -201,7 +205,7 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
                                 <td><div class="mm-who"><%- include('_user-cell', { cfUser: null, cfUserId: b.user_id, cfUserName: b.user_tag || null }) %></div></td>
                                 <td><%= b.blocked_by_tag || '—' %></td>
                                 <td><div class="mm-ellipsis"><%= b.reason || 'No reason given' %></div></td>
-                                <td><%= fmtDate(b.blocked_at) %></td>
+                                <td><%- cfTime(b.blocked_at) %></td>
                                 <td class="text-end">
                                     <button type="button" class="btn btn-sm btn-success mm-unblock" data-user-id="<%= b.user_id %>"><i class="fas fa-unlock"></i> <span>Unblock</span></button>
                                 </td>
@@ -238,7 +242,7 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
                             <tr>
                                 <td><div class="mm-who"><%- include('_user-cell', { cfUser: null, cfUserId: t.user_id, cfUserName: t.user_tag || null }) %></div></td>
                                 <td><code class="mm-code">#<%= t.id %></code></td>
-                                <td><%= fmtDate(t.closed_at) %></td>
+                                <td><%- cfTime(t.closed_at) %></td>
                                 <td><%= t.closed_by_tag || '—' %></td>
                                 <td><div class="mm-ellipsis"><%= t.close_reason || '—' %></div></td>
                                 <td><span class="badge badge-secondary"><%= t.duration || '—' %></span></td>
@@ -412,8 +416,8 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
     // View messages / transcript
     function renderMessages(container, thread, messages) {
         container.replaceChildren();
-        var opened = thread && thread.created_at ? new Date(thread.created_at).toLocaleString() : '';
-        var closed = thread && thread.closed_at ? new Date(thread.closed_at).toLocaleString() : null;
+        var opened = thread ? CFTime.text(thread.created_at) : '';
+        var closed = (thread && CFTime.text(thread.closed_at)) || null;
         container.appendChild(el('div', { className: 'mm-meta' }, [
             el('div', { text: 'Opened ' + opened + (closed ? ' · Closed ' + closed : ' · still open') }),
             thread && thread.close_reason ? el('div', { text: 'Reason: ' + thread.close_reason }) : null
@@ -433,7 +437,7 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
             container.appendChild(el('div', { className: 'mm-msg mm-msg-' + kind }, [
                 el('div', { className: 'mm-msg-head' }, [
                     el('span', { className: 'mm-msg-who', text: who }),
-                    el('span', { className: 'mm-help', style: 'margin:0', text: new Date(m.timestamp).toLocaleString() })
+                    el('span', { className: 'mm-help', style: 'margin:0', text: CFTime.text(m.timestamp) })
                 ]),
                 el('div', { className: 'mm-msg-body', text: m.message_content || '(no text)' })
             ].concat(attachments)));
@@ -501,7 +505,7 @@ const fmtDate = (v) => v ? new Date(v).toLocaleString('en-GB', { timeZone: 'UTC'
     });
     document.querySelectorAll('.mm-unblock').forEach(function (btn) {
         btn.addEventListener('click', async function () {
-            if (!confirm('Unblock this user? They will be able to open modmail conversations again.')) return;
+            if (!await CFDialog.ask('Unblock this user?', 'Unblock them', 'They can open modmail conversations again.')) return;
             try {
                 var data = await send('DELETE', api + '/blocked/' + encodeURIComponent(btn.getAttribute('data-user-id')));
                 toast(data.message || 'Unblocked', 'success');

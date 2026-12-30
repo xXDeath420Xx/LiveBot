@@ -4,7 +4,7 @@ import { normalizeAltText } from '../utils/accessible-attachment.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { toPlain } from '../utils/channel-name-style.js';
-import { getStreamSchedule, getTwitchUser } from '../utils/platforms/twitch-api.js';
+import { getPlannedStreams, getTwitchUser } from '../utils/platforms/twitch-api.js';
 import {
   getGuildTimezone,
   formatTimeInZone,
@@ -12,14 +12,24 @@ import {
   getLocalDateParts
 } from '../utils/guild-timezone.js';
 import { logFeatureEvent } from './feature-log.js';
+import { isForeignChannel } from './feed-target.js';
 import { discardReplacedUpload } from './server-image-uploads.js';
+import { OWN_POSTER, artLayout, drawOwnPoster, ownPosterWeek, readOwnPoster } from './schedule-own-poster.js';
 import { servedByAnotherClient } from './guild-presence-logic.js';
+import { cancelLeftovers, syncEvents } from './twitch-schedule-events.js';
 import {
   loadCustomDays, hashCustomDays, mergeSegments, localDayKey, posterMonth,
   buildMonth, firstWeekday, monthName,
 } from './schedule-calendar.js';
+import { fetchChannelIn, isChannelGone } from '../utils/guild-channel.js';
 
 const CHANGE_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes — wait for streamer to finish editing
+
+/**
+ * twitch_schedule_sync_config.schedule_hash of a streamer with nothing planned on Twitch (a real hash is 16 hex digits).
+ * The Schedules tab reads it, and the first stream planned again is a change like any other.
+ */
+export const NOTHING_PLANNED = 'none';
 
 // A schedule whose channel is unreachable for a reason that may pass (missing permission, network)
 // keeps retrying; its warning is logged at most once per 6 hours per sync instead of every tick.
@@ -79,6 +89,7 @@ const strToColor = (s) => {
 export default class TwitchScheduleManager {
   constructor(client) {
     this.client = client;
+    this.getPlannedStreams = getPlannedStreams;
   }
 
   /**
@@ -109,6 +120,10 @@ export default class TwitchScheduleManager {
           tss.background_url,
           tss.background_prompt,
           tss.background_cache_url,
+          tss.background_rotation,
+          tss.template_bag,
+          tss.last_template_id,
+          tss.previous_segments_json,
           tss.accent_color,
           tss.card_title,
           tss.card_footer,
@@ -190,42 +205,65 @@ export default class TwitchScheduleManager {
   }
 
   /**
+   * What is planned: on Twitch, in the days staff filled in, or both. twitchAnswered is false when Twitch did not say; calledOff are single
+   * dates of a recurring stream that were cancelled; what is later than listedUntil is not known, because Twitch lists the next 20 streams.
+   */
+  async readSchedule(syncConfig) {
+    const source = syncConfig.schedule_source || 'twitch';
+    const customDays = source === 'twitch' ? new Map() : await loadCustomDays(syncConfig.id);
+    const tz = source === 'twitch' && syncConfig.layout !== 'calendar' ? null : await getGuildTimezone(syncConfig.guild_id);
+    const read = { source, customDays, tz, noAccount: false, twitchAnswered: false, calledOff: [], listedUntil: Infinity };
+    let twitchSegments = [];
+    if (source !== 'custom') {
+      const twitchUserId = await this.getTwitchUserId(syncConfig);
+      read.noAccount = !twitchUserId;
+      if (twitchUserId) {
+        const planned = await this.getPlannedStreams(twitchUserId);
+        read.twitchAnswered = planned.answered;
+        read.calledOff = planned.segments.filter(s => s.canceled_until);   // these stay in Twitch's list, marked
+        twitchSegments = planned.segments.filter(s => !s.canceled_until);
+        if (planned.more) read.listedUntil = Math.max(...planned.segments.map(s => Date.parse(s.start_time)));
+      }
+    }
+    read.segments = source === 'twitch' ? twitchSegments : mergeSegments(source, twitchSegments, customDays, tz);
+    return read;
+  }
+
+  /** The Discord events of a schedule, where staff switched them on. When Twitch did not answer nothing is known, so nothing changes. */
+  async syncDiscordEvents(syncConfig, read = null) {
+    const r = read || await this.readSchedule(syncConfig);
+    if (r.source !== 'custom' && !r.twitchAnswered) return null;
+    return syncEvents({ client: this.client, sync: syncConfig, segments: r.segments, calledOff: r.calledOff, listedUntil: r.listedUntil });
+  }
+
+  /**
    * Sync a single schedule configuration
    * Only posts/edits when the schedule actually changes.
    * Waits 10 minutes after detecting a change before posting (so streamers can finish editing).
    */
   async syncSchedule(syncConfig, { skipCooldown = false } = {}) {
     try {
-      const source = syncConfig.schedule_source || 'twitch';
-      const customDays = source === 'twitch' ? new Map() : await loadCustomDays(syncConfig.id);
+      const read = await this.readSchedule(syncConfig);
+      const { source, customDays, tz, twitchAnswered, calledOff, listedUntil } = read;
       syncConfig._customDays = customDays;
-      const tz = source === 'twitch' && syncConfig.layout !== 'calendar' ? null : await getGuildTimezone(syncConfig.guild_id);
-
-      let twitchSegments = [];
-      if (source !== 'custom') {
-        const twitchUserId = await this.getTwitchUserId(syncConfig);
-
-        if (!twitchUserId && !customDays.size) {
-          logger.warn(`[TwitchScheduleManager] No valid Twitch user ID for streamer ${syncConfig.username}`);
-          if (syncConfig.force_refresh) {
-            await pool.execute('UPDATE twitch_schedule_sync_config SET force_refresh = 0 WHERE id = ?', [syncConfig.id]);
-          }
-          logScheduleFailed(this.client, syncConfig, `Could not find the Twitch account **${syncConfig.username}** (renamed or deleted?)`);
-          return;
+      if (read.noAccount && !customDays.size) {
+        logger.warn(`[TwitchScheduleManager] No valid Twitch user ID for streamer ${syncConfig.username}`);
+        if (syncConfig.force_refresh) {
+          await pool.execute('UPDATE twitch_schedule_sync_config SET force_refresh = 0 WHERE id = ?', [syncConfig.id]);
         }
-
-        // Fetch schedule from Twitch API
-        const scheduleResponse = twitchUserId ? await getStreamSchedule(twitchUserId) : null;
-        twitchSegments = scheduleResponse?.data?.data?.segments || [];
+        logScheduleFailed(this.client, syncConfig, `Could not find the Twitch account **${syncConfig.username}** (renamed or deleted?)`);
+        return;
       }
 
-      const scheduleData = { segments: source === 'twitch' ? twitchSegments : mergeSegments(source, twitchSegments, customDays, tz) };
+      void this.syncDiscordEvents(syncConfig, read);   // on its own: many events take Discord a while, and the post does not wait for them
+      const scheduleData = { segments: read.segments };
 
       if (scheduleData.segments.length === 0 && !customDays.size) {
         logger.debug(`[TwitchScheduleManager] No scheduled streams for ${syncConfig.username}`);
         if (syncConfig.force_refresh) {
           await pool.execute('UPDATE twitch_schedule_sync_config SET force_refresh = 0 WHERE id = ?', [syncConfig.id]);
         }
+        if (twitchAnswered) await this.noteNothingPlanned(syncConfig, { skipCooldown });
         return;
       }
 
@@ -233,6 +271,7 @@ export default class TwitchScheduleManager {
       // has to move on when the month does, so both go into the hash.
       const parts = [this.hashSchedule(scheduleData.segments)];
       if (customDays.size) parts.push(hashCustomDays(customDays));
+      if (calledOff.length) parts.push(`off:${calledOff.map(s => s.id).join(',')}`);
       if (syncConfig.layout === 'calendar') { const m = posterMonth(tz); parts.push(`${m.year}-${m.month}`); }
       const newHash = parts.length === 1 ? parts[0]
         : crypto.createHash('sha256').update(parts.join('|')).digest('hex').substring(0, 16);
@@ -298,34 +337,27 @@ export default class TwitchScheduleManager {
         await this.handleMissingChannel(syncConfig, channelError);
         return;
       }
+      if (isForeignChannel(channel, syncConfig.guild_id)) {
+        logger.warn(`[TwitchScheduleManager] Schedule of ${syncConfig.username} not posted for ${syncConfig.guild_id}: channel ${syncConfig.discord_channel_id} belongs to another server`);
+        logScheduleFailed(this.client, syncConfig, 'The chosen channel is not in this server. Pick one of this server\'s channels on the Twitch schedules page');
+        return;
+      }
 
       // Diff-based cancellation detection: segments that were present in the previous
       // sync but are now absent from the Twitch API response — and whose start time
-      // hasn't passed yet — count as canceled.
+      // hasn't passed yet — count as canceled. One that only fell off the end of the list,
+      // because another stream was added, does not.
       let previousSegments = [];
       try { previousSegments = syncConfig.previous_segments_json ? JSON.parse(syncConfig.previous_segments_json) : []; } catch {}
       const nowMs = Date.now();
       const currentIds = new Set(scheduleData.segments.map(s => s.id));
+      for (const s of calledOff) currentIds.add(s.id);
       const canceledSegments = source === 'custom' ? [] : previousSegments
-        .filter(p => p?.id && !currentIds.has(p.id) && p.start_time && new Date(p.start_time).getTime() > nowMs)
+        .filter(p => p?.id && !currentIds.has(p.id) && p.start_time && new Date(p.start_time).getTime() > nowMs && new Date(p.start_time).getTime() < listedUntil)
+        .concat(calledOff)
         .filter(p => !String(p.id).startsWith('custom:') && !(tz && customDays.has(localDayKey(p.start_time, tz))));
 
-      const embed = await this.buildScheduleEmbed(syncConfig, scheduleData);
-      const drawn = {};
-      const scheduleImage = await this.buildScheduleImage(syncConfig, scheduleData, canceledSegments, drawn).catch(err => {
-        logger.warn(`[TwitchScheduleManager] image render failed for ${syncConfig.username}: ${err.message}`);
-        return null;
-      });
-      const webUrl = `https://certifriedmultitool.com/schedule/${encodeURIComponent(syncConfig.username)}`;
-      let messageContent = syncConfig.custom_message || `📅 **${syncConfig.username}**'s ꜱᴛʀᴇᴀᴍɪɴɢ ꜱᴄʜᴇᴅᴜʟᴇ\n${webUrl}`;
-      if (syncConfig.mention_role_id) {
-        // If mention_role_id equals guild_id, it's the @everyone role — use plain text
-        if (syncConfig.mention_role_id === syncConfig.guild_id) {
-          messageContent = `@everyone ${messageContent}`;
-        } else {
-          messageContent = `<@&${syncConfig.mention_role_id}> ${messageContent}`;
-        }
-      }
+      const post = await this.buildPost(syncConfig, scheduleData, canceledSegments);
 
       let messageId = syncConfig.last_message_id;
 
@@ -350,14 +382,7 @@ export default class TwitchScheduleManager {
       const written = await this.writeScheduleMessage({
         channelId: channel.id,
         messageId,
-        content: messageContent,
-        embed,
-        image: scheduleImage,
-        filename: `${syncConfig.username}-schedule.png`,
-        /* The card's own description of itself when it drew one — the API
-           response describes far more streams than any card shows. */
-        altText: normalizeAltText(drawn.alt
-          || describeTwitchSchedule(syncConfig.username, scheduleData.segments, canceledSegments)),
+        ...post,
       });
       if (!written) {
         logger.error(`[TwitchScheduleManager] Could not write the schedule for ${syncConfig.username} in guild ${syncConfig.guild_id}`);
@@ -426,11 +451,66 @@ export default class TwitchScheduleManager {
   }
 
   /**
-   * Build an embed with the schedule information
-   * @param {Object} syncConfig - The sync configuration
-   * @param {Object} scheduleData - The schedule data from Twitch
-   * @returns {Promise<EmbedBuilder>}
+   * Twitch has nothing planned for this streamer. That is remembered for the page, and a post that still shows the last
+   * schedule is rewritten to say so, after the same wait as any other change. Nothing is ever posted because of it.
    */
+  async noteNothingPlanned(syncConfig, { skipCooldown = false } = {}) {
+    const known = syncConfig.schedule_hash === NOTHING_PLANNED;
+    if (!known) {
+      await pool.execute(
+        'UPDATE twitch_schedule_sync_config SET schedule_hash = ?, change_detected_at = IF(last_message_id IS NULL, NULL, NOW()) WHERE id = ?',
+        [NOTHING_PLANNED, syncConfig.id]);
+    }
+    if (!syncConfig.last_message_id || (known && !syncConfig.change_detected_at)) return;   // no post, or it says so already
+    if (!skipCooldown && (!known || Date.now() - new Date(syncConfig.change_detected_at).getTime() < CHANGE_COOLDOWN_MS)) return;
+
+    const status = await this.rewriteAsNothingPlanned(syncConfig);
+    if (status === null || status >= 500 || status === 429) return;   // Discord did not take it: again at the next check
+    await pool.execute(
+      `UPDATE twitch_schedule_sync_config SET change_detected_at = NULL${status === 404 ? ', last_message_id = NULL' : ''} WHERE id = ?`, [syncConfig.id]);
+    logger.info(`[TwitchScheduleManager] Nothing planned for ${syncConfig.username}: old post ${status === 200 ? 'says so now' : `not changed (Discord ${status})`}`, { guildId: syncConfig.guild_id });
+  }
+
+  /** Edit the schedule post to "nothing planned", without its picture. The HTTP status, or null when nothing was sent. */
+  async rewriteAsNothingPlanned(syncConfig) {
+    const token = this.client?.token;
+    if (!token) return null;
+    try { if (!await fetchChannelIn(this.client, syncConfig.guild_id, syncConfig.discord_channel_id)) return null; } catch (err) { return isChannelGone(err) ? 404 : err?.status ?? null; }
+    const embed = (await this.buildScheduleEmbed(syncConfig, { segments: [] }))
+      .setDescription(`Nothing is planned on Twitch at the moment. The schedule shows here again as soon as ${syncConfig.username} plans streams there.`);
+    const res = await fetch(`https://discord.com/api/v10/channels/${syncConfig.discord_channel_id}/messages/${syncConfig.last_message_id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ embeds: [embed.toJSON()], attachments: [] }),
+    }).catch(() => null);
+    return res?.status ?? null;
+  }
+
+  /**
+   * The whole post: what the sync writes and what the Twitch schedules tab shows (core/post-previews/twitch-schedule.js).
+   * With `syncConfig.forShow` nothing is stored for it, no artwork is made, and `out.unmade` says when some is missing.
+   */
+  async buildPost(syncConfig, scheduleData, canceledSegments = [], out = {}) {
+    const embed = await this.buildScheduleEmbed(syncConfig, scheduleData);
+    const image = await this.buildScheduleImage(syncConfig, scheduleData, canceledSegments, out).catch(err => {
+      logger.warn(`[TwitchScheduleManager] image render failed for ${syncConfig.username}: ${err.message}`);
+      return null;
+    });
+    const webUrl = `https://certifriedmultitool.com/schedule/${encodeURIComponent(syncConfig.username)}`;
+    let content = syncConfig.custom_message || `📅 **${syncConfig.username}**'s ꜱᴛʀᴇᴀᴍɪɴɢ ꜱᴄʜᴇᴅᴜʟᴇ\n${webUrl}`;
+    // If mention_role_id equals guild_id, it's the @everyone role — use plain text
+    const role = syncConfig.mention_role_id, everyone = role && role === syncConfig.guild_id;
+    if (role) content = `${everyone ? '@everyone' : `<@&${role}>`} ${content}`;
+    return {
+      content, embed, image,
+      filename: `${syncConfig.username}-schedule.png`,
+      // Only the ping that was chosen; nothing typed in the text pings.
+      allowedMentions: !role ? { parse: [] } : everyone ? { parse: ['everyone'] } : { parse: [], roles: [String(role)] },
+      /* The card's own description of itself when it drew one — the API
+         response describes far more streams than any card shows. */
+      altText: normalizeAltText(out.alt || describeTwitchSchedule(syncConfig.username, scheduleData.segments, canceledSegments)),
+    };
+  }
 
   /**
    * Write the schedule message through plain REST rather than discord.js.
@@ -443,13 +523,13 @@ export default class TwitchScheduleManager {
    *
    * Returns the message id, or null if the write failed.
    */
-  async writeScheduleMessage({ channelId, messageId, content, embed, image, filename, altText }) {
+  async writeScheduleMessage({ channelId, messageId, content, embed, image, filename, altText, allowedMentions = { parse: [] }, flags = undefined }) {
     const token = this.client?.token;
     if (!token) return null;
     const base = `https://discord.com/api/v10/channels/${channelId}/messages`;
     const headers = { Authorization: `Bot ${token}` };
 
-    const payload = { content, embeds: [embed.toJSON ? embed.toJSON() : embed] };
+    const payload = { content, embeds: [embed.toJSON ? embed.toJSON() : embed], allowed_mentions: allowedMentions, flags };
     const form = new FormData();
     if (image) {
       payload.embeds[0].image = { url: `attachment://${filename}` };
@@ -492,6 +572,12 @@ export default class TwitchScheduleManager {
     }
   }
 
+  /**
+   * Build an embed with the schedule information
+   * @param {Object} syncConfig - The sync configuration
+   * @param {Object} scheduleData - The schedule data from Twitch
+   * @returns {Promise<EmbedBuilder>}
+   */
   async buildScheduleEmbed(syncConfig, scheduleData) {
     const embed = new EmbedBuilder()
       .setColor('#9146FF') // Twitch purple
@@ -509,7 +595,7 @@ export default class TwitchScheduleManager {
      * picture — the owner's six-nights-a-week schedule came back as 20 segments
      * and the embed footer announced all of them. The month grid still lists the
      * month, because that is what it draws. */
-    const weekly = syncConfig.layout === 'overlay' || syncConfig.layout === 'rows' || syncConfig.layout === 'poster';
+    const weekly = syncConfig.layout === 'overlay' || syncConfig.layout === 'rows' || syncConfig.layout === 'poster' || syncConfig.layout === OWN_POSTER;
     const pool_ = weekly
       ? weekWindow(scheduleData.segments, await getGuildTimezone(syncConfig.guild_id))
       : syncConfig.layout === 'calendar'
@@ -576,7 +662,7 @@ export default class TwitchScheduleManager {
       logger.warn(`[TwitchSchedule] calendar poster failed for guild ${syncConfig.guild_id}, using the grid`,
         { category: 'twitch' });
     }
-    if (layout === 'overlay' || layout === 'rows' || layout === 'exact' || layout === 'poster') {
+    if (layout === 'overlay' || layout === 'rows' || layout === 'exact' || layout === 'poster' || layout === OWN_POSTER) {
       const art = await this._buildArtCard(syncConfig, segments, canceledSegments, tz, zoneAbbr, layout, out);
       if (art) return art;
       // Falling through is deliberate: a backdrop that will not load or a
@@ -620,6 +706,13 @@ export default class TwitchScheduleManager {
       disclaimer: syncConfig.card_disclaimer || null,
       sideArt,
     });
+  }
+
+  /** The description of a sync's own poster: with the row where the whole row was read, else looked up. */
+  async ownPosterOf(syncConfig) {
+    if (syncConfig.own_poster !== undefined) return syncConfig.own_poster;
+    const [[row]] = await pool.execute('SELECT own_poster FROM twitch_schedule_sync_config WHERE id = ?', [syncConfig.id]);
+    return row?.own_poster ?? null;
   }
 
   /**
@@ -690,11 +783,25 @@ export default class TwitchScheduleManager {
     const span = formatTimeInZone(first, tz, { month: 'long', day: 'numeric' });
     out.alt = describeScheduleRows(syncConfig.username, rows, span);
 
+    // The streamer's own poster. When it cannot be drawn, the card with day rows is posted, on the backdrop it had.
+    if (layout === OWN_POSTER) {
+      try {
+        const { poster, problem } = readOwnPoster(await this.ownPosterOf(syncConfig), syncConfig.guild_id);
+        const week = ownPosterWeek(segments.filter((s) => inWindow.has(s)), canceledSegments.filter((s) => inWindow.has(s)), tz, zoneAbbr);
+        const image = await drawOwnPoster(poster, week);
+        if (image) return image;
+        logger.warn(`[TwitchSchedule] own poster of sync ${syncConfig.id} not drawn (${problem || 'a stream is on a day it has no place for'}), using the day rows`, { category: 'twitch' });
+      } catch (e) {
+        logger.warn(`[TwitchSchedule] own poster of sync ${syncConfig.id} failed: ${e.message}, using the day rows`, { category: 'twitch' });
+      }
+      layout = artLayout(layout);
+    }
+
     /* 'exact' layout is a separate pipeline: fetch the raw uploaded image
        (no restyle, no blur), detect panel regions once per uploaded image, and
        hand both to the renderer. If anything in this path fails, fall through
        to the normal background-generation flow so the schedule still ships. */
-    if (layout === 'exact' && syncConfig.background_mode === 'exact' && syncConfig.background_url) {
+    if (layout === 'exact' && syncConfig.background_mode === 'exact' && syncConfig.background_url && !syncConfig.forShow) {
       try {
         const [{ download }, { getCachedPanels }] = await Promise.all([
           import('../utils/schedule-background.js'),
@@ -763,6 +870,7 @@ export default class TwitchScheduleManager {
       try {
         const { renderSchedule, defaultPanels } = await import('./schedule-art.js');
         const bg = await resolveBackground({ ...syncConfig, layout: 'rows' }, pool);
+        if (bg.unmade) out.unmade = true;
         if (bg.buffer) {
           // Save the generated template URL so Gemini isn't rebilled every sync.
           if (bg.cacheUrl && bg.cacheUrl !== syncConfig.background_cache_url) {
@@ -840,6 +948,7 @@ export default class TwitchScheduleManager {
       try {
         const { renderSchedule } = await import('./schedule-art.js');
         const bg = await resolveBackground({ ...syncConfig, layout: 'rows' }, pool);
+        if (bg.unmade) out.unmade = true;
         if (bg.buffer) {
           if (bg.cacheUrl && bg.cacheUrl !== syncConfig.background_cache_url) {
             await pool.execute(
@@ -900,7 +1009,8 @@ export default class TwitchScheduleManager {
     }
 
 
-    const { buffer, cacheUrl } = await resolveBackground(syncConfig, pool);
+    const { buffer, cacheUrl, unmade } = await resolveBackground({ ...syncConfig, layout }, pool);
+    if (unmade) out.unmade = true;
     /* Save the generated artwork URL so we don't rebill the provider every
      * sync. resolveBackground re-downloads from this URL on later calls and
      * only regenerates when the URL stops working or the reference changes. */
@@ -1349,6 +1459,7 @@ export default class TwitchScheduleManager {
   async processAllSyncs() {
     try {
       await this.resumeReturnedGuilds().catch(e => logger.warn(`[TwitchScheduleManager] Could not check paused syncs: ${e.message}`));
+      void cancelLeftovers(this.client).catch(e => logger.warn(`[TwitchScheduleManager] Events of removed schedules not cancelled: ${e.message}`));
       const syncs = await this.getEnabledSyncs();
 
       if (syncs.length === 0) {

@@ -1,8 +1,10 @@
+import { safeJsonArray } from './safeJson.js';
+
 /*
  * Welcome card palettes.
  *
- * One list, used in two places that must never disagree: the mock-ups an owner
- * picks from, and the card the bot actually draws when someone joins. When the
+ * One list, used in two places that must never disagree: the designs offered on
+ * the Welcome page, and the card the bot actually draws when someone joins. When the
  * previews live in a render script and the real colours live in the renderer,
  * they drift, and the owner is told the card doesn't look like what they chose.
  *
@@ -25,28 +27,50 @@ export const PALETTES = [
     // Sampled straight out of the onboarding mock-up the owner pointed at: a
     // saturated pink -> lilac -> sky run, not the pale washes above. She looked at
     // sixteen pastels and said "not those colours", which is the difference.
-    { key: 'utopia',         name: 'Utopia',          stops: ['#F5A7C5', '#CFA7E2', '#9BC1EF'], eyebrow: '#6B3F7E', ink: '#331A4A', body: '#53356B', emoji: ['🪷', '❄️', '🐦‍🔥', '🪷'] },
-    { key: 'utopia-soft',    name: 'Utopia Soft',     stops: ['#FBD2E2', '#E8D3F2', '#CEE1FA'], eyebrow: '#8A5C9B', ink: '#402458', body: '#6B4A82', emoji: ['🪷', '🐦‍🔥', '❄️', '🪷'] },
-    { key: 'utopia-deep',    name: 'Utopia Deep',     stops: ['#EE7FAE', '#B87FD8', '#6FA8EA'], eyebrow: '#FBE9F4', ink: '#FFFFFF', body: '#F2DDF0', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'], dark: true },
-    { key: 'utopia-flipped', name: 'Utopia Flipped',  stops: ['#9BC1EF', '#CFA7E2', '#F5A7C5'], eyebrow: '#3F5D8A', ink: '#1E2E52', body: '#42568A', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
-    { key: 'utopia-warm',    name: 'Utopia Warm',     stops: ['#F7A2BE', '#F0A6D2', '#D3ABE9'], eyebrow: '#8E3D68', ink: '#45172F', body: '#6E3553', emoji: ['🐦‍🔥', '🪷', '❄️', '🐦‍🔥'] },
-    { key: 'utopia-cool',    name: 'Utopia Cool',     stops: ['#D8AEE6', '#AFBCEE', '#8FCBF2'], eyebrow: '#3B5F86', ink: '#1C3050', body: '#3F5C82', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
+    { key: 'utopia',         name: 'Candy',           stops: ['#F5A7C5', '#CFA7E2', '#9BC1EF'], eyebrow: '#6B3F7E', ink: '#331A4A', body: '#53356B', emoji: ['🪷', '❄️', '🐦‍🔥', '🪷'] },
+    { key: 'utopia-soft',    name: 'Candy soft',      stops: ['#FBD2E2', '#E8D3F2', '#CEE1FA'], eyebrow: '#8A5C9B', ink: '#402458', body: '#6B4A82', emoji: ['🪷', '🐦‍🔥', '❄️', '🪷'] },
+    { key: 'utopia-deep',    name: 'Candy deep',      stops: ['#EE7FAE', '#B87FD8', '#6FA8EA'], eyebrow: '#FBE9F4', ink: '#FFFFFF', body: '#F2DDF0', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'], dark: true },
+    { key: 'utopia-flipped', name: 'Candy flipped',   stops: ['#9BC1EF', '#CFA7E2', '#F5A7C5'], eyebrow: '#3F5D8A', ink: '#1E2E52', body: '#42568A', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
+    { key: 'utopia-warm',    name: 'Candy warm',      stops: ['#F7A2BE', '#F0A6D2', '#D3ABE9'], eyebrow: '#8E3D68', ink: '#45172F', body: '#6E3553', emoji: ['🐦‍🔥', '🪷', '❄️', '🐦‍🔥'] },
+    { key: 'utopia-cool',    name: 'Candy cool',      stops: ['#D8AEE6', '#AFBCEE', '#8FCBF2'], eyebrow: '#3B5F86', ink: '#1C3050', body: '#3F5C82', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
 
     // Crosses and variations of frosted / blossom / ember / seafoam, offered as A-H.
-    { key: 'frosted-blossom', name: 'Frosted Blossom', stops: ['#DCEFFF', '#F4DCF4', '#FFD9E8'], eyebrow: '#7A6398', ink: '#37294F', body: '#6B5A88', emoji: ['🪷', '❄️', '🐦‍🔥', '🪷'] },
-    { key: 'blossom-ember',   name: 'Blossom Ember',   stops: ['#FFDCEA', '#FFD6D6', '#FFE6D4'], eyebrow: '#B8596B', ink: '#4E2129', body: '#8B5059', emoji: ['🐦‍🔥', '🪷', '❄️', '🐦‍🔥'] },
-    { key: 'seafoam-frost',   name: 'Seafoam Frost',   stops: ['#DCF6EE', '#DFEEFF', '#F6E2F2'], eyebrow: '#3E8398', ink: '#183F52', body: '#4A7488', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
-    { key: 'ember-seafoam',   name: 'Ember Seafoam',   stops: ['#FFE4D6', '#F4ECDF', '#DCF2EC'], eyebrow: '#9A6448', ink: '#3F2A1E', body: '#7A5B45', emoji: ['🪷', '🐦‍🔥', '❄️', '🪷'] },
-    { key: 'deep-frost',      name: 'Deep Frost',      stops: ['#C9E4FF', '#DDD0F5', '#FFCFE2'], eyebrow: '#4A5F94', ink: '#222C52', body: '#4E5C8C', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
-    { key: 'pale-blossom',    name: 'Pale Blossom',    stops: ['#FFF0F6', '#FBEEFB', '#F2F0FF'], eyebrow: '#B57FA0', ink: '#523650', body: '#87698A', emoji: ['🪷', '❄️', null,  '🪷'] },
-    { key: 'ember-frost',     name: 'Ember Frost',     stops: ['#FFE2D8', '#EEDFF5', '#D8ECFF'], eyebrow: '#96607F', ink: '#3E2740', body: '#74566F', emoji: ['🐦‍🔥', '❄️', '🪷', '🐦‍🔥'] },
-    { key: 'seafoam-blossom', name: 'Seafoam Blossom', stops: ['#D8F4E6', '#EBE4FA', '#FFDCEC'], eyebrow: '#4E8A76', ink: '#1F4438', body: '#4C7A69', emoji: ['🪷', '🐦‍🔥', '❄️', '🪷'] },
+    { key: 'frosted-blossom', name: 'Frosted blossom', stops: ['#DCEFFF', '#F4DCF4', '#FFD9E8'], eyebrow: '#7A6398', ink: '#37294F', body: '#6B5A88', emoji: ['🪷', '❄️', '🐦‍🔥', '🪷'] },
+    { key: 'blossom-ember',   name: 'Blossom ember',   stops: ['#FFDCEA', '#FFD6D6', '#FFE6D4'], eyebrow: '#B8596B', ink: '#4E2129', body: '#8B5059', emoji: ['🐦‍🔥', '🪷', '❄️', '🐦‍🔥'] },
+    { key: 'seafoam-frost',   name: 'Seafoam frost',   stops: ['#DCF6EE', '#DFEEFF', '#F6E2F2'], eyebrow: '#3E8398', ink: '#183F52', body: '#4A7488', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
+    { key: 'ember-seafoam',   name: 'Ember seafoam',   stops: ['#FFE4D6', '#F4ECDF', '#DCF2EC'], eyebrow: '#9A6448', ink: '#3F2A1E', body: '#7A5B45', emoji: ['🪷', '🐦‍🔥', '❄️', '🪷'] },
+    { key: 'deep-frost',      name: 'Deep frost',      stops: ['#C9E4FF', '#DDD0F5', '#FFCFE2'], eyebrow: '#4A5F94', ink: '#222C52', body: '#4E5C8C', emoji: ['❄️', '🪷', '🐦‍🔥', '❄️'] },
+    { key: 'pale-blossom',    name: 'Pale blossom',    stops: ['#FFF0F6', '#FBEEFB', '#F2F0FF'], eyebrow: '#B57FA0', ink: '#523650', body: '#87698A', emoji: ['🪷', '❄️', null,  '🪷'] },
+    { key: 'ember-frost',     name: 'Ember frost',     stops: ['#FFE2D8', '#EEDFF5', '#D8ECFF'], eyebrow: '#96607F', ink: '#3E2740', body: '#74566F', emoji: ['🐦‍🔥', '❄️', '🪷', '🐦‍🔥'] },
+    { key: 'seafoam-blossom', name: 'Seafoam blossom', stops: ['#D8F4E6', '#EBE4FA', '#FFDCEC'], eyebrow: '#4E8A76', ink: '#1F4438', body: '#4C7A69', emoji: ['🪷', '🐦‍🔥', '❄️', '🪷'] },
 ];
 
 export const PALETTE_BY_KEY = new Map(PALETTES.map((p) => [p.key, p]));
 
 export function paletteOf(key) {
     return PALETTE_BY_KEY.get(String(key || '').toLowerCase()) || PALETTES[0];
+}
+
+/** The light designs a server's welcome_settings row uses: one that stays the same, or several that take turns. */
+export function designsInUse(config) {
+    const pool = (safeJsonArray(config?.card_pool) || []).filter((k) => PALETTE_BY_KEY.has(k));
+    if (!pool.length) return [PALETTES[0].key];
+    return String(config.card_rotation || 'fixed').toLowerCase() === 'shuffle' ? pool : pool.slice(0, 1);
+}
+
+/**
+ * The columns for a card choice posted by the Welcome page; none when the form did not have it (an older open page).
+ * `prefix`: 'boost_' for the boost banner's own choice, in fields and in columns.
+ */
+export function cardDesignColumns(body = {}, prefix = '') {
+    const style = body[`${prefix}card_style`];
+    if (style === undefined) return [];
+    const keys = PALETTES.map((p) => p.key).filter((k) => [].concat(body[`${prefix}card_designs`] ?? []).includes(k));
+    return [
+        [`${prefix}card_style`, style === 'light' ? 'light' : 'dark'],
+        [`${prefix}card_pool`, keys.length ? JSON.stringify(keys) : null],
+        [`${prefix}card_rotation`, keys.length > 1 ? 'shuffle' : 'fixed'],
+    ];
 }
 
 /**

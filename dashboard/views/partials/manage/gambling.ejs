@@ -1,7 +1,7 @@
 <%#
-  Gambling: limits for the economy's gambling games (POST gambling/config), a preview, recent games and
-  the leaderboard by amount wagered. Built on the settings-row kit (cf-settings.css); field names and
-  ids are unchanged. The cooldown is enforced by core/gambling-manager.js (validateBet).
+  Gambling: limits for the economy's gambling games and a switch per game (POST gambling/config), a preview,
+  recent games and the leaderboard by amount wagered. Built on the settings-row kit (cf-settings.css); field
+  names and ids are unchanged. Limits, wait and switches are enforced by core/gambling-manager.js (checkBet).
 %>
 <%
 const gbWagered = Number(gamblingStats?.total_wagered || 0);
@@ -11,6 +11,16 @@ const gbCfg = gamblingConfig || {};
 // Never saved: core/gambling-manager.js plays with gambling on, bets from 1 to 10,000 and no wait, so the page shows that.
 const gbSaved = (typeof gamblingConfigured !== 'undefined') ? !!gamblingConfigured : gbCfg.enabled !== undefined;
 const gbGames = gamblingHistory || [];
+// The games and what they pay (core/gambling-manager.js RULES). A switch nobody has touched is on.
+const gbSwitches = [
+    ['coinflip', 'Coin flip', 'Heads or tails. A win pays 2 times the bet.'],
+    ['dice', 'Dice', 'Guess the total of two dice. A hit pays 6 times the bet.'],
+    ['slots', 'Slots', 'Three reels. A pair pays 1.5 times the bet, three sevens 50 times.'],
+    ['roulette', 'Roulette', 'A colour, odd or even pays 2 times the bet, green 35 times.'],
+    ['highlow', 'High or low', 'Above or below 50. A win pays 1.9 times the bet.'],
+    ['blackjack', 'Blackjack', 'Hit or stand against the dealer. A win pays 2 times the bet, a blackjack 2.5 times.'],
+];
+const gbGameOn = (key) => Number(gbCfg[key + '_enabled'] ?? 1) !== 0;
 %>
 <%- include('_game-kit') %>
 <style>
@@ -25,7 +35,7 @@ const gbGames = gamblingHistory || [];
         <div>
             <div class="page-section-title">
                 <i class="fas fa-dice"></i>
-                <span>Gambling</span>
+                <h1><%= locals.pageTitle || 'Gambling' %></h1>
             </div>
             <div class="page-section-subtitle">Bets use the server currency from the <a href="?page=economy">Economy page</a>.</div>
         </div>
@@ -38,14 +48,14 @@ const gbGames = gamblingHistory || [];
         <div class="cf-kpi"><dt>Kept by the house</dt><dd class="cf-kpi-value <%= gbHouse > 0 ? 'gb-up' : gbHouse < 0 ? 'gb-down' : '' %>"><%= (gbHouse > 0 ? '+' : '') + gbHouse.toLocaleString() %></dd></div>
     </dl>
 
-    <section class="cf-section" aria-labelledby="gb-config-title">
-        <header class="cf-section-head">
-            <div>
-                <h2 class="cf-section-title" id="gb-config-title">Limits</h2>
-                <p class="cf-section-desc">Apply to every game under <code>/economy gamble</code>.</p>
-            </div>
-        </header>
-        <form action="/manage/<%= guild.id %>/gambling/config" method="POST">
+    <form action="/manage/<%= guild.id %>/gambling/config" method="POST">
+        <section class="cf-section" aria-labelledby="gb-config-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="gb-config-title">Limits</h2>
+                    <p class="cf-section-desc">Apply to every game under <code>/economy gamble</code>.</p>
+                </div>
+            </header>
             <div class="cf-rows">
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
@@ -86,12 +96,35 @@ const gbGames = gamblingHistory || [];
                         </div>
                     </div>
                 </div>
+            </div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="gb-games-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="gb-games-title">Games</h2>
+                    <p class="cf-section-desc">A game that is off takes no bets and says so. A hand of blackjack already dealt can be finished.</p>
+                </div>
+            </header>
+            <input type="hidden" name="games" value="">
+            <div class="cf-rows">
+                <% gbSwitches.forEach(([key, label, text]) => { %>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="gb-game-<%= key %>"><%= label %></label>
+                        <p class="cf-row-desc" id="gb-game-<%= key %>-desc"><%= text %></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="gb-game-<%= key %>" name="games" value="<%= key %>" aria-describedby="gb-game-<%= key %>-desc" <%= gbGameOn(key) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <% }); %>
                 <div class="cf-section-foot">
                     <button type="submit" class="btn btn-primary">Save</button>
                 </div>
             </div>
-        </form>
-    </section>
+        </section>
+    </form>
 
     <section class="cf-section" aria-labelledby="gb-preview-title">
         <header class="cf-section-head">
@@ -111,10 +144,10 @@ const gbGames = gamblingHistory || [];
 Two in a row!</div>
                         <div class="cf-dc-fields">
                             <div class="cf-dc-field"><div class="cf-dc-fname">Bet Amount</div>💰 100 coins</div>
-                            <div class="cf-dc-field"><div class="cf-dc-fname">Result</div>✅ Won 💰 200 coins (2x)</div>
+                            <div class="cf-dc-field"><div class="cf-dc-fname">Result</div>✅ Won 💰 150 coins (1.5x)</div>
                             <div class="cf-dc-field"><div class="cf-dc-fname">New Balance</div>💰 1,350 coins</div>
                         </div>
-                        <div class="cf-dc-footer">7️⃣ Jackpot: 50x | 💎 Diamonds: 20x | 🔔 Bells: 10x | Triple: 5x | Double: 2x</div>
+                        <div class="cf-dc-footer">7️⃣ Jackpot: 50x | 💎 Diamonds: 20x | 🔔 Bells: 10x | Triple: 4x | Double: 1.5x</div>
                     </div>
                 </div>
             </div>
@@ -149,7 +182,7 @@ Two in a row!</div>
                             const game = String(g.game_type || '');
                         %>
                             <tr>
-                                <td data-label="Time" class="cf-cell-muted"><%= g.timestamp ? new Date(g.timestamp).toLocaleString() : '' %></td>
+                                <td data-label="Time" class="cf-cell-muted"><%- cfTime(g.timestamp, { none: '' }) %></td>
                                 <td data-label="Member"><%- include('_user-cell', { cfUser: null, cfUserId: g.user_id, cfUserName: null, cfUserSize: 'sm' }) %></td>
                                 <td data-label="Game"><span class="cf-pill"><%= game.charAt(0).toUpperCase() + game.slice(1) %></span></td>
                                 <td data-label="Bet" class="cf-cell-end"><span class="gb-num"><%= Number(g.bet_amount || 0).toLocaleString() %></span></td>

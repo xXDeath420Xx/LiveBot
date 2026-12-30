@@ -50,73 +50,89 @@ function isValidTwitchUsername(username) {
     return /^[a-zA-Z0-9_]+$/.test(trimmed);
 }
 
+/** The parts of a Helix stream the bot uses. */
+function streamDetails(stream) {
+    return {
+        title: stream.title,
+        game_name: stream.game_name,
+        viewer_count: stream.viewer_count,
+        // Format thumbnail URL by replacing template variables
+        thumbnail_url: stream.thumbnail_url && stream.thumbnail_url.replace('{width}', '1920').replace('{height}', '1080'),
+        started_at: stream.started_at,
+        // Matched by the go-live title keyword filter (core/stream-alert-filters.js).
+        tags: Array.isArray(stream.tags) ? stream.tags : []
+    };
+}
+
+/**
+ * Who of these channels is live, asked 100 at a time (GET /helix/streams takes up to 100 user ids or logins).
+ * → Map of lower-case login -> the stream's details, or null when the channel is offline.
+ * A login that is NOT in the map got no answer (refused with 429, timed out, Twitch down). That is "not known": whoever reads
+ * this must not take it for "offline".
+ * @param {Array<{ username: string, platform_user_id?: string }>} channels  asked by id where there is one (a login can change)
+ */
+async function liveStreams(channels) {
+    const answers = new Map();
+    const hasId = (c) => /^[0-9]+$/.test(String(c.platform_user_id || ''));
+    const questions = [];
+    const ask = (param, list, valueOf) => {
+        for (let i = 0; i < list.length; i += 100) questions.push({ param, valueOf, batch: list.slice(i, i + 100) });
+    };
+    ask('user_id', channels.filter(hasId), (c) => String(c.platform_user_id));
+    ask('user_login', channels.filter((c) => !hasId(c) && isValidTwitchUsername(c.username)), (c) => c.username.trim().toLowerCase());
+
+    if (!questions.length) return answers;
+    const token = await getAccessToken().catch(() => null); // says so in the log itself
+    if (!token) return answers;
+    for (const { param, valueOf, batch } of questions) {
+        try {
+            const response = await axios.get(
+                `https://api.twitch.tv/helix/streams?first=100&${batch.map((c) => `${param}=${encodeURIComponent(valueOf(c))}`).join('&')}`,
+                {
+                    headers: {
+                        'Client-ID': process.env.TWITCH_CLIENT_ID,
+                        'Authorization': `Bearer ${token}`
+                    },
+                    timeout: 15_000
+                }
+            );
+            if (!Array.isArray(response.data?.data)) throw new Error('answer without a list of streams');
+            const live = new Map(response.data.data.map((s) => [String(param === 'user_id' ? s.user_id : s.user_login).toLowerCase(), s]));
+            for (const c of batch) {
+                const stream = live.get(valueOf(c));
+                answers.set(c.username.toLowerCase(), stream ? streamDetails(stream) : null);
+            }
+        } catch (error) {
+            const errorData = axios.isAxiosError(error) ? (error.response?.data || error.message) : error.message;
+            logger.warn(`[Twitch] No answer on who of ${batch.length} channel(s) is live; they stay as they are until the next check`, { error: errorData, category: 'twitch' });
+            if (error.response?.status === 429) break; // refused for asking too much: the other questions wait too
+        }
+    }
+    return answers;
+}
+
+/** Is this channel live? Throws when Twitch did not answer, so nobody takes that for "offline" or keeps it in a cache. */
 async function isStreamerLive(twitchUsername) {
     // Validate username before making API call
     if (!isValidTwitchUsername(twitchUsername)) {
         logger.warn(`Invalid Twitch username format: "${twitchUsername}" - skipping API call`, { category: 'twitch' });
         return false;
     }
-
-    try {
-        const token = await getAccessToken();
-        const response = await axios.get(
-            `https://api.twitch.tv/helix/streams?user_login=${encodeURIComponent(twitchUsername.trim().toLowerCase())}`,
-            {
-                headers: {
-                    'Client-ID': process.env.TWITCH_CLIENT_ID,
-                    'Authorization': `Bearer ${token}`
-                }
-            }
-        );
-        return response.data.data.length > 0;
-    } catch (error) {
-        const errorData = axios.isAxiosError(error) ? (error.response?.data || error.message) : 'Unknown error';
-        logger.error(`Error checking if streamer ${twitchUsername} is live:`, { error: errorData, category: 'twitch' });
-        return false;
-    }
+    const username = twitchUsername.trim().toLowerCase();
+    const answers = await liveStreams([{ username }]);
+    if (!answers.has(username)) throw new Error(`Twitch did not answer whether ${username} is live`);
+    return !!answers.get(username);
 }
 
+/** The live stream's details; null when the channel is offline or Twitch did not answer. */
 async function getStreamDetails(twitchUsername) {
     // Validate username before making API call
     if (!isValidTwitchUsername(twitchUsername)) {
         logger.warn(`Invalid Twitch username format for stream details: "${twitchUsername}" - skipping API call`, { category: 'twitch' });
         return null;
     }
-
-    try {
-        const token = await getAccessToken();
-        const response = await axios.get(
-            `https://api.twitch.tv/helix/streams?user_login=${encodeURIComponent(twitchUsername.trim().toLowerCase())}`,
-            {
-                headers: {
-                    'Client-ID': process.env.TWITCH_CLIENT_ID,
-                    'Authorization': `Bearer ${token}`
-                }
-            }
-        );
-        const stream = response.data.data[0];
-        if (!stream) return null;
-
-        // Format thumbnail URL by replacing template variables
-        let thumbnailUrl = stream.thumbnail_url;
-        if (thumbnailUrl) {
-            thumbnailUrl = thumbnailUrl.replace('{width}', '1920').replace('{height}', '1080');
-        }
-
-        return {
-            title: stream.title,
-            game_name: stream.game_name,
-            viewer_count: stream.viewer_count,
-            thumbnail_url: thumbnailUrl,
-            started_at: stream.started_at,
-            // Matched by the go-live title keyword filter (core/stream-alert-filters.js).
-            tags: Array.isArray(stream.tags) ? stream.tags : []
-        };
-    } catch (error) {
-        const errorData = axios.isAxiosError(error) ? (error.response?.data || error.message) : 'Unknown error';
-        logger.error(`Error getting stream details for ${twitchUsername}:`, { error: errorData, category: 'twitch' });
-        return null;
-    }
+    const username = twitchUsername.trim().toLowerCase();
+    return (await liveStreams([{ username }])).get(username) || null;
 }
 
 async function getTwitchUser(identifier) {
@@ -343,6 +359,7 @@ async function refreshBroadcasterToken(refreshToken) {
 }
 
 export {
+    liveStreams,
     isStreamerLive,
     getStreamDetails,
     getAccessToken,

@@ -1,0 +1,30 @@
+/* The leaderboard and text to speech next to the game in the Twitch panel (src/extras.js), only in the panel build. Theme tokens only.
+   Nothing here applies while both are off: every rule needs .has-parts on the body or an element extras.js adds. */
+body.has-parts { display: flex; flex-direction: column; }
+body.has-parts #gh-app { flex: 1 1 0; height: auto; min-height: 0; }
+.parts-row { flex: none; display: flex; background: var(--cf-surface); border-bottom: 1px solid var(--cf-border); }
+.parts-tab { flex: 1 1 auto; min-height: 36px; padding: 0 var(--cf-2); border: 0; background: none; color: var(--cf-text-2); font-size: var(--cf-text-sm); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.parts-tab:hover { color: var(--cf-text); }
+.parts-tab[aria-current] { color: var(--cf-accent-fg); box-shadow: inset 0 -2px 0 var(--cf-accent); }
+.parts-page { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: var(--cf-3); }
+.parts-body { display: flex; flex-direction: column; gap: var(--cf-2); max-width: 560px; margin: 0 auto; }
+.parts-note { margin: 0 auto var(--cf-3); max-width: 560px; padding: var(--cf-2); border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.parts-status { font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.parts-select, .tts-text { width: 100%; min-width: 0; min-height: 36px; padding: 6px 8px; border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); font: inherit; font-size: var(--cf-text-sm); }
+.parts-select option { background: var(--cf-surface); color: var(--cf-text); }
+.brd-tabs, .brd-tools { display: flex; gap: var(--cf-2); }
+.brd-tab { flex: 1; min-height: 36px; border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: none; color: var(--cf-text-2); font-size: var(--cf-text-sm); cursor: pointer; }
+.brd-tab[aria-pressed="true"] { color: var(--cf-text); border-color: var(--cf-accent); }
+.brd-view { display: flex; flex-direction: column; gap: var(--cf-2); }
+.brd-list { list-style: none; margin: 0; padding: 0; }
+.brd-row, .brd-line { display: flex; gap: var(--cf-2); align-items: baseline; font-size: var(--cf-text-sm); }
+.brd-row { padding: 7px 0; border-bottom: 1px solid var(--cf-border); }
+.brd-row:last-child { border-bottom: 0; }
+.brd-place { min-width: 2em; color: var(--cf-text-2); font-variant-numeric: tabular-nums; }
+.brd-name, .brd-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brd-label { color: var(--cf-text-2); }
+.brd-value { font-variant-numeric: tabular-nums; }
+.brd-me { font-weight: 600; overflow-wrap: anywhere; }
+.tts-label { font-size: var(--cf-text-sm); font-weight: 500; }
+.tts-text { resize: none; }
+.tts-last { gap: 2px; margin-top: var(--cf-2); font-size: var(--cf-text-sm); overflow-wrap: anywhere; }

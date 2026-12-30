@@ -20,9 +20,9 @@ test('defaults to 7 days; unknown ranges fall back to it', () => {
 });
 
 test('server, source and result filters only accept known shapes', () => {
-    const f = buildFilter({ guild: '1000000000094859348', source: 'spotify', outcome: 'skipped' }, NOW);
+    const f = buildFilter({ guild: '1000000000000200270', source: 'spotify', outcome: 'skipped' }, NOW);
     assert.equal(f.sql, 'logged_at >= ? AND guild_id = ? AND request_source = ? AND outcome = ?');
-    assert.deepEqual(f.params.slice(1), ['1000000000094859348', 'spotify', 'skipped']);
+    assert.deepEqual(f.params.slice(1), ['1000000000000200270', 'spotify', 'skipped']);
     const bad = buildFilter({ guild: '1 OR 1=1', source: 'spotify; DROP TABLE x', outcome: 'won' }, NOW);
     assert.equal(bad.sql, 'logged_at >= ?');
 });
@@ -51,7 +51,7 @@ test('stream plays are not counted as servers: servers come from Discord plays, 
             sqls.push(sql.replace(/\s+/g, ' '));
             if (/COUNT\(\*\) plays, SUM\(outcome = 'completed'\)/.test(sql)) return [[{ plays: 5, servers: 2, streams: 1, streamPlays: 3 }]];
             if (/context = 'stream' GROUP BY guild_id/.test(sql)) return [[{ id: 'sb:7', name: 'Stream: Maple', plays: 3, listeners: 2, listened: 400 }]];
-            if (/MAX\(context = 'stream'\) stream/.test(sql)) return [[{ id: '1000000000094859348', name: 'Maple Hollow', stream: 0, plays: 2 }, { id: 'sb:7', name: 'Stream: Maple', stream: 1, plays: 3 }]];
+            if (/MAX\(context = 'stream'\) stream/.test(sql)) return [[{ id: '1000000000000200270', name: 'Maple Hollow', stream: 0, plays: 2 }, { id: 'sb:7', name: 'Stream: Maple', stream: 1, plays: 3 }]];
             return [[]];
         },
     };
@@ -62,5 +62,5 @@ test('stream plays are not counted as servers: servers come from Discord plays, 
     assert.equal(sqls.filter((s) => /MAX\(guild_name\) name, COUNT\(\*\) plays, COUNT\(DISTINCT requester_id\) listeners/.test(s) && s.includes("context <> 'stream' GROUP BY guild_id")).length, 1, 'top servers leave stream plays out');
     assert.deepEqual(out.totals, { plays: 5, servers: 2, streams: 1, streamPlays: 3 });
     assert.deepEqual(out.topStreams.map((r) => [r.id, r.plays]), [['sb:7', 3]]);
-    assert.deepEqual(out.guilds.map((g) => [g.id, g.stream]), [['1000000000094859348', false], ['sb:7', true]]);
+    assert.deepEqual(out.guilds.map((g) => [g.id, g.stream]), [['1000000000000200270', false], ['sb:7', true]]);
 });

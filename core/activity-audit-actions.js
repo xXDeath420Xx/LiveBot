@@ -5,6 +5,9 @@ import logger from '../utils/logger.js';
 import { loadAudit } from './activity-audit.js';
 import { applyFilter, normaliseFilter, describeFilter } from './activity-audit-filter.js';
 import { activeSinceIds } from './member-activity.js';
+import { everyone } from './all-members.js';
+import { actorIn, refuseAction, refuseRole } from './staff-rights.js';
+import { getModerationSettings } from './moderation-manager.js';
 
 /**
  * Bulk membership actions driven by an audit filter.
@@ -25,6 +28,9 @@ import { activeSinceIds } from './member-activity.js';
  * The token is what stops a filter changing under the operator: if the plan they approved
  * said 46 people and the set has since become 47, the token no longer matches and the run
  * is refused rather than quietly kicking someone nobody reviewed.
+ *
+ * Manage Server opens the audit, on the page and in Discord. It is not the right to kick or to hand out a role, so plan
+ * and execute both ask whether the person behind the run could do it by hand (core/staff-rights.js).
  */
 
 export const ACTIONS = {
@@ -114,6 +120,8 @@ function protectionFor(member, gm, opts) {
     if (actionType === 'kick') {
         if (!me.permissions.has(PermissionFlagsBits.KickMembers)) return 'bot lacks Kick Members';
         if (!gm.kickable) return 'bot cannot kick them (role hierarchy)';
+        if (refuseAction(opts.actor, 'kick', gm)) return 'has the same rank as you or a higher one';
+        if (opts.protectedRoleIds.some((id) => gm.roles.cache.has(id))) return 'has a protected role (Moderation page)';
         if (minMembershipDays > 0 && gm.joinedTimestamp) {
             const days = Math.floor((nowMs - gm.joinedTimestamp) / 86400000);
             if (days < minMembershipDays) return `joined ${days}d ago (under the ${minMembershipDays}d grace period)`;
@@ -156,13 +164,18 @@ export async function planAction(client, guildId, {
     const guild = client.guilds.cache.get(guildId) ?? await client.guilds.fetch(guildId);
     const me = guild.members.me ?? await guild.members.fetchMe();
 
-    // Hierarchy and role checks need the real roster, but a full fetch is a gateway
-    // member-chunk round trip — expensive, and executeAction re-plans, so an unconditional
-    // fetch would pay for it twice per action. Inside the bot the GuildMembers intent keeps
-    // the cache warm, so only fill it when it is visibly short.
-    if (guild.memberCount && guild.members.cache.size < guild.memberCount) {
-        await guild.members.fetch();
-    }
+    // What the bot cannot do is said member by member below; here it is about the person who asks.
+    const actor = await actorIn(guild, String(actorId));
+    const role = ACTIONS[actionType].needsRole ? guild.roles.cache.get(String(roleId)) : null;
+    const refusal = !ACTIONS[actionType].needsRole ? refuseAction(actor, 'kick')
+        : role && role.position < me.roles.highest.position ? refuseRole(actor, role, { give: actionType === 'add_role' })
+            : refuseAction(actor, 'role');
+    if (refusal) throw new Error(refusal);
+
+    // Hierarchy and role checks need the real roster. executeAction re-plans within minutes of the preview, so it
+    // reuses the list; without a full one nobody may be called "no longer in the server".
+    const { members: roster, complete } = await everyone(guild, { freshMs: 5 * 60_000 });
+    if (!complete) throw new Error('Discord did not send the full member list. Try again in a few minutes.');
 
     const warnings = [];
     const snapshotAgeHours = (Date.now() - new Date(loaded.audit.completedAt).getTime()) / 3600000;
@@ -179,20 +192,21 @@ export async function planAction(client, guildId, {
     }
 
     const filter = normaliseFilter(rawFilter);
-    const roleMap = new Map(guild.members.cache.map(m => [m.id, [...m.roles.cache.keys()]]));
+    const roleMap = new Map([...roster.values()].map(m => [m.id, [...m.roles.cache.keys()]]));
     const selected = applyFilter(loaded.members, filter, loaded.ctx, roleMap);
 
     const recentlyActive = await activeSince(guildId, loaded.audit.completedAt);
 
+    const { protectedRoleIds } = await getModerationSettings(guildId);
     const opts = {
-        guild, me, actorId, actionType, roleId,
+        guild, me, actor, actorId, actionType, roleId, protectedRoleIds,
         minMembershipDays: actionType === 'kick' ? minMembershipDays : 0,
         nowMs: Date.now(), recentlyActive,
     };
 
     const eligible = [], blocked = [];
     for (const m of selected) {
-        const gm = guild.members.cache.get(m.userId);
+        const gm = roster.get(m.userId);
         const why = protectionFor(m, gm, opts);
         const row = {
             userId: m.userId,
@@ -221,6 +235,12 @@ export async function planAction(client, guildId, {
         warnings,
         snapshotAgeHours: Math.round(snapshotAgeHours * 10) / 10,
     };
+}
+
+/** Who asks, and whom the server has marked, once more at the moment of acting. */
+async function rightsNow(guild, actorId) {
+    const [actor, { protectedRoleIds }] = await Promise.all([actorIn(guild, String(actorId)), getModerationSettings(guild.id)]);
+    return { actor, protectedRoleIds };
 }
 
 /**
@@ -272,14 +292,15 @@ export async function executeAction(client, guildId, {
     const me = guild.members.me;
     const recentlyActive = await activeSince(guildId, (await loadAudit(auditId)).audit.completedAt);
     const auditReason = sanitiseReason(reason ?? `Activity audit #${auditId}`);
+    const rights = await rightsNow(guild, actorId);
 
     let done = 0, failed = 0, skipped = 0;
     for (const target of plan.eligible) {
-        const gm = guild.members.cache.get(target.userId);
+        const gm = guild.members.cache.get(target.userId) ?? await guild.members.fetch(target.userId).catch(() => null);
         // Re-checked immediately before acting: the plan may have been approved minutes ago
         // and this is the last moment a change can still be caught.
         const why = protectionFor(target, gm, {
-            guild, me, actorId, actionType, roleId,
+            guild, me, actorId, actionType, roleId, ...rights,
             minMembershipDays: actionType === 'kick' ? minMembershipDays : 0,
             nowMs: Date.now(), recentlyActive,
         });

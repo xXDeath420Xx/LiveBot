@@ -17,6 +17,7 @@ import { createHighlightStore } from './store.js';
 import { createHighlightService } from './service.js';
 import { createHighlightTwitch } from './twitch.js';
 import { createHighlightWorkerApi } from './worker-api.js';
+import { helperSeen } from '../pc-helpers.js';
 
 export async function ownerLiveQuery(db, ownerId = process.env.BOT_OWNER_ID) {
     if (!ownerId) return true;
@@ -54,7 +55,7 @@ export async function attachHighlights(box) {
                     setInterval(() => service.tick().catch((err) => logger?.warn?.(`[Highlights] tick failed: ${err?.message}`)), 120_000),
                 ];
                 for (const t of timers) t.unref?.();
-                api = createHighlightWorkerApi({ service, store, ownerLive: () => ownerLiveQuery(pool), logger });
+                api = createHighlightWorkerApi({ service, store, ownerLive: () => ownerLiveQuery(pool), logger, seen: (error) => helperSeen('highlights', { error }) });
                 api.listen();
             }).catch(() => {});
         },

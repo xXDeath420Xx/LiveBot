@@ -48,6 +48,7 @@ import { wave4bExport, wave4bDelete } from './wave4b/privacy.js';
 import { youtubeExport, youtubeDelete, youtubeAccountExport, youtubeAccountDelete } from './youtube/privacy.js';
 import { createTimerStore } from './timers.js';
 import { platformAccountsExport, platformAccountsDelete } from './platform-accounts-privacy.js';
+import { restreamExport, restreamDelete } from './restream-privacy.js';
 import { highlightsExport } from '../highlights/privacy.js';
 import { moderationExport, moderationDelete } from './moderation/privacy.js';
 import { effectsExport, effectsDelete } from './effects/privacy.js';
@@ -233,8 +234,10 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             // H-820: Twitch and Kick sign-ins (multicast "Connect") and the destinations made from them, with or without a profile.
             const signInRows = signIns && db ? await platformAccountsExport(db, userId, signIns).catch(() => ({})) : {};
             const youtubeSignIn = store.prefix === 'stream_bot_' ? await youtubeAccountExport(db, userId).catch(() => []) : [];
+            // H-824: their own stream key, the destinations they typed in and the log of their streams (no keys, no addresses).
+            const restream = store.prefix === 'stream_bot_' ? await restreamExport(db, userId, { rowLimit }).catch(() => ({})) : {};
             if (!own && !viewer.events.length && !viewer.variables.length && !namedCount && !Object.keys(viewerRecords).length
-                && !Object.keys(signInRows).length && !youtubeSignIn.length) return null;
+                && !Object.keys(signInRows).length && !youtubeSignIn.length && !Object.keys(restream).length) return null;
             const tables = {};
             const add = (name, rows) => { if (rows && (Array.isArray(rows) ? rows.length : true)) tables[`${store.prefix}${name}`] = { total: Array.isArray(rows) ? rows.length : 1, rows: Array.isArray(rows) ? rows : [rows] }; };
             if (own) {
@@ -264,6 +267,7 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             if (youtubeSignIn.length) tables.stream_platform_accounts_youtube = { total: youtubeSignIn.length, rows: youtubeSignIn };
             if (signInRows.accounts) tables.stream_platform_accounts = { total: signInRows.accounts.length, rows: signInRows.accounts };
             if (signInRows.destinations) tables.stream_destinations_from_sign_ins = { total: signInRows.destinations.length, rows: signInRows.destinations };
+            for (const [name, rows] of Object.entries(restream)) tables[`restream_${name}`] = { total: rows.length, rows };
             // Song requests (migration 457): as the streamer, and as a viewer who requested or liked songs anywhere.
             {
                 const music = await musicExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix, rowLimit, ...(store.prefix === 'stream_bot_' ? {} : { playLogTable: `${store.prefix}play_log` }) });
@@ -331,6 +335,8 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             if (signIns && db) {
                 for (const [t, n] of Object.entries(await platformAccountsDelete(db, userId, { ...signIns, revoke: !!cipher, encryption: cipher, fetchImpl }))) deleted[t] = (deleted[t] || 0) + n;
             }
+            // H-824: their own stream key with everything under it, the stream keys of other platforms they typed in included.
+            if (store.prefix === 'stream_bot_') for (const [t, n] of Object.entries(await restreamDelete(db, userId))) deleted[t] = (deleted[t] || 0) + n;
             return { deleted };
         },
     };

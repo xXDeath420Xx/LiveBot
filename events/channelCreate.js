@@ -1,9 +1,11 @@
 import { Events, EmbedBuilder, ChannelType } from 'discord.js';
 import logger from '../utils/logger.js';
-import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
+import { isRoomNoise, sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { themeColor } from '../core/guild-theme.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { onChannelCreate as autoRoleCategories } from '../core/auto-role-categories.js';
+import { channelName, isHiddenChannel } from '../core/hidden-channels.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 
 export default {
   name: Events.ChannelCreate,
@@ -29,6 +31,8 @@ export default {
 
       const channelTypeName = channelTypes[channel.type] || 'Unknown';
       const channelTypeDisplay = channelTypeName.toLowerCase();
+      const by = await whoDid(guild, asks.channelCreated(channel));
+      if (await isRoomNoise(channel, by)) return;
 
       // Create embed
       const embed = new EmbedBuilder()
@@ -36,22 +40,22 @@ export default {
         .setTitle('📝 Channel Created')
         .setDescription(`A new ${channelTypeDisplay} has been created`)
         .addFields(
-          { name: 'Channel', value: `${channel} (${channel.name})`, inline: true },
+          { name: 'Channel', value: `${channel}`, inline: true },
           { name: 'Type', value: channelTypeName, inline: true },
           { name: 'ID', value: `\`${channel.id}\``, inline: true }
         );
 
       // Add category if applicable
       if (channel.parent) {
-        embed.addFields({ name: 'Category', value: channel.parent.name, inline: true });
+        embed.addFields({ name: 'Category', value: channelName(channel.parent), inline: true });
       }
 
       // Add NSFW status if applicable
-      if ('nsfw' in channel) {
+      if ('nsfw' in channel && !isHiddenChannel(channel)) {
         embed.addFields({ name: 'NSFW', value: channel.nsfw ? 'Yes' : 'No', inline: true });
       }
 
-      embed.setTimestamp();
+      embed.addFields(whoFields(by)).setTimestamp(by.at);
 
       // Send log
       await sendLogEmbed(guild, 'channelCreate', embed);
@@ -70,15 +74,16 @@ export default {
           'Channel created',
           null,
           null,
-          channel.name,
-          { type: channel.type, typeName: channelTypeName, parentId: channel.parentId || null }
+          channelName(channel),
+          { type: channel.type, typeName: channelTypeName, parentId: channel.parentId || null },
+          by
         );
       }
 
       logger.info('[ChannelCreate] Channel created', {
         guildId: guild.id,
         channelId: channel.id,
-        channelName: channel.name,
+        channelName: channelName(channel),
         channelType: channelTypeName
       });
     } catch (error) {

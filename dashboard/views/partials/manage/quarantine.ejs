@@ -33,7 +33,7 @@ const qCantAssign = (r) => !!(r.managed || (qBotTop !== null && r.position >= qB
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-lock"></i>
-                <span>Quarantine</span>
+                <h1><%= locals.pageTitle || 'Quarantine' %></h1>
             </div>
             <div class="page-section-subtitle">The holding role, who is in it now, and the commands moderators use.</div>
         </div>
@@ -67,7 +67,7 @@ const qCantAssign = (r) => !!(r.managed || (qBotTop !== null && r.position >= qB
                     <p class="cf-row-desc" id="quarantine-role-desc">Give it as few permissions as possible, ideally only a quarantine channel. It must sit below the bot's highest role.</p>
                 </div>
                 <div class="cf-row-control">
-                    <select class="form-select" id="quarantine-role" name="quarantine_role_id" required aria-describedby="quarantine-role-desc">
+                    <select data-gives="everybody" data-kept-out="quarantine" class="form-select" id="quarantine-role" name="quarantine_role_id" required aria-describedby="quarantine-role-desc">
                         <option value="">Select a role</option>
                         <% roles.forEach(role => { const sel = !!(quarantineConfig && quarantineConfig.quarantine_role_id === role.id); const high = qCantAssign(role); %>
                             <option value="<%= role.id %>"<% if (role.hexColor && role.hexColor !== '#000000') { %> data-color="<%= role.hexColor %>"<% } %><%= sel ? ' selected' : '' %><%= (high && !sel) ? ' disabled' : '' %>><%= role.name %><%= high ? ' (above the bot)' : '' %></option>
@@ -129,10 +129,10 @@ const qCantAssign = (r) => !!(r.managed || (qBotTop !== null && r.position >= qB
                                     <div class="q-reason" title="<%= user.reason || 'No reason given' %>"><%= user.reason || 'No reason given' %></div>
                                 </td>
                                 <td data-label="Date">
-                                    <span class="q-muted"><%= user.quarantined_at ? new Date(user.quarantined_at).toLocaleDateString() : 'Unknown' %></span>
+                                    <span class="q-muted"><%- cfTime(user.quarantined_at, { day: true, none: 'Unknown' }) %></span>
                                 </td>
                                 <td class="cf-cell-end">
-                                    <form action="/manage/<%= guild.id %>/release-quarantine" method="POST">
+                                    <form action="/manage/<%= guild.id %>/release-quarantine" method="POST" data-ask="Release this member from quarantine?" data-ask-go="Release them">
                                         <input type="hidden" name="userId" value="<%= user.user_id %>">
                                         <button type="submit" class="btn btn-sm btn-secondary">Release</button>
                                     </form>
@@ -192,14 +192,5 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!navigator.clipboard || !id) return;
         navigator.clipboard.writeText(id.trim()).then(() => { if (window.showToast) showToast('User ID copied', 'success'); });
     }));
-    // Confirm before releasing from quarantine
-    const releaseForms = document.querySelectorAll('form[action*="release-quarantine"]');
-    releaseForms.forEach(form => {
-        form.addEventListener('submit', function(e) {
-            if (!confirm('Release this member from quarantine?')) {
-                e.preventDefault();
-            }
-        });
-    });
 });
 </script>

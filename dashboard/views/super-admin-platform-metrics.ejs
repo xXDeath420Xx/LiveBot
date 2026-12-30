@@ -1,8 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/super-admin-music.css?v=5">
     <style>
         .pm-root { --pm-s1: #3987e5; }
@@ -32,7 +31,7 @@
         .pm-tip { position: fixed; z-index: 1000; pointer-events: none; background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-color);
             border-radius: 6px; padding: 5px 8px; font-size: 0.75rem; box-shadow: 0 6px 18px rgba(0,0,0,.3); }
     </style>
-<%- include('partials/site-head', { title: 'Platform metrics · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Platform metrics · Owner console', noindex: true }) %>
 </head>
 <body>
     <%- include('partials/site-header', { user }) %>
@@ -44,7 +43,7 @@
                     <div class="page-icon" aria-hidden="true"><i class="fas fa-gauge-high"></i></div>
                     <div>
                         <h1 class="page-title">Platform metrics</h1>
-                        <p class="page-subtitle">How fast go-live posts follow the stream start, and which servers write the most to the message store.</p>
+                        <p class="page-subtitle">How fast go-live posts follow the stream start, which of our own pages are slow, and which servers write the most to the message store.</p>
                     </div>
                 </div>
                 <div class="controls">
@@ -77,6 +76,21 @@
             <h3 class="section-title pm-section" style="font-size:0.95rem">Daily p95, last 30 days</h3>
             <div class="multi" id="daily"></div>
 
+            <h2 class="section-title pm-section">Our slowest pages and requests</h2>
+            <div class="card"><div class="table-wrap">
+                <table class="pm">
+                    <thead><tr>
+                        <th scope="col">Address</th>
+                        <th scope="col" class="num">Over 3 s</th>
+                        <th scope="col" class="num">Over 1 s</th>
+                        <th scope="col" class="num">Requests</th>
+                        <th scope="col" class="num">Mean</th>
+                        <th scope="col" class="num">Longest</th>
+                    </tr></thead>
+                    <tbody id="pages"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+                </table>
+            </div></div>
+
             <h2 class="section-title pm-section">Who writes the most data</h2>
             <div class="card"><div class="table-wrap">
                 <table class="pm">
@@ -95,6 +109,7 @@
             <div class="notes">
                 <div><b>Go-live speed</b> is the platform's own stream start time to the moment Discord accepted our post, for every go-live post (one per channel). Posts for streams that started over 6 hours before (a new subscription, the bot was away) are left out; so are posts where the platform gave no start time. Each figure shows the number of posts it is taken from.</div>
                 <div>An alert goes to #server-alerts (Loki rule <b>GoLiveSlow</b>) when a platform's p95 over the last 30 minutes is over its limit with at least <span id="minn">3</span> posts. The check runs every 5 minutes.</div>
+                <div><b>Slowest pages</b>: from the request to the first byte of the answer, for all servers together. A part of an address that differs, such as the server, is shown as :guildId or :id. Kept 90 days.</div>
                 <div><b>Who writes the most</b>: rows added to the message log and to the edit history, and the text they hold (message text, embeds, attachment links), per server, from the nightly rollup. Indexes and row overhead are not counted, so the disk use is higher than this.</div>
             </div>
         </div>
@@ -169,6 +184,16 @@
                     h('div', { class: 'sub' }, `Dashed line: alert limit ${dur(lim)}. Highest day ${dur(vals.length ? Math.max(...vals) : null)}.`),
                     spark, h('div', { class: 'spark-axis' }, h('span', null, d.days[0].day), h('span', null, d.days[d.days.length - 1].day)));
             }));
+
+            const sec = (ms) => ms < 950 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)} s`;
+            const g = data.pages;
+            put('pages', g && g.worst.length ? g.worst.map(r => h('tr', null,
+                h('td', null, h('code', null, r.route)),
+                h('td', { class: `num${r.very ? ' over' : ''}` }, fmtNum.format(r.very)),
+                h('td', { class: 'num' }, fmtNum.format(r.slow)),
+                h('td', { class: 'num' }, fmtNum.format(r.requests)),
+                h('td', { class: 'num' }, sec(r.mean)),
+                h('td', { class: 'num' }, sec(r.max)))) : h('tr', null, h('td', { colspan: 6, class: 'empty' }, g ? 'Nothing took longer than a second.' : 'Not measured yet.')));
 
             put('writers', w.top.length ? w.top.map((r, i) => h('tr', null,
                 h('td', null, i + 1),

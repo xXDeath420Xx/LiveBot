@@ -79,7 +79,7 @@ function buildEmbed(guild, role, reason, botTopRole, botName) {
         ).addFields({
             name: 'How to fix it',
             value: 'Create a normal role for going live and select that one instead, in **Dashboard → Streaming → Live role** '
-                + 'or with `/social streamer` settings.',
+                + 'or with `/socials streamer setup`.',
         });
         return embed;
     }

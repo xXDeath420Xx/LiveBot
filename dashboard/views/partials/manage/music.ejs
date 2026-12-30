@@ -1,9 +1,12 @@
 <%#
-  Music: the module switch and DJ role, the AI DJ voice, playback options, playlist limits and the
-  audio filters members may use. Five forms (POST music/config, dj, advanced, playlists,
-  filters). Built on the settings-row kit (cf-settings.css); field names and ids are unchanged.
+  Music: the module switch, music channels and DJ role, the player panel, the AI DJ voice, playback options, playlist limits
+  the web player and the audio filters members may use. Six forms (POST music/config, web-player, dj, advanced, playlists, filters; the
+  first, second and fourth are read by dashboard/services/music-settings.js) and the player panel, which saves on its own
+  (dashboard/routes/api/features/music-panel.js). Built on the settings-row kit (cf-settings.css).
 %>
-<% const muCfg = (typeof musicConfig !== 'undefined' && musicConfig) || {}; %>
+<% const muCfg = (typeof musicConfig !== 'undefined' && musicConfig) || {};
+   let muOnly = [];
+   try { muOnly = JSON.parse(muCfg.text_channel_ids || '[]'); } catch (e) { /* nothing usable is stored */ } %>
 <style>
     .mu-filters { --cf-check-min: 9rem; }
 </style>
@@ -13,7 +16,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-music"></i>
-                <span>Music</span>
+                <h1><%= locals.pageTitle || 'Music' %></h1>
             </div>
             <div class="page-section-subtitle">Playback, the AI DJ, playlists and filters.</div>
         </div>
@@ -48,6 +51,79 @@
                         </select>
                     </div>
                 </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-music-channels">Only in these channels</label>
+                        <p class="cf-row-desc" id="f-music-channels-desc">Music commands work only here. Leave empty to allow them everywhere. The player panel and the song request channel always work.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="hidden" name="musicChannelIds" value="">
+                        <select id="f-music-channels" class="form-select" name="musicChannelIds" multiple size="5" aria-describedby="f-music-channels-desc">
+                            <%- include('../kit/_pick-options', { items: channels, selected: muOnly, kind: 'text', only: 'text' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-section-foot">
+                    <button type="submit" class="btn btn-primary">Save</button>
+                </div>
+            </div>
+        </section>
+    </form>
+
+    <section class="cf-section" id="muPanel" aria-labelledby="mu-panel-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="mu-panel-title">Player panel</h2>
+                <p class="cf-section-desc">A message with buttons to pause, skip and stop, to read the lyrics and to add songs. A server has one; posting it in another channel moves it.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="mu-panel-channel">Channel</label>
+                    <p class="cf-row-desc" id="mu-panel-where"></p>
+                </div>
+                <div class="cf-row-control">
+                    <select id="mu-panel-channel" class="form-select" aria-describedby="mu-panel-where">
+                        <%- include('../kit/_pick-options', { items: channels, selected: null, kind: 'text', only: 'text', empty: 'Choose a channel' }) %>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-foot-note cf-status-line" id="mu-panel-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-secondary" id="mu-panel-remove" hidden>Remove</button>
+                <button type="button" class="btn btn-primary" id="mu-panel-post">Post the player panel</button>
+            </div>
+        </div>
+    </section>
+
+    <form action="/manage/<%= guild.id %>/music/web-player" method="POST">
+        <section class="cf-section" aria-labelledby="mu-web-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="mu-web-title">Web player</h2>
+                    <p class="cf-section-desc">A page where members see what plays, add songs, change the queue and keep their playlists. The sound stays in the voice channel.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-music-webplayer">Web player for members</label>
+                        <p class="cf-row-desc" id="f-music-webplayer-desc">Off unless you switch it on. Everybody has the same rights there as with the commands: the DJ role, being in the voice channel and votes to skip count. The player panel gets a button to it.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="f-music-webplayer" name="webPlayer" aria-describedby="f-music-webplayer-desc" <%= Number(muCfg.web_player) === 1 ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <span class="cf-row-label">Its address</span>
+                        <p class="cf-row-desc">Members sign in with Discord to open it. It needs Music to be on as well. Share the link where you like.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <a class="btn btn-secondary btn-sm" href="/player/<%= guild.id %>">Open the web player</a>
+                    </div>
+                </div>
                 <div class="cf-section-foot">
                     <button type="submit" class="btn btn-primary">Save</button>
                 </div>
@@ -73,6 +149,12 @@
                         <input type="checkbox" class="cf-switch" role="switch" id="djEnabled" name="djEnabled" aria-describedby="djEnabled-desc" <%= Number(muCfg.ai_dj_enabled) === 1 ? 'checked' : '' %>>
                     </div>
                 </div>
+                <% const djNote = (typeof djVoiceNotice !== 'undefined' && djVoiceNotice) || null; %>
+                <% if (djNote) { %>
+                <div class="cf-notice is-warn" role="note" id="mu-dj-voice-note">
+                    <div class="cf-notice-body"><strong><%= djNote.title %></strong> <%= djNote.text %></div>
+                </div>
+                <% } %>
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-music-djvoice">DJ voice</label>
@@ -102,7 +184,7 @@
                                 const savedListed = !savedDjVoice || availableDJVoices.some(v => v.value === savedDjVoice);
                                 %>
                                 <% if (!savedListed) { %>
-                                    <option value="<%= savedDjVoice %>" selected>Current: <%= savedDjVoice %> (not an installed voice)</option>
+                                    <option value="<%= savedDjVoice %>" selected>Current: <%= savedDjVoice %> (<%= djNote ? 'not used' : 'not an installed voice' %>)</option>
                                 <% } %>
                                 <% sortedCategories.forEach(category => { %>
                                     <% const voices = voicesByCategory[category]; %>
@@ -136,7 +218,7 @@
             <header class="cf-section-head">
                 <div>
                     <h2 class="cf-section-title" id="mu-play-title">Playback</h2>
-                    <p class="cf-section-desc">What happens when the queue runs out, song requests and skipping.</p>
+                    <p class="cf-section-desc">The volume music starts with, what happens when the queue runs out, song requests and skipping.</p>
                 </div>
             </header>
             <div class="cf-rows">
@@ -150,6 +232,30 @@
                     </div>
                     <div class="cf-row-control">
                         <a class="btn btn-secondary btn-sm" href="/manage/<%= guild.id %>?page=voice-stay">Change</a>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-music-startvolume">Start volume</label>
+                        <p class="cf-row-desc" id="f-music-startvolume-desc">How loud music starts, from 1 to 100 percent. Leave empty for the usual 80. /music volume changes it while music plays. The AI DJ has its own volume on its page.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-music-startvolume" type="number" class="form-control" name="startVolume" value="<%= muCfg.start_volume || '' %>" min="1" max="100" placeholder="80" aria-describedby="f-music-startvolume-desc">
+                            <span class="cf-unit">%</span>
+                        </div>
+                    </div>
+                </div>
+                <% const muMay = typeof maySetVoiceStatus !== 'undefined' && !!maySetVoiceStatus;
+                   const muSong = muCfg.song_status === null || muCfg.song_status === undefined ? muMay : Number(muCfg.song_status) === 1; %>
+                <input type="hidden" name="songStatusWas" value="<%= muSong ? 1 : 0 %>">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="songStatus">Show the song under the voice channel</label>
+                        <p class="cf-row-desc" id="songStatus-desc">The line below the channel's name in the channel list. It is cleared when the music ends. A status somebody wrote there in Discord stays as it is.<% if (!muMay) { %> <strong>Nothing is shown yet: the bot does not have the permission Set Voice Channel Status.</strong> Give it to the bot's role in Discord under Server Settings, Roles.<% } %></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="songStatus" name="songStatus" aria-describedby="songStatus-desc" <%= muSong ? 'checked' : '' %>>
                     </div>
                 </div>
                 <div class="cf-row cf-row--switch">
@@ -167,7 +273,7 @@
                     </div>
                     <div class="cf-row-control">
                         <select id="f-music-autoplaysource" class="form-select" name="autoplaySource">
-                            <option value="youtube" <%= (musicConfig && musicConfig.autoplay_source === 'youtube') ? 'selected' : '' %>>Similar songs (Last.fm)</option>
+                            <option value="youtube" <%= (musicConfig && musicConfig.autoplay_source === 'youtube') ? 'selected' : '' %>>Similar songs (Deezer)</option>
                             <option value="ai" <%= (musicConfig && musicConfig.autoplay_source === 'ai') ? 'selected' : '' %>>AI recommendations (Gemini)</option>
                         </select>
                     </div>
@@ -360,6 +466,38 @@ function previewVoice() {
         previewBtn.disabled = false;
     });
 }
+
+// Player panel: where it is, post it, remove it. Saves on its own.
+(function () {
+    const box = document.getElementById('muPanel');
+    if (!box || box.dataset.init) return;
+    box.dataset.init = '1';
+    const API = '/api/guilds/<%= guild.id %>/music-panel';
+    const $ = (id) => document.getElementById(id);
+    const pick = $('mu-panel-channel'), post = $('mu-panel-post'), remove = $('mu-panel-remove');
+    function status(text, kind) { $('mu-panel-status').textContent = text || ''; $('mu-panel-status').className = 'cf-foot-note cf-status-line' + (kind ? ' is-' + kind : ''); }
+    function show(panel) {
+        $('mu-panel-where').textContent = panel.channelId ? 'It is in ' + (panel.channel ? '#' + panel.channel : 'a channel that is gone now') + '.' : 'There is none yet.';
+        if (panel.channelId && pick.value !== panel.channelId) { pick.value = panel.channelId; pick.dispatchEvent(new Event('change', { bubbles: true })); }
+        remove.hidden = !panel.channelId;
+    }
+    async function call(method, body, busy) {
+        post.disabled = remove.disabled = true;
+        status(busy, 'busy');
+        const r = await fetch(API, { method: method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).catch(() => null);
+        const j = r ? await r.json().catch(() => ({})) : {};
+        post.disabled = remove.disabled = false;
+        const ok = !!(r && r.ok);
+        status(ok ? j.message : (j.error || 'Could not reach the server.'), ok ? 'ok' : 'bad');
+        if (ok) show({ channelId: j.channelId || null, channel: j.channel || null });
+    }
+    post.addEventListener('click', () => {
+        if (!pick.value) { status('Choose a channel first.', 'bad'); return; }
+        call('POST', { channelId: pick.value }, 'Posting');
+    });
+    remove.addEventListener('click', () => call('DELETE', null, 'Removing'));
+    fetch(API, { credentials: 'same-origin' }).then((r) => r.json().then((j) => { if (r.ok) show(j); else status(j.error, 'bad'); })).catch(() => status('Could not reach the server.', 'bad'));
+})();
 
 // Auto-enable preview button when voice changes
 document.addEventListener('DOMContentLoaded', function() {

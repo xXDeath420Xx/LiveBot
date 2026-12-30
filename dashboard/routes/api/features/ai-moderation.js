@@ -20,6 +20,7 @@ import { getSettings, saveSettings } from '../../../../core/message-threats.js';
 import autoEsc from '../../../../core/auto-escalation.js';
 import { AUTO_ACTIONS, AUTO_ACTION_LABEL, LIMITS as AUTO_LIMITS, T as AUTO_T, WAVE_GUARDS, WAVE_GUARD_LABEL, WAVE_LIMITS } from '../../../../core/auto-escalation-logic.js';
 import { liveConfigAccess } from '../../../../core/protection-exempt.js';
+import { rowName } from '../../../../core/hidden-channels.js';
 
 const router = express.Router({ mergeParams: true });
 const tries = new Map();   // guildId -> [ms] dry runs in the last minute
@@ -61,11 +62,11 @@ router.get('/', async (req, res) => {
             migrated: config.migrated || !config.hasRow,
             categories: ai.CATEGORIES.map(id => ({ id, label: ai.CATEGORY_LABEL[id], max: ai.MAX_ACTION[id] })),
             actions: ai.ACTIONS.map(id => ({ id, label: ai.ACTION_LABEL[id] })),
-            catches: catches.map(c => ({ ...c, user: userBits(guild, c.userId), channelName: guild.channels.cache.get(c.channelId)?.name ?? null })),
+            catches: catches.map(c => ({ ...c, user: userBits(guild, c.userId), channelName: rowName(guild.channels.cache.get(c.channelId)) })),
             report, signals, usage, providers: ai.providerStatus(),
             autoEnforce: esc ? {
                 multichannel: esc.multichannel, signature: esc.signature, action: esc.action, windowSeconds: esc.windowSeconds,
-                minChannels: esc.minChannels, timeoutMinutes: esc.timeoutMinutes, dailyCap: esc.dailyCap, usedToday: autoEsc.usedToday(guild.id),
+                minChannels: esc.minChannels, timeoutMinutes: esc.timeoutMinutes, dailyCap: esc.dailyCap, usedToday: await autoEsc.usedToday(guild.id),
                 breakerTripped: esc.breakerTripped, migrated: esc.migrated || !threats.row,
                 actions: AUTO_ACTIONS.map(id => ({ id, label: AUTO_ACTION_LABEL[id] })), limits: AUTO_LIMITS,
                 thresholds: { aiFlag: AUTO_T.AI_FLAG, cachedVerdict: AUTO_T.CACHED_VERDICT, priorGuild: AUTO_T.PRIOR_JACCARD_GUILD, priorNetwork: AUTO_T.PRIOR_JACCARD_NETWORK },

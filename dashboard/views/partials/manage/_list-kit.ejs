@@ -1,0 +1,81 @@
+<%# Small helpers for the list sections of the manage pages (trusted people, scam pictures, short reasons, a member's cases …): nodes
+    instead of HTML strings, because names and reasons are people's own words; requests that fail with the server's own words; the
+    kit's states; and a search for one person. Defines window.cfKit once. Include it before the script that uses it. %>
+<script>
+(function () {
+    if (window.cfKit) return;
+
+    /** el('button', { className, onclick, 'aria-label' }, 'text', node, [more nodes], null) */
+    const el = (tag, props, ...kids) => {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(props || {})) {
+            if (v === undefined || v === null) continue;
+            if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+            else if (k in node) node[k] = v;
+            else node.setAttribute(k, v);
+        }
+        node.append(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
+        return node;
+    };
+    const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const button = (label, onclick, props) => el('button', { type: 'button', className: 'btn btn-secondary btn-sm', onclick, ...props }, label);
+
+    /** The answer as JSON; a refusal is thrown with the text the server gave. `body`: an object, or FormData for a file. */
+    async function call(url, method = 'GET', body) {
+        const file = typeof FormData !== 'undefined' && body instanceof FormData;
+        const res = await fetch(url, { method, credentials: 'same-origin', headers: file ? {} : { 'Content-Type': 'application/json' }, body: file || !body ? body : JSON.stringify(body) });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(d.error || 'That did not work (' + res.status + '). Try again in a moment.');
+        return d;
+    }
+
+    /** kind: empty, loading or error */
+    const state = (kind, title, text) => el('div', { className: 'cf-state cf-state--compact cf-state--' + kind, role: kind === 'loading' ? 'status' : undefined },
+        kind === 'loading' ? el('span', { className: 'cf-spinner', 'aria-hidden': 'true' }) : null,
+        el('p', { className: 'cf-state-title' }, title), text ? el('p', { className: 'cf-state-text' }, text) : null);
+
+    /** One person as the dashboard shows people everywhere (cf-user.js). */
+    const person = (u) => (window.CFUser ? window.CFUser.cell(u, { size: 'sm' }) : el('span', {}, u.displayName || u.username || u.id));
+
+    /** A row of a list: a title, a quiet line under it, free text, and what can be done on the right. */
+    const item = (title, { meta, body, actions } = {}) => el('div', { className: 'cf-list-item cf-list-item--multi' },
+        el('div', { className: 'cf-list-main' }, el('div', { className: 'cf-list-title' }, title), meta ? el('p', { className: 'cf-list-meta' }, meta) : null,
+            body ? el('p', { className: 'cf-list-body' }, body) : null),
+        actions && actions.length ? el('div', { className: 'cf-list-actions' }, actions) : null);
+
+    /** A one-line result, in the foot of a form left of its button: status.say('Saved', 'ok') */
+    const line = () => {
+        const node = el('span', { className: 'cf-status-line cf-foot-note', role: 'status', 'aria-live': 'polite' });
+        node.say = (text, kind) => { node.textContent = text; node.className = 'cf-status-line cf-foot-note' + (kind ? ' is-' + kind : ''); };
+        return node;
+    };
+    /** What a button does: once at a time, its result said in `status`. `after` gets the answer. */
+    async function run(btn, status, work, after) {
+        btn.disabled = true;
+        status.say('One moment', 'busy');
+        try {
+            const d = await work();
+            status.say((d && d.message) || 'Saved', 'ok');
+            if (after) await after(d);
+        } catch (err) { status.say(err.message, 'bad'); } finally { btn.disabled = false; }
+    }
+
+    /** A search for one person by name, mention or ID. pick(user) is called with the one that was chosen. `status`: the line for its results. */
+    function findPerson({ guildId, label, action, pick, status = line() }) {
+        const input = el('input', { type: 'search', className: 'form-control', placeholder: 'Name, @mention or user ID', 'aria-label': label, autocomplete: 'off' });
+        const found = el('div', { className: 'cf-list' });
+        const go = el('button', { type: 'submit', className: 'btn btn-secondary' }, 'Find');
+        const search = () => run(go, status, async () => {
+            const q = input.value.trim();
+            if (!q) throw new Error('Write a name, a mention or a user ID first.');
+            const { members } = await call('/api/guilds/' + guildId + '/protection-settings/members?q=' + encodeURIComponent(q));
+            found.replaceChildren(...members.map((u) => el('div', { className: 'cf-list-item' }, el('div', { className: 'cf-list-main' }, person(u)),
+                el('div', { className: 'cf-list-actions' }, button(action, (e) => run(e.currentTarget, status, () => pick(u), () => { found.replaceChildren(); input.value = ''; }), { 'aria-label': action + ' ' + (u.displayName || u.username || u.id) })))));
+            return { message: members.length ? (members.length === 1 ? 'One person found.' : members.length + ' people found.') : 'Nobody found. A user ID works for people who are not in the server.' };
+        });
+        return el('div', { className: 'cf-row cf-row--stack' }, el('form', { className: 'cf-input-group', onsubmit: (e) => { e.preventDefault(); search(); } }, input, go), status, found);
+    }
+
+    window.cfKit = { el, when, button, call, state, person, item, line, run, findPerson };
+})();
+</script>

@@ -1,113 +1,72 @@
 // handlers/cinema/panel.js
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,
-  ModalBuilder, TextInputBuilder, TextInputStyle,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle,
   StringSelectMenuBuilder,
 } from 'discord.js';
-import { cinema } from '../../utils/cinema-client.js';
-import { getActiveState, getConfig, canControl, setPanelMessageId, resolveWatchPartyStart } from './state.js';
+import { getConfig, canControl, resolveWatchPartyStart } from './state.js';
 import * as jf from '../../utils/jellyfin.js';
-// Queue now lives IN the cinema service (seamless in-process auto-advance).
-// The bot no longer keeps/drives an in-memory queue; it reads queue state from
-// the cinema_state row (mirrored by the service) and skips via cinema.next().
+import { liveSessions, requestWatch, waitForWatch } from '../../core/activities/watch/registry.js';
+import { panelPayload } from '../../core/theater-panel.js';
+import { launchWatchFromPicker, pickSession, WHICH_ONE, UNREACHABLE, NEXT_WAIT } from '../activities/launch.js';
+import { modalForm } from '../../core/modal-form.js';
 
-function fmt(secs) {
-  const s = Math.max(0, Math.floor(secs || 0));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
-  return (h ? `${h}:` : '') + `${String(m).padStart(h ? 2 : 1, '0')}:${String(ss).padStart(2, '0')}`;
+// ─── The film panel's buttons (core/theater-panel.js): pause, play, jump, skip, stop ────────
+//
+// They act on the Watch Together session running in this server, in whichever process it runs
+// (core/activities/watch/registry.js).
+const BUTTON_ACTIONS = { cinema_pause: 'pause', cinema_resume: 'play', cinema_skip: 'next', cinema_stop: 'stop' };
+
+/** The session this member may control here, or null after saying why there is none. */
+async function target(interaction, { read = liveSessions, settings = getConfig }) {
+  const say = async (content) => { await interaction.reply({ content, ephemeral: true }); return null; };
+  const playing = (await read(interaction.guildId)).filter((s) => s.label);
+  if (!playing.length) return say('Nothing is playing in this server.');
+  const config = await settings(interaction.guildId);
+  const mine = playing.filter((s) => canControl(interaction.member, { started_by: s.hostId }, config));
+  if (!mine.length) return say('Only the host or a mod can control playback.');
+  return pickSession(mine, interaction.member) || say(WHICH_ONE);
 }
 
-export function buildPanel(state) {
-  // Queue info is mirrored into cinema_state by the cinema service, so it stays
-  // accurate even across the service's in-process auto-advance.
-  const remaining = Number(state.queue_remaining || 0); // items after the current one
-  const upNext = state.up_next || null;
-  const embed = new EmbedBuilder()
-    .setTitle(`🎬 Now Playing: ${state.item_name}`)
-    .setColor(state.status === 'paused' ? 0xf1c40f : 0x2ecc71)
-    .setDescription(state.status === 'paused' ? '⏸ Paused' : '▶ Playing')
-    .addFields({ name: 'Position', value: fmt(state.position_secs), inline: true });
-
-  if (remaining > 0) {
-    embed.addFields(
-      { name: 'Up next', value: upNext || '—', inline: true },
-      { name: 'Queue', value: `${remaining} more`, inline: true },
-    );
+/** Ask for it, wait until it shows, and redraw the panel the button is on. The interaction is not acknowledged yet. */
+async function carryOut(interaction, s, action, position, { read = liveSessions, request = requestWatch, wait = waitForWatch }) {
+  await interaction.deferUpdate();
+  if (!request(s.id, action, position)) {
+    await interaction.followUp({ content: UNREACHABLE, ephemeral: true }).catch(() => {});
+    return;
   }
-  embed.setFooter({ text: `Started by <@${state.started_by}> • click Watch Stream in the voice channel` });
-
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('cinema_pause').setEmoji('⏸').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('cinema_resume').setEmoji('▶').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('cinema_seek').setEmoji('⏩').setStyle(ButtonStyle.Secondary),
-    // Skip button only when there's actually something queued after this one.
-    ...(remaining > 0 ? [new ButtonBuilder().setCustomId('cinema_skip').setEmoji('⏭').setStyle(ButtonStyle.Primary)] : []),
-    new ButtonBuilder().setCustomId('cinema_stop').setEmoji('⏹').setStyle(ButtonStyle.Danger),
-  );
-  return { embeds: [embed], components: [row] };
+  const after = await wait(interaction.guildId, (list) => list.find((x) => x.id === s.id)?.change !== s.change, action === 'next' ? NEXT_WAIT : {});
+  const sessions = after || await read(interaction.guildId).catch(() => null);
+  if (sessions) await interaction.editReply(panelPayload(interaction.guildId, sessions)).catch(() => {});
+  if (!after) await interaction.followUp({ content: 'Watch Together has not answered yet. The panel updates by itself when it does.', ephemeral: true }).catch(() => {});
 }
 
-async function guard(interaction) {
-  const state = await getActiveState();
-  if (!state) { await interaction.reply({ content: 'No movie is playing.', ephemeral: true }); return null; }
-  // cinema_state is a GLOBAL singleton; the movie plays in exactly one host guild.
-  // Controls must originate from that host guild — otherwise a member of any other
-  // guild the shared account is in could forge a static-customId button and drive
-  // playback. Gate on the host guild, and evaluate permissions against IT.
-  if (interaction.guildId !== state.guild_id) {
-    await interaction.reply({ content: 'No movie is playing in this server.', ephemeral: true });
-    return null;
-  }
-  const config = await getConfig(state.guild_id);
-  if (!canControl(interaction.member, state, config)) {
-    await interaction.reply({ content: 'Only the host or a mod can control playback.', ephemeral: true });
-    return null;
-  }
-  return state;
-}
-
-export async function handleCinemaButton(interaction) {
+/** deps: tests. */
+export async function handleCinemaButton(interaction, deps = {}) {
   const id = interaction.customId;
   if (!id.startsWith('cinema_')) return false;
+  const s = await target(interaction, deps);
+  if (!s) return true;
 
   if (id === 'cinema_seek') {
-    // Gate BEFORE showing the modal (a modal must be the first ack). guard()
-    // applies the host-guild + canControl checks and replies ephemerally on denial.
-    const state = await guard(interaction);
-    if (!state) return true;
-    const modal = new ModalBuilder().setCustomId('cinema_seek_modal').setTitle('Seek to timestamp');
-    modal.addComponents(new ActionRowBuilder().addComponents(
-      new TextInputBuilder().setCustomId('ts').setLabel('HH:MM:SS or seconds')
-        .setStyle(TextInputStyle.Short).setRequired(true)));
+    // Checked before the modal is shown (a modal must be the first answer), and again when it is submitted.
+    const modal = modalForm('cinema_seek_modal', 'Seek to timestamp', [
+      { id: 'ts', label: 'Jump to', help: 'For example 1:12:30, or a number of seconds.' },
+    ]);
     await interaction.showModal(modal);
     return true;
   }
-
-  const state = await guard(interaction);
-  if (!state) return true;
-
-  if (id === 'cinema_pause') await cinema.pause();
-  else if (id === 'cinema_resume') await cinema.resume();
-  else if (id === 'cinema_stop') {
-    // stop() in the service tears down playback AND clears its internal queue.
-    await cinema.stop();
-  } else if (id === 'cinema_skip') {
-    // The service advances its own queue in-process; /next jumps immediately.
-    const res = await cinema.next();
-    if (res.data?.done) await interaction.followUp({ content: '⏭ End of queue.', ephemeral: true }).catch(() => {});
-    else if (!res.ok) await interaction.followUp({ content: '⏭ Could not skip right now.', ephemeral: true }).catch(() => {});
+  if (id === 'cinema_skip' && s.queueIndex + 1 >= s.queue.length) {
+    await interaction.reply({ content: 'Nothing is queued after this.', ephemeral: true });
+    return true;
   }
-
-  await refreshPanel(interaction);
+  if (BUTTON_ACTIONS[id]) await carryOut(interaction, s, BUTTON_ACTIONS[id], null, deps);
   return true;
 }
 
-export async function handleCinemaSeekModal(interaction) {
+export async function handleCinemaSeekModal(interaction, deps = {}) {
   if (interaction.customId !== 'cinema_seek_modal') return false;
-  // Re-authorize on submit (state may have changed since the modal opened, and a
-  // crafted submit must not bypass the gate). guard() enforces host-guild + role.
-  const state = await guard(interaction);
-  if (!state) return true;
+  const s = await target(interaction, deps);
+  if (!s) return true;
   const raw = interaction.fields.getTextInputValue('ts').trim();
   const secs = raw.includes(':')
     ? raw.split(':').reverse().reduce((a, p, i) => a + Number(p) * 60 ** i, 0)
@@ -116,19 +75,8 @@ export async function handleCinemaSeekModal(interaction) {
     await interaction.reply({ content: 'Invalid timestamp — use seconds or HH:MM:SS.', ephemeral: true });
     return true;
   }
-  await cinema.seek(secs);
-  await refreshPanel(interaction);
+  await carryOut(interaction, s, 'seek', secs, deps);
   return true;
-}
-
-async function refreshPanel(interaction) {
-  await new Promise((r) => setTimeout(r, 400));
-  const state = await getActiveState();
-  const payload = state
-    ? buildPanel(state)
-    : { content: '⏹ Movie ended.', embeds: [], components: [] };
-  if (interaction.deferred || interaction.replied) await interaction.message.edit(payload).catch(() => {});
-  else await interaction.update(payload).catch(async () => { await interaction.message.edit(payload).catch(() => {}); });
 }
 
 // --- pending track selections (keyed by userId) for the /movie play picker ---
@@ -538,14 +486,13 @@ export async function handleCinemaStart(interaction) {
     const itemId = interaction.customId.split(':')[1];
     const sel = pending.get(interaction.user.id) || { itemId, audioIndex: null, subIndex: null };
     const q = pendingQueue.get(interaction.user.id); // populated by play-season / play-from
-    // The starter's voice channel, else the server's default one; and the host role, if set.
-    const start = await resolveWatchPartyStart(interaction.member, interaction.guild);
-    if (!start.ok) { await interaction.reply({ content: start.error, ephemeral: true }); return true; }
+    const watchCfg = await getConfig(interaction.guildId);
+    // The host role, if the server set one; and they have to be in a voice channel.
+    const start = resolveWatchPartyStart(interaction.member, interaction.guild, watchCfg);
+    if (!start.ok) { await interaction.reply({ content: start.error, ephemeral: true, allowedMentions: { parse: [] } }); return true; }
 
     // Watch Together servers (docs/activities.md): launch the Discord Activity with this pick, not the Go Live stream.
-    const watchCfg = await getConfig(interaction.guildId);
     if (watchCfg?.watch_mode === 'activity') {
-      const { launchWatchFromPicker } = await import('../activities/launch.js');
       return launchWatchFromPicker(interaction, {
         itemId: q ? q.items[0].id : itemId, audioIndex: sel.audioIndex, subIndex: sel.subIndex,
         queue: q ? q.items.map((it) => ({ itemId: it.id, label: it.label })) : null,
@@ -553,11 +500,11 @@ export async function handleCinemaStart(interaction) {
         clear: () => { pending.delete(interaction.user.id); pendingQueue.delete(interaction.user.id); },
       });
     }
-    // The Go Live stream (the CertiFried-Cinema selfbot) was retired on 2026-11-20 and getConfig always says 'activity',
+    // The Go Live player was retired on 2026-11-20 and getConfig always says 'activity',
     // so this is reached only in a server with no Cinema settings: answer plainly instead of calling the old service.
     pending.delete(interaction.user.id);
     pendingQueue.delete(interaction.user.id);
-    await interaction.update({ content: '🎬 Cinema plays films with Watch Together now, and it is not set up in this server. An admin can turn Cinema on on the dashboard (Music & voice, then Cinema).', components: [] });
+    await interaction.update({ content: '🎬 Cinema plays films with Watch Together now, and it is not set up in this server. An admin can turn Cinema on on the dashboard (Voice and music, then Cinema).', components: [] });
     return true;
   } catch (e) {
     // Log full detail internally; the error may embed the Jellyfin URL incl. api_key.

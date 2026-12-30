@@ -13,6 +13,7 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { liveConfigAccess } from '../../core/protection-exempt.js';
+import { refuseReward } from '../../core/reward-roles.js';
 import nf from '../../core/name-filters.js';
 import { FIELD_LABEL, filterLabel } from '../../core/name-filter-logic.js';
 import { TEMPLATE_PACKS } from '../../core/name-filter-templates.js';
@@ -112,7 +113,7 @@ export default {
         .addSubcommand(s => s.setName('hits').setDescription('Recent name-filter hits'))
         .addSubcommand(s => s.setName('export').setDescription('Download this server\'s own filters as a JSON file'))
         .addSubcommand(s => s.setName('import').setDescription('Import filters from an export file (previewed first)')
-            .addAttachmentOption(o => o.setName('file').setDescription('A /namefilter export JSON file').setRequired(true))),
+            .addAttachmentOption(o => o.setName('file').setDescription('A file from /moderation namefilter export').setRequired(true))),
 
     async execute(interaction) {
         const sub = interaction.options.getSubcommand();
@@ -245,7 +246,7 @@ const HANDLERS = {
                 ...EPHEMERAL,
             });
         }
-        const out = nf.startCleanse(guild, { mode: 'review' }, interaction.user.id);
+        const out = await nf.startCleanse(guild, { mode: 'review' }, interaction.user.id);
         return interaction.reply({
             content: out.ok
                 ? `Cleanse started. Matches go to the review queue (Ban / Kick / Mark safe / Skip): ${dash(guild.id)}\n\`/moderation namefilter review\` shows the queue here too.`
@@ -256,7 +257,7 @@ const HANDLERS = {
 
     async review(interaction, guild) {
         const rows = await nf.listReviews(guild.id, { status: 'pending', limit: 20 });
-        const status = nf.cleanseStatus(guild.id);
+        const status = await nf.cleanseStatus(guild.id);
         const lines = rows.map(r => `<@${r.user_id}> · ${FIELD_LABEL[r.field] ?? 'name'} · ${r.filter_label ?? ''}`.slice(0, 180));
         return interaction.reply({
             embeds: [new EmbedBuilder().setTitle(`Review queue${rows.length ? ` (${rows.length}${rows.length === 20 ? '+' : ''})` : ''}`)
@@ -317,7 +318,11 @@ const HANDLERS = {
         if (o.getBoolean('enabled') !== null) patch.enabled = o.getBoolean('enabled');
         if (o.getBoolean('fuzzy') !== null) patch.fuzzy = o.getBoolean('fuzzy');
         if (o.getBoolean('collapse') !== null) patch.collapse = o.getBoolean('collapse');
-        if (o.getRole('flag_role')) patch.flagRoleId = o.getRole('flag_role').id;
+        if (o.getRole('flag_role')) {
+            const no = await refuseReward(guild, interaction.user.id, o.getRole('flag_role').id, { noStaff: true, keptOut: true });
+            if (no) return interaction.reply({ content: no, allowedMentions: { parse: [] }, ...EPHEMERAL });
+            patch.flagRoleId = o.getRole('flag_role').id;
+        }
         if (o.getInteger('timeout_minutes') !== null) patch.timeoutMinutes = o.getInteger('timeout_minutes');
         if (o.getBoolean('dm') !== null) patch.dm = o.getBoolean('dm');
         const s = await nf.saveSettings(guild, patch, interaction.user.id);

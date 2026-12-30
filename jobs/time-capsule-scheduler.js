@@ -1,7 +1,8 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { EmbedBuilder } from 'discord.js';
+import { themeColor } from '../core/guild-theme.js';
 
 let scheduledTask = null;
 
@@ -18,8 +19,6 @@ export function startTimeCapsuleScheduler(client) {
 
   // Run every hour to check for time capsules ready to be revealed
   scheduledTask = cron.schedule('0 * * * *', async () => {
-    logger.info('[TimeCapsuleScheduler] Checking for time capsules to reveal');
-
     try {
       // Get all time capsules that are ready to be revealed
       const [capsules] = await pool.execute(
@@ -40,20 +39,21 @@ export function startTimeCapsuleScheduler(client) {
           const botClient = global.botManager?.getClientForGuild?.(capsule.guild_id) || client;
           const guild = botClient.guilds.cache.get(capsule.guild_id);
           if (!guild) {
-            logger.warn(`[TimeCapsuleScheduler] Guild ${capsule.guild_id} not found`);
+            logger.debug(`[TimeCapsuleScheduler] Guild ${capsule.guild_id} not found`);
             continue;
           }
 
           const channel = guild.channels.cache.get(capsule.channel_id);
           if (!channel) {
-            logger.warn(`[TimeCapsuleScheduler] Channel ${capsule.channel_id} not found`);
+            // Deleted since. The page says so next to the capsule; here it would be the same line every hour.
+            logger.debug(`[TimeCapsuleScheduler] Channel ${capsule.channel_id} not found`);
             continue;
           }
 
           const user = await botClient.users.fetch(capsule.creator_id).catch(() => null);
 
           const embed = new EmbedBuilder()
-            .setColor('#FFD700')
+            .setColor(themeColor(guild.id, 'primary'))
             .setTitle('⏰ Time Capsule Revealed!')
             .setDescription(capsule.message_content)
             .addFields([
@@ -79,14 +79,13 @@ export function startTimeCapsuleScheduler(client) {
         }
       }
 
-      logger.info('[TimeCapsuleScheduler] Completed time capsule check');
     } catch (error) {
       logger.error('[TimeCapsuleScheduler] Error checking time capsules', {
         error: error.message,
         stack: error.stack
       });
     }
-  });
+  }, { name: 'time-capsules' });
 
   logger.info('[TimeCapsuleScheduler] Scheduler started (runs hourly)');
   scheduledTask.start();

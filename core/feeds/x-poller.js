@@ -6,7 +6,7 @@
  *   - one fetch per account for every server that follows it (it was one per feed),
  *   - 30 s while the creator is live (an X handle that matches a streamer with a live post up),
  *     90 s normally, sliding from 30 s towards 90 s over the 6 h after their last post, 5 min after a
- *     quiet week, doubling per failure up to 5 min,
+ *     quiet week, doubling per failure up to 5 min; every 4 hours once an account is gone (x-gone.js),
  *   - +/- 15 % jitter and at most X_CONCURRENCY requests at a time.
  * At the measured rates (3 accounts) that is about 2 requests a minute to FxTwitter, plus retries of its
  * random 404s. FxTwitter sends no ETag or Last-Modified, so conditional requests are not possible; the 2-minute
@@ -15,6 +15,7 @@
 import logger from '../../utils/logger.js';
 import { createAdaptivePoller, nextInterval } from './adaptive-scheduler.js';
 import { twitterIdToMs } from './latency-ledger.js';
+import { ASK_GONE_EVERY_MS, goneSince } from './x-gone.js';
 
 const X_CONCURRENCY = Math.max(1, Number(process.env.X_POLL_CONCURRENCY) || 3);
 export const X_INTERVALS = Object.freeze({ min: 30_000, base: 90_000, max: 300_000, hotMs: 6 * 3600_000, coldMs: 7 * 86400_000 });
@@ -61,6 +62,6 @@ export function createXPoller({ db, poll, log = logger, tickMs = 5000 } = {}) {
             const r = await poll(src.username, feeds, { path: 'poll', maxAgeMs: 20_000 });
             return { lastPostAt: r?.newestAt || null };
         },
-        interval: (src, st) => nextInterval({ ...X_INTERVALS, lastPostAt: st.lastPostAt, live: st.live, failures: st.failures }),
+        interval: (src, st) => (goneSince(src.feeds) ? ASK_GONE_EVERY_MS : nextInterval({ ...X_INTERVALS, lastPostAt: st.lastPostAt, live: st.live, failures: st.failures })),
     });
 }

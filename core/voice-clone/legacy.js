@@ -38,7 +38,7 @@ import { tuningFor, VoiceError } from './service.js';
 import * as vcrypto from './crypto.js';
 import { installModelFiles, rollbackModelFiles, listRollbacks, currentModel } from './install.js';
 
-export const LEGACY_MIN_MINUTES = 5;
+export const LEGACY_MIN_MINUTES = LIMITS.legacyMinTrainingMinutes;
 const EVIDENCE_DIR = process.env.VOICE_EVIDENCE_DIR || path.join(path.dirname(DATA_DIR), 'voice-consent-evidence');
 
 export function createLegacy({ service, store, files, sidecar, decode, piper, piperModelsDir, logger = null, env = process.env, now = () => Date.now(), evidenceDir = EVIDENCE_DIR } = {}) {

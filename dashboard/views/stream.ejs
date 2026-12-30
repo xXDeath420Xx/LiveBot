@@ -1,10 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/css/fonts.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -82,10 +80,10 @@
         .field-label { display: block; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-muted); margin-bottom: 0.45rem; font-weight: 600; }
         .field-row { display: flex; gap: 0.5rem; }
         .field-input { flex: 1; min-width: 0; background: var(--bg-inset); border: 1px solid var(--border-color); color: var(--text-primary); border-radius: 10px; padding: 0.7rem 0.85rem; font-size: 0.875rem; font-family: 'JetBrains Mono', monospace; transition: border-color 0.2s, box-shadow 0.2s; }
-        .field-input::placeholder { color: var(--text-muted); font-family: 'Inter', sans-serif; }
+        .field-input::placeholder { color: var(--text-muted); font-family: var(--cf-font); }
         .field-input:focus { outline: none; border-color: var(--accent-purple); box-shadow: 0 0 0 3px rgba(167,139,250,0.15); }
         .field-input[readonly] { cursor: default; color: var(--text-secondary); }
-        select.field-input { font-family: 'Inter', sans-serif; cursor: pointer; appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a78bfa' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 0.7rem center; background-size: 1rem; padding-right: 2.2rem; }
+        select.field-input { font-family: var(--cf-font); cursor: pointer; appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a78bfa' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 0.7rem center; background-size: 1rem; padding-right: 2.2rem; }
         select.field-input option { background: var(--bg-secondary, #0f1316); color: var(--cf-text); }
 
         /* Buttons */
@@ -152,6 +150,9 @@
         .empty-state p { font-size: 0.9rem; }
         .empty-state .sub { font-size: 0.78rem; margin-top: 0.3rem; opacity: 0.7; }
 
+        .tell-me { display: flex; align-items: flex-start; gap: 0.6rem; margin: 0.9rem 0 0; font-size: 0.85rem; color: var(--text-secondary, inherit); cursor: pointer; }
+        .tell-me input { margin-top: 0.2rem; }
+
         /* Add destination form */
         .add-form { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px dashed var(--border-color); }
         .add-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem; }
@@ -159,7 +160,7 @@
         @media (max-width: 560px) { .add-grid { grid-template-columns: 1fr; } }
 
         /* Toast */
-        #toast-host { position: fixed; bottom: 1.25rem; right: 1.25rem; z-index: 2000; display: flex; flex-direction: column; gap: 0.6rem; }
+        #toast-host { position: fixed; bottom: calc(var(--cfs-bar-h, 0px) + 1.25rem); right: 1.25rem; z-index: 2000; display: flex; flex-direction: column; gap: 0.6rem; }
         .toast { display: flex; align-items: center; gap: 0.65rem; padding: 0.8rem 1.1rem; border-radius: 12px; font-size: 0.85rem; font-weight: 500; background: var(--cf-surface); border: 1px solid var(--border-color); box-shadow: 0 10px 30px rgba(0,0,0,0.5); animation: toastIn 0.25s ease-out; max-width: 340px; }
         .toast.ok { border-color: rgba(52,211,153,0.4); } .toast.ok i { color: var(--accent-green); }
         .toast.err { border-color: rgba(248,113,113,0.4); } .toast.err i { color: var(--accent-red); }
@@ -196,7 +197,8 @@
         .acct-chip .ca-ok { color: var(--accent-green); font-size: 0.7rem; }
     </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Multicast · CertiFried', description: 'CertiFried Multicast — stream once, broadcast everywhere. Free RTMP multistreaming to Twitch, YouTube, Kick, TikTok and more.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Restream · CertiFried', description: 'Stream once from OBS, and CertiFried sends it on to Twitch, YouTube, Kick and other places at the same time.', noindex: true }) %>
+    <% if (locals.newLayout) { %><link rel="stylesheet" href="/css/studio-web.css"><style>#main-content { max-width: 82rem; }</style><% } %>
     <style>
         /* After cf-ui.css: the page's own pieces drawn from the site tokens. */
         .btn-primary { box-shadow: none !important; }
@@ -210,12 +212,13 @@
     <%- include('partials/site-header', { user: locals.user || null }) %>
 
     <main id="main-content" tabindex="-1">
+        <% if (locals.newLayout && !isGuest) { %><%- include('partials/studio-web-shell-open', { current: '' }) %><% } %>
         <div class="page-header">
             <div class="page-icon"><i class="fas fa-tower-broadcast"></i></div>
             <div>
-                <h1 class="page-title">Multicast Studio</h1>
-                <p class="page-subtitle">Send one stream from OBS; CertiFried relays it to every destination you add below.</p>
-                <% if (!locals.isGuest) { %><p class="page-subtitle">Alerts, chat replies and other automations for your Twitch and Kick channels are in the <a href="/stream/bot">Stream bot</a>.</p><% } %>
+                <h1 class="page-title">Restream</h1>
+                <p class="page-subtitle">Send one stream from OBS; CertiFried relays it to every destination you add below. The <a href="/docs/guides/restream">Restream guide</a> shows how to set it up.</p>
+                <% if (!locals.isGuest) { %><p class="page-subtitle">Alerts, chat replies and other automations for your Twitch, Kick and YouTube channels are in the <a href="/stream/bot">Stream bot</a>.</p><% } %>
             </div>
         </div>
 
@@ -223,7 +226,7 @@
         <div class="banner">
             <i class="fas fa-user-clock"></i>
             <span>
-                You're on a <strong>guest session</strong><% if (expiresAt) { %> — expires <%= new Date(expiresAt).toLocaleString() %><% } %>.
+                You're on a <strong>guest session</strong><% if (expiresAt) { %> — expires <%- cfTime(expiresAt) %><% } %>.
                 <a href="/auth/discord">Log in with Discord</a> to keep your key &amp; destinations permanently.
             </span>
         </div>
@@ -247,17 +250,16 @@
             </div>
             <div class="card-body">
                 <div class="field">
-                    <label class="field-label">Server URL</label>
+                    <label class="field-label" for="ingestUrl">Server URL</label>
                     <div class="field-row">
                         <input id="ingestUrl" class="field-input" readonly value="rtmp://<%= ingestUrl.split('/live/')[0].replace('rtmp://','') %>/live">
                         <button class="btn btn-ghost btn-icon" data-copy="#ingestUrl" title="Copy"><i class="fas fa-copy"></i></button>
                     </div>
                 </div>
                 <div class="field">
-                    <label class="field-label">Stream Key</label>
+                    <label class="field-label" for="streamKey">Stream Key</label>
                     <div class="field-row">
-                        <input id="streamKey" class="field-input" type="password" readonly value="<%= streamKey %>">
-                        <button class="btn btn-ghost btn-icon" id="revealKey" title="Show / hide"><i class="fas fa-eye"></i></button>
+                        <input id="streamKey" class="field-input" type="password" readonly value="<%= streamKey %>" data-secret>
                         <button class="btn btn-ghost btn-icon" data-copy="#streamKey" title="Copy"><i class="fas fa-copy"></i></button>
                         <% if (!isGuest) { %><button class="btn btn-danger btn-icon" id="regenKey" title="Regenerate key"><i class="fas fa-rotate"></i></button><% } %>
                     </div>
@@ -305,22 +307,26 @@
                 <% } %>
 
                 <div class="dest-list" id="destList"></div>
+                <% if (!isGuest) { %>
+                <label class="tell-me"><input type="checkbox" id="tellMe"<% if (locals.messages !== false) { %> checked<% } %>> <span>Message me on Discord when a destination stops getting my stream <span id="tellMeStatus" role="status" aria-live="polite"></span></span></label>
+                <% } %>
                 <div class="empty-state" id="destEmpty" style="display:none;">
                     <i class="fas fa-satellite"></i>
                     <p>No destinations yet</p>
-                    <p class="sub">Add Twitch, YouTube, Kick or any RTMP target below to start multicasting.</p>
+                    <p class="sub">Add Twitch, YouTube, Kick or any other RTMP address below.</p>
                 </div>
 
                 <form class="add-form" id="addDest">
                     <div class="add-grid">
-                        <select name="platform" id="platformSel" class="field-input">
+                        <select name="platform" id="platformSel" aria-label="Platform" class="field-input">
                             <% Object.entries(platforms).forEach(([k, p]) => { %>
                                 <option value="<%= k %>"><%= p.name %></option>
                             <% }) %>
                         </select>
-                        <input name="name" class="field-input" placeholder="Label (e.g. My Twitch)" maxlength="120" required>
-                        <input name="rtmp_url" id="rtmpUrl" class="field-input full" placeholder="rtmp://..." required>
-                        <input name="dest_stream_key" id="destKey" class="field-input full" placeholder="Platform stream key">
+                        <input name="name" class="field-input" aria-label="Label" placeholder="Label (e.g. My Twitch)" maxlength="120" required>
+                        <input name="rtmp_url" id="rtmpUrl" aria-label="Server address (RTMP)" class="field-input full" placeholder="rtmp://..." aria-describedby="addressHint" required>
+                        <p id="addressHint" class="card-help full" style="display:none;"></p>
+                        <div class="full"><input type="password" name="dest_stream_key" id="destKey" aria-label="Stream key" class="field-input" placeholder="Platform stream key" autocomplete="new-password" data-secret></div>
                         <a id="helpUrl" class="card-help full" href="#" target="_blank" rel="noopener" style="display:none;"><i class="fas fa-up-right-from-square"></i> Where do I find my stream key?</a>
                     </div>
                     <button type="submit" class="btn btn-primary btn-block"><i class="fas fa-plus"></i> Add destination</button>
@@ -342,11 +348,12 @@
                 </div>
             </div>
         </div>
+        <% if (locals.newLayout && !isGuest) { %><%- include('partials/studio-web-shell-close') %><% } %>
     </main>
 
     <%- include('partials/site-footer') %>
 
-    <div id="toast-host"></div>
+    <div id="toast-host" role="status" aria-live="polite"></div>
 
     <script>window.__PLATFORMS__ = <%- (JSON.stringify(platforms) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;</script>
     <!-- csrf.js patches window.fetch to add X-CSRF-Token on POST/PATCH/DELETE; must load before stream.js -->

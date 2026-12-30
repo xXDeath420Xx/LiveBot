@@ -59,7 +59,7 @@ export async function attachWave4(box) {
 
     // Steps and counts.
     for (const def of wave4Steps({ db: pool, prefix, hub, helix: box.helix, tracker, viewersRef })) actionsMod.registerActionType(def);
-    renderMod.registerTemplateVars(countVars({ helix: box.helix }));
+    renderMod.registerTemplateVars(countVars({ totals: box.totals }));
 
     // Overlay effects.
     fx = createFx({ hub, helix: box.helix, raise, logger, persist: createCountdownStore({ db: pool, prefix, logger }) });

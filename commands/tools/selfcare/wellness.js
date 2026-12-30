@@ -2,6 +2,7 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../../../utils/db.js';
 import { displayNameFor } from '../../../utils/display-name.js';
 import { themeColor } from '../../../core/guild-theme.js';
+import { randomAffirmation } from '../../../core/affirmations.js';
 
 export async function execute(interaction) {
     const subcommand = interaction.options.getSubcommand();
@@ -25,84 +26,6 @@ export async function execute(interaction) {
 async function handleAffirmation(interaction) {
     const category = interaction.options.getString('category') || 'general';
 
-    const affirmations = {
-        general: [
-            "I am capable of achieving my goals.",
-            "Every day is a new opportunity to grow.",
-            "I choose to focus on the positive.",
-            "I am exactly where I need to be.",
-            "My potential is limitless.",
-            "I embrace challenges as opportunities to learn.",
-            "I am worthy of good things.",
-            "Progress, not perfection, is what matters.",
-            "I trust the journey of my life.",
-            "I am becoming the best version of myself."
-        ],
-        confidence: [
-            "I believe in myself and my abilities.",
-            "I am confident in my decisions.",
-            "I trust my instincts and intuition.",
-            "I am strong, capable, and resilient.",
-            "My confidence grows with every challenge I overcome.",
-            "I radiate confidence and positive energy.",
-            "I am proud of who I am becoming.",
-            "My voice matters and deserves to be heard.",
-            "I embrace my uniqueness and authentic self.",
-            "I face my fears with courage and determination."
-        ],
-        success: [
-            "I am committed to my success and growth.",
-            "Opportunities for success are everywhere.",
-            "I attract success through my positive actions.",
-            "My hard work is paying off.",
-            "I am focused and dedicated to achieving my dreams.",
-            "Success flows to me naturally and easily.",
-            "I am creating the life I desire.",
-            "Every step forward is a step toward success.",
-            "I celebrate my achievements, big and small.",
-            "My success inspires others to succeed."
-        ],
-        love: [
-            "I am worthy of love and belonging.",
-            "I give and receive love freely.",
-            "Love surrounds me in all its forms.",
-            "I attract healthy and loving relationships.",
-            "I am deserving of kindness and compassion.",
-            "My heart is open to giving and receiving love.",
-            "I radiate love and others reflect love back to me.",
-            "I am enough just as I am.",
-            "Love and acceptance flow through my life.",
-            "I treat myself with love and respect."
-        ],
-        health: [
-            "My body is healthy, vibrant, and strong.",
-            "I make healthy choices for my body and mind.",
-            "I am grateful for my body and all it does for me.",
-            "Every cell in my body vibrates with energy and health.",
-            "I prioritize rest and self-care.",
-            "I listen to my body's needs with compassion.",
-            "I am committed to my physical and mental wellbeing.",
-            "Healthy eating and exercise come naturally to me.",
-            "I deserve to feel good in my body.",
-            "I am healing and growing stronger every day."
-        ],
-        gratitude: [
-            "I am grateful for all the blessings in my life.",
-            "Gratitude fills my heart and transforms my day.",
-            "I appreciate the simple joys around me.",
-            "I am thankful for this moment and this day.",
-            "Every experience teaches me something valuable.",
-            "I am blessed with amazing people in my life.",
-            "Gratitude opens the door to abundance.",
-            "I focus on what I have, not what I lack.",
-            "I am grateful for the opportunity to grow.",
-            "Thank you for another day of possibilities."
-        ]
-    };
-
-    const categoryAffirmations = affirmations[category];
-    const randomAffirmation = categoryAffirmations[Math.floor(Math.random() * categoryAffirmations.length)];
-
     const categoryEmojis = {
         general: '✨',
         confidence: '💪',
@@ -115,7 +38,7 @@ async function handleAffirmation(interaction) {
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'accent'))
         .setTitle(`${categoryEmojis[category]} Daily Affirmation`)
-        .setDescription(`**${randomAffirmation}**`)
+        .setDescription(`**${randomAffirmation(category)}**`)
         .addFields({
             name: '📝 Practice',
             value: 'Read this affirmation aloud or silently. Take three deep breaths and let it resonate with you.',

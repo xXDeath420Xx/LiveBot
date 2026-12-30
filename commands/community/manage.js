@@ -124,7 +124,7 @@ export default {
                         .addStringOption(opt => opt.setName('options').setDescription('Poll options separated by semicolons (;) - 2 to 10 options').setRequired(true))
                         .addStringOption(opt => opt.setName('duration').setDescription('How long the poll should last (e.g., 30m, 2h, 1d)').setRequired(false))
                         .addBooleanOption(opt => opt.setName('multiple-choice').setDescription('Allow users to vote for multiple options').setRequired(false))
-                        .addBooleanOption(opt => opt.setName('anonymous').setDescription('Make votes anonymous').setRequired(false))
+                        .addBooleanOption(opt => opt.setName('anonymous').setDescription('Say that votes are anonymous, and leave names off write-in answers').setRequired(false))
                         .addBooleanOption(opt => opt.setName('hide-results').setDescription('Hide live tallies — results only shown when the poll ends').setRequired(false))
                         .addBooleanOption(opt => opt.setName('allow-write-in').setDescription('Allow users to submit custom answers').setRequired(false))
                         .addBooleanOption(opt => opt.setName('betting').setDescription('Let members bet coins on the winning option (single-choice; needs the economy on)').setRequired(false))
@@ -255,13 +255,17 @@ export default {
                                     { name: 'Goodbye Messages', value: 'goodbye' },
                                     { name: 'Auto Role', value: 'autorole' },
                                     { name: 'Banner', value: 'banner' },
+                                    { name: 'Boost thanks', value: 'boost' },
                                     { name: 'All', value: 'all' }
                                 ))
                 )
                 .addSubcommand(sub =>
                     sub
                         .setName('test')
-                        .setDescription('Test the current welcome message with a preview')
+                        .setDescription('Show the welcome or boost message as a preview only you can see')
+                        .addStringOption(opt =>
+                            opt.setName('message').setDescription('Which one (default: welcome)').setRequired(false)
+                                .addChoices({ name: 'Welcome', value: 'welcome' }, { name: 'Boost thanks', value: 'boost' }))
                 )
         ),
 

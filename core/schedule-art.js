@@ -8,7 +8,7 @@
  *   overlay  a landscape card: big title, date range, one line per day, artwork
  *            filling the right-hand side. Five of the nine.
  *   rows     a portrait card: title, then a boxed row per day — DAY / time / game.
- *            Two of the nine, including member39's own.
+ *            Two of the nine, including the streamer's own.
  *   month    the Sun–Sat grid the bot already drew. Two of the nine.
  *
  * The background comes from one of three places — a drawn gradient, an image the
@@ -363,7 +363,7 @@ async function drawOverlay(opts) {
 }
 
 /**
- * Portrait card: a boxed row per day. member39's own schedule is this shape —
+ * Portrait card: a boxed row per day. brasslark2k's own schedule is this shape —
  * DAY and time on the left, what she's playing on the right.
  */
 async function drawRows(opts) {

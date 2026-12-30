@@ -1,7 +1,7 @@
 /*
  * /cheers — CannaFriend command-structure parity.
  *
- * Members in member30's Shit Cunts type `/cheers`, because that is what CannaFriend registered. Our
+ * Members of one server type `/cheers`, because that is what CannaFriend registered. Our
  * own version of this lives at a deeper path under /cannabis, which is fine for discovery but wrong
  * for muscle memory — so this is the same command at the name people already use.
  *

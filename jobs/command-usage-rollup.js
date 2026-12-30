@@ -9,7 +9,7 @@
  * same numbers (idempotent). Only source = 'live' rows are written here; backfilled rows have their own
  * source value and are never touched.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
@@ -85,8 +85,8 @@ export async function runTodayRollup() {
 
 export function startCommandUsageRollup() {
     if (nightly) return;
-    nightly = cron.schedule('15 0 * * *', () => { void runNightlyRollup(); }, { scheduled: true });
-    hourly = cron.schedule('7 * * * *', () => { void runTodayRollup(); }, { scheduled: true });
+    nightly = cron.schedule('15 0 * * *', () => runNightlyRollup(), { name: 'command-usage-nightly' });
+    hourly = cron.schedule('7 * * * *', () => runTodayRollup(), { name: 'command-usage-today' });
     // Catch up shortly after boot (downtime across midnight), off the startup path.
     bootTimer = setTimeout(async () => { await runNightlyRollup(); await runTodayRollup(); }, 3 * 60 * 1000);
     bootTimer.unref?.();

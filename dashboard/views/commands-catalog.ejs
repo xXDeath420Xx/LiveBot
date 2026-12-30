@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Commands · CertiFried', description: 'Every CertiFried slash command and text command with its subcommands, options, aliases and the permissions it needs. Built from the commands the bot is running now.', path: '/commands' }) %>
+<%- include('partials/site-head', { title: 'Commands', description: 'Every CertiFried slash command and text command with its subcommands, options, aliases and the permissions it needs. Built from the commands the bot is running now.', path: '/commands' }) %>
     <style>
         .cc-run { margin: 0 0 var(--cf-6); padding: var(--cf-4) var(--cf-5); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); }
         .cc-run h2 { margin: 0 0 var(--cf-3); font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text-2); }
@@ -90,8 +90,8 @@
             <p>
                 Commands marked <b>text command</b> are not in Discord's / menu: type them as a normal message,
                 for example <code>/joke</code>. Slash commands also work from chat with any prefix above<% if (catalog.stats.slashOnly) { %>, except the paths marked slash-only<% } %>; attach any file a command asks for to the same message.
-                Server admins can change the prefixes, turn chat commands off, or add their own aliases in the
-                dashboard's Command Center. Permissions are checked the same way for both: Discord checks
+                Server admins can change the prefixes, turn chat commands off, or add their own aliases on the
+                dashboard's Prefixes and aliases page. Permissions are checked the same way for both: Discord checks
                 <code>/</code> commands, and the bot checks chat commands itself.
             </p>
         </section>
@@ -189,6 +189,7 @@
     else if (c.gated) t.push(`<span class="cc-tag cc-tag--gate">${esc(c.permissions[0] || 'needs a permission')}</span>`);
     if (cmdRetired(c)) t.push('<span class="cc-tag cc-tag--off">not available</span>');
     if (c.serverOnly && c.slash) t.push('<span class="cc-tag">some servers only</span>');
+    if (c.personal) t.push('<span class="cc-tag">on your own account</span>');
     if (c.type === 'text') t.push('<span class="cc-tag">text command</span>');
     else if (c.type === 'mixed') t.push('<span class="cc-tag">slash and text</span>');
     if (c.paths.some(p => p.slashOnly)) t.push('<span class="cc-tag">slash-only paths</span>');
@@ -283,7 +284,7 @@
         : 'Anyone can run this.';
 
     const aliasNote = c.aliasable
-      ? `Server admins can add their own alias for it, or for one of its subcommands such as <code>${esc(c.paths[c.paths.length-1].path)}</code>, in the dashboard's Command Center.`
+      ? `Server admins can add their own alias for it, or for one of its subcommands such as <code>${esc(c.paths[c.paths.length-1].path)}</code>, on the dashboard's Prefixes and aliases page.`
       : 'This command cannot have a custom alias: none of its paths can run from chat.';
 
     $('mBody').innerHTML = `
@@ -291,6 +292,7 @@
         <h3>Permissions</h3>
         <div class="cc-kv">${perms}</div>
         ${c.serverOnly && c.slash ? '<div class="cc-kv">In Discord\'s <code>/</code> menu only in the servers it has been turned on for.</div>' : ''}
+        ${c.personal ? '<div class="cc-kv">For people who <a href="/invite?account=1">add CertiFried to their own Discord account</a>. It then works in every server and in private chats, and only you see the answers.</div>' : ''}
         ${c.opensModal ? '<div class="cc-why">At least one subcommand opens a pop-up form. Discord can only open a form from a <code>/</code> command, never from a chat message.</div>' : ''}
       </div>
 

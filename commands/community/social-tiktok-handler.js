@@ -77,7 +77,7 @@ export async function handleTiktokLookup(interaction) {
         if (isTracked) {
             embed.setFooter({ text: '\u2713 This user is being tracked for video notifications' });
         } else {
-            embed.setFooter({ text: 'Use /social streamer add to track this user\'s videos' });
+            embed.setFooter({ text: 'Use /socials streamer add to track this user\'s videos' });
         }
 
         embed.setTimestamp();

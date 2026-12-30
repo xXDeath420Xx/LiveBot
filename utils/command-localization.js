@@ -1,3 +1,4 @@
+import { warnRepeating } from './log-repeats.js';
 import { localizationMap, availableLocales, DEFAULT_LOCALE } from './i18n-catalogue.js';
 import logger from './logger.js';
 
@@ -158,7 +159,8 @@ export function localizeCommand(json, stats = { names: 0, descriptions: 0 }) {
     if (dropped) {
         stats.descriptions -= dropped;
         stats.dropped = (stats.dropped || 0) + dropped;
-        logger.warn(`[i18n] /${json.name}: dropped ${dropped} description localization(s) to stay under Discord's ${DISCORD_COMMAND_LIMIT}-character command limit (now ${discordCommandSize(json)})`);
+        // Every bot's deployment builds the same command: say it once per process.
+        warnRepeating(`i18n:${json.name}`, `[i18n] /${json.name}: dropped ${dropped} description localization(s) to stay under Discord's ${DISCORD_COMMAND_LIMIT}-character command limit (now ${discordCommandSize(json)})`, undefined, { every: Infinity });
     }
     return json;
 }

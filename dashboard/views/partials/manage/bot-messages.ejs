@@ -94,7 +94,7 @@ const bmLockLink = (lock) => (lock && lock.page) ? '/manage/' + guild.id + '?pag
         <div>
             <div class="page-section-title">
                 <i class="fas fa-pen-to-square"></i>
-                <span>Messages</span>
+                <h1><%= locals.pageTitle || 'Messages' %></h1>
             </div>
             <div class="page-section-subtitle">Fix the text or embeds of a message the bot has already posted, without reposting it.</div>
         </div>
@@ -161,8 +161,8 @@ const bmLockLink = (lock) => (lock && lock.page) ? '/manage/' + guild.id + '?pag
                                 <% if (readOnly) { %> <span class="cf-pill is-warn">Read-only</span><% } else if (lock) { %> <span class="cf-pill is-info"><%= lock.label %></span><% } %>
                             </div>
                             <div class="cf-list-meta">
-                                <%= ch ? '#' + ch : 'Unknown channel' %> · <%= new Date(m.created_at).toLocaleString() %>
-                                <% if (m.last_edited_at) { %> · edited <%= new Date(m.last_edited_at).toLocaleString() %><% } %>
+                                <%= ch ? '#' + ch : 'Unknown channel' %> · <%- cfTime(m.created_at) %>
+                                <% if (m.last_edited_at) { %> · edited <%- cfTime(m.last_edited_at) %><% } %>
                                 · <code class="bm-key"><%= m.template_key %></code>
                             </div>
                             <% if (lock) { %>

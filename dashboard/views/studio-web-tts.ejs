@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Text to speech · Studio Web · CertiFried', description: 'Who can send text to speech, what it takes, which voices and sound bites, and the live controls.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Text to speech · Studio Web', description: 'Who can send text to speech, what it takes, which voices and sound bites, and the live controls.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-tts.css">
@@ -35,11 +35,11 @@
                 <div class="cf-row-control tts-volume"><input type="range" id="tts-volume" min="0" max="100" step="1"><output id="tts-volume-out" for="tts-volume"></output></div></div>
         </div>
         <h3 class="tts-sub">Waiting for a moderator</h3>
-        <div id="tts-review" class="tts-list"></div>
+        <div id="tts-review" class="cf-rows"></div>
         <h3 class="tts-sub">Waiting to be read</h3>
-        <div id="tts-waiting" class="tts-list"></div>
+        <div id="tts-waiting" class="cf-rows"></div>
         <h3 class="tts-sub">Read in the last ten minutes</h3>
-        <div id="tts-recent" class="tts-list"></div>
+        <div id="tts-recent" class="cf-rows"></div>
         <div class="cf-section-foot"><span class="cf-status-line" id="tts-now-status" role="status" aria-live="polite"></span></div>
     </section>
 
@@ -107,7 +107,7 @@
                     <p class="fx-muted" id="tts-rewards-note"></p>
                 </div></fieldset>
 
-            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Twitch extension panel (loyalty points)</legend><p class="cf-row-desc">Viewers pick a voice in the CertiFried panel under your stream and spend loyalty points. Never Bits. The panel part ships in the next version of the extension, after Twitch approves the one in review; until then nothing reaches this source.</p></div>
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Twitch extension panel (loyalty points)</legend><p class="cf-row-desc">Viewers pick a voice in Greenhouse Tycoon, <a href="<%= extUrl %>" target="_blank" rel="noopener">our panel for your Twitch channel</a>, and spend loyalty points. Never Bits. <span id="tts-ext-when">This comes with version 1.1.0 of the extension, and Twitch checks every version before it comes out; until then nothing reaches this source.</span></p></div>
                 <div class="cf-row-control tts-grid">
                     <label class="tts-check"><input type="checkbox" data-k="sources.extension.on"> On</label>
                     <label>Costs <span class="cf-input-unit"><input type="number" min="0" data-k="sources.extension.cost"><span class="cf-unit">points</span></span></label>
@@ -203,7 +203,7 @@
                 <div class="cf-row-control tts-panels"><canvas id="tts-panel-a" width="320" height="100" aria-label="Panel image: Text to speech"></canvas><canvas id="tts-panel-b" width="320" height="100" aria-label="Panel image: Voices"></canvas>
                     <div class="sw-inline-tools"><button type="button" class="btn btn-secondary btn-sm" id="tts-panel-a-dl">Download the first</button><button type="button" class="btn btn-secondary btn-sm" id="tts-panel-b-dl">Download the second</button></div></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-status-url">Status widget</label><p class="cf-row-desc">A small browser source that shows whether text to speech is on, paused or muted, and how many messages wait. Uses the Media Share address with <code>/status</code> at the end.</p></div>
-                <div class="cf-row-control"><input id="tts-status-url" readonly placeholder="Open Media share once to get the address"></div></div>
+                <div class="cf-row-control"><input type="password" id="tts-status-url" readonly placeholder="Open Media share once to get the address" data-secret></div></div>
         </div>
     </section>
 

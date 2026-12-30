@@ -10,15 +10,17 @@
  *   - failing: base doubled per failure in a row, up to `max`
  * plus +/- 15 % jitter so sources never align into bursts. A tick (default every 5 s) runs the due sources
  * through runPool() with a fixed concurrency, so one slow source never holds up the rest and the provider
- * never sees more than `concurrency` requests from us at a time.
+ * never sees more than `concurrency` requests from us at a time. stop() takes no further source, also of a round under way, and a process
+ * that ends waits a moment for the checks that have begun (core/shutdown.js takeWork).
  */
+import { takeWork } from '../shutdown.js';
 
-/** Run fn over items with at most `limit` running at once. Resolves to allSettled-style results in order. */
-export async function runPool(items, limit, fn) {
+/** Run fn over items with at most `limit` running at once, until stopped() says so. Resolves to allSettled-style results in order. */
+export async function runPool(items, limit, fn, stopped = () => false) {
     const results = new Array(items.length);
     let next = 0;
     const worker = async () => {
-        while (next < items.length) {
+        while (next < items.length && !stopped()) {
             const i = next++;
             try { results[i] = { status: 'fulfilled', value: await fn(items[i], i) }; }
             catch (reason) { results[i] = { status: 'rejected', reason }; }
@@ -67,6 +69,7 @@ export function createAdaptivePoller(o) {
     let listedAt = 0;
     let timer = null;
     let ticking = false;
+    let stopped = false;
 
     async function refresh(force = false) {
         if (!force && now() - listedAt < listTtlMs) return;
@@ -108,7 +111,7 @@ export function createAdaptivePoller(o) {
                 const st = state.get(it.key) || {};
                 const started = now();
                 try {
-                    const r = await run(it);
+                    const r = await takeWork(() => run(it));
                     st.failures = 0;
                     if (r?.lastPostAt && (!st.lastPostAt || r.lastPostAt > st.lastPostAt)) st.lastPostAt = r.lastPostAt;
                     if (typeof r?.live === 'boolean') st.live = r.live;
@@ -121,15 +124,16 @@ export function createAdaptivePoller(o) {
                     st.lastMs = st.lastRunAt - started;
                     st.nextAt = st.lastRunAt + withJitter(interval(it, st), 0.15, rand);
                 }
-            });
+            }, () => stopped);
+            if (stopped) for (const it of due) { const st = state.get(it.key); if (st) st.running = false; }   // never begun: still due
         } finally {
             ticking = false;
         }
     }
 
     return {
-        start() { if (!timer) { timer = setInterval(() => { tick().catch(() => {}); }, tickMs); timer.unref?.(); } },
-        stop() { if (timer) clearInterval(timer); timer = null; },
+        start() { stopped = false; if (!timer) { timer = setInterval(() => { tick().catch(() => {}); }, tickMs); timer.unref?.(); } },
+        stop() { stopped = true; if (timer) clearInterval(timer); timer = null; },
         tick,
         /** Make a source due now (a push said it changed). Unknown keys are picked up at the next listing. */
         poke(key) { const st = state.get(key); if (st) st.nextAt = 0; else listedAt = 0; },

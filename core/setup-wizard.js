@@ -47,6 +47,8 @@
  *     setup_chan_<featureKey> enable with the chosen channel
  *     setup_role_<featureKey> enable with the chosen role
  *     setup_apply_<presetKey> bulk-enable a preset's no-input recommendations
+ *     setup_apply_basics      the basics (core/basics.js), a choice in the preset menu that is no preset; with
+ *     setup_apply_basics_new  a new private #mod-log for the alerts, or in the chosen channel: setup_chan_basics
  *     setup_home_x            back to the overview
  */
 import {
@@ -63,6 +65,8 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { REGISTRY, catalogFor } from './feature-flags.js';
 import { themeColor } from './guild-theme.js';
+import { basicsPlan, needsText } from './basics.js';
+import { refuseSwitchOn } from './given-roles.js';
 
 // ---------------------------------------------------------------------------
 // Enable actions, keyed by REGISTRY key.
@@ -109,9 +113,7 @@ const ACTIONS = {
     },
     anti_nuke: {
         input: 'none',
-        run: (g) => pool.execute(
-            `INSERT INTO anti_nuke_config (guild_id, enabled) VALUES (?,1)
-             ON DUPLICATE KEY UPDATE enabled=1`, [g]),
+        run: async (g) => (await import('./anti-nuke-settings.js')).enableAntiNuke(g, { where: 'Setup' }),
     },
     anti_raid: {
         input: 'none',
@@ -171,9 +173,10 @@ const ACTIONS = {
     },
     qotd: {
         input: 'channel',
-        run: (g, { channelId }) => pool.execute(
-            `INSERT INTO qotd_channels (guild_id, channel_id, enabled) VALUES (?,?,1)
-             ON DUPLICATE KEY UPDATE channel_id=VALUES(channel_id), enabled=1`, [g, channelId]),
+        run: async (g, { channelId }) => {
+            const r = await (await import('./qotd-channels.js')).createChannel(g, channelId);
+            if (!r.ok) throw new Error(r.error);
+        },
     },
     confessions: {
         input: 'channel',
@@ -271,9 +274,12 @@ export async function renderHome(guildId, guildName = 'this server') {
     const presetMenu = new StringSelectMenuBuilder()
         .setCustomId('setup_preset_menu')
         .setPlaceholder('Start from a preset…')
-        .addOptions(Object.entries(PRESETS).map(([key, p]) => ({
-            label: p.label, value: key, emoji: p.emoji, description: p.blurb.slice(0, 100),
-        })));
+        .addOptions([
+            { label: 'The basics', value: 'basics', description: 'Raid detection, anti-nuke, phishing links and self-bot detection, with mild settings.' },
+            ...Object.entries(PRESETS).map(([key, p]) => ({
+                label: p.label, value: key, emoji: p.emoji, description: p.blurb.slice(0, 100),
+            })),
+        ]);
 
     const categories = [...new Set(setupable.map((f) => f.category))];
     const catMenu = new StringSelectMenuBuilder()
@@ -337,6 +343,51 @@ export async function renderPreset(guildId, presetKey) {
             new ButtonBuilder().setCustomId('setup_home_x').setLabel('Back').setStyle(ButtonStyle.Secondary).setEmoji('◀️'),
         )],
     };
+}
+
+const backHome = () => new ButtonBuilder().setCustomId('setup_home_x').setLabel('Back').setStyle(ButtonStyle.Secondary);
+
+/**
+ * The basics (core/basics.js): the same four protections, settings and log channel as the button on the dashboard's overview. A
+ * server without a log channel chooses one here, or has a private one made; that choice is the press that switches them on.
+ */
+export async function renderBasics(guild) {
+    const plan = await basicsPlan(guild);
+    const embed = new EmbedBuilder().setColor(themeColor(guild.id, 'primary')).setTitle('The basics')
+        .setDescription(plan.off ? 'Only what is off is switched on. What is on already keeps its settings and channels.'
+            : 'Raid detection, anti-nuke, phishing links and self-bot detection are all on.');
+    const site = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
+    for (const i of plan.items.filter((x) => !x.on)) {
+        const lines = [i.does];
+        if (i.except) lines.push(`${i.except.text} [${i.except.name}](${site}/manage/${guild.id}?page=${i.except.page}&field=${i.except.field}).`);
+        if (i.missing.length) lines.push(`**Stays off for now.** ${needsText(i.missing)}`);
+        embed.addFields({ name: i.label, value: lines.join('\n') });
+    }
+    const on = plan.items.filter((i) => i.on).map((i) => i.label);
+    if (on.length && plan.off) embed.addFields({ name: 'On already', value: on.join(', ') });
+
+    const rows = [];
+    const buttons = [];
+    if (plan.ready && plan.log) {
+        embed.addFields({ name: 'Where alerts go', value: `<#${plan.log.id}>, the log channel this server uses already.` });
+        buttons.push(new ButtonBuilder().setCustomId('setup_apply_basics').setLabel(`Turn on ${plan.ready}`).setStyle(ButtonStyle.Success));
+    } else if (plan.ready) {
+        embed.addFields({ name: 'Where alerts go', value: `This server has no log channel yet. Pick one below${plan.canCreate ? ', or have a private #mod-log made that only staff can see' : ''}. It becomes the mod log, where bans, kicks, timeouts and warnings made with the bot are posted too.` });
+        rows.push(new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder().setCustomId('setup_chan_basics')
+            .setPlaceholder('Pick the channel for alerts and turn them on').addChannelTypes(ChannelType.GuildText)));
+        if (plan.canCreate) buttons.push(new ButtonBuilder().setCustomId('setup_apply_basics_new').setLabel('Make #mod-log and turn them on').setStyle(ButtonStyle.Success));
+    }
+    rows.push(new ActionRowBuilder().addComponents(...buttons, backHome()));
+    return { embeds: [embed], components: rows };
+}
+
+/** What turnOnBasics() did, or why it did nothing. */
+export function renderBasicsDone(guild, out) {
+    const embed = new EmbedBuilder().setColor(themeColor(guild.id, out.ok && out.on.length ? 'success' : 'warning')).setTitle('The basics')
+        .setDescription(!out.ok ? out.error : out.on.length ? `Switched on: ${out.on.join(', ')}. Alerts go to <#${out.log.id}>.` : out.stayed.length ? 'Nothing was switched on.' : 'All four are on already.');
+    for (const s of out.stayed || []) embed.addFields({ name: `${s.label} stays off`, value: s.why });
+    if (out.changeId) embed.setFooter({ text: 'To undo this: Recent changes on any settings page of the dashboard, with Show changes on every page ticked.' });
+    return { embeds: [embed], components: [new ActionRowBuilder().addComponents(backHome())] };
 }
 
 /** One category. A select rather than a button grid, so it scales past 5 features. */
@@ -446,7 +497,7 @@ export async function applyFeature(guildId, featureKey, opts = {}) {
  * Per-feature failures are collected, not thrown: one bad table must not
  * abandon the other six enables that would have worked.
  */
-export async function applyPreset(guildId, presetKey) {
+export async function applyPreset(guildId, presetKey, by) {
     const preset = PRESETS[presetKey];
     if (!preset) return { enabled: [], failed: [] };
 
@@ -459,6 +510,9 @@ export async function applyPreset(guildId, presetKey) {
     for (const key of preset.features) {
         if (ACTIONS[key]?.input !== 'none' || isOn(key)) continue;
         try {
+            // Switching it on gives the roles it has stored again: `by` ({ guild, guildId, userId }) is asked about them (core/given-roles.js).
+            const no = await refuseSwitchOn({ guildId, ...by }, key);
+            if (no) { failed.push(`${featureByKey(key)?.name || key}: ${no}`); continue; }
             await ACTIONS[key].run(guildId, {});
             enabled.push(featureByKey(key)?.name || key);
         } catch (error) {
@@ -525,7 +579,7 @@ function clip(items, max = 1000) {
 }
 
 export default {
-    renderHome, renderPreset, renderCategory, renderFeature,
+    renderHome, renderPreset, renderBasics, renderBasicsDone, renderCategory, renderFeature,
     applyFeature, applyPreset, renderApplied,
     PRESETS, setupableFeatures,
 };

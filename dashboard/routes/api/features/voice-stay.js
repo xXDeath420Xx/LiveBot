@@ -13,6 +13,8 @@ import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
 import { getConfig } from '../../../../core/feature-config.js';
 import { getStay, setStay, describeStay, applyStayNow, getSettings, saveSettings, MODES } from '../../../../core/voice-stay.js';
+import { channelTag, rowName } from '../../../../core/hidden-channels.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
 
 const router = express.Router({ mergeParams: true });
 const VOICE = new Set([ChannelType.GuildVoice, ChannelType.GuildStageVoice]);
@@ -25,10 +27,10 @@ function idList(v) {
     try { const p = JSON.parse(v); return Array.isArray(p) ? p.map(String) : []; } catch { return String(v).split(',').map(s => s.trim()).filter(Boolean); }
 }
 
-function channelsOf(guild) {
+async function channelsOf(guild) {
     const me = guild.members.me;
-    const all = [...guild.channels.cache.values()].sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0));
-    const parentName = (c) => (c.parentId ? guild.channels.cache.get(c.parentId)?.name : null) || null;
+    const all = await pickerChannels(guild, c => VOICE.has(c.type) || TEXT.has(c.type));
+    const parentName = (c) => rowName(c.parentId ? guild.channels.cache.get(c.parentId) : null);
     const can = (c, ...flags) => { const p = me ? c.permissionsFor(me) : null; return !!p && flags.every(f => p.has(f)); };
     return {
         voiceChannels: all.filter(c => VOICE.has(c.type)).map(c => ({
@@ -52,7 +54,7 @@ router.get('/', async (req, res) => {
             success: true,
             stay: { ...stay, summary: describeStay(stay).replace(/<#\d+>/, 'that channel') },
             settings,
-            ...channelsOf(guild),
+            ...await channelsOf(guild),
             reader: {
                 enabled: truthy(reader?.enabled),
                 textChannels: idList(reader?.text_channels),
@@ -95,7 +97,7 @@ router.put('/', async (req, res) => {
             }
             stay = await setStay(guildId, body.mode, channelId);
             const now = await applyStayNow(guildId, stay, { client: req.botClient });
-            const where = stay.mode === 'channel' ? describeStay(stay).replace(`<#${channelId}>`, `#${guild.channels.cache.get(channelId)?.name || 'that channel'}`) : describeStay(stay);
+            const where = stay.mode === 'channel' ? describeStay(stay).replace(`<#${channelId}>`, channelTag(guild.channels.cache.get(channelId), 'that channel')) : describeStay(stay);
             messages.push(`Saved: the bot ${where}.${now || (stay.mode === 'channel' ? ' It joins within two minutes.' : '')}`);
             logger.info(`[VoiceStay] ${guildId} set to ${stay.mode}${channelId ? ` ${channelId}` : ''} on the dashboard by ${req.user?.id || '?'}`);
         }

@@ -17,7 +17,9 @@ import crypto from 'node:crypto';
 
 // v2-2026-11-21: the training computer protects recordings with per-run encryption instead of BitLocker (owner decision).
 // Nobody had signed v1.
-export const CONSENT_VERSION = 'v2-2026-11-21';
+// v3-2026-12-29: what the voice may read. Since 2026-11-21 (owner decision, policy.js) it may read other people's messages when the
+// voice's owner allows it; v2 still said it never does. One consent was on file under v2, written, not signed on this page.
+export const CONSENT_VERSION = 'v3-2026-12-29';
 
 export const CONSENT_SECTIONS = Object.freeze([
     { heading: 'What this is', paras: [
@@ -31,7 +33,8 @@ export const CONSENT_SECTIONS = Object.freeze([
         'All of it comes from you, on these pages. We do not collect it from anyone else.',
     ] },
     { heading: 'What it is used for, and nothing else', paras: [
-        '1. To train one voice that sounds like you. Only you can use it, and only in your own stream bot automations, speaking words you typed yourself. It is never used to read out your viewers\' messages (such as !tts or alert messages), and nobody else can pick it.',
+        '1. To train one voice that sounds like you, for you. It speaks words you typed yourself in your own stream bot automations, and your own messages where the chat reader of a Discord server uses your voice.',
+        'It reads other people\'s messages (such as !tts, alert messages or a Discord channel) only if you allow it: with a switch on the Your voice page, or by asking the CertiFried owner to set it for you. That is off until then. It works only in your own stream bot and in Discord servers that you own or manage or that the CertiFried owner added for your voice, you can turn it off at any time, and every change is recorded. Without it, nobody else can make your voice say anything.',
         '2. To check that the recordings are of you and that the voice is not someone else\'s (the live check compares your voiceprint with each recording, and with the other voices on CertiFried).',
         '3. To mark every clip your voice says with an inaudible watermark, so a clip can be recognised as made by CertiFried.',
         'We never sell, rent, lease, trade or share your recordings, your voiceprint or your voice model with anyone, and we never use them to train any other voice or for advertising.',

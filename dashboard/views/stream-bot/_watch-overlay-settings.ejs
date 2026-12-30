@@ -21,8 +21,8 @@
 <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbw-pw">OBS WebSocket password</label>
         <p class="cf-row-desc">Typed here only to make the address below. It is never saved and never sent to CertiFried: it goes after # in the address, a part browsers keep to themselves. Leave it empty if OBS asks for no password.</p></div>
     <div class="cf-row-control"><input type="password" id="sbw-pw" autocomplete="off" spellcheck="false" maxlength="200"></div></div>
-<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbw-url">Address for OBS</label><p class="cf-row-desc">Add a Browser source with this address (any size: it shows nothing) to the scene you play in.</p></div>
-    <div class="cf-row-control"><input type="text" id="sbw-url" readonly value="<%= url %>" data-base="<%= url %>"> <button type="button" class="btn btn-secondary btn-sm" id="sbw-copy">Copy</button>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbw-url">Address for OBS</label><p class="cf-row-desc">Add a Browser source with this address (any size: it shows nothing) to the scene you play in. The password above is part of it, so keep it private.</p></div>
+    <div class="cf-row-control"><input type="password" id="sbw-url" readonly value="<%= url %>" data-base="<%= url %>" data-secret> <button type="button" class="btn btn-secondary btn-sm" id="sbw-copy">Copy</button>
         <span class="cf-status-line" id="sbw-copy-status" role="status" aria-live="polite"></span></div></div>
 <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbw-detect">Count moments by itself</label>
         <p class="cf-row-desc">Off: what it spots is only a guess. A "Game watcher: a moment seen" automation set to its guesses can say them in chat, and a mod answers a wrong one with !nothit, which saves it as a look-alike (a fall, a monster, a wall) so it learns the difference. On: what it spots runs the automations set to moments it counts. It needs at least 8 saved examples of a moment and 10 pictures of ordinary play.</p></div>

@@ -172,6 +172,10 @@ export function findings(model, evidence = {}) {
     const roles = model.roles || [];
     const sysChannels = systemChannelIds(model.settings);
     const byId = new Map(channels.map(c => [String(c.id), c]));
+    // Channels the bot cannot see (core/hidden-channels.js) keep a category from being empty; nothing is suggested for
+    // them, and which roles they use is not known.
+    const seen = channels.filter(c => !c.hidden);
+    const hiddenCount = channels.length - seen.length;
     const canManageChannels = model.bot?.perms ? has(model.bot.perms, 'ManageChannels') || has(model.bot.perms, 'Administrator') : true;
 
     // 1. Channels nobody has posted in.
@@ -185,9 +189,9 @@ export function findings(model, evidence = {}) {
             if (!c) continue;
             per.set(String(c.id), (per.get(String(c.id)) || 0) + (Number(n) || 0));
         }
-        const archive = findArchiveCategory(channels);
+        const archive = findArchiveCategory(seen);
         const since = now - win * DAY_MS;
-        for (const c of channels) {
+        for (const c of seen) {
             if (!POSTABLE.has(Number(c.type)) || c.viewable === false) continue;
             if (per.get(String(c.id)) > 0) continue;
             if (Number(c.createdAt) > since) continue;
@@ -211,11 +215,11 @@ export function findings(model, evidence = {}) {
 
     // 2. Channels outside any category, grouped by where they would go.
     const hasCategories = channels.some(c => Number(c.type) === T.CATEGORY);
-    const loose = channels.filter(c => !c.parentId && Number(c.type) !== T.CATEGORY && !c.threadParentId && (POSTABLE.has(Number(c.type)) || VOICE_LIKE.has(Number(c.type))) && !sysChannels.has(String(c.id)));
+    const loose = seen.filter(c => !c.parentId && Number(c.type) !== T.CATEGORY && !c.threadParentId && (POSTABLE.has(Number(c.type)) || VOICE_LIKE.has(Number(c.type))) && !sysChannels.has(String(c.id)));
     if (hasCategories && loose.length >= UNCATEGORISED_MIN) {
         const groups = new Map();
         for (const c of loose) {
-            const home = homeFor(c, channels);
+            const home = homeFor(c, seen);
             const key = home.categoryId || `new:${home.categoryName}`;
             if (!groups.has(key)) groups.set(key, { home, list: [] });
             groups.get(key).list.push(c);
@@ -237,7 +241,7 @@ export function findings(model, evidence = {}) {
     }
 
     // 3. Empty categories.
-    for (const c of channels) {
+    for (const c of seen) {
         if (Number(c.type) !== T.CATEGORY) continue;
         if (channels.some(x => String(x.parentId) === String(c.id))) continue;
         if (referenced.has(String(c.id)) || Number(c.createdAt) > now - NEW_ROLE_DAYS * DAY_MS) continue;
@@ -267,12 +271,13 @@ export function findings(model, evidence = {}) {
             if (Number(r.createdAt) > now - NEW_ROLE_DAYS * DAY_MS) continue;
             const blocked = !canManageRoles ? 'The bot needs Manage Roles.' : Number(r.position) >= botTop ? 'This role is above the bot\'s highest role.' : null;
             push({
-                kind: 'delete_role', severity: 'low', recommended: !has(r.permissions, 'Administrator'), ownerOnly: false,
+                kind: 'delete_role', severity: 'low', recommended: !has(r.permissions, 'Administrator') && !hiddenCount, ownerOnly: false,
                 title: `Delete the role ${r.name}`,
                 target: { type: 'role', id: String(r.id), name: r.name },
                 before: { name: r.name, color: r.color ?? 0, hoist: !!r.hoist, mentionable: !!r.mentionable, permissions: String(r.permissions ?? '0'), position: Number(r.position) || 0, icon: r.icon ?? null, unicodeEmoji: r.unicodeEmoji ?? null },
                 after: null,
-                reason: 'Nobody has it, no channel permission uses it and none of the bot\'s settings point at it. Undo makes it again with the same name, colour and permissions (Discord gives it a new ID).',
+                reason: `Nobody has it, no channel permission ${hiddenCount ? `the bot can see ` : ''}uses it and none of the bot's settings point at it. Undo makes it again with the same name, colour and permissions (Discord gives it a new ID).`
+                    + (hiddenCount ? ` ${plural(hiddenCount, 'channel is', 'channels are')} hidden from the bot: check that none of them needs this role.` : ''),
                 evidence: ['0 members', `Made ${Math.floor((now - Number(r.createdAt)) / DAY_MS)} days ago`],
                 params: { roleId: String(r.id) },
                 blocked,
@@ -374,7 +379,7 @@ export function findings(model, evidence = {}) {
     if (model.community && model.welcomeScreen && !model.welcomeScreen.enabled) {
         const counts = evidence.activity?.counts || new Map();
         const everyoneCanSee = (c) => { const ow = everyoneOverwrite(c, everyoneId); return !(ow && (big(ow.deny) & P.ViewChannel)); };
-        const picks = channels.filter(c => POSTABLE.has(Number(c.type)) && c.viewable !== false && everyoneCanSee(c) && !sysChannels.has(String(c.id)) || String(c.id) === String(s.rulesChannelId))
+        const picks = seen.filter(c => POSTABLE.has(Number(c.type)) && c.viewable !== false && everyoneCanSee(c) && !sysChannels.has(String(c.id)) || String(c.id) === String(s.rulesChannelId))
             .map(c => ({ c, n: String(c.id) === String(s.rulesChannelId) ? Infinity : Number(counts.get(String(c.id)) || 0) }))
             .filter(x => x.n > 0).sort((a, b) => b.n - a.n).slice(0, 3)
             .map(({ c }) => ({ channelId: String(c.id), name: c.name, description: String(c.topic || (String(c.id) === String(s.rulesChannelId) ? 'Read the rules first' : `Chat in #${c.name}`)).replace(/\s+/g, ' ').slice(0, 42), emoji: null }));

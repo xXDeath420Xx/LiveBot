@@ -1,6 +1,8 @@
 import { EmbedBuilder } from 'discord.js';
 import { createCanvas } from 'canvas';
 import { accessibleAttachment } from '../../utils/accessible-attachment.js';
+import { dangerousIn } from '../../core/anti-nuke-logic.js';
+import { inTurn } from '../../core/only-once.js';
 
 /**
  * A switch on the Colour roles & AFK page (feature-config `colorroles`): colorrole_enabled or
@@ -179,9 +181,13 @@ export async function handleColorRoleSet(interaction) {
     }
 
     await interaction.deferReply({ ephemeral: true });
-
     const roleName = `Color: ${hexColor.toUpperCase()}`;
-    let colorRole = interaction.guild.roles.cache.find(r => r.name === roleName);
+    const find = () => interaction.guild.roles.cache.find(r => r.name === roleName);
+    let colorRole = find();
+    // Its name is all that says it is a colour. The bot's own have no permissions; one that has some is not for everybody.
+    if (dangerousIn(colorRole?.permissions?.bitfield).length) {
+        return interaction.editReply({ content: `The role "${roleName}" comes with staff permissions here, so the bot does not give it out. Pick a slightly different colour.` });
+    }
 
     // Dashboard limits (Colour roles & AFK page, core/feature-config-spec.js `colorroles`).
     const { getConfig } = await import('../../core/feature-config.js');
@@ -199,33 +205,41 @@ export async function handleColorRoleSet(interaction) {
         }
     }
     const maxRoles = Math.max(1, Number(cfg.colorrole_max_per_guild) || 50);
-    if (!colorRole && interaction.guild.roles.cache.filter(r => r.name.startsWith('Color: ')).size >= maxRoles) {
-        return interaction.editReply({ content: `This server already has ${maxRoles} colour roles, the most it allows. Pick a colour someone already uses, or ask an admin to raise the limit.` });
-    }
 
     if (!colorRole) {
-        colorRole = await interaction.guild.roles.create({
-            name: roleName,
-            color: hexColor,
-            permissions: [],
-            reason: 'Color role creation'
+        // New ones are made one after the other in a server: whoever comes second finds the role of the first, and the limit holds.
+        colorRole = await inTurn(`colourroles:${interaction.guildId}`, async () => {
+            if (find()) return find();
+            if (interaction.guild.roles.cache.filter(r => r.name.startsWith('Color: ')).size >= maxRoles) return 'full';
+            const made = await interaction.guild.roles.create({
+                name: roleName,
+                color: hexColor,
+                permissions: [],
+                reason: 'Color role creation'
+            });
+            // Listed under "Colour roles created" on the Colour roles & AFK page.
+            const { default: pool } = await import('../../utils/db.js');
+            await pool.execute(
+                'INSERT INTO color_roles (guild_id, role_id, color_hex, created_by) VALUES (?,?,?,?)',
+                [interaction.guildId, made.id, hexColor.toUpperCase(), interaction.user.id]).catch(() => {});
+            return made;
+        }).catch((err) => { if (!/^Mutex timeout/.test(err.message)) throw err; return 'slow'; });
+        if (colorRole === 'full') return interaction.editReply({ content: `This server already has ${maxRoles} colour roles, the most it allows. Pick a colour someone already uses.` });
+        if (colorRole === 'slow') return interaction.editReply({ content: 'Discord is slow to make new roles right now. Pick a colour someone already uses, or try again later.' });
+    }
+
+    // One colour per person, also when they send several at once
+    return inTurn(`colourrole:${interaction.guildId}:${interaction.user.id}`, async () => {
+        const oldColorRoles = interaction.member.roles.cache.filter(r => r.name.startsWith('Color: '));
+        if (oldColorRoles.size > 0) {
+            await interaction.member.roles.remove(oldColorRoles);
+        }
+
+        await interaction.member.roles.add(colorRole);
+
+        return interaction.editReply({
+            content: `\u2705 Your color has been set to ${hexColor.toUpperCase()}!`
         });
-        // Listed under "Colour roles created" on the Colour roles & AFK page.
-        const { default: pool } = await import('../../utils/db.js');
-        await pool.execute(
-            'INSERT INTO color_roles (guild_id, role_id, color_hex, created_by) VALUES (?,?,?,?)',
-            [interaction.guildId, colorRole.id, hexColor.toUpperCase(), interaction.user.id]).catch(() => {});
-    }
-
-    const oldColorRoles = interaction.member.roles.cache.filter(r => r.name.startsWith('Color: '));
-    if (oldColorRoles.size > 0) {
-        await interaction.member.roles.remove(oldColorRoles);
-    }
-
-    await interaction.member.roles.add(colorRole);
-
-    return interaction.editReply({
-        content: `\u2705 Your color has been set to ${hexColor.toUpperCase()}!`
     });
 }
 

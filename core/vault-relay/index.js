@@ -50,6 +50,7 @@ export async function attachVaultRelay(client, { env = process.env, logger = nul
         const inbound = await import('../vault-inbound.js');
         const { default: pool } = await import('../../utils/db.js');
         const { ownerLiveQuery } = await import('../highlights/index.js');
+        const { helperSeen } = await import('../pc-helpers.js');
         const vault = await import('../vault-manager.js');
         const { formatBytes } = vault;
         const store = {
@@ -83,7 +84,7 @@ export async function attachVaultRelay(client, { env = process.env, logger = nul
                 logger?.warn?.('[VaultRelay] owner DM not sent', { type: ev?.type, error: err?.message });
             }
         };
-        relay = createVaultRelay({ store, ownerLive: () => ownerLiveQuery(pool), token, logger, onEvent });
+        relay = createVaultRelay({ store, ownerLive: () => ownerLiveQuery(pool), token, logger, onEvent, onSeen: () => helperSeen('send-to-pc') });
         if (!relay.listen(Number(env.VAULT_RELAY_PORT) || RELAY_PORT_DEFAULT)) { relay = null; return null; }
         relay.startSweeper();   // hourly: uploads untouched for VAULT_INBOUND_ABANDON_DAYS are abandoned, .part deleted
         return relay;

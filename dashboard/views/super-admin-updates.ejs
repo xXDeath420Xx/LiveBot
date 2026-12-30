@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Updates · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Updates · Owner console', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <style>
         .cfu-body { font-family: var(--cf-mono); font-size: var(--cf-text-sm); line-height: 1.5; min-height: 14rem; }
@@ -114,7 +114,7 @@
                     <% published.forEach((p) => { %>
                         <tr>
                             <td><a href="/changelog#u<%= p.id %>"><%= p.title %></a><% if (p.kind === 'major') { %> <span class="cf-pill">Major</span><% } %></td>
-                            <td><%= p.published_at ? new Date(p.published_at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '' %></td>
+                            <td><%- cfTime(p.published_at, { none: '' }) %></td>
                             <td><%= p.sent %> sent<% if (p.failed) { %>, <span class="cf-pill is-bad"><%= p.failed %> failed</span><% } %></td>
                             <td><form method="post" action="/super-admin/updates/<%= p.id %>/resend"><input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>"><button type="submit" class="btn btn-secondary btn-sm">Send to servers missing it</button></form></td>
                         </tr>

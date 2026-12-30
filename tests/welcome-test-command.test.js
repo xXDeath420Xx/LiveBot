@@ -53,7 +53,7 @@ test('/manage welcome test shows that post, not the old WELCOME card', async (t)
     let reply;
     const member = fakeMember();
     await handleTest({
-        guild: member.guild, guildId: GUILD, member,
+        guild: member.guild, guildId: GUILD, member, options: { getString: () => null },   // no choice made: the welcome post
         deferReply: async () => {}, editReply: async (r) => { reply = r; },
     });
     assert.ok(reply && typeof reply === 'object', 'replied with a post');

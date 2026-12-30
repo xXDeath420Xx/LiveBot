@@ -1,11 +1,23 @@
-import { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder } from 'discord.js';
+import { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { MOUNTS, slashPath } from '../../core/command-mounts.js';
 import { describePath } from '../../core/universal-commands.js';
 import { commandType, relPaths } from '../../core/command-registration.js';
+import { isScopedCommandAvailable } from '../../core/guild-scoped-access.js';
+import { isPersonalCommand } from '../../core/personal-install.js';
 
-// What a member can type: no dropped aliases (core/command-mounts.js), moved commands under their parent's path.
-const listed = client => [...client.commands.values()].filter(cmd => cmd.data?.name && !MOUNTS[cmd.data.name]?.drop);
+// What a member can type: no dropped aliases (core/command-mounts.js), moved commands under their parent's path, and not
+// /my, which people have on their own account and not from the server.
+const listed = client => [...client.commands.values()].filter(cmd => cmd.data?.name && !MOUNTS[cmd.data.name]?.drop && !isPersonalCommand(cmd.data));
+
+/** The listed commands this server has: a per-server command (/grow, /ban ...) only where it is available. */
+async function availableHere(interaction) {
+    const out = [];
+    for (const cmd of listed(interaction.client)) {
+        if (!cmd.guildScoped || await isScopedCommandAvailable(interaction.client, interaction.guildId, cmd.data.name).catch(() => false)) out.push(cmd);
+    }
+    return out;
+}
 
 /**
  * How a command is run (slash/text split, core/command-registration.js): its slash path, or for a text
@@ -105,18 +117,39 @@ export default {
     }
 };
 
+const titleCase = name => name.charAt(0).toUpperCase() + name.slice(1);
+const categoryOf = cmd => String(cmd.category || 'tools').toLowerCase();
+
+function countByCategory(commands) {
+    const counts = {};
+    for (const cmd of commands) counts[categoryOf(cmd)] = (counts[categoryOf(cmd)] || 0) + 1;
+    return counts;
+}
+
+/** The category menu. Its id carries who ran /help: their choice changes that message, anyone else gets a private copy. */
+function categoryMenu(counts, ownerId, selected = null) {
+    return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`help_category_select:${ownerId}`)
+        .setPlaceholder('Select a category to explore...')
+        .addOptions(
+            Object.entries(CATEGORIES)
+                .filter(([cat]) => counts[cat] > 0)
+                .map(([catName, catInfo]) => ({
+                    label: titleCase(catName),
+                    description: catInfo.description.substring(0, 50),
+                    value: catName,
+                    emoji: catInfo.emoji,
+                    default: catName === selected
+                }))
+        ));
+}
+
 /**
  * Show the main help menu with all categories
  */
 async function showMainHelp(interaction) {
-    const commands = listed(interaction.client);
-
-    // Group commands by category
-    const categoryCounts = {};
-    for (const cmd of commands) {
-        const cat = cmd.category || 'tools';
-        categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
-    }
+    const commands = await availableHere(interaction);
+    const categoryCounts = countByCategory(commands);
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'primary'))
@@ -126,7 +159,8 @@ async function showMainHelp(interaction) {
             `Use \`/help command:<name>\` for detailed command info\n` +
             `Use \`/help category:<name>\` to browse by category\n\n` +
             `**Slash** commands are in Discord's / menu. **Text** commands are typed as a normal message, ` +
-            `for example \`/owo hunt\` or \`/joke\` (\`!\` and the server's other prefixes work too).\n\n` +
+            `for example \`/owo hunt\` or \`/joke\` (\`!\` and the server's other prefixes work too). ` +
+            `Can't remember one? \`/run\` searches every typed command and runs it for you.\n\n` +
             `**Available Categories:**`
         )
         .setThumbnail(interaction.client.user.displayAvatarURL({ dynamic: true }))
@@ -138,7 +172,7 @@ async function showMainHelp(interaction) {
         const count = categoryCounts[catName] || 0;
         if (count > 0) {
             embed.addFields({
-                name: `${catInfo.emoji} ${catName.charAt(0).toUpperCase() + catName.slice(1)}`,
+                name: `${catInfo.emoji} ${titleCase(catName)}`,
                 value: `${catInfo.description}\n\`${count} command${count !== 1 ? 's' : ''}\``,
                 inline: true
             });
@@ -152,84 +186,77 @@ async function showMainHelp(interaction) {
             '• `/music` - Music controls\n' +
             '• `/tools tts speak` - Text-to-speech\n' +
             '• `/weather` - Weather info\n' +
-            '• `/admin support` - Support tickets\n' +
-            '• `/grow journal` - Grow journals (only in servers that switched Grow on)',
+            '• `/support` - Support tickets' +
+            (commands.some(cmd => cmd.data.name === 'grow') ? '\n• `/grow journal` - Grow journals' : ''),
         inline: false
     });
     // AGPL-3.0 section 13: users who interact with the bot over a network are offered its source.
     embed.addFields({ name: '📜 Source code', value: 'CertiFried is free software (AGPL-3.0-or-later): [github.com/xXDeath420Xx/LiveBot](https://github.com/xXDeath420Xx/LiveBot)', inline: false });
 
-    // Create category select menu
-    const selectMenu = new StringSelectMenuBuilder()
-        .setCustomId('help_category_select')
-        .setPlaceholder('Select a category to explore...')
-        .addOptions(
-            Object.entries(CATEGORIES)
-                .filter(([cat]) => categoryCounts[cat] > 0)
-                .map(([catName, catInfo]) => ({
-                    label: catName.charAt(0).toUpperCase() + catName.slice(1),
-                    description: catInfo.description.substring(0, 50),
-                    value: catName,
-                    emoji: catInfo.emoji
-                }))
-        );
+    await interaction.reply({ embeds: [embed], components: [categoryMenu(categoryCounts, interaction.user.id)] });
+}
 
-    const row = new ActionRowBuilder().addComponents(selectMenu);
+const PER_PAGE = 20;
 
-    await interaction.reply({ embeds: [embed], components: [row] });
+/**
+ * One page of a category: the category menu stays under it, and a category longer than a page has Previous and
+ * Next. The ids carry who ran /help, the category and the page, so they keep working after a restart.
+ */
+async function categoryView(interaction, categoryName, page = 0, ownerId = interaction.user.id) {
+    const commands = await availableHere(interaction);
+    const name = String(categoryName).toLowerCase();
+    const catInfo = CATEGORIES[name] || { emoji: '📁', description: 'Commands' };
+    const inCategory = commands.filter(cmd => categoryOf(cmd) === name)
+        .sort((a, b) => a.data.name.localeCompare(b.data.name));
+    const pages = Math.max(1, Math.ceil(inCategory.length / PER_PAGE));
+    const at = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+
+    const lines = inCategory.slice(at * PER_PAGE, (at + 1) * PER_PAGE).map(cmd => {
+        const { type, label } = labelFor(cmd);
+        return `\`${label}\`${typeNote(type)} - ${cmd.data.description?.substring(0, 60) || 'No description'}`;
+    });
+    const count = `${inCategory.length} command${inCategory.length === 1 ? '' : 's'} in this category`;
+    const embed = new EmbedBuilder()
+        .setColor(themeColor(interaction.guildId, 'primary'))
+        .setTitle(`${catInfo.emoji} ${titleCase(name)} Commands`)
+        .setDescription(`${catInfo.description}\n\n${lines.join('\n') || 'No commands found in this category.'}`)
+        .setFooter({ text: pages > 1 ? `${count} · page ${at + 1} of ${pages}` : count })
+        .setTimestamp();
+
+    const components = [categoryMenu(countByCategory(commands), ownerId, name)];
+    if (pages > 1) {
+        const button = (label, target) => new ButtonBuilder()
+            .setCustomId(`help_page:${ownerId}:${name}:${target}`)
+            .setLabel(label)
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(target < 0 || target >= pages);
+        components.push(new ActionRowBuilder().addComponents(button('Previous', at - 1), button('Next', at + 1)));
+    }
+    return { embeds: [embed], components };
 }
 
 /**
  * Show commands in a specific category
  */
 async function showCategoryHelp(interaction, categoryName) {
-    const commands = listed(interaction.client);
-    const catInfo = CATEGORIES[categoryName] || { emoji: '📁', description: 'Commands' };
+    await interaction.reply(await categoryView(interaction, categoryName));
+}
 
-    // Filter commands by category
-    const categoryCommands = commands.filter(cmd => {
-        const cmdCat = cmd.category || 'tools';
-        return cmdCat.toLowerCase() === categoryName.toLowerCase();
-    });
+/** Show `category` after a press under /help: in place for the member who ran it, as a private copy for anyone else. */
+async function answerPress(interaction, ownerId, category, page) {
+    if (ownerId === interaction.user.id) return interaction.update(await categoryView(interaction, category, page));
+    return interaction.reply({ ...await categoryView(interaction, category, page), flags: MessageFlags.Ephemeral });
+}
 
-    const embed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'primary'))
-        .setTitle(`${catInfo.emoji} ${categoryName.charAt(0).toUpperCase() + categoryName.slice(1)} Commands`)
-        .setDescription(catInfo.description)
-        .setFooter({ text: `${categoryCommands.length} commands in this category` })
-        .setTimestamp();
+/** The category menu under /help. Menus posted before the id carried a member answer with a private copy. */
+export async function handleHelpCategorySelect(interaction) {
+    await answerPress(interaction, interaction.customId.split(':')[1], interaction.values[0], 0);
+}
 
-    if (categoryCommands.length === 0) {
-        embed.addFields({
-            name: 'No Commands',
-            value: 'No commands found in this category.',
-            inline: false
-        });
-    } else {
-        // Group commands (max 25 fields per embed)
-        const commandList = categoryCommands
-            .sort((a, b) => a.data.name.localeCompare(b.data.name))
-            .slice(0, 20)
-            .map(cmd => { const { type, label } = labelFor(cmd); return `\`${label}\`${typeNote(type)} - ${cmd.data.description?.substring(0, 60) || 'No description'}`; })
-            .join('\n')
-            .slice(0, 1024);
-
-        embed.addFields({
-            name: 'Commands',
-            value: commandList || 'No commands available',
-            inline: false
-        });
-
-        if (categoryCommands.length > 20) {
-            embed.addFields({
-                name: '\u200b',
-                value: `*...and ${categoryCommands.length - 20} more commands*`,
-                inline: false
-            });
-        }
-    }
-
-    await interaction.reply({ embeds: [embed] });
+/** Previous / Next under a category: help_page:<who ran it>:<category>:<page>. */
+export async function handleHelpPage(interaction) {
+    const [, ownerId, category, page] = interaction.customId.split(':');
+    await answerPress(interaction, ownerId, category, page);
 }
 
 /**

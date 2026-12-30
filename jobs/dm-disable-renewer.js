@@ -10,7 +10,7 @@
  *
  * Runs at 03:15 UTC (index.js starts it as before).
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import botManager from '../core/bot-manager.js';
@@ -40,9 +40,7 @@ async function runCycle() {
 
 export function startDMDisableRenewer() {
     if (task) { logger.warn(`${LOG} already running`); return; }
-    task = cron.schedule('15 3 * * *', () => {
-        runCycle().catch(err => logger.error(`${LOG} cycle error: ${err.message}`));
-    });
+    task = cron.schedule('15 3 * * *', () => runCycle().catch(err => logger.error(`${LOG} cycle error: ${err.message}`)), { name: 'dm-pause-check' });
     // Once at start-up too, so a server switched on by the old command is moved without waiting a day.
     setTimeout(() => runCycle().catch(err => logger.error(`${LOG} start-up check error: ${err.message}`)), 60_000).unref?.();
     logger.info(`${LOG} scheduled daily at 03:15 UTC (moves the retired DM pause switch to the raid lockdown keep switch)`);

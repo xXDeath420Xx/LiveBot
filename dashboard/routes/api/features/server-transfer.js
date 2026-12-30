@@ -54,8 +54,8 @@ router.get('/status', async (req, res) => {
     try {
         const { guildId } = req.params;
 
-        // Check in-memory first (active transfer)
-        const active = getActiveTransfer(guildId);
+        // The running transfer first, in whichever process it is
+        const active = await getActiveTransfer(guildId);
         if (active) return res.json({ success: true, active: true, ...active });
 
         // Check DB for completed/failed
@@ -68,6 +68,11 @@ router.get('/status', async (req, res) => {
 
         const transfer = rows[0];
         transfer.progress = transfer.progress ? JSON.parse(transfer.progress) : null;
+        if (!['completed', 'failed', 'aborted'].includes(transfer.status)) {
+            // Not finished, and nothing is working on it: the process it ran in was restarted.
+            transfer.status = 'failed';
+            transfer.progress = { ...transfer.progress, step: 'failed', error: 'The dashboard was restarted during the move. Start it again to move the rest.' };
+        }
 
         res.json({ success: true, active: false, transfer });
     } catch (error) {
@@ -82,7 +87,7 @@ router.get('/status', async (req, res) => {
 router.post('/abort', async (req, res) => {
     try {
         const { guildId } = req.params;
-        const aborted = abortTransfer(guildId);
+        const aborted = await abortTransfer(guildId);
         res.json({ success: true, aborted });
     } catch (error) {
         logger.error('[API Transfer] Abort error:', error);

@@ -18,9 +18,7 @@
  *   - "Pin to overview" on sub-pages (POST /api/me/pin)
  *   - the site style picker in the overview toolbar, and "Use this style" on a
  *     ?style= preview (POST /api/me/preferences {siteStyle})
- *   - a sticky "unsaved changes" bar for forms that already submit (it presses the
- *     form's own submit button; it never changes how a form saves). The "Recommended
- *     settings" button (cf-settings.js) reports its fills with cf:dirty / cf:clean.
+ * What is changed and not saved yet is in cf-unsaved.js.
  *
  * DOM is built with createElement/textContent throughout.
  */
@@ -87,8 +85,14 @@
     var search = document.getElementById('overviewSearch');
     var sections = Array.prototype.slice.call(document.querySelectorAll('.modules-section[data-category]'));
 
-    // Section collapse. Same localStorage keys as the previous overview used.
-    sections.forEach(function (section) {
+    // Section collapse. What somebody opened or closed is remembered, under the keys the previous overview used. Until then the
+    // sections are open; by the areas, on a phone, the long list starts as its headings (the menu has every page).
+    var startClosed = !!document.querySelector('.cf-manage.is-places') && !!window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
+    function isClosed(section) {
+        var saved = store('section-collapsed-' + section.getAttribute('data-category'));
+        return saved === null ? startClosed : saved === '1';
+    }
+    var painters = sections.map(function (section) {
         var key = section.getAttribute('data-category');
         var btn = section.querySelector('.section-collapse');
         var label = (section.querySelector('.section-title') || {}).textContent || '';
@@ -99,12 +103,13 @@
                 btn.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Collapse ') + label.trim());
             }
         }
-        paint(store('section-collapsed-' + key) === '1');
+        paint(isClosed(section) && '#' + section.id !== location.hash);
         if (btn) btn.addEventListener('click', function () {
             var next = !section.classList.contains('collapsed');
             paint(next);
             store('section-collapsed-' + key, next ? '1' : '0');
         });
+        return paint;
     });
 
     // Search
@@ -117,7 +122,8 @@
             var desc = (card.querySelector('.module-desc') || {}).textContent || '';
             var sec = card.closest('.modules-section');
             var secTitle = sec ? ((sec.querySelector('.section-title') || {}).textContent || '') : '';
-            return { card: card, text: (title + ' ' + desc + ' ' + secTitle + ' ' + (card.getAttribute('data-tags') || '')).toLowerCase() };
+            var places = sec ? sec.getAttribute('data-find') || '' : '';      // the names of the old and the new place
+            return { card: card, text: (title + ' ' + desc + ' ' + secTitle + ' ' + places + ' ' + (card.getAttribute('data-tags') || '')).toLowerCase() };
         });
 
         // Individual settings inside pages, listed under the toolbar (loaded on first use).
@@ -150,13 +156,13 @@
                 row.card.classList.toggle('search-hidden', !hit);
                 if (hit) shown++;
             });
-            sections.forEach(function (section) {
+            sections.forEach(function (section, i) {
                 var any = !!section.querySelector('.module-card:not(.search-hidden)');
                 section.classList.toggle('search-hidden', !!q && !any);
                 section.classList.toggle('is-searching', !!q);
                 // A collapsed section opens while it has matches, and closes again after.
-                if (q && any) section.classList.remove('collapsed');
-                else if (!q) section.classList.toggle('collapsed', store('section-collapsed-' + section.getAttribute('data-category')) === '1');
+                if (q && any) painters[i](false);
+                else if (!q) painters[i](isClosed(section));
             });
             pageHits = shown;
             paintEmpty();
@@ -166,7 +172,7 @@
             if (e.key === 'Escape') { search.value = ''; apply(); search.blur(); }
             if (e.key === 'Enter') {
                 var first = document.querySelector('.module-card:not(.search-hidden)') || document.querySelector('#cfFieldResults:not([hidden]) .cf-field-hit');
-                if (first && search.value.trim()) { e.preventDefault(); window.location.href = first.getAttribute('href'); }
+                if (first && search.value.trim()) { e.preventDefault(); first.click(); }
             }
         });
         document.addEventListener('keydown', function (e) {
@@ -374,76 +380,5 @@
                 });
             });
         }
-    })();
-
-    /* ------------------------------------------------------------ unsaved changes bar */
-    (function () {
-        var content = document.querySelector('.cf-manage .page-content');
-        if (!content) return;
-        var forms = Array.prototype.slice.call(content.querySelectorAll('form')).filter(function (f) {
-            if ((f.getAttribute('method') || '').toLowerCase() !== 'post') return false;
-            if (f.closest('.modal') || f.hasAttribute('data-no-savebar')) return false;
-            return !!f.querySelector('button[type="submit"], input[type="submit"]');
-        });
-        if (!forms.length) return;
-
-        var bar = el('div', 'cf-savebar');
-        bar.hidden = true;
-        bar.setAttribute('role', 'region');
-        bar.setAttribute('aria-label', 'Unsaved changes');
-        var text = el('div', 'cf-savebar-text');
-        var strong = el('strong', null, 'Unsaved changes');
-        text.appendChild(strong);
-        var where = el('span');
-        text.appendChild(where);
-        var save = el('button', 'btn btn-primary btn-sm', 'Save changes');
-        save.type = 'button';
-        bar.appendChild(text);
-        bar.appendChild(save);
-        content.appendChild(bar);
-
-        var dirty = new Set();
-        var formLabel = function (f) {
-            var head = f.closest('section, .card, .manage-card, .page-section, [class*="section"]');
-            var h = head ? head.querySelector('h2, h3, h4, .card-title, .page-section-title') : null;
-            return h ? h.textContent.trim().replace(/\s+/g, ' ') : '';
-        };
-        var paint = function () {
-            var list = Array.from(dirty);
-            bar.hidden = list.length === 0;
-            if (!list.length) return;
-            if (list.length === 1) {
-                var label = formLabel(list[0]);
-                where.textContent = label ? ' in ' + label : '';
-                save.hidden = false;
-            } else {
-                // More than one form changed: each still has its own Save button.
-                where.textContent = ' in ' + list.length + ' sections. Save each section with its own button.';
-                save.hidden = true;
-            }
-        };
-        forms.forEach(function (f) {
-            var mark = function (e) {
-                if (!e.isTrusted) return;                      // scripted value changes are not edits
-                if (e.target && e.target.closest('[data-no-savebar]')) return;
-                dirty.add(f);
-                paint();
-            };
-            f.addEventListener('input', mark);
-            f.addEventListener('change', mark);
-            // "Recommended settings" (cf-settings.js) fills fields with scripted events, which `mark`
-            // ignores; it says so with cf:dirty, and cf:clean after an Undo nobody edited past.
-            f.addEventListener('cf:dirty', function () { dirty.add(f); paint(); });
-            f.addEventListener('cf:clean', function () { dirty.delete(f); paint(); });
-            f.addEventListener('submit', function () { dirty.delete(f); paint(); });
-            f.addEventListener('reset', function () { dirty.delete(f); paint(); });
-        });
-        save.addEventListener('click', function () {
-            var f = Array.from(dirty)[0];
-            if (!f) return;
-            var submitter = f.querySelector('button[type="submit"], input[type="submit"]');
-            if (typeof f.requestSubmit === 'function') f.requestSubmit(submitter || undefined);
-            else if (submitter) submitter.click();
-        });
     })();
 })();

@@ -47,9 +47,11 @@ import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold, isExempt, isPaused, getState as protectionState } from './protection-exempt.js';
 import { isStaff } from './spammer-guard.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
+import { keptOutProblem } from './reward-roles.js';
 import aiJudge from './ai-judge.js';
 import { avatarFingerprint } from './image-fingerprint.js';
 import nf from './name-filters.js';
+import { jobBoard } from './job-progress.js';
 import { avatarSettingsFrom as nsfwSettingsFrom } from './nsfw-logic.js';
 import {
     AVATAR_ACTIONS, normaliseAvatarAction, normaliseThresholds, decide, usableFingerprint, bestMatch, scoreAgainst,
@@ -369,8 +371,10 @@ export async function ensureFlagRole(guild) {
 
 async function flagRole(guild, settings) {
     const existing = settings.flagRoleId ? guild.roles.cache.get(settings.flagRoleId) : null;
+    const byName = existing || guild.roles.cache.find(r => r.name === FLAG_ROLE_NAME && !r.managed);
+    const problem = keptOutProblem(byName, 'avatars');
+    if (problem) throw new Error(problem.line);   // the card says it
     if (existing) return existing;
-    const byName = guild.roles.cache.find(r => r.name === FLAG_ROLE_NAME && !r.managed);
     const role = byName || await guild.roles.create({
         name: FLAG_ROLE_NAME, color: 0xE67E22, permissions: [], mentionable: false,
         reason: 'Avatar protection: role for members whose avatars matched a protected image',
@@ -727,8 +731,7 @@ export async function addProtected(guild, spec, by = null) {
     } else if (spec.source === 'role') {
         const role = guild.roles.cache.get(String(spec.roleId));
         if (!role) return { ...out, ok: false, error: 'That role is not in this server.' };
-        await nf.allMembers(guild);
-        const members = [...role.members.values()].filter(m => !m.user.bot);
+        const members = (await nf.allMembers(guild)).members.filter(m => !m.user.bot && m.roles.cache.has(role.id));
         if (!members.length) return { ...out, ok: false, error: 'Nobody (other than bots) has that role.' };
         if (members.length > ROLE_ADD_CAP) out.skipped.push({ label: `@${role.name}`, why: `only the first ${ROLE_ADD_CAP} of ${members.length} members are added` });
         for (const m of members.slice(0, ROLE_ADD_CAP)) {
@@ -775,7 +778,7 @@ export async function addProtected(guild, spec, by = null) {
             fields: [['Images', out.added.slice(0, 10).map(a => `#${a.id} ${a.label}`).join('\n') + (out.added.length > 10 ? `\n…${out.added.length - 10} more` : ''), false],
                 ['By', userLabel(by)]],
         }));
-        scanAfterChange(guild, by, 'new protected image');
+        void scanAfterChange(guild, by, 'new protected image');
     }
     if (!out.added.length && !out.existing) {
         out.ok = false;
@@ -800,7 +803,7 @@ export async function addScamAvatar(guild, { buffer = null, url = null, label = 
         void logFeatureEvent(() => (guild), 'join-gate.avatarSettings', () => ({
             title: '➕ Scam Avatar Added', fields: [['Entry', `#${saved.id} ${label || 'Scam avatar'}`], ['By', userLabel(by)]],
         }));
-        scanAfterChange(guild, by, 'new scam avatar');
+        void scanAfterChange(guild, by, 'new scam avatar');
     }
     return { ok: true, id: saved.id, existing: !!saved.existing };
 }
@@ -847,7 +850,7 @@ export async function importProtected(guild, input, { apply = false } = {}, by =
             ['Rejected', plan.rejected.length ? String(plan.rejected.length) : null], ['Over the limit', plan.overCap.length ? String(plan.overCap.length) : null],
             ['By', userLabel(by)]],
     }));
-    if (added) scanAfterChange(guild, by, 'imported protected images');
+    if (added) void scanAfterChange(guild, by, 'imported protected images');
     return { ...plan, added };
 }
 
@@ -962,40 +965,37 @@ export async function testAvatar(guild, { member = null, buffer = null }) {
 
 // ── cleanse ──────────────────────────────────────────────────────────────────
 
-const jobs = new Map();   // guildId -> { running, mode, by, reason, startedAt, finishedAt, checked, total, downloads, result, error, again }
+const jobs = jobBoard('avatar-cleanse');   // { running, mode, by, reason, startedAt, finishedAt, checked, total, downloads, result, error }
 
-export function cleanseStatus(guildId) {
-    const j = jobs.get(guildId);
-    if (!j) return { running: false };
-    const { again, ...rest } = j;
-    return rest;
+export async function cleanseStatus(guildId) {
+    return await jobs.status(guildId) ?? { running: false };
 }
 
 /**
  * Scan every member's avatars. mode 'review' queues every finding; 'force' acts at once on near-exact
  * and scam matches whose action is not log-only. Runs in the background; cleanseStatus() reports it.
  */
-export function startCleanse(guild, { mode = 'review', reason = null } = {}, actorId = null) {
-    const cur = jobs.get(guild.id);
-    if (cur?.running) return { ok: false, error: 'An avatar scan is already running for this server.' };
-    const job = { running: true, mode: mode === 'force' ? 'force' : 'review', by: actorId, reason, startedAt: Date.now(), checked: 0, total: null, downloads: 0 };
-    jobs.set(guild.id, job);
+export async function startCleanse(guild, { mode = 'review', reason = null } = {}, actorId = null) {
+    const job = await jobs.start(guild.id, { mode: mode === 'force' ? 'force' : 'review', by: actorId, reason, checked: 0, total: null, downloads: 0 });
+    if (!job) return { ok: false, error: 'An avatar scan is already running for this server.' };
     runCleanse(guild, job).catch(err => {
         job.error = err.message;
         logger.error(`[AvatarProtection] cleanse failed in ${guild.id}: ${err.message}`);
-    }).finally(() => {
-        job.running = false;
-        job.finishedAt = Date.now();
-        if (job.again) setTimeout(() => startCleanse(guild, { mode: 'review', reason: 'images changed during the last scan' }, actorId), 5000);
-    });
+    }).finally(() => jobs.finish(guild.id, job));
     return { ok: true };
 }
 
-/** Adding an image re-checks everyone in the background (review mode); a running scan runs again after. */
-function scanAfterChange(guild, by, reason) {
-    const cur = jobs.get(guild.id);
-    if (cur?.running) { cur.again = true; return; }
-    startCleanse(guild, { mode: 'review', reason }, by);
+const waitingScans = new Set();   // guildIds with another scan to follow the running one
+const SCAN_AGAIN_MS = 15_000;
+
+/** Adding an image re-checks everyone in the background (review mode). While a scan runs, here or in another process, one more follows it. */
+async function scanAfterChange(guild, by, reason) {
+    if ((await startCleanse(guild, { mode: 'review', reason }, by)).ok || waitingScans.has(guild.id)) return;
+    waitingScans.add(guild.id);
+    setTimeout(() => {
+        waitingScans.delete(guild.id);
+        void scanAfterChange(guild, by, 'images changed during the last scan');
+    }, SCAN_AGAIN_MS).unref?.();
 }
 
 async function runCleanse(guild, job) {
@@ -1281,7 +1281,7 @@ export async function syncAutoPilot(guild, { fetch = false } = {}) {
     }
     if (created && Date.now() - (autoScanAt.get(guild.id) || 0) > AUTOPILOT_SCAN_GAP_MS) {
         autoScanAt.set(guild.id, Date.now());
-        scanAfterChange(guild, null, 'Auto-Pilot protected new staff avatars');
+        void scanAfterChange(guild, null, 'Auto-Pilot protected new staff avatars');
     }
     return { created, retired: plan.retire.length, protected: covered.length, skipped };
 }
@@ -1313,7 +1313,7 @@ export async function overview(guild) {
         hits30d: Number(hits?.n ?? 0),
         lastHitAt: hits?.last ?? null,
         reviews: await reviewCounts(guild.id),
-        cleanse: cleanseStatus(guild.id),
+        cleanse: await cleanseStatus(guild.id),
         autoPilotSyncedAt: autoSyncedAt.get(guild.id) ?? null,
     };
 }

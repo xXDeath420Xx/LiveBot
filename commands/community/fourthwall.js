@@ -86,22 +86,12 @@ export default {
                 { name: 'Donations', value: 'donations' },
                 { name: 'Members', value: 'members' }
             ))
-            .addIntegerOption(o => o.setName('limit').setDescription('How many (5-25)').setMinValue(5).setMaxValue(25)))
-        .addSubcommandGroup(g => g.setName('giveaway').setDescription('Giveaway management')
-            .addSubcommand(s => s.setName('draw').setDescription('Trigger a giveaway draw')
-                .addStringOption(o => o.setName('shop').setDescription('Shop handle').setRequired(true))
-                .addStringOption(o => o.setName('id').setDescription('Draw ID').setRequired(true)))
-            .addSubcommand(s => s.setName('list').setDescription('List active draws')
-                .addStringOption(o => o.setName('shop').setDescription('Shop handle').setRequired(true)))),
+            .addIntegerOption(o => o.setName('limit').setDescription('How many (5-25)').setMinValue(5).setMaxValue(25))),
 
     async execute(interaction) {
-        const group = interaction.options.getSubcommandGroup(false);
         const sub = interaction.options.getSubcommand();
 
         try {
-            if (group === 'giveaway') {
-                return await h.handleGiveaway(interaction, sub);
-            }
             switch (sub) {
                 case 'setup': return await h.handleSetup(interaction);
                 case 'disconnect': return await h.handleDisconnect(interaction);

@@ -1,6 +1,5 @@
 // utils/jellyfin.js
-// Dependency-free Jellyfin client (native fetch). Imported by BOTH the main bot
-// (search/autocomplete/picker) and the cinema service (resolve stream URL).
+// Dependency-free Jellyfin client (native fetch) for the bot: search, autocomplete and the pickers.
 // Config is read from env by default but overridable for testing.
 
 function cfg(overrides = {}) {

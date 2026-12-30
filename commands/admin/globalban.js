@@ -1,15 +1,19 @@
 import { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
-import { isProtectedFromBanCommands } from '../../utils/owner-protection.js';
 import { themeColor } from '../../core/guild-theme.js';
 import configCache from '../../utils/configCache.js';
 import pool from '../../utils/db.js';
 import { normaliseMode, normaliseThreshold, DEFAULT_THRESHOLD } from '../../core/global-ban-confidence.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
 import { isSuperAdmin } from '../../utils/constants.js';
+import { actorIn } from '../../core/staff-rights.js';
+import { CATEGORIES, SEVERITIES, appealsFor, reportPerson } from '../../core/global-ban-reports.js';
+
+const choices = (names) => Object.entries(names).map(([value, name]) => ({ name, value }));
 
 export default {
     category: 'admin',
+    ownPermission: true,   // an appeal is for everybody, mode for Manage Server and the rest for Timeout Members: each part asks below
     data: new SlashCommandBuilder()
         .setName('globalban')
         .setDescription('Global ban database — report, lookup, vote, appeal, and view stats')
@@ -20,24 +24,9 @@ export default {
                 .setDescription('Report a user to the global ban database')
                 .addUserOption(opt => opt.setName('user').setDescription('User to report').setRequired(true))
                 .addStringOption(opt => opt.setName('category').setDescription('Category of offense').setRequired(true)
-                    .addChoices(
-                        { name: 'Phishing', value: 'phishing' },
-                        { name: 'Scam', value: 'scam' },
-                        { name: 'Spam', value: 'spam' },
-                        { name: 'Raid', value: 'raid' },
-                        { name: 'Harassment', value: 'harassment' },
-                        { name: 'Self-Bot', value: 'selfbot' },
-                        { name: 'Mass DM', value: 'mass_dm' },
-                        { name: 'Impersonation', value: 'impersonation' },
-                        { name: 'Other', value: 'other' }
-                    ))
+                    .addChoices(...choices(CATEGORIES)))
                 .addStringOption(opt => opt.setName('severity').setDescription('Severity level').setRequired(true)
-                    .addChoices(
-                        { name: 'Critical — Confirmed phishing/scam', value: 'critical' },
-                        { name: 'High — Raid organizer, repeat offender', value: 'high' },
-                        { name: 'Medium — Spam, nuisance', value: 'medium' },
-                        { name: 'Low — Single incident', value: 'low' }
-                    ))
+                    .addChoices(...choices(SEVERITIES)))
                 .addStringOption(opt => opt.setName('evidence').setDescription('Evidence (URLs, screenshots, descriptions)').setRequired(true))
                 .addStringOption(opt => opt.setName('reason').setDescription('Reason for the report').setRequired(true)))
 
@@ -136,60 +125,30 @@ export default {
 };
 
 async function handleReport(interaction, manager) {
-    // Permission check
-    if (!interaction.member.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-        return interaction.reply({ content: 'You need the Moderate Members permission to report users.', ephemeral: true });
-    }
-
-    const user = interaction.options.getUser('user');
     const category = interaction.options.getString('category');
     const severity = interaction.options.getString('severity');
-    const evidence = interaction.options.getString('evidence');
-    const reason = interaction.options.getString('reason');
-
-    // Can't report yourself or bots
-    if (user.id === interaction.user.id) {
-        return interaction.reply({ content: 'You cannot report yourself.', ephemeral: true });
-    }
-    if (user.bot) {
-        return interaction.reply({ content: 'You cannot report bots.', ephemeral: true });
-    }
-    if (isProtectedFromBanCommands(user.id)) {
-        logger.warn('[GlobalBan Report] Blocked report against protected bot owner', {
-            guildId: interaction.guild.id,
-            actor: interaction.user.id,
-            target: user.id
-        });
-        return interaction.reply({ content: 'This user is the bot owner / developer and cannot be reported through this bot.', ephemeral: true });
-    }
 
     await interaction.deferReply({ ephemeral: true });
 
-    const result = await manager.reportUser(
-        interaction.user.id,
-        interaction.guild.id,
-        user.id,
-        category,
-        severity,
-        evidence,
-        reason
-    );
-
-    if (!result.success) {
-        return interaction.editReply(result.message);
-    }
+    // Who may report whom: core/global-ban-reports.js, the same as on the Global ban page.
+    const result = await reportPerson({
+        guild: interaction.guild, manager, actor: await actorIn(interaction.guild, interaction.user.id, { member: interaction.member }),
+        userId: interaction.options.getUser('user').id, category, severity, reason: interaction.options.getString('reason'), evidence: interaction.options.getString('evidence'),
+    });
+    if (!result.ok) return interaction.editReply(result.text);
+    const { user } = result;
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'primary'))
         .setTitle('Global Ban Report Submitted')
         .addFields(
-            { name: 'Report ID', value: `#${result.reportId}`, inline: true },
+            { name: 'Report ID', value: `#${result.id}`, inline: true },
             { name: 'Target', value: `${user.tag} (${user.id})`, inline: true },
             { name: 'Category', value: category, inline: true },
             { name: 'Severity', value: severity.toUpperCase(), inline: true },
-            { name: 'Status', value: 'Pending votes (need 3 approvals from 2+ guilds)', inline: false }
+            { name: 'Status', value: 'Waiting for votes: 3 approvals from at least 2 servers put them on the list.', inline: false }
         )
-        .setFooter({ text: 'Other moderators can vote with /globalban vote' })
+        .setFooter({ text: 'Moderators of other servers see it under Open reports on their Global ban page, without your name or this server.' })
         .setTimestamp();
 
     await interaction.editReply({ embeds: [embed] });
@@ -197,13 +156,13 @@ async function handleReport(interaction, manager) {
 
 async function handleLookup(interaction, manager) {
     if (!interaction.member.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-        return interaction.reply({ content: 'You need the Moderate Members permission to look up records.', ephemeral: true });
+        return interaction.reply({ content: 'You need the Timeout Members permission to look up records.', ephemeral: true });
     }
 
     const user = interaction.options.getUser('user');
     await interaction.deferReply({ ephemeral: true });
 
-    const record = await manager.getUserRecord(user.id);
+    const record = await manager.getUserRecord(user.id, interaction.guildId);
     if (!record) {
         return interaction.editReply('Failed to fetch user record.');
     }
@@ -255,7 +214,7 @@ async function handleLookup(interaction, manager) {
 
 async function handleVote(interaction, manager) {
     if (!interaction.member.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-        return interaction.reply({ content: 'You need the Moderate Members permission to vote.', ephemeral: true });
+        return interaction.reply({ content: 'You need the Timeout Members permission to vote.', ephemeral: true });
     }
 
     const reportId = interaction.options.getInteger('report_id');
@@ -315,7 +274,7 @@ async function handleAppeal(interaction, manager) {
 async function handleAppeals(interaction, manager) {
     const team = isSuperAdmin(interaction.user.id);
     if (!team && !interaction.member?.permissions?.has(PermissionFlagsBits.ModerateMembers)) {
-        return interaction.reply({ content: 'You need the Moderate Members permission to review appeals.', ephemeral: true });
+        return interaction.reply({ content: 'You need the Timeout Members permission to review appeals.', ephemeral: true });
     }
 
     const appealId = interaction.options.getInteger('appeal_id');
@@ -344,7 +303,7 @@ async function handleAppeals(interaction, manager) {
             .setColor(approved ? 0x2ECC71 : 0xE74C3C)
             .setTitle(`Appeal #${appealId} ${local ? 'approved for this server' : approved ? 'approved for every server' : 'denied for every server'}`)
             .setDescription(local
-                ? `CertiFried no longer acts on the shared ban for <@${result.userId}> in this server${result.unbanned ? ', and their global-ban ban here was lifted' : ''}. Every other protection (raids, scam links, name filters and the rest) still applies to them. The shared ban stays for every other server, and the CertiFried team still reviews the appeal. Undo it on the dashboard: Protection Settings, "Accepted global ban appeals".`
+                ? `CertiFried no longer acts on the shared ban for <@${result.userId}> in this server${result.unbanned ? ', and their global-ban ban here was lifted' : result.stillBanned ? '. Their ban here could not be lifted: give me the Ban Members permission, or unban them in Server Settings, Bans' : ''}. Every other protection (raids, scam links, name filters and the rest) still applies to them. The shared ban stays for every other server, and the CertiFried team still reviews the appeal. Undo it on the dashboard: Protection Settings, "Accepted global ban appeals".`
                 : approved
                     ? `The shared ban for <@${result.userId}> has been lifted in every server.`
                     : `The appeal has been denied. The shared ban stays in every server.`
@@ -354,21 +313,17 @@ async function handleAppeals(interaction, manager) {
         return interaction.editReply({ embeds: [embed] });
     }
 
-    // List pending appeals. The team sees every appeal; a server sees only appeals from people tied to it
-    // (a network signal from this server, a member, or banned here): appeal texts are not shared network-wide.
-    const [pending] = await (await import('../../utils/db.js')).default.execute(
-        `SELECT a.*, e.user_id as banned_user_id, e.severity, e.category,
-                EXISTS(SELECT 1 FROM global_ban_action_log l WHERE l.user_id = a.user_id AND l.guild_id = ?) AS here
-         FROM global_ban_appeals a
-         JOIN global_ban_entries e ON a.global_ban_entry_id = e.id
-         WHERE a.status IN ('pending', 'under_review')
-         ORDER BY a.created_at ASC LIMIT ${team ? 10 : 200}`,
-        [String(interaction.guildId || '')]
-    );
-    let appeals = pending;
-    if (!team) {
-        const bans = await interaction.guild?.bans?.fetch().catch(() => null);
-        appeals = pending.filter(a => Number(a.here) || interaction.guild?.members?.cache?.has(String(a.user_id)) || bans?.has?.(String(a.user_id))).slice(0, 10);
+    // List pending appeals. The team sees every appeal; a server sees only those of people who have to do with it
+    // (core/global-ban-reports.js): appeal texts are not shared network-wide.
+    let appeals;
+    if (team) {
+        const [pending] = await pool.execute(
+            `SELECT a.id, a.user_id AS userId, a.reason, a.created_at AS at, e.severity, e.category
+             FROM global_ban_appeals a JOIN global_ban_entries e ON a.global_ban_entry_id = e.id
+             WHERE a.status IN ('pending', 'under_review') ORDER BY a.created_at ASC LIMIT 10`);
+        appeals = pending;
+    } else {
+        appeals = (await appealsFor(interaction.guild)).slice(0, 10);
     }
 
     if (appeals.length === 0) {
@@ -379,8 +334,8 @@ async function handleAppeals(interaction, manager) {
         .setColor(themeColor(interaction.guildId, 'primary'))
         .setTitle('Pending Appeals')
         .setDescription(appeals.map(a => {
-            const ts = Math.floor(new Date(a.created_at).getTime() / 1000);
-            return `**#${a.id}** — <@${a.user_id}> (${a.severity}/${a.category})\n` +
+            const ts = Math.floor(new Date(a.at).getTime() / 1000);
+            return `**#${a.id}** — <@${a.userId}> (${a.severity}/${a.category})\n` +
                    `Reason: ${a.reason.substring(0, 100)}${a.reason.length > 100 ? '...' : ''}\n` +
                    `Submitted: <t:${ts}:R>`;
         }).join('\n\n'))
@@ -394,7 +349,7 @@ async function handleAppeals(interaction, manager) {
 
 async function handleStats(interaction, manager) {
     if (!interaction.member.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-        return interaction.reply({ content: 'You need the Moderate Members permission to view stats.', ephemeral: true });
+        return interaction.reply({ content: 'You need the Timeout Members permission to view stats.', ephemeral: true });
     }
 
     await interaction.deferReply({ ephemeral: true });
@@ -451,7 +406,7 @@ async function handleStats(interaction, manager) {
 
 async function handleCheck(interaction, manager) {
     if (!interaction.member.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-        return interaction.reply({ content: 'You need the Moderate Members permission to check users.', ephemeral: true });
+        return interaction.reply({ content: 'You need the Timeout Members permission to check users.', ephemeral: true });
     }
 
     const user = interaction.options.getUser('user');

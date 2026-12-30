@@ -4,6 +4,10 @@ import crypto from 'crypto';
 import pool from '../../utils/db.js';
 import encryption from '../../utils/encryption.js';
 import logger from '../../utils/logger.js';
+import { isSuperAdmin } from '../../utils/constants.js';
+import { managerAccess } from '../middleware/auth.js';
+import { askableServer } from '../services/guild-access.js';
+import { pauseRoleSync, refuseSyncedRoles } from '../../jobs/twitch-role-sync-scheduler.js';
 import { subscribeBroadcaster } from '../../core/twitch-eventsub-manager.js';
 import { runBackfill } from '../../core/twitch-backfill.js';
 
@@ -63,6 +67,23 @@ const SCOPES = [
     'user:read:emotes',                // Available emote context (optional, nice-to-have)
 ].join(' ');
 
+/*
+ * Who may connect a Twitch channel to a server: whoever may use its pages (asked live, as they do), and CertiFried's owner. The address
+ * only names a server, and role sync gives that server's roles to the moderators and VIPs of the connected channel. The streamer whose
+ * channel is connected already may renew the connection without managing the server.
+ */
+const mayConnect = async (req, guildId) => !!req.user && (isSuperAdmin(req.user.id) || await managerAccess(req, guildId).catch(() => false));
+
+async function connectedChannel(guildId) {
+    const [[row]] = await pool.execute('SELECT broadcaster_twitch_id FROM twitch_role_sync_config WHERE guild_id = ?', [guildId]);
+    return row?.broadcaster_twitch_id ? String(row.broadcaster_twitch_id) : null;
+}
+
+function refuse(req, res, guildId) {
+    logger.warn('[TwitchBroadcasterAuth] refused: not a manager of that server', { guildId, by: req.user?.id });
+    return res.status(403).render('error', { user: req.user, error: 'Only somebody who manages this server can connect a Twitch channel to it. If you do, try again in a moment.' });
+}
+
 /**
  * GET /auth/twitch/broadcaster/callback
  * Handles the OAuth callback from Twitch
@@ -118,6 +139,15 @@ router.get('/auth/twitch/broadcaster/callback', async (req, res) => {
         if (!twitchUser) {
             return res.redirect(`/manage/${guildId}?page=streamers&error=twitch_user_not_found`);
         }
+        // Asked again here: this is the step that changes the server's connection.
+        const before = await connectedChannel(guildId);
+        if (!(await mayConnect(req, guildId)) && before !== String(twitchUser.id)) return refuse(req, res, guildId);
+
+        // Another channel has other moderators and VIPs, and role sync would give them this server's roles at once. When such a role has
+        // staff permissions, only somebody who could give it by hand lets that happen; else the channel is connected and the sync waits.
+        const { guild } = before && before !== String(twitchUser.id) ? askableServer(guildId) : {};
+        const waits = before && before !== String(twitchUser.id) ? (guild ? await refuseSyncedRoles(guild, req.user.id) : 'The bot could not look at this server just now.') : null;
+        if (waits) await pauseRoleSync(guildId);
 
         // Encrypt tokens
         const encryptedToken = JSON.stringify(encryption.encrypt(access_token));
@@ -175,6 +205,10 @@ router.get('/auth/twitch/broadcaster/callback', async (req, res) => {
                 err: err.message, broadcaster: twitchUser.login
             }));
 
+        if (waits) {
+            const note = `${twitchUser.login} is connected. Its moderators and VIPs get no roles here yet. ${waits} Somebody who can has to switch "Sync roles" on again.`;
+            return res.redirect(`/manage/${guildId}?page=streamers&error=${encodeURIComponent(note)}`);
+        }
         res.redirect(`/manage/${guildId}?page=streamers&success=twitch_connected&tab=analytics`);
     } catch (err) {
         logger.error('[TwitchBroadcasterAuth] Error exchanging code:', { error: err.message, guildId });
@@ -186,12 +220,20 @@ router.get('/auth/twitch/broadcaster/callback', async (req, res) => {
  * GET /auth/twitch/broadcaster/:guildId
  * Initiates Twitch OAuth for a broadcaster to connect their channel
  */
-router.get('/auth/twitch/broadcaster/:guildId', (req, res) => {
+router.get('/auth/twitch/broadcaster/:guildId', async (req, res) => {
     if (!req.user) return res.redirect('/auth/discord');
+    const { guildId } = req.params;
+    if (!/^\d{17,20}$/.test(guildId)) return refuse(req, res, guildId);
+    try {
+        if (!(await mayConnect(req, guildId)) && !(await connectedChannel(guildId))) return refuse(req, res, guildId);
+    } catch (err) {
+        logger.error('[TwitchBroadcasterAuth] could not check who may connect', { guildId, error: err.message });
+        return res.redirect(`/manage/${guildId}?page=streamers&error=twitch_auth_failed`);
+    }
 
     const state = crypto.randomBytes(16).toString('hex');
     req.session.twitchBroadcasterState = state;
-    req.session.twitchBroadcasterGuildId = req.params.guildId;
+    req.session.twitchBroadcasterGuildId = guildId;
 
     const params = new URLSearchParams({
         client_id: TWITCH_CLIENT_ID,

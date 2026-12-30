@@ -18,7 +18,7 @@
  *   - an empty <main> (no text: the page body failed to render)
  *   - the manage overview's card grid not laid out as several columns (cards style, grid layout,
  *     1440 px)
- *   - wave 17 navigation (overview, 1440 px): the sidebar server switcher does not open or lists
+ *   - wave 17 navigation (overview, 1440 px): the server switcher does not open or lists
  *     no servers; the setup checklist does not render its steps; typing a setting name in the
  *     overview search lists no matching settings; a feature page shows no "Related pages"
  *   - the Auto theme not following the OS: overview and settings are also loaded with
@@ -35,6 +35,10 @@
  *     EVERY page at 390 px, a stacked table (.cf-table--stack) whose cells are still indented
  *     from their row (desktop side padding left over) or padded
  *   - an empty inline status line (.cf-status-line) that still draws something (a box or a dot)
+ *   - the menus (core/site-places.js), on every page the ones everybody who is signed in gets: no place switcher in the header, or
+ *     it lists no servers; a server's page or a channel page without its menu; "Find a page" finds nothing, or finds something for
+ *     a word that is nowhere; at 390 px the button at the bottom edge does not open the menu as a dialog inside the screen, or
+ *     Escape does not close it and give the focus back. Until its last day the old layout is loaded too, on four pages
  *   - kokoro-voices wave: the voice pickers (Text to Speech default voice on a generated page, the
  *     AI DJ voice on Music) not grouped by engine — a Piper group and a Kokoro group must both be
  *     there, with the saved Kokoro voice selected — or the generated page has no preview button
@@ -63,7 +67,7 @@ const list = (v) => String(v).split(',').map((s) => s.trim()).filter(Boolean);
 const ROOT = path.resolve(opt('root', path.join(path.dirname(fileURLToPath(import.meta.url)), '..')));
 const VIEWS = path.join(ROOT, 'dashboard/views');
 const PUBLIC = path.join(ROOT, 'dashboard/public');
-const STYLES = list(opt('styles', 'cards,compact,classic'));
+const STYLES = list(opt('styles', 'cards,compact'));
 const THEMES = list(opt('themes', 'dark,amoled,light,forest'));
 // Auto theme: these pages are loaded again with theme=auto under each emulated OS colour scheme.
 const AUTO_PAGES = ['overview', 'settings'];
@@ -74,6 +78,7 @@ const SHOTS = opt('shots', null);
 const CONCURRENCY = SHOTS ? 1 : Math.max(1, Number(opt('concurrency', 4)) || 4);
 const JSON_OUT = args.includes('--json');
 const GUILD_ID = '222222222222222222';
+const STILL = '*, *::before, *::after { transition: none !important; }';
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
 // --self-test: each of these must make the check fail (proves the gate can fail).
 const BREAKAGES = {
@@ -85,6 +90,7 @@ const BREAKAGES = {
     // Wave 22: a stacked table whose first cell keeps desktop padding, and an empty status line that paints.
     stack: '<div class="cf-rows"><table class="cf-table cf-table--stack"><tbody><tr><td data-label="Name" style="padding-left:20px !important">x</td><td data-label="Value">y</td></tr></tbody></table></div>',
     statusline: '<span class="cf-status-line" style="border:1px solid red;padding:0 6px"></span>',
+    places: '<script>document.addEventListener("DOMContentLoaded",function(){["cfs-place","cfs-menubar-btn"].forEach(function(id){var n=document.getElementById(id);if(n)n.remove();});});</script>',
     nav17: '<script>document.addEventListener("DOMContentLoaded",function(){["cfSwitcher","cfChecklist"].forEach(function(id){var n=document.getElementById(id);if(n)n.remove();});});</script>',
 };
 const SELF_TEST = args.includes('--self-test');
@@ -93,7 +99,13 @@ const KIT_PAGES = ['moderation', 'automod', 'verification', 'welcome', 'logging'
 // Wave 22: representative pages from each kit rollout group (support, economy, streams, protection,
 // a generated feature-config page). Checked in every style with the first theme only (runtime).
 const KIT_EXTRA = ['tickets', 'economy', 'streamers', 'global-ban', 'qotd', 'tts', 'music'];
-const ALLOWED_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdnjs.cloudflare.com', 'cdn.jsdelivr.net'];
+// Checked with the first theme only: the kit pages above, and one page of a streamer's channels for its menu.
+const ONE_THEME = [...KIT_EXTRA, 'tips'];
+// Pages about no server and no channel: they have no menu of their own.
+const NO_MENU = ['landing', 'servers', 'home', 'settings'];
+// The old layout, while people can still go back to it (first style, first theme).
+const OLD_PAGES = ['servers', 'overview', 'moderation', 'settings'];
+const ALLOWED_HOSTS = ['cdnjs.cloudflare.com', 'cdn.jsdelivr.net'];
 
 const MAX_SECONDS = Math.max(30, Number(opt('max-seconds', 150)) || 150);
 const withTimeout = (promise, ms, what) => {
@@ -109,9 +121,8 @@ const imp = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 // ── stub data ───────────────────────────────────────────────────────────────
 
 async function loadPages() {
-    const [{ createViewEngine }, { manageTemplateFor }, nav, spec, prefs, checklist, settingsIndex, accent, help, { default: voiceLogic }] = await Promise.all([
+    const [{ createViewEngine }, nav, spec, prefs, checklist, settingsIndex, accent, help, { default: voiceLogic }, { layoutLocals, oldLayoutOpen }] = await Promise.all([
         imp('dashboard/services/view-engine.js'),
-        imp('dashboard/services/classic-style.js'),
         imp('core/manage-nav.js'),
         imp('core/feature-config-spec.js'),
         imp('core/user-preferences.js'),
@@ -120,6 +131,7 @@ async function loadPages() {
         imp('core/accent-tint.js'),
         imp('core/page-help.js'),
         imp('utils/kokoro-logic.cjs'),
+        imp('core/site-places.js'),
     ]);
     // TTS voices as the server lists them: a few Piper voices plus the 28 Kokoro ones.
     const installedVoices = voiceLogic.mergeVoices({
@@ -154,17 +166,15 @@ async function loadPages() {
         clientId: '999999999999999999',
     });
 
-    const manageNav = nav.buildManageNav(spec.FEATURE_SPECS);
+    const manageNav = nav.buildManageNav(spec.FEATURE_SPECS), manageAreas = nav.manageAreas(manageNav), areaSections = nav.areaSections(manageAreas);
     const manage = (page, extra = {}) => (style, theme) => {
-        const template = manageTemplateFor(style);
         return {
-            template,
+            template: 'manage-tailwind',
             locals: {
                 ...common(style, theme),
-                classicCss: template === 'manage-classic',
                 siteStyles: prefs.STYLES.map((s) => ({ value: s.value, label: s.label })),
                 guild, page,
-                manageNav,
+                manageNav, manageAreas, areaSections,
                 relatedPages: page === 'overview' ? [] : nav.relatedPages(page, manageNav),
                 settingsIndexVersion: 1,
                 featureConfigKeys: spec.FEATURE_KEYS,
@@ -190,6 +200,17 @@ async function loadPages() {
             template: 'servers-tailwind',
             locals: { guilds, manageableGuilds: guilds, totalMembers: 5400, totalHumanMembers: 5100, totalBots: 300, totalLiveStreams: 3, totalStreamersTracked: 40 },
         }),
+        home: () => ({
+            template: 'home-places',
+            locals: {
+                signIns: [], players: [], more: false,
+                servers: { shown: guilds.slice(0, 8).map((g, i) => ({ id: g.id, name: g.name, icon: null, own: i === 0, toFix: i % 3, members: g.memberCount })), total: guilds.length, othersToFix: 0 },
+                channels: { list: [{ platform: 'Twitch', name: 'acme_live', live: true, broken: false }, { platform: 'Kick', name: 'acme_kick', live: false, broken: true }], studio: { name: 'Gaming PC', on: true } },
+                helping: [{ name: 'Night Owl', areas: ['Commands', 'Timers'], profileId: 7, href: '/studio/web/commands', working: false }],
+                look: [{ where: 'Acme Gaming', text: 'The bot is missing Ban Members, which Anti-nuke needs.', href: `/manage/${GUILD_ID}?page=security` }],
+            },
+        }),
+        tips: () => ({ template: 'studio-web-tips', locals: {} }),
         overview: manage('overview'),
         // Recent infractions with resolved people (core/user-display.js userBits): a member, someone
         // who left (name from the bot's cache), someone who left named only by the resolve endpoint's
@@ -283,7 +304,7 @@ async function loadPages() {
         tts: manage('tts', { pageHelp: help.pageHelp('tts') }),
         music: manage('music', {
             pageHelp: help.pageHelp('music'),
-            musicConfig: { enabled: 1, dj_enabled: 1, dj_voice: 'kokoro_am_michael', dj_role_id: roles[1].id, autoplay_enabled: 0, twenty_four_seven: 0, vote_skip_enabled: 1, vote_skip_percentage: 50, max_playlists_per_user: 10, max_songs_per_playlist: 200, enabled_filters: '["bassboost","nightcore"]' },
+            musicConfig: { enabled: 1, dj_voice: 'kokoro_am_michael', dj_role_id: roles[1].id, autoplay_enabled: 0, twenty_four_seven: 0, vote_skip_enabled: 1, vote_skip_percentage: 50, max_playlists_per_user: 10, max_songs_per_playlist: 200, enabled_filters: '["bassboost","nightcore"]' },
             availableDJVoices: djVoices,
         }),
         settings: () => ({
@@ -292,9 +313,11 @@ async function loadPages() {
         }),
     };
 
-    const render = (name, style, theme) => {
+    const AT = { landing: '/', servers: '/dashboard', home: '/home', tips: '/studio/web/tips', settings: '/settings' };
+    const render = (name, style, theme, menus = 'new') => {
         const { template, locals } = pages[name](style, theme);
-        const merged = { ...common(style, theme), ...locals, settings: locals.settings || {}, _locals: {} };
+        const at = AT[name] || `/manage/${GUILD_ID}?page=${name}`;
+        const merged = { ...common(style, theme), ...layoutLocals(at, { prefs: { oldLayout: menus === 'old' }, everybody: true }), sitePath: at, ...locals, settings: locals.settings || {}, _locals: {} };
         return engine.renderFile(path.join(VIEWS, `${template}.ejs`), merged);
     };
     // Stubbed API answers for the wave 17 navigation UI (everything else under /api is a 503).
@@ -342,7 +365,7 @@ async function loadPages() {
         }
         return null;
     };
-    return { pages: Object.keys(pages), render, api };
+    return { pages: Object.keys(pages), render, api, layouts: oldLayoutOpen() ? ['new', 'old'] : ['new'] };
 }
 
 // ── local server ────────────────────────────────────────────────────────────
@@ -356,7 +379,7 @@ function startServer(renderPage, api = () => null) {
         try {
             const m = url.pathname.match(/^\/__vc\/([a-z-]+)$/);
             if (m) {
-                let html = renderPage(m[1], url.searchParams.get('style'), url.searchParams.get('theme'));
+                let html = renderPage(m[1], url.searchParams.get('style'), url.searchParams.get('theme'), url.searchParams.get('menus') || 'new');
                 const breakage = BREAKAGES[url.searchParams.get('break')];
                 if (breakage) html = html.replace(/<\/body>/i, `${breakage}</body>`);
                 res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -424,6 +447,7 @@ function inspect({ width, isOverview, wantGrid, kit, kitExtra }) {
     const KEY = 'main, header, nav, aside, footer, .module-card, .modules-section, .cf-card, .card, .settings-card, .server-card, .cf-sidenav, .navbar, .cf-topbar, .cf-page-header, h1, h2, button, .btn';
     const keyEls = new Set([...document.querySelectorAll(KEY)].filter(visible).slice(0, 400));
     const unresolved = new Map();
+    const noValue = new Set();   // set to `inherit` on :root (Bootstrap's --bs-heading-color): means "the colour around it", not a gap
     const varRe = /var\(\s*(--[\w-]+)\s*\)/g;
     const walk = (rules) => {
         for (const rule of rules) {
@@ -437,6 +461,7 @@ function inspect({ width, isOverview, wantGrid, kit, kitExtra }) {
             for (let i = 0; i < rule.style.length; i++) {
                 const prop = rule.style[i];
                 const val = rule.style.getPropertyValue(prop);
+                if (prop.startsWith('--') && val.trim() === 'inherit') noValue.add(prop);
                 if (!val.includes('var(')) continue;
                 for (const m of val.matchAll(varRe)) used.push([prop, m[1]]);
             }
@@ -449,7 +474,7 @@ function inspect({ width, isOverview, wantGrid, kit, kitExtra }) {
                 for (const [prop, v] of used) {
                     if (s.getPropertyValue(v).trim() === '') {
                         const k = `${name(el)} { ${prop}: var(${v}) }`;
-                        if (!unresolved.has(k)) unresolved.set(k, rule.selectorText);
+                        if (!unresolved.has(k)) unresolved.set(k, v);
                     }
                 }
             }
@@ -460,7 +485,7 @@ function inspect({ width, isOverview, wantGrid, kit, kitExtra }) {
         try { rules = sheet.cssRules; } catch { continue; }   // cross-origin (CDN) sheets
         if (rules) walk(rules);
     }
-    for (const k of [...unresolved.keys()].slice(0, 8)) problems.push(`unresolved custom property: ${k}`);
+    for (const k of [...unresolved.keys()].filter((x) => !noValue.has(unresolved.get(x))).slice(0, 8)) problems.push(`unresolved custom property: ${k}`);
 
     // Surfaces: module cards must paint a background (or border) — an unresolved surface token
     // makes them transparent.
@@ -633,27 +658,29 @@ async function main() {
         console.error(`visual-check: puppeteer is not installed (${error.message})`);
         process.exit(2);
     }
-    const { pages: allPages, render, api } = await loadPages();
+    const { pages: allPages, render, api, layouts } = await loadPages();
     const pages = list(opt('pages', allPages.join(',')));
 
     if (args.includes('--serve')) {
         // Debugging: serve the stub pages and keep running (open /__vc/<page>?style=&theme=).
         const server = await startServer(render, api);
-        console.log(`serving http://127.0.0.1:${server.address().port}/__vc/<${allPages.join('|')}>?style=cards&theme=dark`);
+        console.log(`serving http://127.0.0.1:${server.address().port}/__vc/<${allPages.join('|')}>?style=cards&theme=dark&menus=<${layouts.join('|')}>`);
         return;
     }
 
     // Render every combination up front: a template error is reported once, clearly.
     const htmlCache = new Map();
-    for (const p of pages) for (const s of STYLES) for (const t of THEMES) {
+    const wanted = (m, p, s, t) => (m === 'new' ? !ONE_THEME.includes(p) || t === THEMES[0] : OLD_PAGES.includes(p) && s === STYLES[0] && t === THEMES[0]);
+    for (const m of layouts) for (const p of pages) for (const s of STYLES) for (const t of THEMES) {
+        if (!wanted(m, p, s, t)) continue;
         try {
-            htmlCache.set(`${p}|${s}|${t}`, render(p, s, t));
+            htmlCache.set(`${p}|${s}|${t}|${m}`, render(p, s, t, m));
         } catch (error) {
-            console.error(`visual-check: ${p} (${s}/${t}) failed to render: ${error.message.split('\n').slice(0, 6).join(' | ')}`);
+            console.error(`visual-check: ${p} (${s}/${t}, ${m} layout) failed to render: ${error.message.split('\n').slice(0, 6).join(' | ')}`);
             process.exit(2);
         }
     }
-    const server = await startServer((p, s, t) => htmlCache.get(`${p}|${s}|${t}`) ?? render(p, s, t), api);
+    const server = await startServer((p, s, t, m) => htmlCache.get(`${p}|${s}|${t}|${m}`) ?? render(p, s, t, m), api);
     const base = `http://127.0.0.1:${server.address().port}`;
 
     const launch = () => puppeteer.launch({
@@ -679,19 +706,16 @@ async function main() {
     let checked = 0;
 
     const jobs = [];
-    if (SELF_TEST) for (const b of Object.keys(BREAKAGES)) jobs.push({ p: 'overview', s: 'cards', t: 'dark', b });
+    if (SELF_TEST) for (const b of Object.keys(BREAKAGES)) jobs.push({ p: 'overview', s: 'cards', t: 'dark', m: 'new', b });
     else {
-        for (const p of pages) for (const s of STYLES) for (const t of THEMES) {
-            if (KIT_EXTRA.includes(p) && t !== THEMES[0]) continue;   // layout checks; one theme is enough
-            jobs.push({ p, s, t });
-        }
-        for (const p of AUTO_PAGES.filter((x) => pages.includes(x))) for (const s of STYLES) for (const scheme of SCHEMES) jobs.push({ p, s, t: 'auto', scheme });
+        for (const m of layouts) for (const p of pages) for (const s of STYLES) for (const t of THEMES) if (wanted(m, p, s, t)) jobs.push({ p, s, t, m });
+        for (const p of AUTO_PAGES.filter((x) => pages.includes(x))) for (const s of STYLES) for (const scheme of SCHEMES) jobs.push({ p, s, t: 'auto', m: 'new', scheme });
     }
 
     // Wave 17 navigation, exercised at desktop width once per page/style. Driven with in-page
     // clicks and input events rather than puppeteer's mouse/keyboard, which wait for animation
     // frames that a background tab (concurrency > 1) never gets.
-    async function interact(page, p, s) {
+    async function interact(page, p, m) {
         const out = [];
         const count = (sel) => page.$$eval(sel, (els) => els.filter((e) => e.getClientRects().length > 0).length).catch(() => 0);
         const waitFor = async (sel, min = 1, ms = 3000) => {
@@ -702,10 +726,11 @@ async function main() {
         };
         if (p === 'overview') {
             if (!(await waitFor('#cfChecklist .cf-checklist-item'))) out.push('setup checklist: no steps rendered');
-            if (!(await count('#cfSwitcherBtn'))) out.push('server switcher: no button');
+            const [button, listed] = m === 'old' ? ['#cfSwitcherBtn', '#cfSwitcherList .cf-switcher-item'] : ['#cfs-place > summary', '#cfs-place-servers a'];
+            if (!(await count(button))) out.push('server switcher: no button');
             else {
-                await page.$eval('#cfSwitcherBtn', (b) => b.click());
-                const n = await waitFor('#cfSwitcherList .cf-switcher-item', 2);
+                await page.$eval(button, (b) => b.click());
+                const n = await waitFor(listed, 2);
                 if (n < 2) out.push(`server switcher: opened with ${n} server(s) listed`);
                 await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
             }
@@ -714,9 +739,24 @@ async function main() {
                 if (!(await waitFor('#cfFieldResults .cf-field-hit'))) out.push('overview search: no settings listed for "mute role"');
                 await page.$eval('#overviewSearch', (i) => { i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); });
             } else out.push('overview search: no search box');
-        } else if (p !== 'settings' && p !== 'landing' && p !== 'servers') {
+        } else if (!NO_MENU.includes(p) && p !== 'tips') {
             const n = await count('.cf-related-item');
             if (n < 3) out.push(`related pages: ${n} shown (want 3-5)`);
+        }
+        if (m === 'new') {
+            if (!(await count('#cfs-place > summary'))) out.push('menus: no place switcher in the header');
+            if (NO_MENU.includes(p)) { if (await count('.cfs-menu')) out.push('menus: a menu on a page about no server and no channel'); }
+            else if (!(await count('[data-menu-find]'))) out.push('menus: no menu beside the page');
+            else {
+                const find = async (word) => {
+                    await page.$eval('[data-menu-find]', (i, w) => { i.value = w; i.dispatchEvent(new Event('input', { bubbles: true })); }, word);
+                    return count('.cfs-menu li a');
+                };
+                const word = p === 'tips' ? 'alerts' : 'verification';
+                const [some, none] = [await find(word), await find('qqqq')];
+                if (!some || none) out.push(`Find a page: ${some} page(s) for "${word}", ${none} for a word that is nowhere`);
+                await find('');
+            }
         }
         if (KIT_PAGES.includes(p)) {
             // "Recommended settings" fills the form, lists what it changed and (cards/compact, pages whose
@@ -727,11 +767,11 @@ async function main() {
                 const listed = await waitFor('#cfHelpPreview .cf-help-changes li', 1, 2000);
                 const status = await page.$eval('#cfHelpPreview .cf-help-status', (e) => e.textContent).catch(() => '');
                 if (!listed || !/filled in/.test(status)) out.push(`recommended settings: nothing filled in (${JSON.stringify(status)})`);
-                if (s !== 'classic' && p !== 'verification' && !(await waitFor('.cf-savebar:not([hidden])', 1, 1500))) out.push('recommended settings: the unsaved-changes bar did not appear');
+                if (p !== 'verification' && !(await waitFor('.cf-savebar:not([hidden])', 1, 1500))) out.push('recommended settings: the unsaved-changes bar did not appear');
                 const undo = await page.$$('#cfHelpPreview .cf-help-buttons .btn');
                 if (undo.length >= 2) {
                     await page.evaluate(() => [...document.querySelectorAll('#cfHelpPreview .cf-help-buttons .btn')].find((b) => b.textContent === 'Undo').click());
-                    if (s !== 'classic' && p !== 'verification' && (await count('.cf-savebar:not([hidden])'))) out.push('recommended settings: Undo left the unsaved-changes bar up');
+                    if (p !== 'verification' && (await count('.cf-savebar:not([hidden])'))) out.push('recommended settings: Undo left the unsaved-changes bar up');
                 }
             }
         }
@@ -760,10 +800,7 @@ async function main() {
             if (!names.includes('Pixel Pal') || !names.includes('freenitro_drop')) out.push(`recent infractions: member names not shown (got ${JSON.stringify(names.slice(0, 4))})`);
             if (!(await waitFor('.mod-user-info .cf-user-copy'))) out.push('recent infractions: an unresolved id has no copyable cell');
             // Someone who left, named by the resolve endpoint after a "pending" answer, with the "left" tag.
-            // (cf-user.js finds the guild in #cfNavData or a /manage/<id> path; the Classic template has
-            // no #cfNavData and the stub URL no guild, so it makes no resolve call there.)
-            const canResolve = await page.evaluate(() => !!document.getElementById('cfNavData')).catch(() => false);
-            if (canResolve && !(await waitFor('.mod-user-info [data-user-id="800000000000000003"] .cf-user-left', 1, 5000))) {
+            if (!(await waitFor('.mod-user-info [data-user-id="800000000000000003"] .cf-user-left', 1, 5000))) {
                 const got = await page.$$eval('.mod-user-info [data-user-id="800000000000000003"]', (els) => els.map((e) => e.textContent.trim())).catch(() => []);
                 out.push(`recent infractions: a member who left was not named with a "left" tag (got ${JSON.stringify(got)})`);
             }
@@ -771,8 +808,36 @@ async function main() {
         return out;
     }
 
-    async function runJob(page, { p, s, t, b, scheme }) {
-        const label = b ? `${p} (break:${b})` : scheme ? `${p} (os:${scheme})` : p;
+    /**
+     * The menu on a phone: the button at the bottom edge opens it as a dialog inside the screen, Escape closes it and gives the focus
+     * back. For somebody who asked for less motion: the links have to be there at once, or the focus stays outside.
+     */
+    async function sheet(page) {
+        await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }, { name: 'prefers-reduced-motion', value: 'reduce' }]);
+        await page.evaluate((css) => { for (const s of document.querySelectorAll('style')) if (s.textContent === css) s.remove(); }, STILL);
+        const state = () => page.evaluate(() => {
+            const btn = document.getElementById('cfs-menubar-btn');
+            const menu = btn && document.getElementById(btn.getAttribute('aria-controls'));
+            if (!menu || !btn.getClientRects().length) return null;
+            const r = menu.getBoundingClientRect();
+            return { dialog: menu.getAttribute('role') === 'dialog' && btn.getAttribute('aria-expanded') === 'true', focus: menu.contains(document.activeElement) ? 'menu' : document.activeElement === btn ? 'button' : (document.activeElement?.outerHTML || 'nothing').slice(0, 90),
+                fits: r.height > 200 && r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1, shown: !!menu.getClientRects().length && getComputedStyle(menu).visibility !== 'hidden' };
+        });
+        const before = await state();
+        if (!before) return ['menus: no button for the menu at the bottom edge'];
+        const out = before.shown ? ['menus: the menu is open before anybody opened it'] : [];
+        await page.evaluate(() => document.getElementById('cfs-menubar-btn').click());
+        await new Promise((r) => setTimeout(r, 100));
+        const open = await state();
+        if (!open.dialog || !open.shown || !open.fits || open.focus !== 'menu') out.push(`menus: the button does not open the menu as it should (${JSON.stringify(open)})`);
+        await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        const closed = await state();
+        if (closed.dialog || closed.shown || closed.focus !== 'button') out.push(`menus: Escape does not close the menu as it should (${JSON.stringify(closed)})`);
+        return out;
+    }
+
+    async function runJob(page, { p, s, t, m, b, scheme }) {
+        const label = b ? `${p} (break:${b})` : scheme ? `${p} (os:${scheme})` : m === 'old' ? `${p} (old layout)` : p;
         const errors = [];
         const cdnFailed = [];
         const onError = (e) => errors.push(String(e?.message || e).split('\n')[0].slice(0, 200));
@@ -782,20 +847,25 @@ async function main() {
         try {
             await page.setViewport({ width: WIDTHS[0], height: 900 });
             await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: scheme || 'dark' }]);
-            await page.goto(`${base}/__vc/${p}?style=${s}&theme=${t}${b ? `&break=${b}` : ''}`, { waitUntil: 'load', timeout: 30000 });
+            await page.goto(`${base}/__vc/${p}?style=${s}&theme=${t}&menus=${m}${b ? `&break=${b}` : ''}`, { waitUntil: 'load', timeout: 30000 });
             await new Promise((r) => setTimeout(r, 150));   // deferred scripts and first layout settle
             if (scheme) {
                 const got = await page.evaluate(() => [document.documentElement.getAttribute('data-theme'), document.documentElement.getAttribute('data-theme-mode')]);
                 if (got[0] !== scheme || got[1] !== 'auto') failures.push(`${label} [${s}/auto] Auto theme resolved to data-theme="${got[0]}" (mode ${got[1]}) under an OS ${scheme} scheme`);
             }
-            if (!scheme && (!b || b === 'nav17') && t === THEMES[0]) {
-                for (const pr of await interact(page, p, s)) failures.push(`${label} [${s}/${t} @${WIDTHS[0]}] ${pr}`);
+            const tryOut = !scheme && (!b || b === 'nav17' || b === 'places') && t === THEMES[0];
+            if (tryOut) {
+                for (const pr of await interact(page, p, m)) failures.push(`${label} [${s}/${t} @${WIDTHS[0]}] ${pr}`);
             }
             for (const width of WIDTHS) {
                 if (width !== WIDTHS[0]) {
                     // Plain narrow viewport (no mobile emulation, which zooms out to fit wide content
                     // and so hides the very overflow being checked for).
                     await page.setViewport({ width, height: 844 });
+                    // On a busy machine a tab in the background is resized later than this returns, and it never finishes a transition: without this
+                    // the wide page would be measured.
+                    await page.addStyleTag({ content: STILL });
+                    await page.waitForFunction((w) => window.innerWidth === w && document.documentElement.clientWidth === w, { polling: 50, timeout: 10000 }, width);
                     await new Promise((r) => setTimeout(r, 100));
                 }
                 const { problems, notes } = await page.evaluate(inspect, { width, isOverview: p === 'overview', wantGrid: s === 'cards' && width >= 1200, kit: KIT_PAGES.includes(p), kitExtra: KIT_EXTRA.includes(p) });
@@ -805,6 +875,7 @@ async function main() {
                 const soft = cdnFailed.length > 0;
                 for (const pr of problems) (soft && /background|surface|module-card/.test(pr) ? warnings : failures).push(`${where} ${pr}`);
                 if (width === WIDTHS[0]) for (const n of notes) warnings.push(`${where} ${n}`);
+                if (tryOut && m === 'new' && width === WIDTHS[1] && !NO_MENU.includes(p)) for (const pr of await sheet(page)) failures.push(`${where} ${pr}`);
                 if (SHOTS) {
                     fs.mkdirSync(SHOTS, { recursive: true });
                     const shot = path.join(SHOTS, `${label}-${s}-${t}-${width}.png`.replace(/[^\w.-]+/g, '_'));
@@ -884,8 +955,9 @@ async function main() {
         for (const w of warnings) console.log(`WARN ${w}`);
         for (const f of failures) console.log(`FAIL ${f}`);
         const autoJobs = AUTO_PAGES.filter((x) => pages.includes(x)).length * STYLES.length * SCHEMES.length;
-        const extra = KIT_EXTRA.filter((x) => pages.includes(x)).length;
-        console.log(`visual-check: ${checked} page views (${pages.length - extra} pages x ${STYLES.length} styles x ${THEMES.length} themes, ${extra} kit pages x ${STYLES.length} styles x 1 theme, x ${WIDTHS.length} widths, plus ${autoJobs} Auto-theme loads x ${WIDTHS.length} widths), ${failures.length} failure(s), ${warnings.length} warning(s), ${secs}s`);
+        const extra = ONE_THEME.filter((x) => pages.includes(x)).length;
+        const old = layouts.includes('old') ? OLD_PAGES.filter((x) => pages.includes(x)).length : 0;
+        console.log(`visual-check: ${checked} page views (${pages.length - extra} pages x ${STYLES.length} styles x ${THEMES.length} themes, ${extra} more pages x ${STYLES.length} styles x 1 theme, ${old} in the old layout, x ${WIDTHS.length} widths, plus ${autoJobs} Auto-theme loads x ${WIDTHS.length} widths), ${failures.length} failure(s), ${warnings.length} warning(s), ${secs}s`);
     }
     process.exit(failures.length ? 1 : 0);
 }

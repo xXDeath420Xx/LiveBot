@@ -63,6 +63,21 @@
                 $('sbv-note').value = '';
             });
         });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-balance]'), function (bf) {
+            bf.addEventListener('submit', function (e) {
+                e.preventDefault();
+                var st = $('sbv-cur-status');
+                var input = bf.querySelector('input');
+                var name = bf.getAttribute('data-name');
+                setStatus(st, 'Saving…', 'busy');
+                call('PUT', '/stream/bot/api/viewers/' + encodeURIComponent(bf.getAttribute('data-id')) + '/currency', { currency: bf.getAttribute('data-balance'), from: bf.getAttribute('data-from'), to: input.value }).then(function (r) {
+                    if (!r.ok) { setStatus(st, errorText(r, 'Not saved.'), 'bad'); input.focus(); return; }
+                    input.value = r.data.balance;
+                    bf.setAttribute('data-from', r.data.balance);
+                    setStatus(st, 'Saved: ' + fmt(r.data.balance) + ' ' + name + '.', 'ok');
+                });
+            });
+        });
         var lf = $('sbv-link-form');
         if (lf) lf.addEventListener('submit', function (e) {
             e.preventDefault();
@@ -74,16 +89,16 @@
             });
         });
         var ub = $('sbv-unlink');
-        if (ub) ub.addEventListener('click', function () {
-            if (!window.confirm('Unlink these accounts? The points stay with this one.')) return;
+        if (ub) ub.addEventListener('click', async function () {
+            if (!await CFDialog.ask('Unlink these accounts?', 'Unlink them', { text: 'The points stay with this one.', keep: 'Keep them linked' })) return;
             call('POST', base + '/unlink').then(function (r) {
                 if (!r.ok) { notice(errorText(r, 'The accounts could not be unlinked.'), 'bad'); return; }
                 window.location.reload();
             });
         });
         var db = $('sbv-delete');
-        if (db) db.addEventListener('click', function () {
-            if (!window.confirm('Delete ' + D.name + '\'s record and history? This cannot be undone.')) return;
+        if (db) db.addEventListener('click', async function () {
+            if (!await CFDialog.ask('Delete the record and history of ' + D.name + '?', 'Delete the record', 'It cannot be brought back.')) return;
             var ids = (D.accounts || [D.id]).slice();
             (function next() {
                 if (!ids.length) { window.location.assign('/stream/bot/viewers'); return; }

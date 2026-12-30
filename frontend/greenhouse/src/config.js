@@ -4,6 +4,7 @@
 // Fetched URLs (Twitch guideline 2.12):
 //   https://certifriedmultitool.com/gh-api/api/v2/...   the game API
 //   wss://certifriedmultitool.com/gh-api/ws              live update hints (optional; polling works without)
+//   https://certifriedmultitool.com/stream/bot/api/ext/...   the panel's leaderboard and text to speech and the config view (lib/ext-api.js)
 // The Geist font ships with the game (no font host is contacted).
 // When the page itself is served from 127.0.0.1 or localhost (the Developer Rig, local tests), the API is
 // taken from that same origin instead.
@@ -16,7 +17,7 @@ export const SITE_ORIGIN = 'https://certifriedmultitool.com';
 
 const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\])$/;
 
-function apiOrigin() {
+export function apiOrigin() {
     if (!IS_PANEL) return location.origin;
     return LOOPBACK.test(location.hostname) ? location.origin : SITE_ORIGIN;
 }

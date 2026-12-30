@@ -10,7 +10,7 @@
  * Either line carries `topWriters`: the 5 servers that wrote the most (rows and text) in the last 7 days, from the
  * nightly rollup guild_write_volume_daily (migration 495; the owner console's Platform metrics page lists 20).
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { loadTopWriters } from '../core/insights/insights-data.js';
@@ -75,7 +75,7 @@ let task = null;
 let first = null;
 export function startStorageWatch() {
     if (task) return;
-    task = cron.schedule('17 6 * * *', () => { checkMessageStore(); }, { timezone: 'UTC' });
+    task = cron.schedule('17 6 * * *', () => checkMessageStore(), { name: 'storage-watch', timezone: 'UTC' });
     first = setTimeout(() => { checkMessageStore(); }, 5 * 60_000);
     first.unref?.();
     // The nightly insight rollups (they feed topWriters above) and the go-live speed alarm start with this job.

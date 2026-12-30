@@ -17,6 +17,10 @@ import { guildCurve } from '../../../../core/leveling-settings.js';
 
 const router = express.Router({ mergeParams: true });
 
+// Whose card it is, on every address below but the presets.
+router.use((req, res, next) => (req.query.userId === undefined || /^\d{17,20}$/.test(req.query.userId)
+    ? next() : res.status(400).json({ error: 'userId must be the id of a Discord user' })));
+
 // Multer config for background image uploads (memory storage, 5MB limit)
 const upload = multer({
     storage: multer.memoryStorage(),

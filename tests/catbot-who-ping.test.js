@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { isDirectPing } from '../core/catbot/ping.js';
 
-const BOT = '1000000000060334631';
+const BOT = '1438889625388056627';
 
 test('typing the bot tag is a ping', () => {
     assert.equal(isDirectPing(`<@${BOT}> hi`, BOT), true);

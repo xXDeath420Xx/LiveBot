@@ -5,9 +5,8 @@
  *           same path daily challenges and achievements pay through.
  *   XP    → the owning bot's leveling manager (user_levels, level maths included).
  */
-import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { getEconomyConfig, getOrCreateUserEconomy, logTransaction } from './economy-manager.js';
+import { getEconomyConfig, addCurrency } from './economy-manager.js';
 
 /** The bot client that serves `guildId` (custom bots own some guilds), else `fallback`. */
 export function clientFor(guildId, fallback = null) {
@@ -31,18 +30,7 @@ export function isOwningClient(client, guildId) {
 export async function payCoins(guildId, userId, amount, description) {
     const n = Math.floor(Number(amount));
     if (!(n > 0)) return 0;
-    const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-    const before = Number(economy.wallet) || 0;
-    await pool.execute(
-        'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-        [n, n, guildId, userId]
-    );
-    try {
-        await logTransaction(guildId, userId, 'reward', n, before, before + n, String(description).slice(0, 500));
-    } catch (err) {
-        logger.error('[BGamesRewards] Coins paid but ledger row failed', { guildId, userId, amount: n, error: err.message });
-    }
+    await addCurrency(guildId, userId, n, String(description).slice(0, 500));
     return n;
 }
 

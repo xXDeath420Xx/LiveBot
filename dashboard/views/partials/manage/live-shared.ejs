@@ -1,0 +1,128 @@
+<%# Live alert style page: one live channel for several servers (GET/PUT/DELETE /api/guilds/:id/shared-live, core/shared-live.js). The servers to
+    choose from are the ones the person who is signed in runs. Drawn by the script below. Locals: guild, channels. %>
+<section class="cf-section" id="cfk-shared-live" data-guild-id="<%= guild.id %>" aria-labelledby="cfk-shared-live-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-shared-live-title">One live channel for several servers</h2>
+            <p class="cf-section-desc">A channel here shows who is live in this server and in others you run: one card per person, gone when the stream ends. The go-live posts of each server stay as they are, and nobody is pinged.</p>
+        </div>
+    </header>
+    <form class="cf-rows" id="cfk-shared-live-form">
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-shared-live-channel">Channel</label>
+                <p class="cf-row-desc">Best one that nothing else posts in.</p>
+            </div>
+            <div class="cf-row-control">
+                <select id="cfk-shared-live-channel" class="form-select">
+                    <option value="">Choose a channel</option>
+                    <% channels.forEach(ch => { %><option value="<%= ch.id %>">#<%= ch.name %></option><% }); %>
+                </select>
+            </div>
+        </div>
+        <div class="cf-row cf-row--stack">
+            <fieldset class="sl-servers">
+                <legend>Servers</legend>
+                <p class="cf-row-desc" id="cfk-shared-live-every" hidden>Every server with the bot. The bot's owner has set this.</p>
+                <div class="cf-check-grid" id="cfk-shared-live-servers"><p class="cf-row-desc">Loading</p></div>
+            </fieldset>
+            <p class="cf-row-desc" id="cfk-shared-live-servers-desc">You see the servers where you have Manage Server and the bot is a member. The staff of each server can take it out again on their own page.</p>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-shared-live-without">Leave out</label>
+                <p class="cf-row-desc">Streamer names, separated by commas.</p>
+            </div>
+            <div class="cf-row-control">
+                <input type="text" id="cfk-shared-live-without" class="form-control" maxlength="4000" autocomplete="off">
+            </div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" role="status" aria-live="polite" id="cfk-shared-live-status"></span>
+            <button type="button" class="btn btn-danger" id="cfk-shared-live-stop" hidden>Stop</button>
+            <button type="submit" class="btn btn-primary" id="cfk-shared-live-save" disabled>Start</button>
+        </div>
+        <div id="cfk-shared-live-elsewhere"></div>
+    </form>
+</section>
+<style>
+    #cfk-shared-live .sl-servers { margin: 0; padding: 0; border: 0; min-width: 0; }
+    #cfk-shared-live .sl-servers > legend { float: none; width: auto; margin: 0 0 var(--cf-2); padding: 0; font-size: var(--cf-text-md, 1rem); font-weight: 500; color: var(--cf-text); }
+    #cfk-shared-live .cf-choice { overflow-wrap: anywhere; }
+</style>
+<script>
+(function () {
+    const root = document.getElementById('cfk-shared-live'), $ = (id) => document.getElementById('cfk-shared-live-' + id);
+    const api = `/api/guilds/${root.dataset.guildId}/shared-live`;
+    const say = (text, cls) => { $('status').textContent = text; $('status').className = `cf-status-line ${cls || ''}`; };
+    function node(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
+    let everyServer = false;
+
+    async function req(method, tail, body) {
+        const res = await fetch(api + (tail || ''), { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        return data;
+    }
+    function draw({ shared, choices, elsewhere }) {
+        everyServer = !!(shared && shared.everyServer);
+        $('channel').value = shared ? shared.channelId : '';
+        $('without').value = shared ? shared.without.join(', ') : '';
+        $('every').hidden = !everyServer;
+        $('servers-desc').hidden = everyServer;
+        $('save').textContent = shared ? 'Save' : 'Start';
+        $('save').disabled = false;
+        $('stop').hidden = !shared;
+        // The servers this person runs, and the ones somebody else has chosen before: those can stay or go.
+        const on = shared ? shared.servers.map((s) => s.id) : [root.dataset.guildId];
+        const all = [...choices, ...(shared ? shared.servers : []).filter((s) => !choices.some((c) => c.id === s.id))];
+        $('servers').replaceChildren(...(everyServer ? [] : all.map((s) => {
+            const label = node('label', 'cf-choice'), box = node('input');
+            box.type = 'checkbox';
+            box.value = s.id;
+            box.checked = on.includes(s.id);
+            label.append(box, node('span', '', s.name + (s.id === root.dataset.guildId ? ' (this server)' : '')));
+            return label;
+        })));
+        $('elsewhere').replaceChildren(...(elsewhere.length ? [node('div', 'cf-rows-head', 'Shown in other servers')] : []), ...elsewhere.map((s) => {
+            const row = node('div', 'cf-list-item cf-list-item--multi'), main = node('div', 'cf-list-main'), actions = node('div', 'cf-list-actions'), b = node('button', 'btn btn-sm btn-secondary', 'Stop showing them there');
+            main.append(node('div', 'cf-list-title', s.name), node('p', 'cf-list-body', 'Its live channel shows the streamers of this server too.'));
+            b.type = 'button';
+            b.dataset.leave = s.id;
+            b.setAttribute('aria-label', `Stop showing the streamers of this server in ${s.name}`);
+            actions.append(b);
+            row.append(main, actions);
+            return row;
+        }));
+    }
+    const load = async () => { try { draw(await req('GET')); } catch (err) { $('servers').replaceChildren(); say(err.message, 'is-bad'); } };
+    async function act(button, busy, done, run) {
+        button.disabled = true;
+        say(busy, 'is-busy');
+        try {
+            await run();
+            await load();
+            say(done, 'is-ok');
+        } catch (err) {
+            say(err.message, 'is-bad');
+        } finally {
+            button.disabled = false;
+        }
+    }
+    $('form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!$('channel').value) { say('Choose a channel.', 'is-bad'); $('channel').focus(); return; }
+        const body = { channelId: $('channel').value, without: $('without').value.split(',') };
+        if (!everyServer) body.servers = [...$('servers').querySelectorAll('input')].filter((b) => b.checked).map((b) => b.value);
+        act($('save'), 'Saving', 'Saved. The cards appear within a minute.', () => req('PUT', '', body));
+    });
+    $('stop').addEventListener('click', async () => {
+        if (await CFDialog.ask('Stop the shared live channel?', 'Stop sharing', { text: 'Its cards are taken down.', keep: 'Keep sharing' })) act($('stop'), 'Stopping', 'Stopped. The cards go within a minute.', () => req('DELETE'));
+    });
+    $('elsewhere').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-leave]');
+        if (b) act(b, 'Saving', 'Done. They go from there within a minute.', () => req('DELETE', `/in/${b.dataset.leave}`));
+    });
+    load();
+})();
+</script>

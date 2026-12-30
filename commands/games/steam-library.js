@@ -10,6 +10,7 @@ import {
     topGames, guildStats, commonGames, getConfig, postPanel, createNight, storeUrl, linkUrl,
 } from '../../core/steam-library-manager.js';
 import logger from '../../utils/logger.js';
+import { peopleIn } from '../../core/voice-people.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 const STATUS_DOT = { online: '🟢', idle: '🌙', dnd: '⛔' };
@@ -132,7 +133,7 @@ async function handleCommon(interaction) {
     const picked = ids.size > 1;
     const vc = interaction.member?.voice?.channel;
     if (interaction.options.getBoolean('voice') || !picked) {
-        if (vc) vc.members.forEach(m => { if (!m.user.bot) ids.add(m.id); });
+        if (vc) for (const s of peopleIn(interaction.guild, vc.id)) ids.add(s.id);
         else if (!picked) {
             return interaction.editReply("Pick some people (`user1`…`user5`), or join a voice channel and I'll use everyone in it.");
         }

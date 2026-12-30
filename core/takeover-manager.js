@@ -23,6 +23,7 @@ import ReactionRoleManager from './reaction-role-manager.js';
 import { loadDecisions, summarizeDecisions } from './takeover-decisions.js';
 import { QUESTIONS } from './takeover-questions.js';
 import { themeColor } from './guild-theme.js';
+import { membersOf } from './user-resolve.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import {
   KNOWN_BOTS, FEATURES, WEBHOOK_ONLY, BOT_CATALOG,
@@ -33,6 +34,10 @@ import { rolePanels } from './takeover-profile.js';
 import { isFeatureOn } from './feature-config.js';
 import { enableOptInFeature } from './opt-in-features.js';
 import { asList } from './takeover-classifier.js';
+import { backupBeforeTakeover } from '../utils/backup-utils.js';
+import { channelList, channelName } from './hidden-channels.js';
+import { everyone } from './all-members.js';
+import { privateFile } from './private-values.js';
 
 /** X-Audit-Log-Reason must be ASCII — anything above 0x7E is rejected outright. */
 const ascii = (s) => String(s).replace(/[^\x20-\x7E]/g, '').slice(0, 400);
@@ -46,72 +51,6 @@ export {
   KNOWN_BOTS, BOT_CATALOG, FEATURES, WEBHOOK_ONLY,
   resolveBotMeta, presentBotNames, needsEvidence, featuresOf,
 } from './takeover-bots.js';
-
-/**
- * Streamers recovered by hand from one server's incumbent posts. Per-guild data: it is referenced
- * only from that guild's profile below, never used unconditionally.
- */
-export const PINGCORD_STREAMERS = Object.freeze([
-  { platform: 'twitch', username: 'member32', channelId: '100000000039386783', pingRoleId: 'everyone' },
-]);
-
-/**
- * Exact reply parity, recovered from message history. Discord exposes no API for another bot's
- * configuration, so these were reconstructed from what the bot actually posted and the messages
- * users typed to trigger it.
- *
- * Nightbot's `!pp` answered with a different percentage every time (`9%`, `10%`, `1%`), so it is
- * a random roll, not a fixed string — `{random:a-b}` reproduces it. `:0` is literal.
- *
- * `bruh` / `W` / `L` are AUTORESPONSES, not prefix commands: they fire on ordinary chat with no
- * prefix at all. Registering them as commands would not reproduce the behaviour.
- */
-export const NIGHTBOT_COMMANDS = Object.freeze([
-  { name: 'pp', response: '{user.name} has a {random:1-10}% inch pp :0' },
-  { name: 'member31', response: 'this command was made by tiz bcuz why not' },
-]);
-
-const BRUH_ART =
-  '⡏⠉⠉⠉⠉⠉⠉⠋⠉⠉⠉⠉⠉⠉⠋⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠙⠉⠉⠉⠹\n⡇⢸⣿⡟⠛⢿⣷⠀⢸⣿⡟⠛⢿⣷⡄⢸⣿⡇⠀⢸⣿⡇⢸⣿⡇⠀⢸⣿⡇⠀\n⡇⢸⣿⣧⣤⣾⠿⠀⢸⣿⣇⣀⣸⡿⠃⢸⣿⡇⠀⢸⣿⡇⢸⣿⣇⣀⣸⣿⡇⠀\n⡇⢸⣿⡏⠉⢹⣿⡆⢸⣿⡟⠛⢻⣷⡄⢸⣿⡇⠀⢸⣿⡇⢸⣿⡏⠉⢹⣿⡇⠀\n⡇⢸⣿⣧⣤⣼⡿⠃⢸⣿⡇⠀⢸⣿⡇⠸⣿⣧⣤⣼⡿⠁⢸⣿⡇⠀⢸⣿⡇⠀\n⣇⣀⣀⣀⣀⣀⣀⣄⣀⣀⣀⣀⣀⣀⣀⣠⣀⡈⠉⣁⣀⣄⣀⣀⣀⣠⣀⣀⣀⣰';
-
-/**
- * These fire on the FIRST WORD of an ordinary chat message — Nightbot command semantics.
- *
- * The match type was established against all 4,773 human messages in the guild, because the two
- * obvious readings are both catastrophically wrong:
- *   • `starts_with 'W'`  → 184 matches ("Well", "When", "what…"). Nightbot replied to 3.
- *   • `contains 'bruh'`  →   8 matches. "Love ya too bruh" got NO reply from Nightbot.
- * Only "first word equals the trigger" reproduces the observed behaviour, so these are stored as
- * `regex` (the `autoresponders` matcher compiles it case-insensitively when case_sensitive = 0).
- *
- * `\b` is what does the work: `^\s*w\b` matches "W", "W new bot", "W Batkabs!" but not "Well".
- */
-export const NIGHTBOT_AUTORESPONSES = Object.freeze([
-  { name: 'bruh', pattern: '^\\s*bruh\\b', response: BRUH_ART },
-  { name: 'W',    pattern: '^\\s*w\\b',    response: 'WWW' },
-  { name: 'L',    pattern: '^\\s*l\\b',    response: 'Loser LLLLL' },
-]);
-
-/**
- * Carl-bot's four self-assign panels, read out of #self-assign-roles. Emoji → role, exactly as
- * they stand today. Rebuilt as our own panels; the old messages are never touched.
- */
-export const SELF_ASSIGN_CHANNEL = '1000000000092583361';
-
-/**
- * The platform panel's five emoji live on Carl-bot's OWN emoji server, not here. A bot may only
- * use a custom emoji from a guild it is itself in, so once Carl-bot leaves we can neither react
- * with them nor put them on a button — `UseExternalEmojis` does not grant access to a guild we
- * are not in. The images are still served from the CDN, so we re-upload them into this guild and
- * reference the local copies by NAME. Ids are deliberately absent: they only exist after upload.
- */
-export const PLATFORM_EMOJI = Object.freeze([
-  { name: 'steam', sourceId: '100000000040737129' },
-  { name: 'xbox', sourceId: '100000000091066723' },
-  { name: 'playstation', sourceId: '100000000002890975' },
-  { name: 'switch', sourceId: '100000000075987321' },
-  { name: 'android', sourceId: '100000000043995585' },
-]);
 
 /** `:name:` means "the custom emoji called `name` in THIS guild" — resolved at panel-build time. */
 export function resolveEmoji(guild, spec) {
@@ -138,7 +77,7 @@ export function resolveEmoji(guild, spec) {
  *
  * It has to be keyed by guild id, because the alternative bites. Before this, `plan()` used those
  * constants unconditionally: run "Preview plan" then "Apply" on ANY other guild that happens to
- * have Pingcord, and `apply('streams')` would happily subscribe **member32** into that server,
+ * have Pingcord, and `apply('streams')` would happily subscribe another server's streamer into that one,
  * pointing at a channel id that does not exist there. Not a hypothetical — the write goes to the
  * target guild (`createStreamerAndSubscription(g, ...)`) while the channel comes from the constant.
  *
@@ -147,45 +86,10 @@ export function resolveEmoji(guild, spec) {
  * profile is offered NONE of these steps, and the generic ones — scan, attribution, readiness,
  * counting, logging, birthdays, the games, retirement — all still work exactly as before.
  *
- * To take over another server: run the scan and the audit, work out its equivalents, add a profile.
- * The engine does not change.
+ * To take over another server: run the scan and the audit, work out its equivalents, add a profile to
+ * config/private/takeover-profiles.js (not in the public copy). The engine does not change.
  */
-const GUILD_PROFILES = Object.freeze({
-  '100000000017126262': {                              // member30's Shit Cunts
-    selfAssignChannel: '1000000000092583361',
-    birthdayRole: '1000000000009634490',
-    streamers: 'PINGCORD_STREAMERS',
-    nightbotCommands: 'NIGHTBOT_COMMANDS',
-    nightbotAutoresponses: 'NIGHTBOT_AUTORESPONSES',
-    panels: 'CARLBOT_PANELS',
-    platformEmoji: 'PLATFORM_EMOJI',
-
-    // Recovered guild-specifics for the last three auto-removable features. Kept HERE, not in
-    // runStep, for the same reason as every other id in this profile: writing another server's
-    // channel/username into a guild we have no profile for is contamination, so a guild without a
-    // profile simply is not offered these steps.
-    throneUsername: 'member32',                     // "member32 has added … to their wishlist"
-    freeGamesChannel: '1466968286158651609',         // #discounted-free-games (where FreeStuff posted)
-    freeGamesRole: '1000000000089788741',            // the Free Games ping role
-
-    // Panels the owner asked us NOT to put up.
-    //
-    // The role clean-up was approved with: "everything but colours!". That is prose, and prose is not
-    // something the code should be interpreting at runtime — so the reading is made HERE, once, by a
-    // human, with the owner's words next to it, and reviewed like any other per-guild fact.
-    //
-    // Not posting is the reversible direction: the seven existing colour roles stay exactly as they
-    // are today (pickerless, which is how this server has always had them), and no abandoned
-    // duplicates get renamed into new colours. If something else was meant, a panel we did not post
-    // costs one click to add, whereas fifteen roles renamed and a panel members have already used
-    // costs an afternoon to unpick.
-    skipPanels: ['Pick a name colour'],
-
-    // The seven spare roles, in the owner's own words: "Fortnite, Streamer, Minecraft, Party Games,
-    // Among Us, 18-20, 21+". Parsed from that answer at runtime (see decisions.spareRoleNames) — this
-    // is only the note that the count matches the seven the clean-up frees up.
-  },
-});
+const { GUILD_PROFILES = {} } = await privateFile('takeover-profiles.js');
 
 /**
  * The recovered data for this guild, or null if we have never studied it.
@@ -201,15 +105,12 @@ export async function profileFor(guildId) {
   // hand-verified profile therefore always beats a derived one.
   const p = GUILD_PROFILES[guildId];
   if (p) {
-    const TABLES = {
-      PINGCORD_STREAMERS, NIGHTBOT_COMMANDS, NIGHTBOT_AUTORESPONSES, CARLBOT_PANELS, PLATFORM_EMOJI,
-    };
     // A panel the owner declined is filtered out HERE, at the single point every caller reads its
     // panels from — plan(), postPanels() and the emoji step all go through this. Filtering in each of
     // them instead would work right up until somebody adds a fourth caller and posts the panel the
     // owner said no to.
     const skip = new Set(p.skipPanels ?? []);
-    const panels = (TABLES[p.panels] ?? [])
+    const panels = (p.panels ?? [])
       .filter(pan => !skip.has(pan.name))
       // A hand-written table names one channel for the lot; a panel may still override it.
       .map(pan => ({ ...pan, channelId: pan.channelId ?? p.selfAssignChannel ?? null }));
@@ -218,12 +119,12 @@ export async function profileFor(guildId) {
       source: 'hand-verified',
       selfAssignChannel: p.selfAssignChannel ?? null,
       birthdayRole: p.birthdayRole ?? null,
-      streamers: TABLES[p.streamers] ?? [],
-      nightbotCommands: TABLES[p.nightbotCommands] ?? [],
-      nightbotAutoresponses: TABLES[p.nightbotAutoresponses] ?? [],
+      streamers: p.streamers ?? [],
+      nightbotCommands: p.nightbotCommands ?? [],
+      nightbotAutoresponses: p.nightbotAutoresponses ?? [],
       panels,
       skippedPanels: [...skip],
-      platformEmoji: TABLES[p.platformEmoji] ?? [],
+      platformEmoji: p.platformEmoji ?? [],
       throneUsername: p.throneUsername ?? null,
       freeGamesChannel: p.freeGamesChannel ?? null,
       freeGamesRole: p.freeGamesRole ?? null,
@@ -280,80 +181,6 @@ export async function profileFor(guildId) {
   };
 }
 
-export const CARLBOT_PANELS = Object.freeze([
-  { name: 'Where are you from?', roles: [
-    ['🇪🇺', '1000000000007429908', 'Europe'],
-    ['🦅', '1000000000061188413', 'North America'],
-    ['🌄', '1000000000038769541', 'South America'],
-    ['🐼', '1000000000024856503', 'Asia'],
-    ['🐨', '1000000000044450724', 'Oceania'],
-    // Carl-bot's live panel offers 🦒 pointing at role 1000000000094480533, which is DELETED — the
-    // button has been silently doing nothing. `Africa` (below) is the real, surviving role, so the
-    // option is restored rather than dropped.
-    ['🦒', '1000000000097488953', 'Africa'],
-    // Renamed from an abandoned duplicate — see scripts/member30-role-plan.mjs.
-    ['🕌', '1000000000077947237', 'Middle East'],
-  ] },
-  { name: 'What are your pronouns?', roles: [
-    ['🧡', '1000000000014631251', 'He/Him'],
-    ['💛', '1000000000087053134', 'She/Her'],
-    ['💜', '1000000000099273498', 'They/Them'],
-    ['💚', '1000000000038140115', 'Ask'],
-  ] },
-  // `:name:` — the local copy, uploaded by the `platform_emoji` step. See PLATFORM_EMOJI above.
-  { name: 'What platform do you game on?', roles: [
-    [':steam:', '1000000000014566013', 'PC'],
-    [':xbox:', '1000000000083974081', 'XBOX'],
-    [':playstation:', '1000000000069592691', 'Playstation'],
-    [':switch:', '1000000000039514468', 'Switch'],
-    [':android:', '1000000000013831267', 'Mobile'],
-  ] },
-  { name: 'What is your zodiac sign?', roles: [
-    ['♈', '1000000000065819369', 'Aries'],       ['♉', '1000000000066853476', 'Taurus'],
-    ['♊', '1000000000058940519', 'Gemini'],      ['♋', '1000000000005259647', 'Cancer'],
-    ['♌', '1000000000046240332', 'Leo'],         ['♍', '1000000000062355443', 'Virgo'],
-    ['♎', '1000000000033347131', 'Libra'],       ['♏', '1000000000060313138', 'Scorpio'],
-    ['♐', '1000000000056066460', 'Sagittarius'], ['♑', '1000000000050026500', 'Capricorn'],
-    ['♒', '1000000000071282845', 'Aquarius'],    ['♓', '1000000000065250541', 'Pisces'],
-  ] },
-
-  // ── New panels. These roles ALREADY EXIST in the guild but have never had a panel to pick them
-  //    from, which is why they are empty. Nothing here invents a role out of nothing: the first
-  //    entries in each set are the guild's own, the rest are duplicates reclaimed by the role plan.
-
-  // 'unique': two colour roles fight, and the higher one silently wins — a confusing outcome the
-  // member cannot see or explain. One at a time is the only honest behaviour.
-  { name: 'Pick a name colour', mode: 'unique', roles: [
-    ['🔴', '1000000000065532268', 'Red'],      ['🟠', '1000000000041781722', 'Orange'],
-    ['🟡', '1000000000047684880', 'Yellow'],   ['🟢', '1000000000083797747', 'Green'],
-    ['🔵', '1000000000079037737', 'Blue'],     ['🟣', '1000000000078133243', 'Purple'],
-    ['🩷', '1000000000039950692', 'Pink'],
-    ['🩵', '1000000000026321145', 'Cyan'],     ['🐬', '1000000000024951175', 'Teal'],
-    ['🍋', '1000000000014512211', 'Lime'],     ['💗', '1000000000051377192', 'Magenta'],
-    ['🏆', '1000000000052347936', 'Gold'],     ['🪻', '1000000000030897699', 'Lavender'],
-    ['🍷', '1000000000029272586', 'Crimson'],  ['⚪', '1000000000068317647', 'White'],
-  ] },
-
-  // 'unique': you are in one timezone. The whole point is that other people can read it off you.
-  { name: 'What timezone are you in?', mode: 'unique', roles: [
-    ['🇬🇧', '1000000000096050457', 'GMT'],   ['🌍', '1000000000008462449', 'UTC'],
-    ['🌇', '1000000000077575586', 'EST'],   ['🌆', '1000000000083058605', 'CST'],
-    ['🏜️', '1000000000007964561', 'MST'],   ['🌉', '1000000000027125557', 'PST'],
-    ['🥐', '1000000000048741751', 'CET'],   ['🏛️', '1000000000096155048', 'EET'],
-    ['🦘', '1000000000008784419', 'AEST'],  ['🌏', '1000000000030520745', 'ACST'],
-    ['🏄', '1000000000014955573', 'AWST'],  ['🥝', '1000000000019755793', 'NZST'],
-  ] },
-
-  // 'multiple': the entire point is opting in to some pings and not others.
-  { name: 'What do you want pinged for?', mode: 'multiple', roles: [
-    ['🔴', '1000000000044221814', 'Stream Pings'],
-    ['🎁', '1000000000089788741', 'Free Games'],
-    ['🎉', '1000000000014260245', 'Giveaways'],
-    ['📅', '1000000000051031297', 'Events'],
-    ['❓', '1000000000093452612', 'Question of the Day'],
-  ] },
-]);
-
 /** Steps a plan can contain. Each is idempotent; `check` decides if it is already done. */
 const STEPS = {
   counting: {
@@ -382,7 +209,7 @@ const STEPS = {
 };
 
 /** The guild's own birthday role. Empty today only because Birthday Bot never actually granted it. */
-const BIRTHDAY_ROLE = '1000000000009634490';
+const BIRTHDAY_ROLE = '1488337520889430277';
 
 // ── Inspection ───────────────────────────────────────────────────────────────
 
@@ -445,18 +272,13 @@ export async function detectBots(guild) {
   // Use the cache when it is already complete. A full member fetch on a large guild is a real cost,
   // and plan() calls this on every preview — but a PARTIAL cache is worse than useless here, because
   // a bot missing from it reads as "not in this server" and quietly drops out of the audit.
-  const cached = guild.members.cache;
-  const complete = guild.memberCount != null && cached.size >= guild.memberCount;
-
-  const fetched = complete ? cached : await guild.members.fetch().catch(() => null);
-  if (fetched) {
-    for (const m of fetched.values()) add(m);
+  const { members, complete } = await everyone(guild, { freshMs: 60_000 });
+  if (complete) {
+    for (const m of members.values()) add(m);
   } else {
     // No member list. Fall back to asking about the ids we do know — worse, but never nothing.
-    for (const id of Object.keys(KNOWN_BOTS)) {
-      const member = guild.members.cache.get(id) ?? await guild.members.fetch(id).catch(() => null);
-      add(member);
-    }
+    const { members: known } = await membersOf(guild, Object.keys(KNOWN_BOTS), { fetchMs: 10_000 });
+    for (const m of known.values()) add(m);
   }
 
   // Our own custom bots serve this guild and are not takeover targets. resolveBotMeta already
@@ -521,7 +343,7 @@ export async function readiness(guild, ctx = {}) {
   if ((guild.explicitContentFilter ?? 0) === 0) security.warnings.push('The explicit-media filter is off for everyone — Discord will not scan attachments at all.');
 
   // Role hygiene: same-named duplicates (a rebuilt reaction-role setup leaves stacks of pronoun and
-  // region roles) and empty non-managed roles. Cheap — reads the role cache only, no member sweep.
+  // region roles) and empty non-managed roles. Cheap: detectBots() fetched the member list a moment ago.
   const byName = new Map();
   for (const r of guild.roles.cache.values()) {
     if (r.managed || r.id === guild.id) continue;
@@ -530,7 +352,9 @@ export async function readiness(guild, ctx = {}) {
   }
   const duplicates = [...byName.entries()].filter(([, rs]) => rs.length > 1)
     .map(([name, rs]) => ({ name, count: rs.length }));
-  const empty = guild.roles.cache.filter(r => !r.managed && r.id !== guild.id && r.members.size === 0 && r.name !== 'new role').size;
+  const { members } = await everyone(guild, { freshMs: 10 * 60_000 });
+  const held = new Set([...members.values()].flatMap(m => [...m.roles.cache.keys()]));
+  const empty = guild.roles.cache.filter(r => !r.managed && r.id !== guild.id && !held.has(r.id) && r.name !== 'new role').size;
   const placeholders = guild.roles.cache.filter(r => r.name === 'new role').size;
 
   return {
@@ -597,8 +421,7 @@ async function auditNotes(guild, bots, ctx = {}) {
   }
 
   if (ctx.unreadableChannels?.length) {
-    notes.push(`${ctx.unreadableChannels.length} channel(s) could not be read — `
-      + ctx.unreadableChannels.map(c => `#${c.name}`).join(', ')
+    notes.push(`${ctx.unreadableChannels.length} channel(s) could not be read — ${channelList(ctx.unreadableChannels)}`
       + '. A bot that only ever posted there is invisible to this audit.');
   }
 
@@ -774,7 +597,7 @@ export function deriveLogRouting(families, guild) {
     events.push({
       event: ev,
       channelId,
-      channelName: guild.channels.cache.get(channelId)?.name ?? channelId,
+      channelName: channelName(guild.channels.cache.get(channelId), channelId),
       posts,
       from,
       why,
@@ -1082,7 +905,7 @@ export async function plan(guild, opts = {}) {
     push('logging', {
       label: STEPS.logging.label,
       channelId: routing.defaultChannelId ?? logRow?.log_channel_id ?? null,
-      channelName: guild.channels.cache.get(routing.defaultChannelId ?? logRow?.log_channel_id)?.name ?? '—',
+      channelName: channelName(guild.channels.cache.get(routing.defaultChannelId ?? logRow?.log_channel_id), '—'),
       routing: routing.events,
       done: routing.events.length > 0
         ? matched === routing.events.length && !!logRow?.log_channel_id
@@ -1091,8 +914,8 @@ export async function plan(guild, opts = {}) {
       // job, not an obstacle to it — and reporting it in red made a working takeover read as broken.
       needsInput: routing.events.length || logRow?.log_channel_id ? null
         : `we could not work out where ${incumbent.name} was logging — either it posts nowhere we can `
-          + 'read, or the scan predates per-channel evidence. Re-scan, or run /systems logging to pick '
-          + 'a channel yourself.',
+          + 'read, or the scan predates per-channel evidence. Re-scan, or choose '
+          + 'a channel yourself on the Logging page (/manage logs-setup makes a set of them).',
       note: routing.events.length
         ? `${incumbent.name} splits its logs across ${channels.length} channel(s) — `
           + routing.events.slice(0, 6).map(e => `${e.event} → #${e.channelName}`).join(', ')
@@ -1149,7 +972,7 @@ export async function plan(guild, opts = {}) {
       needsInput: tree || treeChoice ? null
         : old
           ? `the server's tree is "${old.name}" at ${old.size}ft — carry it over at that height, or start fresh? ` +
-            `(/tree setup ${old.size} carries it; plain /tree plants a 3ft sapling)`
+            `(/tree plant height:${old.size} carries it over; without a height it starts as a 3ft sapling)`
           : null,
       // 'fresh' is not a config-apply. Burning a 193ft tree is the single most irreversible thing in
       // the whole takeover, and it POSTS to the guild — so it is deliberate, like the panels: its own
@@ -1158,10 +981,10 @@ export async function plan(guild, opts = {}) {
         : `${owner.name} chose to start fresh, with a forest fire to explain it — use the "Forest fire" `
           + 'action. It burns the old tree, tells the story, and plants the sapling in one go. '
           + 'Levels, XP, coins and sticker books all survive it.',
-      noop: tree || old || treeChoice ? null : 'no setup needed — the first /tree plants the tree',
+      noop: tree || old || treeChoice ? null : 'no setup needed — plant it with /tree plant',
       note: [
         old && `read live from #${old.channelName}: "${old.name}", ${old.size}ft, last watered by <@${old.lastWateredBy}>`,
-        treeChoice === 'carry' && old && `${owner.name} chose to carry it over — /tree setup ${old.size}`,
+        treeChoice === 'carry' && old && `${owner.name} chose to carry it over — /tree plant height:${old.size}`,
         treeChoice === 'fresh' && `${owner.name} chose a fresh start`,
       ].filter(Boolean).join(' · ') || null,
       replaces: byFeature.get('growtree').name,
@@ -1233,7 +1056,7 @@ export async function plan(guild, opts = {}) {
       // The one genuine external dependency: Ko-fi's webhook token is not exposed by any API, so
       // only the server owner can supply it. Everything else about Ko-fi is ready.
       needsInput: kofi?.enabled ? null
-        : 'your Ko-fi webhook verification token (Ko-fi → Settings → API) — then /kofi setup and /kofi tier',
+        : 'your Ko-fi webhook verification token (Ko-fi → Settings → API) — then /creator kofi setup and /creator kofi tier',
       replaces: byFeature.get('kofi').name,
     });
   }
@@ -1496,7 +1319,7 @@ export async function plan(guild, opts = {}) {
         label: 'Custom chat replies',
         done: false,
         needsInput: `we have not read enough history to say whether ${incumbent.name} answers any custom `
-          + 'commands here. Run the full-history scan, or list them yourself in the Command Center — '
+          + 'commands here. Run the full-history scan, or add them yourself on the Custom commands page — '
           + "a bot's command list is not readable from Discord.",
         replaces: incumbent.name,
       });
@@ -1563,7 +1386,7 @@ export async function plan(guild, opts = {}) {
         label: spec.label,
         done: !!lv?.enabled,
         note: `${spec.replacement} replaces ${bot.name}. ${Number(ranked.n).toLocaleString()} member(s) `
-          + 'already have XP on our side. Level ROLES have to be re-created with /level rewards — and '
+          + 'already have XP on our side. Level ROLES have to be re-created with /level role-reward — and '
           + `whatever XP totals ${bot.name} holds stay with it, because no bot exports another's leaderboard.${seen}`,
         replaces: bot.name,
       });
@@ -1620,7 +1443,7 @@ export async function plan(guild, opts = {}) {
   if (kofiStep && decisions.kofiToken && !kofiStep.done) {
     kofiStep.needsInput = null;
     kofiStep.tokenSupplied = true;
-    kofiStep.note = `${owner.name} has supplied the Ko-fi webhook token — /kofi setup can run now`;
+    kofiStep.note = `${owner.name} has supplied the Ko-fi webhook token — /creator kofi setup can run now`;
   } else if (kofiStep && decisions.kofiTokenMalformed) {
     kofiStep.blocked = `the Ko-fi answer is not a token: "${decisions.kofiTokenMalformed}" — a Ko-fi `
       + 'verification token is a UUID (Ko-fi → Settings → API)';
@@ -1691,9 +1514,10 @@ function summarize(steps) {
  * Perform the given steps. Writes config rows and never posts, edits or deletes a message. The one
  * step that reaches into the guild itself is `platform_emoji`, which uploads emoji — additive, and
  * a hard prerequisite for the role panel, which cannot use emoji hosted anywhere else.
+ * The server is saved as a backup before the first step that runs.
  * @param {string[]} only  step keys to run; anything else in the plan is skipped.
  */
-export async function apply(guild, planned, only) {
+export async function apply(guild, planned, only, { userId = null } = {}) {
   // apply() writes. plan() already refuses to OFFER a profile-backed step on an unstudied guild, but
   // apply() must not rely on that — it takes a `planned` object from the caller, and a stale or
   // hand-made one could still carry another server's data in here.
@@ -1708,6 +1532,7 @@ export async function apply(guild, planned, only) {
   // a stale object. People also change their mind between planning and applying, and the later
   // answer is the real one.
   const decisions = await loadDecisions(guild.id);
+  let saved = false;
 
   for (const step of planned.steps) {
     if (!wanted.has(step.key)) continue;
@@ -1736,6 +1561,7 @@ export async function apply(guild, planned, only) {
       continue;
     }
 
+    if (!saved) { await backupBeforeTakeover(guild, userId); saved = true; }
     try {
       await runStep(guild, step);
       results.push({ ...step, outcome: 'applied' });
@@ -1804,7 +1630,7 @@ export function selectRemovals(present, { ours, exclude = new Set(), decisions }
  * here bypasses a safety gate — every removal still goes through retire()/evaluate() live, so a bot
  * we have not actually replaced is skipped and reported, not removed.
  *
- * Two hard guards: it will never remove one of our own custom bots (id in `custom_bots`) or member29
+ * Two hard guards: it will never remove one of our own custom bots (id in `custom_bots`) or our own bot
  * itself, and a keep-listed bot with no replacement is removed ONLY where the owner explicitly chose
  * to (DISBOARD, Blerp). `exclude` lets the caller veto specific bot ids after reading the dry run.
  */
@@ -1976,6 +1802,7 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
   const kept = present.filter(b => !removable.includes(b)).map(b => `${b.name}${excludeSet.has(b.id) ? ' (you excluded it)' : b.feature ? '' : ' (nothing to replace)'}`);
 
   // Execute, or predict. Both walk the same action list in the same order.
+  if (!dryRun && actions.length) await backupBeforeTakeover(guild, userId);
   const results = [];
   for (const a of actions) {
     try {
@@ -2144,7 +1971,7 @@ async function runStep(guild, step) {
         const v = await validatePlatformUser(s.platform, s.username);
         const platformUserId = v?.platformUserId ?? s.username;
         const username = v?.canonicalUsername ?? s.username;
-        await createStreamerAndSubscription(g, s.platform, platformUserId, username, null, s.channelId, null);
+        await createStreamerAndSubscription(g, s.platform, platformUserId, username, null, s.channelId, null, { byStaff: true });
         if (s.pingRoleId) {
           await pool.execute(
             `UPDATE subscriptions sub
@@ -2222,9 +2049,7 @@ async function runStep(guild, step) {
 
     case 'protection': {
       // Switch on the suite the owner asked for. Idempotent; anti-nuke is often already on.
-      await pool.execute(
-        `INSERT INTO anti_nuke_config (guild_id, enabled) VALUES (?, 1)
-         ON DUPLICATE KEY UPDATE enabled = 1`, [g]);
+      await (await import('./anti-nuke-settings.js')).enableAntiNuke(g, { where: 'Replace other bots' });
       await (await import('./raid-lockdown.js')).enableRaidDetection(g);
       await pool.execute(
         `INSERT INTO phishing_config (guild_id, enabled) VALUES (?, 1)
@@ -2338,7 +2163,7 @@ export function rebuiltPanelEmbedData(panel) {
  *
  * Idempotent by panel name — a panel we already posted is skipped, so a partial run is repeatable.
  */
-export async function postPanels(guild) {
+export async function postPanels(guild, { userId = null } = {}) {
   const profile = await profileFor(guild.id);
   if (!profile?.panels.length) {
     throw new Error('we have no recovered role panels for this server — scan it and add a profile first');
@@ -2373,6 +2198,7 @@ export async function postPanels(guild) {
   if (missing.length === profile.panels.length) {
     throw new Error('none of the channels these panels came from still exist');
   }
+  await backupBeforeTakeover(guild, userId);
 
   const [existing] = await pool.execute(
     "SELECT panel_name FROM reaction_role_panels WHERE guild_id = ? AND message_id <> 'PENDING'",
@@ -2514,7 +2340,7 @@ export async function postTwitchLinkPanel(guild, channelId) {
 
   const msg = await channel.send({ embeds: [embed], components: [row] });
   await msg.pin(ascii('Takeover: members need to be able to find this')).catch(() => {
-    // Pinning is a nicety. A full pin list, or no Manage Messages, must not fail the whole post.
+    // Pinning is a nicety. A full pin list, or no Pin Messages, must not fail the whole post.
     logger.warn(`[Takeover] posted the Twitch link panel in #${channel.name} but could not pin it`);
   });
 
@@ -2553,7 +2379,7 @@ export async function postForestFire(guild, channelId, { name = null } = {}) {
   if (miss.length) throw new Error(`missing ${miss.join(', ')} in #${channel.name}`);
 
   const res = await burnDown(guild.id, { name, plantedBy: guild.ownerId });
-  if (!res.ok) throw new Error('there is no tree here to burn — plant ours first with /arcade tree plant');
+  if (!res.ok) throw new Error('there is no tree here to burn — plant ours first with /tree plant');
 
   const { name: lost, height } = res.lost;
 
@@ -2608,7 +2434,7 @@ async function readIncumbentTree(guild) {
   for (const m of msgs.values()) {
     if (!m.author?.bot) continue;
     const text = [m.content, ...m.embeds.flatMap(e => [e.title, e.description])].filter(Boolean).join(' ');
-    // "member28 | **Your tree is 193ft tall.** Last watered by: <@100000000089596898>"
+    // "Oak | **Your tree is 193ft tall.** Last watered by: <@100000000000000001>"
     const height = text.match(/tree is\s+\*{0,2}([\d,]+)\s*(ft|feet|cm|m)\b/i);
     if (!height) continue;
 

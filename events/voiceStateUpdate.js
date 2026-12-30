@@ -1,52 +1,52 @@
 import { Events, ChannelType, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
+import { getLock, mayJoin } from '../core/voice-channel-lock.js';
 import logger from '../utils/logger.js';
 import { logVoiceJoin, logVoiceLeave, logVoiceMove, sendLogEmbed } from '../core/log-manager.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 import { logVoiceStateUpdate as logVoiceActivity } from '../core/activity-logger.js';
 import pool from '../utils/db.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { musicChanged } from '../core/music-live.js';
 import { markActivity as markTempAccessActivity } from '../core/temp-access-manager.js';
 import { noteVoiceJoin as noteActivityVoice } from '../core/member-activity.js';
 import { noteMemberActivity as noteStatRoleActivity } from '../core/statrole-manager.js';
+import { noteVoiceMove } from '../core/voice-roles.js';
 import { logFeatureEvent, userLabel } from '../core/feature-log.js';
+import { ownerOverwrite, saveRoom, removeRoomIfEmpty } from '../core/voice-rooms.js';
+import { channelName as nameOf } from '../core/hidden-channels.js';
+import { runWithCorrelation } from '../core/correlation.js';
+import { postRoomPanel } from '../core/voice-room-panel.js';
+import { botChangedChannel } from '../core/music-voice-status.js';
 
 export default {
   name: Events.VoiceStateUpdate,
   async execute(oldState, newState) {
     try {
+      // Both channels as they are now: a temporary one is deleted below when its last member leaves, and the logs come after that.
+      const [from, to] = [oldState.channel, newState.channel];
       // Only the default bot should ignore guilds with custom bots
       if (newState.guild && newState.client.isDefaultBot && await shouldIgnoreGuild(newState.guild.id)) return;
+      musicChanged(newState.guild?.id);   // who may use the web player's buttons depends on the channel they are in
 
-      // Voice channel guard: kick any non-allowed member who lands in a guarded channel
+      // The bot itself was moved, joined or was thrown out: the song under its channel goes with it.
+      if (newState.id === newState.client.user?.id) botChangedChannel(oldState, newState).catch(err => logger.debug(`[SongStatus] ${err.message}`));
+
+      // Locked voice channel (core/voice-channel-lock.js, the Utilities page): disconnect whoever is not on its list
       // (runs before logging/XP so we don't credit a session the user is about to be removed from)
       if (newState.channelId && newState.channelId !== oldState.channelId) {
         try {
-          const [guardRows] = await pool.execute(
-            'SELECT allowed_user_id, allowed_role_id, allowed_role_ids, allowed_user_ids, allow_admins FROM voice_channel_guards WHERE guild_id = ? AND channel_id = ?',
-            [newState.guild.id, newState.channelId]
-          );
-          if (guardRows.length) {
-            const guard = guardRows[0];
-            // CSV columns let one channel admit several roles/users without schema churn.
-            const splitIds = (v) => (v ? String(v).split(',').map(s => s.trim()).filter(Boolean) : []);
-            const allowedUsers = new Set([guard.allowed_user_id, ...splitIds(guard.allowed_user_ids)].filter(Boolean));
-            const allowedRoles = [guard.allowed_role_id, ...splitIds(guard.allowed_role_ids)].filter(Boolean);
-            const member = newState.member;
-            const isAllowedUser = allowedUsers.has(newState.id);
-            const isAllowedRole = allowedRoles.some(rid => member?.roles?.cache?.has(rid));
-            const isAllowedAdmin = guard.allow_admins
-              ? Boolean(member?.permissions?.has(PermissionFlagsBits.Administrator))
-              : false;
-            if (!isAllowedUser && !isAllowedRole && !isAllowedAdmin) {
-              await newState.disconnect('Voice channel guard: not an allowed user/role').catch(err => {
-                logger.warn('[VoiceGuard] Failed to disconnect intruder', {
-                  guildId: newState.guild.id,
-                  channelId: newState.channelId,
-                  userId: newState.id,
-                  error: err.message,
-                });
+          const lock = await getLock(newState.guild.id, newState.channelId);
+          if (lock && !mayJoin(lock, newState.id, newState.member)) {
+            // The reason is what the server's audit log shows.
+            await newState.disconnect('Locked voice channel (dashboard, Utilities): not on its list').catch(err => {
+              logger.warn('[VoiceGuard] Failed to disconnect intruder', {
+                guildId: newState.guild.id,
+                channelId: newState.channelId,
+                userId: newState.id,
+                error: err.message,
               });
-              return; // skip the remaining logic — they were never really here
-            }
+            });
+            return; // skip the remaining logic — they were never really here
           }
         } catch (err) {
           logger.error('[VoiceGuard] Lookup error', { error: err.message });
@@ -62,6 +62,9 @@ export default {
         // Last-activity record for the inactivity prune: a voice join counts on JOIN (memory only).
         noteActivityVoice(newState.guild.id, newState.id, newState.channelId);
       }
+
+      // Roles for as long as they are in a voice channel (the Utilities page). Looks a moment later, never throws.
+      noteVoiceMove(oldState, newState);
 
       // Log voice activity for tracking (time spent in voice channels)
       logVoiceActivity(oldState, newState);
@@ -90,10 +93,10 @@ export default {
         await logVoiceJoin(newState);
       } else if (oldState.channelId && !newState.channelId) {
         // User left a voice channel
-        await logVoiceLeave(oldState);
+        await logVoiceLeave(oldState, { channel: from });
       } else if (oldState.channelId && newState.channelId && oldState.channelId !== newState.channelId) {
         // User moved between voice channels
-        await logVoiceMove(oldState, newState);
+        await logVoiceMove(oldState, newState, { from, to });
       } else if (oldState.channelId && newState.channelId && oldState.channelId === newState.channelId) {
         // User is in same channel but state changed
         await logVoiceStateChanges(oldState, newState);
@@ -109,7 +112,7 @@ export default {
   }
 };
 
-async function handleTempChannels(oldState, newState) {
+export async function handleTempChannels(oldState, newState) {
   try {
     const guildId = newState.guild.id;
 
@@ -146,19 +149,14 @@ async function handleTempChannels(oldState, newState) {
             throttle: { key: 'tempvc-blocked:' + guildId + ':' + newState.id, ms: 60000 },
           }));
         } else {
-          await createTempChannel(newState, matched);
+          await runWithCorrelation(null, () => createTempChannel(newState, matched), { userId: newState.id });   // for whom: the logs say so
         }
       }
     }
 
-    // User left a voice channel
-    if (oldState.channelId && !newState.channelId) {
-      await checkAndDeleteTempChannel(oldState);
-    }
-
-    // User moved out of one channel into another - clean up the old one if empty
-    if (oldState.channelId && newState.channelId && oldState.channelId !== newState.channelId) {
-      await checkAndDeleteTempChannel(oldState);
+    // They left a channel, or moved to another one: a room that is empty now goes away
+    if (oldState.channelId && oldState.channelId !== newState.channelId) {
+      await removeRoomIfEmpty(oldState.guild, oldState.channelId);
     }
   } catch (error) {
     logger.error('[TempChannels] Error handling temp channels', {
@@ -220,11 +218,7 @@ async function createTempChannel(voiceState, config) {
         ...[...(category.permissionOverwrites?.cache?.values?.() ?? [])]
           .filter(ow => ow.id !== member.id)
           .map(ow => ({ id: ow.id, type: ow.type, allow: ow.allow.bitfield, deny: ow.deny.bitfield })),
-        {
-          id: member.id,
-          allow: [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.MoveMembers, PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.Connect, PermissionFlagsBits.Speak]
-        }
+        ownerOverwrite(category, member)
       ]
     };
     if (Number.isFinite(userLimit) && userLimit > 0 && userLimit <= 99) {
@@ -241,13 +235,18 @@ async function createTempChannel(voiceState, config) {
     }));
 
     // Track the temp channel in database
-    await pool.execute(
-      'INSERT INTO temp_voice_channels (channel_id, guild_id, owner_id) VALUES (?, ?, ?)',
-      [tempChannel.id, guild.id, member.id]
-    );
+    await saveRoom({ channelId: tempChannel.id, guildId: guild.id, ownerId: member.id, creatorChannelId: config.creator_channel_id });
 
-    // Move the user to their new channel
-    await member.voice.setChannel(tempChannel);
+    // Move the user to their new channel. They may have left again by now: then nobody will ever leave the room, which is
+    // what it is deleted on.
+    try {
+      await member.voice.setChannel(tempChannel);
+    } catch (err) {
+      logger.info(`[TempChannels] Could not move the member into room ${tempChannel.id}: ${err.message}`);
+      await removeRoomIfEmpty(guild, tempChannel.id, 'The member had left before they could be moved in');
+      return;
+    }
+    await postRoomPanel(tempChannel);
 
     logger.info('[TempChannels] Created temp channel', {
       channelId: tempChannel.id,
@@ -265,97 +264,42 @@ async function createTempChannel(voiceState, config) {
   }
 }
 
-async function checkAndDeleteTempChannel(oldState) {
-  const channelId = oldState.channelId;
-  let channel = oldState.channel;
-  try {
-    // Check if this is a temp channel in the database
-    const [rows] = await pool.execute(
-      'SELECT * FROM temp_voice_channels WHERE channel_id = ?',
-      [channelId]
-    );
-
-    if (rows.length === 0) {
-      return; // Not a temp channel
-    }
-
-    // Not in the cache: either already deleted (another bot instance in this guild, or by hand) or just
-    // uncached. Ask Discord; if it is really gone, only the database row is left to clean up.
-    // Only Discord's "Unknown Channel" (10003) means gone: a rate limit or network error must not drop
-    // the record of a channel that still exists (it would then never be cleaned up).
-    if (!channel) channel = await oldState.guild?.channels.fetch(channelId).catch(e => (e.code === 10003 ? null : undefined));
-    if (channel === undefined) return;
-    if (!channel) {
-      await pool.execute('DELETE FROM temp_voice_channels WHERE channel_id = ?', [channelId]);
-      logger.info('[TempChannels] Temp channel already gone — removed its record', { channelId, guildId: oldState.guild?.id });
-      return;
-    }
-
-    // Check if channel is empty
-    if (channel.members.size === 0) {
-      // Delete from database
-      await pool.execute(
-        'DELETE FROM temp_voice_channels WHERE channel_id = ?',
-        [channel.id]
-      );
-
-      // Delete the channel
-      await channel.delete('Temporary channel empty');
-      void logFeatureEvent(() => (channel.guild), 'temp-channels.deleted', () => ({
-        title: '🗑️ Temp Channel Deleted',
-        fields: [
-          ['Channel', channel.name + ' (' + channel.id + ')'],
-          ['Owner', userLabel(rows[0].owner_id)],
-          ['Created', rows[0].created_at ? `<t:${Math.floor(new Date(rows[0].created_at).getTime() / 1000)}:R>` : null],
-          ['Why', 'Everyone left'],
-        ],
-      }));
-
-      logger.info('[TempChannels] Deleted empty temp channel', {
-        channelId: channel.id,
-        channelName: channel.name,
-        guildId: channel.guild.id
-      });
-    }
-  } catch (error) {
-    logger.error('[TempChannels] Error deleting temp channel', {
-      error: error.message,
-      stack: error.stack,
-      channelId,
-      guildId: oldState.guild?.id
-    });
-  }
-}
-
 async function logVoiceStateChanges(oldState, newState) {
   try {
+    // discord.js changes this object when the next update comes, and the first two cards wait to hear who did it.
+    const { guild, id, member, channel, serverMute, serverDeaf, selfMute, selfDeaf, streaming, selfVideo } = newState;
+    newState = { guild, id, member, channel, serverMute, serverDeaf, selfMute, selfDeaf, streaming, selfVideo };
     const changes = [];
 
     // Server mute changes — uses its own key, NOT voiceUpdate
     if (oldState.serverMute !== newState.serverMute) {
+      const by = await whoDid(newState.guild, asks.voiceState(newState.guild, newState.id, 'mute', newState.serverMute));
       const embed = new EmbedBuilder()
         .setColor(newState.serverMute ? 0xED4245 : 0x57F287)
         .setTitle(newState.serverMute ? '🔇 Server Muted' : '🔊 Server Unmuted')
         .setDescription(`${newState.member} was ${newState.serverMute ? 'server muted' : 'server unmuted'} in ${newState.channel}`)
         .addFields(
           { name: 'User', value: `${newState.member.user.tag} (${newState.member.id})`, inline: true },
-          { name: 'Channel', value: newState.channel.name, inline: true }
+          { name: 'Channel', value: nameOf(newState.channel), inline: true },
+          ...whoFields(by, { aboutId: newState.id })
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
       await sendLogEmbed(newState.guild, 'voiceServerMute', embed, newState.serverMute ? 'voiceServerMute.on' : 'voiceServerMute.off');
     }
 
     // Server deafen changes
     if (oldState.serverDeaf !== newState.serverDeaf) {
+      const by = await whoDid(newState.guild, asks.voiceState(newState.guild, newState.id, 'deaf', newState.serverDeaf));
       const embed = new EmbedBuilder()
         .setColor(newState.serverDeaf ? 0xED4245 : 0x57F287)
         .setTitle(newState.serverDeaf ? '🔇 Server Deafened' : '🔊 Server Undeafened')
         .setDescription(`${newState.member} was ${newState.serverDeaf ? 'server deafened' : 'server undeafened'} in ${newState.channel}`)
         .addFields(
           { name: 'User', value: `${newState.member.user.tag} (${newState.member.id})`, inline: true },
-          { name: 'Channel', value: newState.channel.name, inline: true }
+          { name: 'Channel', value: nameOf(newState.channel), inline: true },
+          ...whoFields(by, { aboutId: newState.id })
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
       await sendLogEmbed(newState.guild, 'voiceServerDeaf', embed, newState.serverDeaf ? 'voiceServerDeaf.on' : 'voiceServerDeaf.off');
     }
 
@@ -377,7 +321,7 @@ async function logVoiceStateChanges(oldState, newState) {
         .setDescription(`${newState.member} ${newState.streaming ? 'started' : 'stopped'} streaming in ${newState.channel}`)
         .addFields(
           { name: 'User', value: `${newState.member.user.tag} (${newState.member.id})`, inline: true },
-          { name: 'Channel', value: newState.channel.name, inline: true }
+          { name: 'Channel', value: nameOf(newState.channel), inline: true }
         )
         .setTimestamp();
       await sendLogEmbed(newState.guild, 'voiceStream', embed, newState.streaming ? 'voiceStream.start' : 'voiceStream.stop',
@@ -392,7 +336,7 @@ async function logVoiceStateChanges(oldState, newState) {
         .setDescription(`${newState.member} turned ${newState.selfVideo ? 'on' : 'off'} their camera in ${newState.channel}`)
         .addFields(
           { name: 'User', value: `${newState.member.user.tag} (${newState.member.id})`, inline: true },
-          { name: 'Channel', value: newState.channel.name, inline: true }
+          { name: 'Channel', value: nameOf(newState.channel), inline: true }
         )
         .setTimestamp();
       await sendLogEmbed(newState.guild, 'voiceVideo', embed, newState.selfVideo ? 'voiceVideo.on' : 'voiceVideo.off',
@@ -407,7 +351,7 @@ async function logVoiceStateChanges(oldState, newState) {
         .setDescription(`${newState.member} changed their voice state in ${newState.channel}`)
         .addFields(
           { name: 'User', value: `${newState.member.user.tag} (${newState.member.id})`, inline: true },
-          { name: 'Channel', value: newState.channel.name, inline: true },
+          { name: 'Channel', value: nameOf(newState.channel), inline: true },
           { name: 'Changes', value: changes.join('\n'), inline: false }
         )
         .setTimestamp();

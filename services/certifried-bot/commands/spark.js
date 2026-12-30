@@ -53,11 +53,12 @@ export async function sparkCommand(ctx) {
             return;
         }
 
-        // Calculate streak
+        // Calculate streak. The database hands a day over as a Date (midnight UTC), not as text.
+        const lastSpark = profile.last_spark ? new Date(profile.last_spark).toISOString().split('T')[0] : null;
         let newStreak = 1;
-        if (profile.last_spark === yesterday) {
+        if (lastSpark === yesterday) {
             newStreak = (profile.current_streak || 0) + 1;
-        } else if (profile.last_spark === today) {
+        } else if (lastSpark === today) {
             // Edge case: already claimed
             newStreak = profile.current_streak || 1;
         }

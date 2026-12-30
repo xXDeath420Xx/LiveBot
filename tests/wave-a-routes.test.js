@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createBasicsRouter } from '../dashboard/routes/studio-web-basics.js';
 import { createBotAccounts } from '../core/stream-bot/channel-basics/bot-accounts.js';
+import { upsert, OVERRIDE_DEFAULTS } from './fixtures/chat-bot-tables.js';
 
 /*
  * Studio Web wave A routes (dashboard/routes/studio-web-basics.js) against a fake stream bot and fake tables: no database, no chat,
@@ -31,25 +32,14 @@ function fakeDb() {
         if (/FROM tokes_channels WHERE platform = 'twitch' AND channel_id = \?/.test(sql)) return [channels.filter((c) => c.platform === 'twitch' && c.channel_id === String(p[0]))];
         if (/FROM tokes_channels WHERE platform = 'kick' AND channel_id = \?/.test(sql)) return [[]];
         if (/FROM tokes_channels WHERE platform = \? AND channel_id = \?/.test(sql)) return [channels.filter((c) => c.platform === p[0] && c.channel_id === String(p[1]))];
-        if (/SELECT features_enabled(, command_prefix)? FROM tokes_channels WHERE id = \?/.test(sql)) return [channels.filter((c) => c.id === Number(p[0]))];
+        if (/SELECT features_enabled(, \w+)* FROM tokes_channels WHERE id = \?/.test(sql)) return [channels.filter((c) => c.id === Number(p[0]))];
         if (/^SELECT \* FROM tokes_channel_commands WHERE channel_id = \?/.test(sql)) return [overrides.filter((o) => o.channel_id === Number(p[0]))];
         if (/FROM tokes_global_command_config WHERE is_enabled = 1/.test(sql)) return [globals];
         if (/FROM tokes_global_command_config WHERE command_key = \? AND command_key <> \?/.test(sql)) return [globals.filter((g) => g.command_key === p[0] && g.command_key !== p[1])];
         if (/FROM tokes_custom_commands WHERE channel_id = \? AND command_name = \?/.test(sql)) return [custom.filter((c) => c.channel_id === p[0] && c.command_name === p[1])];
         if (/FROM tokes_custom_commands WHERE channel_id = \? AND is_enabled = 1/.test(sql)) return [custom.filter((c) => c.channel_id === Number(p[0]))];
         if (/FROM tokes_channel_commands WHERE channel_id = \? AND custom_name = \?/.test(sql)) return [overrides.filter((o) => o.channel_id === p[0] && o.custom_name === p[1] && o.command_key !== p[2])];
-        if (/^INSERT INTO tokes_channel_commands \(channel_id, command_key, custom_name/.test(sql)) {
-            const [channel_id, command_key, custom_name, is_enabled, custom_aliases, custom_response, cooldown_override, mod_only] = p;
-            const o = overrides.find((x) => x.channel_id === channel_id && x.command_key === command_key);
-            const v = { channel_id, command_key, custom_name, is_enabled, custom_aliases, custom_response, cooldown_override, mod_only };
-            if (o) Object.assign(o, v); else overrides.push(v);
-            return [{ affectedRows: 1 }];
-        }
-        if (/^INSERT INTO tokes_channel_commands \(channel_id, command_key, is_enabled\)/.test(sql)) {
-            const o = overrides.find((x) => x.channel_id === p[0] && x.command_key === p[1]);
-            if (o) o.is_enabled = 1; else overrides.push({ channel_id: p[0], command_key: p[1], is_enabled: 1, custom_name: null, custom_aliases: null, mod_only: 0, cooldown_override: null });
-            return [{ affectedRows: 1 }];
-        }
+        if (/^INSERT INTO tokes_channel_commands/.test(sql)) return upsert(overrides, sql, p, { keys: ['channel_id', 'command_key'], defaults: OVERRIDE_DEFAULTS });
         if (/^UPDATE tokes_channels SET features_enabled = JSON_SET\(COALESCE\(features_enabled, '\{\}'\), '\$\.commands'/.test(sql)) {
             const c = channels.find((x) => x.id === p[0]); const f = JSON.parse(c.features_enabled); f.commands = true; c.features_enabled = JSON.stringify(f); return [{ affectedRows: 1 }];
         }
@@ -111,14 +101,16 @@ test('every API route needs a session; the pages send a signed-out visitor to si
     const { a } = app({ user: null });
     for (const [m, u] of [['GET', '/stream/bot/api/basics/commands'], ['PUT', '/stream/bot/api/basics/commands/twitch/900000001/uptime'], ['POST', '/stream/bot/api/basics/commands/twitch/900000001/starter'],
         ['PUT', '/stream/bot/api/basics/public-page'], ['GET', '/stream/bot/api/basics/shoutouts'], ['PUT', '/stream/bot/api/basics/shoutouts'], ['GET', '/stream/bot/api/basics/bots'],
-        ['POST', '/stream/bot/api/basics/bots/twitch/unlink'], ['GET', '/stream/bot/api/basics/ads'], ['PUT', '/stream/bot/api/basics/ads'], ['GET', '/stream/bot/api/basics/first-wave'],
+        ['POST', '/stream/bot/api/basics/bots/twitch/unlink'], ['POST', '/stream/bot/api/basics/bots/kick/self'], ['GET', '/stream/bot/api/basics/ads'], ['PUT', '/stream/bot/api/basics/ads'], ['GET', '/stream/bot/api/basics/first-wave'],
         ['PUT', '/stream/bot/api/basics/first-wave'], ['GET', '/stream/bot/api/basics/social'], ['PUT', '/stream/bot/api/basics/social'], ['GET', '/stream/bot/api/basics/channel'],
         ['PUT', '/stream/bot/api/basics/tags'], ['POST', '/stream/bot/api/basics/schedule'], ['PATCH', '/stream/bot/api/basics/schedule/abc'], ['DELETE', '/stream/bot/api/basics/schedule/abc'],
         ['PUT', '/stream/bot/api/basics/schedule-break'], ['GET', '/stream/bot/api/basics/timers'], ['POST', '/stream/bot/api/basics/timer-groups'], ['PUT', '/stream/bot/api/basics/timer-groups/1'],
         ['DELETE', '/stream/bot/api/basics/timer-groups/1']]) {
         assert.equal((await req(a, m, u, ['GET', 'DELETE'].includes(m) ? undefined : {})).status, 401, `${m} ${u}`);
     }
-    for (const p of ['commands', 'channel', 'timers']) {
+    const old = await req(a, 'GET', '/studio/web/timers');
+    assert.deepEqual([old.status, old.headers.location], [302, '/stream/bot/timers#groups'], 'the timer groups moved to the Timers page, which asks for the sign-in itself');
+    for (const p of ['commands', 'channel']) {
         const r = await req(a, 'GET', `/studio/web/${p}`);
         assert.equal(r.status, 302);
         assert.equal(r.headers.location, `/auth/discord?returnTo=${encodeURIComponent(`/studio/web/${p}`)}`);
@@ -179,7 +171,8 @@ test('the public page: no sign-in needed, only while on, the commands that answe
     assert.ok(!r.text.includes('!modstuff') && !r.text.includes('!so<'), 'mods-only commands are left out');
     assert.ok(!r.text.includes('!cfx'), 'the closed game');
     assert.ok(!r.text.includes(key), 'the key is not printed in the page');
-    assert.ok(r.text.includes('/js/studio-web/public-page.js'), 'its own script is a file');
+    const card = JSON.parse(r.text.match(/<script id="discord:component-embed" type="application\/json">([^<]*)<\/script>/)[1]);
+    assert.match(card.component.components[0].content, /^## Maple Hollow\nCosy farming most evenings$/, 'the preview in Discord says what the page says');
     // switched off again: gone
     await req(owner.a, 'PUT', '/stream/bot/api/basics/public-page', { public: false });
     db.profileRows[0].settings = JSON.stringify(fake.profile.settings);
@@ -219,7 +212,7 @@ test('a scope the grant lacks: reads say so per feature; saves that need it are 
 test('the pages render in Dark, Light and Sand, link their scripts, and the nav reaches them', async () => {
     for (const theme of ['dark', 'light', 'sand']) {
         const { a } = app({ theme });
-        for (const p of ['commands', 'channel', 'timers']) {
+        for (const p of ['commands', 'channel']) {
             const r = await req(a, 'GET', `/studio/web/${p}`);
             assert.equal(r.status, 200, `${p} ${theme}: ${r.text.slice(0, 200)}`);
             assert.ok(r.text.includes(`data-theme="${theme}"`));

@@ -17,13 +17,14 @@
 import { stripSecrets } from './secrets.js';
 import { translateFirebot, slugKey } from './variables.js';
 import { firebotHue, firebotHueScene, firebotElgato } from './lights.js';
+import { urlProblem } from '../safe-fill.js';
 
 const ROLE = Object.freeze({ broadcaster: 'broadcaster', streamer: 'broadcaster', mod: 'moderator', moderator: 'moderator', vip: 'vip', sub: 'subscriber', subscriber: 'subscriber' });
 
 /** Firebot event (source:event) → stream bot trigger type. */
 export const FIREBOT_EVENTS = Object.freeze({
-    'twitch:follow': 'follow', 'twitch:sub': 'sub', 'twitch:prime-sub-upgraded': 'sub', 'twitch:gift-sub-upgraded': 'sub',
-    'twitch:subs-gifted': 'gift_sub', 'twitch:community-subs-gifted': 'gift_sub', 'twitch:cheer': 'cheer', 'twitch:bits-badge-unlocked': null,
+    'twitch:follow': 'follow', 'twitch:sub': 'sub', 'twitch:prime-sub-upgraded': 'sub.upgrade', 'twitch:gift-sub-upgraded': 'sub.upgrade',
+    'twitch:subs-gifted': 'gift_sub', 'twitch:community-subs-gifted': 'gift_sub', 'twitch:cheer': 'cheer', 'twitch:bits-badge-unlocked': 'bits.badge',
     'twitch:raid': 'raid', 'twitch:channel-reward-redemption': 'redemption', 'twitch:stream-online': 'stream.online',
     'twitch:stream-offline': 'stream.offline', 'twitch:chat-message': 'chat', 'twitch:hype-train-start': 'hype_train.begin',
     'twitch:hype-train-level-up': 'hype_train.progress', 'twitch:hype-train-end': 'hype_train.end', 'twitch:channel-poll-begin': 'poll.begin',
@@ -36,10 +37,14 @@ export const FIREBOT_EVENTS = Object.freeze({
     // Phase 4 triggers (design doc §7.5)
     'firebot:firebot-started': 'studio.connected', 'twitch:power-up-redemption': 'bits.used', 'twitch:bits-powerup-message-effect': 'bits.used',
     'twitch:bits-powerup-celebration': 'bits.used', 'twitch:bits-powerup-gigantified-emote': 'bits.used',
-});
-const EVENT_GAP = Object.freeze({
-    'twitch:viewer-arrived': 'trigger.viewer_arrived', 'twitch:first-time-chat': 'trigger.first_words',
-    'twitch:whisper': 'chat.whisper',
+    // Triggers of core/stream-bot/control and extras (ids: Firebot's src/backend/streaming-platforms/twitch/events)
+    'twitch:viewer-arrived': 'chat.arrived', 'twitch:first-time-chat': 'chat.first_words', 'twitch:whisper': 'whisper', 'twitch:announcement': 'chat.announcement',
+    'twitch:banned': 'mod.ban', 'twitch:unbanned': 'mod.unban', 'twitch:timeout': 'mod.timeout', 'twitch:chat-cleared': 'mod.clear', 'twitch:chat-message-deleted': 'mod.delete',
+    'twitch:raid-sent-off': 'raid.sent', 'twitch:outgoing-raid-canceled': 'raid.cancelled', 'twitch:shoutout-sent': 'shoutout.sent', 'twitch:shoutout-received': 'shoutout.received',
+    'twitch:channel-goal-begin': 'goal.begin', 'twitch:channel-goal-progress': 'goal.progress', 'twitch:channel-goal-end': 'goal.end',
+    'twitch:charity-campaign-start': 'charity.start', 'twitch:charity-donation': 'charity', 'twitch:charity-campaign-progress': 'charity.progress', 'twitch:charity-campaign-end': 'charity.stop',
+    'twitch:shared-chat-started': 'shared_chat.begin', 'twitch:shared-chat-updated': 'shared_chat.update', 'twitch:shared-chat-ended': 'shared_chat.end',
+    'twitch:title-changed': 'stream.updated', 'twitch:category-changed': 'stream.updated', 'twitch:watch-streak': 'watch_streak',
 });
 const TIP_PLATFORM = { 'streamelements:donation': 'streamelements', 'streamlabs:donation': 'streamlabs' };
 
@@ -86,7 +91,7 @@ export function convertEffects(effects, ctx, depth = 0) {
         out.notes.push(...r.changes);
         return r.text;
     };
-    const gap = (key, type) => out.gaps.push({ gap: key, detail: `Firebot effect ${type}` });
+    const gap = (key, type) => out.gaps.push({ gap: key, detail: `Firebot effect ${type}`, what: type.replace(/^firebot:/, '').replace(/[-_:]+/g, ' ').replace(/^./, (c) => c.toUpperCase()) });
     for (const e of list(effects)) {
         if (!e || typeof e !== 'object') continue;
         const type = String(e.type || '');
@@ -94,7 +99,12 @@ export function convertEffects(effects, ctx, depth = 0) {
         switch (type) {
             case 'firebot:chat': {
                 const msg = str(e.message, 2000);
-                if (e.whisper) { gap('chat.whisper', type); break; }
+                if (e.whisper) {
+                    const text = tr(msg);
+                    const to = tr(str(e.whisper, 200)).trim();
+                    if (text.trim()) out.actions.push({ type: 'chat.whisper', to: to === '{user.name}' ? '' : to, message: text });
+                    break;
+                }
                 if (/^\s*\/clear\b/i.test(msg)) { out.actions.push({ type: 'chat.clear' }); out.notes.push('"/clear" in chat became the Clear chat step'); break; }
                 if (/^\s*\/(ban|timeout|unban|untimeout|mod|vip|unvip|slow|followers|subscribers|emoteonly|uniquechat|shoutout|raid|commercial|marker|announce\w*)\b/i.test(msg)) { gap('chat.slash', type); break; }
                 const text = tr(msg.replace(/^\s*\/me\s+/i, ''));
@@ -153,7 +163,15 @@ export function convertEffects(effects, ctx, depth = 0) {
             }
             case 'firebot:sequentialeffect': gap('flow.sequential', type); break;
             case 'firebot:conditional-effects': gap('flow.conditional', type); break;
-            case 'firebot:run-effect-list': gap('flow.conditional', type); break;
+            case 'firebot:run-effect-list': {
+                // A list written in the effect itself runs right here; a preset list is a list of its own in Firebot.
+                const own = String(e.listType || '') === 'preset' ? [] : list(e.effectList?.list ?? e.effectList);
+                if (!own.length || depth >= 3) { gap('flow.list', type); break; }
+                const inner = convertEffects(own, ctx, depth + 1);
+                merge(out, inner);
+                out.actions.push(...inner.actions);
+                break;
+            }
             case 'firebot:playsound': {
                 const file = str(e.filepath || e.file || '', 500);
                 const url = str(e.url || '', 500);
@@ -239,8 +257,25 @@ export function convertEffects(effects, ctx, depth = 0) {
             }
             case 'firebot:delete-chat-message': out.actions.push({ type: 'chat.delete' }); break;
             case 'firebot:clear-chat': out.actions.push({ type: 'chat.clear' }); break;
-            case 'firebot:modban': case 'firebot:modTimeout': case 'firebot:modpurge': gap('mod.timeout', type); break;
-            case 'firebot:tts': case 'firebot:ttsv2': gap('tts.speak', type); break;
+            case 'firebot:modban': case 'firebot:modTimeout': case 'firebot:modpurge': case 'firebot:modmod': {
+                const viewer = tr(str(e.username, 200)).trim();
+                if (!viewer) { gap('mod.timeout', `${type} (nobody is named)`); break; }
+                const who = { platform: ctx.timer ? 'twitch' : 'event', ...(viewer === '{user.name}' ? { who: 'event', viewer: '' } : { who: 'named', viewer }) };
+                const reason = { reason: tr(str(e.reason, 500)) };
+                const undo = /^un/i.test(String(e.action || ''));
+                if (type === 'firebot:modTimeout') out.actions.push({ type: 'mod.timeout', ...who, seconds: Math.min(1209600, Math.max(1, Math.round(num(e.time, 600)))), ...reason });
+                else if (type === 'firebot:modpurge') out.actions.push({ type: 'mod.purge', ...who });
+                else if (type === 'firebot:modmod') out.actions.push({ type: 'mod.moderator', ...who, change: undo ? 'remove' : 'add' });
+                else out.actions.push(undo ? { type: 'mod.unban', ...who } : { type: 'mod.ban', ...who, ...reason });
+                break;
+            }
+            case 'firebot:text-to-speech': {
+                const text = tr(str(e.text, 500)).trim();
+                if (!text) { gap('tts.speak', type); break; }
+                out.actions.push({ type: 'tts.say', text, voice: '', dropCommand: 'yes' });
+                out.notes.push('Firebot spoke this with a voice of your PC; here it is the default voice (pick one in the step)');
+                break;
+            }
             case 'firebot:currency': {
                 // Viewers and points (H-747, design §11): a change for one viewer becomes Give / Take / Set points.
                 const act = String(e.action || '').toLowerCase();
@@ -323,7 +358,7 @@ export function convertEffects(effects, ctx, depth = 0) {
             case 'firebot:obs-set-browser-source-url': {
                 const source = str(e.browserSourceName || e.sourceName || '', 200);
                 const url = tr(str(e.url, 2000));
-                if (source && url) out.actions.push({ type: 'obs.browser_url', source, url });
+                if (source && url) { if (urlProblem(url)) gap('obs.browser_url', type); else out.actions.push({ type: 'obs.browser_url', source, url }); }
                 break;
             }
             case 'firebot:obs-start-stream': out.actions.push({ type: 'obs.stream', state: 'start' }); break;
@@ -335,8 +370,9 @@ export function convertEffects(effects, ctx, depth = 0) {
             case 'firebot:obs-stop-virtual-cam': out.actions.push({ type: 'obs.virtualcam', state: 'stop' }); break;
             case 'firebot:obs-transform-source': gap('obs.transform', type); break;
             case 'firebot:obs-control-media': gap('obs.media', type); break;
-            case 'firebot:run-custom-script': case 'firebot:run-program': case 'firebot:run-javascript': gap('code', type); break;
-            default: gap('unknown.effect', type || 'without a type');
+            case 'firebot:run-program': gap('program.run', type); break;
+            case 'firebot:run-custom-script': case 'firebot:run-javascript': gap('code', type); break;
+            default: gap(/text-to-speech|tts/i.test(type) ? 'tts.speak' : 'unknown.effect', type || 'without a type');
         }
     }
     return out;
@@ -494,7 +530,6 @@ export function parseFirebot({ files = null, setup = null, quotes = null, wantVi
         const r = restrictionRoles(c.restrictionData);
         const gaps = [...conv.gaps, ...r.gaps];
         if (list(c.subCommands).length) gaps.push({ gap: 'command.subcommands', detail: `${list(c.subCommands).length} sub-commands` });
-        if (c.triggerIsRegex || c.scanWholeMessage) gaps.push({ gap: 'command.regex_trigger', detail: 'Firebot command triggered by a pattern' });
         if (!r.roles.length && conv.actions.some((x) => x.type === 'chat.clear')) conv.notes.push('Anyone in chat could run this in Firebot, and here it really clears your Twitch chat: check it before turning it on (add a role condition)');
         bundle.commands.push({
             sourceId: String(c.id || c.trigger), name: str(c.trigger, 100), triggers: [str(c.trigger, 100), ...list(c.aliases).map((a) => str(a, 100))].filter(Boolean),
@@ -523,7 +558,7 @@ export function parseFirebot({ files = null, setup = null, quotes = null, wantVi
         const enabled = e.active !== false && (group ? group.active !== false : true);
         const type = FIREBOT_EVENTS[id];
         if (!type) {
-            bundle.dropped.push({ category: 'automations', name, reason: `The Firebot event ${id} has no CertiFried trigger`, gap: EVENT_GAP[id] || 'trigger.other', detail: id });
+            bundle.dropped.push({ category: 'automations', name, reason: `The Firebot event ${id} has no CertiFried trigger`, gap: 'trigger.other', detail: id });
             continue;
         }
         const conv = convertEffects(effectList(e.effects), ctx);
@@ -559,7 +594,7 @@ export function parseFirebot({ files = null, setup = null, quotes = null, wantVi
             const rid = str(td.id || r.id, 64);
             bundle.automations.push({
                 sourceId: `reward:${r.id}`, kind: 'reward', name: `Reward: ${str(td.title, 80)}`, enabled: td.isEnabled !== false,
-                trigger: { type: 'redemption', config: { platforms: ['twitch'] }, conditions: [{ type: 'metadata', path: 'rewardId', op: 'eq', value: rid }] },
+                trigger: { type: 'redemption', config: { platforms: ['twitch'], reward: { id: rid, title: str(td.title, 100) } }, conditions: [] },
                 actions: conv.actions, gaps: conv.gaps, notes: conv.notes, vars: [...new Set(conv.vars)], rewardId: rid, rewardTitle: str(td.title, 100),
             });
             bundle.media.push(...conv.media.map((m) => ({ ...m, usedBy: `reward ${td.title}` })));
@@ -710,6 +745,8 @@ function eventTrigger(type, id, filterData) {
             'twitch:bits-powerup-gigantified-emote': 'gigantify_an_emote' }[id] || 'power_up';
     }
     if (type === 'studio.connected') notes.push('Firebot started → CertiFried Studio connected');
+    if (type === 'sub.upgrade') trigger.conditions.push({ type: 'metadata', path: 'from', op: 'eq', value: id === 'twitch:prime-sub-upgraded' ? 'prime' : 'gift' });
+    if (type === 'stream.updated') trigger.config.what = id === 'twitch:title-changed' ? 'title' : 'category';
     let filters = list(filterData?.filters);
     // Firebot filter modes: "exclusive" = all filters must pass (the default), "inclusive" = any one is enough.
     if (filters.length > 1 && String(filterData?.mode) === 'inclusive') {

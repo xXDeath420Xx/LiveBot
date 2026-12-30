@@ -3,8 +3,9 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { isSuperAdmin } from '../../utils/constants.js';
 import { liveConfigAccess } from '../../core/protection-exempt.js';
+import { botInvite } from '../../core/bot-permissions.js';
 import { pendingReason, sendReconnecting } from '../services/bot-readiness.js';
-import { liveGuildAccess } from '../services/guild-access.js';
+import { liveGuildAccess, onlyLooks, NOT_ASKED } from '../services/guild-access.js';
 
 /** The bot's Guild for this id, from whichever bot is in it. */
 function botGuild(req, guildId) {
@@ -118,7 +119,7 @@ export function checkGuildAdmin(req, res, next) {
                 const pending = botPending(req);
                 if (pending) return sendReconnecting(req, res, pending, 'The bot is not in this server.');
                 const botClientId = process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID;
-                return res.redirect(`https://discord.com/oauth2/authorize?client_id=${botClientId}&permissions=1643797540086&scope=bot+applications.commands&guild_id=${req.params.guildId}&disable_guild_select=true`);
+                return res.redirect(botInvite(botClientId, { guildId: req.params.guildId }));
             }
 
             req.guildObject = guildObject;
@@ -157,7 +158,7 @@ export function checkGuildAdmin(req, res, next) {
             const pending = botPending(req);
             if (pending) return sendReconnecting(req, res, pending, 'The bot is not in this server.');
             const botClientId = process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID;
-            return res.redirect(`https://discord.com/oauth2/authorize?client_id=${botClientId}&permissions=1643797540086&scope=bot+applications.commands&guild_id=${req.params.guildId}&disable_guild_select=true`);
+            return res.redirect(botInvite(botClientId, { guildId: req.params.guildId }));
         }
 
         // The bitfield above is from login: confirm live (5-minute cache) that they still manage this server.
@@ -165,7 +166,10 @@ export function checkGuildAdmin(req, res, next) {
             if (live.ok === false) {
                 return res.status(403).render('error', { user: req.user, error: 'You no longer have permission to manage this server.' });
             }
-            if (live.ok === null) logger.warn(`[checkGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+            if (live.ok === null) {
+                logger.warn(`[checkGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+                if (!onlyLooks(req)) return res.status(503).render('error', { user: req.user, error: NOT_ASKED });
+            }
             req.guildObject = guildObject;
             return next();
         }).catch(e => {
@@ -301,7 +305,10 @@ export function apiCheckGuildAdmin(req, res, next) {
         // The bitfield above is from login: confirm live (5-minute cache) that they still manage this server.
         return liveGuildAccess(guildObject, req.user.id).then(live => {
             if (live.ok === false) return res.status(403).json({ error: 'Insufficient permissions' });
-            if (live.ok === null) logger.warn(`[apiCheckGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+            if (live.ok === null) {
+                logger.warn(`[apiCheckGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+                if (!onlyLooks(req)) return res.status(503).json({ error: NOT_ASKED });
+            }
             req.guildObject = guildObject;
             return next();
         }).catch(e => {

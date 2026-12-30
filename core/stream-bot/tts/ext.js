@@ -11,8 +11,8 @@
  *                                      shared their identity, or the broadcaster on their own channel)
  *   extOrigin(origin, clientId) → boolean    only https://<clientId>.ext-twitch.tv may call (CORS)
  *
- * The panel UI is built only with `node frontend/greenhouse/build.mjs --panel --with-tts` (off by default), so the panel
- * version under Twitch review is unchanged; see wave-f-report.md for what the owner submits later.
+ * The panel side is frontend/greenhouse/src/tts-panel.js, in the extension from version 1.1.0 on. The streamer switches it on in the
+ * extension's config view on Twitch (dashboard/routes/studio-web-ext-setup.js) or on Studio Web, Text to speech.
  */
 import { createTwitchExtVerifier } from '../../../services/cfx/integrations/twitch-ext.js';
 

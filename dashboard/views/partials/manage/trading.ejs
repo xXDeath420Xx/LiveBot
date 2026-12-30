@@ -20,9 +20,9 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-exchange-alt"></i>
-                <span>Trading</span>
+                <h1><%= locals.pageTitle || 'Trading' %></h1>
             </div>
-            <div class="page-section-subtitle">Offers made with <code>/economy trade offer</code> and card swaps from <code>/games trade</code>.</div>
+            <div class="page-section-subtitle">Offers made with <code>/economy trade offer</code> and card swaps from <code>/fun games trade</code>.</div>
         </div>
     </div>
 
@@ -109,11 +109,11 @@
                                     <% } %>
                                     </div>
                                 </td>
-                                <td data-label="Created" class="cf-cell-muted"><%= new Date(trade.created_at).toLocaleString() %></td>
+                                <td data-label="Created" class="cf-cell-muted"><%- cfTime(trade.created_at) %></td>
                                 <td class="cf-cell-end">
                                     <form action="/manage/<%= guild.id %>/trading/cancel" method="POST">
                                         <input type="hidden" name="trade_id" value="<%= trade.trade_id %>">
-                                        <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Cancel this trade?')">Cancel trade</button>
+                                        <button type="submit" class="btn btn-sm btn-danger" data-ask="Cancel this trade?" data-ask-go="Cancel the trade" data-ask-keep="Keep it open">Cancel trade</button>
                                     </form>
                                 </td>
                             </tr>
@@ -191,7 +191,7 @@
                                     </div>
                                 </td>
                                 <td data-label="Status"><span class="cf-pill <%= tdHistoryTone[trade.status] || '' %>"><%= tdCap(trade.status) %></span></td>
-                                <td data-label="Finished" class="cf-cell-muted"><%= new Date(trade.completed_at || trade.updated_at || trade.created_at).toLocaleString() %></td>
+                                <td data-label="Finished" class="cf-cell-muted"><%- cfTime(trade.completed_at || trade.updated_at || trade.created_at) %></td>
                             </tr>
                         <% }); %>
                     </tbody>
@@ -204,7 +204,9 @@
         </div>
     </section>
 
-    <%- include('_game-commands', { gkCommands: [{ cmd: 'economy', groups: ['trade'] }], gkCmdNote: 'Card swaps use /games trade, part of the card collection game.' }) %>
+    <%- include('_scam-reports') %>
+
+    <%- include('_game-commands', { gkCommands: [{ cmd: 'economy', groups: ['trade'] }], gkCmdNote: 'Card swaps use /fun games trade, part of the card collection game.' }) %>
 </div>
 <script>
 (function () {

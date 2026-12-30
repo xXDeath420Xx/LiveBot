@@ -10,7 +10,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-clock"></i>
-                <span>Activity audit</span>
+                <h1><%= locals.pageTitle || 'Activity audit' %></h1>
             </div>
             <div class="page-section-subtitle">
                 A member who joins voice every night but never types still counts as active.
@@ -96,12 +96,12 @@
                     <tr>
                         <th data-sort="rank" class="aa-num">#</th>
                         <th data-sort="displayName">Member</th>
-                        <th data-sort="messages" class="aa-num aa-sortable">Messages</th>
-                        <th data-sort="channelsPosted" class="aa-num aa-sortable">Channels</th>
-                        <th data-sort="voiceSeconds" class="aa-num aa-sortable">Voice</th>
-                        <th data-sort="voiceSessions" class="aa-num aa-sortable">Sessions</th>
-                        <th data-sort="daysSinceActive" class="aa-num aa-sortable">Last active</th>
-                        <th data-sort="joinedGuildAt" class="aa-sortable">Joined</th>
+                        <th data-sort="messages" class="aa-num aa-sortable" aria-sort="none"><button type="button" class="aa-sort">Messages</button></th>
+                        <th data-sort="channelsPosted" class="aa-num aa-sortable" aria-sort="none"><button type="button" class="aa-sort">Channels</button></th>
+                        <th data-sort="voiceSeconds" class="aa-num aa-sortable" aria-sort="none"><button type="button" class="aa-sort">Voice</button></th>
+                        <th data-sort="voiceSessions" class="aa-num aa-sortable" aria-sort="none"><button type="button" class="aa-sort">Sessions</button></th>
+                        <th data-sort="daysSinceActive" class="aa-num aa-sortable" aria-sort="none"><button type="button" class="aa-sort">Last active</button></th>
+                        <th data-sort="joinedGuildAt" class="aa-sortable" aria-sort="none"><button type="button" class="aa-sort">Joined</button></th>
                         <th>Flags</th>
                     </tr>
                 </thead>
@@ -252,6 +252,8 @@
     .aa-table th, .aa-table td { text-align: left; white-space: nowrap; }
     .aa-table thead th { position: sticky; top: 0; z-index: 2; }
     .aa-table th.aa-sortable { cursor: pointer; user-select: none; }
+    .aa-table .aa-sort { all: unset; cursor: pointer; }
+    .aa-table .aa-sort:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 3px; border-radius: var(--cf-radius-sm); }
     .aa-table th.sorted::after { content: '\25BE'; margin-left: 5px; }
     .aa-table th.sorted.asc::after { content: '\25B4'; }
     .aa-num { text-align: right !important; font-variant-numeric: tabular-nums; }
@@ -455,6 +457,7 @@
         el.table.querySelectorAll('th[data-sort]').forEach(th => {
             th.classList.toggle('sorted', th.dataset.sort === sortKey);
             th.classList.toggle('asc', th.dataset.sort === sortKey && sortDir === 1);
+            if (th.classList.contains('aa-sortable')) th.setAttribute('aria-sort', th.dataset.sort !== sortKey ? 'none' : sortDir === 1 ? 'ascending' : 'descending');
         });
     }
 

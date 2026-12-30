@@ -21,7 +21,11 @@
  */
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import logger from '../../utils/logger.js';
-import { applyStyle, toPlain } from '../../utils/channel-name-style.js';
+import { ALPHABET_NAMES, applyStyle, toPlain } from '../../utils/channel-name-style.js';
+import { visibleChannels } from '../../core/hidden-channels.js';
+import { everyone, holdersOf } from '../../core/all-members.js';
+import { actorIn, refuseAction } from '../../core/staff-rights.js';
+import { modalForm, fieldText } from '../../core/modal-form.js';
 
 const OPERATOR = '365905620060340224';     // gets told when something isn't supported yet
 const bare = (n) => toPlain(n).replace(/^[^A-Za-z0-9]+/, '').replace(/[^A-Za-z0-9 ]+$/, '').trim();
@@ -37,11 +41,11 @@ export function styledChannelName(plain, category) {
     return `༺${orn}${body}${orn}༻`;
 }
 
-const pending = new Map();                  // token -> {kind, payload, expires}
+const pending = new Map();                  // token -> {kind, payload, by, guildId, expires}
 const TTL = 10 * 60 * 1000;
-function stash(kind, payload) {
+function stash(interaction, kind, payload) {
     const token = Math.random().toString(36).slice(2, 10);
-    pending.set(token, { kind, payload, expires: Date.now() + TTL });
+    pending.set(token, { kind, payload, by: interaction.user.id, guildId: interaction.guildId, expires: Date.now() + TTL });
     for (const [k, v] of pending) if (v.expires < Date.now()) pending.delete(k);
     return token;
 }
@@ -49,6 +53,18 @@ function stash(kind, payload) {
 function mayBuild(member) {
     return member.permissions.has(PermissionFlagsBits.ManageGuild)
         || member.permissions.has(PermissionFlagsBits.Administrator);
+}
+const actorOf = (interaction) => actorIn(interaction.guild, interaction.user.id, { member: interaction.member });
+
+/**
+ * Answers, and returns true, when this person may not use the panel or may not do this in Discord themselves. Asked at every step:
+ * a form and a confirm button come back later, and can be sent by somebody who never saw the panel.
+ * @param {'channel'|'role'|null} what
+ */
+async function refused(interaction, what = null) {
+    const why = mayBuild(interaction.member) ? (what && refuseAction(await actorOf(interaction), what)) : 'Staff only.';
+    if (why) await interaction.reply({ content: why, ephemeral: true });
+    return Boolean(why);
 }
 
 /** The panel itself. */
@@ -93,8 +109,8 @@ export function buildPanelMessage() {
 
 // ── add a channel ──────────────────────────────────────────────────────────
 export async function handleAddChannel(interaction) {
-    if (!mayBuild(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
-    const cats = interaction.guild.channels.cache.filter((c) => c.type === 4)
+    if (await refused(interaction, 'channel')) return;
+    const cats = visibleChannels(interaction.guild).filter((c) => c.type === 4)
         .sort((a, b) => a.position - b.position).first(25);
     return interaction.reply({
         ephemeral: true,
@@ -107,31 +123,29 @@ export async function handleAddChannel(interaction) {
 }
 
 export async function handleAddChannelCategory(interaction) {
+    if (await refused(interaction, 'channel')) return;
     const categoryId = interaction.values[0];
-    return interaction.showModal({
-        custom_id: `build_add_channel_modal:${categoryId}`,
-        title: 'New channel',
-        components: [
-            { type: 1, components: [{ type: 4, custom_id: 'name', style: 1, required: true, max_length: 40,
-                label: 'Channel name', placeholder: 'Movie Night' }] },
-            { type: 1, components: [{ type: 4, custom_id: 'topic', style: 2, required: false, max_length: 400,
-                label: 'What is it for? (shown at the top)', placeholder: 'What everyone is watching this week.' }] },
-            { type: 1, components: [{ type: 4, custom_id: 'kind', style: 1, required: false, max_length: 6,
-                label: 'text or voice', placeholder: 'text' }] },
-        ],
-    });
+    return interaction.showModal(modalForm(`build_add_channel_modal:${categoryId}`, 'New channel', [
+        { id: 'name', label: 'Channel name', placeholder: 'Movie Night', max: 40 },
+        { id: 'topic', label: 'What is it for?', help: 'Shown at the top of the channel.', type: 'paragraph', required: false,
+            placeholder: 'What everyone is watching this week.', max: 400 },
+        { id: 'kind', label: 'Kind of channel', type: 'radio', options: [{ label: 'Text', value: 'text' }, { label: 'Voice', value: 'voice' }],
+            value: 'text' },
+    ]));
 }
 
 export async function handleAddChannelModal(interaction) {
+    if (await refused(interaction, 'channel')) return;
     const categoryId = interaction.customId.split(':')[1];
     const category = interaction.guild.channels.cache.get(categoryId);
+    if (category?.type !== 4) return interaction.reply({ content: 'That section is gone. Start again.', ephemeral: true });
     const plain = interaction.fields.getTextInputValue('name').trim();
     const topic = (interaction.fields.getTextInputValue('topic') || '').trim();
-    const voice = /voice/i.test(interaction.fields.getTextInputValue('kind') || '');
+    const voice = /voice/i.test(fieldText(interaction, 'kind') || '');
     const styled = styledChannelName(plain, category);
 
-    const clash = interaction.guild.channels.cache.find((c) => bare(c.name).toLowerCase() === plain.toLowerCase().replace(/\s+/g, '-'));
-    const token = stash('channel', { categoryId, styled, topic, voice });
+    const clash = visibleChannels(interaction.guild).find((c) => bare(c.name).toLowerCase() === plain.toLowerCase().replace(/\s+/g, '-'));
+    const token = stash(interaction, 'channel', { categoryId, styled, topic, voice });
     const embed = new EmbedBuilder()
         .setTitle('This is what will happen')
         .setColor(0xE8A33D)
@@ -153,25 +167,24 @@ export async function handleAddChannelModal(interaction) {
 
 // ── add a role ─────────────────────────────────────────────────────────────
 export async function handleAddRole(interaction) {
-    if (!mayBuild(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
-    return interaction.showModal({
-        custom_id: 'build_add_role_modal',
-        title: 'New role',
-        components: [
-            { type: 1, components: [{ type: 4, custom_id: 'name', style: 1, required: true, max_length: 40,
-                label: 'Role name', placeholder: 'Movie Club' }] },
-            { type: 1, components: [{ type: 4, custom_id: 'colour', style: 1, required: false, max_length: 20,
-                label: 'Colour (hex or name, blank for none)', placeholder: '#C7A5E8' }] },
-            { type: 1, components: [{ type: 4, custom_id: 'band', style: 1, required: false, max_length: 20,
-                label: 'tag, display, or staff', placeholder: 'tag' }] },
-        ],
-    });
+    if (await refused(interaction, 'role')) return;
+    return interaction.showModal(modalForm('build_add_role_modal', 'New role', [
+        { id: 'name', label: 'Role name', placeholder: 'Movie Club', max: 40 },
+        { id: 'colour', label: 'Colour', help: 'A hex code or a name such as lavender. Empty: no colour.', required: false, placeholder: '#C7A5E8',
+            max: 20 },
+        { id: 'band', label: 'Where it sits', type: 'radio', options: [
+                { label: 'Tag', value: 'tag', description: 'Below Member, where it cannot change the colour of anybody\'s name' },
+                { label: 'Display', value: 'display', description: 'In the display band, above Member' },
+                { label: 'Staff', value: 'staff', description: 'With the staff ranks, above the colour picker' },
+            ], value: 'tag' },
+    ]));
 }
 
 export async function handleAddRoleModal(interaction) {
+    if (await refused(interaction, 'role')) return;
     const name = interaction.fields.getTextInputValue('name').trim();
     const colourRaw = (interaction.fields.getTextInputValue('colour') || '').trim();
-    const band = (interaction.fields.getTextInputValue('band') || 'tag').trim().toLowerCase();
+    const band = (fieldText(interaction, 'band') || 'tag').trim().toLowerCase();
     const { parseColour } = await import('./colour_picker.js');
     const hex = colourRaw ? parseColour(colourRaw) : null;
     if (colourRaw && !hex) {
@@ -182,7 +195,11 @@ export async function handleAddRoleModal(interaction) {
        the build fixing — so the band is chosen here rather than guessed. */
     const anchorName = band === 'staff' ? 'Mod' : band === 'display' ? 'Hot Pink' : 'Member';
     const anchor = interaction.guild.roles.cache.find((r) => r.name === anchorName);
-    const token = stash('role', { name, hex, band, anchorId: anchor?.id });
+    const actor = await actorOf(interaction);
+    if (anchor && !actor.free && anchor.position >= actor.top) {
+        return interaction.reply({ content: `**${anchor.name}** is not below your own highest role, so you cannot place a role next to it.`, ephemeral: true });
+    }
+    const token = stash(interaction, 'role', { name, hex, band, anchorId: anchor?.id });
     return interaction.reply({
         ephemeral: true,
         embeds: [new EmbedBuilder().setTitle('This is what will happen').setColor(0xE8A33D).addFields(
@@ -200,10 +217,10 @@ export async function handleAddRoleModal(interaction) {
 
 // ── read-only reports ──────────────────────────────────────────────────────
 export async function handleQuiet(interaction) {
-    if (!mayBuild(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
+    if (await refused(interaction)) return;
     await interaction.deferReply({ ephemeral: true });
     const rows = [];
-    for (const c of interaction.guild.channels.cache.filter((x) => x.type === 0).values()) {
+    for (const c of visibleChannels(interaction.guild).filter((x) => x.type === 0).values()) {
         const last = await c.messages.fetch({ limit: 1 }).then((m) => m.first()).catch(() => null);
         const days = last ? Math.floor((Date.now() - last.createdTimestamp) / 86400000) : null;
         rows.push({ name: bare(c.name), days });
@@ -220,10 +237,10 @@ export async function handleQuiet(interaction) {
 }
 
 export async function handlePower(interaction) {
-    if (!mayBuild(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
+    if (await refused(interaction)) return;
     await interaction.deferReply({ ephemeral: true });
     const guild = interaction.guild;
-    await guild.members.fetch().catch(() => {});
+    const { members } = await everyone(guild);
     const BIG = { Administrator: 'everything', ManageGuild: 'server settings', ManageRoles: 'roles',
         ManageChannels: 'channels', BanMembers: 'ban', KickMembers: 'kick', ModerateMembers: 'timeout',
         ManageMessages: 'delete messages' };
@@ -231,7 +248,7 @@ export async function handlePower(interaction) {
     for (const role of [...guild.roles.cache.values()].sort((a, b) => b.position - a.position)) {
         const can = Object.entries(BIG).filter(([p]) => role.permissions.has(PermissionFlagsBits[p])).map(([, l]) => l);
         if (!can.length) continue;
-        const who = role.members.map((m) => m.user.username);
+        const who = holdersOf(members, role.id).map((m) => m.user.username);
         lines.push(`**${role.name}** — ${can.join(', ')}\n${who.length ? who.join(', ') : '_nobody_'}`);
     }
     return interaction.editReply({ embeds: [new EmbedBuilder()
@@ -243,27 +260,22 @@ export async function handlePower(interaction) {
 
 // ── restyle / rename ───────────────────────────────────────────────────────
 export async function handleRename(interaction) {
-    if (!mayBuild(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
-    return interaction.showModal({
-        custom_id: 'build_rename_modal',
-        title: 'Rename a channel',
-        components: [
-            { type: 1, components: [{ type: 4, custom_id: 'from', style: 1, required: true, max_length: 40,
-                label: 'Which channel (plain name)', placeholder: 'Yummy-Eats' }] },
-            { type: 1, components: [{ type: 4, custom_id: 'to', style: 1, required: true, max_length: 40,
-                label: 'New name', placeholder: 'Food-Corner' }] },
-        ],
-    });
+    if (await refused(interaction, 'channel')) return;
+    return interaction.showModal(modalForm('build_rename_modal', 'Rename a channel', [
+        { id: 'from', label: 'Which channel', type: 'channel' },
+        { id: 'to', label: 'New name', placeholder: 'Food-Corner', max: 40 },
+    ]));
 }
 
 export async function handleRenameModal(interaction) {
-    const from = interaction.fields.getTextInputValue('from').trim().toLowerCase();
+    if (await refused(interaction, 'channel')) return;
+    const from = fieldText(interaction, 'from').trim().toLowerCase();
     const to = interaction.fields.getTextInputValue('to').trim();
-    const ch = interaction.guild.channels.cache.find((c) => bare(c.name).toLowerCase() === from.replace(/\s+/g, '-'));
-    if (!ch) return interaction.reply({ content: `No channel called **${from}**. Use the plain name, like \`Yummy-Eats\`.`, ephemeral: true });
+    const ch = visibleChannels(interaction.guild).find((c) => c.id === from || bare(c.name).toLowerCase() === from.replace(/\s+/g, '-'));
+    if (!ch) return interaction.reply({ content: /^\d+$/.test(from) ? 'The bot cannot see that channel, so it cannot rename it.' : `No channel called **${from}**. Use the plain name, like \`Yummy-Eats\`.`, ephemeral: true });
     const cat = ch.parent;
     const styled = styledChannelName(to, cat);
-    const token = stash('rename', { channelId: ch.id, styled });
+    const token = stash(interaction, 'rename', { channelId: ch.id, styled });
     return interaction.reply({ ephemeral: true,
         embeds: [new EmbedBuilder().setTitle('This is what will happen').setColor(0xE8A33D)
             .addFields({ name: 'From', value: `\`${ch.name}\`` }, { name: 'To', value: `\`${styled}\`` })],
@@ -272,28 +284,31 @@ export async function handleRenameModal(interaction) {
             new ButtonBuilder().setCustomId('build_cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary))] });
 }
 
+/** boldItalic → Bold italic */
+const letteringName = (n) => n[0].toUpperCase() + n.slice(1).replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
+
 export async function handleRestyle(interaction) {
-    if (!mayBuild(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
-    return interaction.showModal({
-        custom_id: 'build_restyle_modal',
-        title: 'Restyle every channel',
-        components: [{ type: 1, components: [{ type: 4, custom_id: 'alphabet', style: 1, required: true, max_length: 30,
-            label: 'Which lettering', placeholder: 'italic, bold, bold-italic, script, fraktur, monospace' }] }],
-    });
+    if (await refused(interaction, 'channel')) return;
+    return interaction.showModal(modalForm('build_restyle_modal', 'Restyle every channel', [
+        { id: 'alphabet', label: 'Which lettering', type: 'select',
+            options: ALPHABET_NAMES.map((n) => ({ label: letteringName(n), value: n, description: applyStyle('Movie-Night', { alphabet: n }) })) },
+    ]));
 }
 
 export async function handleRestyleModal(interaction) {
-    const alphabet = interaction.fields.getTextInputValue('alphabet').trim().toLowerCase().replace(/\s+/g, '-');
-    const sample = ['Yummy-Eats', 'Twitch-Live', 'Utopia-Chat'];
+    if (await refused(interaction, 'channel')) return;
+    const given = fieldText(interaction, 'alphabet').toLowerCase().replace(/[^a-z]/g, '');   // bold-italic, as it used to be typed, is boldItalic
+    const alphabet = ALPHABET_NAMES.find((n) => n.toLowerCase() === given) ?? given;
+    const sample = ['Yummy-Eats', 'Twitch-Live', 'Maple-Chat'];
     let preview;
     try { preview = sample.map((s) => applyStyle(s, { alphabet })); }
     catch { return interaction.reply({ content: `I don't know a lettering called **${alphabet}**.`, ephemeral: true }); }
     if (preview[0] === sample[0]) return interaction.reply({ content: `I don't know a lettering called **${alphabet}**.`, ephemeral: true });
-    const token = stash('restyle', { alphabet });
-    const n = interaction.guild.channels.cache.size;
+    const token = stash(interaction, 'restyle', { alphabet });
+    const n = visibleChannels(interaction.guild).size;
     return interaction.reply({ ephemeral: true,
         embeds: [new EmbedBuilder().setTitle('This is what will happen').setColor(0xE8A33D)
-            .setDescription(`All **${n}** channels and categories get converted to **${alphabet}**.\n\nHere is how three of them would read:\n${preview.map((p) => `\`${p}\``).join('\n')}`)
+            .setDescription(`All **${n}** channels and categories get converted to **${letteringName(alphabet)}**.\n\nHere is how three of them would read:\n${preview.map((p) => `\`${p}\``).join('\n')}`)
             .setFooter({ text: 'Ornaments and emoji stay exactly as they are.' })],
         components: [new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId(`build_do:${token}`).setLabel(`Convert all ${n}`).setStyle(ButtonStyle.Danger),
@@ -304,8 +319,11 @@ export async function handleRestyleModal(interaction) {
 export async function handleBuildConfirm(interaction) {
     const token = interaction.customId.split(':')[1];
     const job = pending.get(token);
-    if (!job) return interaction.update({ content: 'That preview expired — start again.', embeds: [], components: [] });
+    if (!job || job.by !== interaction.user.id || job.guildId !== interaction.guildId) {
+        return interaction.update({ content: 'That preview expired — start again.', embeds: [], components: [] });
+    }
     pending.delete(token);
+    if (await refused(interaction, job.kind === 'role' ? 'role' : 'channel')) return;
     await interaction.deferUpdate();
     const g = interaction.guild;
     try {
@@ -330,7 +348,7 @@ export async function handleBuildConfirm(interaction) {
         }
         if (job.kind === 'restyle') {
             let done = 0, failed = 0;
-            for (const c of g.channels.cache.values()) {
+            for (const c of visibleChannels(g).values()) {
                 const plain = bare(c.name);
                 const orn = c.type === 4 ? ornamentOf(c) : ornamentOf(c.parent);
                 const next = `༺${orn}${applyStyle(plain, { alphabet: job.payload.alphabet })}${orn}༻`;
@@ -353,16 +371,14 @@ export async function handleBuildCancel(interaction) {
 
 // ── anything we don't support yet ──────────────────────────────────────────
 export async function handleBuildRequest(interaction) {
-    if (!mayBuild(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
-    return interaction.showModal({
-        custom_id: 'build_request_modal',
-        title: 'Ask for something else',
-        components: [{ type: 1, components: [{ type: 4, custom_id: 'what', style: 2, required: true, max_length: 900,
-            label: 'What would you like the server to do?', placeholder: 'Describe it however it comes out.' }] }],
-    });
+    if (await refused(interaction)) return;
+    return interaction.showModal(modalForm('build_request_modal', 'Ask for something else', [
+        { id: 'what', label: 'What would you like the server to do?', type: 'paragraph', placeholder: 'Describe it however it comes out.', max: 900 },
+    ]));
 }
 
 export async function handleBuildRequestModal(interaction) {
+    if (await refused(interaction)) return;
     const what = interaction.fields.getTextInputValue('what').trim();
     // Straight to a human rather than a shrug. This is the promise the panel makes.
     const dylan = await interaction.client.users.fetch(OPERATOR).catch(() => null);

@@ -149,7 +149,7 @@ const ATOM = `<?xml version='1.0' encoding='UTF-8'?>
   <yt:channelId>UCyD5wbT9B9S0lk8TNxldmuA</yt:channelId>
   <title>Ranked &amp; chill</title>
   <link rel="alternate" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"/>
-  <author><name>member50</name></author>
+  <author><name>Pinequill</name></author>
   <published>2026-11-21T10:00:00+00:00</published>
   <updated>2026-11-21T10:00:05+00:00</updated>
  </entry>

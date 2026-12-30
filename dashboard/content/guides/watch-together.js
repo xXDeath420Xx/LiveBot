@@ -1,6 +1,7 @@
 // Checked against: dashboard/routes/activities/index.js, core/activities/ (config.js, watch/sessions.js,
 // watch/guild-config.js, watch/jellyfin-media.js), frontend/activities/src/ (main.js, watch.js, watch-diag.js, sync.js),
-// handlers/activities/launch.js (custom-bot servers: openItYourself), commands/media/movie.js, core/feature-config-spec.js (cinema), docs/activities.md.
+// handlers/activities/launch.js (custom-bot servers: openItYourself; status, stop, skip, queue), core/activities/watch/registry.js, core/theater-panel.js,
+// commands/media/movie.js, core/feature-config-spec.js (cinema), docs/activities.md.
 export default {
     slug: 'watch-together',
     title: 'Watch Together',
@@ -14,8 +15,8 @@ export default {
         {
             title: 'Switch it on for your server',
             text: [
-                'On the dashboard, open **Music & voice**, then **Cinema**. Turn **Cinema** on and pick the **Library** your server watches from. Films always play in Watch Together.',
-                'The **Playback control role** can control any film, not only one they started. The **Watch party** page\'s host role, if you set one, decides who may pick a film.',
+                'On the dashboard, open **Voice and music**, then **Cinema**. Turn **Cinema** on and pick the **Library** your server watches from. Films always play in Watch Together.',
+                'The **Playback control role** can control any film, not only one they started. **Only this role can start a film**, if you set it, decides who may pick one.',
             ],
             image: 'watch-together-setup',
         },
@@ -47,7 +48,15 @@ export default {
             title: 'Episodes and the queue',
             text: [
                 '**Play from here** on an episode plays it and the rest of the season in order. The **Queue** tab shows what comes next; the host can skip ahead or stop for everyone.',
+                'From chat, `/movie queue` lists what comes next and `/movie skip` goes on to it.',
             ],
+        },
+        {
+            title: 'A film panel in a channel (optional)',
+            text: [
+                'With **Manage Server**, use `/watch panel create` in a channel. The bot posts a panel with a **Browse** menu, so members can pick a film without typing. While a film plays it shows the title, when it ends and who hosts, with buttons to pause, play, jump, skip and stop for the host and your **Playback control role**. `/watch panel delete` removes it.',
+            ],
+            command: '/watch panel create',
         },
         {
             title: 'If you cannot hear it',

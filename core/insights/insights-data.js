@@ -3,12 +3,13 @@
  * tables, scoped to one server (every query has guild_id = ?), and hand the rows to the pure functions in
  * insights-logic.js. Each takes the pool, so tests run them against fixtures (tests/insights-db.test.js).
  *
- *   loadServerInsights(db, guildId, { channels, tz })   heatmap (28 days), channels (30 days), flow + retention (26 weeks)
+ *   loadServerInsights(db, guildId, { channels, tz })   heatmap (28 days), channels (30 days), flow + retention (26 weeks),
+ *                                                       announced streamers live / not live (28 days)
  *   loadModAccuracy(db, guildId, { days })              per-detector accuracy, actions, reversals, signatures, trend
  *   loadGoLiveSpeed(db, { now })                        p50 / p95 per platform: last 30 min, 24 h, 7 and 30 days, daily p95
  *   loadTopWriters(db, { days, n })                     the servers that write the most to the message store
  */
-import { activityHeatmap, channelHealth, weeklyFlow, modAccuracy, goLiveSpeed, topWriters, percentile, DAY_MS, BACKLOG_MS, weekStartMs, isoDay } from './insights-logic.js';
+import { activityHeatmap, channelHealth, weeklyFlow, streamEffect, modAccuracy, goLiveSpeed, topWriters, percentile, DAY_MS, BACKLOG_MS, weekStartMs, isoDay } from './insights-logic.js';
 import { COOLDOWN_NOTE, CATCHUP_NOTE } from '../feeds/latency-ledger.js';
 
 const missing = (err) => err?.code === 'ER_NO_SUCH_TABLE';
@@ -41,6 +42,14 @@ export async function loadServerInsights(db, guildId, { channels = [], tz = 'UTC
         trackedSinceMs = first?.d ? Date.parse(`${first.d}T00:00:00Z`) : now;
     }
 
+    // Every stream of a streamer this server announces that touches the 28 days (unix times: no session timezone in between).
+    const streams = await rowsOr(db,
+        `SELECT u.id, MAX(u.username) AS username, MAX(u.platform) AS platform, UNIX_TIMESTAMP(MAX(u.stream_start)) AS s,
+                UNIX_TIMESTAMP(MAX(COALESCE(u.stream_end, u.last_seen_at, u.stream_start))) AS e
+           FROM subscriptions sub JOIN stream_uptime u ON u.streamer_id = sub.streamer_id
+          WHERE sub.guild_id = ? AND sub.departed_at IS NULL AND u.stream_start >= ? AND u.stream_start < ?
+          GROUP BY u.id`, [g, new Date(heatFrom.getTime() - 2 * DAY_MS), heatTo]);
+
     const weeks = weeklyFlow(flowRows, { weeks: 26, now });
     const byWeek = new Map(cohorts.map(c => [c.week, c]));
     const retention = weeks.map(w => {
@@ -55,6 +64,8 @@ export async function loadServerInsights(db, guildId, { channels = [], tz = 'UTC
         heatmap: activityHeatmap(hours, tz, { days: 28 }),
         channels: channelHealth(chan, channels, { windowDays: 30, now, trackedSinceMs }),
         flow: weeks,
+        streams: streamEffect(streams.map(r => ({ username: r.username, platform: r.platform, start: Number(r.s) * 1000, end: Number(r.e) * 1000 })),
+            hours, flowRows, { from: heatFrom.getTime(), to: heatTo.getTime(), sinceMs: trackedSinceMs }),
         retention,
         retentionTotals: {
             joined: sum('joined'),

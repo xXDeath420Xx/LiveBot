@@ -15,7 +15,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GUILD = '222222222222222222';
 const OTHER = '888888888888888888';
 const CHANNEL = '333333333333333333';
-const MSG = '1000000000093702391';
+const MSG = '1573551150832025812';
 const AUTHOR = '444444444444444444';
 
 test('parseMessageQuery: IDs, links (discord, ptb, canary, discordapp) and channel-message pairs; other servers refused', () => {
@@ -95,6 +95,20 @@ test('lookup: a message of another server is never shown (by ID or by link)', as
     assert.equal(db.calls.length, 1, 'a link to another server is refused before any read');
 });
 
+test('lookup: a message in a channel the person cannot open in Discord is refused before its text is read', async () => {
+    const db = fakePool({ revisions: [{ guild_id: GUILD, version_at: 1, content: 'secret' }] });
+    const asked = [];
+    const no = await withPool(db, () => lookupMessage(GUILD, MSG, { mayRead: async (id) => { asked.push(id); return false; }, isOptedOut: async () => false }));
+    assert.deepEqual(asked, [CHANNEL]);
+    assert.equal(no.code, 'hidden_channel');
+    assert.ok(!JSON.stringify(no).includes('final text'));
+    assert.equal(db.calls.length, 1, 'attachments and versions are not read');
+    const yes = await withPool(fakePool(), () => lookupMessage(GUILD, MSG, { mayRead: async () => true, isOptedOut: async () => false }));
+    assert.equal(yes.message.content, 'final text');
+    // The page's own route asks for the person who is signed in.
+    assert.match(fs.readFileSync(path.join(root, 'dashboard/routes/api/features/message-lookup.js'), 'utf8'), /mayRead: \(channelId\) => canReadChannel\(actor, channelId\)/);
+});
+
 test('lookup: an opted-out author is withheld (no author, text, embeds, attachments or versions); unknown opt-out state withholds too', async () => {
     for (const isOptedOut of [async () => true, async () => { throw new Error('db down'); }]) {
         const db = fakePool({ revisions: [{ guild_id: GUILD, version_at: 1, content: 'secret' }] });
@@ -123,9 +137,7 @@ test('dashboard: the page is filed under Logging, routed, gated like the Logging
     const entry = PAGES.find((p) => p.page === 'message-lookup');
     assert.equal(entry?.section, 'logging');
     assert.ok(RELATED.logging.includes('message-lookup'));
-    for (const f of ['dashboard/views/manage-tailwind.ejs', 'dashboard/views/manage-classic.ejs']) {
-        assert.match(fs.readFileSync(path.join(root, f), 'utf8'), /'message-lookup': \{ partial: 'message-lookup', data: \{ guild \} \}/, f);
-    }
+    assert.match(fs.readFileSync(path.join(root, 'dashboard/views/manage-tailwind.ejs'), 'utf8'), /'message-lookup': \{ partial: 'message-lookup', data: \{ guild \} \}/);
     const api = fs.readFileSync(path.join(root, 'dashboard/routes/api/index.js'), 'utf8');
     assert.match(api, /router\.use\('\/guilds\/:guildId\/message-lookup', messageLookupRoutes\)/);
     // The per-guild staff gate is mounted on /guilds/:guildId before the feature routers.

@@ -21,6 +21,9 @@ __pycache__/
 *.rej
 *.swp
 *~
+*.tmp
+*.disabled
+*.pre-*
 
 # Env-style config files (only *.example templates are published)
 *.env
@@ -30,6 +33,7 @@ __pycache__/
 /data/*.heartbeat
 /data/audits/
 /data/evidence-cache/
+/data/ban-evidence/
 /data/backup-restore-runs/
 /data/pak-scan.json
 /dashboard/data/
@@ -41,22 +45,44 @@ __pycache__/
 /rules-*.json
 /scripts/*-audit-result.json
 /scripts/.*-setup-ids.json
-/scripts/lair/*.json
-/scripts/lair/*.jsonl
-/scripts/lair/*.log
-/scripts/pac/*-state.json
 /scripts/migration-data/
-# One-off fix scripts aimed at named members and streamers
+# One-off scripts made for one community or one person. A script with somebody's Discord id in it is left out by
+# scripts/publish/build-file-list.mjs without being named here.
 /scripts/oneoff-*
+/scripts/_*
+/scripts/.*
+/scripts/lair/
+/scripts/pac/
+/scripts/build-roster-page.mjs
+/scripts/golive-message.txt
+/scripts/run-migration-103-and-setup.mjs
+/scripts/stream-bot-galaxy-alerts.mjs
+/scripts/voice-clone-bear-attest.mjs
+/scripts/voice-clone-bear-legacy.mjs
+
+# The brief of the automatic fixer names paths on the owner's PC
+/scripts/autofix/BRIEF.md
 
 # Private pages served to one community
 /dashboard/private/
+
+# The retired film player (every server uses Watch Together since 2026-11-20): its folder with its own tests, and the
+# scripts that only helped it. Kept in the private repository until the owner deletes them; nothing that runs loads them
+# (tests/publish-file-list.test.js).
+/cinema/
+/scripts/cinema-bypass-screening.mjs
+/scripts/cinema-grant-vc.mjs
+/scripts/cinema-join-guild.mjs
 
 # Internal notes, screenshots and full third-party source trees kept for reference.
 # Public documentation is re-included explicitly.
 /docs/*
 !/docs/publishing.md
 !/docs/backups.md
+# The text of the game's page on Twitch; tests/cfx/v2/frontend-build.test.js counts it
+!/docs/twitch-review/
+/docs/twitch-review/*
+!/docs/twitch-review/listing.md
 
 # Build artifacts and archives (downloads are served by the site, not from git)
 *.zip
@@ -72,6 +98,7 @@ __pycache__/
 
 # Assets CertiFried has no right to redistribute (see THIRD_PARTY_NOTICES.md)
 /data/digimon-images/
+# gone since 2026-12-30, older commits have them
 /dashboard/public/sprites/img/
 
 # Service-key .env backups hold live secrets (utils/env-file.js) — never publish
@@ -80,3 +107,6 @@ __pycache__/
 # Internal ops notes with the origin IP (kept off the public repo, 2026-11-21)
 docs/backups.md
 scripts/setup-ipv6-rotation.sh
+
+# What only our own copy knows: ids of single servers, what was read out of one server's history (core/private-values.js)
+/config/private/

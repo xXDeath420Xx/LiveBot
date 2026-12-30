@@ -1,10 +1,10 @@
 /*
- * Watch Together: a server's settings and who may do what. Reuses the Cinema settings (cinema_config, the dashboard's
- * Cinema page) and the Watch party page's host role, exactly as /movie does (handlers/cinema/state.js):
+ * Watch Together: a server's settings and who may do what. The settings are the Cinema page's (cinema_config), exactly as
+ * /movie reads them (handlers/cinema/state.js):
  *   enabled = 1 and watch_mode = 'activity'   Watch Together is on in this server
  *   jellyfin_library_id                       the library it may show (NULL: every video library)
  *   control_role_id                           may control any session, not only one they host
- *   Watch party host_role_id                  when set, only members with it (or Manage Server) may start a title
+ *   host_role_id                              when set, only members with it (or Manage Server) may start a title
  */
 import { PermissionFlagsBits } from 'discord.js';
 
@@ -44,9 +44,10 @@ export async function loadWatchConfig(pool, guildId) {
     if (!row) return null;
     return {
         enabled: Number(row.enabled) === 1,
-        mode: 'activity', // the Go Live stream (the CertiFried-Cinema selfbot) was retired on 2026-11-20
+        mode: 'activity', // the Go Live player was retired on 2026-11-20
         libraryId: row.jellyfin_library_id ? String(row.jellyfin_library_id) : null,
         controlRoleId: row.control_role_id ? String(row.control_role_id) : null,
+        hostRoleId: row.host_role_id ? String(row.host_role_id) : null, // migration 585
     };
 }
 
@@ -67,7 +68,7 @@ export function watchAvailability({ activityEnabled, guildId, botInGuild, config
     if (!guildId) return { ok: false, reason: 'Watch Together works in a server\'s voice channel, not in DMs.' };
     // No CertiFried bot at all (main or custom) and nothing set up: a plain answer, not an error.
     if (!botInGuild) return { ok: false, reason: config ? 'CertiFried is not in this server, so it has no film library here.' : 'This server hasn\'t set up Watch Together.' };
-    if (!config?.enabled) return { ok: false, reason: 'This server has not turned on Cinema. An admin can on the dashboard (Music & voice, then Cinema).' };
+    if (!config?.enabled) return { ok: false, reason: 'This server has not turned on Cinema. An admin can on the dashboard (Voice and music, then Cinema).' };
     if (config.mode !== 'activity') return { ok: false, reason: 'This server still uses the Go Live stream. An admin can switch Cinema to Watch Together on the dashboard.' };
     return { ok: true, reason: null };
 }
@@ -77,7 +78,7 @@ export function watchAvailability({ activityEnabled, guildId, botInGuild, config
  *   start   pick a title when nobody is playing one they can't control (host role, else everyone)
  *   control control any session in the server (control role, Manage Server)
  */
-export function memberRights(member, { config, hostRoleId = null }) {
+export function memberRights(member, { config, hostRoleId = config?.hostRoleId || null }) {
     if (!member) return { start: false, control: false };
     const manager = member.permissions?.has?.(PermissionFlagsBits.ManageGuild) === true;
     const control = manager || (!!config?.controlRoleId && !!member.roles?.cache?.has?.(config.controlRoleId));

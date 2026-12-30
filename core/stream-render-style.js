@@ -13,17 +13,19 @@
  * who prefers the uniform look or hits proxy trouble on a niche platform.
  *
  * Most specific scope wins: streamer → channel → guild → DEFAULT_STYLE.
+ *
+ * A third look ('v2', Discord's component layout) was offered until 29 December 2026. Discord cannot turn such a message
+ * back into an ordinary one, so those posts could not end or change their look. A stored 'v2' counts as not set.
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
-export const STYLES = ['twitch', 'card', 'v2'];
+export const STYLES = ['twitch', 'card'];
 export const DEFAULT_STYLE = 'twitch';
 
 export const STYLE_LABELS = {
     twitch: 'Platform preview (Twitch-style thumbnail)',
     card: 'Custom rendered card',
-    v2: 'Components V2 (new Discord layout — container, media gallery, watch button)',
 };
 
 const isStyle = (value) => STYLES.includes(value);

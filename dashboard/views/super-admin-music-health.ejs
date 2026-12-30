@@ -1,11 +1,10 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/super-admin-music.css?v=4">
 
-<%- include('partials/site-head', { title: 'Music health · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Music health · Owner console', noindex: true }) %>
 </head>
 <body>
     <%- include('partials/site-header', { user }) %>

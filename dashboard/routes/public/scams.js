@@ -14,6 +14,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import logger from '../../../utils/logger.js';
 import { checkUrl } from '../../../core/message-threats.js';
+import { PER_MINUTE } from '../../content/open-data.js';
 import { sendFramed } from '../../services/site-frame.js';
 import { stylesheetTag } from '../../services/framed-assets.js';
 
@@ -22,7 +23,7 @@ const LOG = '[PublicScams]';
 
 const limiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 40,
+    max: PER_MINUTE.lookup,
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req) => (req.headers['cf-connecting-ip'] || req.ip || 'unknown').toString(),
@@ -44,6 +45,10 @@ router.get('/lookup', limiter, async (req, res) => {
     }
     try {
         const result = await checkUrl(input, null);
+        // Without the list "not flagged" would be a guess, so say that it could not be checked.
+        if (!result.available && !result.safe) {
+            return res.status(503).json({ ok: false, error: 'unavailable', message: 'The scam list cannot be read right now. Try again in a minute.' });
+        }
         const verdict = result.listed ? 'flagged' : (result.safe ? 'safe' : 'unknown');
         res.json({
             ok: true,
@@ -53,6 +58,7 @@ router.get('/lookup', limiter, async (req, res) => {
             flagged: !!result.listed,
             safe: !!result.safe,
             listed_as: result.listedAs || null,
+            shared_host: !!result.sharedHost,
             domains_checked_against: Number(result.listSize) || 0,
             attribution: 'CertiFried bot threat intelligence · https://certifriedmultitool.com',
             checked_at: new Date().toISOString(),
@@ -86,7 +92,7 @@ const PAGE_BODY = `
       <button type="submit" id="btn" class="btn btn-primary">Check</button>
     </form>
     <div class="pp-verdict" id="v" role="status" aria-live="polite"></div>
-    <p class="pp-help">Also available as a JSON API: <a href="/api/public/scams/lookup?domain=example.com">/api/public/scams/lookup?domain=…</a>. More endpoints: <a href="/api/public/">public API</a>.</p>
+    <p class="pp-help">The same answer as plain data: <a href="/api/public/scams/lookup?domain=example.com">/api/public/scams/lookup?domain=example.com</a>. More of these and whose lists we use: <a href="/docs/open-data">open data about scams</a>.</p>
   </section>
 </main>`;
 
@@ -120,6 +126,8 @@ const PAGE_SCRIPT = `<script>
         showVerdict('flagged', 'Flagged', (d.host || domain) + ' is in our phishing and scam list' + (d.listed_as ? ' (' + d.listed_as + ')' : '') + '. Do not open it.');
       } else if (d.safe) {
         showVerdict('safe', 'Known safe', (d.host || domain) + ' is on our list of known-good domains.');
+      } else if (d.shared_host) {
+        showVerdict('unknown', 'Depends on the page', 'Anybody can publish on ' + d.host + '. Some pages there are scams, so our lists name the whole site, but that says nothing about this one. Check where the link really goes before you trust it.');
       } else {
         showVerdict('unknown', 'Not currently flagged', 'We have no record of ' + (d.host || domain) + ' as either phishing or verified safe. Not being on the list is not proof that it is safe, so take the usual care.');
       }
@@ -147,7 +155,7 @@ const PAGE_SCRIPT = `<script>
 /** The page's site-frame locals (views/site-frame.ejs). Pure: scripts/theme-audit renders it too. */
 export function scamsPage() {
     return {
-        title: 'Scam domain lookup · CertiFried',
+        title: 'Scam domain lookup',
         description: "Check whether a domain is in CertiFried's phishing and scam database. Free, no account needed.",
         path: '/scams',
         headHtml: stylesheetTag('/css/cf-public-pages.css'),

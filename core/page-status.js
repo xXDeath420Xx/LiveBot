@@ -13,7 +13,8 @@
  *      (anti-raid and anti-nuke); the page is on when any of them is.
  *   2. Generated pages (core/feature-config-spec.js): the spec's master toggle (the first
  *      `toggle` field whose key is `enabled` or ends in `_enabled`), read from the spec's own
- *      table or from guild_feature_config, with the spec default when nothing is stored.
+ *      table or from guild_feature_config, with the spec default when nothing is stored. A spec with
+ *      `idleWithout: '<table>'` does nothing until that table has a row for the server, and is 'none' till then.
  *
  * manage-tailwind.ejs layers a few checks from data the route already loaded on top (welcome
  * channel set, reaction-role panels present, …). The map is cached for the configCache TTL
@@ -84,6 +85,10 @@ async function fromSpecs(guildId, out) {
         } catch (err) {
             // A spec whose table or column is missing must not blank the map.
             logger.debug(`[PageStatus] ${key}: ${err.message}`);
+        }
+        if (state === 'on' && spec.idleWithout) {
+            const [rows] = await pool.execute(`SELECT 1 FROM \`${spec.idleWithout}\` WHERE guild_id = ? LIMIT 1`, [guildId]).catch(() => [[1]]);
+            if (!rows.length) state = 'none';
         }
         if (state) out[key] = state;
     }));

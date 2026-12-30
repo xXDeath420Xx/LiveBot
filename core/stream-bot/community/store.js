@@ -13,7 +13,7 @@ const str = (v, max) => (v == null || v === '' ? null : String(v).slice(0, max))
 const at = (v) => { const d = v instanceof Date ? v : new Date(v || Date.now()); return Number.isFinite(d.getTime()) && d.getFullYear() > 2000 ? d : new Date(); };
 export const MEDIA_ACTIVE = Object.freeze(['pending', 'queued', 'playing']);
 export const MEDIA_STATUSES = Object.freeze(['pending', 'queued', 'playing', 'played', 'skipped', 'denied', 'removed', 'failed']);
-export const STORE_LIMITS = Object.freeze({ items: 50, name: 60, description: 200 });
+export const STORE_LIMITS = Object.freeze({ items: 200, name: 60, description: 200 });
 export const QUOTE_LIMITS = Object.freeze({ text: 500, perProfile: 5000 });
 
 export function quoteRow(r) {
@@ -34,6 +34,7 @@ export function itemRow(r) {
         lastRedeemedAt: r.last_redeemed_at || null,
         // Wave G (migration 510): 'now' | 'inventory' | 'manual' (core/stream-bot/economy/inventory.js); 'now' before the migration
         delivery: r.delivery === 'inventory' || r.delivery === 'manual' ? r.delivery : 'now',
+        restockTo: r.restock_to == null ? null : Number(r.restock_to), restockHours: r.restock_hours == null ? null : Number(r.restock_hours),
     };
 }
 export function redemptionRow(r) {
@@ -160,22 +161,31 @@ export function createCommunityStore({ db, prefix = 'stream_bot_', now = () => D
         async getItem(profileId, id) { return itemRow((await q(`SELECT * FROM ${I} WHERE profile_id = ? AND id = ?`, [profileId, id]))[0]); },
         async itemByName(profileId, name) { return itemRow((await q(`SELECT * FROM ${I} WHERE profile_id = ? AND name = ?`, [profileId, String(name).slice(0, 60)]))[0]); },
         async saveItem(profileId, id, v) {
-            const cols = [v.name, v.description || null, v.cost, v.stock, v.perUserLimit, v.limitWindow, v.cooldownSec, v.automationId, v.enabled ? 1 : 0, v.sortOrder || 0];
+            const cols = [v.name, v.description || null, v.cost, v.stock, v.perUserLimit, v.limitWindow, v.cooldownSec, v.automationId, v.enabled ? 1 : 0];
             try {
                 if (id) {
-                    const r = await q(`UPDATE ${I} SET name = ?, description = ?, cost = ?, stock = ?, per_user_limit = ?, limit_window = ?, cooldown_sec = ?, automation_id = ?, enabled = ?, sort_order = ?
+                    const r = await q(`UPDATE ${I} SET name = ?, description = ?, cost = ?, stock = ?, per_user_limit = ?, limit_window = ?, cooldown_sec = ?, automation_id = ?, enabled = ?
                                        WHERE profile_id = ? AND id = ?`, [...cols, profileId, id]);
                     return r.affectedRows ? { ok: true, id: Number(id) } : { ok: false, error: 'not_found' };
                 }
-                const n = Number((await q(`SELECT COUNT(*) AS n FROM ${I} WHERE profile_id = ?`, [profileId]))[0].n);
-                if (n >= STORE_LIMITS.items) return { ok: false, error: 'full' };
+                const have = (await q(`SELECT COUNT(*) AS n, MAX(sort_order) AS last FROM ${I} WHERE profile_id = ?`, [profileId]))[0];
+                if (Number(have.n) >= STORE_LIMITS.items) return { ok: false, error: 'full' };
+                const last = Number(have.last) || 0;   // above 0 once the streamer has put them in order (orderItems): a new one goes last
                 const r = await q(`INSERT INTO ${I} (name, description, cost, stock, per_user_limit, limit_window, cooldown_sec, automation_id, enabled, sort_order, profile_id)
-                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [...cols, profileId]);
+                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [...cols, last > 0 ? last + 1 : 0, profileId]);
                 return { ok: true, id: Number(r.insertId) };
             } catch (err) {
                 if (err?.code === 'ER_DUP_ENTRY') return { ok: false, error: 'name_taken' };
                 throw err;
             }
+        },
+        /** Put the items in this order (it is the order of the numbers in !store). Ids that are not there are ignored; items not named go last. */
+        async orderItems(profileId, ids) {
+            const have = (await cs.listItems(profileId)).map((i) => i.id);
+            const want = [...new Set((ids || []).map(Number))].filter((id) => have.includes(id));
+            const all = [...want, ...have.filter((id) => !want.includes(id))];
+            for (const [i, id] of all.entries()) await q(`UPDATE ${I} SET sort_order = ? WHERE profile_id = ? AND id = ?`, [i + 1, profileId, id]);
+            return all;
         },
         async deleteItem(profileId, id) { return (await q(`DELETE FROM ${I} WHERE profile_id = ? AND id = ?`, [profileId, id])).affectedRows > 0; },
         /** Take one from the stock (conditional, so two redeems cannot both take the last one). Unlimited stock always succeeds. */
@@ -197,7 +207,7 @@ export function createCommunityStore({ db, prefix = 'stream_bot_', now = () => D
         async countRedemptions(profileId, itemId, platform, platformUserId, since = null) {
             const params = [profileId, itemId, platform, String(platformUserId)];
             if (since) params.push(since);
-            return Number((await q(`SELECT COUNT(*) AS n FROM ${R} WHERE profile_id = ? AND item_id = ? AND platform = ? AND platform_user_id = ? AND status = 'done'${since ? ' AND created_at >= ?' : ''}`, params))[0].n);
+            return Number((await q(`SELECT COUNT(*) AS n FROM ${R} WHERE profile_id = ? AND item_id = ? AND platform = ? AND platform_user_id = ? AND status <> 'refunded'${since ? ' AND created_at >= ?' : ''}`, params))[0].n);
         },
         async listRedemptions(profileId, limit = 50) {
             return (await q(`SELECT * FROM ${R} WHERE profile_id = ? ORDER BY id DESC LIMIT ${Math.min(500, Math.max(1, Number(limit) || 50))}`, [profileId])).map(redemptionRow);

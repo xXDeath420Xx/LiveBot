@@ -9,7 +9,7 @@
  * permission its action needs, and goes through logInfraction like the /admin commands, so it reaches the
  * mod log and counts towards the server's escalation rules.
  */
-import { ActionRowBuilder, EmbedBuilder, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from '../../core/ban-purge.js';
 import { themeColor } from '../../core/guild-theme.js';
@@ -19,6 +19,7 @@ import { isManager } from '../../core/protection-exempt.js';
 import { isProtectedFromBanCommands } from '../../utils/owner-protection.js';
 import { parseTimeToMs, formatDuration } from '../../utils/timeParser.js';
 import { cardIsOpen, claimCard, closeCard, settleCard } from '../../core/word-filter.js';
+import { modalForm } from '../../core/modal-form.js';
 
 const EPHEMERAL = { flags: 64 };
 const P = PermissionFlagsBits;
@@ -74,15 +75,10 @@ export async function handleWordFilterButton(interaction) {
         return interaction.editReply('Dismissed. Nothing was done to the member; the message stays deleted.');
     }
 
-    const reason = new TextInputBuilder().setCustomId('reason').setLabel('Reason').setStyle(TextInputStyle.Paragraph)
-        .setRequired(true).setMaxLength(400).setValue(DEFAULT_REASON);
-    const rows = [new ActionRowBuilder().addComponents(reason)];
-    if (id.action === 'mute') {
-        rows.push(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('duration').setLabel('Duration (for example 30m, 1h, 1d)')
-            .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue('1h')));
-    }
-    return interaction.showModal(new ModalBuilder().setCustomId(`wfilter_modal:${id.action}:${id.detectionId}:${id.userId}`)
-        .setTitle(ACTIONS[id.action].title).addComponents(...rows));
+    return interaction.showModal(modalForm(`wfilter_modal:${id.action}:${id.detectionId}:${id.userId}`, ACTIONS[id.action].title, [
+        { id: 'reason', label: 'Reason', type: 'paragraph', value: DEFAULT_REASON, max: 400 },
+        id.action === 'mute' && { id: 'duration', label: 'Duration', help: 'For example 30m, 1h or 1d.', value: '1h', max: 10 },
+    ]));
 }
 
 /** Why this moderator cannot do this to this member, or null. */

@@ -2,7 +2,7 @@
  * Build the takeover questionnaire for ONE guild, from that guild's own audit.
  *
  * The old questionnaire (core/takeover-questions.js QUESTIONS) was a single hardcoded list written for
- * one server — it asked every owner about Ko-fi, DISBOARD, a tree called "member28", an "ALT" role and
+ * one server — it asked every owner about Ko-fi, DISBOARD, a tree called "Oak", an "ALT" role and
  * "seven spare roles" whether or not any of that was ever in their server. This generates the
  * "Decisions" section from what the scan ACTUALLY found: the bots still present (core/takeover-manager
  * KNOWN_BOTS via resolveBotMeta), the real empty/duplicate roles (deriveProfile roleHygiene), and the
@@ -12,7 +12,7 @@
  * SECURITY: the generated set is the validation whitelist for a public, unauthenticated form. It is
  * produced here, server-side, from the scan — never from client input — and persisted per guild
  * (takeover_profiles.questionnaire_json) so the save endpoint validates against exactly what it
- * authored. See dashboard/routes/member30.js and core/takeover-questions.js validateAnswer.
+ * authored. See dashboard/routes/owner-answers.js and core/takeover-questions.js validateAnswer.
  *
  * Stable keys: `tree`, `owo`, `kofi`, `roles_ok`, `panels_ok` are emitted with those exact keys when
  * the relevant bot/condition is present, because core/takeover-decisions.js STEP_DECISION gates plan
@@ -26,6 +26,7 @@ import { CATALOGUE, QCC } from './takeover-questions.js';
 import { resolveBotMeta, featuresOf, FEATURES } from './takeover-bots.js';
 import { getProfile } from './takeover-profile.js';
 import logger from '../utils/logger.js';
+import { everyone, holdersOf } from './all-members.js';
 
 /**
  * Catalogue feature -> the config table that proves the guild already has it (for `have` badges), or
@@ -189,7 +190,7 @@ async function detectHave(guildId) {
 }
 
 /** Security questions we can only answer from the live guild (MFA, verification level, admin roles). */
-function securityQuestions(guild) {
+async function securityQuestions(guild) {
   const out = [];
   if (!guild) return out;
   if (Number(guild.mfaLevel) === 0) out.push({
@@ -206,13 +207,15 @@ function securityQuestions(guild) {
   // sec_alt: an admin-power role held by very few accounts is worth flagging — best-effort.
   try {
     const ADMIN = 1n << 3n;
-    const suspect = guild.roles?.cache?.find((r) =>
+    const { members, complete } = await everyone(guild, { freshMs: 10 * 60_000 });
+    const count = (r) => holdersOf(members, r.id).length;
+    const suspect = complete && guild.roles?.cache?.find((r) =>
       r.id !== guild.id && !r.managed && (BigInt(r.permissions.bitfield ?? r.permissions) & ADMIN) === ADMIN
-      && r.members && r.members.size > 0 && r.members.size <= 3
-      && !/admin|owner|staff|mod|founder/i.test(r.name));
+      && !/admin|owner|staff|mod|founder/i.test(r.name)
+      && count(r) > 0 && count(r) <= 3);
     if (suspect) out.push({
       key: 'sec_alt', section: SEC, q: `The "${suspect.name}" role`,
-      why: `A role called "${suspect.name}" carries administrator power and sits on ${suspect.members.size} `
+      why: `A role called "${suspect.name}" carries administrator power and sits on ${count(suspect)} `
          + `account(s). It may be deliberate — you would know better than us.`,
       options: [
         { v: 'intended', label: "That's intentional", detail: 'Leave it alone' },
@@ -302,7 +305,7 @@ export async function buildQuestionnaire(guildId, guild = null) {
   }
 
   // Security (live guild).
-  decisions.push(...securityQuestions(guild));
+  decisions.push(...await securityQuestions(guild));
 
   // Always: free-text.
   decisions.push(...QCC);

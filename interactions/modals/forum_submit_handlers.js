@@ -3,12 +3,16 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getBugReportSettings, triagePing, BUG_REPORTS_OFF } from '../../core/bug-report-settings.js';
 import { holdsForReview, postReviewCard } from '../../core/suggestion-review.js';
+import SuggestionManager from '../../core/suggestion-manager.js';
+import { suggestionLabel } from '../../core/suggestion-number.js';
+import { fieldText } from '../../core/modal-form.js';
+import { giveBack, typedIn } from '../../core/long-text.js';
 
 export async function handleForumSuggestionSubmit(interaction) {
     try {
         await interaction.deferReply({ ephemeral: true });
 
-        const category = interaction.fields.getTextInputValue('suggestion_category');
+        const category = fieldText(interaction, 'suggestion_category');
         const title = interaction.fields.getTextInputValue('suggestion_title');
         const description = interaction.fields.getTextInputValue('suggestion_description');
         const benefit = interaction.fields.getTextInputValue('suggestion_benefit');
@@ -21,57 +25,43 @@ export async function handleForumSuggestionSubmit(interaction) {
             [interaction.guildId]
         );
         const config = configs[0];
-        if (!config?.suggestions_channel_id) {
-            return interaction.editReply({ content: 'Suggestions are not configured for this server.' });
+        if (!config?.enabled || !config.suggestions_channel_id) {
+            return interaction.editReply(giveBack('Suggestions are not configured for this server.', typedIn(interaction)));
         }
 
         const held = holdsForReview(config);
-        const status = held ? 'pending' : 'approved';
 
         // A held suggestion is posted later from its stored text (core/suggestion-review.js), so the
         // title and category go into that text.
         const storedText = held ? `**${title}**\nCategory: ${category}\n\n${suggestionText}` : suggestionText;
 
-        // Insert into DB
-        const [result] = await pool.execute(
-            `INSERT INTO suggestions (guild_id, user_id, suggestion_text, is_anonymous, status)
-             VALUES (?, ?, ?, 0, ?)`,
-            [interaction.guildId, interaction.user.id, storedText, status]
-        );
-        const suggestionId = result.insertId;
-
-        // Update user stats
-        await pool.execute(
-            `INSERT INTO user_suggestion_stats (guild_id, user_id, total_suggestions)
-             VALUES (?, ?, 1)
-             ON DUPLICATE KEY UPDATE total_suggestions = total_suggestions + 1`,
-            [interaction.guildId, interaction.user.id]
-        );
+        const manager = new SuggestionManager(interaction.client);
+        const saved = await manager.createSuggestion(interaction.guildId, interaction.user.id, storedText, false, config);
+        const suggestionId = saved.id, label = suggestionLabel(saved);
 
         // Approval required: staff see it first; it is posted for voting once approved.
         if (held) {
             await postReviewCard({
-                guild: interaction.guild, config, suggestionId, text: storedText, userId: interaction.user.id, anonymous: false,
+                guild: interaction.guild, config, suggestion: saved, text: storedText, userId: interaction.user.id, anonymous: false,
             });
             await interaction.editReply({
-                content: `Your suggestion (#${suggestionId}) was sent to staff. It will be posted for voting once they approve it.`
+                content: `Your suggestion (${label}) was sent to staff. It will be posted for voting once they approve it.`
             });
             logger.info('[ForumSuggestion] Suggestion held for approval', { suggestionId, userId: interaction.user.id, guildId: interaction.guildId });
             return;
         }
 
-        // Build embed
+        // Posted at once: open for votes until staff decide on it.
         const embed = new EmbedBuilder()
-            .setColor(status === 'pending' ? 0xFFA500 : 0x00FF00)
-            .setTitle(`Suggestion #${suggestionId}: ${title}`)
+            .setColor(manager.getStatusColor('open'))
+            .setTitle(`Suggestion ${label}: ${title}`)
             .setDescription(description)
             .addFields(
                 { name: 'Category', value: category, inline: true },
                 { name: 'Submitted By', value: `${interaction.user}`, inline: true },
-                { name: 'Status', value: status === 'pending' ? '⏳ Pending' : '✅ Approved', inline: true },
+                { name: 'Status', value: manager.getStatusDisplay('open'), inline: true },
                 { name: 'Community Benefit', value: benefit, inline: false }
             )
-            .setFooter({ text: `Suggestion ID: ${suggestionId}` })
             .setTimestamp();
 
         const buttons = new ActionRowBuilder()
@@ -93,12 +83,11 @@ export async function handleForumSuggestionSubmit(interaction) {
         let storedChannelId, storedMessageId;
 
         if (channel.type === ChannelType.GuildForum) {
-            const pendingTag = channel.availableTags?.find(t => t.name === 'Pending');
-            const tags = pendingTag ? [pendingTag.id] : [];
+            const statusTag = manager.getForumTagByStatus(channel, 'open');
             const thread = await channel.threads.create({
-                name: `#${suggestionId}: ${title.substring(0, 90)}`,
+                name: `${label}: ${title.substring(0, 90)}`,
                 message: { embeds: [embed], components: [buttons] },
-                appliedTags: tags
+                appliedTags: statusTag ? [statusTag.id] : []
             });
             storedChannelId = thread.id;
             storedMessageId = thread.id;
@@ -114,7 +103,7 @@ export async function handleForumSuggestionSubmit(interaction) {
         );
 
         await interaction.editReply({
-            content: `Your suggestion has been submitted! (ID: #${suggestionId})${status === 'pending' ? ' It will be visible once approved by staff.' : ''}`
+            content: `Your suggestion (${label}) has been posted for voting.`
         });
 
         logger.info('[ForumSuggestion] Suggestion submitted via form', {
@@ -125,7 +114,7 @@ export async function handleForumSuggestionSubmit(interaction) {
     } catch (error) {
         logger.error('[ForumSuggestion] Error submitting suggestion', { error: error.message, stack: error.stack });
         const reply = interaction.deferred ? 'editReply' : 'reply';
-        await interaction[reply]({ content: 'Failed to submit your suggestion. Please try again.', ephemeral: true }).catch(() => {});
+        await interaction[reply]({ ...giveBack('Failed to submit your suggestion. Please try again.', typedIn(interaction)), ephemeral: true }).catch(() => {});
     }
 }
 
@@ -137,14 +126,14 @@ export async function handleForumBugReportSubmit(interaction) {
         // setting can change while the form is open.
         const bugSettings = await getBugReportSettings(interaction.guildId);
         if (!bugSettings.accepting) {
-            return interaction.editReply({ content: BUG_REPORTS_OFF });
+            return interaction.editReply(giveBack(BUG_REPORTS_OFF, typedIn(interaction)));
         }
 
         const title = interaction.fields.getTextInputValue('bug_title');
         const trying = interaction.fields.getTextInputValue('bug_trying');
         const happened = interaction.fields.getTextInputValue('bug_happened');
         const steps = interaction.fields.getTextInputValue('bug_steps') || null;
-        const severityRaw = interaction.fields.getTextInputValue('bug_severity').toLowerCase().trim();
+        const severityRaw = fieldText(interaction, 'bug_severity').toLowerCase().trim();
 
         // Normalize severity
         const severityMap = { low: 'low', medium: 'medium', med: 'medium', high: 'high', critical: 'critical', crit: 'critical' };
@@ -219,6 +208,6 @@ export async function handleForumBugReportSubmit(interaction) {
     } catch (error) {
         logger.error('[ForumBugReport] Error submitting bug report', { error: error.message, stack: error.stack });
         const reply = interaction.deferred ? 'editReply' : 'reply';
-        await interaction[reply]({ content: 'Failed to submit your bug report. Please try again.', ephemeral: true }).catch(() => {});
+        await interaction[reply]({ ...giveBack('Failed to submit your bug report. Please try again.', typedIn(interaction)), ephemeral: true }).catch(() => {});
     }
 }

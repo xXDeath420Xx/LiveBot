@@ -11,9 +11,9 @@
 %>
 <%- include('_head', { pageTitle: 'Connections', active: 'connections' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
-  const _via = { stream_bot_grant: 'Stream bot grant', twitch_oauth_accounts: 'Linked Twitch account', stream_platform_accounts: 'Platform sign-in' };
+  const _via = { stream_bot_grant: 'Stream bot grant', twitch_oauth_accounts: 'Linked Twitch account', stream_platform_accounts: 'Platform sign-in', kick_chat_bot: 'Kick sign-in' };
   const _tone = { ok: 'is-ok', warn: 'is-warn', error: 'is-bad' };
+  const _sePay = 'StreamElements ends its own payment service, SE.Pay, on 31 December 2026. To keep getting tips through StreamElements, connect Stripe or PayPal in your StreamElements tipping settings, and withdraw what is left in SE.Pay.';
   const _tipStatus = { new: ['', 'Waiting for the first event'], setup: ['is-warn', 'Setup needed'], ok: ['is-ok', 'Working'], listening: ['is-ok', 'Connected'], reconnecting: ['is-warn', 'Reconnecting'], error: ['is-bad', 'Error'], token_rejected: ['is-bad', 'Token refused: add it again'] };
   const _hasTwitch = channels.some((c) => c.platform === 'twitch');
   const _hasKick = channels.some((c) => c.platform === 'kick');
@@ -70,39 +70,38 @@
             <dl class="sb-facts">
                 <div><dt>Kick webhooks</dt><dd><%= !h.webhook || !h.webhook.known ? 'Could not check' : (h.webhook.missing && h.webhook.missing.length ? h.webhook.missing.length + ' event' + (h.webhook.missing.length === 1 ? '' : 's') + ' not subscribed' : 'All events subscribed') %></dd></div>
                 <div><dt>Chat messages</dt><dd><%= h.webhook && h.webhook.known ? (h.webhook.chat ? 'Subscribed' : 'Not subscribed') : 'Could not check' %></dd></div>
-                <div><dt>Last chat received</dt><dd><% if (h.lastChatAt) { %><time datetime="<%= h.lastChatAt %>"><%= _when(h.lastChatAt) %></time><% } else { %>None since the last restart<% } %></dd></div>
-                <div><dt>Sending chat</dt><dd><%= h.chatSend ? 'Ready (Kick Defender is on)' : 'Turn on Kick Defender for this channel' %></dd></div>
+                <div><dt>Last chat received</dt><dd><% if (h.lastChatAt) { %><%- cfTime(h.lastChatAt) %><% } else { %>None since the last restart<% } %></dd></div>
+                <div><dt>Sending chat</dt><dd><%= !h.kickBot ? 'Could not check' : h.kickBot.canTalk ? 'Ready' : 'The bot cannot talk here yet' %></dd></div>
                 <div><dt>Kick channel bot</dt><dd><% if (h.kickBot) { %><span class="cf-pill <%= h.kickBot.tone %>"><%= h.kickBot.label %></span><% } else { %>Could not check<% } %></dd></div>
             </dl>
-            <% if (h.webhook && h.webhook.known && h.webhook.missing && h.webhook.missing.length) { %><p class="sb-channel-note">Unlink and link the channel again to subscribe the missing events.</p><% } %>
+            <% if (h.webhook && h.webhook.known && h.webhook.missing && h.webhook.missing.length) { %><div class="cf-inline sb-kickbot-action"><button type="button" class="btn btn-secondary btn-sm" data-kick-subscribe>Ask Kick for the missing events</button></div><% } %>
             <% if (h.kickBot) { const kb = h.kickBot; %>
             <div class="sb-coverage">
                 <p class="sb-coverage-label">Kick channel bot</p>
-                <p class="sb-channel-note">Chat messages, timers, title and category changes and message deletes on Kick use the Kick channel bot sign-in. It is separate from the Kick sign-in that linked this channel, which only proves the channel is yours.</p>
+                <p class="sb-channel-note">Chat messages, timers, title and category changes and message deletes on Kick use this sign-in. Sign in with the Kick account of this channel.</p>
                 <% if (kb.missing.length) { %>
                 <ul class="cf-chips" aria-label="Kick permissions the stream bot is missing">
                     <% kb.missing.forEach((m) => { %><li class="cf-chip"><span><%= m.text %></span></li><% }) %>
                 </ul>
                 <% } %>
                 <% if (kb.actionLabel) { %><div class="cf-inline sb-kickbot-action"><a class="btn btn-primary btn-sm" href="<%= kb.signInHref %>"><%= kb.actionLabel %></a></div><% } %>
-                <% if (kb.defenderOff) { %><p class="sb-channel-note">Kick Defender is off for this channel, so the bot cannot use the sign-in. <a href="/kick">Turn it on on the Kick Defender page</a>.</p><% } %>
             </div>
-            <% } else if (!h.chatSend) { %><p class="sb-channel-note">The chat message action on Kick uses Kick Defender. <a href="/kick">Set it up on the Kick Defender page</a>.</p><% } %>
+            <% } %>
             <% } else if (c.platform === 'youtube') { const y = _yt.enabled ? (_yt.channels || []).find((x) => x.channelId === c.channelId) : null; const _si = h && h.youtube ? h.youtube.signIn : null; %>
             <dl class="sb-facts">
                 <div><dt>YouTube sign-in</dt><dd><%= _ytSignIn[_si] || 'Could not check' %></dd></div>
                 <div><dt>Live now</dt><dd><%= !_yt.enabled ? 'Not checked' : (y && y.live ? 'Yes' : 'No') %></dd></div>
                 <div><dt>Chat</dt><dd><%= !_yt.enabled ? 'Off' : (y && y.live ? (_ytChat[y.transport] || 'Starting') : 'Read while you are live') %></dd></div>
-                <div><dt>Last checked</dt><dd><% if (y && y.lastCheckAt) { %><time datetime="<%= y.lastCheckAt %>"><%= _when(y.lastCheckAt) %></time><% } else { %>Not yet<% } %></dd></div>
-                <div><dt>Last chat received</dt><dd><% if (y && y.lastMessageAt) { %><time datetime="<%= y.lastMessageAt %>"><%= _when(y.lastMessageAt) %></time><% } else { %>None since the last restart<% } %></dd></div>
+                <div><dt>Last checked</dt><dd><% if (y && y.lastCheckAt) { %><%- cfTime(y.lastCheckAt) %><% } else { %>Not yet<% } %></dd></div>
+                <div><dt>Last chat received</dt><dd><% if (y && y.lastMessageAt) { %><%- cfTime(y.lastMessageAt) %><% } else { %>None since the last restart<% } %></dd></div>
             </dl>
             <% if (y && y.live && y.title) { %><p class="sb-channel-note">On air: <%= y.title %></p><% } %>
             <% if (!_yt.enabled) { %><p class="sb-channel-note"><%= _yt.text %></p><% } %>
             <% if (y && y.error) { %><p class="sb-channel-note"><%= y.error %></p><% } %>
-            <% if (_yt.enabled && _yt.quota) { const q = _yt.quota; %>
+            <% const _q = _yt.enabled ? _yt.quota : null; const _qSays = _q ? [_q.mine && _q.mine.note, _q.level === 'normal' ? '' : _q.explanation].filter(Boolean).join(' ') : ''; if (_qSays) { %>
             <div class="sb-coverage">
                 <p class="sb-coverage-label">YouTube allowance today</p>
-                <p class="sb-channel-note"><%= Math.round(q.share * 100) %>% of the <%= q.limit.toLocaleString('en-US') %> units Google gives CertiFried each day is used<% if (q.profileUnits != null) { %>, <%= q.profileUnits.toLocaleString('en-US') %> of them by your channel<% } %>. <%= q.explanation %> It resets at midnight Pacific time (<time datetime="<%= q.resetAt %>"><%= _when(q.resetAt) %></time>).</p>
+                <p class="sb-channel-note"><%= _qSays %> The next day of YouTube starts <%- cfTime(_q.resetAt) %>.</p>
             </div>
             <% } %>
             <% if ((_yt.enabled && _si && _si !== 'ok') || (_yt.enabled && y && !y.live)) { %><div class="cf-inline sb-kickbot-action">
@@ -139,8 +138,9 @@
         </div>
         <div class="cf-row">
             <div class="cf-row-text"><span class="cf-row-label">Kick</span>
-                <p class="cf-row-desc">Signing in with Kick links your channel and subscribes it to Kick's event webhooks. It only proves the channel is yours: chat, timers, title and category on Kick use the Kick channel bot sign-in shown on the linked channel above.</p></div>
-            <div class="cf-row-control"><div class="cf-inline"><a class="btn btn-primary btn-sm" href="/stream/connect/kick?for=bot"><%= _hasKick ? 'Sign in with another Kick account' : 'Sign in with Kick' %></a></div></div>
+                <p class="cf-row-desc">Signing in with Kick links your channel and lets the bot talk there. Kick asks you for permission to post and delete chat messages, change your title and category, time out and ban viewers and manage channel rewards. The bot does none of it until you switch something on. With "Link only", events arrive but the bot cannot act on Kick.</p></div>
+            <div class="cf-row-control"><div class="cf-inline"><a class="btn btn-primary btn-sm" href="/tokes-bot/auth/kick?returnTo=/stream/bot/connections&amp;link=1"><%= _hasKick ? 'Sign in with another Kick account' : 'Sign in with Kick' %></a>
+                <a class="btn btn-secondary btn-sm" href="/stream/connect/kick?for=bot">Link only</a></div></div>
         </div>
         <div class="cf-row">
             <div class="cf-row-text"><span class="cf-row-label">YouTube</span>
@@ -158,7 +158,7 @@
     <div class="cf-rows">
         <div class="cf-row">
             <div class="cf-row-text"><span class="cf-row-label">Status</span>
-                <p class="cf-row-desc"><% if (grant) { %>Granted for <strong><%= grant.login %></strong><% if (grant.grantedAt) { %> on <time datetime="<%= grant.grantedAt %>"><%= _when(grant.grantedAt) %></time><% } %><%= grant.status !== 'active' ? '. Twitch no longer accepts it: reconnect.' : '.' %><% } else { %>Not granted.<% } %></p></div>
+                <p class="cf-row-desc"><% if (grant) { %>Granted for <strong><%= grant.login %></strong><% if (grant.grantedAt) { %> on <%- cfTime(grant.grantedAt) %><% } %><%= grant.status !== 'active' ? '. Twitch no longer accepts it: reconnect.' : '.' %><% } else { %>Not granted.<% } %></p></div>
             <div class="cf-row-control"><div class="cf-inline">
                 <% if (grant) { %>
                 <form method="post" action="/auth/twitch/streambot/disconnect" class="sb-inline-form">
@@ -180,7 +180,7 @@
                     <% scopes.forEach((s) => { const has = !!(grant && grant.scopes.includes(s.scope)); %>
                     <tr>
                         <td><code><%= s.scope %></code></td>
-                        <td class="sb-wrap"><%= s.enables %><% if (s.later) { %> <span class="cf-pill">Used later</span><% } %></td>
+                        <td class="sb-wrap"><%= s.enables %><% if (s.later) { %> <span class="cf-pill">Not used yet</span><% } %></td>
                         <td><%= has ? 'Yes' : 'No' %></td>
                     </tr>
                     <% }) %>
@@ -200,9 +200,17 @@
             <div class="cf-list-item cf-list-item--multi">
                 <div class="cf-list-main">
                     <p class="cf-list-title"><%= t.label %> <span class="cf-pill <%= ts[0] %>"><%= ts[1] %></span></p>
-                    <p class="cf-list-meta"><span><%= t.refLabel %></span><span><% if (t.lastEventAt) { %>Last event <time datetime="<%= t.lastEventAt %>"><%= _when(t.lastEventAt) %></time><% } else { %>No events yet<% } %></span></p>
-                    <% if (t.hookUrl) { %><p class="cf-list-body">Webhook address: <code class="sb-hook-url"><%= t.hookUrl %></code></p><% } %>
+                    <p class="cf-list-meta"><span><%= t.refLabel %></span><span><% if (t.lastEventAt) { %>Last event <%- cfTime(t.lastEventAt) %><% } else { %>No events yet<% } %></span></p>
                     <% if (t.lastError) { %><p class="cf-list-body"><%= t.lastError %></p><% } %>
+                    <% if (t.hookUrl) { %><p class="cf-list-body">Webhook address: <code class="sb-hook-url" id="sb-hook-<%= t.id %>"><%= t.hookUrl %></code></p>
+                    <div class="sb-hook-tools"><button type="button" class="btn btn-secondary btn-sm" data-copy-hook="sb-hook-<%= t.id %>" aria-label="Copy the webhook address for <%= t.label %>">Copy</button> <span class="cf-status-line" role="status" aria-live="polite"></span></div><% } %>
+                    <% if (t.source === 'throne' && t.hookUrl && !t.lastEventAt) { %><ol class="sb-hook-steps">
+                        <li>Copy the address.</li>
+                        <li>On Throne, open <a href="https://throne.com/profile/integrations" target="_blank" rel="noopener noreferrer">Integrations</a> and there <strong>Webhook</strong>.</li>
+                        <li>Paste the address as the subscriber URL, switch the webhook on and save.</li>
+                    </ol>
+                    <p class="cf-list-body">With the first gift this entry changes to Working. If Throne already has another address there, for example from a Discord server's instant gift alerts, and yours takes its place, that server hears about gifts some minutes later.</p><% } %>
+                    <% if (t.source === 'streamelements') { %><p class="cf-list-body"><%= _sePay %></p><% } %>
                 </div>
                 <div class="cf-list-actions">
                     <label class="sr-only" for="sb-tip-on-<%= t.id %>">On: <%= t.label %></label>
@@ -244,6 +252,7 @@
             <div class="cf-row" data-tip-for="streamelements streamlabs tipeee patreon shopify">
                 <div class="cf-row-text"><label class="cf-row-label" for="sb-tip-token">Token</label>
                     <p class="cf-row-desc" id="sb-tip-token-desc" data-tip-help="streamelements">StreamElements: your JWT token, in your StreamElements account under Channels, Show secrets. It is stored encrypted and never shown again.</p>
+                    <p class="cf-row-desc" data-tip-help="streamelements"><%= _sePay %></p>
                     <p class="cf-row-desc" data-tip-help="streamlabs" hidden>Streamlabs: your Socket API token, in Streamlabs under Settings, API Settings. It is stored encrypted and never shown again. Streamlabs Charity donations arrive too.</p>
                     <p class="cf-row-desc" data-tip-help="tipeee" hidden>Tipeee: your API key, in Tipeee under Settings, API. It is stored encrypted and never shown again.</p>
                     <p class="cf-row-desc" data-tip-help="patreon" hidden>Patreon: add it, then copy the webhook address shown here into Patreon (Developer portal, My Webhooks) with the "members:pledge:create" trigger, and paste Patreon's secret for that webhook here. New patrons arrive as Membership events; no email or address is kept.</p>
@@ -267,8 +276,9 @@
                 </div>
             </div>
             <div class="cf-row" data-tip-for="throne" hidden>
-                <div class="cf-row-text"><span class="cf-row-label">Throne account</span>
-                    <p class="cf-row-desc"><% if (tipOptions.throne) { %>Gifts to <strong>throne.com/<%= tipOptions.throne %></strong>, the account linked to your Discord.<% } else { %>Link your Throne account first: <code>/creator throne link</code> in Discord.<% } %></p></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-tip-throne">Throne name</label>
+                    <p class="cf-row-desc">What follows throne.com/ in the address of your wishlist. You then get an address of your own for Throne's webhook, with the steps.</p></div>
+                <div class="cf-row-control"><input type="text" id="sb-tip-throne" autocomplete="off" autocapitalize="none" maxlength="100" spellcheck="false" value="<%= tipOptions.throne || '' %>"></div>
             </div>
             <div class="cf-row" data-tip-for="bmac" hidden>
                 <div class="cf-row-text"><span class="cf-row-label">Buy Me a Coffee account</span>
@@ -281,6 +291,42 @@
         </form>
     </div>
 </section>
+
+<% if (locals.bluesky) { %>
+<section class="cf-section" aria-labelledby="sb-bsky-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-bsky-title">Bluesky</h2>
+        <p class="cf-section-desc">Shows a live badge on your Bluesky profile while you stream, and posts there for you. Connecting alone does nothing: add the set <strong>Live on Bluesky</strong> on <a href="/studio/web/packs">Packs</a>, or the two Bluesky steps to an automation of your own, and switch it on.</p></div></header>
+    <div class="cf-rows">
+        <% if (bluesky.connected) { %>
+        <div class="cf-list">
+            <div class="cf-list-item cf-list-item--multi">
+                <div class="cf-list-main">
+                    <p class="cf-list-title">@<%= bluesky.handle %> <span class="cf-pill <%= bluesky.refused ? 'is-bad' : 'is-ok' %>"><%= bluesky.refused ? 'Connect again' : 'Connected' %></span></p>
+                    <% if (bluesky.refused && bluesky.lastError) { %><p class="cf-list-body"><%= bluesky.lastError %></p><% } %>
+                    <% if (bluesky.badge) { %><p class="cf-list-body">Your live badge is on.</p><% } %>
+                </div>
+                <div class="cf-list-actions"><button type="button" class="btn btn-secondary btn-sm" id="sb-bsky-remove">Disconnect</button></div>
+            </div>
+        </div>
+        <% } %>
+        <form id="sb-bsky-form" novalidate>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-bsky-name">Your Bluesky name</label></div>
+                <div class="cf-row-control"><input type="text" id="sb-bsky-name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="253" placeholder="maple.bsky.social" value="<%= bluesky.handle || '' %>"></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-bsky-password">App password</label>
+                    <p class="cf-row-desc" id="sb-bsky-desc">Not your normal password. On Bluesky open Settings, Privacy and security, App passwords, and make one for CertiFried. It is stored encrypted and never shown again; you can withdraw it on Bluesky at any time.</p></div>
+                <div class="cf-row-control"><input type="password" id="sb-bsky-password" autocomplete="off" maxlength="60" aria-describedby="sb-bsky-desc"></div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" id="sb-bsky-status" role="status" aria-live="polite"></span>
+                <button type="submit" class="btn btn-primary btn-sm"><%= bluesky.connected ? 'Connect again' : 'Connect' %></button>
+            </div>
+        </form>
+    </div>
+</section>
+<% } %>
 
 <% const _hp = (locals.heart && heart.pulsoid) || { configured: false }; const _hs = { new: ['', 'Waiting for the first reading'], listening: ['is-ok', 'Connected'], ok: ['is-ok', 'Working'], reconnecting: ['is-warn', 'Reconnecting'], token_rejected: ['is-bad', 'Token refused: add it again'] }[_hp.status] || ['', _hp.status || '']; %>
 <section class="cf-section" aria-labelledby="sb-heart-title">

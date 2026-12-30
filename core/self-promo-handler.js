@@ -13,11 +13,16 @@
 
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
-import { isSnowflake } from './streamer-departure.js';
+import { isSnowflake, restartSubscriptions, takenOffText } from './streamer-departure.js';
+import { linkedUserSql, linkInServer } from './streamer-links.js';
 import logger from '../utils/logger.js';
 import { safeJsonArray } from '../utils/safeJson.js';
 import { parseStreamUrl } from '../utils/stream-url-parser.js';
 import { promotionSubject } from './link-policy.js';
+import { levelsEarned, LEVELS_OFF_NOTE } from './leveling-state.js';
+import { protectionHold } from './protection-exempt.js';
+import { pausedPlatformText } from './paused-platforms.js';
+import { firstTodayFor } from '../utils/announce-template.js';
 import * as twitchApi from '../utils/platforms/twitch.js';
 import * as kickApi from '../utils/platforms/kick.js';
 
@@ -127,7 +132,7 @@ async function isTrackedInChannel(guildId, discordUserId, channelId) {
         const [rows] = await pool.execute(
             `SELECT sub.subscription_id FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
-             WHERE sub.guild_id = ? AND s.discord_user_id = ? AND sub.announcement_channel_id = ?`,
+             WHERE sub.guild_id = ? AND ${await linkedUserSql()} = ? AND sub.announcement_channel_id = ?`,
             [guildId, discordUserId, channelId]
         );
         const result = rows.length > 0;
@@ -165,6 +170,11 @@ export async function validatePlatformUser(platform, username) {
             return null;
         }
 
+        if (pausedPlatformText(platform)) {
+            logger.info(`[SelfPromo] Ignoring ${platform} link @${username}: alerts for it are paused`);
+            return null;
+        }
+
         // YouTube, TikTok - pass through
         return { platformUserId: username, canonicalUsername: username };
     } catch (error) {
@@ -182,11 +192,11 @@ export async function validatePlatformUser(platform, username) {
  * @param {string} discordUserId
  * @param {string|null} channelId - announcement channel (null = falls through to team/guild default)
  * @param {number|null} teamSubscriptionId - team ID if the user is a team member
- * @returns {boolean} true if created successfully
+ * @returns {boolean} true if created successfully. Not for a streamer staff took off the list, unless it is staff who add them (byStaff).
  */
 // liveRoleId / deleteOnEnd / editOnEnd: set by auto-track's cross-platform sync (core/streamer-sync.js) so a synced
 // platform gets the mapping's live role and stream-end setting. Absent = the self-promo defaults below, as before.
-export async function createStreamerAndSubscription(guildId, platform, platformUserId, canonicalUsername, discordUserId, channelId, teamSubscriptionId = null, { trackingOrigin = null, liveRoleId = null, deleteOnEnd = null, editOnEnd = null } = {}) {
+export async function createStreamerAndSubscription(guildId, platform, platformUserId, canonicalUsername, discordUserId, channelId, teamSubscriptionId = null, { trackingOrigin = null, liveRoleId = null, deleteOnEnd = null, editOnEnd = null, byStaff = false } = {}) {
     let connection;
     try {
         connection = await pool.getConnection();
@@ -203,7 +213,7 @@ export async function createStreamerAndSubscription(guildId, platform, platformU
 
         /*
          * A Discord USERNAME reaching this column is not hypothetical — two rows carried the literal
-         * string 'member44', which made every membership check on them fail with 400/50035 forever.
+         * string 'riverstone242', which made every membership check on them fail with 400/50035 forever.
          * Coerced to NULL rather than thrown, so the subscription is still created; it is simply
          * unlinked, and honestly so, instead of carrying an id that can never resolve.
          */
@@ -227,30 +237,34 @@ export async function createStreamerAndSubscription(guildId, platform, platformU
                     old: existing[0].platform_user_id, new: platformUserId
                 });
             }
-            // Link discord_user_id if not already set
-            await connection.query(
-                'UPDATE streamers SET discord_user_id = ? WHERE streamer_id = ? AND discord_user_id IS NULL',
-                [linkedDiscordId, streamerId]
-            );
         } else {
             const [result] = await connection.query(
-                'INSERT INTO streamers (platform, platform_user_id, username, discord_user_id) VALUES (?, ?, ?, ?)',
-                [platform, platformUserId, canonicalUsername, linkedDiscordId]
+                'INSERT INTO streamers (platform, platform_user_id, username) VALUES (?, ?, ?)',
+                [platform, platformUserId, canonicalUsername]
             );
             streamerId = result.insertId;
         }
 
         // Check if subscription already exists
         const [existingSub] = await connection.query(
-            'SELECT subscription_id, team_subscription_id FROM subscriptions WHERE guild_id = ? AND streamer_id = ?',
+            'SELECT subscription_id, team_subscription_id, departed_reason FROM subscriptions WHERE guild_id = ? AND streamer_id = ?',
             [guildId, streamerId]
         );
 
         if (existingSub.length > 0) {
+            // Staff took them off the list: only staff put them back, the row that was kept starts again then.
+            const current = existingSub.find(r => r.departed_reason !== 'manual') || existingSub[0];
+            const wasRemoved = current.departed_reason === 'manual';
+            if (wasRemoved && !byStaff) {
+                logger.info('[SelfPromo] Not added: staff took this streamer off the list', { guildId, streamerId });
+                return false;
+            }
+            if (wasRemoved) await restartSubscriptions(guildId, { streamerId }, { db: connection });
             // Already has a team subscription — nothing to change
-            if (existingSub[0].team_subscription_id) {
+            if (current.team_subscription_id) {
+                if (wasRemoved) return true;
                 logger.info('[SelfPromo] Streamer already has team subscription, no changes needed', {
-                    guildId, streamerId, teamSubscriptionId: existingSub[0].team_subscription_id
+                    guildId, streamerId, teamSubscriptionId: current.team_subscription_id
                 });
                 return false;
             }
@@ -259,13 +273,13 @@ export async function createStreamerAndSubscription(guildId, platform, platformU
                 // User is now on a team: clear channel override, set team ID
                 await connection.query(
                     'UPDATE subscriptions SET announcement_channel_id = NULL, team_subscription_id = ? WHERE subscription_id = ?',
-                    [teamSubscriptionId, existingSub[0].subscription_id]
+                    [teamSubscriptionId, current.subscription_id]
                 );
             } else {
                 // Non-team: point to self-promo channel with delete_on_end + edit_on_end
                 await connection.query(
                     'UPDATE subscriptions SET announcement_channel_id = ?, delete_on_end = 1, edit_on_end = 1 WHERE subscription_id = ?',
-                    [channelId, existingSub[0].subscription_id]
+                    [channelId, current.subscription_id]
                 );
             }
         } else {
@@ -285,6 +299,9 @@ export async function createStreamerAndSubscription(guildId, platform, platformU
                  trackingOrigin || (teamSubscriptionId ? 'external' : 'member')]
             );
         }
+
+        // Whose stream it is, for this server only (core/streamer-links.js); a link somebody else has stays.
+        if (linkedDiscordId) await linkInServer({ guildId, streamerId, userId: linkedDiscordId, source: existingSub.length ? 'claim' : 'own' }, connection);
 
         // Invalidate tracking cache for this user
         trackingCache.delete(getCacheKey(guildId, discordUserId, channelId));
@@ -312,7 +329,7 @@ export async function getTeamSubscriptionId(guildId, discordUserId) {
         const [rows] = await pool.execute(
             `SELECT sub.team_subscription_id FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
-             WHERE sub.guild_id = ? AND s.discord_user_id = ? AND sub.team_subscription_id IS NOT NULL
+             WHERE sub.guild_id = ? AND ${await linkedUserSql()} = ? AND sub.team_subscription_id IS NOT NULL
              LIMIT 1`,
             [guildId, discordUserId]
         );
@@ -324,13 +341,15 @@ export async function getTeamSubscriptionId(guildId, discordUserId) {
 }
 
 /**
- * Check if a specific platform+username combo already has a subscription in this guild.
- * @returns {{ tracked: boolean, channelId: string|null }}
+ * Check if a specific platform+username combo already has a subscription in this guild. One that staff removed counts for
+ * the 30 days it is kept (core/streamer-departure.js): nothing automatic adds it again, and a member who asks for it is told
+ * to ask staff (removed).
+ * @returns {{ tracked: boolean, removed: boolean, channelId: string|null }}
  */
 export async function isStreamerAlreadyTracked(guildId, platform, platformUserId) {
     try {
         const [rows] = await pool.execute(
-            `SELECT COALESCE(sub.announcement_channel_id, ts.announcement_channel_id, gc.announcement_channel_id) AS channel_id
+            `SELECT COALESCE(sub.announcement_channel_id, ts.announcement_channel_id, gc.announcement_channel_id) AS channel_id, sub.departed_reason
              FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
              LEFT JOIN twitch_teams ts ON sub.team_subscription_id = ts.id
@@ -338,11 +357,12 @@ export async function isStreamerAlreadyTracked(guildId, platform, platformUserId
              WHERE sub.guild_id = ? AND s.platform = ? AND s.platform_user_id = ?`,
             [guildId, platform, platformUserId]
         );
-        if (rows.length === 0) return { tracked: false, channelId: null };
-        return { tracked: true, channelId: rows[0].channel_id || null };
+        if (rows.length === 0) return { tracked: false, removed: false, channelId: null };
+        const onList = rows.find(r => r.departed_reason !== 'manual');
+        return { tracked: true, removed: !onList, channelId: (onList || rows[0]).channel_id || null };
     } catch (error) {
         logger.error('[SelfPromo] Error checking if streamer is tracked', { error: error.message });
-        return { tracked: false, channelId: null };
+        return { tracked: false, removed: false, channelId: null };
     }
 }
 
@@ -390,9 +410,13 @@ export async function checkAnnounceChannelGate(guild, userId, channelId) {
 
     if (hasRequiredRole && meetsLevel) return { allowed: true };
 
+    // Unified allowlist / global pause (core/protection-exempt.js logs the skip): their post or thread stays.
+    const deleteUnauthorized = config.announce_delete_unauthorized !== 0;
+    if (deleteUnauthorized && await protectionHold(member, 'delete', 'Announcement channel rule')) return { allowed: true };
+
     const reasons = [];
     if (!meetsLevel) {
-        reasons.push(`Level **${minLevel}+** required (you are level ${userLevel})`);
+        reasons.push(`Level **${minLevel}+** required (you are level ${userLevel})${await levelsEarned(guild.client, guild.id) ? '' : `. ${LEVELS_OFF_NOTE}`}`);
     }
     if (!hasRequiredRole) {
         const mentions = requiredRoleIds.map(id => `<@&${id}>`).join(', ');
@@ -401,7 +425,7 @@ export async function checkAnnounceChannelGate(guild, userId, channelId) {
     return {
         allowed: false,
         reasons,
-        deleteUnauthorized: config.announce_delete_unauthorized !== 0,
+        deleteUnauthorized,
     };
 }
 
@@ -456,6 +480,14 @@ export async function handleSelfPromoMessage(message) {
         );
     };
 
+    // Take down a post that breaks the channel's rule. False when it stays: the unified allowlist or the global pause
+    // (core/protection-exempt.js logs the skip). Tidying up after a sign-up that worked is not a protection.
+    const removeRuleBreak = async () => {
+        if (!keepMessage && await protectionHold(member, 'delete', 'Self-promotion channel')) return false;
+        await deleteMessage();
+        return true;
+    };
+
     /**
      * Tell the member what happened. A DM is the quietest channel, but DMs are closed often
      * enough that a silent failure would look like the bot ignoring them — so when the DM
@@ -486,7 +518,7 @@ export async function handleSelfPromoMessage(message) {
         });
         // No streaming URL found — delete if configured
         if (config.delete_invalid) {
-            await deleteMessage();
+            await removeRuleBreak();
         }
         return true;
     }
@@ -502,7 +534,7 @@ export async function handleSelfPromoMessage(message) {
             guildId, userId: member.id, platform: parsed.platform, allowed: allowedPlatforms
         });
         if (config.delete_invalid) {
-            await deleteMessage();
+            await removeRuleBreak();
         }
         return true;
     }
@@ -511,7 +543,7 @@ export async function handleSelfPromoMessage(message) {
     if (!config.auto_subscribe) {
         logger.info('[SelfPromo] skipped: auto_subscribe disabled', { guildId, userId: member.id });
         if (config.delete_invalid) {
-            await deleteMessage();
+            await removeRuleBreak();
         }
         return true;
     }
@@ -522,15 +554,17 @@ export async function handleSelfPromoMessage(message) {
         logger.info('[SelfPromo] skipped: platform validation failed', {
             guildId, userId: member.id, platform: parsed.platform, username: parsed.username
         });
-        await deleteMessage();
+        await removeRuleBreak();
         // The post is allowed to stay, but silently not tracking it would look like the bot
         // ignored them. Instagram and Facebook land here by design (see validatePlatformUser).
         if (keepMessage) {
+            const pausedText = pausedPlatformText(parsed.platform);
             await notify(
-                (parsed.platform === 'instagram' || parsed.platform === 'facebook')
+                pausedText ? `Your post is up. ${pausedText} Post a Twitch, Kick, YouTube or TikTok link and I'll add you to the tracker.`
+                    : (parsed.platform === 'instagram' || parsed.platform === 'facebook')
                     ? `Your post is up. Heads-up: I can't track **${parsed.platform === 'instagram' ? 'Instagram' : 'Facebook'}** ` +
                       `go-lives, so it won't be announced automatically. Post a Twitch, Kick, YouTube, ` +
-                      `TikTok or Rumble link and I'll add you to the tracker.`
+                      `or TikTok link and I'll add you to the tracker.`
                     : `Your post is up, but I couldn't verify **${parsed.username}** on **${parsed.platform}**, ` +
                       `so I haven't added it to the stream tracker. Double-check the link, or ask a moderator.`
             );
@@ -544,8 +578,8 @@ export async function handleSelfPromoMessage(message) {
     });
 
     // Check if this specific platform+user combo is already tracked
-    const { tracked: alreadyTracked, channelId: trackedChannelId } = await isStreamerAlreadyTracked(guildId, parsed.platform, validated.platformUserId);
-    if (alreadyTracked) {
+    const { tracked: alreadyTracked, removed: takenOff, channelId: trackedChannelId } = await isStreamerAlreadyTracked(guildId, parsed.platform, validated.platformUserId);
+    if (alreadyTracked && !takenOff) {
         logger.info('[SelfPromo] Streamer already tracked, deleting manual post', {
             platform: parsed.platform, username: validated.canonicalUsername, userId: member.id, guildId
         });
@@ -584,7 +618,7 @@ export async function handleSelfPromoMessage(message) {
             discordUsername: member.user?.username,
             discordDisplayName: member.displayName
         });
-        await deleteMessage();
+        if (!await removeRuleBreak()) return false;   // it stays, so nobody is told it may not
 
         // When the channel allows self-posting, a name we cannot verify is not a reason to
         // punish the member — the post stays. We simply do not auto-track a channel we cannot
@@ -602,6 +636,16 @@ export async function handleSelfPromoMessage(message) {
                   `manually (your Discord name doesn't match the channel name closely enough for the ` +
                   `bot to verify automatically).`
         );
+        return true;
+    }
+
+    // Theirs, but staff took it off the list. Where the post goes away they hear why each time, where it stays once a day.
+    if (takenOff) {
+        logger.info('[SelfPromo] not added: staff took this streamer off the list', { guildId, userId: member.id, platform: parsed.platform });
+        await deleteMessage();
+        if (!keepMessage || firstTodayFor(`taken-off:${guildId}:${member.id}`)) {
+            await notify(`${keepMessage ? 'Your post is up. ' : ''}${takenOffText(validated.canonicalUsername)}`);
+        }
         return true;
     }
 

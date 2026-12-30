@@ -9,13 +9,14 @@
  *   Triggers           economy.drop (a point drop landed), economy.game (a points game paid out), pass.tier (a viewer reached a
  *                      season pass tier), inventory.used (a viewer used an item), store.pending (a store item needs delivery)
  *   Variables          {user.tier} {user.pass_xp} {user.pass_tier} {user.badge} {lockbox.jackpot}
- *   ECONOMY_DRAFTS / seedEconomyCommands(store, profileId)   the chat commands, created switched off, never twice (by name)
+ *   ECONOMY_DRAFTS / seedEconomyCommands(store, profileId)   the chat commands, created switched off, never twice (../ready-made.js)
  */
 import { replyInEventChat, commandInput } from '../music/register.js';
 import { GAME_COMMANDS } from './games.js';
 import { INVENTORY_COMMANDS } from './inventory.js';
 import { LOYALTY_COMMANDS } from './loyalty.js';
 import { GAME_SPECS } from './settings.js';
+import { addMissing } from '../ready-made.js';
 
 const f = (name, kind, label, extra = {}) => ({ name, kind, label, ...extra });
 export const ECONOMY_COMMANDS = Object.freeze([
@@ -150,17 +151,6 @@ export const ECONOMY_DRAFTS = Object.freeze([
     draft('!link', 'link', [cool('user', 10)], ALL),
 ]);
 
-export async function seedEconomyCommands(store, profileId, { max = 200 } = {}) {
-    const existing = new Set((await store.listAutomations(profileId)).map((a) => a.name));
-    let count = existing.size;
-    const ids = [];
-    for (const d of ECONOMY_DRAFTS) {
-        if (existing.has(d.name)) continue;
-        if (count >= max) break;
-        ids.push(await store.createAutomation(profileId, JSON.parse(JSON.stringify(d))));
-        count++;
-    }
-    return { created: ids.length, ids, existing: ECONOMY_DRAFTS.length - ids.length };
-}
+export const seedEconomyCommands = (store, profileId) => addMissing(store, profileId, ECONOMY_DRAFTS);
 
 export default { economyActions, ECONOMY_COMMANDS, ECONOMY_COMMAND_KEYS, ECONOMY_EVENT_TYPES, ECONOMY_INTERNAL, ECONOMY_VARS, ECONOMY_VAR_NAMES, ECONOMY_DRAFTS, seedEconomyCommands };

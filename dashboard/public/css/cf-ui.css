@@ -32,7 +32,11 @@
  * rules where it does not.
  */
 
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap');
+/* Geist and Geist Mono, from our own server (/fonts; the other pages' fonts are in fonts.css). */
+@font-face { font-family: 'Geist'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('/fonts/geist-1.800-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Geist'; font-style: normal; font-weight: 400 700; font-display: swap; src: url('/fonts/geist-1.800-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Geist Mono'; font-style: normal; font-weight: 400 500; font-display: swap; src: url('/fonts/geist-mono-1.701-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Geist Mono'; font-style: normal; font-weight: 400 500; font-display: swap; src: url('/fonts/geist-mono-1.701-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 
 /* Base size: pages size their text in rem, so this scales all of it
    together (16px to 17px). */
@@ -174,6 +178,8 @@ html { font-size: 106.25%; }
 }
 :root[data-theme="sand"] { --cf-on-accent: #ffffff; --cf-accent-hover: color-mix(in srgb, var(--cf-accent) 85%, #000); }
 :root[data-theme="sand"] { --cf-text-2: #574b3b; --cf-text-3: #6e604c; }
+/* Light's green and orange are too pale as text on Sand's deeper surfaces (4.25:1 and 4.33:1). */
+:root[data-theme="sand"] { --cf-success: #1e7146; --cf-warning: #895803; }
 /* Sand is warm throughout: shadows, the select arrow and the switch knob take its browns, not Light's greys. */
 :root[data-theme="sand"] {
     --cf-shadow: 0 1px 2px rgba(60, 45, 25, 0.08);
@@ -183,37 +189,11 @@ html { font-size: 106.25%; }
 }
 
 /* Site styles (<html data-style>, core/user-preferences.js STYLES). The colour
-   theme sets the surfaces; the style sets shape and, for Classic, the accent.
-   Every style combines with every theme. Component rules for the manage page
-   are in cf-manage.css.
+   theme sets the surfaces; the style sets shape. Every style combines with
+   every theme. Component rules for the manage page are in cf-manage.css.
      cards    (default, and when the attribute is missing) rounder panels
-     compact  the tokens above unchanged
-     classic  the original purple accent, rounder still; not over a Custom
-              theme, whose own accent wins */
+     compact  the tokens above unchanged */
 :root:not([data-style="compact"]) { --cf-radius: 7px; --cf-radius-lg: 12px; }
-:root[data-style="classic"] { --cf-radius-sm: 6px; --cf-radius: 9px; --cf-radius-lg: 14px; }
-:root[data-style="classic"]:not([data-theme="light"]):not([data-theme="sand"]):not([data-theme="custom"]) {
-    --cf-accent: #8b5cf6;
-    --cf-accent-hover: #9d74f8;
-    --cf-accent-fg: #a78bfa;
-    --cf-on-accent: #ffffff;
-    --cf-accent-soft: rgba(139, 92, 246, 0.16);
-    --cf-accent-line: rgba(167, 139, 250, 0.5);
-    --bs-link-color-rgb: 167, 139, 250;
-    --cf-check: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath fill='none' stroke='%23fff' stroke-linecap='round' stroke-linejoin='round' stroke-width='3' d='m6 10 3 3 6-6'/%3e%3c/svg%3e");
-    --cf-knob-on: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23fff'/%3e%3c/svg%3e");
-}
-:root[data-style="classic"][data-theme="light"],
-:root[data-style="classic"][data-theme="sand"] {
-    --cf-accent: #6d28d9;
-    --cf-accent-hover: #5b21b6;
-    --cf-accent-fg: #6d28d9;
-    --cf-on-accent: #ffffff;
-    --cf-accent-soft: rgba(109, 40, 217, 0.10);
-    --cf-accent-line: rgba(109, 40, 217, 0.45);
-    --bs-link-color-rgb: 109, 40, 217;
-}
-:root[data-style="classic"] h1, :root[data-style="classic"] h2, :root[data-style="classic"] h3 { font-weight: 700; }
 
 /* Every theme: point every legacy vocabulary at the tokens. */
 :root:not([data-theme]),
@@ -300,6 +280,17 @@ html { font-size: 106.25%; }
     --cf-danger-ink: color-mix(in srgb, var(--cf-danger) 76%, var(--cf-text));
     --cf-info-ink: color-mix(in srgb, var(--cf-info) 76%, var(--cf-text));
     --cf-accent-ink: color-mix(in srgb, var(--cf-accent-fg) 76%, var(--cf-text));
+}
+/* The frame of a field, a checkbox and a switch: at least 3:1 against every surface of the theme, so one can see where a
+   field begins (WCAG 1.4.11; tests/field-frames.test.js does the sums). --cf-border and --cf-border-strong are lines
+   between things and stay fainter. The second rule gives fields that frame under whichever border name their page uses,
+   inline styles included, so a page needs nothing of its own. A Custom theme sets the token itself (core/custom-theme.js). */
+:root { --cf-field-line: color-mix(in srgb, var(--cf-text-3) 78%, var(--cf-bg)); }
+:root[data-theme="contrast"] { --cf-field-line: var(--cf-border-strong); }
+:where(input, select, textarea) {
+    --cf-border: var(--cf-field-line); --cf-border-strong: var(--cf-field-line); --dd-border-control: var(--cf-field-line);
+    --border: var(--cf-field-line); --border-color: var(--cf-field-line); --border-strong: var(--cf-field-line);
+    --panel-border: var(--cf-field-line); --line: var(--cf-field-line); --color-dark-400: var(--cf-field-line); --bs-border-color: var(--cf-field-line);
 }
 /* A veil: the page's own ink at low alpha. It replaces the dark theme's rgba(255, 255, 255, a) overlays and
    hairlines, which vanish on a light page; in Dark it is the same faint light tint they were. For another
@@ -598,7 +589,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
     border-radius: var(--cf-radius);
     box-shadow: none;
 }
-.form-control:hover, .form-select:hover { border-color: color-mix(in srgb, var(--cf-text-3) 70%, var(--cf-border-strong)) !important; }
+.form-control:hover, .form-select:hover { border-color: var(--cf-text-3) !important; }
 .form-control:focus, .form-select:focus, .form-input:focus, .form-textarea:focus {
     border-color: var(--cf-accent) !important;
     box-shadow: 0 0 0 3px var(--cf-accent-soft) !important;
@@ -631,7 +622,7 @@ textarea.form-control, :where(.page-content) textarea { min-height: 72px; resize
 input[type="color"] { padding: 2px !important; min-height: 34px; border-radius: var(--cf-radius) !important; border: 1px solid var(--cf-border-strong) !important; background: var(--cf-inset) !important; }
 
 .input-group-text {
-    background: var(--cf-surface-2) !important; border: 1px solid var(--cf-border-strong) !important;
+    background: var(--cf-surface-2) !important; border: 1px solid var(--cf-field-line) !important;
     color: var(--cf-text-2) !important; font-size: var(--cf-text-sm);
 }
 
@@ -659,7 +650,7 @@ input[type="color"] { padding: 2px !important; min-height: 34px; border-radius: 
 /* The site's own CSS toggle (label.toggle-switch > input + .toggle-slider) */
 .toggle-switch { width: 34px !important; height: 20px !important; }
 .toggle-slider {
-    background: var(--cf-surface-3) !important; border: 1px solid var(--cf-border-strong);
+    background: var(--cf-surface-3) !important; border: 1px solid var(--cf-field-line);
     border-radius: 999px !important; box-shadow: none !important;
 }
 .toggle-slider::before {
@@ -834,6 +825,80 @@ input[type="color"] { padding: 2px !important; min-height: 34px; border-radius: 
     border-left-width: 1px !important; border-left-color: var(--cf-border) !important;
     border-radius: var(--cf-radius-lg) !important; animation: none !important;
     box-shadow: none !important; backdrop-filter: none !important;
+}
+
+/* ==========================================================================
+   Dialogs
+   A page's own: div.cf-modal[hidden] > .cf-modal-dialog[.is-wide|.is-xl] > header.cf-modal-head(.cf-modal-title, .cf-modal-desc,
+   button.cf-modal-close) + .cf-modal-body + footer.cf-modal-foot; or a native <dialog class="cf-modal-dialog">.
+   dialog.cf-dialog: the one that asks, everywhere (/js/cf-dialog.js), in place of the browser's own boxes.
+   .cf-secret: a covered field and its Show button (data-secret, same file).
+   ========================================================================== */
+.cf-modal {
+    position: fixed; inset: 0; z-index: 1060; display: flex; align-items: center; justify-content: center;
+    padding: var(--cf-4); background: rgba(0, 0, 0, 0.6);
+}
+.cf-modal-dialog {
+    position: relative; width: min(100%, var(--cf-modal-w, 34rem)); max-height: calc(100vh - 2 * var(--cf-4));
+    display: flex; flex-direction: column; min-width: 0; padding: 0; color: var(--cf-text);
+    background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); box-shadow: var(--cf-shadow-pop);
+}
+dialog.cf-modal-dialog:not([open]) { display: none; }
+/* The browser centres a native dialog in the window; the pages' own "margin: 0" on everything and the relative position above undo that. */
+dialog.cf-modal-dialog { position: fixed; margin: auto; }
+dialog.cf-modal-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+.cf-modal-dialog.is-wide { --cf-modal-w: 48rem; }
+.cf-modal-dialog.is-xl { --cf-modal-w: 70rem; }
+.cf-modal-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: var(--cf-3); flex: none;
+    padding: var(--cf-4) var(--cf-5); border-bottom: 1px solid var(--cf-border);
+}
+.cf-modal-head > div { min-width: 0; }
+.cf-modal-title { margin: 0; font-size: var(--cf-text-lg); font-weight: 600; line-height: 1.3; color: var(--cf-text); overflow-wrap: anywhere; }
+.cf-modal-desc { margin: 2px 0 0; font-size: var(--cf-text-sm); line-height: 1.45; color: var(--cf-text-3); }
+.cf-modal-close {
+    flex: none; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; padding: 0; cursor: pointer;
+    border-radius: var(--cf-radius); background: transparent; border: 1px solid var(--cf-border); color: var(--cf-text-2); font: inherit;
+}
+.cf-modal-close:hover { background: var(--cf-surface-2); color: var(--cf-text); }
+.cf-modal-close:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+.cf-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--cf-5); }
+.cf-modal-body > * + * { margin-top: var(--cf-4); }
+.cf-modal-foot {
+    display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--cf-2) var(--cf-3); flex: none;
+    padding: var(--cf-3) var(--cf-5); border-top: 1px solid var(--cf-border); background: color-mix(in srgb, var(--cf-surface-2) 45%, var(--cf-surface));
+    border-radius: 0 0 var(--cf-radius-lg) var(--cf-radius-lg);
+}
+.cf-modal-foot .cf-foot-note { margin-right: auto; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+dialog.cf-dialog { --cf-modal-w: 29rem; width: min(calc(100vw - 2 * var(--cf-4)), var(--cf-modal-w)); font-family: var(--cf-font); text-align: left; }
+.cf-dialog > form { display: flex; flex-direction: column; min-height: 0; margin: 0; }
+.cf-dialog .cf-modal-head { padding-bottom: 0; border-bottom: 0; }
+.cf-dialog .cf-modal-body { padding-top: var(--cf-2); }
+.cf-dialog .cf-modal-body:empty { padding: var(--cf-2) 0 0; }
+.cf-dialog .cf-modal-foot .btn { white-space: normal; }
+.cf-dialog-text { margin: 0; font-size: var(--cf-text-md); line-height: 1.5; color: var(--cf-text-2); white-space: pre-line; overflow-wrap: anywhere; }
+.cf-dialog-field { display: flex; flex-direction: column; gap: 6px; }
+.cf-dialog-field > label { margin: 0; font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text); }
+.cf-dialog-field :is(input, select, textarea) { width: 100%; margin: 0; }
+.cf-dialog-hint { display: flex; justify-content: space-between; gap: var(--cf-3); margin: 0; font-size: var(--cf-text-xs); line-height: 1.45; color: var(--cf-text-3); }
+.cf-dialog-hint > :last-child { margin-left: auto; white-space: nowrap; }
+.cf-dialog-note { margin: 0; font-size: var(--cf-text-sm); line-height: 1.45; color: var(--cf-danger); }
+.cf-dialog-note:empty { display: none; }
+.cf-secret { display: flex; align-items: center; gap: var(--cf-2); flex: 1 1 auto; min-width: 0; }
+.cf-secret > :is(input, textarea) { flex: 1 1 auto; min-width: 0; width: auto; margin: 0; }
+.cf-secret > .btn { flex: none; min-width: 3.75rem; }
+.cf-secret > textarea.is-covered { -webkit-text-security: disc; }
+@media (max-width: 640px) {
+    .cf-modal { padding: 0; align-items: stretch; }
+    .cf-modal-dialog { width: 100%; max-height: 100vh; border-radius: 0; }
+    .cf-modal-head, .cf-modal-body { padding: var(--cf-4); }
+    .cf-modal-foot { padding: var(--cf-3) var(--cf-4); border-radius: 0; }
+    .cf-modal-foot .btn { flex: 1 1 auto; justify-content: center; min-height: 44px; }
+    .cf-modal-foot .cf-foot-note { flex-basis: 100%; }
+    dialog.cf-dialog { width: calc(100vw - 2 * var(--cf-4)); border-radius: var(--cf-radius-lg); }
+    dialog.cf-dialog.has-field { margin-top: var(--cf-6); }   /* above the keyboard */
+    .cf-dialog .cf-modal-foot { border-radius: 0 0 var(--cf-radius-lg) var(--cf-radius-lg); }
+    .cf-input-group > .cf-secret { flex: 1 1 100%; }
 }
 
 /* ==========================================================================

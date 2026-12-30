@@ -6,14 +6,15 @@
  *   - made on Studio Web, Developer API; shown ONCE: 'cfk_' + 43 characters of base64url (32 random bytes);
  *   - only the sha256 of a key is stored, with the first 12 characters as a label ("cfk_AbCd1234…"); a key is never logged;
  *   - scopes from SCOPES; a read-only key has only *:read scopes; revoking sets revoked_at, and the key stops at once
- *     (resolve() reads the row each time; there is no cache to outlive a revoke);
+ *     (resolve() reads the row each time; there is no cache to outlive a revoke). An event stream that is open is ended with it
+ *     (hub.close), and asks again at every keep-alive: the key may have been revoked in another process, or the bot switched off;
  *   - last_used_at is written at most once a minute per key.
  *
  *   SCOPES, READ_ONLY, cleanScopes(list) → { ok, value, errors }
  *   newKey() → { key, prefix, hash }      hashKey(key) → hex     looksLikeKey(text)
  *   createKeyStore({ db, prefix?, now? }) → { available, create, list, revoke, resolve }
  *   safeEvent(pub) → the event as the API gives it: no raw payload, metadata reduced to SAFE_META
- *   createEventHub({ maxPerKey?, maxPerProfile? }) → { publish, subscribe, count }
+ *   createEventHub({ maxPerKey?, maxPerProfile? }) → { publish, subscribe, close, count }
  *   attachDevApi(box) → { keys, hub, recent(pid, n) } (box.devapi): wraps feed.publish to feed the hub.
  * Tested in tests/wave-h-devapi.test.js.
  */
@@ -128,16 +129,18 @@ export function createEventHub({ maxPerKey = 2, maxPerProfile = 6, recentMax = 5
             recent.set(pid, list.slice(-recentMax));
             for (const l of listeners.get(pid) || []) { try { l.fn(ev); } catch { /* one bad listener never stops the rest */ } }
         },
-        /** → off(), or null when this key or profile has too many open streams. */
-        subscribe(profileId, keyId, fn) {
+        /** → off(), or null when this key or profile has too many open streams. end() closes the stream for good (close). */
+        subscribe(profileId, keyId, fn, end = () => {}) {
             const pid = Number(profileId);
             const set = listeners.get(pid) || new Set();
             if (set.size >= maxPerProfile || [...set].filter((l) => l.keyId === keyId).length >= maxPerKey) return null;
-            const l = { keyId, fn };
+            const l = { keyId, fn, end };
             set.add(l);
             listeners.set(pid, set);
             return () => { set.delete(l); if (!set.size) listeners.delete(pid); };
         },
+        /** End every open stream of a key. */
+        close(profileId, keyId) { for (const l of [...(listeners.get(Number(profileId)) || [])]) if (l.keyId === keyId) { try { l.end(); } catch { /* closed already */ } } },
         recent(profileId, n = 50) { return (recent.get(Number(profileId)) || []).slice(-Math.max(1, Math.min(recentMax, n))).reverse(); },
         count(profileId) { return listeners.get(Number(profileId))?.size || 0; },
     };

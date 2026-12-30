@@ -23,7 +23,7 @@ const { secretMatches, filterReachable } = await import('../dashboard/routes/str
 const { checkDestinationUrl } = await import('../stream-relay/src/dest-guard.js');
 const { stateMatches } = await import('../dashboard/routes/auth-twitch.js');
 const { kofiVerificationStatus } = await import('../dashboard/routes/webhooks/kofi.js');
-const { socketCanManageGuild, socketMayRead } = await import('../dashboard/socket/index.js');
+const { socketCanManageGuild, socketMayRead, recheckSocket } = await import('../dashboard/socket/index.js');
 const { configHandler } = await import('../dashboard/socket/handlers/config.js');
 const { allowGuildGame } = await import('../dashboard/routes/cah.js');
 
@@ -63,7 +63,7 @@ test('H1: the encoder turns a hostile role name into inert JSON that parses back
 });
 
 test('H1: the manage pages and CAH views compile', () => {
-    for (const v of ['manage-tailwind.ejs', 'manage-classic.ejs', 'cah-game.ejs', 'cah-lobby.ejs', 'bot-management-tailwind.ejs', 'birthday-card.ejs']) {
+    for (const v of ['manage-tailwind.ejs', 'cah-game.ejs', 'cah-lobby.ejs', 'bot-management-tailwind.ejs', 'birthday-card.ejs']) {
         ejs.compile(fs.readFileSync(path.join(VIEWS, v), 'utf8'), { filename: path.join(VIEWS, v) });
     }
 });
@@ -218,6 +218,14 @@ test('H5: sockets: anonymous and guest users cannot join guild rooms; config:get
     assert.equal(socketMayRead(socket, guild.id), false);
     socket.authorizedGuilds.add(guild.id);
     assert.equal(socketMayRead(socket, guild.id), true);
+
+    // An open tab: whoever loses the rights stops receiving; an outage at Discord changes nothing.
+    const left = [];
+    Object.assign(socket, { user: { id: '222' }, leave: (room) => left.push(room) });
+    for (const ok of [true, null]) await recheckSocket(socket, { resolveGuild, access: async () => ({ ok }) });
+    assert.deepEqual([socketMayRead(socket, guild.id), left], [true, []]);
+    await recheckSocket(socket, { resolveGuild, access: async () => ({ ok: false }) });
+    assert.deepEqual([socketMayRead(socket, guild.id), left, emitted.at(-1)], [false, [`guild:${guild.id}`], ['guild:denied', { guildId: guild.id }]]);
 });
 
 // ---------------------------------------------------------------- M11 / M12: webhooks
@@ -270,9 +278,15 @@ test('M5/M13/M7: ebook upload and GitLab webhook are gone; import-card checks au
     assert.equal(fs.existsSync(path.join(ROOT, 'dashboard', 'routes', 'gitlab-webhook.js')), false);
     const server = fs.readFileSync(path.join(ROOT, 'dashboard', 'server.js'), 'utf8');
     assert.match(server, /'\/manage\/:guildId\/birthday\/import-card', checkAuth, checkGuildAdmin, uploadLarge\.fields/);
+    // The other uploads of a server too: a stranger's files are not taken in before the answer is no.
+    const uploads = server.match(/app\.post\('\/manage\/[^']+',[^\n]*\bupload\w*\./g);
+    assert.ok(uploads.length >= 7, 'the routes are found');
+    for (const route of uploads) assert.match(route, /', checkAuth, checkGuildAdmin, upload\w*\.$/);
     assert.doesNotMatch(server, /'\/api\/ebook\/record'|'\/api\/webhooks\/gitlab'/);
     const audio = server.slice(server.indexOf("app.get('/card/resolve-audio'"), server.indexOf('// Turnstile on guest signing'));
     assert.ok(audio.length > 100);
     assert.doesNotMatch(audio, /--cookies/, 'card music never uses the owner cookie jar');
     assert.match(audio, /'--', parsed\.href/);
+    assert.match(audio, /ytdlpPool\.execute\(args/, 'and goes through the pool, where links that lead to other sites get the proxy');
+    assert.doesNotMatch(audio, /spawn\(/);
 });

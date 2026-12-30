@@ -1,5 +1,6 @@
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { emojiIn } from './emoji-in-text.js';
 
 /**
  * Emoji Statistics Manager - Track emoji usage and create leaderboards
@@ -21,44 +22,22 @@ class EmojiStatsManager {
       const userId = message.author.id;
       const channelId = message.channel.id;
 
-      // Extract emojis from message
-      const customEmojiRegex = /<a?:(\w+):(\d+)>/g;
-      const unicodeEmojiRegex = /(\p{Emoji_Presentation}|\p{Emoji}\uFE0F)/gu;
-
-      let match;
-
-      // Track custom emojis
-      while ((match = customEmojiRegex.exec(message.content)) !== null) {
-        const emojiName = match[1];
-        const emojiId = match[2];
-        const isAnimated = match[0].startsWith('<a:');
-
-        await this.trackEmoji(guildId, emojiId, emojiName, userId, channelId, true, isAnimated);
-      }
-
-      // Track unicode emojis
-      const unicodeEmojis = message.content.match(unicodeEmojiRegex);
-      if (unicodeEmojis) {
-        for (const emoji of unicodeEmojis) {
-          // Use the emoji itself as both ID and name for unicode emojis
-          await this.trackEmoji(guildId, emoji, emoji, userId, channelId, false, false);
-        }
-      }
+      for (const emoji of emojiIn(message.content)) await this.trackEmoji(guildId, userId, channelId, emoji);
     } catch (error) {
       logger.error(`[EmojiStatsManager] Error tracking message: ${error.message}`);
     }
   }
 
   /**
-   * Track a single emoji usage
+   * Add one emoji of a message to the day's count (a standard emoji is its own id and name)
    */
-  async trackEmoji(guildId, emojiId, emojiName, userId, channelId, isCustom, isAnimated) {
+  async trackEmoji(guildId, userId, channelId, { id, name, custom, animated, count }) {
     try {
       await pool.execute(
         `INSERT INTO emoji_usage (guild_id, emoji_id, emoji_name, is_custom, is_animated, user_id, channel_id, usage_count, stat_date)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURDATE())
-         ON DUPLICATE KEY UPDATE usage_count = usage_count + 1`,
-        [guildId, emojiId, emojiName, isCustom, isAnimated, userId, channelId]
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURDATE())
+         ON DUPLICATE KEY UPDATE usage_count = usage_count + VALUES(usage_count)`,
+        [guildId, id, name, custom ? 1 : 0, animated ? 1 : 0, userId, channelId, count]
       );
     } catch (error) {
       logger.error(`[EmojiStatsManager] Error tracking emoji: ${error.message}`);

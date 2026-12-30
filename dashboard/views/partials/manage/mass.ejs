@@ -1,15 +1,14 @@
 <%#
   Mass actions: give or take a role from a list of members (POST mass-assign-role /
   mass-remove-role), kick or ban a list of members (POST mass-kick / mass-ban, each confirmed once with the member count),
-  and the streamer subscription CSV export (GET export) and channel sync (POST import-team).
+  and the streamer subscription CSV export (GET export). Importing a file is on the Import and export page (csv).
   Built on the settings-row kit (dashboard/public/css/cf-settings.css).
 %>
 <%
 // Role pickers: the bot can only give or take roles below its own highest role (server.js checks
-// role.editable), so those are shown but disabled. Voice channels are text-based in discord.js too.
+// role.editable), so those are shown but disabled.
 const massBotTop = (guild && guild.members && guild.members.me && guild.members.me.roles && guild.members.me.roles.highest) ? guild.members.me.roles.highest.position : Infinity;
 const massColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hexColor : '';
-const massTextChannels = (channels || []).filter(c => !(c && typeof c.isVoiceBased === 'function' && c.isVoiceBased()));
 %>
 <style>
     .mass-count { font-size: var(--cf-text-xs); color: var(--cf-text-3); margin-top: 4px; font-variant-numeric: tabular-nums; }
@@ -25,9 +24,9 @@ const massTextChannels = (channels || []).filter(c => !(c && typeof c.isVoiceBas
         <div>
             <div class="page-section-title">
                 <i class="fas fa-users-cog"></i>
-                <span>Mass actions</span>
+                <h1><%= locals.pageTitle || 'Mass actions' %></h1>
             </div>
-            <div class="page-section-subtitle">Paste a list of user IDs and act on all of them at once.</div>
+            <div class="page-section-subtitle">Paste a list of user IDs and act on all of them at once. You need the same permission as in Discord (Manage Roles, Kick Members or Ban Members) and a higher rank than the role or the members.</div>
         </div>
     </div>
 
@@ -41,7 +40,7 @@ const massTextChannels = (channels || []).filter(c => !(c && typeof c.isVoiceBas
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mass-assign-title">Give a role to members</h2>
-                <p class="cf-section-desc">Adds one role to every member in the list.</p>
+                <p class="cf-section-desc">Adds one role to every member in the list. A role with permissions you do not have yourself cannot be given.</p>
             </div>
         </header>
         <form class="cf-rows" action="/manage/<%= guild.id %>/mass-assign-role" method="POST">
@@ -113,7 +112,7 @@ const massTextChannels = (channels || []).filter(c => !(c && typeof c.isVoiceBas
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mass-mod-title">Kick or ban members</h2>
-                <p class="cf-section-desc">These cannot be undone from here. You are asked to confirm, with the number of members, before anything happens.</p>
+                <p class="cf-section-desc">These cannot be undone from here. You are asked to confirm, with the number of members, before anything happens. Members with a protected role (<a href="/manage/<%= guild.id %>?page=moderation">Moderation page</a>) are left out, and every kick and ban gets a case. With Manage Server, the bot bans up to 200 people in one step; without it, one after the other.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -185,7 +184,7 @@ const massTextChannels = (channels || []).filter(c => !(c && typeof c.isVoiceBas
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mass-csv-title">Streamer subscriptions as CSV</h2>
-                <p class="cf-section-desc">Export every streamer subscription in this server, or make one channel's subscriptions match a file.</p>
+                <p class="cf-section-desc">Download every streamer subscription in this server, or add and change many of them with a file.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -198,34 +197,15 @@ const massTextChannels = (channels || []).filter(c => !(c && typeof c.isVoiceBas
                     <a href="/manage/<%= guild.id %>/export" class="btn btn-secondary">Download CSV</a>
                 </div>
             </div>
-            <form action="/manage/<%= guild.id %>/import-team" method="POST" enctype="multipart/form-data">
-                <div class="cf-rows-head" id="mass-import-head">Sync a channel from a file</div>
-                <div class="cf-row">
-                    <div class="cf-row-text">
-                        <label class="cf-row-label" for="f-mass-channelid">Channel</label>
-                        <p class="cf-row-desc">Streamers in this channel who are not in the file are removed.</p>
-                    </div>
-                    <div class="cf-row-control">
-                        <select id="f-mass-channelid" name="channelId" class="form-select" required>
-                            <option value="" disabled selected>Select a channel</option>
-                            <% massTextChannels.forEach(channel => { %>
-                                <option value="<%= channel.id %>">#<%= channel.name %></option>
-                            <% }) %>
-                        </select>
-                    </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <span class="cf-row-label">Import</span>
+                    <p class="cf-row-desc">New streamers are added, and the channel, role and message of streamers already here are changed to what the file says. Nobody is removed.</p>
                 </div>
-                <div class="cf-row">
-                    <div class="cf-row-text">
-                        <label class="cf-row-label" for="f-mass-csvfile">CSV file</label>
-                    </div>
-                    <div class="cf-row-control">
-                        <input id="f-mass-csvfile" class="form-control" type="file" name="csvfile" accept=".csv" required>
-                    </div>
+                <div class="cf-row-control mass-end">
+                    <a href="/manage/<%= guild.id %>?page=csv" class="btn btn-secondary">Open Import and export</a>
                 </div>
-                <div class="cf-section-foot">
-                    <button type="submit" class="btn btn-primary">Sync from CSV</button>
-                </div>
-            </form>
+            </div>
         </div>
     </section>
 
@@ -294,39 +274,18 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Kick and ban ask once, naming how many members (distinct IDs) the action will hit.
-    const dangerForms = document.querySelectorAll('form[action*="mass-kick"], form[action*="mass-ban"]');
-
-    dangerForms.forEach(form => {
-        form.addEventListener('submit', function(e) {
-            const count = parseIds(this.querySelector('textarea[name="userIds"]').value).valid.length;
-            const action = this.action.includes('mass-kick') ? 'kick' : 'ban';
-
-            if (count === 0) {
-                e.preventDefault();
-                alert('Enter at least one user ID (17 to 20 digits).');
-                return;
-            }
-
-            const who = `${count} member${count === 1 ? '' : 's'}`;
-            const question = action === 'kick'
-                ? `Kick ${who}? They can rejoin with an invite.`
-                : `Ban ${who}? They stay banned until someone unbans them.`;
-            if (!confirm(question)) e.preventDefault();
-        });
-    });
-
-    // File upload feedback
-    const fileInputs = document.querySelectorAll('input[type="file"]');
-
-    fileInputs.forEach(input => {
-        input.addEventListener('change', function() {
-            if (this.files.length > 0) {
-                const file = this.files[0];
-                if (!file.name.endsWith('.csv')) {
-                    alert('Choose a CSV file.');
-                    this.value = '';
-                }
-            }
+    document.querySelectorAll('form[action*="mass-kick"], form[action*="mass-ban"]').forEach(form => {
+        const count = () => parseIds(form.querySelector('textarea[name="userIds"]').value).valid.length;
+        form.cfAsk = () => {
+            const n = count(), who = `${n} member${n === 1 ? '' : 's'}`;
+            if (!n) return null;
+            return form.getAttribute('action').includes('mass-kick') ? [`Kick ${who}?`, `Kick ${who}`, 'They can rejoin with an invite.']
+                : [`Ban ${who}?`, `Ban ${who}`, 'They stay banned until someone unbans them.'];
+        };
+        form.addEventListener('submit', (e) => {
+            if (count()) return;
+            e.preventDefault();
+            CFDialog.say('Enter at least one user ID (17 to 20 digits).', 'error');
         });
     });
 });

@@ -160,7 +160,7 @@ test('a lookup of a message that is not buffered does not flush the others', asy
     const db = await setup();
     queueMessage(msg());
     await tick();
-    await getMessageById('1000000000067388846');
+    await getMessageById('1573551150832026639');
     assert.deepEqual(db.log.map((l) => l.kind), ['select']);
 });
 

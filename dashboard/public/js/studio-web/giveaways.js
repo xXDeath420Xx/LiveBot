@@ -2,6 +2,7 @@
  * Studio Web, Giveaways (views/studio-web-giveaways.ejs): GET /stream/bot/api/giveaways?channel=, then open, close and draw
  * through POST /stream/bot/api/giveaways/:channelId/… (dashboard/routes/studio-web-tools.js). While a giveaway is open the
  * entry count refreshes every 5 seconds.
+ * A Kick channel (its key is kick-<id>) has everything but the follow rules: rows marked swg-for-twitch are hidden for it.
  * Part 3: "Followers only" (rules.followersOnly, minFollowDays). The GET's followGate says whether CertiFried may check follows
  * on this channel; without it the switch is off and disabled, with the reason and the Connections link.
  * Wave G: how viewers take part (rules.mode keyword | chatters | number), "only viewers still chatting" (dropInactive), the claim
@@ -104,7 +105,7 @@
             if (!d.channels.length) {
                 empty.textContent = '';
                 var s = S.el('div', 'cf-state cf-state--compact');
-                var t = S.el('p', 'cf-state-title', 'CertiFried\'s chat bot is not in a Twitch channel of yours yet. ');
+                var t = S.el('p', 'cf-state-title', 'CertiFried\'s chat bot is not in a Twitch or Kick channel of yours yet. ');
                 var a = S.el('a', null, 'Link your channel on Connections');
                 a.href = '/stream/bot/connections';
                 t.appendChild(a); s.appendChild(t); empty.appendChild(s);
@@ -112,11 +113,12 @@
             }
             empty.hidden = true;
             if (!pick.options.length) {
-                d.channels.forEach(function (c) { var o = S.el('option', null, c.name); o.value = c.channelId; pick.appendChild(o); });
+                d.channels.forEach(function (c) { var o = S.el('option', null, (c.platform === 'kick' ? 'Kick: ' : 'Twitch: ') + c.name); o.value = c.channelId; pick.appendChild(o); });
                 document.getElementById('swg-pick').hidden = d.channels.length < 2;
             }
             channel = d.channel;
             pick.value = channel;
+            Array.prototype.forEach.call(document.querySelectorAll('.swg-for-twitch'), function (n) { n.hidden = d.platform === 'kick'; });
             if (!quiet) gate(d.followGate);
             var claimNow = d.current && d.current.claim ? d.current.claim.status + d.current.claim.name : '';
             var claimWas = current && current.claim ? current.claim.status + current.claim.name : '';

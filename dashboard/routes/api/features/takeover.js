@@ -14,9 +14,10 @@ import { openSecret } from '../../../../utils/secret-field.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { isSuperAdmin } from '../../../../utils/constants.js';
+import { scanRunning } from '../../../../core/guild-analyzer.js';
 import {
     startScan, resumeScan, cancelScan, isScanning,
-    getScan, getLatestScan, getBots, getTemplates, attribute, scannableChannels,
+    getScan, getLatestScan, getBots, getFailedChannels, getTemplates, attribute, scannableChannels,
 } from '../../../../core/guild-analyzer.js';
 import { plan, apply, postPanels, postTwitchLinkPanel, postForestFire, executeAll, profileFor, KNOWN_BOTS, WEBHOOK_ONLY, resolveBotMeta, needsEvidence, presentBotNames, featuresOf, FEATURES } from '../../../../core/takeover-manager.js';
 import { deriveProfile, getProfile, approveProfile, needsReview } from '../../../../core/takeover-profile.js';
@@ -28,8 +29,9 @@ import { catalogueWork, applyCatalogue } from '../../../../core/takeover-catalog
 import { loadDecisions } from '../../../../core/takeover-decisions.js';
 import { getQuestionnaire } from '../../../../core/takeover-questionnaire.js';
 import { resolveOwner } from '../../../../core/takeover-owner.js';
-import { createLink } from '../../member30.js';
+import { createLink } from '../../owner-answers.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
+import { channelList, visibleChannels } from '../../../../core/hidden-channels.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -37,7 +39,7 @@ const router = express.Router({ mergeParams: true });
  * The owner's questionnaire URL.
  *
  * `/owner/<token>` — named after the ROLE, not after the first person we ever built it for. The
- * original `/member30/<token>` path is still served for links already handed out, but nothing mints
+ * first path (oldTakeoverPath in config/private/values.js) is still served for links already handed out, but nothing mints
  * one any more: sending someone a link with a stranger's name in it is a bad first impression of a
  * page that is asking them to trust it.
  */
@@ -87,15 +89,18 @@ router.get('/', async (req, res) => {
                    FROM guild_scan_templates WHERE scan_id = ?`,
                 [scan.id])
             : [[]];
+        // Names the classifier can use as a hint; a channel the bot cannot see has none.
+        const seen = visibleChannels(guild);
         const templatesByBot = new Map();
         for (const t of allTemplates) {
             const withNames = {
                 ...t,
-                channelNames: asList(t.channels).map(id => guild.channels.cache.get(id)?.name).filter(Boolean),
+                channelNames: asList(t.channels).map(id => seen.get(id)?.name).filter(Boolean),
             };
             (templatesByBot.get(t.bot_id) ?? templatesByBot.set(t.bot_id, []).get(t.bot_id)).push(withNames);
         }
 
+        const failed = scan ? await getFailedChannels(scan.id) : [];
         const [retired] = await pool.execute(
             'SELECT bot_id, retired_at, method FROM guild_retire_state WHERE guild_id = ? AND retired_at IS NOT NULL',
             [guild.id]);
@@ -107,8 +112,11 @@ router.get('/', async (req, res) => {
             // them by the name their own server shows, and never by a pronoun nobody told us.
             owner: await resolveOwner(guild),
             isOwner: req.user?.id === guild.ownerId || isSuperAdmin(req.user?.id),
-            scanning: isScanning(guild.id),
+            scanning: isScanning(guild.id) || await scanRunning(guild.id),
             unreadableChannels: skipped,
+            unreadableText: channelList(skipped),
+            failedChannels: failed,
+            failedText: channelList(failed),
             soakHours: DEFAULT_SOAK_HOURS,
             scan: scan && {
                 ...scan,
@@ -185,8 +193,12 @@ router.post('/scan/resume', async (req, res) => {
     }
 });
 
-router.post('/scan/cancel', (req, res) => {
-    res.json({ success: cancelScan(req.params.guildId) });
+router.post('/scan/cancel', async (req, res) => {
+    try {
+        res.json({ success: await cancelScan(req.params.guildId) });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
 });
 
 // ── Evidence ─────────────────────────────────────────────────────────────────
@@ -201,7 +213,9 @@ router.post('/scan/cancel', (req, res) => {
  */
 router.get('/bots/:botId/templates', async (req, res) => {
     try {
-        const scan = await getLatestScan(req.params.guildId);
+        const guild = resolveGuild(req, res);
+        if (!guild) return;
+        const scan = await getLatestScan(guild.id);
         if (!scan) return res.status(404).json({ error: 'Run a scan first.' });
         const rows = await getTemplates(scan.id, req.params.botId);
 
@@ -211,9 +225,10 @@ router.get('/bots/:botId/templates', async (req, res) => {
 
         // Channel NAMES, not ids. "#server-logs" is a hint the classifier can use; a snowflake is
         // not. Resolved here because this is where a live guild is in scope.
+        const seen = visibleChannels(guild);
         const withContext = rows.map(t => ({
             ...t,
-            channelNames: asList(t.channels).map(id => guild.channels.cache.get(id)?.name).filter(Boolean),
+            channelNames: asList(t.channels).map(id => seen.get(id)?.name).filter(Boolean),
         }));
 
         const summary = summariseBot(withContext, candidates);
@@ -497,7 +512,7 @@ router.post('/apply', async (req, res) => {
         if (!guild) return;
         const planned = await plan(guild);
         const only = Array.isArray(req.body?.only) && req.body.only.length ? req.body.only : undefined;
-        const results = await apply(guild, planned, only);
+        const results = await apply(guild, planned, only, { userId: req.user?.id ?? null });
         logger.info(`[Takeover] ${req.user?.id} applied ${results.filter(r => r.outcome === 'applied').length} step(s) to ${guild.name}`);
         const appliedSteps = results.filter(r => r.outcome === 'applied');
         if (appliedSteps.length) {
@@ -516,7 +531,7 @@ router.post('/apply', async (req, res) => {
         res.json({ success: true, results });
     } catch (err) {
         logger.error(`[API takeover] apply failed: ${err.message}`, { stack: err.stack });
-        res.status(500).json({ error: 'Failed to apply the plan' });
+        res.status(500).json({ error: err.forPeople ? err.message : 'Failed to apply the plan' });
     }
 });
 
@@ -584,7 +599,7 @@ router.post('/panels', ownerOnly, async (req, res) => {
             });
         }
 
-        const results = await postPanels(guild);
+        const results = await postPanels(guild, { userId: req.user?.id ?? null });
         logger.info(`[Takeover] ${req.user?.id} posted ${results.filter(r => r.outcome === 'posted').length} panel(s) to ${guild.name}`);
         res.json({ success: true, results });
     } catch (err) {
@@ -675,7 +690,7 @@ router.post('/catalogue/apply', ownerOnly, async (req, res) => {
         if (!guild) return;
         const decisions = await loadDecisions(guild.id);
         const only = Array.isArray(req.body?.only) && req.body.only.length ? req.body.only : null;
-        const results = await applyCatalogue(guild, decisions, { only });
+        const results = await applyCatalogue(guild, decisions, { only, userId: req.user?.id ?? null });
         logger.info(`[Takeover] ${req.user?.id} set up `
             + `${results.filter(r => r.outcome === 'set up').length} requested feature(s) on ${guild.name}`);
         const setUp = results.filter(r => r.outcome === 'set up');

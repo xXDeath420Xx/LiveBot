@@ -25,6 +25,7 @@ import logger from '../utils/logger.js';
 import { walkComponents } from './guild-analyzer.js';
 import { resolveBotMeta, featuresOf } from './takeover-bots.js';
 import { originalEmbedExtras } from './reaction-role-embed.js';
+import { everyone, holdersOf } from './all-members.js';
 
 /**
  * Which bot posted this?
@@ -509,7 +510,7 @@ function describeMatch(label, { role, how }) {
  * region panel is also a Member), which is exactly what the LIFT test is for — the role has to be far
  * more common among reactors than in the server at large, not merely common.
  */
-async function roleFromReactors(reaction, guild, { minReactors = 4, minShare = 0.7, minLift = 3 } = {}) {
+async function roleFromReactors(reaction, guild, members, { minReactors = 4, minShare = 0.7, minLift = 3 } = {}) {
   const users = await reaction.users.fetch({ limit: 100 }).catch(() => null);
   if (!users?.size) return null;
 
@@ -519,7 +520,7 @@ async function roleFromReactors(reaction, guild, { minReactors = 4, minShare = 0
   const counts = new Map();
   let sampled = 0;
   for (const u of humans) {
-    const member = guild.members.cache.get(u.id);
+    const member = members.get(u.id);
     if (!member) continue;
     sampled++;
     for (const r of member.roles.cache.values()) {
@@ -529,13 +530,13 @@ async function roleFromReactors(reaction, guild, { minReactors = 4, minShare = 0
   }
   if (sampled < minReactors) return null;
 
-  const population = Math.max(guild.members.cache.size, 1);
+  const population = Math.max(members.size, 1);
   let best = null;
   for (const [roleId, n] of counts) {
     const role = guild.roles.cache.get(roleId);
     if (!role) continue;
     const share = n / sampled;                       // how many reactors hold it
-    const baseline = (role.members?.size ?? 0) / population;  // how many of the server holds it
+    const baseline = holdersOf(members, role.id).length / population;  // how many of the server holds it
     const lift = baseline > 0 ? share / baseline : Infinity;
     if (share < minShare || lift < minLift) continue;
     if (!best || share > best.share) best = { role, share, lift, sampled };
@@ -558,7 +559,7 @@ async function roleFromReactors(reaction, guild, { minReactors = 4, minShare = 0
  *   guess   — the emoji's name happens to match a role name.
  *   unknown — nothing. Dropped before posting rather than shipped as a dead button.
  */
-async function derivePanels(messages, guild) {
+async function derivePanels(messages, guild, members) {
   const panels = [];
   const channels = new Map();
   let pollsSkipped = 0;
@@ -650,7 +651,7 @@ async function derivePanels(messages, guild) {
 
       // 4. Who actually pressed it, and what are they wearing?
       if (!roleId) {
-        const crowd = await roleFromReactors(r, guild).catch(() => null);
+        const crowd = await roleFromReactors(r, guild, members).catch(() => null);
         if (crowd) {
           roleId = crowd.role.id;
           label = crowd.role.name;
@@ -873,9 +874,9 @@ function deriveMissingEmoji(panels, guild) {
  * do — reliably — is find the roles that are safe to touch: zero members, not managed, and a name
  * that already exists elsewhere.
  */
-function deriveRoleHygiene(guild) {
+function deriveRoleHygiene(guild, members) {
   const counts = new Map();
-  for (const m of guild.members.cache.values()) {
+  for (const m of members.values()) {
     for (const id of m.roles.cache.keys()) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
 
@@ -924,8 +925,9 @@ export async function deriveProfile(guild, { onProgress } = {}) {
   const started = Date.now();
   const channels = await readable(guild);
 
-  // Members are needed for role-hygiene counts and are NOT in the cache by default.
-  await guild.members.fetch().catch(() => logger.warn('[TakeoverProfile] could not fetch members'));
+  // Everyone, for who holds which role: a role whose holders are missing here would be called empty.
+  const { members, complete } = await everyone(guild);
+  if (!complete) throw new Error('Discord did not send the full member list. Try again in a few minutes.');
 
   const messages = [];
   for (const [i, ch] of channels.entries()) {
@@ -934,7 +936,7 @@ export async function deriveProfile(guild, { onProgress } = {}) {
   }
   logger.info(`[TakeoverProfile] read ${messages.length} messages across ${channels.length} channels in ${guild.name}`);
 
-  const { panels, selfAssignChannel } = await derivePanels(messages, guild);
+  const { panels, selfAssignChannel } = await derivePanels(messages, guild, members);
 
   const profile = {
     guildId: guild.id,
@@ -945,7 +947,7 @@ export async function deriveProfile(guild, { onProgress } = {}) {
     customCommands: deriveCustomCommands(messages),
     birthdayRole: deriveBirthdayRole(guild),
     platformEmoji: deriveMissingEmoji(panels.value, guild),
-    roleHygiene: deriveRoleHygiene(guild),
+    roleHygiene: deriveRoleHygiene(guild, members),
     stats: {
       messagesRead: messages.length,
       channelsRead: channels.length,

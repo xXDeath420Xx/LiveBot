@@ -53,6 +53,14 @@ async function getOrFetchProfile(username, interaction) {
     }
 }
 
+/** Something failed after the answer was promised: say so, instead of an endless "thinking". */
+async function handleThroneError(interaction, error) {
+    logger.error(`${LOG_TAG} command failed`, { error: error.message });
+    const content = 'Something went wrong while asking Throne. Try again in a few minutes.';
+    const send = interaction.deferred || interaction.replied ? interaction.editReply({ content, embeds: [], components: [] }) : interaction.reply({ content, ephemeral: true });
+    return send.catch(() => {});
+}
+
 function buildProfileEmbed(profile) {
     const embed = new EmbedBuilder()
         .setColor(Colors.THRONE)

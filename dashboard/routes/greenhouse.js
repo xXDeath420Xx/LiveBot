@@ -10,8 +10,7 @@
  *   GET /greenhouse/session/discord    a 60-second signed assertion for the Discord user logged in to
  *                                      the dashboard; the page posts it to /gh-api/api/v2/auth/discord.
  *                                      GET because the dashboard's CSRF check covers POST; JSON that only
- *                                      same-origin scripts can read; no side effect. (The old game keeps
- *                                      /game/session/discord until phase 5.)
+ *                                      same-origin scripts can read; no side effect.
  *
  * Assets come from the dashboard rather than the game service so the page, its files and its CSP have one
  * origin and one owner, and nothing new is needed in LiteSpeed: everything outside /cfx* and /gh-api* already

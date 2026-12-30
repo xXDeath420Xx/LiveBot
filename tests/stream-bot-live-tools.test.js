@@ -356,7 +356,7 @@ test('redemptions: listed from the event log with their live state; a reward Cer
     assert.equal(by['red-foreign'].state, 'unknown');
     assert.equal(by['red-foreign'].manageable, false);
     assert.equal(by['red-old'], undefined, 'older than 7 days is not listed');
-    assert.equal(r.importUrl, '/stream/bot/import');
+    assert.equal(r.rewardsUrl, '/studio/web/rewards');
     assert.equal(r.needScope, null);
 
     // Fulfil and Refund
@@ -372,7 +372,7 @@ test('redemptions: listed from the event log with their live state; a reward Cer
     const fb = await foreign.json();
     assert.equal(fb.error, 'not_created_by_certifried');
     assert.equal(fb.message, NOT_CREATED_MESSAGE);
-    assert.equal(fb.importUrl, '/stream/bot/import');
+    assert.equal(fb.rewardsUrl, '/studio/web/rewards');
     assert.equal((await sess(app.base, 'POST', '/stream/bot/api/redemptions/update', user, { rewardId: 'rw-mine', redemptionId: 'red-open', action: 'explode' })).status, 400);
 });
 

@@ -9,10 +9,6 @@
 
 import {
     EmbedBuilder,
-    ModalBuilder,
-    TextInputBuilder,
-    TextInputStyle,
-    ActionRowBuilder,
     PermissionsBitField,
 } from 'discord.js';
 import logger from '../../utils/logger.js';
@@ -26,6 +22,7 @@ import {
     clampPosition,
     hexOf,
 } from '../../core/bulk-role-creator.js';
+import { modalForm } from '../../core/modal-form.js';
 
 export const MODAL_PREFIX = 'bulkroles:';
 
@@ -103,20 +100,10 @@ export async function handleBulkCreate(interaction) {
         anchorId: anchor?.id,
     });
 
-    const modal = new ModalBuilder()
-        .setCustomId(customId)
-        .setTitle('Create roles from a list')
-        .addComponents(
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('names')
-                    .setLabel('One role name per line')
-                    .setStyle(TextInputStyle.Paragraph)
-                    .setPlaceholder('Moderator | #ff0000 | hoist\nSubscriber | random\nEvent Team')
-                    .setRequired(true)
-                    .setMaxLength(4000)
-            )
-        );
+    const modal = modalForm(customId, 'Create roles from a list', [
+        { id: 'names', label: 'Roles, one per line', help: 'After the name you can add a colour, or "random", and "hoist", each behind a |',
+            type: 'paragraph', placeholder: 'Moderator | #ff0000 | hoist\nSubscriber | random\nEvent Team', max: 4000 },
+    ]);
 
     return interaction.showModal(modal);
 }

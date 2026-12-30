@@ -23,10 +23,11 @@ __pycache__/
 /data/*.heartbeat
 /data/audits/
 /data/evidence-cache/
+/data/ban-evidence/
 /data/backup-restore-runs/
 /data/pak-scan.json
 /dashboard/data/
-/dashboard/public/api/guild-ids.json
+/data/guild-ids.json
 /data/rank-backgrounds/*/
 /rules-*.json
 /audit-*

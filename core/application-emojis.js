@@ -70,10 +70,11 @@ export function partial(name) {
 }
 
 /**
- * Register a new application emoji. `image` can be a Buffer, Base64 data URL,
- * or any value discord.js's resolveImage() accepts. Returns the created emoji.
+ * Register a new application emoji. `image` is a Buffer: a text would be opened
+ * by discord.js, as an address or as a file of ours. Returns the created emoji.
  */
 export async function upload(client, { name, image }) {
+    if (!Buffer.isBuffer(image)) throw new TypeError('image has to be a Buffer');
     if (!client?.application) throw new Error('client.application is not available');
     const created = await client.application.emojis.create({ attachment: image, name });
     byName.set(created.name, created);

@@ -2,6 +2,7 @@ import { EmbedBuilder, ChannelType } from 'discord.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { themeColor } from '../../../core/guild-theme.js';
+import { saveSpamSettings, spamNumber, SPAM_NUMBERS } from '../../../core/adaptive-spam-settings.js';
 import {
     addPattern, removePattern, setPatternEnabled, listPatterns, markPatternFalsePositive,
 } from '../../../core/advanced-automod-manager.js';
@@ -39,14 +40,10 @@ export async function execute(interaction) {
 }
 
 async function handleEnable(interaction, guildId) {
-    await pool.execute(
-        `INSERT INTO adaptive_spam_config (guild_id, enabled) VALUES (?, TRUE)
-         ON DUPLICATE KEY UPDATE enabled = TRUE`,
-        [guildId]
-    );
+    await saveSpamSettings(guildId, { enabled: true });
 
     await interaction.reply({
-        content: '📊 **Adaptive Spam Detection Enabled**\n\nThe system now learns user behavior patterns and adapts detection.\n\n**Features:**\n• Cross-channel spam detection\n• Baseline behavior learning\n• New account score weighting\n• Pattern effectiveness tracking\n\nUse `/protection spam config` to customize settings.',
+        content: '**Adaptive spam detection is on.**\n\nIt looks for a member who repeats a message or posts it across channels, and is stricter with new accounts. How much somebody writes is never counted.\n\nChoose the action and the limits with `/protection spam config` or on the dashboard.',
         ephemeral: true
     });
 
@@ -54,66 +51,51 @@ async function handleEnable(interaction, guildId) {
 }
 
 async function handleDisable(interaction, guildId) {
-    await pool.execute(
-        `UPDATE adaptive_spam_config SET enabled = FALSE WHERE guild_id = ?`,
-        [guildId]
-    );
+    await saveSpamSettings(guildId, { enabled: false });
 
     await interaction.reply({
-        content: '⚠️ **Adaptive Spam Detection Disabled**\n\nThe adaptive learning system is now inactive. Existing automod rules still apply.',
+        content: '**Adaptive spam detection is off.**\n\nAutoMod rules and the other protections still apply.',
         ephemeral: true
     });
 
     logger.info('[AdaptiveSpam] Disabled', { guildId });
 }
 
+/** The settings as people read them, in the order of the Raid lockdown page. */
+const SHOWN = {
+    cross_channel_threshold: ['Cross-channel threshold', (v) => `${v} channels`],
+    decisive_channel_count: ['Act at once from', (v) => `${v} channels`],
+    cross_channel_timeframe_minutes: ['Cross-channel timeframe', (v) => `${v} min`],
+    new_account_multiplier_7d: ['New accounts (7 days)', (v) => `${v}x`],
+    new_account_multiplier_24h: ['New accounts (24 hours)', (v) => `${v}x`],
+    action: ['Action', (v) => String(v).toUpperCase()],
+    alert_channel_id: ['Alert channel', (v) => `<#${v}>`],
+};
+const shownFields = (row) => Object.entries(SHOWN).filter(([key]) => row[key] !== undefined && row[key] !== null)
+    .map(([key, [name, text]]) => ({ name, value: text(row[key]), inline: true }));
+
 async function handleConfig(interaction, guildId) {
-    const crossChannelThreshold = interaction.options.getInteger('cross_channel_threshold');
-    const crossChannelTimeframe = interaction.options.getInteger('cross_channel_timeframe');
-    const deviationMultiplier = interaction.options.getNumber('deviation_multiplier');
-    const newAccount7d = interaction.options.getNumber('new_account_7d');
-    const newAccount24h = interaction.options.getNumber('new_account_24h');
-    const action = interaction.options.getString('action');
-    const alertChannel = interaction.options.getChannel('alert_channel');
-
-    await pool.execute(
-        `INSERT IGNORE INTO adaptive_spam_config (guild_id) VALUES (?)`,
-        [guildId]
-    );
-
-    const updates = [];
-    const values = [];
-
-    if (crossChannelThreshold !== null) { updates.push('cross_channel_threshold = ?'); values.push(crossChannelThreshold); }
-    if (crossChannelTimeframe !== null) { updates.push('cross_channel_timeframe_minutes = ?'); values.push(crossChannelTimeframe); }
-    if (deviationMultiplier !== null) { updates.push('deviation_multiplier = ?'); values.push(deviationMultiplier); }
-    if (newAccount7d !== null) { updates.push('new_account_multiplier_7d = ?'); values.push(newAccount7d); }
-    if (newAccount24h !== null) { updates.push('new_account_multiplier_24h = ?'); values.push(newAccount24h); }
-    if (action !== null) { updates.push('action = ?'); values.push(action); }
-    if (alertChannel !== null) { updates.push('alert_channel_id = ?'); values.push(alertChannel.id); }
-
-    if (updates.length === 0) {
-        return await interaction.reply({ content: 'Please specify at least one setting to configure!', ephemeral: true });
+    const o = interaction.options;
+    const chosen = Object.fromEntries(Object.entries({
+        cross_channel_threshold: o.getInteger('cross_channel_threshold'),
+        decisive_channel_count: o.getInteger('act_at_channels'),
+        cross_channel_timeframe_minutes: o.getInteger('cross_channel_timeframe'),
+        new_account_multiplier_7d: o.getNumber('new_account_7d'),
+        new_account_multiplier_24h: o.getNumber('new_account_24h'),
+        action: o.getString('action'),
+        alert_channel_id: o.getChannel('alert_channel')?.id,
+    }).filter(([, value]) => value !== null && value !== undefined));
+    if (!Object.keys(chosen).length) {
+        return await interaction.reply({ content: 'Choose at least one setting to change.', ephemeral: true });
     }
-
-    values.push(guildId);
-    await pool.execute(`UPDATE adaptive_spam_config SET ${updates.join(', ')} WHERE guild_id = ?`, values);
+    const saved = await saveSpamSettings(guildId, chosen);
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'success'))
-        .setTitle('✅ Adaptive Spam Configuration Updated')
-        .setDescription('The following settings have been updated:');
-
-    if (crossChannelThreshold !== null) embed.addFields({ name: 'Cross-Channel Threshold', value: `${crossChannelThreshold} channels`, inline: true });
-    if (crossChannelTimeframe !== null) embed.addFields({ name: 'Cross-Channel Timeframe', value: `${crossChannelTimeframe} min`, inline: true });
-    if (deviationMultiplier !== null) embed.addFields({ name: 'Deviation Multiplier', value: `${deviationMultiplier}x`, inline: true });
-    if (newAccount7d !== null) embed.addFields({ name: 'New Account (7d) Multiplier', value: `${newAccount7d}x`, inline: true });
-    if (newAccount24h !== null) embed.addFields({ name: 'New Account (24h) Multiplier', value: `${newAccount24h}x`, inline: true });
-    if (action !== null) embed.addFields({ name: 'Action', value: action.toUpperCase(), inline: true });
-    if (alertChannel !== null) embed.addFields({ name: 'Alert Channel', value: `${alertChannel}`, inline: true });
-
+        .setTitle('Adaptive spam settings saved')
+        .addFields(shownFields(saved));
     await interaction.reply({ embeds: [embed], ephemeral: true });
-    logger.info('[AdaptiveSpam] Config updated', { guildId, updates });
+    logger.info('[AdaptiveSpam] Config updated', { guildId, changed: Object.keys(saved) });
 }
 
 async function handleStatus(interaction, guildId) {
@@ -126,10 +108,9 @@ async function handleStatus(interaction, guildId) {
         });
     }
 
-    const config = rows[0];
-    const alertChannel = config.alert_channel_id
-        ? await interaction.guild.channels.fetch(config.alert_channel_id).catch(() => 'Not set')
-        : 'Not set';
+    // The numbers the detector uses: a saved one beyond the limits counts as the limit.
+    const config = { ...rows[0], action: rows[0].action || 'alert' };
+    for (const key of Object.keys(SPAM_NUMBERS)) config[key] = spamNumber(key, config[key]);
 
     const [profileCount] = await pool.execute(`SELECT COUNT(*) as count FROM spam_profiles WHERE guild_id = ?`, [guildId]);
     const [crossChannelCount] = await pool.execute(`SELECT COUNT(*) as count FROM cross_channel_spam WHERE guild_id = ? AND flagged = TRUE`, [guildId]);
@@ -139,15 +120,10 @@ async function handleStatus(interaction, guildId) {
         .setTitle('📊 Adaptive Spam Detection Status')
         .setDescription('Current adaptive spam configuration:')
         .addFields(
-            { name: 'Status', value: '✅ Enabled', inline: true },
-            { name: 'Action', value: (config.action || 'mute').toUpperCase(), inline: true },
-            { name: 'Alert Channel', value: typeof alertChannel === 'string' ? alertChannel : alertChannel.toString(), inline: true },
-            { name: 'Cross-Channel Threshold', value: `${config.cross_channel_threshold} channels`, inline: true },
-            { name: 'Cross-Channel Timeframe', value: `${config.cross_channel_timeframe_minutes} min`, inline: true },
-            { name: 'Deviation Multiplier', value: `${config.deviation_multiplier}x`, inline: true },
-            { name: 'New Account (7d)', value: `${config.new_account_multiplier_7d}x`, inline: true },
-            { name: 'New Account (24h)', value: `${config.new_account_multiplier_24h}x`, inline: true },
-            { name: '\u200B', value: '\u200B', inline: true },
+            { name: 'Status', value: 'On', inline: true },
+            ...shownFields(config),
+            ...(config.alert_channel_id ? [] : [{ name: 'Alert channel', value: 'Mod log or server log', inline: true }]),
+            { name: 'Changed copies', value: config.near_duplicate_matching ? 'Counted' : 'Not counted', inline: true },
             { name: 'Tracked Profiles', value: `${profileCount[0].count}`, inline: true },
             { name: 'Cross-Channel Flags', value: `${crossChannelCount[0].count}`, inline: true }
         )
@@ -181,10 +157,7 @@ async function handleUserProfile(interaction, guildId) {
         .setThumbnail(user.displayAvatarURL())
         .addFields(
             { name: 'Spam Score', value: `${profile.spam_score}/100`, inline: true },
-            { name: 'Total Violations', value: `${profile.total_violations}`, inline: true },
-            { name: 'Messages Analyzed', value: `${profile.messages_analyzed || 'N/A'}`, inline: true },
-            { name: 'Baseline Msg Rate', value: `${Math.round(profile.baseline_msg_rate || 0)} msg/hr`, inline: true },
-            { name: 'Baseline Deviation', value: `±${Math.round(profile.baseline_deviation || 0)}`, inline: true }
+            { name: 'Total Violations', value: `${profile.total_violations}`, inline: true }
         );
 
     if (profile.last_violation_at) {

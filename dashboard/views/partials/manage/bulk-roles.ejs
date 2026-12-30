@@ -37,7 +37,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-layer-group"></i>
-                <span>Bulk roles</span>
+                <h1><%= locals.pageTitle || 'Bulk roles' %></h1>
             </div>
             <div class="page-section-subtitle">Nothing is created until you preview the list and confirm.</div>
         </div>
@@ -346,7 +346,7 @@
 
   async function create() {
     const count = state.lastPreview?.create?.length ?? 0;
-    if (count && !confirm(`Create ${plural(count, 'role')} in this server?`)) return;
+    if (count && !await CFDialog.ask(`Create ${plural(count, 'role')} in this server?`, count === 1 ? 'Create it' : 'Create them')) return;
 
     showError('');
     $('brCreate').disabled = true;
@@ -368,10 +368,10 @@
   }
 
   // ── wiring ───────────────────────────────────────────────────────────────
-  root.querySelectorAll('.br-start').forEach(btn => btn.addEventListener('click', () => {
+  root.querySelectorAll('.br-start').forEach(btn => btn.addEventListener('click', async () => {
     const text = STARTS[btn.value];
     if (!text) return;
-    if ($('brNames').value.trim() && !confirm('Replace the names already in the box?')) return;
+    if ($('brNames').value.trim() && !await CFDialog.ask('Replace the names already in the box?', 'Replace them', { keep: 'Keep them' })) return;
     $('brNames').value = text;
     countNames();
     $('brNames').focus();

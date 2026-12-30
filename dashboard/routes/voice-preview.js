@@ -1,6 +1,7 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import { synthesize, getVoiceInfo } from '../../utils/piper-tts.js';
+import { synthesizeDetailed, getVoiceInfo } from '../../utils/piper-tts.js';
+import { PLACES } from '../../core/voice-clone/personal-voices.js';
 import fs from 'fs';
 import logger from '../../utils/logger.js';
 
@@ -48,8 +49,13 @@ router.post('/api/voice-preview', voicePreviewLimiter, async (req, res) => {
         const voiceLabel = info?.displayName ? info.displayName.replace(/\s*\(.*$/, '') : voice.charAt(0).toUpperCase() + voice.slice(1);
         const text = `Hello, I'm ${voiceLabel}. This is how I'd sound if I were your AI DJ. Select me to have your music experience enhanced by commentary with my voice.`;
 
-        // Synthesize audio using Piper TTS
-        const audioPath = await synthesize(text, voice);
+        // Synthesize audio using Piper TTS. A voice made from a real person speaks only for that person; an ordinary
+        // voice saying the same line would be no preview.
+        const { path: audioPath, refused } = await synthesizeDetailed(text, voice, { where: { place: PLACES.PREVIEW, speakerId: req.user?.id } });
+        if (refused) {
+            fs.promises.unlink(audioPath).catch(() => {});
+            return res.status(404).json({ error: 'Voice preview not found' });
+        }
 
         if (!audioPath || !fs.existsSync(audioPath)) {
             throw new Error('Failed to generate audio file');

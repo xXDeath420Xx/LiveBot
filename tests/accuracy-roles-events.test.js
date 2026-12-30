@@ -120,6 +120,6 @@ test('giveaways count the winners actually drawn; polls show who voted', () => {
     ] });
     assert.match(pl, /data-label="Voted">3 members</);
     assert.match(pl, /data-label="Voted">0 members</);
-    assert.match(pl, /<time datetime="[^"]+" data-pl-time>/);
+    assert.match(pl, /<time datetime="[^"]+" data-cf-time>/);
     assert.match(pl, /30m, 2h or 1d/);
 });

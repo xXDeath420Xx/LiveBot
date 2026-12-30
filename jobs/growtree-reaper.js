@@ -12,9 +12,10 @@
  *      own message after a short linger, but that linger is an in-process timer; a restart mid-linger
  *      would strand the message permanently. This is the backstop that guarantees it goes.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { reapExpired, markReaped, staleEncounterMessages, clearEncounterMessage } from '../core/growtree/critters.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 let task = null;
 
@@ -25,7 +26,7 @@ async function removeMessage(row) {
     ?? global.botManager?.getDefaultClient();
   if (!client) return;
 
-  const channel = await client.channels.fetch(row.channel_id).catch(() => null);
+  const channel = await channelIn(client, row.guild_id, row.channel_id);
   const msg = channel ? await channel.messages.fetch(row.message_id).catch(() => null) : null;
   if (msg) await msg.delete().catch(() => {});
 }
@@ -67,7 +68,7 @@ async function sweep() {
 
 export function startGrowTreeReaper() {
   if (task) return task;
-  task = cron.schedule('* * * * *', sweep);   // every minute; encounters last 20-25s
+  task = cron.schedule('* * * * *', sweep, { name: 'tree-encounters' });   // every minute; encounters last 20-25s
   logger.info('[GrowTree] encounter reaper started');
   return task;
 }

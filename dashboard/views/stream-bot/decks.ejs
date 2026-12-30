@@ -7,7 +7,6 @@
 <%- include('_head', { pageTitle: deck ? deck.name : 'Phone decks', active: 'devices', sbPage: deck ? 'deck-edit' : 'decks' }) %>
 <link rel="stylesheet" href="/css/stream-bot-wave4b.css">
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
 %>
 <div class="cf-page-head">
     <div>
@@ -35,7 +34,7 @@
             <div class="cf-list-item cf-list-item--multi">
                 <div class="cf-list-main">
                     <p class="cf-list-title"><a class="sb-name-link" href="/stream/bot/decks/<%= d.id %>"><%= d.name %></a></p>
-                    <p class="cf-list-meta"><span><%= d.layout.buttons.length %> button<%= d.layout.buttons.length === 1 ? '' : 's' %>, <%= d.layout.cols %> × <%= d.layout.rows %></span><span><%= active.length %> key<%= active.length === 1 ? '' : 's' %></span><% if (d.updatedAt) { %><span>Saved <%= _when(d.updatedAt) %></span><% } %></p>
+                    <p class="cf-list-meta"><span><%= d.layout.buttons.length %> button<%= d.layout.buttons.length === 1 ? '' : 's' %>, <%= d.layout.cols %> × <%= d.layout.rows %></span><span><%= active.length %> key<%= active.length === 1 ? '' : 's' %></span><% if (d.updatedAt) { %><span>Saved <%- cfTime(d.updatedAt) %></span><% } %></p>
                 </div>
                 <div class="cf-list-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/decks/<%= d.id %>">Edit</a></div>
             </div>
@@ -108,7 +107,7 @@
         </form>
         <div class="cf-row cf-row--stack" id="sbd-newkey-out" hidden>
             <div class="cf-row-text"><label class="cf-row-label" for="sbd-newkey-url">Open this on the phone</label><p class="cf-row-desc">Shown once. On the phone, open it in the browser, then Add to home screen to keep the deck like an app.</p></div>
-            <div class="cf-row-control cf-input-group"><input type="text" id="sbd-newkey-url" readonly><button type="button" class="btn btn-secondary btn-sm" id="sbd-newkey-copy">Copy</button></div>
+            <div class="cf-row-control cf-input-group"><input type="password" id="sbd-newkey-url" readonly data-secret><button type="button" class="btn btn-secondary btn-sm" id="sbd-newkey-copy">Copy</button></div>
         </div>
     </div>
 </section>

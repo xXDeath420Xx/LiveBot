@@ -19,11 +19,12 @@
  * tests/bot-loop-routing.test.js scans jobs/, core/ and utils/ for loops over the bot manager's clients and fails when
  * a file is not listed here, so a new loop gets a decision before it ships.
  */
+import { privateValue } from './private-values.js';
 export const LOOP_ROUTING = {
     // ---------------------------------------------------------------- jobs/
-    'jobs/announcement-scheduler.js': ['bridge', 'the default manager posts every due row through getClientForGuild; a worker builds managers on demand for /announce'],
+    'jobs/announcement-scheduler.js': ['bridge', 'the default manager posts every due row through getClientForGuild; a worker builds managers on demand for /manage announce'],
     'jobs/auto-meme-scheduler.js': ['bridge', 'a manager per bot, moved bots added per tick from allClientEntries'],
-    'jobs/backup-scheduler.js': ['bridge', 'weekly snapshot of every guild of every bot (REST client snapshot has channels, roles, overwrites)'],
+    'jobs/backup-scheduler.js': ['bridge', 'automatic snapshots of every guild of every bot (REST client snapshot has channels, roles, overwrites)'],
     'jobs/birthday-scheduler.js': ['bridge', 'birthday posts + roles for every bot through allClientEntries'],
     'jobs/community-support-rotation.js': ['bridge', 'guild lookup over every bot'],
     'jobs/fortnite-feed-checker.js': ['bridge', 'feed poll once; guild lookup over every bot'],
@@ -33,16 +34,15 @@ export const LOOP_ROUTING = {
     'jobs/grow-reminder-scheduler.js': ['bridge', 'one tick over every bot (bots loaded later included)'],
     'jobs/join-request-sync.js': ['bridge', 'apply-to-join guilds of every bot'],
     'jobs/leveling-monthly-reset.js': ['bridge', 'guild lookup over every bot; role removal over REST'],
-    'jobs/poker-meme-scheduler.js': ['bridge', 'generators for every bot per run; a worker builds one on demand for the command'],
     'jobs/poll-scheduler.js': ['worker', 'per-client pollsManager; the default branch skips a REST main client'],
     'jobs/qotd-scheduler.js': ['bridge', 'the guild bot via getClient'],
     'jobs/reminder-scheduler.js': ['worker', 'per-client reminderManager timers'],
+    'jobs/server-stats-scheduler.js': ['bridge', 'one count a day for the servers of every bot (members over REST for the moved ones)'],
     'jobs/social-feed-scheduler.js': ['bridge', 'X/Bluesky/YouTube/Reddit/RSS polled once, posted by every bot through pollsGuild'],
     'jobs/stat-display-scheduler.js': ['worker', 'per-client statDisplayManager'],
     'jobs/steam-watch-scheduler.js': ['bridge', 'the default manager posts through getClient (core/steam-watcher-manager.js)'],
     'jobs/stream-check-scheduler.js': ['bridge', 'live posts and live roles: every bot, its own guilds, once'],
     'jobs/streamer-departure-sweeper.js': ['bridge', 'present guilds of EVERY bot, or moved guilds would read as gone'],
-    'jobs/team-sync-scheduler.js': ['bridge', 'every bot'],
     'jobs/temp-access-reaper.js': ['bridge', 'guild lookup over every bot'],
     'jobs/throne-scheduler.js': ['bridge', 'guild lookup over every bot'],
     'jobs/tiktok-video-checker.js': ['bridge', 'one adaptive poller; guild lookup over every bot'],
@@ -59,6 +59,7 @@ export const LOOP_ROUTING = {
     'core/critters/jobs.js': ['bridge', 'guild lookup over every bot'],
     'core/fourtwenty-panel.js': ['bridge', 'the client that posted a panel, wherever it runs'],
     'core/stream-bot/community/lineup-panel.js': ['bridge', 'the bot that posted a line-up panel edits it, wherever its session runs'],
+    'core/message-revisions.js': ['bridge', 'a lookup only: is the author one of our bots, whichever process holds it'],
     'core/departed-message-purge.js': ['bridge', 'present guilds of EVERY bot, or a server we are still in would read as departed and be purged'],
     'core/free-games-manager.js': ['bridge', 'the guild bot via getClient'],
     'core/global-ban-manager.js': ['bridge', 'fleet ids = every bot of ours'],
@@ -83,9 +84,10 @@ export const SESSION_BOUND = {
     'core/music-queue-persistence.js': 'restores only queues of guilds this process owns (ownedGuildPredicate)',
     'core/voice-camp-manager.js': 'joins/rejoins camp only with a client whose session is here (getLocalClientForGuild)',
     'core/voice-recorder.js': 'recovers only recordings of guilds this process owns',
-    'core/voice-transcription-manager.js': 'closes only orphaned sessions of guilds this process owns',
+    'core/voice-transcription-manager.js': 'picks up only interrupted sessions of guilds this process owns',
     'core/spotify-connect-manager.js': 'go-librespot sessions are driven by the bot process only; a worker plays Spotify tracks through the matched source',
     'core/word-game-manager.js': 'a worker rehydrates active games; their messages arrive only in the session\'s process',
+    'core/open-games.js': 'ends running games (blackjack, trivia, ...) whose time is up, only of guilds this process owns (ownedGuildPredicate)',
     'events/ready.js timers (autoArchiveJournals, scheduledGrowTips, serverStats, weeklyPolls)': 'per client, in the session\'s process',
 };
 
@@ -99,9 +101,10 @@ export function routeOf(file) {
  * .env CF_BOT_WORKERS=2 plus CF_BOT_WORKER_BOTS (the bots moved so far; "all" at the end) and a promote, then 30 min of
  * Loki + /api/health. Usage measured 2026-11-21 (command_usage 14 d, music_play_log 30 d).
  */
+const moved = privateValue('botRollout', { first: [], second: [], last: [] });   // which bots: config/private/values.js
 export const ROLLOUT = [
-    { step: 1, worker: 0, bots: ['1000000000007081954', '1000000000050796888', '1000000000046691222'], note: 'member24, Den Guardian, member29 (Cat Bot guild): 0 commands; live at prod-20261121-160223' },
-    { step: 2, worker: 1, bots: ['100000000038468879', '1000000000079711010', '1000000000071680805'], note: 'Server 9, Harley\'s Bat, ICBN Laser (Cat Bot guild): 0 commands; live at prod-20261121-165341 (after the worker id fix)' },
-    { step: 3, worker: 'both', allExcept: ['1000000000016185159', '1000000000077531594', '1000000000079752539', '1000000000017836192', '1000000000054488200'], note: 'every bot with no commands in 14 days (all but the five of step 4); live at prod-20261121-172514' },
-    { step: 4, worker: 'both', all: true, note: 'Server 6 (music), Server 7, CertiFried Bear, Server 10, Server 14 last; live at prod-20261121-175921 (all 43 custom bots in cf-bots)' },
+    { step: 1, worker: 0, bots: moved.first, note: 'three bots with 0 commands; live at prod-20261121-160223' },
+    { step: 2, worker: 1, bots: moved.second, note: 'three more with 0 commands; live at prod-20261121-165341 (after the worker id fix)' },
+    { step: 3, worker: 'both', allExcept: moved.last, note: 'every bot with no commands in 14 days (all but the five of step 4); live at prod-20261121-172514' },
+    { step: 4, worker: 'both', all: true, note: 'the five busiest last; live at prod-20261121-175921 (all 43 custom bots in cf-bots)' },
 ];

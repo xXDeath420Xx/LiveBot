@@ -4,6 +4,9 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { ChannelType } from 'discord.js';
+import { markClip } from './voice-clips.js';
+import { peopleIn } from './voice-people.js';
+import { visibleChannels } from './hidden-channels.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,9 +24,8 @@ export function volumePercent(v) {
 }
 
 /**
- * Drop times as "HH:MM" strings. /admin vcsounds schedule stores a JSON array; the dashboard's
- * Times box stores what was typed ("14:00, 20:30"). Anything that is not a time is left out, so a
- * bad value can never stop the other servers' drops.
+ * Drop times as "HH:MM" strings, stored as a JSON array (/admin vcsounds schedule and the dashboard's Times box).
+ * Anything that is not a time is left out, so a bad value can never stop the other servers' drops.
  */
 export function parseDropTimes(v) {
     let list = v;
@@ -156,24 +158,6 @@ class VCSoundManager {
     }
 
     /**
-     * Add a sound file for a guild
-     */
-    async addSound(guildId, name, filePath, addedBy) {
-        try {
-            await pool.execute(
-                `INSERT INTO vc_sound_files (guild_id, name, file_path, added_by)
-                 VALUES (?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE file_path = ?, enabled = TRUE`,
-                [guildId, name, filePath, addedBy, filePath]
-            );
-            return true;
-        } catch (error) {
-            logger.error(`[VCSoundManager] Error adding sound for guild ${guildId}:`, error);
-            return false;
-        }
-    }
-
-    /**
      * Remove a sound file for a guild
      */
     async removeSound(guildId, name) {
@@ -231,9 +215,9 @@ class VCSoundManager {
      * Returns a channel with users in it (respecting blacklist/whitelist)
      */
     async findTargetChannel(guild, config) {
-        const voiceChannels = guild.channels.cache.filter(
+        const voiceChannels = visibleChannels(guild).filter(
             ch => (ch.type === ChannelType.GuildVoice || ch.type === ChannelType.GuildStageVoice) &&
-                  ch.members.filter(m => !m.user.bot).size >= (config.min_users_in_vc || 1)
+                  peopleIn(guild, ch.id).length >= (config.min_users_in_vc || 1)
         );
 
         if (voiceChannels.size === 0) return null;
@@ -299,11 +283,11 @@ class VCSoundManager {
 
         try {
             this.activePlays.add(guildId);
-            const humanCount = channel.members.filter(m => !m.user.bot).size;
+            const humanCount = peopleIn(guild, channel.id).length;
 
             logger.info(`[VCSoundManager] Dropping sound "${sound.name}" in ${guild.name}/#${channel.name} (${humanCount} users)`);
 
-            await player.play(channel, sound.file_path, {
+            const { track } = await player.play(channel, sound.file_path, {
                 nodeOptions: {
                     metadata: {
                         channelId: channel.id,
@@ -315,6 +299,7 @@ class VCSoundManager {
                     volume: volumePercent(config.volume)
                 }
             });
+            markClip(track);   // /soundboard stop ends it
 
             // Increment play count
             await pool.execute(
@@ -360,7 +345,9 @@ class VCSoundManager {
     async getEnabledGuilds() {
         try {
             const [rows] = await pool.execute(
-                'SELECT * FROM vc_sound_config WHERE enabled = TRUE'
+                // Without a clip there is nothing to drop; the page says that one is missing (core/page-needs.js).
+                `SELECT c.* FROM vc_sound_config c WHERE c.enabled = TRUE
+                    AND EXISTS (SELECT 1 FROM vc_sound_files f WHERE f.enabled = TRUE AND f.guild_id IN (c.guild_id, 'default'))`
             );
             return rows.map(row => {
                 row.schedule_times = parseDropTimes(row.schedule_times);

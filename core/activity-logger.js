@@ -1,5 +1,6 @@
 import db from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { saveOnStop } from './shutdown.js';
 
 // Max sizes to prevent unbounded memory growth
 const MAX_MESSAGE_CACHE = 50000;  // Max unique user/channel combos
@@ -11,6 +12,8 @@ const voiceActivityCache = new Map(); // key: userId, value: { guildId, channelI
 
 // Periodically flush caches to the database
 setInterval(flushMessageActivity, 5 * 60 * 1000); // every 5 minutes
+saveOnStop('message activity', () => flushMessageActivity());
+saveOnStop('voice activity', () => flushVoiceActivity());
 
 export function logMessageActivity(message) {
     if (!message.guild) return;

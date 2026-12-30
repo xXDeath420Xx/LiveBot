@@ -26,6 +26,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { acquireVoice, getGuildQueue } from './voice-connection-share.js';
 import { holdVoice, releaseVoice, leaveIfIdle } from './music-leave-policy.js';
+import { peopleIn } from './voice-people.js';
 
 export const EMPTY_GRACE_MS = 30_000;
 export const REJOIN_DELAY_MS = 3_000;
@@ -79,13 +80,7 @@ function clearTimers(p) {
     clearTimeout(p.rejoinTimer); p.rejoinTimer = null;
 }
 
-const humansIn = (channel) => {
-    const members = channel?.members;
-    if (!members) return 0;
-    let n = 0;
-    for (const m of members.values()) if (!m.user?.bot) n++;
-    return n;
-};
+const humansIn = (channel) => (channel ? peopleIn(channel.guild, channel.id).length : 0);
 
 /** The pin for this guild ({ channelId, pinnedBy, pinnedAt, botId }) or null. */
 export function getPin(guildId) {

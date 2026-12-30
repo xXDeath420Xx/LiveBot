@@ -1,0 +1,93 @@
+<%#
+  The shoutout list: who is on it and until when, add names, take one off. Included by feature-config.ejs on the
+  shoutout page. API: /api/guilds/:id/streaming/shoutouts (core/shoutout-list.js, shared with /alerts shoutout).
+%>
+<section class="cf-section" id="cfkShoutouts" aria-labelledby="cfk-so-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-so-title">On the list now</h2>
+            <p class="cf-section-desc">Their streams are announced in the shoutout channel. After 30 days they come off by themselves.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-list" id="cfk-so-list"><%- include('../kit/_state', { kind: 'loading', title: 'Loading the list', text: null, id: null, boxed: false, compact: true }) %></div>
+        <div id="cfk-so-none" class="cf-state cf-state--compact" hidden><p class="cf-state-text">There is no shoutout channel yet. <a href="/manage/<%= guild.id %>?page=community-support">Choose one on Community support</a>, then add streamers here.</p></div>
+        <div id="cfk-so-form" hidden>
+            <div class="cf-rows-head">Add for 30 days</div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-fields">
+                    <div class="cf-field">
+                        <label for="cfk-so-names">Twitch names</label>
+                        <textarea id="cfk-so-names" class="form-control" rows="2" maxlength="1000" autocomplete="off" data-no-savebar></textarea>
+                        <span class="cf-field-hint">One or more, with commas between them.</span>
+                    </div>
+                    <div class="cf-field">
+                        <label for="cfk-so-message">Message (optional)</label>
+                        <textarea id="cfk-so-message" class="form-control" rows="2" maxlength="1000" placeholder="Top supporter of the month is live! Go show them love and support" data-no-savebar></textarea>
+                        <span class="cf-field-hint">Posted when one of them goes live. You can use {username}, {game}, {url} and {title}.</span>
+                    </div>
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" id="cfk-so-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-primary" id="cfk-so-add">Add streamers</button>
+            </div>
+        </div>
+    </div>
+</section>
+<script>
+(function () {
+    const api = '/api/guilds/<%= guild.id %>/streaming/shoutouts';
+    const $ = (id) => document.getElementById(id);
+    if (!$('cfkShoutouts')) return;
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    const say = (text, tone) => { $('cfk-so-status').textContent = text; $('cfk-so-status').className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
+    async function call(method, path, body) {
+        const r = await fetch(api + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+        return j;
+    }
+    async function load() {
+        const list = $('cfk-so-list');
+        try {
+            const d = await call('GET', '');
+            list.replaceChildren();
+            $('cfk-so-none').hidden = !!d.channel_id;
+            $('cfk-so-form').hidden = !d.channel_id;
+            if (d.channel_id && !d.list.length) list.appendChild(el('p', 'cf-list-item cf-row-desc', 'Nobody.'));
+            for (const s of d.list) {
+                const main = el('div', 'cf-list-main');
+                main.append(el('span', 'cf-list-title', s.username), el('span', 'cf-row-desc', s.permanent ? 'Stays until somebody removes them' : s.until ? 'Until ' + new Date(s.until).toLocaleDateString() : 'No end date'));
+                const row = el('div', 'cf-list-item');
+                const off = el('button', 'btn btn-sm btn-secondary', 'Take off');
+                off.type = 'button';
+                off.addEventListener('click', async () => {
+                    off.disabled = true;
+                    try { await call('DELETE', '/' + s.id); await load(); say(s.username + ' is off the list. Recently removed on the Streamers page can bring them back.', 'ok'); }
+                    catch (e) { off.disabled = false; say(e.message, 'bad'); }
+                });
+                row.append(main, off);
+                list.appendChild(row);
+            }
+        } catch (e) {
+            list.replaceChildren(el('p', 'cf-list-item cf-row-desc', e.message));
+        }
+    }
+    $('cfk-so-add').addEventListener('click', async () => {
+        const names = $('cfk-so-names'), message = $('cfk-so-message');
+        if (!names.value.trim()) { names.focus(); return say('Enter at least one Twitch name.', 'bad'); }
+        $('cfk-so-add').disabled = true;
+        say('Looking them up on Twitch', 'busy');
+        try {
+            const r = await call('POST', '', { usernames: names.value, message: message.value });
+            names.value = r.failed.map((f) => f.username).join(', ');
+            await load();
+            say([r.added.length ? 'Added ' + r.added.join(', ') + '.' : null, r.existing.length ? 'Followed already: ' + r.existing.join(', ') + '.' : null,
+                r.failed.length ? 'Not added: ' + r.failed.map((f) => `${f.username} (${f.reason})`).join(', ') + '.' : null].filter(Boolean).join(' '), r.failed.length ? 'bad' : 'ok');
+        } catch (e) { say(e.message, 'bad'); }
+        finally { $('cfk-so-add').disabled = false; }
+    });
+    load();
+})();
+</script>

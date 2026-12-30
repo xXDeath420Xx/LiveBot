@@ -1,0 +1,210 @@
+<%#
+  GET /settings/tools (dashboard/routes/my-tools.js). Locals: note { section, ok, text } | null, time { time_zone, time_format,
+  private_mode } | null, now (their time as text), zones [], language | null, languages [{ code, name, label }], spokenName | null, nameMax,
+  reminders [{ id, text, at, when, inChannel, every }], servers [{ id, name, on, canAdd, words [{ id, word }] }] with word
+  alerts. Plain forms: the page works without its script.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Your tools · CertiFried', description: 'Your time zone, translations, spoken name, reminders and followed words with CertiFried.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/stream-bot.css">
+    <style>
+        .cf-section > .cf-rows + .cf-rows { margin-top: var(--cf-4); }
+        .yt-add { align-self: flex-end; }
+        .yt-words form { display: contents; }
+        .yt-words .cf-chip { height: 28px; font-size: var(--cf-text-sm); }
+        .yt-words .cf-chip-remove { width: 24px; height: 24px; margin-right: -7px; font-size: 14px; }
+        @media (max-width: 640px) {
+            .yt-add { align-self: stretch; }
+            .yt-words .cf-chips { gap: var(--cf-2); }
+            .yt-words .cf-chip { height: 40px; padding-left: 14px; }
+            .yt-words .cf-chip-remove { width: 36px; height: 36px; font-size: 18px; }
+        }
+    </style>
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page">
+<%
+  const _t = locals.time || {};
+  const _noteAt = (section) => (note && note.section === section ? note : null);
+%>
+<div class="cf-page-head">
+    <div>
+        <h1 class="cf-page-title">Your tools</h1>
+        <p class="cf-page-sub">What CertiFried does for you alone. Only you see this page, and only you see the answers in Discord.</p>
+    </div>
+</div>
+
+<section class="cf-section" aria-labelledby="yt-account-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="yt-account-title">On your own Discord account</h2></div></header>
+    <div class="cf-rows">
+        <div class="cf-row">
+            <div class="cf-row-text"><span class="cf-row-label">Use CertiFried everywhere</span>
+                <p class="cf-row-desc">Add CertiFried to your account, not to a server. Then type <code>/my</code> in any server or private chat to translate, see the time or the weather somewhere, or set a reminder. Right-click a message and choose Apps, Translate, to read it in your language.</p></div>
+            <div class="cf-row-control"><a class="btn btn-primary btn-sm yt-add" href="/invite?account=1">Add to your account</a></div>
+        </div>
+    </div>
+</section>
+
+<section class="cf-section" id="time" aria-labelledby="yt-time-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="yt-time-title">Your time zone</h2>
+        <p class="cf-section-desc">For your reminders, and for times people mention in servers that convert them.</p></div></header>
+    <form class="cf-rows" method="post" action="/settings/tools/time">
+        <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-zone">Time zone</label>
+                <p class="cf-row-desc" id="yt-zone-desc"><% if (now) { %>It is <%= now %> for you. <% } %>A city near you, such as Berlin or New York. Empty it to delete your time zone.</p></div>
+            <div class="cf-row-control"><input type="text" id="yt-zone" name="zone" list="yt-zones" maxlength="64" autocomplete="off" value="<%= _t.time_zone || '' %>" aria-describedby="yt-zone-desc"<% if (!_t.time_zone) { %> data-own-zone<% } %>>
+                <datalist id="yt-zones"><% zones.forEach((z) => { %><option value="<%= z %>"></option><% }) %></datalist></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-clock">How times are written</label></div>
+            <div class="cf-row-control"><select id="yt-clock" name="clock">
+                <option value="12"<%= _t.time_format === '24' ? '' : ' selected' %>>8:00 PM</option>
+                <option value="24"<%= _t.time_format === '24' ? ' selected' : '' %>>20:00</option></select></div>
+        </div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-hidden">Hide my time zone</label>
+                <p class="cf-row-desc" id="yt-hidden-desc">People who ask what time it is for you see the time, not the zone.</p></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="yt-hidden" name="hidden" value="1" aria-describedby="yt-hidden-desc"<%= Number(_t.private_mode) ? ' checked' : '' %>></div>
+        </div>
+        <div class="cf-section-foot">
+            <% if (_noteAt('time')) { %><span class="cf-status-line<%= note.ok ? '' : ' is-bad' %>" role="status"><%= note.text %></span><% } %>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+        </div>
+    </form>
+</section>
+
+<section class="cf-section" id="language" aria-labelledby="yt-language-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="yt-language-title">Translations for you</h2></div></header>
+    <form class="cf-rows" method="post" action="/settings/tools/language">
+        <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-language">Language</label>
+                <p class="cf-row-desc" id="yt-language-desc">What you ask CertiFried to translate comes in this language.</p></div>
+            <div class="cf-row-control"><select id="yt-language" name="language" aria-describedby="yt-language-desc">
+                <option value="auto"<%= language ? '' : ' selected' %>>The language of your Discord</option>
+                <% languages.forEach((l) => { %><option value="<%= l.code %>"<%= language === l.code ? ' selected' : '' %>><%= l.label === l.name ? l.label : `${l.label} (${l.name})` %></option><% }) %></select></div>
+        </div>
+        <div class="cf-section-foot">
+            <% if (_noteAt('language')) { %><span class="cf-status-line<%= note.ok ? '' : ' is-bad' %>" role="status"><%= note.text %></span><% } %>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+        </div>
+    </form>
+</section>
+
+<section class="cf-section" id="name" aria-labelledby="yt-name-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="yt-name-title">Your name when it is read aloud</h2>
+        <p class="cf-section-desc">For servers where CertiFried reads messages aloud in voice channels.</p></div></header>
+    <form class="cf-rows" method="post" action="/settings/tools/name">
+        <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-name">The bot calls you</label>
+                <p class="cf-row-desc" id="yt-name-desc">It says this name before your messages, as in "Otto says". Spell it the way it sounds. Empty it for your Discord name. In Discord: <code>/setnick</code>.</p></div>
+            <div class="cf-row-control"><input type="text" id="yt-name" name="name" maxlength="<%= locals.nameMax || 32 %>" autocomplete="off" value="<%= locals.spokenName || '' %>" aria-describedby="yt-name-desc"></div>
+        </div>
+        <div class="cf-section-foot">
+            <% if (_noteAt('name')) { %><span class="cf-status-line<%= note.ok ? '' : ' is-bad' %>" role="status"><%= note.text %></span><% } %>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+        </div>
+    </form>
+</section>
+
+<section class="cf-section" id="reminders" aria-labelledby="yt-reminders-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="yt-reminders-title">Your reminders</h2>
+        <p class="cf-section-desc">CertiFried sends you a private message at the time you choose.</p></div></header>
+    <form class="cf-rows" method="post" action="/settings/tools/reminders">
+        <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-about">Remind me of</label></div>
+            <div class="cf-row-control"><input type="text" id="yt-about" name="about" maxlength="4096" required></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-when">When</label>
+                <p class="cf-row-desc" id="yt-when-desc">Such as 2h, tomorrow 8pm, friday 18:30 or 2027-01-05 09:00.</p></div>
+            <div class="cf-row-control"><input type="text" id="yt-when" name="when" maxlength="100" autocomplete="off" required aria-describedby="yt-when-desc"></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-repeat">Again</label></div>
+            <div class="cf-row-control"><select id="yt-repeat" name="repeat"><option value="">Once</option><option value="day">Every day</option><option value="week">Every week</option></select></div>
+        </div>
+        <div class="cf-section-foot">
+            <% if (_noteAt('reminders')) { %><span class="cf-status-line<%= note.ok ? '' : ' is-bad' %>" role="status"><%= note.text %></span><% } %>
+            <button type="submit" class="btn btn-primary btn-sm">Set reminder</button>
+        </div>
+    </form>
+    <% if (reminders.length) { %>
+    <div class="cf-rows">
+    <div class="cf-table-wrap">
+        <table class="cf-table cf-table--stack">
+            <thead><tr><th scope="col">When</th><th scope="col">Reminder</th><th scope="col"><span class="sr-only">Delete</span></th></tr></thead>
+            <tbody>
+                <% reminders.forEach((r) => { %>
+                <tr>
+                    <td class="cf-nowrap" data-label="When"><div><time datetime="<%= r.at %>"<% if (!_t.time_zone) { %> data-local<% } %>><%= r.when %></time><% if (r.every || r.inChannel) { %><br><span class="cf-cell-muted"><%= [r.every, r.inChannel ? 'in a server channel' : ''].filter(Boolean).join(', ') %></span><% } %></div></td>
+                    <td data-label="Reminder" style="overflow-wrap: anywhere"><%= r.text %></td>
+                    <td><form method="post" action="/settings/tools/reminders/delete"><input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>"><input type="hidden" name="id" value="<%= r.id %>"><button type="submit" class="btn btn-secondary btn-sm" aria-label="Delete the reminder: <%= r.text.slice(0, 60) %>">Delete</button></form></td>
+                </tr>
+                <% }) %>
+            </tbody>
+        </table>
+    </div>
+    </div>
+    <% } %>
+</section>
+
+<%
+  const _open = servers.filter((s) => s.canAdd);
+  const _mine = servers.filter((s) => s.words.length);
+%>
+<section class="cf-section" id="words" aria-labelledby="yt-words-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="yt-words-title">Words you follow</h2>
+        <p class="cf-section-desc">When somebody writes one in a channel you can read, CertiFried sends you a private message with a link to it: at most once in five minutes for a word in a channel, and not while you are writing there yourself. In Discord: <code>/words</code>.</p></div></header>
+    <% if (_open.length) { %>
+    <form class="cf-rows" method="post" action="/settings/tools/words">
+        <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-server">Server</label>
+                <p class="cf-row-desc" id="yt-server-desc">Your servers whose staff switched word alerts on.</p></div>
+            <div class="cf-row-control"><select id="yt-server" name="server" aria-describedby="yt-server-desc"><% _open.forEach((s) => { %><option value="<%= s.id %>"><%= s.name %></option><% }) %></select></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="yt-word">Word</label>
+                <p class="cf-row-desc" id="yt-word-desc">One word or a few, such as pizza or movie night. Capitals and punctuation do not matter.</p></div>
+            <div class="cf-row-control"><input type="text" id="yt-word" name="word" maxlength="100" autocomplete="off" required aria-describedby="yt-word-desc"></div>
+        </div>
+        <div class="cf-section-foot">
+            <% if (_noteAt('words')) { %><span class="cf-status-line<%= note.ok ? '' : ' is-bad' %>" role="status"><%= note.text %></span><% } %>
+            <button type="submit" class="btn btn-primary btn-sm">Follow</button>
+        </div>
+    </form>
+    <% } else { %>
+    <div class="cf-state"><p class="cf-state-title">None of your servers has word alerts switched on.</p><p class="cf-state-text">Staff switch them on with Word alerts on their server's dashboard.</p><% if (_noteAt('words')) { %><p class="cf-state-text" role="status"><%= note.text %></p><% } %></div>
+    <% } %>
+    <% if (_mine.length) { %>
+    <div class="cf-rows yt-words">
+        <% _mine.forEach((s) => { %>
+        <div class="cf-row cf-row--wide">
+            <div class="cf-row-text"><span class="cf-row-label"><%= s.name %></span><% if (!s.on) { %><p class="cf-row-desc">Word alerts are turned off there, so nothing is sent.</p><% } %></div>
+            <div class="cf-row-control"><div class="cf-chips"><% s.words.forEach((w) => { %>
+                <form method="post" action="/settings/tools/words/delete"><input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>"><input type="hidden" name="id" value="<%= w.id %>">
+                    <span class="cf-chip"><%= w.word %><button type="submit" class="cf-chip-remove" aria-label="Stop following <%= w.word %> in <%= s.name %>">&times;</button></span></form><% }) %></div></div>
+        </div>
+        <% }) %>
+    </div>
+    <% } %>
+</section>
+
+<aside class="cf-notice" role="note"><div class="cf-notice-body"><span class="cf-notice-title">What is kept</span>
+    What you see on this page, until you change it or a reminder is sent. Not what you translate, the places you ask the weather for, where you use these tools, or the messages your words are found in. <a href="/privacy#your-tools">More about this</a>, or <a href="/privacy/me">download or delete everything CertiFried has about you</a>.</div></aside>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/my-tools.js" defer></script>
+</body>
+</html>

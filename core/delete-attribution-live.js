@@ -6,6 +6,7 @@
 import { PermissionFlagsBits, AuditLogEvent } from 'discord.js';
 import { deleteStore, ourDeletingBots } from './rest-delete-hook.js';
 import { createAuditMatcher, normalizeAuditEntry } from './delete-attribution.js';
+import { isBotAccount } from './log-who.js';
 
 const matcher = createAuditMatcher();
 const fetchCache = new Map();     // `${guildId}:${type}` -> { at, promise }
@@ -65,7 +66,7 @@ export async function attributeDeletion(guild, { messageIds, channelId = null, a
     if (rec) {
         if (rec.b) ourDeletingBots.add(rec.b);
         const byTag = rec.b ? await resolveUserTag(guild, rec.b) : (rec.w ? `webhook ${rec.w}` : null);
-        return { source: 'bot', byId: rec.b || null, byTag, label: rec.l, file: rec.f, fn: rec.n, reason: rec.r, covered: recs.size };
+        return { source: 'bot', byId: rec.b || null, byTag, label: rec.l, file: rec.f, fn: rec.n, reason: rec.r, forId: rec.q || null, covered: recs.size };
     }
 
     if (!hasAuditAccess(guild)) {
@@ -85,7 +86,7 @@ export async function attributeDeletion(guild, { messageIds, channelId = null, a
         const hit = matcher.take(stateKey, { authorId, channelId, kind });
         if (hit) {
             const byTag = hit.executorTag || await resolveUserTag(guild, hit.executorId);
-            return { source: 'moderator', byId: hit.executorId, byTag, reason: hit.reason, uncertain: hit.uncertain };
+            return { source: 'moderator', byId: hit.executorId, byTag, byBot: hit.executorId ? await isBotAccount(guild, hit.executorId) : false, reason: hit.reason, uncertain: hit.uncertain };
         }
     }
 

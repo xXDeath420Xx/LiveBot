@@ -1,6 +1,9 @@
 <%#
-  Server utilities: auto publisher (POST update-autopublisher), autoroles (POST update-autoroles) and
-  temporary voice channels (POST update-tempchannels; its switch turns them off, core/temp-channel-config.js) and
+  Server utilities: auto publisher (POST update-autopublisher), autoroles (POST update-autoroles), invite links that give a role
+  (_role-invites.ejs, its own API) and
+  temporary voice channels (POST temp-channels/save, remove and buttons, core/temp-channel-config.js),
+  locked voice channels (POST voice-locks/add, edit and remove, core/voice-channel-lock.js),
+  voice channel roles (POST voice-roles/save and remove, core/voice-roles.js) and
   Knock to join (POST update-knock, core/voice-knock-config.js), one form each. Built on the settings-row kit
   (cf-settings.css); field names and ids are unchanged.
 %>
@@ -34,21 +37,34 @@ const arNames = arOn ? arRoles.map(id => (roles.find(r => r.id === id) || {}).na
 const arLegacy = (typeof welcomeSettings !== 'undefined' && welcomeSettings && welcomeSettings.auto_role_id)
     ? roles.find(r => r.id === String(welcomeSettings.auto_role_id)) : null;
 const arMembers = Number(guild && guild.memberCount) || 0;
-const tc = tempChannels || null;
-const tcOn = !!(tc && tc.creator_channel_id);
+// Temporary voice channels (core/temp-channel-config.js listCreators). Not loaded: no forms, so nothing is overwritten.
+const tcRead = !!(tempChannels && Array.isArray(tempChannels.creators));
+const tcCreators = tcRead ? tempChannels.creators : [];
+const tcButtons = !tempChannels || tempChannels.room_buttons === undefined || Number(tempChannels.room_buttons) === 1 || tempChannels.room_buttons === true;
 // Knock to join (voice_knock_config, core/voice-knock-config.js): off unless saved on; speak defaults to on.
 const kc = (typeof knock !== 'undefined' && knock) || null;
 const knockOn = !!(kc && kc.enabled);
 const knockSpeak = kc ? kc.speak !== false : true;
+// Locked voice channels (dashboard/services/manage-sections.js). Not loaded: no forms, so nothing is overwritten.
+const vlRead = typeof voiceLocks !== 'undefined' && Array.isArray(voiceLocks);
+const vlLocks = vlRead ? voiceLocks : [];
+const vlChannels = (typeof voiceChannels !== 'undefined' && Array.isArray(voiceChannels)) ? voiceChannels : [];
+const vlFree = vlChannels.filter(c => !vlLocks.some(l => l.channelId === String(c.id)));
+// Voice channel roles, from the same place: { roleId, places (null: every voice channel), now, problem }.
+const vrRead = typeof voiceRoles !== 'undefined' && Array.isArray(voiceRoles);
+const vrRules = vrRead ? voiceRoles : [];
+const vrCategories = (typeof categories !== 'undefined' && Array.isArray(categories)) ? categories : [];
+const vrFree = roles.filter(r => !vrRules.some(v => v.roleId === String(r.id)));
+const tcFree = vlChannels.filter(c => c.type !== 13 && !tcCreators.some(t => t.channelId === String(c.id)));   // 13: a stage cannot be one
 %>
 <div class="page-section">
     <div class="page-section-header">
         <div>
             <div class="page-section-title">
                 <i class="fas fa-cog"></i>
-                <span>Server utilities</span>
+                <h1><%= locals.pageTitle || 'Server utilities' %></h1>
             </div>
-            <div class="page-section-subtitle">Auto publishing, roles for new members and temporary voice channels.</div>
+            <div class="page-section-subtitle">Auto publishing, roles for new members, and temporary, locked and role-giving voice channels.</div>
         </div>
     </div>
 
@@ -134,7 +150,7 @@ const knockSpeak = kc ? kc.speak !== false : true;
                         <p class="cf-row-desc" id="autoroleRole-desc">Up to 10. The bot can only give roles below its own highest role; the others are marked and cannot be picked.</p>
                     </div>
                     <div class="cf-row-control">
-                        <select class="form-select" id="autoroleRole" name="roles_to_assign" multiple size="6" aria-describedby="autoroleRole-desc">
+                        <select data-gives="everybody" class="form-select" id="autoroleRole" name="roles_to_assign" multiple size="6" aria-describedby="autoroleRole-desc">
                             <%- include('../kit/_options', { items: roles, selected: arRoles, prefix: '', kind: 'role', assign: true }) %>
                         </select>
                     </div>
@@ -145,7 +161,7 @@ const knockSpeak = kc ? kc.speak !== false : true;
                         <p class="cf-row-desc" id="autoroleBotRoles-desc">Bots that are added get these instead of the roles above. Leave empty to give bots nothing.</p>
                     </div>
                     <div class="cf-row-control">
-                        <select class="form-select" id="autoroleBotRoles" name="bot_roles" multiple size="4" aria-describedby="autoroleBotRoles-desc">
+                        <select data-gives="everybody" class="form-select" id="autoroleBotRoles" name="bot_roles" multiple size="4" aria-describedby="autoroleBotRoles-desc">
                             <%- include('../kit/_options', { items: roles, selected: arBot, prefix: '', kind: 'role', assign: true }) %>
                         </select>
                     </div>
@@ -257,9 +273,9 @@ const knockSpeak = kc ? kc.speak !== false : true;
         }).then(function (r) { return r.json().catch(function () { return { success: false, error: 'Unexpected reply (' + r.status + ').' }; }); });
     }
 
-    start.addEventListener('click', function () {
+    start.addEventListener('click', async function () {
         var resume = start.textContent === 'Resume';
-        if (!resume && !window.confirm('Give the saved autoroles to every member of this server who is missing them? Unsaved changes above are not used, so save first.')) return;
+        if (!resume && !await CFDialog.ask('Give the saved autoroles to every member who is missing them?', 'Give the roles', 'Changes above that are not saved yet are not used, so save first.')) return;
         start.disabled = true;
         post(base).then(function (res) {
             start.disabled = false;
@@ -280,75 +296,298 @@ const knockSpeak = kc ? kc.speak !== false : true;
 })();
 </script>
 
+        <%- include('_role-invites') %>
+
+        <%# The settings of a creator channel; k: a prefix for ids, t: the saved one or null (a new one). %>
+        <% const tcFields = function (k, t) {
+            const own = t ? vlChannels.filter(c => String(c.id) === t.channelId) : []; %>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-creator">Creator channel</label>
+                        <p class="cf-row-desc" id="<%= k %>-creator-desc">The voice channel members join to get their own.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select class="form-select" id="<%= k %>-creator" name="creator_channel_id" required aria-describedby="<%= k %>-creator-desc">
+                            <%- include('../kit/_options', { items: own.concat(tcFree), selected: t ? t.channelId : null, prefix: '', empty: 'Choose a voice channel', kind: 'voice' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-category">Category</label>
+                        <p class="cf-row-desc" id="<%= k %>-category-desc">Where the new channels are made. They take its permissions.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select class="form-select" id="<%= k %>-category" name="category_id" required aria-describedby="<%= k %>-category-desc">
+                            <%- include('../kit/_options', { items: categories, selected: t ? t.categoryId : null, prefix: '', empty: 'Choose a category', kind: 'category' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-name">Channel name</label>
+                        <p class="cf-row-desc" id="<%= k %>-name-desc"><code>{username}</code> is replaced with the member's name, and <code>{number}</code> with the next free number (1, 2, 3...).</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="text" class="form-control" id="<%= k %>-name" name="naming_template" value="<%= t ? t.name : '{username}\'s Channel' %>" placeholder="{username}'s Channel" maxlength="100" aria-describedby="<%= k %>-name-desc">
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-role">Only for members with</label>
+                        <p class="cf-row-desc" id="<%= k %>-role-desc">Anybody else who joins the creator channel is disconnected.<% if (t && t.roleId && !roles.some(r => String(r.id) === t.roleId)) { %> <strong>The role chosen here was deleted, so nobody gets a channel. Choose another one, or everybody, and save.</strong><% } %></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select class="form-select" id="<%= k %>-role" name="required_role_id" aria-describedby="<%= k %>-role-desc">
+                            <%- include('../kit/_options', { items: roles, selected: t ? t.roleId : null, prefix: '', empty: 'Everybody', kind: 'role' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-limit">People in each channel</label>
+                        <p class="cf-row-desc" id="<%= k %>-limit-desc">At most, from 1 to 99. Leave empty for no limit. The owner of a channel can change it there.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="number" class="form-control" id="<%= k %>-limit" name="default_user_limit" value="<%= t && t.limit ? t.limit : '' %>" min="1" max="99" placeholder="No limit" aria-describedby="<%= k %>-limit-desc">
+                    </div>
+                </div>
+        <% }; %>
         <section class="cf-section" aria-labelledby="ut-temp-title">
             <header class="cf-section-head">
                 <div>
                     <h2 class="cf-section-title" id="ut-temp-title">Temporary voice channels</h2>
-                    <p class="cf-section-desc">A member who joins the creator channel gets a voice channel of their own and is moved into it. It is deleted once it is empty.</p>
+                    <p class="cf-section-desc">A member who joins a creator channel gets a voice channel of their own and is moved into it. It is deleted once it is empty. You can have several creator channels, for example one for games and one for study rooms.</p>
                 </div>
+                <% if (tcCreators.length) { %><div class="cf-section-actions"><span class="cf-pill"><%= tcCreators.length %></span></div><% } %>
             </header>
             <div class="cf-rows">
-                <form action="/manage/<%= guild.id %>/update-tempchannels" method="POST">
-                <input type="hidden" name="enabled_sent" value="1">
-                <input type="hidden" name="original_creator_channel_id" value="<%= tc && tc.creator_channel_id ? tc.creator_channel_id : '' %>">
-                <% if (tc && tc.extra_creators > 0) { %>
-                <p class="cf-row-desc">This server has <%= tc.extra_creators %> more creator channel<%= tc.extra_creators === 1 ? '' : 's' %>, set with <code>/admin temp-channel</code>. Saving here changes only the one shown below; turning the switch off removes them all.</p>
-                <% } %>
-                <div class="cf-row cf-row--switch">
-                    <div class="cf-row-text">
-                        <label class="cf-row-label" for="tempChannelsEnabled">Temporary voice channels</label>
-                        <p class="cf-row-desc" id="tempChannelsEnabled-desc"><%= tcOn ? 'On. Turn this off and save to stop making new channels; this removes every creator channel, the same as /admin temp-channel disable.' : 'Off. Turn this on, choose the creator channel and category, and save.' %></p>
-                    </div>
-                    <div class="cf-row-control">
-                        <input class="cf-switch" type="checkbox" role="switch" id="tempChannelsEnabled" name="enabled" aria-describedby="tempChannelsEnabled-desc" <%= tcOn ? 'checked' : '' %>>
-                    </div>
-                </div>
-                <div class="cf-row">
-                    <div class="cf-row-text">
-                        <label class="cf-row-label" for="tempChannelCreator">Creator channel</label>
-                        <p class="cf-row-desc">The voice channel members join to get their own.</p>
-                    </div>
-                    <div class="cf-row-control">
-                        <select class="form-select" id="tempChannelCreator" name="creator_channel_id">
-                            <%- include('../kit/_options', { items: voiceChannels, selected: tc ? tc.creator_channel_id : null, prefix: '', empty: 'Choose a voice channel', kind: 'voice' }) %>
-                        </select>
-                    </div>
-                </div>
-                <div class="cf-row">
-                    <div class="cf-row-text">
-                        <label class="cf-row-label" for="tempChannelCategory">Category</label>
-                        <p class="cf-row-desc">Where the new channels are created.</p>
-                    </div>
-                    <div class="cf-row-control">
-                        <select class="form-select" id="tempChannelCategory" name="category_id">
-                            <%- include('../kit/_options', { items: categories, selected: tc ? tc.category_id : null, prefix: '', empty: 'Choose a category', kind: 'category' }) %>
-                        </select>
-                    </div>
-                </div>
-                <div class="cf-row">
-                    <div class="cf-row-text">
-                        <label class="cf-row-label" for="tempChannelName">Channel name</label>
-                        <p class="cf-row-desc" id="tempChannelName-desc"><code>{username}</code> is replaced with the member's name, and <code>{number}</code> with the next free number (1, 2, 3...).</p>
-                    </div>
-                    <div class="cf-row-control">
-                        <input type="text" class="form-control" id="tempChannelName" name="naming_template" value="<%= tc ? tc.naming_template : '{username}\'s Channel' %>" placeholder="{username}'s Channel" maxlength="100" aria-describedby="tempChannelName-desc">
-                    </div>
-                </div>
-                <div class="cf-section-foot">
-                    <% if (tcOn) { %><span class="cf-foot-note">On: joining the creator channel makes a new channel.</span><% } %>
-                    <button type="submit" class="btn btn-primary">Save</button>
-                </div>
+                <% if (!tcRead) { %>
+                <div class="cf-notice is-warn" role="status"><span class="cf-notice-body">The temporary voice channels could not be read, so they cannot be changed right now. Reload the page to try again.</span></div>
+                <% } else { %>
+                <% tcCreators.forEach(function (t) {
+                    const ch = vlChannels.find(c => String(c.id) === t.channelId);
+                    const k = 'cfk-temp-' + t.channelId; %>
+                <div class="cf-rows-head" id="<%= k %>-head"><%= ch ? ch.name : 'Deleted channel (' + t.channelId + ')' %></div>
+                <% if (t.missing.length) { %><div class="cf-notice is-warn" role="status"><span class="cf-notice-body">The bot cannot make channels in this category: it has no <strong><%= t.missing.join(' and ') %></strong> permission there.</span></div><% } %>
+                <% if (ch) { %>
+                <form action="/manage/<%= guild.id %>/temp-channels/save" method="POST" aria-labelledby="<%= k %>-head">
+                    <input type="hidden" name="original_creator_channel_id" value="<%= t.channelId %>">
+                    <% tcFields(k, t); %>
+                    <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Save</button></div>
                 </form>
-                <script>
-                (function () {
-                    // Choosing a creator channel means "on"; the switch follows so the save does not turn it off.
-                    const sw = document.getElementById('tempChannelsEnabled');
-                    const creator = document.getElementById('tempChannelCreator');
-                    if (sw && creator) creator.addEventListener('change', function () { if (creator.value) sw.checked = true; });
-                })();
-                </script>
+                <% } %>
+                <form action="/manage/<%= guild.id %>/temp-channels/remove" method="POST" aria-labelledby="<%= k %>-head">
+                    <input type="hidden" name="creator_channel_id" value="<%= t.channelId %>">
+                    <div class="cf-row">
+                        <div class="cf-row-text"><p class="cf-row-desc"><%= ch ? 'The voice channel itself stays, it just makes no more channels. Those it has made go when they are empty.' : 'This channel was deleted, so it makes no channels any more.' %></p></div>
+                        <div class="cf-row-control"><button type="submit" class="btn btn-secondary">Remove</button></div>
+                    </div>
+                </form>
+                <% }); %>
+                <div class="cf-rows-head" id="cfk-temp-new-head"><%= tcCreators.length ? 'Add another creator channel' : 'Add a creator channel' %></div>
+                <% if (tcFree.length) { %>
+                <form action="/manage/<%= guild.id %>/temp-channels/save" method="POST" aria-labelledby="cfk-temp-new-head">
+                    <% tcFields('cfk-temp-new', null); %>
+                    <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Add</button></div>
+                </form>
+                <% } else { %>
+                <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc"><%= tcCreators.length ? 'Every voice channel is a creator channel already.' : 'This server has no voice channels yet. Make one in Discord first, for example "Join to create".' %></p></div></div>
+                <% } %>
+                <div class="cf-rows-head" id="cfk-temp-buttons-head">In every new channel</div>
+                <form action="/manage/<%= guild.id %>/temp-channels/buttons" method="POST" aria-labelledby="cfk-temp-buttons-head">
+                    <div class="cf-row cf-row--switch">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="tempChannelButtons">Buttons in the channel's chat</label>
+                            <p class="cf-row-desc" id="tempChannelButtons-desc">The bot posts one message there, with buttons to rename the channel, set a limit, lock it, invite people and set a topic. Only the channel's owner can use them. When the owner has left, anybody in it can claim it. Nobody is pinged. The topic needs the permission Set Voice Channel Status.</p>
+                        </div>
+                        <div class="cf-row-control">
+                            <input class="cf-switch" type="checkbox" role="switch" id="tempChannelButtons" name="room_buttons" aria-describedby="tempChannelButtons-desc" <%= tcButtons ? 'checked' : '' %>>
+                        </div>
+                    </div>
+                    <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Save</button></div>
+                </form>
+                <% } %>
             </div>
         </section>
+
+        <%# The three settings of a lock; k: a prefix for ids, lock: the saved one or null. %>
+        <% const vlFields = function (k, lock) { %>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-roles">Roles that may join</label>
+                        <p class="cf-row-desc" id="<%= k %>-roles-desc">A member needs one of them.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select class="form-select" id="<%= k %>-roles" name="role_ids" multiple size="4" aria-describedby="<%= k %>-roles-desc">
+                            <%- include('../kit/_options', { items: roles, selected: lock ? lock.roleIds : [], prefix: '', kind: 'role', empty: false, assign: false }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-users">People who may join</label>
+                        <p class="cf-row-desc" id="<%= k %>-users-desc">User IDs, separated by spaces. In Discord, right-click someone and choose Copy User ID (Developer Mode has to be on).</p>
+                        <% if (lock && lock.userIds.length) { %><p class="cf-row-desc">Now: <% lock.userIds.forEach(function (id) { %><%- include('_user-cell', { cfUser: null, cfUserId: id, cfUserName: null, cfUserSize: 'sm' }) %> <% }) %></p><% } %>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="text" class="form-control" id="<%= k %>-users" name="user_ids" value="<%= lock ? lock.userIds.join(' ') : '' %>" placeholder="User IDs" autocomplete="off" aria-describedby="<%= k %>-users-desc">
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-admins">Let administrators in</label>
+                        <p class="cf-row-desc" id="<%= k %>-admins-desc">When off, administrators and the server owner are disconnected too, unless they are on the lists above.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input class="cf-switch" type="checkbox" role="switch" id="<%= k %>-admins" name="allow_admins" aria-describedby="<%= k %>-admins-desc" <%= !lock || lock.admins ? 'checked' : '' %>>
+                    </div>
+                </div>
+        <% }; %>
+        <section class="cf-section" aria-labelledby="cfk-lock-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="cfk-lock-title">Locked voice channels</h2>
+                    <p class="cf-section-desc">Only the roles and people you choose can be in a locked voice channel. Anyone else who joins it is disconnected straight away, bots too; people already in it stay. The bot needs <strong>Move Members</strong> there.</p>
+                </div>
+                <% if (vlLocks.length) { %><div class="cf-section-actions"><span class="cf-pill"><%= vlLocks.length %></span></div><% } %>
+            </header>
+            <div class="cf-rows">
+                <% if (!vlRead) { %>
+                <div class="cf-notice is-warn" role="status"><span class="cf-notice-body">The locked voice channels could not be read, so they cannot be changed right now. Reload the page to try again.</span></div>
+                <% } else { %>
+                <% vlLocks.forEach(function (lock) {
+                    const ch = vlChannels.find(c => String(c.id) === lock.channelId);
+                    const k = 'cfk-lock-' + lock.channelId; %>
+                <div class="cf-rows-head" id="<%= k %>-head"><%= ch ? ch.name : 'Deleted channel (' + lock.channelId + ')' %></div>
+                <% if (ch) { %>
+                <% if (lock.canMove === false) { %><div class="cf-notice is-warn" role="status"><span class="cf-notice-body">The bot has no <strong>Move Members</strong> permission in this channel, so it cannot disconnect anyone from it.</span></div><% } %>
+                <form action="/manage/<%= guild.id %>/voice-locks/edit" method="POST" aria-labelledby="<%= k %>-head">
+                    <input type="hidden" name="channel_id" value="<%= lock.channelId %>">
+                    <% vlFields(k, lock); %>
+                    <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Save</button></div>
+                </form>
+                <% } %>
+                <form action="/manage/<%= guild.id %>/voice-locks/remove" method="POST" aria-labelledby="<%= k %>-head">
+                    <input type="hidden" name="channel_id" value="<%= lock.channelId %>">
+                    <div class="cf-row">
+                        <div class="cf-row-text"><p class="cf-row-desc"><%= ch ? 'Without the lock, Discord\'s own channel permissions decide who can join.' : 'This channel was deleted, so its lock does nothing.' %></p></div>
+                        <div class="cf-row-control"><button type="submit" class="btn btn-secondary">Remove the lock</button></div>
+                    </div>
+                </form>
+                <% }); %>
+                <div class="cf-rows-head" id="cfk-lock-new-head">Lock a voice channel</div>
+                <% if (vlFree.length) { %>
+                <form action="/manage/<%= guild.id %>/voice-locks/add" method="POST" aria-labelledby="cfk-lock-new-head">
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-lock-new-channel">Voice channel</label>
+                        </div>
+                        <div class="cf-row-control">
+                            <select class="form-select" id="cfk-lock-new-channel" name="channel_id" required>
+                                <%- include('../kit/_options', { items: vlFree, selected: null, prefix: '', empty: 'Choose a voice channel', kind: 'voice' }) %>
+                            </select>
+                        </div>
+                    </div>
+                    <% vlFields('cfk-lock-new', null); %>
+                    <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Lock the channel</button></div>
+                </form>
+                <% } else { %>
+                <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc"><%= vlLocks.length ? 'Every voice channel is locked.' : 'This server has no voice channels yet.' %></p></div></div>
+                <% } %>
+                <% } %>
+            </div>
+        </section>
+
+        <%# Where such a role counts; k: a prefix for ids, rule: the saved one or null. %>
+        <% const vrFields = function (k, rule) {
+            const some = !!(rule && rule.places);
+            const gone = some ? rule.places.filter(id => !vlChannels.concat(vrCategories).some(c => String(c.id) === id)).length : 0; %>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <span class="cf-row-label" id="<%= k %>-scope">Where it counts</span>
+                        <p class="cf-row-desc" id="<%= k %>-scope-desc">The AFK channel only counts when you choose it yourself.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-choices" role="radiogroup" aria-labelledby="<%= k %>-scope" aria-describedby="<%= k %>-scope-desc">
+                            <label class="cf-choice"><input type="radio" name="scope" value="all" <%= some ? '' : 'checked' %>><span>Every voice channel</span></label>
+                            <label class="cf-choice"><input type="radio" name="scope" value="only" <%= some ? 'checked' : '' %>><span>Only these</span></label>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="<%= k %>-places">Only these</label>
+                        <p class="cf-row-desc" id="<%= k %>-places-desc">Voice channels and categories. A category stands for all voice channels in it, also for rooms members make there later.<% if (gone) { %> <%= gone === 1 ? 'One of them was deleted' : gone + ' of them were deleted' %>.<% } %></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select class="form-select" id="<%= k %>-places" name="place_ids" multiple size="5" aria-describedby="<%= k %>-places-desc">
+                            <%- include('../kit/_options', { items: vrCategories, selected: some ? rule.places : [], prefix: 'Category: ', kind: 'category' }) %>
+                            <%- include('../kit/_options', { items: vlChannels, selected: some ? rule.places : [], prefix: '', kind: 'voice' }) %>
+                        </select>
+                    </div>
+                </div>
+        <% }; %>
+        <section class="cf-section" id="cfk-vr" aria-labelledby="cfk-vr-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="cfk-vr-title">Voice channel roles</h2>
+                    <p class="cf-section-desc">Members have the role while they are in a voice channel, and the bot takes it back when they leave. Choose a role that is only for this: somebody who already has it keeps it. These changes are not in the role log. The bot needs <strong>Manage Roles</strong>.</p>
+                </div>
+                <% if (vrRules.length) { %><div class="cf-section-actions"><span class="cf-pill"><%= vrRules.length %></span></div><% } %>
+            </header>
+            <div class="cf-rows">
+                <% if (!vrRead) { %>
+                <div class="cf-notice is-warn" role="status"><span class="cf-notice-body">The voice channel roles could not be read, so they cannot be changed right now. Reload the page to try again.</span></div>
+                <% } else { %>
+                <% vrRules.forEach(function (rule) {
+                    const role = roles.find(r => String(r.id) === rule.roleId);
+                    const k = 'cfk-vr-' + rule.roleId; %>
+                <div class="cf-rows-head" id="<%= k %>-head"><%= role ? '@' + role.name : 'Deleted role (' + rule.roleId + ')' %></div>
+                <% if (role) { %>
+                <% if (rule.problem) { %><div class="cf-notice is-warn" role="status"><span class="cf-notice-body"><%= rule.problem %></span></div><% } %>
+                <form action="/manage/<%= guild.id %>/voice-roles/save" method="POST" aria-labelledby="<%= k %>-head">
+                    <input type="hidden" name="role_id" value="<%= rule.roleId %>">
+                    <% vrFields(k, rule); %>
+                    <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Save</button></div>
+                </form>
+                <% } %>
+                <form action="/manage/<%= guild.id %>/voice-roles/remove" method="POST" aria-labelledby="<%= k %>-head">
+                    <input type="hidden" name="role_id" value="<%= rule.roleId %>">
+                    <div class="cf-row">
+                        <div class="cf-row-text"><p class="cf-row-desc"><%= rule.now === 1 ? '1 member has' : (rule.now || 'No') + ' members have' %> it from the bot right now.<% if (role && rule.now) { %> Removing it here takes the role back from them.<% } %></p></div>
+                        <div class="cf-row-control"><button type="submit" class="btn btn-secondary">Remove</button></div>
+                    </div>
+                </form>
+                <% }); %>
+                <div class="cf-rows-head" id="cfk-vr-new-head">Add a role</div>
+                <% if (vrFree.length) { %>
+                <form action="/manage/<%= guild.id %>/voice-roles/save" method="POST" aria-labelledby="cfk-vr-new-head">
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-vr-new-role">Role to give</label>
+                        </div>
+                        <div class="cf-row-control">
+                            <select class="form-select" id="cfk-vr-new-role" name="role_id" required>
+                                <%- include('../kit/_options', { items: vrFree, selected: null, prefix: '', empty: 'Choose a role', kind: 'role', assign: true }) %>
+                            </select>
+                        </div>
+                    </div>
+                    <% vrFields('cfk-vr-new', null); %>
+                    <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Add the role</button></div>
+                </form>
+                <% } else { %>
+                <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc"><%= vrRules.length ? 'Every role is in use here.' : 'This server has no roles yet.' %></p></div></div>
+                <% } %>
+                <% } %>
+            </div>
+        </section>
+        <script>
+        // Choosing a channel or category means "Only these".
+        document.getElementById('cfk-vr').addEventListener('change', function (e) {
+            if (e.target.name === 'place_ids' && e.target.selectedOptions.length) e.target.form.querySelector('[name="scope"][value="only"]').checked = true;
+        });
+        </script>
 
         <section class="cf-section" aria-labelledby="cfk-knock-title">
             <header class="cf-section-head">

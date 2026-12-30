@@ -99,7 +99,7 @@ export function extractAndClassifyIds(content, authorId) {
     }
 
     // Step 3: Detect cross-reference messages (primarily a Discord link + mention, no real report content)
-    // e.g. "https://discord.com/channels/.../1000000000061039649 \nFor the sake of one <@534127>"
+    // e.g. "https://discord.com/channels/.../100000000000000001 \nFor the sake of one <@534127>"
     const links = content.match(DISCORD_LINK_REGEX) || [];
     const contentWithoutLinksAndMentions = content
         .replace(/https?:\/\/\S+/g, '')

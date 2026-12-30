@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { asks, whoDid, whoText } from '../core/log-who.js';
 
 export default {
     name: Events.GuildSoundboardSoundCreate,
@@ -19,6 +20,7 @@ export default {
                 category: 'soundboard'
             });
 
+            const by = await whoDid(guild, asks.thing(guild, 'sound', 'Create', sound.soundId, { name: sound.name, personId: sound.user?.id }));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(guild?.id, 'success'))
                 .setTitle('🔊 Soundboard Sound Added')
@@ -26,13 +28,13 @@ export default {
                 .addFields(
                     { name: 'Name', value: sound.name, inline: true },
                     { name: 'Sound ID', value: sound.soundId, inline: true },
-                    { name: 'Added By', value: sound.user ? `${sound.user.tag}` : 'Unknown', inline: true }
+                    { name: 'Added By', value: whoText(by) || 'Unknown', inline: true }
                 )
-                .setTimestamp();
+                .setTimestamp(by.at);
 
             await sendLogEmbed(guild, 'soundboardSoundCreate', embed);
 
-            await saveAuditLog(guild.id, 'SOUNDBOARD_SOUND_CREATE', sound.user?.id, sound.soundId, null, null, 'Soundboard sound created', null, null, sound.name, {});
+            await saveAuditLog(guild.id, 'SOUNDBOARD_SOUND_CREATE', sound.user?.id, sound.soundId, null, null, 'Soundboard sound created', null, null, sound.name, {}, by);
         } catch (error) {
             logger.error('[Soundboard] Error logging sound create:', { error: error.message });
         }

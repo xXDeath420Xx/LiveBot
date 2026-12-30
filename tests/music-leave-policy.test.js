@@ -13,14 +13,16 @@ setLeavePolicyDeps({
 });
 const reset = () => Object.assign(flags, { is247: false, transcribing: false, reading: false });
 
-// A stand-in GuildQueue. Like discord-player, isPlaying() stays true while paused.
+// A stand-in GuildQueue. Like discord-player, isPlaying() stays true while paused. As in a large server, the people in the
+// channel are not in the member cache, so channel.members does not have them (core/voice-people.js).
 function fakeQueue({ id = 'g1', playing = false, paused = false, tracks = 0, metadata = {}, humans = 0 } = {}) {
-    const members = new Map([['bot', { user: { bot: true } }]]);
-    for (let i = 0; i < humans; i++) members.set(`u${i}`, { user: { bot: false } });
+    const bot = { user: { bot: true } };
+    const states = new Map([['bot', { id: 'bot', channelId: 'vc', member: bot }], ['away', { id: 'away', channelId: 'other', member: null }]]);
+    for (let i = 0; i < humans; i++) states.set(`u${i}`, { id: `u${i}`, channelId: 'vc', member: null });
     return {
-        guild: { id }, options: { leaveOnEnd: true, leaveOnEmpty: true, leaveOnStop: true }, metadata,
+        guild: { id, voiceStates: { cache: states } }, options: { leaveOnEnd: true, leaveOnEmpty: true, leaveOnStop: true }, metadata,
         tracks: { size: tracks }, currentTrack: playing || paused ? { title: 'Song' } : null,
-        channel: { members }, deleted: false,
+        channel: { id: 'vc', members: new Map([['bot', bot]]) }, deleted: false,
         isPlaying: () => playing || paused,
         node: { isPaused: () => paused },
         delete() { this.deleted = true; },

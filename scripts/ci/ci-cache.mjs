@@ -93,9 +93,9 @@ async function restore(name, key, paths, env = process.env) {
 async function save(name, key, paths, env = process.env) {
     const a = api(env);
     if (!a) return say('no ACTIONS_CACHE_URL; nothing saved');
-    if (env.CI_CACHE_STATE_FILE && fs.existsSync(env.CI_CACHE_STATE_FILE) && fs.readFileSync(env.CI_CACHE_STATE_FILE, 'utf8') === 'hit') {
-        return say(`${name}-${key} was restored exactly; not saved again`);
-    }
+    const state = env.CI_CACHE_STATE_FILE && fs.existsSync(env.CI_CACHE_STATE_FILE) ? fs.readFileSync(env.CI_CACHE_STATE_FILE, 'utf8') : '';
+    if (state === 'hit') return say(`${name}-${key} was restored exactly; not saved again`);
+    if (state === 'unreachable') return say('the cache server could not be reached at restore; nothing saved');
     const r0 = rel(paths);
     if (!r0.length) return say('none of the paths exist; nothing saved');
     const tmp = path.join(os.tmpdir(), `ci-cache-${process.pid}.tgz`);
@@ -136,6 +136,8 @@ async function main(argv) {
     try { await (cmd === 'restore' ? restore : save)(name, key, paths); } catch (err) {
         let where = '';
         try { where = ` (cache server ${new URL(process.env.ACTIONS_CACHE_URL).host})`; } catch { /* no URL */ }
+        // Packing the files takes half a minute: with no server at restore there is no point in it.
+        if (cmd === 'restore' && err.cause?.code && process.env.CI_CACHE_STATE_FILE) fs.writeFileSync(process.env.CI_CACHE_STATE_FILE, 'unreachable');
         say(`${cmd} skipped: ${err.cause?.code || err.message}${where}`);
     }
 }

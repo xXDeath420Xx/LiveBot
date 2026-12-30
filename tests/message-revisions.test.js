@@ -9,12 +9,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
     planEditRevisions, versionFingerprint, recordEdit, previousVersion, revisionsFor, _setDbForTests,
-    BOT_REVISION_CAP, EDIT_FRESHNESS_MS,
+    BOT_REVISION_CAP, OWN_BOT_REVISION_CAP, isOwnBot, EDIT_FRESHNESS_MS,
 } from '../core/message-revisions.js';
 import { CREATE, up as migrate491 } from '../migrations/491_message_revisions.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MSG = '1000000000093702391';          // sent 2026-11-21
+const MSG = '1573551150832025812';          // sent 2026-11-21
 const SENT = Number((BigInt(MSG) >> 22n) + 1420070400000n);
 const GUILD = '222222222222222222';
 const CHANNEL = '333333333333333333';
@@ -173,4 +173,11 @@ test('messageUpdate reads the stored copy before saving, and records the edit af
     const record = src.indexOf('recordEdit(oldMessage, newMessage, { prior, rowId })');
     assert.ok(read > 0 && read < log && log < save && save < record, 'read, log, save, record in that order');
     assert.match(src, /isMessageLoggingOptedOut/, 'opted-out authors: no stored copy is read');
+});
+
+test('our own bots keep five versions of a post; other bots and people are not affected', () => {
+    const bm = { allClientEntries: () => [['a', { user: { id: '1' } }], ['3', { user: null }]] };   // '3' runs in another process
+    assert.deepEqual([isOwnBot('1', bm), isOwnBot('3', bm), isOwnBot('2', bm), isOwnBot(null, bm), isOwnBot('1', null)], [true, true, false, false, false]);
+    const at = Date.now(); const edit = (existing) => planEditRevisions({ prior: { content: 'viewers 10' }, next: { content: 'viewers 11', embeds_json: null, attachment_urls: null, version_at: at, edited_at: at }, messageId: String(BigInt(at - 1420070400000 - 60000) << 22n), existing, latestVersionAt: at - 1, isBot: true, now: at, cap: OWN_BOT_REVISION_CAP }).mode;
+    assert.deepEqual([edit(4), edit(5)], ['insert', 'replace-latest']);
 });

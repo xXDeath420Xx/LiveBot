@@ -24,9 +24,9 @@ import M492, { COLUMNS as WAVE_COLUMNS } from '../migrations/492_moderation_enha
  *   6. raid waves (several new members, the same flagged or link-bearing content)
  */
 
-const G = '1000000000008308203';
-const BOT = '1000000000016185159';
-const CH = ['1000000000017268986', '1000000000069118465', '1000000000042752822', '1260439638493888604'];
+const G = '1000000000000200010';
+const BOT = '1565114540771770418';
+const CH = ['1260454518928179323', '1261513681133371402', '1261513245890445403', '1260439638493888604'];
 const T0 = Date.parse('2026-11-22T05:04:40Z');
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -206,7 +206,7 @@ function cardGuild() {
     const mk = (id, title) => msgs.set(id, { id, embeds: [{ title, color: 1, fields: [] }], edit: async (p) => { edits.push({ id, ...p }); } });
     mk('m30', '🚩 AI moderation: Review alert (message left up)');
     mk('m31', '🚩 AI moderation: Review alert (message left up)');
-    const ch = { id: '1000000000020934834', messages: { fetch: async (id) => msgs.get(id) ?? null } };
+    const ch = { id: '1565161260654264370', messages: { fetch: async (id) => msgs.get(id) ?? null } };
     return { guild: { id: G, channels: { cache: new Map([[ch.id, ch]]), fetch: async () => ch } }, edits };
 }
 
@@ -216,10 +216,10 @@ test('cards: an automatic action rewrites the member\'s cards from before a rest
     const calls = fakePool((sql, args) => {
         if (/FROM name_filter_reviews/.test(sql)) return [[{ filter_id: 31 }]];
         if (/SELECT id FROM phishing_detections/.test(sql)) return [[{ id: 30 }, { id: 31 }, { id: 101 }]];
-        if (/JSON_EXTRACT\(evidence, '\$\.card\.channel'\)/.test(sql)) return [[{ ch: '1000000000020934834', msg: args[0] === 30 ? 'm30' : args[0] === 31 ? 'm31' : 'gone' }]];
+        if (/JSON_EXTRACT\(evidence, '\$\.card\.channel'\)/.test(sql)) return [[{ ch: '1565161260654264370', msg: args[0] === 30 ? 'm30' : args[0] === 31 ? 'm31' : 'gone' }]];
         return [{ affectedRows: 1 }];
     });
-    const rewritten = await supersedeCards(guild, [], { text: 'Ban automatically: banned, see detection #101.', userId: '1000000000021175754', outcome: 'banned', byId: BOT, detectionId: 101 });
+    const rewritten = await supersedeCards(guild, [], { text: 'Ban automatically: banned, see detection #101.', userId: '1569720297215492266', outcome: 'banned', byId: BOT, detectionId: 101 });
     assert.deepEqual(rewritten.sort(), [30, 31]);
     assert.equal(edits.length, 2);
     for (const e of edits) {
@@ -310,7 +310,9 @@ test('undo: unbans, withdraws the network signal through the global ban manager,
         }
         return [[]];
     });
-    const out = await esc.undoAutoAction(guild, 101, '42');
+    assert.match((await esc.undoAutoAction(guild, 101, '42')).error, /Ban Members/, 'for somebody without Ban Members the ban stays');
+    assert.deepEqual([unbanned, withdrawn], [[], []]);
+    const out = await esc.undoAutoAction(guild, 101, '42', { mayUnban: true });
     assert.equal(out.ok, true);
     assert.equal(out.done, 'unbanned');
     assert.deepEqual(unbanned, ['555']);
@@ -395,13 +397,13 @@ function world({ row = WAVE_ON, staff = [], enforceOutcome = 'banned', countToda
         fetchMember: async (g, id) => guild.members.cache.get(id) ?? null,
         waveCreate: async () => 7,
         waveUpdate: async (id, w) => { calls.waveUpdate.push({ id, ...w }); },
-        waveCard: async (g, p) => { calls.waveCard.push(p); return { channelId: '1000000000020934834', messageId: 'card1' }; },
+        waveCard: async (g, p) => { calls.waveCard.push(p); return { channelId: '1565161260654264370', messageId: 'card1' }; },
         waveCardEdit: async (g, ref, o) => { calls.waveEdit.push({ ref, ...o }); return true; },
         scheduleRelease: () => {},
         guardApply: async (g, ids, wcfg, waveId) => { calls.guard.push({ ids, wcfg, waveId }); return { mode: wcfg.guard, until: clock + wcfg.guardMinutes * MIN, minutes: wcfg.guardMinutes, slowmodeSeconds: wcfg.slowmodeSeconds, channels: ids.map(id => ({ id, mode: 'slowmode', prev: 0, set: 30 })), problems: [] }; },
         ...more,
     });
-    const message = ({ id, channel, at, text, author = '1000000000021175754', joinedAgo = null, files = [] }) => {
+    const message = ({ id, channel, at, text, author = '1569720297215492266', joinedAgo = null, files = [] }) => {
         const member = { id: author, guild, joinedTimestamp: joinedAgo == null ? null : at - joinedAgo, user: { id: author, username: `u${author}` } };
         guild.members.cache.set(author, member);
         return {

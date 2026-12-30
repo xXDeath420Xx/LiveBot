@@ -5,35 +5,35 @@
 //   node frontend/greenhouse/build.mjs --web      dist/web/: index.html + assets/app.<hash>.js|css, icon, fonts
 //                                                 (the dashboard serves it at /greenhouse and
 //                                                 /greenhouse/assets/*, see dashboard/routes/greenhouse.js)
-//   node frontend/greenhouse/build.mjs --panel    dist/panel/ + dist/greenhouse-panel.zip for the Twitch
-//                                                 console: panel.html, panel.js, panel.css, config.html,
+//   node frontend/greenhouse/build.mjs --panel    dist/panel/ + dist/greenhouse-panel-<version>.zip for the Twitch
+//                                                 console: panel.html, panel.js, panel.css, config.html, config.js,
 //                                                 config.css, Geist-Variable.woff2, Geist-OFL.txt, and
 //                                                 dist/PANEL-BUILD.txt (sizes, hash, URLs)
 //   node frontend/greenhouse/build.mjs --check    only check an existing dist/panel/
-//   node frontend/greenhouse/build.mjs --panel --with-tts   dist/panel-tts/ + dist/greenhouse-panel-tts.zip: the panel with
-//                                                 CertiFried text to speech (Wave F, gap #70; src/panel-tts-entry.js,
-//                                                 styles/tts.css). OFF by default: the plain --panel build is unchanged.
-//   node frontend/greenhouse/build.mjs --panel --with-board   dist/panel-board/ + dist/greenhouse-panel-board.zip: the panel with
-//                                                 the CertiFried leaderboard and "My card" (Wave H, gap #60; src/panel-board-entry.js,
-//                                                 styles/board.css). OFF by default. --with-tts --with-board together:
-//                                                 dist/panel-tts-board/ + dist/greenhouse-panel-tts-board.zip (src/panel-tts-board-entry.js).
 //   node frontend/greenhouse/build.mjs --activity dist/activity/: the Discord Activity's copy (activity host mode,
 //                                                 docs/activities.md): src/activity-entry.js, assets under assets/
 //                                                 (relative), served at /activity/greenhouse/ by
 //                                                 dashboard/routes/activities/index.js. Built with the website (no flag).
+//
+// Panel versions (what Twitch reviews; the steps are in docs/twitch-review/upload-1.1.0.md):
+//   1.0.0  the game (released)
+//   1.1.0  the game, and the channel's leaderboard and text to speech next to it (src/extras.js), both off until the streamer
+//          switches them on in the config view (src/config-view.js) or on CertiFried
 //
 // The panel build is NOT minified (Twitch guideline 2.5: reviewers read the code as shipped). The website
 // build is minified and its file names carry a content hash, so they can be cached for a year.
 // The site's design tokens (--cf-*) are copied from dashboard/public/css/cf-ui.css at build time.
 // Website-only code (register H-641): the website bundle starts at src/web-entry.js, which imports the
 // website-only modules (views/your-data.js, the Profile "Your data" card) and then main.js; the panel bundle
-// starts at main.js. Website-only CSS is styles/web.css. So the panel output is byte-identical whatever those add.
+// starts at src/panel-entry.js (extras.js, then main.js). Website-only CSS is styles/web.css, panel-only CSS styles/parts.css. So
+// the panel output is byte-identical whatever the website adds, and the website has none of the panel's parts.
 // Fonts (phase 3 follow-up, owner decision): Geist ships inside both outputs from src/fonts/ (the "geist"
 // npm package 1.9.2, dist/fonts/*/Geist*-Variable.woff2, SIL Open Font License 1.1, whose text goes along as
 // Geist-OFL.txt); nothing is loaded from Google Fonts or any other host. The panel gets Geist only (it shows
 // no monospaced text since link codes are website-only); the website also gets Geist Mono.
-// Uses esbuild, which the repo already has (node_modules/esbuild); no other dependency.
+// Uses esbuild from the main package.json, pinned there to 0.27.4: 0.27.5 and later refuse to build for Safari 14 (docs/dependencies.md).
 import * as esbuild from 'esbuild';
+export { esbuild };   // for tests/ext-panel-browser.test.js, which bundles two of the panel's parts by themselves
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -47,13 +47,16 @@ const FONTS = path.join(SRC, 'fonts');
 export const FONT_FILES = Object.freeze({ sans: 'Geist-Variable.woff2', mono: 'GeistMono-Variable.woff2', licence: 'Geist-OFL.txt' });
 
 export const HELPER_URL = 'https://extension-files.twitch.tv/helper/v1/twitch-ext.min.js';
+/** The version of the panel package. A version Twitch has already seen cannot be uploaded again: raise it for the next one. */
+export const PANEL_VERSION = '1.1.0';
+export const panelZipName = (version = PANEL_VERSION) => `greenhouse-panel-${version}.zip`;
 // Sorted as fs.readdirSync().sort() sorts them (capitals first).
-export const PANEL_FILES = Object.freeze(['Geist-OFL.txt', 'Geist-Variable.woff2', 'config.css', 'config.html', 'panel.css', 'panel.html', 'panel.js']);
+export const PANEL_FILES = Object.freeze(['Geist-OFL.txt', 'Geist-Variable.woff2', 'config.css', 'config.html', 'config.js', 'panel.css', 'panel.html', 'panel.js']);
 // Phase 4 (2026-11-18) raised the budgets from 120 KB JS / 25 KB CSS: quests, the season and leaderboard,
 // achievements, notifications, Replant, decorations (with their drawings) and the review-save switch added
 // about 30 KB of readable code to a panel.js that was already at 119 KB. Fonts are separate files, budgeted
-// on their own.
-export const BUDGET = Object.freeze({ jsBytes: 170 * 1024, cssBytes: 32 * 1024, fontBytes: 100 * 1024 });
+// on their own; so is the config view's script (1.1.0).
+export const BUDGET = Object.freeze({ jsBytes: 170 * 1024, configJsBytes: 40 * 1024, cssBytes: 32 * 1024, fontBytes: 100 * 1024 });
 // Every absolute URL the panel code may contain. The SVG namespace is an identifier, never fetched.
 export const PANEL_URLS = Object.freeze([
     'https://certifriedmultitool.com',
@@ -112,7 +115,7 @@ ${light.join('\n')}
 
 async function bundleJs(target, { minify, entry = null }) {
     const out = await esbuild.build({
-        entryPoints: [path.join(SRC, entry || (target === 'web' ? 'web-entry.js' : target === 'activity' ? 'activity-entry.js' : 'main.js'))],
+        entryPoints: [path.join(SRC, entry || (target === 'web' ? 'web-entry.js' : target === 'activity' ? 'activity-entry.js' : 'panel-entry.js'))],
         bundle: true,
         write: false,
         format: 'iife',
@@ -129,15 +132,19 @@ async function bundleJs(target, { minify, entry = null }) {
     return out.outputFiles[0].text;
 }
 
-async function bundleCss({ minify, web = false, activity = false, tts = false, board = false }) {
-    const extraFiles = web || activity ? ['styles/fonts-web.css', 'styles/web.css', ...(activity ? ['styles/activity.css'] : [])]
-        : [...(tts ? ['styles/tts.css'] : []), ...(board ? ['styles/board.css'] : [])];
+async function bundleCss({ minify, web = false, activity = false }) {
+    const extraFiles = web || activity ? ['styles/fonts-web.css', 'styles/web.css', ...(activity ? ['styles/activity.css'] : [])] : ['styles/parts.css'];
     const extra = extraFiles.map(f => fs.readFileSync(path.join(SRC, f), 'utf8')).join('');
     let appCss = fs.readFileSync(path.join(SRC, 'styles/app.css'), 'utf8');
     // The Activity uses the website's wide layout: its [data-target="web"] rules apply to the activity target too.
     if (activity) appCss = appCss.replaceAll('[data-target="web"]', ':is([data-target="web"], [data-target="activity"])');
+    return cssText(appCss + extra, { minify });
+}
+
+/** A stylesheet with the site's tokens in front of it. */
+async function cssText(css, { minify = false } = {}) {
     const out = await esbuild.build({
-        stdin: { contents: tokensCss() + appCss + extra, loader: 'css', resolveDir: path.join(SRC, 'styles') },
+        stdin: { contents: tokensCss() + css, loader: 'css', resolveDir: path.join(SRC, 'styles') },
         bundle: true,
         write: false,
         external: ['*.woff2'],
@@ -183,22 +190,16 @@ export function buildActivity({ outDir = path.join(HERE, 'dist/activity') } = {}
 }
 
 /** Twitch panel build: dist/panel/ (readable) and the zip to upload. */
-/** The gated panel variants: '' (the plain panel under review), 'tts', 'board', 'tts-board'. */
-export function panelVariant({ withTts = false, withBoard = false } = {}) {
-    return [withTts ? 'tts' : null, withBoard ? 'board' : null].filter(Boolean).join('-');
-}
-
-export async function buildPanel({ outDir = null, zipPath = null, withTts = false, withBoard = false } = {}) {
-    const variant = panelVariant({ withTts, withBoard });
-    outDir ||= path.join(HERE, variant ? `dist/panel-${variant}` : 'dist/panel');
-    zipPath ||= path.join(HERE, variant ? `dist/greenhouse-panel-${variant}.zip` : 'dist/greenhouse-panel.zip');
-    const entry = withBoard ? (withTts ? 'panel-tts-board-entry.js' : 'panel-board-entry.js') : (withTts ? 'panel-tts-entry.js' : null);
-    const [js, css] = await Promise.all([bundleJs('panel', { minify: false, entry }), bundleCss({ minify: false, tts: withTts, board: withBoard })]);
+export async function buildPanel({ outDir = path.join(HERE, 'dist/panel'), zipPath = path.join(HERE, 'dist', panelZipName()) } = {}) {
+    const [js, css, configJs, configCss] = await Promise.all([bundleJs('panel', { minify: false }), bundleCss({ minify: false }),
+        bundleJs('panel', { minify: false, entry: 'config-view.js' }), cssText(fs.readFileSync(path.join(SRC, 'config.css'), 'utf8'))]);
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, 'panel.js'), js);
     fs.writeFileSync(path.join(outDir, 'panel.css'), css);
-    for (const f of ['panel.html', 'config.html', 'config.css']) fs.copyFileSync(path.join(SRC, f), path.join(outDir, f));
+    fs.writeFileSync(path.join(outDir, 'config.js'), configJs);
+    fs.writeFileSync(path.join(outDir, 'config.css'), configCss);
+    for (const f of ['panel.html', 'config.html']) fs.copyFileSync(path.join(SRC, f), path.join(outDir, f));
     for (const f of [FONT_FILES.sans, FONT_FILES.licence]) fs.copyFileSync(path.join(FONTS, f), path.join(outDir, f));
 
     const problems = checkPanel(outDir);
@@ -212,22 +213,21 @@ export async function buildPanel({ outDir = null, zipPath = null, withTts = fals
     execFileSync('zip', ['-q', '-X', '-j', zipPath, ...files.map(f => path.join(outDir, f))]);
     const zipBytes = fs.statSync(zipPath).size;
     const sizes = Object.fromEntries(files.map(f => [f, fs.statSync(path.join(outDir, f)).size]));
-    fs.writeFileSync(path.join(path.dirname(zipPath), variant ? `PANEL-${variant.toUpperCase()}-BUILD.txt` : 'PANEL-BUILD.txt'), [
-        `Greenhouse Tycoon Twitch panel, built ${new Date().toISOString()}`,
+    fs.writeFileSync(path.join(path.dirname(zipPath), 'PANEL-BUILD.txt'), [
+        `Greenhouse Tycoon Twitch panel ${PANEL_VERSION}, built ${new Date().toISOString()}`,
         `Zip: ${path.basename(zipPath)} (${zipBytes} bytes), content hash ${contentHash}`,
         `Files: ${files.map(f => `${f} (${sizes[f]} B)`).join(', ')}`,
-        'panel.js is not minified (Twitch guideline 2.5); source: frontend/greenhouse/src/.',
-        'Panel Viewer Path: panel.html. Config Path: config.html (nothing to configure).',
+        'panel.js and config.js are not minified (Twitch guideline 2.5); source: frontend/greenhouse/src/.',
+        'Panel Viewer Path: panel.html. Config Path: config.html.',
         'Fetched URLs (guideline 2.12):',
         '  https://extension-files.twitch.tv/helper/v1/twitch-ext.min.js  (Twitch helper, first script)',
         '  https://certifriedmultitool.com/gh-api/api/v2/*                 (game API)',
         '  wss://certifriedmultitool.com/gh-api/ws                         (live update hints)',
-        ...(withTts ? ['  https://certifriedmultitool.com/stream/bot/api/ext/tts/*        (CertiFried text to speech: loyalty points only, never Bits)'] : []),
-        ...(withBoard ? ['  https://certifriedmultitool.com/stream/bot/api/ext/board/*      (CertiFried leaderboard and viewer card: loyalty points and watch time, never Bits)'] : []),
+        '  https://certifriedmultitool.com/stream/bot/api/ext/*            (leaderboard, text to speech and the config view: loyalty points and watch time, never Bits)',
         'Fonts: Geist-Variable.woff2 is in the package (SIL Open Font License 1.1, Geist-OFL.txt); no font is fetched.',
         ''
     ].join('\n'));
-    return { outDir, zipPath, zipBytes, contentHash, sizes };
+    return { outDir, zipPath, zipBytes, contentHash, sizes, version: PANEL_VERSION };
 }
 
 // ------------------------------------------------------------------ the panel package rules
@@ -258,32 +258,36 @@ export function checkPanel(dir) {
         }
         if (FONT_HOSTS.test(html)) problems.push(`${page}: refers to a font host (the fonts ship in the package)`);
     }
-    if (!/nothing to set up/i.test(read('config.html'))) problems.push('config.html must say there is nothing to set up');
+    if (!/nothing to set up/i.test(read('config.html'))) problems.push('config.html must say that the game has nothing to set up');
     if (/panel\.css/.test(read('config.html'))) problems.push('config.html must not use panel.css (it locks the page to the panel size)');
 
-    const js = read('panel.js');
-    const jsBytes = Buffer.byteLength(js);
-    if (jsBytes > BUDGET.jsBytes) problems.push(`panel.js is ${jsBytes} B, over the ${BUDGET.jsBytes} B budget`);
+    // What each script must keep readable (guideline 2.5): enough lines and some of its own function names.
+    for (const [file, budget, minLines, names] of [['panel.js', BUDGET.jsBytes, 800, ['plantSvg', 'createSync', 'createSession', 'createBoard', 'createTts']],
+        ['config.js', BUDGET.configJsBytes, 200, ['renderMessages', 'connectTwitch']]]) {
+        const js = read(file);
+        const bytes = Buffer.byteLength(js);
+        if (bytes > budget) problems.push(`${file} is ${bytes} B, over the ${budget} B budget`);
+        for (const [re, what] of FORBIDDEN_JS) if (re.test(js)) problems.push(`${file} uses ${what}`);
+        for (const m of js.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`)]+/g)) {
+            if (!PANEL_URLS.some(u => m[0] === u || m[0].startsWith(`${u}/`))) problems.push(`${file} contains an unlisted URL: ${m[0]}`);
+        }
+        const lines = js.split('\n');
+        const longest = Math.max(...lines.map(l => l.length));
+        if (lines.length < minLines || longest > 400) problems.push(`${file} looks minified (${lines.length} lines, longest ${longest} characters)`);
+        for (const name of names) if (!js.includes(`function ${name}`)) problems.push(`${file} should keep readable names (missing "function ${name}")`);
+        if (FONT_HOSTS.test(js)) problems.push(`${file} refers to a font host (the fonts ship in the package)`);
+    }
     const cssBytes = Buffer.byteLength(read('panel.css'));
     if (cssBytes > BUDGET.cssBytes) problems.push(`panel.css is ${cssBytes} B, over the ${BUDGET.cssBytes} B budget`);
-    for (const [re, what] of FORBIDDEN_JS) if (re.test(js)) problems.push(`panel.js uses ${what}`);
-    for (const m of js.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`)]+/g)) {
-        if (!PANEL_URLS.some(u => m[0] === u || m[0].startsWith(`${u}/`))) problems.push(`panel.js contains an unlisted URL: ${m[0]}`);
-    }
-    // Readable, not minified: normal line lengths, many lines, original function names.
-    const lines = js.split('\n');
-    const longest = Math.max(...lines.map(l => l.length));
-    if (lines.length < 800 || longest > 400) problems.push(`panel.js looks minified (${lines.length} lines, longest ${longest} characters)`);
-    for (const name of ['function plantSvg', 'function createSync', 'function createSession']) {
-        if (!js.includes(name)) problems.push(`panel.js should keep readable names (missing "${name}")`);
-    }
-    const css = read('panel.css');
-    if (/url\(\s*['"]?https?:/i.test(css)) problems.push('panel.css loads a remote resource');
-    if (FONT_HOSTS.test(css) || FONT_HOSTS.test(js)) problems.push('the panel refers to a font host (the fonts ship in the package)');
-    for (const m of css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)) {
-        const ref = m[1].replace(/^\.\//, '');
-        if (/^data:/.test(ref)) continue;
-        if (ref.startsWith('/') || !files.includes(ref)) problems.push(`panel.css refers to ${m[1]}, which is not in the package`);
+    for (const file of ['panel.css', 'config.css']) {
+        const css = read(file);
+        if (/url\(\s*['"]?https?:/i.test(css)) problems.push(`${file} loads a remote resource`);
+        if (FONT_HOSTS.test(css)) problems.push(`${file} refers to a font host (the fonts ship in the package)`);
+        for (const m of css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)) {
+            const ref = m[1].replace(/^\.\//, '');
+            if (/^data:/.test(ref)) continue;
+            if (ref.startsWith('/') || !files.includes(ref)) problems.push(`${file} refers to ${m[1]}, which is not in the package`);
+        }
     }
     const font = path.join(dir, FONT_FILES.sans);
     if (fs.existsSync(font)) {
@@ -315,8 +319,8 @@ async function cli() {
         console.log(`activity: ${path.relative(process.cwd(), a.outDir)}  js ${a.jsBytes} B (minified), css ${a.cssBytes} B`);
     }
     if (only === 'panel' || only === 'both') {
-        const p = await buildPanel({ withTts: args.has('--with-tts'), withBoard: args.has('--with-board') });
-        console.log(`panel: ${path.relative(process.cwd(), p.outDir)}  ${Object.entries(p.sizes).map(([f, n]) => `${f} ${n} B`).join(', ')}`);
+        const p = await buildPanel();
+        console.log(`panel ${p.version}: ${path.relative(process.cwd(), p.outDir)}  ${Object.entries(p.sizes).map(([f, n]) => `${f} ${n} B`).join(', ')}`);
         console.log(`zip:   ${path.relative(process.cwd(), p.zipPath)} ${p.zipBytes} B; all package checks pass`);
     }
     console.log(`done in ${Date.now() - t0} ms`);

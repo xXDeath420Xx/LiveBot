@@ -2,7 +2,7 @@ import { EmbedBuilder } from 'discord.js';
 import crypto from 'crypto';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import SteamAPIService from '../utils/services/steam-api.js';
+import SteamAPIService, { steamMoney } from '../utils/services/steam-api.js';
 import {
   selectWorkshopNotifications,
   workshopHash,
@@ -11,9 +11,13 @@ import {
   workshopItemUrl,
   workshopBrowseUrl,
 } from './steam-workshop-utils.js';
+import { fetchChannelIn, isChannelGone, noteNoChannel } from '../utils/guild-channel.js';
 
 const STEAM_COLOR = 0x1B2838;
 const WORKSHOP_FETCH_COUNT = 30;
+
+/** What a check answers when the channel could not be reached for a moment: nothing is recorded, and the watcher stays due. */
+const AGAIN = null;
 
 /**
  * Steam Watcher Manager
@@ -101,6 +105,8 @@ export default class SteamWatcherManager {
         logger.warn(`[SteamWatch] Unsupported watcher type: ${watcher.watcher_type}`);
     }
 
+    if (foundUpdate === AGAIN) return;   // it stays due
+
     // Update watcher with adaptive polling
     await this.updateWatcherInterval(watcher, foundUpdate);
   }
@@ -133,7 +139,7 @@ export default class SteamWatcherManager {
     // New news item found!
     logger.info(`[SteamWatch] Found new news for ${watcher.steam_name || watcher.steam_id}: ${news.title}`);
 
-    await this.sendNewsNotification(watcher, news);
+    if (!await this.sendNewsNotification(watcher, news)) return AGAIN;
     await this.recordNotification(watcher.id, 'news', news.gid, contentHash);
 
     return true;
@@ -151,7 +157,7 @@ export default class SteamWatcherManager {
     );
 
     const currency = settings?.currency || 'us';
-    const priceCheck = await this.steamAPI.checkPriceChanges(watcher.steam_id, currency);
+    const priceCheck = await this.steamAPI.checkPriceChanges(watcher.steam_id, currency, watcher.last_checked_at);
 
     if (!priceCheck.hasChanged) {
       return false;
@@ -159,7 +165,7 @@ export default class SteamWatcherManager {
 
     logger.info(`[SteamWatch] Found price change for ${watcher.steam_name || watcher.steam_id}`);
 
-    await this.sendPriceNotification(watcher, priceCheck.current, priceCheck.previous);
+    if (!await this.sendPriceNotification(watcher, priceCheck.current, priceCheck.previous)) return AGAIN;
 
     const contentHash = crypto.createHash('sha256')
       .update(`${watcher.steam_id}_${priceCheck.current.final}_${Date.now()}`)
@@ -195,7 +201,7 @@ export default class SteamWatcherManager {
 
       if (!existing) {
         logger.info(`[SteamWatch] Found new free promotion: ${promo.name}`);
-        await this.sendFreePromotionNotification(watcher, promo);
+        if (!await this.sendFreePromotionNotification(watcher, promo)) return AGAIN;
         await this.recordNotification(watcher.id, 'free_promotion', promo.app_id, contentHash);
         foundNew = true;
       }
@@ -230,7 +236,7 @@ export default class SteamWatcherManager {
     }
 
     logger.info(`[SteamWatch] Found new Valve news: ${latestNews.title}`);
-    await this.sendNewsNotification(watcher, latestNews, 'Valve News');
+    if (!await this.sendNewsNotification(watcher, latestNews, 'Valve News')) return AGAIN;
     await this.recordNotification(watcher.id, 'valve_news', latestNews.gid, contentHash);
 
     return true;
@@ -348,8 +354,6 @@ export default class SteamWatcherManager {
       ];
 
       const lines = [];
-      const mentionContent = this.buildMentionString(watcher);
-      if (mentionContent) lines.push(mentionContent);
       const parts = [];
       if (fresh.length) parts.push(`**${fresh.length}** new`);
       if (updates.length) parts.push(`**${updates.length}** updated`);
@@ -358,7 +362,7 @@ export default class SteamWatcherManager {
         lines.push(`…plus **${skipped.length}** more — browse them: <${workshopBrowseUrl(watcher.steam_id)}>`);
       }
 
-      await channel.send({ content: lines.join('\n').slice(0, 2000), embeds: embeds.slice(0, 10) });
+      await this.post(channel, watcher, lines.join('\n'), embeds.slice(0, 10));
       logger.info(`[SteamWatch] Sent workshop notification for watcher ${watcher.id}`, {
         new: fresh.length, updated: updates.length, summarised: skipped.length
       });
@@ -415,7 +419,7 @@ export default class SteamWatcherManager {
   async sendNewsNotification(watcher, news, title = null) {
     try {
       const channel = await this.getChannel(watcher);
-      if (!channel) return;
+      if (!channel) return channel === null;
 
       // Clean up HTML and BBCode tags from content and format it
       let content = news.contents || '';
@@ -493,17 +497,16 @@ export default class SteamWatcherManager {
 
       message += safeUrl;
 
-      const mentionContent = this.buildMentionString(watcher);
-      const fullMessage = mentionContent ? `${mentionContent}\n${message}` : message;
-
-      await channel.send(fullMessage);
+      await this.post(channel, watcher, message);
 
       logger.info(`[SteamWatch] Sent news notification for watcher ${watcher.id}`);
+      return true;
     } catch (error) {
       logger.error(`[SteamWatch] Error sending news notification`, {
         watcher_id: watcher.id,
         error: error.message
       });
+      return true;   // as before: it is not sent a second time
     }
   }
 
@@ -516,7 +519,7 @@ export default class SteamWatcherManager {
   async sendPriceNotification(watcher, current, previous) {
     try {
       const channel = await this.getChannel(watcher);
-      if (!channel) return;
+      if (!channel) return channel === null;
 
       let message = '';
 
@@ -525,28 +528,27 @@ export default class SteamWatcherManager {
         message += `This game is now available for free!\n\n`;
       } else if (current.discount_percent > 0) {
         message = `**${watcher.steam_name || 'Steam App'} - ${current.discount_percent}% OFF**\n\n`;
-        message += `~~${this.formatPrice(current.initial, current.currency)}~~ → **${current.formatted}**\n\n`;
+        message += `~~${current.initial_formatted}~~ → **${current.formatted}**\n\n`;
       } else {
         message = `**${watcher.steam_name || 'Steam App'} - Price Update**\n\n`;
-        message += `Now: **${this.formatPrice(current.final, current.currency)}**\n`;
+        message += `Now: **${current.formatted}**\n`;
         if (previous) {
-          message += `Previously: ${this.formatPrice(previous.final, current.currency)}\n\n`;
+          message += `Previously: ${steamMoney(previous.final, current.currency)}\n\n`;
         }
       }
 
       message += `https://store.steampowered.com/app/${watcher.steam_id}`;
 
-      const mentionContent = this.buildMentionString(watcher);
-      const fullMessage = mentionContent ? `${mentionContent}\n${message}` : message;
-
-      await channel.send(fullMessage);
+      await this.post(channel, watcher, message);
 
       logger.info(`[SteamWatch] Sent price notification for watcher ${watcher.id}`);
+      return true;
     } catch (error) {
       logger.error(`[SteamWatch] Error sending price notification`, {
         watcher_id: watcher.id,
         error: error.message
       });
+      return true;   // as before: it is not sent a second time
     }
   }
 
@@ -558,7 +560,7 @@ export default class SteamWatcherManager {
   async sendFreePromotionNotification(watcher, promo) {
     try {
       const channel = await this.getChannel(watcher);
-      if (!channel) return;
+      if (!channel) return channel === null;
 
       const promoType = promo.type === 'free_weekend' ? 'Free Weekend' : 'Free Promotion';
 
@@ -572,23 +574,23 @@ export default class SteamWatcherManager {
 
       message += `https://store.steampowered.com/app/${promo.app_id}`;
 
-      const mentionContent = this.buildMentionString(watcher);
-      const fullMessage = mentionContent ? `${mentionContent}\n${message}` : message;
-
-      await channel.send(fullMessage);
+      await this.post(channel, watcher, message);
 
       logger.info(`[SteamWatch] Sent free promotion notification for watcher ${watcher.id}`);
+      return true;
     } catch (error) {
       logger.error(`[SteamWatch] Error sending free promotion notification`, {
         watcher_id: watcher.id,
         error: error.message
       });
+      return true;   // as before: it is not sent a second time
     }
   }
 
   /**
    * Get Discord channel for watcher (handles multi-bot routing)
    * @param {Object} watcher - Watcher record
+   * @returns the channel; null: it is gone; undefined: no answer just now, so nothing is recorded and the next check tries again
    */
   async getChannel(watcher) {
     let botClient = this.client;
@@ -602,49 +604,44 @@ export default class SteamWatcherManager {
     }
 
     try {
-      return await botClient.channels.fetch(watcher.discord_channel_id);
+      const channel = await fetchChannelIn(botClient, watcher.guild_id, watcher.discord_channel_id);
+      if (!channel) noteNoChannel(watcher.guild_id, watcher.discord_channel_id, 'a Steam message');
+      return channel ?? undefined;
     } catch (error) {
-      logger.warn(`[SteamWatch] Channel ${watcher.discord_channel_id} not found for guild ${watcher.guild_id}`);
-      return null;
+      noteNoChannel(watcher.guild_id, watcher.discord_channel_id, 'a Steam message');
+      // Gone or closed to the bot: that stays so. Anything else is a moment without an answer.
+      return isChannelGone(error) || error?.code === 50001 ? null : undefined;
     }
   }
 
   /**
-   * Build mention string from watcher configuration
+   * The roles and members somebody chose for this watcher.
    * @param {Object} watcher - Watcher record
+   * @returns {{ roles: string[], users: string[] }}
    */
-  buildMentionString(watcher) {
-    const mentions = [];
-
-    if (watcher.mention_role_ids) {
-      try {
-        const roles = JSON.parse(watcher.mention_role_ids);
-        mentions.push(...roles.map(id => `<@&${id}>`));
-      } catch (error) {
-        // Invalid JSON
-      }
-    }
-
-    if (watcher.mention_user_ids) {
-      try {
-        const users = JSON.parse(watcher.mention_user_ids);
-        mentions.push(...users.map(id => `<@${id}>`));
-      } catch (error) {
-        // Invalid JSON
-      }
-    }
-
-    return mentions.length > 0 ? mentions.join(' ') : '';
+  mentionTargets(watcher) {
+    const ids = (json) => {
+      try { return [...new Set(JSON.parse(json || '[]').map(String))]; } catch { return []; } // Invalid JSON
+    };
+    return { roles: ids(watcher.mention_role_ids), users: ids(watcher.mention_user_ids) };
   }
 
   /**
-   * Format price in cents
-   * @param {number} cents - Price in cents
-   * @param {string} currency - Currency code
+   * Post for a watcher, with its chosen roles and members in front. Nobody else is pinged: news, workshop items and game
+   * names are written by other people, and an "@everyone" in one of them pinged the whole server.
+   * @param {Object} channel - Discord channel
+   * @param {Object} watcher - Watcher record
+   * @param {string} text - Message text
+   * @param {Array} [embeds] - Embeds
    */
-  formatPrice(cents, currency) {
-    const amount = (cents / 100).toFixed(2);
-    return `${currency} ${amount}`;
+  async post(channel, watcher, text, embeds = []) {
+    const { roles, users } = this.mentionTargets(watcher);
+    const mentions = [...roles.map(id => `<@&${id}>`), ...users.map(id => `<@${id}>`)].join(' ');
+    return channel.send({
+      content: (mentions ? `${mentions}\n${text}` : text).slice(0, 2000),
+      embeds,
+      allowedMentions: { parse: [], roles: roles.slice(0, 100), users: users.slice(0, 100) },
+    });
   }
 
   /**

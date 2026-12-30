@@ -139,7 +139,7 @@
     .modal-actions { margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end; }
 </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Game ' + (game.id.slice(0, 8)) + ' · Cards Against Humanity · CertiFried', description: 'Cards Against Humanity on CertiFried: play in the browser or in Discord, with community card packs and your own decks.' }) %>
+<%- include('partials/site-head', { title: 'Game ' + (game.id.slice(0, 8)) + ' · Cards Against Humanity', description: 'Cards Against Humanity on CertiFried: play in the browser or in Discord, with community card packs and your own decks.' }) %>
 </head>
 <body>
 <%- include('components/cah-shell-nav', { user, page: 'game' }) %>
@@ -412,8 +412,8 @@
         const burnBtn = $('btn-burn-hand');
         if (burnBtn) burnBtn.style.display = (myHand.length > 0) ? 'inline-flex' : 'none';
     }
-    function confirmBurnHand() {
-        if (!confirm('Discard your current hand for a fresh 10 cards? Costs 1 point.')) return;
+    async function confirmBurnHand() {
+        if (!await CFDialog.ask('Discard your hand for 10 new cards?', 'Discard it', 'It costs 1 point.')) return;
         socket.emit('cah:burn', { gameId: GAME_ID });
     }
 
@@ -448,6 +448,7 @@
         const picks = selectedIds.map(id => id < 0 ? { id, text: blankTexts[id] } : id);
         socket.emit('cah:submit', { gameId: GAME_ID, picks });
     };
+    let passwordTried = false;
     $('btn-join').onclick = () => doJoin();
     function doJoin(password) {
         socket.emit('cah:joinPlayer', { gameId: GAME_ID, password });
@@ -580,10 +581,13 @@
         $('lobby-controls').style.display = 'none';
     });
     socket.on('cah:submitAck', () => { selectedIds = []; renderHand(); });
-    socket.on('cah:error', (e) => {
+    // A game with a password shows nothing to people who are not in it. Once they are, the page asks for the game again.
+    socket.on('cah:locked', (p) => setStatus(p.state === 'LOBBY' ? 'This game has a password. Join with it to see the game.' : 'This game has a password, so only its players can see it.', 'warn'));
+    socket.on('cah:joined', () => socket.emit('cah:joinGame', { gameId: GAME_ID }));
+    socket.on('cah:error', async (e) => {
         if (e.needsPassword || e.reason === 'wrong_password') {
-            const pw = window.prompt(e.reason === 'wrong_password' ? 'Wrong password. Try again:' : 'This lobby has a password. Enter it to join:');
-            if (pw) doJoin(pw);
+            const pw = await CFDialog.field('This game has a password', 'Join the game', { label: 'Password', secret: true, text: passwordTried ? 'That one was not right. Try again.' : 'Ask the host for it.' });
+            if (pw) { passwordTried = true; doJoin(pw); }
             return;
         }
         // Friendlier text for common reasons
@@ -648,15 +652,15 @@
     }
 
     // ─── Host-only actions ──────────────────────────────────────────
-    function confirmEnd() {
-        const msg = inLobby
-            ? 'Cancel this lobby? Players will be kicked out and the game removed.'
-            : 'End this game for everyone? Final scores will be recorded.';
-        if (!confirm(msg)) return;
+    async function confirmEnd() {
+        const question = inLobby
+            ? ['Cancel this lobby?', 'Cancel the lobby', { text: 'The players are sent out and the game is removed.', keep: 'Keep it open', danger: true }]
+            : ['End this game for everyone?', 'End the game', { text: 'The final scores are recorded.', keep: 'Play on' }];
+        if (!await CFDialog.ask(...question)) return;
         socket.emit('cah:hostEnd', { gameId: GAME_ID });
     }
-    function kickPlayer(userId, name) {
-        if (!confirm(`Kick ${name} from the game?`)) return;
+    async function kickPlayer(userId, name) {
+        if (!await CFDialog.ask(`Kick ${name} from the game?`, 'Kick them')) return;
         socket.emit('cah:hostKick', { gameId: GAME_ID, targetUserId: userId });
     }
 
@@ -712,7 +716,7 @@
     $('btn-copy-link').onclick = async () => {
         const btn = $('btn-copy-link');
         try { await navigator.clipboard.writeText(location.origin + '/cah/' + GAME_ID); btn.textContent = 'Link copied'; }
-        catch (_) { window.prompt('Copy this link:', location.origin + '/cah/' + GAME_ID); }
+        catch (_) { CFDialog.tell('Copy this link', { text: 'Your browser did not allow the copy.', copy: location.origin + '/cah/' + GAME_ID }); }
         setTimeout(() => { btn.textContent = 'Copy invite link'; }, 2000);
     };
 

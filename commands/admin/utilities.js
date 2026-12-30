@@ -278,8 +278,8 @@ export default {
         const priority = interaction.options.getString('priority');
         const limit = interaction.options.getInteger('limit') || 10;
 
-        let query = 'SELECT * FROM bug_reports WHERE 1=1';
-        const params = [];
+        let query = 'SELECT * FROM bug_reports WHERE guild_id = ?';
+        const params = [interaction.guildId];
 
         if (status) {
             query += ' AND status = ?';
@@ -322,16 +322,18 @@ export default {
         await interaction.reply({ embeds: [embed] });
     },
 
+    /** The report with the number that was typed, if it was made in this server; otherwise says so and returns null. */
+    async ownBug(interaction) {
+        const [[bug]] = await pool.execute('SELECT * FROM bug_reports WHERE id = ? AND guild_id = ?',
+            [interaction.options.getInteger('id', true), interaction.guildId]);
+        if (!bug) await interaction.reply({ content: 'This server has no bug report with that number.', ephemeral: true });
+        return bug || null;
+    },
+
     async bugsView(interaction) {
-        const bugId = interaction.options.getInteger('id', true);
-
-        const [bugs] = await pool.execute('SELECT * FROM bug_reports WHERE id = ?', [bugId]);
-        const bug = bugs[0];
-
-        if (!bug) {
-            await interaction.reply({ content: 'Bug report not found.', ephemeral: true });
-            return;
-        }
+        const bug = await this.ownBug(interaction);
+        if (!bug) return;
+        const bugId = bug.id;
 
         const statusColor = this.getStatusColor(bug.status);
         const statusEmoji = this.getStatusEmoji(bug.status);
@@ -343,7 +345,6 @@ export default {
             .setDescription(`**${bug.title}**`)
             .addFields(
                 { name: 'Reported By', value: `${bug.username} (<@${bug.user_id}>)`, inline: true },
-                { name: 'Server', value: bug.guild_id === 'DM' ? 'Direct Message' : `<@${bug.guild_id}>`, inline: true },
                 { name: 'Date Reported', value: new Date(bug.created_at).toLocaleString(), inline: true },
                 { name: 'Status', value: `${statusEmoji} ${bug.status}`, inline: true },
                 { name: 'Priority', value: `${priorityEmoji} ${bug.priority}`, inline: true },
@@ -381,31 +382,13 @@ export default {
     },
 
     async bugsUpdateStatus(interaction) {
-        const bugId = interaction.options.getInteger('id', true);
         const newStatus = interaction.options.getString('status', true);
+        const bug = await this.ownBug(interaction);
+        if (!bug) return;
+        const bugId = bug.id;
+        const oldStatus = bug.status;
 
-        const [bugs] = await pool.execute('SELECT * FROM bug_reports WHERE id = ?', [bugId]);
-
-        if (bugs.length === 0) {
-            await interaction.reply({ content: 'Bug report not found.', ephemeral: true });
-            return;
-        }
-
-        const oldStatus = bugs[0].status;
-
-        await pool.execute('UPDATE bug_reports SET status = ? WHERE id = ?', [newStatus, bugId]);
-
-        if (oldStatus === 'open' && newStatus !== 'open') {
-            await pool.execute('UPDATE bug_stats SET open_reports = open_reports - 1 WHERE id = 1');
-        } else if (oldStatus !== 'open' && newStatus === 'open') {
-            await pool.execute('UPDATE bug_stats SET open_reports = open_reports + 1 WHERE id = 1');
-        }
-
-        if (oldStatus !== 'fixed' && newStatus === 'fixed') {
-            await pool.execute('UPDATE bug_stats SET fixed_reports = fixed_reports + 1 WHERE id = 1');
-        } else if (oldStatus === 'fixed' && newStatus !== 'fixed') {
-            await pool.execute('UPDATE bug_stats SET fixed_reports = fixed_reports - 1 WHERE id = 1');
-        }
+        await pool.execute('UPDATE bug_reports SET status = ? WHERE id = ? AND guild_id = ?', [newStatus, bugId, interaction.guildId]);
 
         logger.info(`[Utilities Bugs] Bug #${bugId} status updated from ${oldStatus} to ${newStatus}`);
 
@@ -413,19 +396,13 @@ export default {
     },
 
     async bugsUpdatePriority(interaction) {
-        const bugId = interaction.options.getInteger('id', true);
         const newPriority = interaction.options.getString('priority', true);
+        const bug = await this.ownBug(interaction);
+        if (!bug) return;
+        const bugId = bug.id;
+        const oldPriority = bug.priority;
 
-        const [bugs] = await pool.execute('SELECT * FROM bug_reports WHERE id = ?', [bugId]);
-
-        if (bugs.length === 0) {
-            await interaction.reply({ content: 'Bug report not found.', ephemeral: true });
-            return;
-        }
-
-        const oldPriority = bugs[0].priority;
-
-        await pool.execute('UPDATE bug_reports SET priority = ? WHERE id = ?', [newPriority, bugId]);
+        await pool.execute('UPDATE bug_reports SET priority = ? WHERE id = ? AND guild_id = ?', [newPriority, bugId, interaction.guildId]);
 
         logger.info(`[Utilities Bugs] Bug #${bugId} priority updated from ${oldPriority} to ${newPriority}`);
 
@@ -433,22 +410,16 @@ export default {
     },
 
     async bugsAddNote(interaction) {
-        const bugId = interaction.options.getInteger('id', true);
         const note = interaction.options.getString('note', true);
-
-        const [bugs] = await pool.execute('SELECT admin_notes FROM bug_reports WHERE id = ?', [bugId]);
-
-        if (bugs.length === 0) {
-            await interaction.reply({ content: 'Bug report not found.', ephemeral: true });
-            return;
-        }
-
-        const existingNotes = bugs[0].admin_notes || '';
+        const bug = await this.ownBug(interaction);
+        if (!bug) return;
+        const bugId = bug.id;
+        const existingNotes = bug.admin_notes || '';
         const timestamp = new Date().toLocaleString();
         const newNote = `[${timestamp}] ${interaction.user.tag}: ${note}`;
         const updatedNotes = existingNotes ? `${existingNotes}\n\n${newNote}` : newNote;
 
-        await pool.execute('UPDATE bug_reports SET admin_notes = ? WHERE id = ?', [updatedNotes, bugId]);
+        await pool.execute('UPDATE bug_reports SET admin_notes = ? WHERE id = ? AND guild_id = ?', [updatedNotes, bugId, interaction.guildId]);
 
         logger.info(`[Utilities Bugs] Admin note added to bug #${bugId}`);
 
@@ -456,18 +427,18 @@ export default {
     },
 
     async bugsStats(interaction) {
-        const [stats] = await pool.execute('SELECT * FROM bug_stats WHERE id = 1');
-        const [allBugs] = await pool.execute('SELECT status, priority, COUNT(*) as count FROM bug_reports GROUP BY status, priority');
-
-        const bugStats = stats[0] || { total_reports: 0, open_reports: 0, fixed_reports: 0 };
+        // Counted from this server's own reports; the old bug_stats row counted every server together.
+        const [allBugs] = await pool.execute(
+            'SELECT status, priority, COUNT(*) as count FROM bug_reports WHERE guild_id = ? GROUP BY status, priority', [interaction.guildId]);
+        const count = (status = null) => allBugs.reduce((n, b) => n + (!status || b.status === status ? Number(b.count) : 0), 0);
 
         const embed = new EmbedBuilder()
             .setColor('#4ECDC4')
             .setTitle('📊 Bug Report Statistics')
             .addFields(
-                { name: 'Total Reports', value: `${bugStats.total_reports}`, inline: true },
-                { name: 'Open Reports', value: `${bugStats.open_reports}`, inline: true },
-                { name: 'Fixed Reports', value: `${bugStats.fixed_reports}`, inline: true }
+                { name: 'Total Reports', value: `${count()}`, inline: true },
+                { name: 'Open Reports', value: `${count('open')}`, inline: true },
+                { name: 'Fixed Reports', value: `${count('fixed')}`, inline: true }
             );
 
         const statusCounts = {};

@@ -1,5 +1,5 @@
 <%#
-  Weather alerts: the on/off switch and check interval (one form, POST weather/config), usage
+  Weather alerts: the on/off switch (POST weather/config, dashboard/routes/features/weather.js), usage
   numbers, and the member commands. Built on the settings-row kit (cf-settings.css); field names
   and ids are unchanged.
 %>
@@ -14,7 +14,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-cloud-sun"></i>
-                <span>Weather alerts</span>
+                <h1><%= locals.pageTitle || 'Weather alerts' %></h1>
             </div>
             <div class="page-section-subtitle">Members opt in by saving a US ZIP code with <code>/weather check setlocation</code>.</div>
         </div>
@@ -47,15 +47,13 @@
                         <input type="checkbox" class="cf-switch" role="switch" id="weatherEnabled" name="enabled" data-feature-switch aria-describedby="weatherEnabled-desc" <%= wc.enabled ? 'checked' : '' %>>
                     </div>
                 </div>
-                <%# The bot checks every server's saved locations on one timer (index.js starts it at 180 s), so a
-                    per-server interval would do nothing; the old field stays as a hidden value for the route. %>
                 <div class="cf-row cf-row--stack">
                     <div class="cf-row-text">
                         <span class="cf-row-label">How alerts are sent</span>
-                        <p class="cf-row-desc" id="f-weather-checkinterval-desc">New alerts are checked every 3 minutes for the ZIP codes members saved. Each alert is sent once, by direct message, to the members it covers; a bot restart does not send it again.</p>
+                        <p class="cf-row-desc">New alerts are checked every 3 minutes for the ZIP codes members saved. Each alert is sent once, by direct message, to the members it covers; a bot restart does not send it again.</p>
                     </div>
-                    <input id="f-weather-checkinterval" type="hidden" name="checkInterval" value="<%= wc.check_interval ? wc.check_interval : 60 %>">
                 </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'weather', form: '.wx-form', label: 'What a member gets', dm: true } }) %>
                 <div class="cf-section-foot">
                     <button type="submit" class="btn btn-primary">Save</button>
                 </div>

@@ -1,0 +1,14 @@
+<%#
+  The menu of the place you are in (a server, your channels), on phones and tablets: a bar at the bottom edge, where a thumb
+  reaches it, opens the menu as a sheet above it. On wide screens the menu stands at the side and the bar is not there.
+  Behaviour: js/places.js; look: css/cf-site.css (.cfs-menubar, .cfs-sheet). The menu itself is a <div class="cfs-sheet"> with the id menuId;
+  data-label is its name while it is open as a dialog.
+  Locals: menuId, menuAt (where you are, in the menu's words).
+%>
+<div class="cfs-menubar">
+    <button type="button" class="cfs-menubar-btn" id="cfs-menubar-btn" aria-controls="<%= menuId %>" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path class="cfs-menubar-lines" d="M4 7h16M4 12h16M4 17h16"/><path class="cfs-menubar-cross" d="M6 6l12 12M18 6L6 18"/></svg>
+        <span>Menu</span>
+        <span class="cfs-menubar-at"><%= menuAt %></span>
+    </button>
+</div>

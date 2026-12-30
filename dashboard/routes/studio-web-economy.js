@@ -9,7 +9,6 @@
  *   POST /stream/bot/api/economy/seed                         add the chat commands as switched-off automations (never twice)
  *   POST /stream/bot/api/economy/drop                         { amount } drop points in chat now
  *   POST /stream/bot/api/economy/pool/:action                 open { text } | close | settle { option } | cancel  (the bet pool)
- *   PUT  /stream/bot/api/economy/items/:id                    { delivery, restockTo, restockHours } a store item's delivery and refill
  *   POST /stream/bot/api/economy/deliveries/:id/:action       delivered | refund   (a store item waiting to be handed over)
  *   POST /stream/bot/api/economy/grants                       { login, platform, tier, days } give a loyalty tier
  *   DELETE /stream/bot/api/economy/grants/:id                 take it back
@@ -27,7 +26,7 @@ import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { GAME_SPECS, GAME_KEYS, LIMITS, PASS_REWARD_KINDS } from '../../core/stream-bot/economy/settings.js';
 import { ECONOMY_DRAFTS } from '../../core/stream-bot/economy/register.js';
-import { DELIVERY } from '../../core/stream-bot/economy/store.js';
+import { madeList } from '../../core/stream-bot/ready-made.js';
 import { FISH_TIERS, fishExpectedReturn, TIER_BASES } from '../../core/stream-bot/economy/rules.js';
 import { YT_POINTS_NOTE } from '../../core/stream-bot/youtube/policy.js';
 
@@ -107,14 +106,14 @@ export function createEconomyRouter({ getSb = getStreamBot, limits = {} } = {}) 
         const settings = await eco.settingsOf(profile.id);
         const status = await eco.status(profile);
         const ready = status.tablesReady;
-        const names = new Set((await sb.store.listAutomations(profile.id).catch(() => [])).map((a) => a.name));
+        const commands = madeList(ECONOMY_DRAFTS, await sb.store.listAutomations(profile.id).catch(() => []));
         const cur = await sb.viewers?.service?.settingsFor(profile.id).then((s) => s.currency).catch(() => 'points') || 'points';
         let passTop = [];
         if (ready && settings.pass.enabled && status.season?.key) passTop = await eco.estore.passTop(profile.id, status.season.key, 10).catch(() => []);
         return res.json({
-            ok: true, settings, status, currency: cur, specs: gameSpecsView(), limits: LIMITS, rewardKinds: PASS_REWARD_KINDS, tierBases: TIER_BASES, delivery: DELIVERY,
+            ok: true, settings, status, currency: cur, specs: gameSpecsView(), limits: LIMITS, rewardKinds: PASS_REWARD_KINDS, tierBases: TIER_BASES,
             fish: { tiers: FISH_TIERS.map((t) => ({ tier: t.tier, chance: t.chance, min: t.min, max: t.max })), expectedReturn: Math.round(fishExpectedReturn() * 100) / 100 },
-            commands: { total: ECONOMY_DRAFTS.length, added: ECONOMY_DRAFTS.filter((d) => names.has(d.name)).length, list: ECONOMY_DRAFTS.map((d) => ({ name: d.name, word: d.trigger_config.match.text, added: names.has(d.name) })) },
+            commands: { total: commands.length, added: commands.filter((c) => c.id).length, list: commands.map((c) => ({ name: c.name, word: c.command, added: !!c.id })) },
             items: ready ? await eco.estore.itemOptions(profile.id) : [],
             deliveries: ready ? await eco.estore.pendingDeliveries(profile.id).catch(() => []) : [],
             grants: ready ? await eco.estore.listGrants(profile.id).catch(() => []) : [],
@@ -151,19 +150,6 @@ export function createEconomyRouter({ getSb = getStreamBot, limits = {} } = {}) 
         if (!r.ok) return bad(res, r.error, 409);
         if (a !== 'settle') await sayAll(sb, profile, r.text);   // settling announces itself
         return res.json({ ok: true, message: r.text, status: await eco.status(profile) });
-    }));
-
-    router.put('/stream/bot/api/economy/items/:id', needApi, saveLimiter, express.json({ limit: '1kb' }), route(async (req, res, { eco, profile }) => {
-        if (!(await needTables(eco, res))) return undefined;
-        const id = idOf(req.params.id);
-        const b = req.body || {};
-        if (!id || !DELIVERY.includes(b.delivery)) return bad(res, 'Pick how the item is delivered.');
-        const to = b.restockTo === '' || b.restockTo == null ? null : Number(b.restockTo);
-        const hrs = b.restockHours === '' || b.restockHours == null ? null : Number(b.restockHours);
-        if ((to == null) !== (hrs == null)) return bad(res, 'For a refill, give both the stock to refill to and how often (or neither).');
-        if (to != null && !(Number.isInteger(to) && to >= 1 && to <= 1_000_000 && Number.isInteger(hrs) && hrs >= 1 && hrs <= 720)) return bad(res, 'Refill to 1 to 1,000,000, every 1 to 720 hours.');
-        const ok = await eco.estore.setItemOptions(profile.id, id, { delivery: b.delivery, restockTo: to, restockHours: hrs });
-        return ok ? res.json({ ok: true, message: 'Saved.' }) : res.status(404).json({ ok: false, error: 'not_found', message: 'That store item does not exist.' });
     }));
 
     router.post('/stream/bot/api/economy/deliveries/:id/:action', needApi, saveLimiter, route(async (req, res, { sb, eco, profile }) => {

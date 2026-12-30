@@ -1,0 +1,29 @@
+<%#
+  /manage/<server>?page=<a name we do not have, and could not guess> (dashboard/services/server-page.js).
+  Locals: guild, missing { name, near: [{ page, title, desc, place }] }. The button opens the finder of manage-tailwind.ejs.
+%>
+<div class="page-section">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title"><h1>There is no page called &ldquo;<%= missing.name %>&rdquo;</h1></div>
+            <div class="page-section-subtitle">The address may have a typing mistake.<% if (!missing.near.length) { %> Search for the feature, or pick it from the menu.<% } %></div>
+        </div>
+    </div>
+    <% if (missing.near.length) { %>
+    <section class="cf-section" aria-labelledby="nsp-near">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="nsp-near">The nearest page<%= missing.near.length > 1 ? 's' : '' %></h2></div></header>
+        <div class="cf-rows">
+            <% missing.near.forEach((n) => { %>
+            <div class="cf-row">
+                <div class="cf-row-text"><a class="cf-row-label" href="/manage/<%= guild.id %>?page=<%= n.page %>"><%= n.title %></a><p class="cf-row-desc"><%= n.desc %></p></div>
+                <div class="cf-row-control"><span class="cf-row-desc"><%= n.place %></span></div>
+            </div>
+            <% }) %>
+        </div>
+    </section>
+    <% } %>
+    <div class="cf-section-actions" style="margin-top: var(--cf-5); display: flex; flex-wrap: wrap; gap: var(--cf-2);">
+        <button type="button" class="btn btn-primary" onclick="openFinder()">Search pages and settings</button>
+        <a class="btn btn-secondary" href="/manage/<%= guild.id %>">Overview</a>
+    </div>
+</div>

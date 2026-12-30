@@ -54,6 +54,14 @@ function mix(a, b, weight) {
     const out = ra.map((c, i) => Math.round(c * (1 - weight) + rb[i] * weight));
     return `#${out.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
 }
+/** The frame of a field: the faintest step away from the background that is still 3:1 on every surface of the theme. */
+function fieldLine(step, surfaces) {
+    for (let w = 0.2; w < 1; w += 0.02) {
+        const c = mix(surfaces[0], step, w);
+        if (surfaces.every((s) => contrast(c, s) >= 3.1)) return c;
+    }
+    return step;
+}
 function rgbaOf(hex, alpha) {
     const [r, g, b] = toRgb(hex);
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
@@ -104,6 +112,8 @@ export function buildCustomTheme(base) {
     const cardTint = rgbaOf(step, light ? 0.03 : 0.035);
     const cardHover = rgbaOf(step, light ? 0.06 : 0.07);
 
+    const inset = light ? '#ffffff' : mix(bg, '#000000', 0.25);
+
     const accent = base.accent || (light ? '#6d3fd4' : '#a78bfa');
 
     // Two border weights: decorative dividers, and form controls which WCAG
@@ -147,9 +157,10 @@ export function buildCustomTheme(base) {
         '--cf-surface': surface,
         '--cf-surface-2': surface2,
         '--cf-surface-3': mix(bg, step, 0.12),
-        '--cf-inset': light ? '#ffffff' : mix(bg, '#000000', 0.25),
+        '--cf-inset': inset,
         '--cf-border': border,
         '--cf-border-strong': borderStrong,
+        '--cf-field-line': fieldLine(step, [bg, surface, surface2, inset]),
         '--cf-text': text,
         '--cf-text-2': rgbaOf(text, 0.74),
         '--cf-text-3': rgbaOf(text, light ? 0.63 : 0.58),

@@ -2,6 +2,7 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { EmbedBuilder, PollLayoutType } from 'discord.js';
 import { logFeatureEvent } from './feature-log.js';
+import { refusePostChange } from './staff-rights.js';
 import { getGuildTimezone, getLocalDateParts } from '../utils/guild-timezone.js';
 
 /*
@@ -465,6 +466,21 @@ export function validatePostInput(input, guild, tz, now = new Date()) {
     },
   };
 }
+
+/** A row as refusePostChange() compares it: where it goes, whom it pings, what it says and when. Its name is only on the page. */
+const asPost = (row) => row && {
+  on: Number(row.enabled) === 1, channel: row.channel_id, role: row.ping_role_id,
+  text: row.message_content, embed: JSON.stringify(embedFields(row.embed_data)), poll: JSON.stringify(pollFields(row.poll_data)),
+  schedule: `${row.schedule_type} ${row.schedule_value}`, until: row.end_at ? new Date(row.end_at).getTime() : null, times: Number(row.max_runs),
+};
+
+/**
+ * Why this person may not save, switch on or send this scheduled message, or null: the bot posts and pings for nobody who could not do it
+ * themselves (core/staff-rights.js). What is saved stays.
+ * @param {object|null} was  the row as it is; null for a new one, and for one that is posted right now
+ * @param {object} now       the row as it would be
+ */
+export const refuseMessage = (guild, userId, was, now) => refusePostChange(guild, userId, { was: asPost(was), now: asPost(now) });
 
 /** A row's schedule as the dashboard's editor fields. */
 export function scheduleFields(row, tz) {

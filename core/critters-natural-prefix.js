@@ -48,7 +48,11 @@ export function resolveNatural(text) {
     return command ? routeWord(command.word, command.tokens) : null;
 }
 
-export async function handleOwoNaturalPrefix(message) {
+/**
+ * @param {object} [what] a message with a picture or a link earns its point at once, and runs its command only after the
+ *   moderation checks (core/game-move.js): first { commands: false }, then { points: false }
+ */
+export async function handleOwoNaturalPrefix(message, { points = true, commands = true } = {}) {
     try {
         if (!message?.guild || !message.author || message.author.bot) return false;
         const text = message.content;
@@ -57,10 +61,10 @@ export async function handleOwoNaturalPrefix(message) {
         if (!parsed.point && !parsed.command) return false;
         const guildId = message.guild.id;
         if (!(await critters.isEnabled(guildId))) return false;
-        if (parsed.point) {
+        if (parsed.point && points) {
             critters.recordPoint(guildId, message.author.id, text).catch((e) => logger.debug('[critters] point not recorded', { error: e.message }));
         }
-        if (!parsed.command) return false;
+        if (!parsed.command || !commands) return false;
         const [action, args] = routeWord(parsed.command.word, parsed.command.tokens);
         const ctx = new MessageContextAdapter(message, 'owo', {});
         const started = Date.now();

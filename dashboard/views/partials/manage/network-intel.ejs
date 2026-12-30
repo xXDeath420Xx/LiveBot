@@ -12,7 +12,6 @@ const pending = locals.pendingReports || [];
 const recent = locals.recentReports || [];
 const blacklist = locals.blacklistEntries || [];
 const stats = locals.networkStats || {};
-const fmtTime = (t) => t ? new Date(t).toLocaleString() : 'Unknown';
 const fmtDelta = (s) => s == null ? 'Unknown'
     : s < 60 ? `${s}s`
     : s < 3600 ? `${Math.round(s/60)}m`
@@ -38,7 +37,7 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
         <div>
             <div class="page-section-title">
                 <i class="fas fa-satellite-dish"></i>
-                <span>Network intel</span>
+                <h1><%= locals.pageTitle || 'Network intel' %></h1>
             </div>
             <div class="page-section-subtitle">Review your members' scam DM reports and fix wrong entries on the shared list.</div>
         </div>
@@ -60,7 +59,7 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="sec-ni-pending">Reports waiting for review</h2>
-                <p class="cf-section-desc">Scam DMs your members reported with <code>/engage report-dm</code>. A report counts toward the network blacklist from the moment it is filed; marking it a false positive takes it out of the count, confirming keeps it in.</p>
+                <p class="cf-section-desc">Scam DMs your members reported with <code>/engage report-dm</code>. A report counts towards the network blacklist once you confirm it here or on the card in the review channel. A false positive never counts.</p>
             </div>
             <div class="cf-section-actions"><span class="cf-pill<%= pending.length ? ' is-warn' : '' %>"><%= pending.length %></span></div>
         </header>
@@ -87,7 +86,7 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
                             <td data-label="By"><span class="ni-id"><%= r.reporter_user_id %></span></td>
                             <td data-label="Message"><div class="ni-content"><%= r.content_preview || 'No text' %></div></td>
                             <td data-label="Join to DM"><span class="ni-muted"><%= fmtDelta(r.join_delta_seconds) %></span></td>
-                            <td data-label="Filed"><span class="ni-muted"><%= fmtTime(r.created_at) %></span></td>
+                            <td data-label="Filed"><span class="ni-muted"><%- cfTime(r.created_at, { none: 'Unknown' }) %></span></td>
                             <td class="cf-cell-end">
                                 <div class="ni-actions">
                                     <form action="/manage/<%= guild.id %>/network-intel/report/<%= r.id %>/verdict" method="POST">
@@ -119,7 +118,7 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
         </header>
         <div class="cf-rows">
             <% if (!blacklist.length) { %>
-            <%- include('../kit/_state', { kind: 'empty', title: 'The blacklist is empty', text: 'People are added automatically once enough servers report the same account.', compact: false }) %>
+            <%- include('../kit/_state', { kind: 'empty', title: 'The blacklist is empty', text: 'People are added automatically once enough servers have confirmed reports about the same account.', compact: false }) %>
             <% } else { %>
             <% if (blacklist.length > 15) { %>
             <div class="cf-row cf-row--stack">
@@ -152,9 +151,9 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
                             <td data-label="Source"><span class="cf-pill"><%= sourceLabel(b.source) %></span></td>
                             <td data-label="Joined / active / banned"><span class="ni-muted"><%= b.guilds_joined || 0 %> / <%= b.guilds_active || 0 %> / <%= b.guilds_banned_from || 0 %></span></td>
                             <td data-label="Reports"><span class="ni-muted"><%= b.dm_reports_count || 0 %></span></td>
-                            <td data-label="Added"><span class="ni-muted"><%= fmtTime(b.blacklisted_at) %></span></td>
+                            <td data-label="Added"><span class="ni-muted"><%- cfTime(b.blacklisted_at, { none: 'Unknown' }) %></span></td>
                             <td class="cf-cell-end">
-                                <form action="/manage/<%= guild.id %>/network-intel/blacklist/<%= b.id %>/remove" method="POST" class="ni-remove">
+                                <form action="/manage/<%= guild.id %>/network-intel/blacklist/<%= b.id %>/remove" method="POST" class="ni-remove" data-ask="Remove this user from the network blacklist?" data-ask-go="Remove them" data-ask-text="Every server stops acting on them." data-ask-keep="Keep them on it">
                                     <button type="submit" class="btn btn-secondary btn-sm">Remove</button>
                                 </form>
                             </td>
@@ -172,7 +171,7 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="sec-ni-recent">Recently reviewed</h2>
-                <p class="cf-section-desc">Reports your staff already decided. Confirmed ones stay in the network tally.</p>
+                <p class="cf-section-desc">Reports your staff already decided. Confirmed ones count towards the network blacklist.</p>
             </div>
             <div class="cf-section-actions"><span class="cf-pill"><%= recent.length %></span></div>
         </header>
@@ -196,7 +195,7 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
                             <td data-label="Verdict">
                                 <span class="cf-pill <%= confirmed ? 'is-bad' : '' %>"><%= confirmed ? 'Confirmed' : (r.verdict === 'rejected' ? 'False positive' : (r.verdict || 'Unknown')) %><%= r.contributed_to_blacklist ? ', blacklisted' : '' %></span>
                             </td>
-                            <td data-label="Reviewed"><span class="ni-muted"><%= fmtTime(r.reviewed_at) %></span></td>
+                            <td data-label="Reviewed"><span class="ni-muted"><%- cfTime(r.reviewed_at, { none: 'Unknown' }) %></span></td>
                             <td data-label="Reviewer"><span class="ni-id"><%= r.reviewed_by || 'Unknown' %></span></td>
                         </tr>
                         <% }) %>
@@ -212,9 +211,6 @@ const sourceLabel = (s) => { const v = String(s || 'manual').replace(/_/g, ' ');
 (function () {
     const page = document.getElementById('networkIntelPage');
     if (!page) return;
-    page.querySelectorAll('form.ni-remove').forEach(form => form.addEventListener('submit', (e) => {
-        if (!confirm('Remove this user from the network blacklist? Every server will stop acting on them.')) e.preventDefault();
-    }));
     const search = document.getElementById('niBlacklistSearch');
     if (search) {
         const rows = Array.from(document.querySelectorAll('#niBlacklistBody tr'));

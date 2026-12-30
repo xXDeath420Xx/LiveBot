@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Clips · Studio Web · CertiFried', description: 'Browse your clips, play shoutout clips and clip the big moments.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Clips · Studio Web', description: 'Browse your clips, play shoutout clips and clip the big moments.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-media.css">
@@ -21,7 +21,7 @@
 
     <section class="cf-section" aria-labelledby="cl-browse-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="cl-browse-title">Your clips</h2>
-            <p class="cf-section-desc">Read from Twitch when you look. Preview plays here only; Play on stream sends it to your open Clip players.</p></div></header>
+            <p class="cf-section-desc">Read from Twitch when you look. Preview plays here only; Play on stream sends it to your open Clip players. Download upright opens the tall video that Twitch makes of a clip for phones; save it from there.</p></div></header>
         <form id="cl-filter" class="mw-filters" novalidate>
             <label class="mw-field"><span>From</span><input type="date" id="cl-from"></label>
             <label class="mw-field"><span>To</span><input type="date" id="cl-to"></label>
@@ -31,7 +31,7 @@
         </form>
         <div class="mw-preview" id="cl-preview" hidden></div>
         <div class="sw-table-wrap" id="cl-wrap" hidden>
-            <table class="sw-table">
+            <table class="sw-table mw-clips">
                 <thead><tr><th scope="col">Clip</th><th scope="col">Views</th><th scope="col">Length</th><th scope="col">Made</th><th scope="col"><span class="sw-sr">Actions</span></th></tr></thead>
                 <tbody id="cl-rows"></tbody>
             </table>

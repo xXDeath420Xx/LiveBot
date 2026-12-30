@@ -33,7 +33,7 @@ export const DEFAULT_IGNORE = Object.freeze([
 export const DEFAULTS = Object.freeze({
     tracking: true,
     currency: 'points',
-    earn: Object.freeze({ minutes: 10, points: 10, subMultiplier: 1, follow: 50, sub: 250, giftPerSub: 100, bitsPer100: 10, raid: 100 }),
+    earn: Object.freeze({ minutes: 10, points: 10, subMultiplier: 1, follow: 50, sub: 250, giftPerSub: 100, bitsPer100: 10, kicksPer100: 0, raid: 100 }),   // Kicks came later: nothing is given for them until the streamer says so
     ranks: Object.freeze({ basis: 'watch', list: Object.freeze([]) }),
     give: Object.freeze({ enabled: true, min: 1 }),
     gamble: Object.freeze({ enabled: false, min: 10, max: 10000, winChance: 45 }),
@@ -94,6 +94,7 @@ export function withDefaults(raw) {
             sub: int(e.sub, LIMITS.bonus, D.earn.sub),
             giftPerSub: int(e.giftPerSub, LIMITS.bonus, D.earn.giftPerSub),
             bitsPer100: int(e.bitsPer100, LIMITS.bonus, D.earn.bitsPer100),
+            kicksPer100: int(e.kicksPer100, LIMITS.bonus, D.earn.kicksPer100),
             raid: int(e.raid, LIMITS.bonus, D.earn.raid),
         },
         ranks: { basis: RANK_BASES.includes(r.basis) ? r.basis : D.ranks.basis, list: cleanRanks(r.list) },

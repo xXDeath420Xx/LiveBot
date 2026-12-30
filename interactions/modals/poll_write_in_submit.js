@@ -1,6 +1,11 @@
-import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import PollsManager from '../../core/polls-manager.js';
+
+/** Has anybody else voted for this write-in answer? Its votes were given to the words it has now. */
+function votedByOthers(row, index, userId) {
+    const place = JSON.parse(row.options).length + index;
+    return Object.entries(row.votes ? JSON.parse(row.votes) : {}).some(([id, own]) => id !== userId && [].concat(own).includes(place));
+}
 
 /**
  * Handle poll write-in submission
@@ -19,13 +24,23 @@ export async function handlePollWriteInSubmit(interaction) {
             return;
         }
 
-        // Get poll from database
-        const [[poll]] = await pool.execute(
-            'SELECT * FROM polls WHERE id = ? AND status = "active"',
-            [pollId]
-        );
+        const manager = interaction.client.pollsManager || new PollsManager(interaction.client);
+        // One answer per member: sending another one replaces it, until somebody else has voted for it.
+        let chosen = false;
+        const poll = await manager.changeActivePoll('id', pollId, (row) => {
+            if (!row.allow_write_in || row.guild_id !== interaction.guildId) return null;
+            let answers = [];
+            try { answers = row.write_in_answers ? JSON.parse(row.write_in_answers) : []; }
+            catch (e) { logger.error('[Poll Write-In] Error parsing write_in_answers:', e); }
+            const mine = answers.find(w => w.user_id === interaction.user.id);
+            chosen = !!mine && mine.answer !== answer && votedByOthers(row, answers.indexOf(mine), interaction.user.id);
+            if (chosen) return null;
+            if (mine) Object.assign(mine, { answer, updated_at: new Date().toISOString() });
+            else answers.push({ user_id: interaction.user.id, answer, created_at: new Date().toISOString() });
+            return { write_in_answers: JSON.stringify(answers) };
+        });
 
-        if (!poll) {
+        if (!poll || poll.guild_id !== interaction.guildId) {
             await interaction.editReply({ content: 'This poll is no longer active.' });
             return;
         }
@@ -35,51 +50,17 @@ export async function handlePollWriteInSubmit(interaction) {
             return;
         }
 
-        // Get existing write-in answers
-        let writeInAnswers = [];
-        if (poll.write_in_answers) {
-            try {
-                writeInAnswers = JSON.parse(poll.write_in_answers);
-            } catch (e) {
-                logger.error('[Poll Write-In] Error parsing write_in_answers:', e);
-                writeInAnswers = [];
-            }
+        if (chosen) {
+            await interaction.editReply({ content: 'Others have voted for your answer already, so it stays as it is.' });
+            return;
         }
 
-        // Check if user already submitted a write-in
-        const existingIndex = writeInAnswers.findIndex(w => w.user_id === interaction.user.id);
-
-        if (existingIndex >= 0) {
-            // Update existing write-in
-            writeInAnswers[existingIndex].answer = answer;
-            writeInAnswers[existingIndex].updated_at = new Date().toISOString();
-        } else {
-            // Add new write-in
-            writeInAnswers.push({
-                user_id: interaction.user.id,
-                answer: answer,
-                created_at: new Date().toISOString()
-            });
-        }
-
-        // Save to database
-        await pool.execute(
-            'UPDATE polls SET write_in_answers = ? WHERE id = ?',
-            [JSON.stringify(writeInAnswers), pollId]
-        );
-
-        logger.info(`[Poll Write-In] User ${interaction.user.tag} submitted write-in for poll ${pollId}`, {
-            pollId,
-            userId: interaction.user.id,
-            answer,
-            guildId: poll.guild_id
-        });
+        logger.info(`[Poll Write-In] Answer saved for poll ${pollId}`, { pollId, guildId: poll.guild_id });
 
         // Redraw through the polls manager — the same renderer votes and edits use
-        const manager = interaction.client.pollsManager || new PollsManager(interaction.client);
         const votes = {};
         for (const [userId, v] of Object.entries(poll.votes ? JSON.parse(poll.votes) : {})) votes[userId] = [].concat(v);
-        await manager.renderPoll(poll, votes, writeInAnswers);
+        await manager.renderPoll(poll, votes);
 
         await interaction.editReply({
             content: `✅ Your answer "${answer}" has been added to the poll! Other users can now vote on it.`

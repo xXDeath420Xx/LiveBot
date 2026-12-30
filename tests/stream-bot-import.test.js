@@ -1,6 +1,7 @@
 import './fixtures/test-log-dir.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import './fixtures/stream-bot-steps.js';
 import { stripSecrets, scanForSecrets, looksSecret, isSecretField } from '../core/stream-bot/import/secrets.js';
 import { translateFirebot, translateStreamerbot, toChannelCommand, slugKey } from '../core/stream-bot/import/variables.js';
 import { readZip, ImportError } from '../core/stream-bot/import/zip.js';
@@ -120,8 +121,9 @@ test('Firebot profile: commands, events, timers, counters, rewards, moderation, 
     assert.equal(alert.actions[0].volume, 70);
     assert.ok(alert.gaps.some((g) => g.gap === 'discord.webhook'));
     assert.deepEqual(b.media.map((m) => m.kind).sort(), ['image', 'sound']);
-    assert.equal(b.automations.length, 5, 'the counter effect, three events (viewer-arrived has no trigger) and the reward');
-    assert.equal(b.dropped[0].gap, 'trigger.viewer_arrived');
+    assert.equal(b.automations.length, 6, 'the counter effect, four events and the reward');
+    assert.deepEqual(b.dropped, []);
+    assert.equal(b.automations.find((a) => a.name === 'Arrivals').trigger.type, 'chat.arrived');
     const spam = b.automations.find((a) => a.name === 'Spam words');
     assert.deepEqual(spam.trigger.config.match, { mode: 'regex', text: '(cheap viewers|buy followers)', caseSensitive: false }, '"any of" text filters became one pattern');
     const follow = b.automations.find((a) => a.name === 'Scene sounds');
@@ -136,7 +138,7 @@ test('Firebot profile: commands, events, timers, counters, rewards, moderation, 
     assert.equal(b.timers.length, 3);
     assert.deepEqual(b.counters, [{ sourceId: 'k1', name: 'Deaths', key: 'deaths', value: 7, min: null, max: null, gaps: [] }]);
     assert.deepEqual(b.rewards.map((r) => [r.kind, r.title]), [['channel_points', 'Hydrate'], ['power_up', 'Confetti']]);
-    assert.equal(b.automations.find((a) => a.kind === 'reward').trigger.conditions[0].value, 'r1');
+    assert.deepEqual(b.automations.find((a) => a.kind === 'reward').trigger, { type: 'redemption', config: { platforms: ['twitch'], reward: { id: 'r1', title: 'Hydrate' } }, conditions: [] });
     assert.deepEqual(b.moderation.bannedWords, ['mapleword']);
     assert.deepEqual(b.obs, { host: '127.0.0.1', port: 4455 });
     assert.deepEqual(b.integrations.map((i) => i.service).sort(), ['obs', 'streamelements']);
@@ -337,11 +339,13 @@ test('Firebot Hue and Elgato effects and Streamer.bot Lumia sub-actions become l
     assert.deepEqual(sb.actions, [
         { type: 'light.set', device: '', color: '#00ff00', brightness: 70, durationMs: 5000, queueSeconds: 120 },
         { type: 'light.brightness', device: '', brightness: 25, durationMs: 0, queueSeconds: 120 },
+        { type: 'lumia.default' },
+        { type: 'lumia.command', command: 'party mode' },
     ]);
-    assert.deepEqual(sb.gaps.map((g) => g.gap), ['lumia.default', 'lumia.command', 'lumia.command']);
+    assert.deepEqual(sb.gaps.map((g) => g.gap), ['lumia.command']);
     assert.ok(sb.gaps.every((g) => /Streamer\.bot sub-action LumiaStream/.test(g.detail)));
     assert.equal(validateActions(sb.actions).ok, true);
-    for (const k of ['light.effect', 'light.hue_scene', 'lumia.command', 'lumia.default']) assert.ok(GAPS[k], k);
+    for (const k of ['light.effect', 'light.hue_scene', 'lumia.command']) assert.ok(GAPS[k], k);
 });
 
 // Streamer.bot state numbers (2026-11-20). The owner's "Go Live" ({"type":33,"state":1}) reads "Start Streaming" in Streamer.bot's
@@ -407,7 +411,7 @@ test('Streamer.bot mute: 0 mute, 1 unmute, 2 toggle ("I\'m HERE" unmutes with 1,
     }
 });
 
-test('Streamer.bot replay buffer: 0 start, 1 stop, 2 save; filters: 0 on, 1 off, 2 toggle; recording stays a gap', async () => {
+test('Streamer.bot replay buffer: 0 start, 1 stop, 2 save; filters: 0 on, 1 off, 2 toggle; recording is held for a look', async () => {
     const { convertSubActions, SB_REPLAY } = await import('../core/stream-bot/import/streamerbot.js');
     const { validateActions } = await import('../core/stream-bot/actions.js');
     assert.deepEqual({ ...SB_REPLAY }, { 0: 'start', 1: 'stop', 2: 'save' });
@@ -427,7 +431,9 @@ test('Streamer.bot replay buffer: 0 start, 1 stop, 2 save; filters: 0 on, 1 off,
     ]);
     assert.equal(f.gaps.length, 1, 'a filter step without source and filter names is a gap');
     assert.equal(validateActions([...rb.actions, ...f.actions]).ok, true);
-    const rec = convertSubActions([{ type: 45, index: 0, state: 1 }, { type: 415, index: 1, state: 0 }]);
-    assert.deepEqual(rec.actions, []);
-    assert.deepEqual(rec.gaps.map((g) => g.gap), ['unknown.effect', 'unknown.effect']);
+    // Recording was seen in Streamlabs Desktop steps only, so the note makes the switchover hold it until the streamer has looked.
+    const rec = convertSubActions([{ type: 45, index: 0, state: 1 }, { type: 415, index: 1, state: 0 }, { type: 45, index: 2, state: 9 }]);
+    assert.deepEqual(rec.actions, [{ type: 'obs.record', state: 'stop' }, { type: 'obs.record', state: 'start' }]);
+    assert.ok(rec.notes.some((n) => /read as "stop": check that is what you want before turning it on/.test(n)));
+    assert.deepEqual(rec.gaps.map((g) => g.gap), ['unknown.effect'], 'an unknown number is not guessed');
 });

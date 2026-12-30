@@ -53,8 +53,8 @@
                 controls.push(btn(r.enabled ? 'Switch off' : 'Switch on', 'btn-secondary', function () { save(platform, r.id, Object.assign({}, r, { enabled: !r.enabled })); }));
                 controls.push(btn('Edit', 'btn-secondary', function () { open(platform, r); }));
                 controls.push(btn('Delete', 'btn-danger', function () { del(platform, r); }));
-            }
-            controls.push(btn('Add a rule', 'btn-secondary', function () { addRule(platform, r); }));
+                controls.push(btn('Add a rule', 'btn-secondary', function () { addRule(platform, r); }));
+            } else controls.push(btn('Make a CertiFried copy', 'btn-secondary', function () { copy(platform, r); }));
             box.appendChild(row(r.title, bits.join(' · ') + (r.prompt ? ' · ' + r.prompt : ''), controls));
         });
     }
@@ -107,10 +107,24 @@
             if (r.ok) { $('rw-form-box').hidden = true; form = null; }
         });
     });
-    function del(platform, r) {
-        if (!window.confirm('Delete "' + r.title + '" from ' + (platform === 'kick' ? 'Kick' : 'Twitch') + '? Redemptions waiting in its queue go with it.')) return;
+    async function del(platform, r) {
+        if (!await CFDialog.ask('Delete "' + r.title + '" from ' + (platform === 'kick' ? 'Kick' : 'Twitch') + '?', 'Delete the reward', 'Redemptions waiting in its queue go with it.')) return;
         S.call('DELETE', '/stream/bot/api/rewards/' + platform + '/' + encodeURIComponent(r.id)).then(function (x) {
             S.notice(x.ok ? 'Deleted.' : S.errorOf(x, 'Not deleted.'));
+            load();
+        });
+    }
+
+    /** Another app's reward: the same one made by CertiFried, which it can then change, switch, mark done and refund. */
+    async function copy(platform, r) {
+        var on = platform === 'kick' ? 'Kick' : 'Twitch';
+        if (!await CFDialog.ask('Make a copy of "' + r.title + '" that CertiFried can change?', 'Make the copy', 'It gets the same settings and the name "' + r.title + ' (copy)", because two rewards cannot share a name. It is switched off until you switch it on.')) return;
+        S.call('POST', '/stream/bot/api/rewards/' + platform + '/' + encodeURIComponent(r.id) + '/copy').then(function (x) {
+            if (!x.ok) { S.notice(S.errorOf(x, 'The copy was not made.')); return; }
+            var n = x.data.automations || 0, tied = x.data.tied || 0;
+            S.notice('Made "' + x.data.reward.title + '", switched off.' + (n ? ' ' + n + ' automation' + (n === 1 ? ' that waited for the first one answers' : 's that waited for the first one answer') + ' to both.' : '')
+                + ' To swap them: delete or rename the first one on ' + on + ', then use Edit here to give the copy its name and switch it on.'
+                + (tied ? ' ' + tied + ' automation' + (tied === 1 ? ' has' : 's have') + ' the first one in the trigger: choose the copy there then.' : ''));
             load();
         });
     }
@@ -118,7 +132,6 @@
     // ── rules ──
     var MODES = [['live', 'Only while live'], ['offline', 'Only while offline'], ['category', 'While the category is'], ['title', 'While the title has the word'], ['group', 'In the group']];
     function addRule(platform, r) {
-        if (r.manageable === false) { S.notice('Only rewards CertiFried made can be switched by rules.'); return; }
         rules.push({ platform: platform, rewardId: r.id, title: r.title, mode: 'live', value: '', group: '' });
         drawRules();
     }

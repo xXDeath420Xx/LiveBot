@@ -2,6 +2,7 @@ import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import economyManager from '../../core/economy-manager.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
 
 export async function handleRob(interaction) {
     const target = interaction.options.getUser('user');
@@ -46,9 +47,10 @@ export async function handleLeaderboard(interaction) {
     }
 
     let description = '';
+    await interaction.deferReply();
+    const name = await namesFor(interaction.guild, interaction.client, rows.map((r) => r.user_id));
     for (let i = 0; i < rows.length; i++) {
-        const user = await interaction.client.users.fetch(rows[i].user_id).catch(() => null);
-        const username = displayNameFor(user, interaction.guild);
+        const username = name(rows[i].user_id);
         const medal = i === 0 ? '\ud83e\udd47' : i === 1 ? '\ud83e\udd48' : i === 2 ? '\ud83e\udd49' : `${i + 1}.`;
         description += `${medal} **${username}** - ${economyManager.formatMoney(rows[i].net_worth, config)}\n`;
     }
@@ -59,7 +61,7 @@ export async function handleLeaderboard(interaction) {
         .setDescription(description)
         .setFooter({ text: `Currency: ${config.currency_name}` });
 
-    await interaction.reply({ embeds: [embed] });
+    await interaction.editReply({ embeds: [embed] });
 }
 
 export async function handleTransactions(interaction) {
@@ -83,6 +85,8 @@ export async function handleTransactions(interaction) {
         'shop_sell': '\ud83d\udcb8',
         'transfer': '\ud83d\udcb8',
         'reward': '\ud83c\udf81',
+        'admin_give': '\ud83c\udf81',
+        'admin_take': '\ud83d\ude94',
         'gamble': '\ud83c\udfb0',
         'heist': '\ud83e\uddb9',
         'trade': '\ud83e\udd1d'
@@ -122,7 +126,8 @@ export async function handleGive(interaction) {
         interaction.guild.id,
         target.id,
         amount,
-        `Admin reward from ${interaction.user.username}`
+        `Admin reward from ${interaction.user.username}`,
+        { type: 'admin_give', userId: interaction.user.id }
     );
 
     const embed = new EmbedBuilder()
@@ -146,17 +151,18 @@ export async function handleRemove(interaction) {
     const amount = interaction.options.getInteger('amount');
     const config = await economyManager.getEconomyConfig(interaction.guild.id);
 
-    await economyManager.removeCurrency(
+    const row = await economyManager.removeCurrency(
         interaction.guild.id,
         target.id,
         amount,
-        `Admin removal by ${interaction.user.username}`
+        `Admin removal by ${interaction.user.username}`,
+        { type: 'admin_take', userId: interaction.user.id }
     );
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'danger'))
         .setTitle('\u2705 Currency Removed')
-        .setDescription(`Removed ${economyManager.formatMoney(amount, config)} from ${displayNameFor(target, interaction.guild)}!`);
+        .setDescription(`Removed ${economyManager.formatMoney(row.before - row.wallet, config)} from ${displayNameFor(target, interaction.guild)}!`);
 
     await interaction.reply({ embeds: [embed] });
 }

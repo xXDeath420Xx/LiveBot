@@ -3,12 +3,17 @@
 //
 // Cells: y = free, l = free with limits (paid raises them), p = paid tier only,
 // n = not offered, ? = could not confirm. CertiFried cells: y or partial.
-// Other bots: checked 30 Nov 2026 from their websites, docs and (where we could sign in)
-// dashboards. CertiFried: checked against this repo the same day.
+// Other bots: checked 30 Nov 2026 from their websites, docs and (where we could sign in) dashboards.
+// `checked` on a bot: the day its public pages were last read again (cells that need a sign-in stay
+// from 30 Nov). `certifried.checked`: the day our own marks were last compared with this repo.
+// Every note is shown to visitors, ours too (tests/compare-page.test.js).
 // To update a bot, edit its entry; keep every row id in `cells`
 // (tests/compare-page.test.js checks this).
+// The table of tools for streamers is in stream-tools.js.
+import { STREAM_TOOLS } from './stream-tools.js';
 
 export const COMPARE = {
+  "streamTools": STREAM_TOOLS,
   "checked": "2026-11-30",
   "checkedText": "30 November 2026",
   "defaultCompare": [
@@ -440,10 +445,11 @@ export const COMPARE = {
     }
   ],
   "certifried": {
+    "checked": "2026-12-29",
     "cells": {
       "mod-cmds": {
         "v": "y",
-        "note": "Ban, kick, timeout, warn, unban and more, as slash commands and from the dashboard."
+        "note": "Ban, kick, timeout, warn, unban and more as commands. The dashboard can ban, kick or change roles for a list of members."
       },
       "mod-warn-escalate": {
         "v": "y",
@@ -451,7 +457,7 @@ export const COMPARE = {
       },
       "mod-temp": {
         "v": "y",
-        "note": "Timed bans, timeouts and roles lift themselves, and survive restarts because deadlines are stored in the database."
+        "note": "Timed bans, timeouts and roles lift themselves, also after a restart."
       },
       "mod-cases": {
         "v": "y",
@@ -607,7 +613,7 @@ export const COMPARE = {
       },
       "cc-storage": {
         "v": "y",
-        "note": "Commands can read, set and count stored values per server or user, with a key quota."
+        "note": "Commands can read, set and count values saved for the server or for each member."
       },
       "cc-autoresp": {
         "v": "y",
@@ -627,7 +633,7 @@ export const COMPARE = {
       },
       "soc-twitch": {
         "v": "y",
-        "note": "Twitch go-live alerts with custom templates, live roles, team sync and EventSub."
+        "note": "Twitch go-live alerts with your own message, a live role and whole Twitch teams."
       },
       "soc-youtube": {
         "v": "y",
@@ -635,7 +641,7 @@ export const COMPARE = {
       },
       "soc-kick": {
         "v": "y",
-        "note": "Kick go-live alerts, alongside Twitch, YouTube, TikTok, Rumble and Trovo."
+        "note": "Kick go-live alerts with your own message."
       },
       "soc-tiktok": {
         "v": "y",
@@ -643,11 +649,11 @@ export const COMPARE = {
       },
       "soc-reddit-rss": {
         "v": "y",
-        "note": "Subreddit feeds with filters, plus generic RSS/Atom feeds. Bluesky too."
+        "note": "RSS and Atom feeds such as blogs, news sites and podcasts. Subreddit feeds are paused: Reddit closed its API to bots."
       },
       "soc-x": {
         "v": "y",
-        "note": "X account feeds, read through FxTwitter rather than the official paid API, so uptime depends on that source."
+        "note": "New posts of X accounts, read without the paid X API. When that source has trouble, posts arrive late."
       },
       "soc-liverole": {
         "v": "y",
@@ -655,7 +661,7 @@ export const COMPARE = {
       },
       "soc-linkedroles": {
         "v": "y",
-        "note": "Registers Twitch metadata (subscriber, VIP, mod, partner) so servers can build Linked Roles on it; members connect through OAuth."
+        "note": "Discord can ask for a Twitch fact on a role: partner, or VIP or moderator on a channel. Members connect once."
       },
       "soc-analytics": {
         "v": "y",
@@ -663,11 +669,11 @@ export const COMPARE = {
       },
       "mus-play": {
         "v": "y",
-        "note": "YouTube and other sources via yt-dlp, with queue, loop, seek, lyrics, vote skip and an AI DJ."
+        "note": "YouTube and other sources, with queue, loop, seek, lyrics, vote skip and an AI DJ."
       },
       "mus-spotify": {
         "v": "y",
-        "note": "Spotify links (real Spotify audio if a Premium account is linked) and SoundCloud via yt-dlp."
+        "note": "Spotify tracks, albums and playlists, and SoundCloud links."
       },
       "mus-filters": {
         "v": "y",
@@ -699,7 +705,7 @@ export const COMPARE = {
       },
       "tix-transcripts": {
         "v": "y",
-        "note": "Encrypted transcripts viewable on the dashboard."
+        "note": "Transcripts are stored encrypted and open on the dashboard."
       },
       "tix-modmail": {
         "v": "y",
@@ -779,12 +785,12 @@ export const COMPARE = {
       },
       "plat-free": {
         "v": "y",
-        "note": "No paid tier or paywall found; the only 'premium' hits are Discord boost tier, Spotify Premium and Stream Bot TTS voice cost labels."
+        "note": "There is no paid tier. Donations are voluntary and unlock nothing."
       }
     },
     "extras": [
       {
-        "text": "Built-in Twitch stream bot with chat commands, text-to-speech, overlays, timers and an OBS dock",
+        "text": "A stream bot for Twitch, Kick and YouTube with chat commands, timers, overlays, text to speech, song requests and an OBS dock (see Stream tools)",
         "icon": "fa-solid fa-tower-broadcast",
         "hue": "streams"
       },
@@ -865,9 +871,10 @@ export const COMPARE = {
       "id": "mee6",
       "name": "MEE6",
       "url": "https://mee6.xyz",
+      "checked": "2026-12-29",
       "kind": "All-in-one",
       "reach": "21 million servers (its claim)",
-      "summary": "A plugin-based all-in-one bot with a large premium upsell, suited to communities that want leveling, alerts and an AI bot builder.",
+      "summary": "A plugin-based all-in-one bot where most plugins now come with Premium, suited to communities that want leveling, alerts and an AI bot builder.",
       "pricing": {
         "free": true,
         "tiers": [
@@ -885,26 +892,26 @@ export const COMPARE = {
           },
           {
             "name": "Lifetime",
-            "note": "shown at 50% off the $89.99 list price (Cyber Week banner); includes Bot Personalizer",
+            "note": "shown at 50% off the $89.99 list price (Christmas sale); includes Bot Personalizer",
             "price": "$44.99",
             "period": "one-time"
           }
         ],
-        "note": "per server; prices seen 30 Nov 2026 (Cyber Week sale); 7-day refund; separate MEE6 AI plans exist but were not read"
+        "note": "per server; prices seen 29 Dec 2026 (Christmas sale); 7-day refund; Bot Maker and MEE6 AI are separate plans"
       },
       "cells": {
-        "mod-cmds": "y",
-        "mod-warn-escalate": "y",
-        "mod-temp": "y",
-        "mod-cases": "y",
-        "mod-automod-spam": "y",
-        "mod-words": "y",
+        "mod-cmds": "p",
+        "mod-warn-escalate": "p",
+        "mod-temp": "p",
+        "mod-cases": "p",
+        "mod-automod-spam": "p",
+        "mod-words": "p",
         "mod-links": "p",
-        "mod-native": "?",
+        "mod-native": "n",
         "mod-ai": "n",
         "sec-raid": "n",
         "sec-nuke": "n",
-        "sec-captcha": "y",
+        "sec-captcha": "p",
         "sec-age": "n",
         "sec-phish": "n",
         "sec-impersonation": "n",
@@ -912,25 +919,25 @@ export const COMPARE = {
         "sec-quarantine": "n",
         "sec-backup": "n",
         "log-msg": "p",
-        "log-members": "y",
-        "log-server": "y",
-        "log-voice": "y",
+        "log-members": "p",
+        "log-server": "p",
+        "log-voice": "p",
         "log-split": "n",
-        "lvl-text": "y",
+        "lvl-text": "p",
         "lvl-voice": "n",
         "lvl-rewards": "p",
-        "lvl-board": "l",
-        "lvl-tuning": "l",
-        "lvl-card": "y",
+        "lvl-board": "p",
+        "lvl-tuning": "p",
+        "lvl-card": "p",
         "eco-currency": "p",
         "eco-gamble": "p",
         "eco-minigames": "p",
         "eco-rpg": "n",
-        "roles-welcome": "l",
-        "roles-card": "l",
-        "roles-autorole": "l",
+        "roles-welcome": "p",
+        "roles-card": "p",
+        "roles-autorole": "p",
         "roles-reaction": "p",
-        "roles-buttons": "n",
+        "roles-buttons": "p",
         "roles-temp": "n",
         "cc-basic": "p",
         "cc-script": "n",
@@ -943,9 +950,9 @@ export const COMPARE = {
         "soc-youtube": "p",
         "soc-kick": "p",
         "soc-tiktok": "p",
-        "soc-reddit-rss": "p",
+        "soc-reddit-rss": "l",
         "soc-x": "p",
-        "soc-liverole": "n",
+        "soc-liverole": "p",
         "soc-linkedroles": "n",
         "soc-analytics": "n",
         "mus-play": "n",
@@ -955,7 +962,7 @@ export const COMPARE = {
         "mus-playlists": "n",
         "voice-temp": "p",
         "voice-sounds": "n",
-        "tix-panels": "l",
+        "tix-panels": "p",
         "tix-forms": "n",
         "tix-transcripts": "p",
         "tix-modmail": "n",
@@ -980,71 +987,83 @@ export const COMPARE = {
         "plat-free": "n"
       },
       "notes": {
-        "lvl-board": "leaderboard is free; vanity URL and join button are premium",
-        "roles-card": "welcome card exists; customising it needs Premium",
-        "roles-reaction": "pricing table: not on free, 40 on premium (emoji reactions only)",
-        "cc-basic": "pricing table: not on free, 500 on premium",
-        "cc-autoresp": "Automations: not on free, 50 on premium",
-        "cc-scheduled": "timed messages: 1 free, 100 premium",
-        "cc-embed": "Embed Messages: not on free, 500 on premium",
-        "voice-temp": "Temporary channels: not on free, 100 on premium",
-        "tix-panels": "panel and ticket plugin exist; premium raises embed limits from 0 to 10",
-        "tix-transcripts": "transcripts marked premium",
+        "lvl-board": "part of Levels, which comes with Premium",
+        "roles-card": "part of Welcome & Goodbye, which comes with Premium",
+        "roles-reaction": "emoji, buttons or a dropdown; 40 on Premium",
+        "cc-basic": "up to 500 on Premium",
+        "cc-autoresp": "Automations: up to 50 on Premium",
+        "cc-scheduled": "timed messages: 1 free, 100 on Premium",
+        "cc-embed": "Embed Messages: up to 500 on Premium",
+        "voice-temp": "up to 100 on Premium",
+        "tix-panels": "Ticketing comes with Premium, with up to 10 panels",
+        "tix-transcripts": "come with Premium",
         "eco-currency": "Economy plugin: premium only on the pricing table (store up to 300 items)",
         "eco-gamble": "roulette sits in the premium Economy plugin",
-        "eco-minigames": "games come from Bot Maker modules, which are premium (beta)",
-        "com-giveaways": "premium only on the pricing table",
-        "com-birthdays": "premium only on the pricing table",
-        "com-starboard": "pricing table shows it free",
-        "com-suggestions": "built as a Bot Maker module (premium beta)",
-        "com-counting": "Bot Maker module (premium beta)",
-        "com-reminders": "1 free, 100 premium",
+        "eco-minigames": "Bot Maker modules; adding one to a server needs a Bot Maker plan, which Premium does not include",
+        "com-giveaways": "up to 100 on Premium",
+        "com-birthdays": "Birthdays comes with Premium",
+        "com-starboard": "up to 10 starboards, free on every server",
+        "com-suggestions": "a Bot Maker module; adding one to a server needs a Bot Maker plan",
+        "com-counting": "a Bot Maker module; adding one to a server needs a Bot Maker plan",
+        "com-reminders": "timed messages in a channel: 1 free, 100 on Premium",
         "plat-branded": "Bot Personalizer (name, avatar, banner, bio) is premium; yearly and lifetime include it",
-        "soc-twitch": "pricing table: not on free",
-        "mod-cmds": "15 slash commands in the Commands tab incl. ban, kick, mute, warn, clear, slowmode",
-        "mod-warn-escalate": "Automated Actions: mute, kick, ban, temp mute or temp ban after warnings",
-        "mod-links": "server-invite and external-link filters carry the premium crown in the Moderator plugin; other filters are free",
-        "log-msg": "edit/delete message events carry the premium crown; member, role, voice, channel and moderation events are free",
-        "lvl-rewards": "role rewards configuration carries the premium crown on a free server",
-        "lvl-tuning": "no-XP roles and channels are free; the XP rate multiplier and /give-xp /remove-xp are premium",
-        "roles-welcome": "pricing table lists Welcome & Goodbye as premium; the plugin is active with an unlocked text editor on a free server",
-        "roles-autorole": "given after rule acceptance via the Welcome plugin; pricing table lists that plugin as premium",
-        "soc-youtube": "pricing table: not on free",
-        "soc-kick": "pricing table: not on free",
-        "soc-tiktok": "pricing table: not on free",
-        "soc-reddit-rss": "subreddits and RSS: not on free",
-        "soc-x": "pricing table: not on free",
-        "com-polls": "pricing table: premium only",
-        "stat-counters": "basic and social channel counters: premium only",
+        "soc-twitch": "up to 300 channels on Premium",
+        "mod-cmds": "15 commands, part of Moderator, which comes with Premium",
+        "mod-warn-escalate": "automated actions after a number of warnings, part of Moderator, which comes with Premium",
+        "mod-links": "invites and links to other sites, part of Moderator, which comes with Premium",
+        "log-msg": "part of Moderator, which comes with Premium",
+        "lvl-rewards": "part of Levels, which comes with Premium",
+        "lvl-tuning": "XP rate, no-XP channels and roles, part of Levels, which comes with Premium",
+        "roles-welcome": "Welcome & Goodbye comes with Premium",
+        "roles-autorole": "part of Welcome & Goodbye, which comes with Premium",
+        "soc-youtube": "up to 100 channels on Premium",
+        "soc-kick": "up to 300 channels on Premium",
+        "soc-tiktok": "up to 10 accounts on Premium",
+        "soc-reddit-rss": "RSS: 1 feed free, 100 on Premium",
+        "soc-x": "up to 75 accounts on Premium",
+        "com-polls": "come with Premium",
+        "stat-counters": "8 basic, 8 role and 8 social counters on Premium",
         "plat-msgedit": "Embed Messages module can edit sent embeds; the module is premium",
-        "mod-temp": "/tempban and /tempmute",
-        "mod-cases": "/infractions and /clear-all-infractions",
-        "sec-captcha": "captcha toggle on the Welcome page",
+        "mod-temp": "/tempban and /tempmute, part of Moderator, which comes with Premium",
+        "mod-cases": "/infractions, part of Moderator, which comes with Premium",
+        "sec-captcha": "a picture to type back, part of Welcome & Goodbye (Premium); for servers under 500 members",
         "plat-search": "Ctrl K search of plugins, settings and modules",
-        "mod-native": "site headline mentions Discord Auto-Mod rules but the dashboard filters are MEE6-run; not confirmed",
+        "mod-native": "its filters are its own; its page says Discord's AutoMod works separately",
         "log-split": "single logging channel for all events",
-        "mod-automod-spam": "repeated text, caps, emojis, mentions, spoilers, zalgo, anti-spam toggles",
-        "mod-words": "Bad words toggle with chosen action"
+        "mod-automod-spam": "repeated text, caps, emojis, mentions, spoilers and fast posting, part of Moderator, which comes with Premium",
+        "mod-words": "part of Moderator, which comes with Premium",
+        "log-members": "part of Moderator, which comes with Premium",
+        "log-server": "part of Moderator, which comes with Premium",
+        "log-voice": "part of Moderator, which comes with Premium",
+        "lvl-text": "Levels comes with Premium",
+        "lvl-card": "the server's colours and background, part of Levels, which comes with Premium",
+        "roles-buttons": "emoji, buttons or a dropdown; 40 on Premium",
+        "soc-liverole": "part of Twitch Alerts, which comes with Premium"
       },
       "strengths": [
         "Very wide plugin list including Bluesky, Kick, TikTok, Instagram and podcast alerts",
-        "Free moderation commands, automod filters, audit log and infractions",
+        "Free on every server: starboards, achievements, updates for 3 games, 1 RSS feed",
         "AI Bot Maker with simulator and a module library"
       ],
       "limits": [
-        "Social alerts, custom commands, automations, reaction roles, polls, counters and embeds are premium on the pricing table",
-        "Role rewards, XP rate, invite/link filters and message logs carry premium marks",
-        "Economy, giveaways, birthdays and transcripts are premium",
+        "Moderation, levels, welcome messages, reaction roles, tickets, giveaways, polls and all social alerts except one RSS feed need Premium",
+        "Bot Maker needs a plan of its own; Premium does not include it",
+        "Verification works on servers under 500 members",
         "No music, anti-raid or anti-nuke; one log channel for all events"
       ],
       "vsCertifried": [
         "Bot Maker builds commands and mini-games from a plain-language prompt, which CertiFried does not do",
-        "Wider list of social platforms (Instagram, Bluesky, podcasts) in one plugin family"
+        "You can set up channels, roles and messages by asking ChatGPT or Claude",
+        "Alerts for new Instagram posts"
       ],
       "dashboard": "Plugin-marketplace layout with tabbed categories, Active/Enable states and premium badges on cards; Ctrl K search; leveling page has live rank card preview and welcome editor has text and embed modes.",
       "sources": [
         "https://mee6.xyz/en",
         "https://mee6.xyz/en/premium",
+        "https://mee6.xyz/en/plugins/moderation",
+        "https://mee6.xyz/en/plugins/levels",
+        "https://mee6.xyz/en/bot-maker",
+        "https://mee6.xyz/en/ai-assistants",
         "https://mee6.xyz/en/dashboard (signed-in capture)"
       ]
     },
@@ -1700,7 +1719,7 @@ export const COMPARE = {
         "Only YouTube among stream alerts"
       ],
       "vsCertifried": [
-        "Deeper leveling controls: reaction XP, effort boosters, XP import from other bots, weekly and monthly boards"
+        "Weekly and monthly leaderboards next to the all-time one"
       ],
       "dashboard": "One-page plugin grid with Manage buttons and X/Y used counters showing free limits; New and Beta badges; test button on level-up message; no search or setup wizard.",
       "sources": [
@@ -2046,6 +2065,7 @@ export const COMPARE = {
       "id": "yagpdb",
       "name": "YAGPDB",
       "url": "https://yagpdb.xyz",
+      "checked": "2026-12-29",
       "kind": "Scripting",
       "reach": "3,580,523 servers (counter on its homepage)",
       "summary": "An open-source general-purpose bot with a Go-template scripting language for custom commands and high free limits, suited to technical admins.",
@@ -2059,7 +2079,7 @@ export const COMPARE = {
             "period": ""
           }
         ],
-        "note": "price not seen 30 Nov 2026; docs call premium a support perk; limits table lists free versus premium"
+        "note": "price not shown on its site (looked again 29 Dec 2026); docs call premium a support perk; limits table lists free versus premium"
       },
       "cells": {
         "mod-cmds": "y",
@@ -2097,7 +2117,7 @@ export const COMPARE = {
         "eco-rpg": "n",
         "roles-welcome": "y",
         "roles-card": "n",
-        "roles-autorole": "y",
+        "roles-autorole": "l",
         "roles-reaction": "y",
         "roles-buttons": "y",
         "roles-temp": "n",
@@ -2149,23 +2169,23 @@ export const COMPARE = {
         "plat-free": "n"
       },
       "notes": {
-        "mod-automod-spam": "free; premium raises limits",
-        "mod-words": "free; premium raises limits",
-        "mod-links": "free; premium raises limits",
+        "mod-automod-spam": "25 automod rules free, 150 on premium",
+        "mod-words": "25 automod rules free, 150 on premium",
+        "mod-links": "25 automod rules free, 150 on premium",
         "log-msg": "message log cache 1 hour free, 12 hours premium",
         "cc-basic": "100 free, 500 premium",
         "cc-script": "Go templates: 1M operations free, 2.5M premium; 10k character commands free, 20k premium",
         "cc-storage": "built-in database: 50 rows per member free, 500 premium",
         "cc-autoresp": "several trigger types free; edit triggers premium; counts inside the 100 command limit",
         "cc-scheduled": "interval triggers and reminders; inside the command limit",
-        "soc-twitch": "3 feeds free, 15 premium; custom announcements premium",
+        "soc-twitch": "5 feeds free, 25 premium; custom announcements premium",
         "soc-youtube": "10 free, 250 premium",
-        "soc-reddit-rss": "Reddit 20 free, 1000 premium; RSS 2 free, 10 premium",
+        "soc-reddit-rss": "Reddit 20 free, 1000 premium; RSS 5 free, 25 premium; Reddit filters are premium",
         "voice-sounds": "soundboard 50 sounds free, 250 premium",
         "plat-branded": "custom avatar and banner per server is premium",
-        "roles-autorole": "retroactive scan and bulk role are premium",
+        "roles-autorole": "1 autorole free, 5 on premium; giving it to existing members is premium",
         "log-members": "logging is message-log centric; no per-event audit categories seen",
-        "tix-panels": "threaded tickets are premium",
+        "tix-panels": "tickets as private threads are premium",
         "tix-transcripts": "transcript channel in ticket settings",
         "roles-buttons": "role menus; button menus not confirmed",
         "plat-msgedit": "Message Creator can load and edit an existing bot message",
@@ -2202,6 +2222,7 @@ export const COMPARE = {
       "id": "maki",
       "name": "Maki",
       "url": "https://maki.gg",
+      "checked": "2026-12-29",
       "kind": "All-in-one",
       "reach": "1,600,000+ servers (its claim)",
       "summary": "All-in-one bot covering moderation, leveling, economy, music, tickets and automation, with paid tiers for higher limits and white-labelling.",
@@ -2221,12 +2242,12 @@ export const COMPARE = {
             "period": "month"
           }
         ],
-        "note": "Black Friday promo (50% off code) seen 30 Nov 2026; whether billing is per server or per user was not stated."
+        "note": "prices seen 30 Nov 2026 (the page showed no number on 29 Dec); whether billing is per server or per user was not stated."
       },
       "cells": {
         "mod-cmds": "y",
-        "mod-warn-escalate": "n",
-        "mod-temp": "n",
+        "mod-warn-escalate": "l",
+        "mod-temp": "y",
         "mod-cases": "p",
         "mod-automod-spam": "y",
         "mod-words": "y",
@@ -2245,49 +2266,49 @@ export const COMPARE = {
         "log-msg": "y",
         "log-members": "y",
         "log-server": "y",
-        "log-voice": "y",
+        "log-voice": "p",
         "log-split": "y",
         "lvl-text": "y",
-        "lvl-voice": "y",
-        "lvl-rewards": "y",
+        "lvl-voice": "p",
+        "lvl-rewards": "l",
         "lvl-board": "y",
-        "lvl-tuning": "y",
-        "lvl-card": "y",
-        "eco-currency": "y",
+        "lvl-tuning": "l",
+        "lvl-card": "l",
+        "eco-currency": "l",
         "eco-gamble": "l",
         "eco-minigames": "y",
         "eco-rpg": "n",
         "roles-welcome": "y",
-        "roles-card": "y",
+        "roles-card": "l",
         "roles-autorole": "y",
-        "roles-reaction": "y",
-        "roles-buttons": "y",
+        "roles-reaction": "l",
+        "roles-buttons": "l",
         "roles-temp": "n",
         "cc-basic": "l",
         "cc-script": "y",
         "cc-storage": "n",
-        "cc-autoresp": "y",
-        "cc-scheduled": "y",
-        "cc-embed": "y",
-        "cc-sticky": "y",
-        "soc-twitch": "y",
-        "soc-youtube": "y",
+        "cc-autoresp": "l",
+        "cc-scheduled": "l",
+        "cc-embed": "l",
+        "cc-sticky": "l",
+        "soc-twitch": "p",
+        "soc-youtube": "p",
         "soc-kick": "n",
         "soc-tiktok": "n",
-        "soc-reddit-rss": "y",
+        "soc-reddit-rss": "l",
         "soc-x": "n",
         "soc-liverole": "n",
         "soc-linkedroles": "n",
         "soc-analytics": "n",
-        "mus-play": "y",
-        "mus-spotify": "?",
+        "mus-play": "l",
+        "mus-spotify": "l",
         "mus-filters": "p",
-        "mus-247": "y",
+        "mus-247": "p",
         "mus-playlists": "y",
         "voice-temp": "y",
         "voice-sounds": "n",
         "tix-panels": "l",
-        "tix-forms": "n",
+        "tix-forms": "y",
         "tix-transcripts": "y",
         "tix-modmail": "n",
         "tix-dashboard": "n",
@@ -2296,48 +2317,71 @@ export const COMPARE = {
         "com-suggestions": "y",
         "com-events": "n",
         "com-reminders": "y",
-        "com-birthdays": "y",
+        "com-birthdays": "l",
         "com-starboard": "y",
         "com-counting": "n",
         "com-confessions": "n",
         "stat-counters": "p",
         "stat-charts": "p",
-        "stat-member": "n",
+        "stat-member": "p",
         "stat-export": "n",
         "plat-dashboard": "y",
         "plat-branded": "p",
         "plat-search": "n",
-        "plat-msgedit": "n",
+        "plat-msgedit": "y",
         "plat-free": "n"
       },
       "notes": {
-        "mod-cases": "/moderations case history is premium",
-        "mod-ai": "AI moderation filter is marked Pro in the dashboard; AI summaries in /moderations are premium",
+        "mod-cases": "moderation history is Premium",
+        "mod-ai": "AI moderation and scam detection are Premium Pro",
         "sec-raid": "Join-spike detection and a 10-minute join gate; free/premium tick not shown",
-        "eco-gamble": "Casino games free; /slots is premium",
-        "cc-basic": "Custom slash commands free; 100+ on premium",
-        "mus-filters": "/effect filters are premium",
-        "tix-panels": "Ticket categories up to 10 are premium",
-        "com-giveaways": "100+ active giveaways is premium",
-        "stat-counters": "Statistics channels are premium",
-        "stat-charts": "Analytics dashboard (weekly growth report) is premium",
-        "plat-branded": "Premium Pro $10: custom avatar, banner, status, description",
-        "lvl-rewards": "Level milestones up to 100 on premium",
-        "mod-cmds": "28 moderation commands",
-        "roles-reaction": "role messages with buttons, dropdowns or reactions; free on a Free-plan server",
-        "mus-247": "Persistent Mode toggle in the Music module, no premium label",
-        "soc-kick": "dashboard alerts cover YouTube, Twitch, Reddit and RSS only"
+        "eco-gamble": "blackjack, coinflip and cups are free; /slots is Premium",
+        "cc-basic": "10 free, 100 on Premium",
+        "mus-filters": "43 effects, all Premium",
+        "tix-panels": "1 ticket category and 1 open ticket per member free; 10 and unlimited on Premium",
+        "com-giveaways": "1 running giveaway free, 100 on Premium; ending early and rerolling are Premium",
+        "stat-counters": "statistics channels are Premium",
+        "stat-charts": "analytics are Premium",
+        "plat-branded": "Premium Pro: your own name, avatar, banner and status",
+        "lvl-rewards": "25 level milestones free, 100 on Premium",
+        "mod-cmds": "warn, mute, kick, ban, mass ban and lockdown",
+        "roles-reaction": "10 role messages free, 100 on Premium; buttons, menus or reactions",
+        "mus-247": "24/7 playback is Premium",
+        "soc-kick": "alerts cover YouTube, Twitch, Reddit and RSS",
+        "mod-warn-escalate": "automatic punishment thresholds: 1 free, 10 on Premium",
+        "mod-temp": "/mute takes a time; a timed ban is not listed",
+        "log-msg": "keeping deleted attachments is Premium",
+        "log-voice": "voice, invite, emoji, sticker and soundboard logs are Premium",
+        "lvl-voice": "voice XP and voice time are Premium",
+        "lvl-tuning": "boosted roles and channels and a custom XP formula are Premium",
+        "lvl-card": "custom card backgrounds are Premium Pro",
+        "eco-currency": "10 shop items free, 100 on Premium; a custom currency name is Premium",
+        "roles-card": "changing the card colours is Premium",
+        "roles-buttons": "10 role messages free, 100 on Premium",
+        "cc-autoresp": "automations: 3 free, 100 on Premium",
+        "cc-scheduled": "3 free, 100 on Premium",
+        "cc-embed": "message builder; 1 saved template free, 10 on Premium",
+        "cc-sticky": "3 free, 100 on Premium",
+        "soc-twitch": "Twitch alerts are Premium",
+        "soc-youtube": "YouTube alerts are Premium",
+        "soc-reddit-rss": "1 RSS feed free, 10 on Premium; Reddit alerts are Premium",
+        "mus-play": "Spotify, Apple Music, Deezer and radio; pause, shuffle and volume are Premium",
+        "mus-spotify": "Spotify is listed, SoundCloud is not",
+        "tix-forms": "ticket categories with intake questions",
+        "com-birthdays": "the birthday role is Premium",
+        "stat-member": "most active members and voice time are part of Premium",
+        "plat-msgedit": "messages made in the message builder can be edited later"
       },
       "strengths": [
         "Wide module coverage in one bot",
-        "Editable rank and balance cards",
-        "Voice-credits requirement engine"
+        "Automations with triggers, conditions and actions",
+        "Ticket categories with intake questions, transcripts and auto-close in the free plan"
       ],
       "limits": [
-        "Free vs premium limits not given as numbers",
-        "Dashboard alerts cover only YouTube, Twitch, Reddit and RSS; no Kick, TikTok, X, polls or forms",
-        "AI moderation, analytics and some commands are paywalled",
-        "Ticket module lighter than specialist bots"
+        "Free limits are low (10 custom commands, 3 automations, 1 running giveaway, 1 ticket category)",
+        "Twitch, YouTube and Reddit alerts, voice XP, voice logs and 24/7 music are Premium",
+        "AI moderation and your own bot name are Premium Pro",
+        "No Kick, TikTok or X alerts, polls or forms"
       ],
       "vsCertifried": [],
       "dashboard": "Dashboard described as configuring all modules in one place, including ticket transcripts and playlists; not seen (login needed).",
@@ -2352,6 +2396,7 @@ export const COMPARE = {
       "id": "wick",
       "name": "Wick",
       "url": "https://wickbot.com",
+      "checked": "2026-12-29",
       "kind": "Security",
       "reach": "1.1 million servers (its claim)",
       "summary": "A security-first bot built around anti-nuke, anti-raid and heat-based automod, suited to larger servers that fear raids and rogue admins.",
@@ -2494,8 +2539,7 @@ export const COMPARE = {
         "Docs say restore without backups can be unreliable"
       ],
       "vsCertifried": [
-        "Dedicated anti-nuke with automatic restore and a separate recovery bot",
-        "Adaptive heat-score automod with escalating timeouts"
+        "After a nuke it puts deleted channels and roles back by itself"
       ],
       "dashboard": "Not seen (login); only the server owner, an extra owner or a trusted admin can open a server, and none were available. Marketing shows cards for Auto Mod, Anti Nuke, Join Gate, Join Raid and Verification.",
       "sources": [
@@ -2508,6 +2552,7 @@ export const COMPARE = {
       "id": "hashbot",
       "name": "Hashbot",
       "url": "https://hashbot.com",
+      "checked": "2026-12-29",
       "kind": "Security",
       "reach": "over 30 million users protected daily; 10,000+ servers (its claims)",
       "summary": "An impersonator and scam-defence bot aimed at crypto and Web3 communities and brands, not a general server manager.",
@@ -2646,7 +2691,6 @@ export const COMPARE = {
         "Free use is a small demo"
       ],
       "vsCertifried": [
-        "Impersonator defence is the specialty: avatar matching, fuzzy names and curated templates",
         "Brand protection and takedowns outside Discord, with paid human support"
       ],
       "dashboard": "Separate web dashboard with a sidebar of protections, a filter tester and optimizer, import and export, a setup tour and an overview of bans and active protections; add-ons shown locked until purchased.",
@@ -2660,9 +2704,10 @@ export const COMPARE = {
       "id": "streamcord",
       "name": "Streamcord",
       "url": "https://streamcord.io",
+      "checked": "2026-12-29",
       "kind": "Stream alerts",
       "reach": "Over a million servers (its claim)",
-      "summary": "Single-purpose bot for Twitch, YouTube and Kick go-live alerts and a live role, suited to streamers who want it configured entirely from a dashboard.",
+      "summary": "Single-purpose bot for Twitch, YouTube, Kick and X alerts and a live role, suited to streamers who want it configured entirely from a dashboard.",
       "pricing": {
         "free": true,
         "tiers": [
@@ -2673,7 +2718,7 @@ export const COMPARE = {
             "period": "month"
           }
         ],
-        "note": "Prices seen 30 Nov 2026. Docs say the bot will always have a free tier."
+        "note": "Prices seen 29 Dec 2026. Docs say the bot will always have a free tier."
       },
       "cells": {
         "mod-cmds": "n",
@@ -2727,9 +2772,9 @@ export const COMPARE = {
         "soc-kick": "l",
         "soc-tiktok": "n",
         "soc-reddit-rss": "n",
-        "soc-x": "n",
+        "soc-x": "l",
         "soc-liverole": "l",
-        "soc-linkedroles": "?",
+        "soc-linkedroles": "y",
         "soc-analytics": "n",
         "mus-play": "n",
         "mus-spotify": "n",
@@ -2764,13 +2809,14 @@ export const COMPARE = {
       },
       "notes": {
         "soc-twitch": "free: 5 streamers per server; Pro: 250. Game/title filters, crosspost and cleanup are Pro",
-        "soc-youtube": "free: 1 per the pricing page (dashboard showed 5); Pro: more; shorts/videos/livestream filter",
-        "soc-kick": "free: 1 per the pricing page (dashboard showed 5); Pro: more",
+        "soc-youtube": "free: 5 channels per server; Pro: 10; filter for shorts, videos and livestreams",
+        "soc-kick": "free: 5 channels per server; Pro: 10",
         "soc-liverole": "free: 1 live-role config; Pro: up to 5, blacklist mode, game/title filter",
-        "soc-linkedroles": "Listed as a row in the pricing table; free/Pro tick not captured",
+        "soc-linkedroles": "roles for Twitch affiliates and partners",
         "com-events": "Pro only: syncs the Twitch stream schedule into Discord scheduled events (Twitch only)",
         "plat-branded": "Pro: custom name and avatar for notification messages via webhook; not a separate bot account",
-        "plat-dashboard": "Free dashboard shows ads; Pro removes them"
+        "plat-dashboard": "Free dashboard shows ads; Pro removes them",
+        "soc-x": "free: 5 accounts per server; Pro: 10"
       },
       "strengths": [
         "Clear Free vs Pro table with numeric limits",
@@ -2783,7 +2829,8 @@ export const COMPARE = {
         "Game/title filters, cleanup and custom name are Pro"
       ],
       "vsCertifried": [
-        "Specialist depth on stream alerts (Twitch Teams, stream-end cleanup with VOD link, manager roles)"
+        "Puts your Twitch schedule into the server's event list (Pro)",
+        "Manager roles for its dashboard (Pro)"
       ],
       "dashboard": "Dark single-page dashboard with four tabs per server (Overview, Notifications, Live Role, Schedules), usage meters and 'Available with Pro' badges; free tier shows ad cards.",
       "sources": [
@@ -2797,8 +2844,9 @@ export const COMPARE = {
       "id": "notifyme",
       "name": "NotifyMe",
       "url": "https://notifyme.bot",
+      "checked": "2026-12-29",
       "kind": "Stream alerts",
-      "reach": "412,000+ servers (its claim)",
+      "reach": "426,000+ servers (its claim)",
       "summary": "Single-purpose notification bot for YouTube, TikTok, Instagram, X, Twitch and Kick posts, configured from a web dashboard.",
       "pricing": {
         "free": true,
@@ -2931,7 +2979,7 @@ export const COMPARE = {
         "Disabling premium can silently stop alerts above free limits"
       ],
       "vsCertifried": [
-        "Wider social coverage in one place (TikTok, Instagram, X) with published detection times"
+        "Alerts for new Instagram posts"
       ],
       "dashboard": "Dashboard-first setup with Accounts, Customize Notifications (embed editor with live preview) and Customize Bot pages; login not entered, described from the site and docs.",
       "sources": [
@@ -3067,9 +3115,7 @@ export const COMPARE = {
         "API access needs a support ticket",
         "On Discord it only posts go-live and upload alerts; its other features live in stream chat"
       ],
-      "vsCertifried": [
-        "Specialist for stream chat itself: commands, points and predictions on Twitch, Kick and YouTube"
-      ],
+      "vsCertifried": [],
       "dashboard": "Not seen (login). Sign-in with Kick, Twitch, YouTube or Discord; docs are one long searchable page.",
       "sources": [
         "https://botrix.live",
@@ -3210,9 +3256,7 @@ export const COMPARE = {
         "Some features vote-locked despite 'no paywall'",
         "Mixed top.gg reviews"
       ],
-      "vsCertifried": [
-        "A music specialist with 12 audio filters and a low-cost white-label option"
-      ],
+      "vsCertifried": [],
       "dashboard": "No web dashboard; the site is a landing page and a premium page.",
       "sources": [
         "https://munix.one/",
@@ -3923,6 +3967,7 @@ export const COMPARE = {
       "id": "statbot",
       "name": "Statbot",
       "url": "https://statbot.net",
+      "checked": "2026-12-29",
       "kind": "Stats",
       "reach": "937,852 servers (its claim)",
       "summary": "Analytics bot with activity charts, channel counters (Statdocks) and activity-based roles (Statroles), suited to community managers who want data.",
@@ -4038,11 +4083,11 @@ export const COMPARE = {
         "plat-free": "n"
       },
       "notes": {
-        "lvl-rewards": "Statroles give and remove roles from activity; free: limited number; Statroles+: unlimited, multi-condition, cron",
+        "lvl-rewards": "Statroles give and remove roles from activity; free: one condition, checked every 3 hours; Statroles+: combined conditions on your own schedule",
         "lvl-board": "/top lists are free but capped; unlimited members needs Drilldowns",
         "stat-counters": "Statdocks free with limits; Statdocks+ adds more counter types and faster updates",
         "stat-charts": "free: 30-day lookback; History adds older data; heatmaps and emoji stats are Data+",
-        "stat-member": "free: /me, /user, /channel; Member and Channel Drilldown pages are an upgrade",
+        "stat-member": "free: any member or channel, 30 days back; older data and side-by-side pages are upgrades",
         "stat-export": "Docs list CSV export under Drilldowns; the export button was visible on the dashboard"
       },
       "strengths": [
@@ -4056,7 +4101,8 @@ export const COMPARE = {
         "Depth is paywalled; individual prices not shown"
       ],
       "vsCertifried": [
-        "Much deeper analytics: drilldowns, heatmaps, emoji stats, activity-based roles and a developer API"
+        "A developer API for your server's statistics",
+        "Charts that put several members or channels side by side (paid)"
       ],
       "dashboard": "Full dashboard with overview charts, CSV and chart export, filters and presets, drilldown pages and role-based access; a public demo server is viewable logged out.",
       "sources": [
@@ -4192,26 +4238,33 @@ export const COMPARE = {
       "id": "zira",
       "name": "Zira",
       "url": "https://zira.bot",
+      "checked": "2026-12-29",
       "kind": "Reaction roles",
-      "reach": "2 million servers (its claim)",
+      "reach": "1.9 million servers (its claim)",
       "summary": "A role-menu specialist with button roles, reaction roles, giveaways and polls, suited to servers that mainly need self-serve roles.",
       "pricing": {
         "free": true,
         "tiers": [
           {
             "name": "Premium",
-            "note": "per server",
+            "note": "per server; free 7-day trial",
             "price": "$2",
             "period": "30 days"
           },
           {
             "name": "Lifetime",
-            "note": "per server; limited-time sale banner shown",
+            "note": "per server",
             "price": "$50",
             "period": "one-time"
+          },
+          {
+            "name": "Zira Pro",
+            "note": "your own bot in up to 25 servers, premium included",
+            "price": "$9.99",
+            "period": "month"
           }
         ],
-        "note": "prices seen 30 Nov 2026; exact free limits not stated on the site"
+        "note": "prices seen 29 Dec 2026; premium can also be earned by voting or boosting"
       },
       "cells": {
         "mod-cmds": "n",
@@ -4225,8 +4278,8 @@ export const COMPARE = {
         "mod-ai": "n",
         "sec-raid": "n",
         "sec-nuke": "n",
-        "sec-captcha": "n",
-        "sec-age": "n",
+        "sec-captcha": "y",
+        "sec-age": "y",
         "sec-phish": "n",
         "sec-impersonation": "n",
         "sec-globalban": "n",
@@ -4249,10 +4302,10 @@ export const COMPARE = {
         "eco-rpg": "n",
         "roles-welcome": "y",
         "roles-card": "n",
-        "roles-autorole": "y",
-        "roles-reaction": "y",
+        "roles-autorole": "l",
+        "roles-reaction": "l",
         "roles-buttons": "l",
-        "roles-temp": "y",
+        "roles-temp": "l",
         "cc-basic": "n",
         "cc-script": "n",
         "cc-storage": "n",
@@ -4271,7 +4324,7 @@ export const COMPARE = {
         "soc-analytics": "n",
         "mus-play": "l",
         "mus-spotify": "l",
-        "mus-filters": "p",
+        "mus-filters": "l",
         "mus-247": "p",
         "mus-playlists": "y",
         "voice-temp": "y",
@@ -4281,8 +4334,8 @@ export const COMPARE = {
         "tix-transcripts": "n",
         "tix-modmail": "n",
         "tix-dashboard": "n",
-        "com-giveaways": "y",
-        "com-polls": "y",
+        "com-giveaways": "l",
+        "com-polls": "l",
         "com-suggestions": "l",
         "com-events": "n",
         "com-reminders": "n",
@@ -4295,44 +4348,53 @@ export const COMPARE = {
         "stat-member": "n",
         "stat-export": "n",
         "plat-dashboard": "y",
-        "plat-branded": "n",
-        "plat-search": "?",
+        "plat-branded": "p",
+        "plat-search": "y",
         "plat-msgedit": "y",
         "plat-free": "n"
       },
       "notes": {
-        "roles-buttons": "free with higher per-message and per-server limits on premium",
-        "com-suggestions": "free; custom routing channels are premium",
+        "roles-buttons": "10 messages with 15 buttons free; unlimited messages with 25 on premium",
+        "com-suggestions": "free with voting; a cooldown and anonymous ideas are premium",
         "mus-play": "Zira Music plays from its own song library, not arbitrary sites; free volume capped at 100, premium 200; YouTube and Spotify song links resolve only if the song is in the library",
         "mus-spotify": "single Spotify song links work if in the library; playlists via Spotify import; SoundCloud links not supported",
         "mus-247": "/nonstop 24/7 playback needs Premium",
         "mus-playlists": "personal playlists, Liked Songs, sharing links, Spotify import",
-        "mus-filters": "/filter is premium and DJ-controlled",
-        "voice-temp": "/rooms create makes a Create Private Room trigger channel that spawns private voice channels",
-        "com-giveaways": "free; premium adds giveaway logging",
-        "roles-autorole": "auto roles on member or bot join with optional delay",
-        "roles-reaction": "free; includes one-click migration to button roles",
-        "roles-temp": "timed roles that remove themselves",
-        "plat-msgedit": "role menus and embeds are edited live in the dashboard (marketing); other posted messages not confirmed"
+        "mus-filters": "bass boost free, all 5 on premium",
+        "voice-temp": "private voice rooms; user limit and bitrate are premium",
+        "com-giveaways": "10 at once with 10 winners free; unlimited with 50 on premium",
+        "roles-autorole": "5 for people and 5 for bots free, unlimited on premium",
+        "roles-reaction": "100 free, unlimited on premium; one-click move to button roles",
+        "roles-temp": "up to 14 days free, up to 365 days on premium",
+        "plat-msgedit": "messages Zira sent can be edited in its embed builder",
+        "sec-captcha": "Member Verification: a short check in the browser, or a phone code (100 texts a month free)",
+        "sec-age": "tells staff when accounts verify from the same connection; no account-age rule seen",
+        "com-polls": "5 open polls with 5 options free; unlimited with 25 on premium",
+        "plat-branded": "Zira Pro: a bot of your own, $9.99 a month",
+        "plat-search": "a search field on the dashboard opens the right page"
       },
       "strengths": [
         "Drag-and-drop button role builder with action chains",
         "Reaction-role migration to buttons",
-        "Low-cost premium with a lifetime option",
-        "Giveaways, polls and suggestions in the free core"
+        "Verification with a browser or phone check in the free plan",
+        "Low-cost premium with a lifetime option"
       ],
       "limits": [
-        "Single purpose: no moderation, leveling, tickets or custom commands",
-        "Exact free limits not published",
+        "No moderation, leveling, tickets or custom commands",
+        "Timed roles end after 14 days on the free plan",
         "Music is a separate bot"
       ],
       "vsCertifried": [
-        "Role menus are its specialty: action chains, per-button limits and one-click migration from reaction roles"
+        "Role menus are its specialty: one button can add, remove and swap several roles, with groups and required roles",
+        "An AI assistant such as Claude can set it up for you"
       ],
       "dashboard": "Newly launched dashboard with a drag-and-drop role menu builder, embed preview, giveaways, polls and suggestion review; about 30 languages; not opened because no accessible server.",
       "sources": [
         "https://zira.bot",
-        "https://docs.zira.bot"
+        "https://zira.bot/pro",
+        "https://docs.zira.bot",
+        "https://docs.zira.bot/premium",
+        "https://docs.zira.bot/guides/verification"
       ]
     }
   ]

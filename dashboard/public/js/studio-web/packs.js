@@ -86,8 +86,16 @@
     });
 
     var current = null;
+    var picker = SW.discordPicker('swp');
+    /** Under the name of a pack that posts in Discord: where to. */
+    function showPicker(p) {
+        var needs = (p.items || []).some(function (it) { return it.discord; });
+        picker.rows.forEach(function (r) { if (needs) $('swp-pv-head').appendChild(r); else r.remove(); });
+        if (needs) picker.load();
+    }
     function showPreview(p) {
         current = p;
+        showPicker(p);
         $('swp-result').hidden = true;
         $('swp-pv').hidden = false;
         $('swp-pv-name').textContent = (p.pack && p.pack.name) || 'Pack';
@@ -101,7 +109,9 @@
             var tr = document.createElement('tr');
             tr.appendChild(SW.el('td', null, KIND[it.kind] || it.kind));
             tr.appendChild(SW.el('td', null, it.name));
-            tr.appendChild(SW.el('td', null, it.problem || (it.conflict ? 'You already have one with this name' : 'New')));
+            var notes = SW.el('td', null, it.problem || (it.conflict ? 'You already have one with this name' : 'New') + (it.note ? '. ' + it.note : ''));
+            [it.when ? 'When: ' + it.when : null].concat(it.does || []).filter(Boolean).forEach(function (l) { notes.appendChild(SW.el('div', 'sw-muted', l)); });
+            tr.appendChild(notes);
             var td = document.createElement('td');
             if (it.conflict && !it.problem) {
                 var s = document.createElement('select');
@@ -144,7 +154,7 @@
         var choices = {};
         Array.prototype.forEach.call(document.querySelectorAll('#swp-pv-rows select[data-key]'), function (s) { choices[s.getAttribute('data-key')] = s.value; });
         SW.status('swp-im-status', 'Importing…');
-        SW.call('POST', '/stream/bot/api/packs/apply', { choices: choices }).then(function (r) {
+        SW.call('POST', '/stream/bot/api/packs/apply', { choices: choices, discord: picker.value() }).then(function (r) {
             if (!r.ok) { SW.status('swp-im-status', SW.errorOf(r, 'The import did not finish. Try again.'), 'bad'); return; }
             SW.status('swp-im-status', 'Imported. Everything is switched off.', 'ok');
             $('swp-pv').hidden = true;

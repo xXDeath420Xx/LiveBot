@@ -220,7 +220,7 @@ test('/movie intents, the server settings and who may do what', () => {
     assert.ok(cfg.sessionSecret.length >= 32, 'derived from SESSION_SECRET');
     assert.match(activityProblem(cfg), /ACTIVITIES_ENABLED/);
     assert.equal(activityProblem({ ...cfg, enabled: true }), null);
-    const other = activityConfig({ DISCORD_CLIENT_ID: '1409904443125665875', ACTIVITY_APP_ID: '1000000000060675457', DASHBOARD_CLIENT_ID: '1409904443125665875', DASHBOARD_CLIENT_SECRET: 'dash', DISCORD_TOKEN: 'bot' });
+    const other = activityConfig({ DISCORD_CLIENT_ID: '1409904443125665875', ACTIVITY_APP_ID: '1409904443125661903', DASHBOARD_CLIENT_ID: '1409904443125665875', DASHBOARD_CLIENT_SECRET: 'dash', DISCORD_TOKEN: 'bot' });
     assert.equal(other.clientSecret, '', 'another application never borrows the bot\'s secret');
     assert.equal(other.botToken, '');
 });

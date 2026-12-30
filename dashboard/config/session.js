@@ -2,6 +2,10 @@ import session from 'express-session';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import crypto from 'crypto';
+import { trackResponse } from './live-connections.js';
+
+/** How often a session in use is written just to say so. */
+const ACTIVITY_EVERY_MS = 60_000;
 
 /**
  * MySQL Session Store for express-session
@@ -60,6 +64,7 @@ class MySQLSessionStore extends session.Store {
             }
 
             const session = JSON.parse(row.data);
+            session.stored = true;   // see set()
             callback(null, session);
         } catch (error) {
             logger.error('[SessionStore] Get session error', { error: error.message });
@@ -68,11 +73,15 @@ class MySQLSessionStore extends session.Store {
     }
 
     /**
-     * Save/update session
+     * Save/update session. One that was loaded from the table is only ever updated: a request (or a live stream) that is
+     * still running when its session is signed out would otherwise write the deleted row back when it ends, in whichever
+     * process it runs.
      */
     async set(sessionId, sessionData, callback) {
+        if (sessionData.oneOff) return callback(null);   // see isOneOffVisit
         try {
-            const data = JSON.stringify(sessionData);
+            const { stored, ...content } = sessionData;
+            const data = JSON.stringify(content);
             const maxAge = sessionData.cookie?.maxAge || 7 * 24 * 60 * 60 * 1000;
             const expiresAt = new Date(Date.now() + maxAge);
 
@@ -83,6 +92,16 @@ class MySQLSessionStore extends session.Store {
             const userAgent = sessionData.userAgent || null;
             const ipAddress = sessionData.ipAddress || null;
 
+            if (stored) {
+                await pool.execute(
+                    `UPDATE ${this.tableName}
+                        SET data = ?, user_id = ?, user_agent = COALESCE(?, user_agent), ip_address = COALESCE(?, ip_address),
+                            last_activity = NOW(), expires_at = ?
+                      WHERE session_id = ?`,
+                    [data, userId, userAgent, ipAddress, expiresAt, sessionId]
+                );
+                return callback(null);
+            }
             await pool.execute(
                 `INSERT INTO ${this.tableName}
                  (session_id, user_id, data, user_agent, ip_address, expires_at, last_activity)
@@ -90,6 +109,8 @@ class MySQLSessionStore extends session.Store {
                  ON DUPLICATE KEY UPDATE
                     data = VALUES(data),
                     user_id = VALUES(user_id),
+                    user_agent = COALESCE(VALUES(user_agent), user_agent),
+                    ip_address = COALESCE(VALUES(ip_address), ip_address),
                     last_activity = NOW(),
                     expires_at = VALUES(expires_at)`,
                 [sessionId, userId, data, userAgent, ipAddress, expiresAt]
@@ -138,6 +159,9 @@ class MySQLSessionStore extends session.Store {
      * Touch session (update expiry without changing data)
      */
     async touch(sessionId, sessionData, callback) {
+        if (sessionData.oneOff) return callback(null);
+        // Written less than a minute ago (sessionActivityMiddleware): the row, and its expiry, are current enough.
+        if (Date.now() - (sessionData.lastActivity || 0) < ACTIVITY_EVERY_MS) return callback(null);
         try {
             const maxAge = sessionData.cookie?.maxAge || 7 * 24 * 60 * 60 * 1000;
             const expiresAt = new Date(Date.now() + maxAge);
@@ -200,56 +224,39 @@ class MySQLSessionStore extends session.Store {
     }
 
     /**
-     * Destroy all sessions for a specific user
+     * A person's signed-in browsers, last used first (core/sign-ins.js). user_id is the Kick account when a session is
+     * signed in with both, so the Discord sign-in inside the session counts too.
      */
-    async destroyUserSessions(userId, reason = 'Admin action') {
-        try {
-            // Get all sessions for user
-            const [sessions] = await pool.execute(
-                `SELECT session_id, ip_address FROM ${this.tableName} WHERE user_id = ?`,
-                [userId]
-            );
-
-            // Log each session destruction
-            for (const sess of sessions) {
-                await pool.execute(
-                    `INSERT INTO tokes_session_logs
-                     (user_id, session_id, event_type, ip_address, details)
-                     VALUES (?, ?, 'force_logout', ?, ?)`,
-                    [userId, sess.session_id, sess.ip_address, reason]
-                );
-            }
-
-            // Delete all user sessions
-            const [result] = await pool.execute(
-                `DELETE FROM ${this.tableName} WHERE user_id = ?`,
-                [userId]
-            );
-
-            return result.affectedRows;
-        } catch (error) {
-            logger.error('[SessionStore] Destroy user sessions error', { error: error.message, userId });
-            throw error;
-        }
+    async signInsOf(userId) {
+        const [rows] = await pool.execute(
+            `SELECT session_id, COALESCE(user_agent, JSON_VALUE(data, '$.userAgent')) AS user_agent, created_at, last_activity
+               FROM ${this.tableName}
+              WHERE expires_at > NOW() AND user_id IS NOT NULL
+                AND (user_id = CAST(? AS UNSIGNED) OR JSON_VALUE(data, '$.passport.user.id') = ?)
+              ORDER BY last_activity DESC`,
+            [String(userId), String(userId)]
+        );
+        return rows;
     }
 
-    /**
-     * Get user's active sessions
-     */
-    async getUserSessions(userId) {
-        try {
-            const [rows] = await pool.execute(
-                `SELECT session_id, user_agent, ip_address, created_at, last_activity, expires_at
-                 FROM ${this.tableName}
-                 WHERE user_id = ? AND expires_at > NOW()
-                 ORDER BY last_activity DESC`,
-                [userId]
-            );
-            return rows;
-        } catch (error) {
-            logger.error('[SessionStore] Get user sessions error', { error: error.message, userId });
-            throw error;
-        }
+    /** Sign the given browsers of a person out. The ids come from signInsOf. */
+    async endSignIns(userId, sessionIds, reason) {
+        const marks = sessionIds.map(() => '?').join(', ');
+        await pool.execute(
+            `INSERT INTO tokes_session_logs (user_id, session_id, event_type, ip_address, details)
+             SELECT CAST(? AS UNSIGNED), session_id, 'force_logout', ip_address, ? FROM ${this.tableName} WHERE session_id IN (${marks})`,
+            [String(userId), reason, ...sessionIds]
+        );
+        const [result] = await pool.execute(`DELETE FROM ${this.tableName} WHERE session_id IN (${marks})`, sessionIds);
+        return result.affectedRows;
+    }
+
+    /** Which of these sessions are still signed in: a Set of ids (dashboard/config/live-connections.js). */
+    async stillSignedIn(sessionIds) {
+        const [rows] = await pool.execute(
+            `SELECT session_id FROM ${this.tableName}
+              WHERE user_id IS NOT NULL AND expires_at > NOW() AND session_id IN (${sessionIds.map(() => '?').join(', ')})`, sessionIds);
+        return new Set(rows.map((r) => r.session_id));
     }
 }
 
@@ -297,6 +304,17 @@ export const USER_INACTIVITY_TIMEOUT = 24 * 60 * 60 * 1000; // 24 hours
 /** Lifetime of a session with no signed-in user (rolling). */
 export const ANON_SESSION_MAX_AGE = 24 * 60 * 60 * 1000;
 
+// (CUBOT is a phone brand; its browsers are people.)
+const ROBOT_UA = /(?<!cu)bot\b|crawl|spider|slurp|uptime|monitor|python-(?:urllib|requests)|go-http-client|^curl\/|^wget\//i;
+/**
+ * A visit by something that never signs in and never sends a cookie back: an uptime check, a crawler, a link preview, a
+ * script. Each one was stored as a session nobody could ever use again: about 10,000 rows a day, 9 in 10 of them all,
+ * most from this server's own uptime checks. Its session lasts for the request and is not written.
+ */
+export function isOneOffVisit(req) {
+    return !req.headers?.cookie && ROBOT_UA.test(String(req.headers?.['user-agent'] || ''));
+}
+
 /**
  * Create session middleware
  */
@@ -312,6 +330,9 @@ export function sessionActivityMiddleware(req, res, next) {
     if (!req.session) {
         return next();
     }
+
+    if (isOneOffVisit(req)) req.session.oneOff = true;
+    if (req.session.passport?.user) trackResponse(req.sessionID, res);
 
     // Store request metadata in session
     req.session.ipAddress = req.ip || req.connection?.remoteAddress;
@@ -356,8 +377,9 @@ export function sessionActivityMiddleware(req, res, next) {
         req.session.cookie.maxAge = ANON_SESSION_MAX_AGE;
     }
 
-    // Update last activity
-    req.session.lastActivity = now;
+    // Last activity, to the minute. Each change of it writes the whole session (35 to 90 KB for someone signed in, and the
+    // replication log holds the row before and after), which every single request used to do.
+    if (!req.session.lastActivity || now - req.session.lastActivity >= ACTIVITY_EVERY_MS) req.session.lastActivity = now;
 
     next();
 }

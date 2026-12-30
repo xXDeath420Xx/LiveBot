@@ -13,7 +13,7 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
-import { GAME_NEWS_PRESETS, getPreset } from '../../../../core/game-news-presets.js';
+import { GAME_NEWS_PRESETS, buildConfig, getPreset } from '../../../../core/game-news-presets.js';
 import { PROVIDERS } from '../../../../core/game-patch-watcher-manager.js';
 
 const router = express.Router({ mergeParams: true });
@@ -23,33 +23,6 @@ const MAX_INTERVAL = 1440;
 
 /** Providers a user is allowed to pick directly when not using a preset. */
 const CUSTOM_PROVIDERS = new Set(['rss', 'steam-news', 'twitter-rss']);
-
-/**
- * Build the provider_config for a create/update.
- * Preset-backed watchers take the catalogue's config verbatim so a corrected feed URL in the
- * catalogue reaches every guild; only the keyword filters stay per-watcher.
- */
-function buildConfig({ preset_key, provider, url, appid, username, feeds, include, exclude, max_items }) {
-    const keywords = {};
-    if (Array.isArray(include) && include.length) keywords.include = include.map(String);
-    if (Array.isArray(exclude) && exclude.length) keywords.exclude = exclude.map(String);
-
-    const preset = getPreset(preset_key);
-    if (preset) return { ...preset.config, ...keywords };
-
-    const cfg = { ...keywords };
-    if (max_items) cfg.maxItems = Math.min(Math.max(parseInt(max_items, 10) || 10, 1), 25);
-
-    if (provider === 'rss') {
-        cfg.url = String(url || '').trim();
-    } else if (provider === 'steam-news') {
-        cfg.appid = parseInt(appid, 10);
-        if (Array.isArray(feeds) && feeds.length) cfg.feeds = feeds.map(String);
-    } else if (provider === 'twitter-rss') {
-        cfg.username = String(username || '').replace(/^@/, '').trim();
-    }
-    return cfg;
-}
 
 /** Reject a config that can never fetch anything, rather than storing a watcher that silently no-ops. */
 function validate({ provider, config }) {
@@ -237,54 +210,6 @@ router.delete('/:id', async (req, res) => {
     } catch (error) {
         logger.error('[API GameNews DELETE] Error:', { error: error.message });
         res.status(500).json({ error: 'Failed to remove watcher' });
-    }
-});
-
-/**
- * POST /api/guilds/:guildId/game-news/:id/test
- * Fetch the source now and return what it currently sees, without posting to Discord.
- * This is the only way to tell a misconfigured feed from a quiet one.
- */
-router.post('/:id/test', async (req, res) => {
-    try {
-        const { guildId, id } = req.params;
-        const [[row]] = await pool.execute(
-            'SELECT * FROM game_patch_watchers WHERE id = ? AND guild_id = ?',
-            [id, guildId]
-        );
-        if (!row) return res.status(404).json({ error: 'Watcher not found' });
-
-        const provider = PROVIDERS[row.provider];
-        if (!provider) return res.status(400).json({ error: `Unknown provider "${row.provider}"` });
-
-        const cfg = typeof row.provider_config === 'string'
-            ? JSON.parse(row.provider_config || '{}')
-            : (row.provider_config || {});
-
-        const started = Date.now();
-        const items = await provider(cfg, row);
-        const elapsed = Date.now() - started;
-
-        // A successful manual test clears a stale error banner.
-        await pool.execute('UPDATE game_patch_watchers SET last_error = NULL WHERE id = ?', [id]);
-
-        res.json({
-            success: true,
-            elapsed_ms: elapsed,
-            count: items.length,
-            items: items.slice(0, 5).map(i => ({
-                title: i.title, url: i.url, posted_at: i.posted_at,
-                description: (i.description || '').slice(0, 200),
-            })),
-        });
-    } catch (error) {
-        logger.error('[API GameNews TEST] Error:', { error: error.message });
-        // Persist it so the row's health badge matches what the test just showed.
-        await pool.execute(
-            'UPDATE game_patch_watchers SET last_error = ? WHERE id = ? AND guild_id = ?',
-            [String(error.message).slice(0, 500), req.params.id, req.params.guildId]
-        ).catch(() => {});
-        res.status(502).json({ error: `Source fetch failed: ${error.message}` });
     }
 });
 

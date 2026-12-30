@@ -181,8 +181,8 @@
     if (mvOff) mvOff.addEventListener('click', function () { manualVod(false); });
 
     var rotate = $('sbm-rotate');
-    if (rotate) rotate.addEventListener('click', function () {
-        if (!window.confirm('Make a new player link? The old one stops working, so OBS needs the new one (Studio updates it when it next connects).')) return;
+    if (rotate) rotate.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Make a new player link?', 'Make a new link', { text: 'The old one stops working, so OBS needs the new one. Studio updates it when it next connects.', keep: 'Keep this one', danger: true })) return;
         send('POST', '/stream/bot/api/music/overlay-key').then(function (r) {
             if (!r.ok) return notice(errorText(r, 'No new link was made.'), 'bad');
             $('sbm-overlay-url').value = r.data.url;
@@ -249,8 +249,8 @@
         if (spw && spwResult[spw]) { notice(spwResult[spw][0], spwResult[spw][1]); window.history.replaceState(null, '', window.location.pathname); }
     } catch (e) { /* old browser: no message */ }
     var spwOff = $('sbm-spweb-disconnect');
-    if (spwOff) spwOff.addEventListener('click', function () {
-        if (!window.confirm('Disconnect Spotify? The music stops picking up where you left off. (To remove CertiFried from your Spotify account too, use "Manage apps" in your Spotify account.)')) return;
+    if (spwOff) spwOff.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Disconnect Spotify?', 'Disconnect', { text: 'The music stops picking up where you left off. To remove CertiFried from your Spotify account too, use "Manage apps" in your Spotify account.', keep: 'Stay connected' })) return;
         spwOff.disabled = true;
         send('POST', '/stream/bot/api/music/spotify/web/disconnect').then(function (r) {
             spwOff.disabled = false;
@@ -290,6 +290,33 @@
             setTimeout(function () { window.location.reload(); }, 1200);
         });
     });
+    var newList = $('sbm-newlist-form');
+    if (newList) newList.addEventListener('submit', function (e) {
+        e.preventDefault();
+        send('POST', '/stream/bot/api/music/playlists/new', { name: $('sbm-newlist-name').value.trim() }).then(function (r) {
+            if (!r.ok) { setStatus($('sbm-import-status'), errorText(r, 'The playlist was not made.'), 'bad'); $('sbm-newlist-name').focus(); return; }
+            window.location.reload();
+        });
+    });
+    var older = $('sbm-hist-older');
+    if (older) older.addEventListener('click', function () {
+        var rows = $('sbm-hist-rows');
+        var labels = JSON.parse(rows.getAttribute('data-labels'));
+        older.disabled = true;
+        send('GET', '/stream/bot/api/music/history?before=' + encodeURIComponent(older.getAttribute('data-before'))).then(function (r) {
+            older.disabled = false;
+            if (!r.ok) { setStatus($('sbm-hist-status'), errorText(r, 'Older requests could not be loaded.'), 'bad'); return; }
+            var list = r.data.requests;
+            list.forEach(function (h) {
+                var why = h.reason && ['failed', 'skipped'].indexOf(h.status) >= 0 ? ' (' + h.reason + ')' : '';
+                rows.appendChild(el('tr', null, [el('td', { className: 'sb-wrap', text: h.title + (h.artist ? ' · ' + h.artist : '') }), el('td', { text: h.viewer }), el('td', { text: (labels[h.status] || h.status) + why }),
+                    el('td', null, [el('time', { text: new Date(h.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }), attrs: { datetime: h.createdAt } })])]));
+            });
+            if (list.length) older.setAttribute('data-before', list[list.length - 1].id);
+            older.hidden = list.length < 50;
+            setStatus($('sbm-hist-status'), older.hidden ? 'That is everything.' : '');
+        });
+    });
     Array.prototype.forEach.call(document.querySelectorAll('[data-play-playlist]'), function (b) {
         b.addEventListener('click', function () {
             send('POST', '/stream/bot/api/music/control', { action: 'playlist', id: b.getAttribute('data-play-playlist') }).then(function (r) {
@@ -299,8 +326,8 @@
         });
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-delete-playlist]'), function (b) {
-        b.addEventListener('click', function () {
-            if (!window.confirm('Delete the playlist ' + b.getAttribute('data-name') + '?')) return;
+        b.addEventListener('click', async function () {
+            if (!await CFDialog.ask('Delete the playlist ' + b.getAttribute('data-name') + '?', 'Delete the playlist')) return;
             send('DELETE', '/stream/bot/api/music/playlists/' + encodeURIComponent(b.getAttribute('data-delete-playlist'))).then(function (r) {
                 if (!r.ok) return notice(errorText(r, 'That did not work.'), 'bad');
                 window.location.reload();

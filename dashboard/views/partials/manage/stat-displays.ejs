@@ -8,6 +8,7 @@
 <% const vcList = typeof voiceChannels !== 'undefined' ? voiceChannels : []; %>
 <style>
     .sd-item { flex-wrap: wrap; }
+    .sd-item > .cf-list-main { flex: 1 1 0; min-width: min(100%, 14rem); }
     .sd-name { display: block; font-weight: 600; color: var(--cf-text); }
     .sd-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; color: var(--cf-text-3); font-size: var(--cf-text-xs); }
     .sd-meta code { overflow-wrap: anywhere; }
@@ -27,7 +28,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-tv"></i>
-                <span>Stat displays</span>
+                <h1><%= locals.pageTitle || 'Stat displays' %></h1>
             </div>
             <div class="page-section-subtitle">
                 Discord lets the bot rename a channel about twice every 10 minutes, so names lag a little behind.
@@ -52,6 +53,7 @@
                     const vc = vcList.find(v => v.id === sd.channel_id);
                     const label = sd.stat_type === 'role' ? 'Members with ' + (sd.role_name || (roleInfo ? roleInfo.name : 'a deleted role'))
                         : sd.stat_type === 'twitch_followers' ? 'Twitch followers of ' + (config.twitch_username || 'an unknown channel')
+                        : sd.stat_type === 'youtube_subscribers' ? 'YouTube subscribers of ' + (config.youtube_name || 'an unknown channel')
                         : ({ members: 'Total members', humans: 'Human members', bots: 'Bots', online: 'Online members', channels: 'Channel count', roles: 'Role count', boosts: 'Server boosts', time: 'Local time', date: 'Local date' })[sd.stat_type] || sd.stat_type.replace('_', ' ');
                 %>
                 <div class="cf-list-item sd-item">
@@ -61,6 +63,7 @@
                             <% if (vc) { %><span><i class="fas fa-volume-up" aria-hidden="true"></i> <%= vc.name %></span><% } else { %><span>Channel <code><%= sd.channel_id %></code></span><% } %>
                             <span class="cf-token"><%= sd.template %></span>
                         </span>
+                        <% if (sd.stat_type === 'youtube_subscribers' && typeof config.subscribers !== 'number') { %><p class="cf-row-desc">YouTube gives no number for this channel any more: its subscriber count is hidden, or the channel is gone. The name stays as it is.</p><% } %>
                     </div>
                     <div class="cf-list-actions">
                         <button type="button" class="btn btn-secondary btn-sm" onclick="toggleEditSd(<%= sd.id %>)" aria-controls="sd-edit-<%= sd.id %>" aria-expanded="false">Edit</button>
@@ -115,7 +118,7 @@
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="sd-type">What it shows</label>
-                    <p class="cf-row-desc">Time reads like 7:36pm and date like Sunday, Mar 22nd, in the server's timezone. A role count is the members who have one role; Twitch shows a channel's followers.</p>
+                    <p class="cf-row-desc">Time reads like 7:36pm and date like Sunday, Mar 22nd, in the server's timezone. A role count is the members who have one role; Twitch shows a channel's followers, YouTube its subscribers.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="sd-type" class="form-select">
@@ -133,6 +136,7 @@
                         </optgroup>
                         <optgroup label="Social">
                             <option value="twitch_followers">Twitch followers</option>
+                            <option value="youtube_subscribers">YouTube subscribers</option>
                         </optgroup>
                         <optgroup label="Date and time">
                             <option value="time">Local time</option>
@@ -165,6 +169,17 @@
                     </div>
                     <div class="cf-row-control">
                         <input type="text" id="sd-twitch-username" class="form-control" placeholder="Twitch username" maxlength="25" autocomplete="off" spellcheck="false">
+                    </div>
+                </div>
+            </div>
+            <div id="cfk-sd-youtube-row" hidden>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-sd-youtube">YouTube channel</label>
+                        <p class="cf-row-desc">YouTube only gives out the rounded number: from 1,000 subscribers it rounds down, so 12,345 reads 12,300. It is looked up once an hour.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="text" id="cfk-sd-youtube" class="form-control" placeholder="Link or @handle" maxlength="200" autocomplete="off" spellcheck="false">
                     </div>
                 </div>
             </div>
@@ -202,19 +217,21 @@
     var roleSelect = document.getElementById('sd-role');
     var twitchRow = document.getElementById('sd-twitch-row');
     var twitchInput = document.getElementById('sd-twitch-username');
+    var youtubeRow = document.getElementById('cfk-sd-youtube-row');
+    var youtubeInput = document.getElementById('cfk-sd-youtube');
     var preview = document.getElementById('sd-preview');
 
     var defaults = {
         members: 'Members: {value}', humans: 'Humans: {value}', bots: 'Bots: {value}',
         online: 'Online: {value}', channels: 'Channels: {value}', roles: 'Roles: {value}',
         boosts: 'Boosts: {value}', time: '🕐 | {value}', date: '📅 | {value}',
-        role: '{value} Members', twitch_followers: 'Followers: {value}'
+        role: '{value} Members', twitch_followers: 'Followers: {value}', youtube_subscribers: 'Subscribers: {value}'
     };
 
     var sampleValues = {
         members: '142', humans: '128', bots: '14', online: '47', channels: '32',
         roles: '18', boosts: '6', time: '7:36pm', date: 'Sunday, Mar 22nd', role: '23',
-        twitch_followers: '12,345'
+        twitch_followers: '12,345', youtube_subscribers: '12,300'
     };
 
     function updatePreview() {
@@ -226,6 +243,7 @@
     function updateConditionalRows() {
         roleRow.hidden = typeSelect.value !== 'role';
         twitchRow.hidden = typeSelect.value !== 'twitch_followers';
+        youtubeRow.hidden = typeSelect.value !== 'youtube_subscribers';
     }
 
     typeSelect.addEventListener('change', function() {
@@ -255,11 +273,13 @@
         if (!template || !template.includes('{value}')) { errorDiv.textContent = 'The channel name must include {value}.'; errorDiv.hidden = false; return; }
         if (statType === 'role' && !roleSelect.value) { errorDiv.textContent = 'Choose a role to count.'; errorDiv.hidden = false; return; }
         if (statType === 'twitch_followers' && !/^[A-Za-z0-9_]{3,25}$/.test(twitchInput.value.trim())) { errorDiv.textContent = 'Enter a Twitch username: 3 to 25 letters, numbers or underscores.'; errorDiv.hidden = false; return; }
+        if (statType === 'youtube_subscribers' && !youtubeInput.value.trim()) { errorDiv.textContent = 'Paste a link to the YouTube channel, or its @handle.'; errorDiv.hidden = false; return; }
         if (template.length > 100) { errorDiv.textContent = 'Channel names can be at most 100 characters.'; errorDiv.hidden = false; return; }
 
         var body = { channel_id: channelId, stat_type: statType, template: template };
         if (statType === 'role') body.role_id = roleSelect.value;
         if (statType === 'twitch_followers') body.twitch_username = twitchInput.value.trim();
+        if (statType === 'youtube_subscribers') body.youtube_channel = youtubeInput.value.trim();
 
         addBtn.disabled = true;
         addBtn.querySelector('span').textContent = 'Adding...';
@@ -298,8 +318,8 @@
     // Remove (the channel itself is left alone; only the renaming stops).
     var listStatus = document.getElementById('cfk-sd-list-status');
     document.querySelectorAll('.sd-remove-btn').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-            if (!confirm('Stop renaming this channel? The channel itself is not deleted.')) return;
+        btn.addEventListener('click', async function() {
+            if (!await CFDialog.ask('Stop renaming this channel?', 'Stop renaming it', { text: 'The channel itself is not deleted.', keep: 'Go on' })) return;
             btn.disabled = true;
             fetch('/api/guilds/' + guildId + '/core/stat-displays/' + btn.getAttribute('data-id'), { method: 'DELETE', credentials: 'same-origin' })
             .then(function(r) {

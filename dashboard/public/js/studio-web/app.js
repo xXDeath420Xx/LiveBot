@@ -143,7 +143,7 @@ let overlays = [];
 const siteHost = (() => { try { return new URL(data.site).hostname; } catch { return location.hostname; } })();
 async function loadOverlays() {
     if (!engine || engine.status !== 'connected') return overlays;
-    const r = await engine.request('overlays.list', {}, 10000);
+    const r = await engine.request('overlays.list', { others: true }, 10000);
     overlays = cleanOverlays(r?.overlays, { origin: location.origin, siteHost });
     return overlays;
 }
@@ -154,17 +154,20 @@ async function resolveOverlay(id) {
 async function renderOverlays() {
     const list = $('sw-ov-list');
     try { await loadOverlays(); } catch (e) { line($('sw-ov-status'), `Could not list your overlays (${e?.code || 'error'}).`, 'bad'); return; }
-    if (!overlays.length) {
-        list.replaceChildren(Object.assign(document.createElement('div'), { className: 'cf-state cf-state--compact', innerHTML: '<p class="cf-state-title">No overlays yet. Make one on the Overlays page.</p>' }));
-        return;
-    }
-    list.replaceChildren(...overlays.map((o) => {
+    const none = overlays.some((o) => o.type !== 'mediashare') ? []
+        : [Object.assign(document.createElement('div'), { className: 'cf-state cf-state--compact', innerHTML: '<p class="cf-state-title">No overlays yet. Make one on the Overlays page.</p>' })];
+    list.replaceChildren(...none, ...overlays.map((o) => {
         const row = document.createElement('div'); row.className = 'cf-row';
         const text = document.createElement('div'); text.className = 'cf-row-text';
         const lab = document.createElement('span'); lab.className = 'cf-row-label'; lab.textContent = o.name ? `${o.label}: ${o.name}` : o.label;
-        const url = document.createElement('code'); url.className = 'sw-ov-url'; url.textContent = o.url.replace(/sbo_[A-Za-z0-9_-]{32}$/, 'sbo_...');
+        const url = document.createElement('code'); url.className = 'sw-ov-url'; url.textContent = o.url.replace(/(sb[os]_)[A-Za-z0-9_-]{32}$/, '$1...');
         url.title = 'The full address is copied by Copy address';
         text.append(lab, url);
+        if (o.notes.length) {
+            const about = document.createElement('p'); about.className = 'cf-row-desc'; about.textContent = `${o.notes.join(' ')} `;
+            if (o.type === 'mediashare') about.append(Object.assign(document.createElement('a'), { href: '/stream/bot/community/media', textContent: 'Media share settings' }));
+            text.append(about);
+        }
         const ctl = document.createElement('div'); ctl.className = 'cf-row-control';
         const inl = document.createElement('div'); inl.className = 'cf-inline';
         const add = document.createElement('button'); add.type = 'button'; add.className = 'btn btn-primary btn-sm'; add.textContent = 'Add to OBS'; add.disabled = !obs.connected;
@@ -184,7 +187,7 @@ async function addToObs(o, btn) {
         const items = ((await obs.call('GetSceneItemList', { sceneName: scene })).sceneItems || []).map((s) => s.sourceName);
         const plan = planOverlay({ currentScene: scene, sources: { [scene]: items } }, o, await browserInputs(obs));
         if (plan.action === 'there') { line($('sw-ov-status'), plan.text, 'ok'); return; }
-        if (!confirm(`${plan.text}\n\nGo ahead?`)) return;
+        if (!await CFDialog.ask('Add this to OBS?', 'Add it', [plan.text, ...o.notes].join(' '))) return;
         const r = await addOverlay(obs, o);
         line($('sw-ov-status'), `${r.sourceName} is in ${r.scene}.`, 'ok');
         addActivity({ title: `Added ${r.sourceName} to OBS`, detail: r.scene, ok: true });
@@ -193,7 +196,7 @@ async function addToObs(o, btn) {
     } finally { btn.disabled = !obs.connected; }
 }
 async function copyText(text, done) {
-    try { await navigator.clipboard.writeText(text); line($('sw-ov-status'), done, 'ok'); } catch { prompt('Copy this address:', text); }
+    try { await navigator.clipboard.writeText(text); line($('sw-ov-status'), done, 'ok'); } catch { line($('sw-ov-status'), 'Your browser did not allow the copy. The overlay\'s own page shows the address.', 'bad'); }
 }
 $('sw-ov-refresh').addEventListener('click', renderOverlays);
 document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
@@ -291,7 +294,7 @@ $('sw-cf-on').addEventListener('click', async () => {
 $('sw-cf-off').addEventListener('click', async () => {
     const d = device();
     if (!d) return;
-    if (!confirm('Turn off Studio Web in this browser? Its key is revoked; you can turn it on again at any time.')) return;
+    if (!await CFDialog.ask('Turn off Studio Web in this browser?', 'Turn it off', { text: 'Its key is revoked. You can turn it on again at any time.', keep: 'Leave it on', danger: true })) return;
     engine?.stop();
     engine = null;
     try { if (d.deviceId) await fetch(`/stream/bot/api/devices/${encodeURIComponent(d.deviceId)}/revoke`, { method: 'POST', credentials: 'same-origin' }); } catch { /* revoke it on Devices */ }

@@ -6,7 +6,9 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { PermissionFlagsBits } from 'discord.js';
 import socketService from '../../../services/SocketService.js';
+import { MAX_MINUTES, getSettings as getDeletedPings, saveSettings as saveDeletedPings } from '../../../../core/deleted-pings.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -156,9 +158,11 @@ router.put('/config', async (req, res) => {
  * Ignore lists (logging_config.ignored_channels / ignored_roles / ignore_bots, migration 420), applied by
  * core/log-manager.js isLogSubjectIgnored to message, reaction, poll, pin, voice, member-update and
  * command-usage logs. Moderation and server logs are never hidden by them.
+ * With them two switches: "Also log counter channels" (log_counter_channels, migration 785; core/counter-channels.js) and "Also log
+ * temporary voice channels" (log_voice_rooms, migration 788; core/log-manager.js isRoomNoise).
  *
- * GET /api/guilds/:guildId/logging/ignores  → { channels: [id], roles: [id], ignoreBots: bool }
- * PUT /api/guilds/:guildId/logging/ignores  { channels, roles, ignoreBots } → the saved values
+ * GET /api/guilds/:guildId/logging/ignores  → { channels: [id], roles: [id], ignoreBots: bool, counterChannels: bool, voiceRooms: bool }
+ * PUT /api/guilds/:guildId/logging/ignores  { channels, roles, ignoreBots, counterChannels, voiceRooms } → the saved values
  */
 const MAX_IGNORED_CHANNELS = 200;
 const MAX_IGNORED_ROLES = 100;
@@ -185,13 +189,14 @@ function parseIdArray(raw) {
 router.get('/ignores', async (req, res) => {
     try {
         const { guildId } = req.params;
-        const [rows] = await pool.execute(
-            'SELECT ignored_channels, ignored_roles, ignore_bots FROM logging_config WHERE guild_id = ?', [guildId]);
+        const [rows] = await pool.execute('SELECT * FROM logging_config WHERE guild_id = ?', [guildId]);
         const row = rows[0] || {};
         res.json({
             channels: parseIdArray(row.ignored_channels),
             roles: parseIdArray(row.ignored_roles),
             ignoreBots: !!row.ignore_bots,
+            counterChannels: !!row.log_counter_channels,
+            voiceRooms: !!row.log_voice_rooms,
         });
     } catch (error) {
         logger.error('[API Logging Ignores GET] Error:', error);
@@ -214,7 +219,8 @@ router.put('/ignores', async (req, res) => {
         if (badChannel) return res.status(400).json({ error: `Channel ${badChannel} is not in this server.` });
         const badRole = roles.find(id => !guild.roles.cache.has(id) || id === guild.id);
         if (badRole) return res.status(400).json({ error: `Role ${badRole} is not in this server.` });
-        const ignoreBots = body.ignoreBots === true || body.ignoreBots === 'true' || body.ignoreBots === 1 || body.ignoreBots === '1' || body.ignoreBots === 'on';
+        const isOn = (v) => v === true || v === 'true' || v === 1 || v === '1' || v === 'on';
+        const ignoreBots = isOn(body.ignoreBots);
 
         await pool.execute(`
             INSERT INTO logging_config (guild_id, ignored_channels, ignored_roles, ignore_bots)
@@ -224,11 +230,50 @@ router.put('/ignores', async (req, res) => {
                 ignored_roles = VALUES(ignored_roles),
                 ignore_bots = VALUES(ignore_bots)
         `, [guildId, JSON.stringify(channels), JSON.stringify(roles), ignoreBots ? 1 : 0]);
+        // A page that was open before a switch existed does not send it: then it stays as it is.
+        const given = (v) => (v === undefined ? undefined : isOn(v));
+        const [counterChannels, voiceRooms] = [given(body.counterChannels), given(body.voiceRooms)];
+        if (counterChannels !== undefined) await pool.execute('UPDATE logging_config SET log_counter_channels = ? WHERE guild_id = ?', [counterChannels ? 1 : 0, guildId]);
+        if (voiceRooms !== undefined) await pool.execute('UPDATE logging_config SET log_voice_rooms = ? WHERE guild_id = ?', [voiceRooms ? 1 : 0, guildId]);
 
-        res.json({ channels, roles, ignoreBots });
+        res.json({ channels, roles, ignoreBots, counterChannels, voiceRooms });
     } catch (error) {
         logger.error('[API Logging Ignores PUT] Error:', error);
         res.status(500).json({ error: 'Could not save the ignore lists.' });
+    }
+});
+
+/**
+ * "Who pinged me?" (core/deleted-pings.js).
+ * GET /api/guilds/:guildId/logging/deleted-pings  → { enabled, minutes, showText, roleId, canTell }  canTell: the bot has View
+ *     Audit Log, without which it cannot tell a moderator's delete from the author's and says nothing
+ * PUT /api/guilds/:guildId/logging/deleted-pings  { enabled, minutes, showText, roleId } → the saved values
+ */
+const canTell = (guild) => !!guild?.members?.me?.permissions?.has?.(PermissionFlagsBits.ViewAuditLog);
+
+router.get('/deleted-pings', async (req, res) => {
+    try {
+        res.json({ ...await getDeletedPings(req.params.guildId), canTell: canTell(liveGuild(req.params.guildId)) });
+    } catch (error) {
+        logger.error('[API Logging Deleted pings GET] Error:', error);
+        res.status(500).json({ error: 'Could not load this setting.' });
+    }
+});
+
+router.put('/deleted-pings', async (req, res) => {
+    try {
+        const { guildId } = req.params;
+        const guild = liveGuild(guildId);
+        if (!guild) return res.status(503).json({ error: 'The bot cannot see this server right now. Try again in a minute.' });
+        const { enabled, minutes, showText, roleId } = req.body || {};
+        const n = Number(minutes);
+        if (!Number.isInteger(n) || n < 1 || n > MAX_MINUTES) return res.status(400).json({ error: `Enter a whole number of minutes from 1 to ${MAX_MINUTES}.` });
+        if (roleId && !guild.roles.cache.has(String(roleId))) return res.status(400).json({ error: 'That role is not in this server any more.' });
+        const saved = await saveDeletedPings(guildId, { enabled: enabled === true, minutes: n, showText: showText === true, roleId: roleId || null }, req.user?.id);
+        res.json({ ...saved, canTell: canTell(guild) });
+    } catch (error) {
+        logger.error('[API Logging Deleted pings PUT] Error:', error);
+        res.status(500).json({ error: 'Could not save this setting.' });
     }
 });
 

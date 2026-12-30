@@ -3,7 +3,7 @@
  *
  * sendLogEmbed is called with the dashboard's category keys (memberJoin, voiceUpdate, ban …). One-off setup scripts
  * wrote Discord's event names instead (guildMemberAdd, voiceStateUpdate, guildBanAdd …), so a server whose list
- * holds only those names never gets member, voice, ban or AutoMod logs: Server 5 had 8 of its 18 that
+ * holds only those names never gets member, voice, ban or AutoMod logs: Maple Hollow had 8 of its 18 that
  * way since 2026-10-29, and its member, voice and moderation log channels stayed empty. The dashboard shows
  * these as unticked boxes because it only knows the category keys.
  *

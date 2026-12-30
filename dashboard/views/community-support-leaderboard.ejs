@@ -12,7 +12,7 @@
     const _entries = (typeof entriesByUser !== 'undefined' && entriesByUser) ? entriesByUser : {};
     const _scoring = (typeof scoring !== 'undefined' && scoring) ? scoring : null;
     const _monthLabel = (m) => { const [y, mo] = String(m).split('-'); const d = new Date(Date.UTC(parseInt(y, 10), parseInt(mo, 10) - 1, 1)); return isNaN(d) ? m : d.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }); };
-    const _title = _guild ? _guild.name + ' supporters · CertiFried' : 'Supporters not found · CertiFried';
+    const _title = _guild ? _guild.name + ' supporters' : 'Supporters not found';
 %>
 <%- include('partials/site-head', { title: _title, description: _guild ? 'Monthly raid and support leaderboard for the ' + _guild.name + ' Discord server.' : 'Community supporters leaderboard.', path: _guild ? '/supporters/' + _guild.id : null, noindex: !_guild }) %>
     <style>
@@ -158,7 +158,7 @@
                                             <tbody>
                                                 <% list.forEach(function (e) { %>
                                                 <tr>
-                                                    <td><%= new Date(e.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) %></td>
+                                                    <td><%- cfTime(e.date, { day: true }) %></td>
                                                     <td><%= e.type === 'raid' ? 'Raid' : 'Support' %></td>
                                                     <td><a href="<%= e.twitchLink %>" target="_blank" rel="noopener"><%= e.target %></a></td>
                                                     <td class="hide-sm"><%= e.isAffiliate ? 'Affiliate' : 'Non-affiliate' %></td>
@@ -292,7 +292,7 @@
             } catch (e) { showStatus('Network error', 'error'); }
             b.disabled = false;
         } else if (act === 'delete') {
-            if (!confirm('Delete this entry? This cannot be undone.')) return;
+            if (!await CFDialog.ask('Delete this entry?', 'Delete the entry', 'It cannot be brought back.')) return;
             b.disabled = true;
             try {
                 var d = await call('/api/guilds/' + GUILD_ID + '/community-support/entries/' + encodeURIComponent(id), 'DELETE');
@@ -314,10 +314,12 @@
         if (!newUsername) { showStatus('Enter the streamer username', 'error'); return; }
         if (!Number.isFinite(points) || points < 0) { showStatus('Points must be 0 or more', 'error'); return; }
         var save = document.getElementById('edit-save');
+        var which = newUsername.toLowerCase() === originalUsername.toLowerCase() ? 'one' : await CFDialog.choose('Rename every entry for "' + originalUsername + '"?',
+            [['one', 'Only this entry'], ['all', 'Rename all of them']], 'The new name is "' + newUsername + '". The bot edits its messages in Discord too.');
+        if (!which) return;
         save.disabled = true;
         try {
-            if (newUsername.toLowerCase() !== originalUsername.toLowerCase() &&
-                confirm('Rename every entry for "' + originalUsername + '" to "' + newUsername + '"? The bot also edits its Discord messages.\n\nOK renames all of them. Cancel changes only this entry.')) {
+            if (which === 'all') {
                 showStatus('Renaming entries and editing Discord messages…');
                 var rn = await call('/supporters/' + GUILD_ID + '/rename-streamer', 'POST', {
                     old_username: originalUsername, new_username: newUsername,

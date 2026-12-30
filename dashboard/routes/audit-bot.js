@@ -1,6 +1,6 @@
 /**
  * Dashboard page for an auxiliary bot's server — today the audit bot (events/globalBanReportWatcher.js)
- * in Twitch Moderators Community. That bot runs exactly two features, so this page shows exactly two:
+ * in one server. That bot runs exactly two features, so this page shows exactly two:
  *
  *   1. Ban report watcher: which channels it reads and whose reports it acts on
  *      (audit_watch_channels / audit_watch_roles, migration 414).
@@ -14,24 +14,24 @@
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import configCache from '../../utils/configCache.js';
+import { rowName } from '../../core/hidden-channels.js';
+import { pickerChannels } from '../services/channel-picker.js';
+import { refreshGuild } from '../services/guild-refresh.js';
+import { saveSpamSettings, SPAM_ACTIONS } from '../../core/adaptive-spam-settings.js';
 
 export const BAN_CATEGORIES = ['phishing', 'scam', 'spam', 'raid', 'harassment', 'selfbot', 'mass_dm', 'impersonation', 'other'];
 const CATEGORY_LABELS = {
     auto: 'Work it out from the report', phishing: 'Phishing', scam: 'Scam', spam: 'Spam', raid: 'Raid',
     harassment: 'Harassment', selfbot: 'Self-bot', mass_dm: 'Mass DM', impersonation: 'Impersonation', other: 'Other',
 };
-// Adaptive spam actions, the same as the Raid lockdown page and /protection spam config (H-716).
-const ACTIONS = ['alert', 'mute', 'kick', 'ban', 'delete+warn'];
 const MAX_CHANNELS = 25;
 const MAX_ROLES = 25;
 const TEXTISH = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
-function textChannels(guild) {
-    return [...guild.channels.cache.values()]
-        .filter(c => TEXTISH.has(c.type))
-        .sort((a, b) => (a.parent?.rawPosition ?? -1) - (b.parent?.rawPosition ?? -1) || a.rawPosition - b.rawPosition)
-        .map(c => ({ id: c.id, name: c.name, parent: c.parent?.name || null }));
+async function textChannels(guild) {
+    return (await pickerChannels(guild, c => TEXTISH.has(c.type),
+        (a, b) => (a.parent?.rawPosition ?? -1) - (b.parent?.rawPosition ?? -1) || a.rawPosition - b.rawPosition))
+        .map(c => ({ id: c.id, name: c.name, parent: rowName(c.parent) }));
 }
 
 function assignableRoles(guild) {
@@ -49,22 +49,32 @@ function channelAccess(guild, channelId) {
     const p = me ? ch.permissionsFor(me) : null;
     return {
         exists: true,
-        name: ch.name,
+        name: rowName(ch),
         view: !!p?.has(PermissionFlagsBits.ViewChannel),
         history: !!p?.has(PermissionFlagsBits.ReadMessageHistory),
         react: !!p?.has(PermissionFlagsBits.AddReactions),
     };
 }
 
-const toInt = (v, min, max, dflt) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dflt; };
-const toNum = (v, min, max, dflt) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n * 10) / 10)) : dflt; };
+
+/**
+ * The auxiliary bot a super-admin's request is about, or null: { bot, ownPage }. In a server only that bot is in, every request; in a server
+ * one of the regular bots (`regular`) is in as well, its own page /manage/<id>/<page> and nothing else.
+ */
+export function auxBotFor(botManager, guildId, url, regular) {
+    const bot = botManager?.getAuxiliaryForGuild?.(guildId) || null;
+    if (!bot) return null;
+    const path = String(url || '').split('?')[0].replace(/\/+$/, '');
+    const own = `/manage/${guildId}/${bot.page}`;
+    const ownPage = path === own || path.startsWith(`${own}/`);
+    return regular && !ownPage ? null : { bot, ownPage };
+}
 
 export async function renderAuditBotPage(req, res) {
     const guild = req.guildObject;
     const guildId = guild.id;
     try {
-        await Promise.all([guild.roles.fetch(), guild.channels.fetch()]).catch(err =>
-            logger.warn('[AuditBotPage] role/channel refresh failed, using cache', { guildId, error: err.message }));
+        await refreshGuild(guild);
 
         const [[watchChannels], [watchRoles], [spamRows], [recent], [[totals]]] = await Promise.all([
             pool.query('SELECT channel_id, category, label, enabled, updated_by, updated_at FROM audit_watch_channels WHERE guild_id = ? ORDER BY created_at', [guildId]),
@@ -85,8 +95,8 @@ export async function renderAuditBotPage(req, res) {
             user: req.user || null,
             guild: { id: guildId, name: guild.name, icon: guild.iconURL({ size: 64 }), memberCount: guild.memberCount },
             bot: { label: req.auxBot.label, tag: req.auxBot.client.user?.tag, avatar: req.auxBot.client.user?.displayAvatarURL({ size: 64 }) },
-            status: global.auditWatcherStatus || {},
-            channels: textChannels(guild),
+            status: req.auxBot.status || global.auditWatcherStatus || {},   // from the bot process, over the bridge
+            channels: await textChannels(guild),
             roles,
             watchChannels: watchChannels.map(w => ({ ...w, access: channelAccess(guild, w.channel_id) })),
             watchRoles: watchRoles.map(r => r.role_id),
@@ -112,6 +122,9 @@ function requireAuxSuperAdmin(req, res, next) {
 }
 
 export function registerAuditBotRoutes(app, { checkAuth, checkGuildAdmin }) {
+    // Its own page (/super-admin/audit-bot leads here). For everybody else the address does not exist.
+    app.get('/manage/:guildId/audit-bot', checkAuth, checkGuildAdmin, (req, res, next) => (req.auxBot && req.isSuperAdmin ? renderAuditBotPage(req, res) : next()));
+
     // Save the report watcher: the full list of watched channels and authorised roles.
     app.post('/manage/:guildId/audit-bot/watcher', checkAuth, checkGuildAdmin, requireAuxSuperAdmin, async (req, res) => {
         const guild = req.guildObject;
@@ -173,39 +186,15 @@ export function registerAuditBotRoutes(app, { checkAuth, checkGuildAdmin }) {
         const guild = req.guildObject;
         const guildId = guild.id;
         const b = req.body || {};
-        const action = ACTIONS.includes(b.action) ? b.action : null;
-        if (!action) return res.status(400).json({ error: 'Unknown action.' });
+        if (!SPAM_ACTIONS.includes(b.action)) return res.status(400).json({ error: 'Unknown action.' });
         let alertChannel = b.alert_channel_id ? String(b.alert_channel_id) : null;
         if (alertChannel && !TEXTISH.has(guild.channels.cache.get(alertChannel)?.type)) return res.status(400).json({ error: 'Alert channel is not a text channel in this server.' });
         const exempt = [...new Set((Array.isArray(b.exempt_channels) ? b.exempt_channels : []).map(String))];
         if (exempt.some(id => !guild.channels.cache.has(id))) return res.status(400).json({ error: 'An exempt channel is not in this server.' });
 
-        const v = {
-            enabled: b.enabled ? 1 : 0,
-            cross_channel_threshold: toInt(b.cross_channel_threshold, 2, 10, 3),
-            cross_channel_timeframe_minutes: toInt(b.cross_channel_timeframe_minutes, 1, 30, 5),
-            deviation_multiplier: toNum(b.deviation_multiplier, 1.5, 5, 2),
-            new_account_multiplier_7d: toNum(b.new_account_multiplier_7d, 1, 3, 1.5),
-            new_account_multiplier_24h: toNum(b.new_account_multiplier_24h, 1, 5, 2),
-            action,
-            alert_channel_id: alertChannel,
-            exempt_channels: JSON.stringify(exempt),
-        };
         try {
-            // decisive_channel_count / action_threshold / near_duplicate_matching are not on this page
-            // (nor on Raid lockdown); an existing row keeps them, a new row gets the column defaults.
-            await pool.query(
-                `INSERT INTO adaptive_spam_config (guild_id, enabled, cross_channel_threshold, cross_channel_timeframe_minutes,
-                     deviation_multiplier, new_account_multiplier_7d, new_account_multiplier_24h, action, alert_channel_id, exempt_channels)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), cross_channel_threshold = VALUES(cross_channel_threshold),
-                     cross_channel_timeframe_minutes = VALUES(cross_channel_timeframe_minutes), deviation_multiplier = VALUES(deviation_multiplier),
-                     new_account_multiplier_7d = VALUES(new_account_multiplier_7d), new_account_multiplier_24h = VALUES(new_account_multiplier_24h),
-                     action = VALUES(action), alert_channel_id = VALUES(alert_channel_id), exempt_channels = VALUES(exempt_channels)`,
-                [guildId, v.enabled, v.cross_channel_threshold, v.cross_channel_timeframe_minutes, v.deviation_multiplier,
-                 v.new_account_multiplier_7d, v.new_account_multiplier_24h, v.action, v.alert_channel_id, v.exempt_channels]
-            );
-            configCache.invalidate('adaptive_spam_config', guildId);
+            // Limits, defaults and the write: core/adaptive-spam-settings.js. Changed copies are on the Raid lockdown page only.
+            const v = await saveSpamSettings(guildId, { ...b, enabled: !!b.enabled, near_duplicate_matching: undefined, alert_channel_id: alertChannel, exempt_channels: exempt });
             logger.info('[AuditBotPage] adaptive spam saved', { guildId, by: req.user.id, ...v });
             res.json({ ok: true, saved: v });
         } catch (error) {

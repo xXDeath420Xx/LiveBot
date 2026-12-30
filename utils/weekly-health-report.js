@@ -160,6 +160,10 @@ export function buildEmbed(r, { now = new Date() } = {}) {
     };
     const unavailable = (s) => `unavailable: ${truncate(s.error, 120)}`;
 
+    // what only the owner can repair (core/pc-helpers-logic.js); nothing to do: no field
+    if (r.attention?.error) add('Needs attention', unavailable(r.attention));
+    else if (r.attention?.lines?.length) { bump('warn'); add('Needs attention', r.attention.lines); }
+
     // slow queries
     if (r.slow?.error) add('Slow queries (MariaDB, 7 d)', unavailable(r.slow));
     else {
@@ -167,6 +171,13 @@ export function buildEmbed(r, { now = new Date() } = {}) {
         const lines = top.map((q, i) => `${i + 1}. ${q.count}× ${q.totalTime.toFixed(1)} s (max ${q.maxTime.toFixed(2)} s) \`${truncate(q.digest.replace(/`/g, ''), 62)}\``);
         const dumps = r.slow?.dumps ? ` (+${r.slow.dumps} backup-dump reads, not listed)` : '';
         add(`Slow queries (MariaDB, 7 d): ${r.slow?.entries ?? 0} logged${dumps}`, lines.length ? lines : 'none over 1 s');
+    }
+
+    // our own pages (core/page-times.js)
+    if (r.pages?.error) add('Slow pages (7 d)', unavailable(r.pages));
+    else if (r.pages) {
+        const lines = r.pages.worst.map((p) => `${truncate(p.route, 70)}: ${p.very || p.slow}× over ${p.very ? 3 : 1} s of ${p.requests}, longest ${(p.max / 1000).toFixed(1)} s`);
+        add(`Slow pages (7 d): ${r.pages.very} of ${r.pages.requests} answers over 3 s`, lines.length ? lines : 'none over 1 s');
     }
 
     // disk

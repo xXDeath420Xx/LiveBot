@@ -1,7 +1,7 @@
 <%#
   GET /stream/bot/community/media (dashboard/routes/stream-bot-community.js). Locals: ready, running, media (mediaWithDefaults) | null,
   tts (ttsWithDefaults) | null, approval, voices [{ value, label }], builtIn (masked words built in), limits, pageUrl, status
-  { pages, previews, gate } | null, musicRunning, queue, history, commands, ttsCommands, currency.
+  { pages, previews, gate } | null, vod { ok, text } (media.js vodNotice), queue, history, commands, ttsCommands, currency.
   Saves, the queue buttons, Copy, New address and Test run in /js/stream-bot-community.js.
 %>
 <%- include('_head', { pageTitle: 'Media and speech', active: 'community', sbPage: 'community-media' }) %>
@@ -12,7 +12,6 @@
   const _js = (v) => JSON.stringify(v ?? null).replace(/</g, '\\u003c');
   const _len = (ms) => { if (!ms) return ''; const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
   const _status = { pending: 'Waiting for approval', queued: 'In the song queue', playing: 'Playing', played: 'Played', skipped: 'Skipped', denied: 'Denied', removed: 'Removed', failed: 'Could not play' };
-  const _gate = status && status.gate;
   const m = media || { open: false, approval: 'all', maxSeconds: 180, maxPerUser: 2, maxQueue: 20, cost: 0, showCard: true };
   const t = tts || { voice: 'ryan', mask: true, words: [], maxChars: 200, volume: 80 };
 %>
@@ -34,13 +33,13 @@
 
 <section class="cf-section" aria-labelledby="sbc-page-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbc-page-title">The OBS source</h2>
-        <p class="cf-section-desc">In OBS, add a Browser source called CertiFried Media Share with this address, 1920 by 1080, and tick <strong>Control audio via OBS</strong>. It plays the speech; videos on it are muted.</p></div></header>
+        <p class="cf-section-desc">In OBS, add a Browser source called CertiFried Media Share with this address, 1920 by 1080, and tick <strong>Control audio via OBS</strong>. Or let <a href="/studio/web">Studio Web</a> add it with one click, while you are not live. It plays the speech; videos on it are muted.</p></div></header>
     <div class="cf-rows">
         <% if (pageUrl) { %>
         <div class="cf-row cf-row--stack">
             <div class="cf-row-text"><label class="cf-row-label" for="sbc-page-url">Address</label><p class="cf-row-desc">Anyone with it can see the page, so keep it private. A new address stops the old one at once.</p></div>
             <div class="cf-row-control cf-input-group">
-                <input type="text" id="sbc-page-url" readonly value="<%= pageUrl %>" class="sbc-url">
+                <input type="password" id="sbc-page-url" readonly value="<%= pageUrl %>" class="sbc-url" data-secret>
                 <button type="button" class="btn btn-secondary btn-sm" id="sbc-page-copy">Copy</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="sbc-page-new">New address</button>
             </div>
@@ -55,7 +54,7 @@
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbc-media-title">Media share</h2>
         <p class="cf-section-desc">Videos carry music, so their sound never plays on the Media Share source. An approved video joins your song request queue: its sound plays through the CertiFried Music source, which is kept off your Twitch VOD, and it only plays while that protection is on. The Media Share source shows the video, muted, in step with it.</p></div></header>
     <div class="cf-rows">
-        <div class="cf-notice <%= _gate && _gate.vodSafe ? 'is-ok' : 'is-warn' %>"><div class="cf-notice-body"><%= !musicRunning ? 'Song requests are not running, so videos cannot play yet.' : _gate && _gate.vodSafe ? 'VOD protection is on: videos can play.' : `VOD protection is off, so videos wait: ${(_gate && _gate.reason) || 'open CertiFried Studio and turn on song requests on the Music page.'}` %> Clips, Kick VODs and your own recordings can still contain the sound. See the <a href="/stream/bot/music">Music</a> page.</div></div>
+        <div class="cf-notice <%= vod.ok ? 'is-ok' : 'is-warn' %>"><div class="cf-notice-body"><%= vod.text %> See the <a href="/stream/bot/music">Music</a> page.</div></div>
         <div class="cf-notice is-bad" id="sbc-errors" role="alert" tabindex="-1" hidden><div class="cf-notice-body"><span class="cf-notice-title">Not saved</span><ul class="sb-msg-list" id="sbc-errors-list"></ul></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbc-media-open">Take requests</label><p class="cf-row-desc">Off: <code>!media</code> answers that media share is closed.</p></div><div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sbc-media-open"<%= _on(m.open) %>></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbc-media-approval">Approval</label></div>

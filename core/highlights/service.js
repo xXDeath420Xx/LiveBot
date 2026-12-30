@@ -216,7 +216,7 @@ export function createHighlightService({ store, sbStore, twitch = null, notify =
     async function createClip(profile, momentId) {
         const m = await store.momentById(profile.id, momentId);
         if (!m) throw Object.assign(new Error('That moment is gone. Reload the page.'), { status: 404 });
-        if (m.clipId) return { clipUrl: m.clipUrl, clipEditUrl: m.clipEditUrl, existing: true };
+        if (m.clipId) return { clipId: m.clipId, clipUrl: m.clipUrl, clipEditUrl: m.clipEditUrl, existing: true };
         const s = await store.streamById(m.streamRef);
         if (!s || s.profileId !== Number(profile.id)) throw Object.assign(new Error('That moment is gone. Reload the page.'), { status: 404 });
         if (s.platform !== 'twitch') throw Object.assign(new Error('Kick has no clip API. Use the timestamp link instead.'), { status: 400 });
@@ -226,7 +226,7 @@ export function createHighlightService({ store, sbStore, twitch = null, notify =
         try {
             const c = await twitch.clipFromVod(profile.id, { vodId: s.vodId, vodOffsetS: Math.max(CLIP_SECONDS, end), durationS: CLIP_SECONDS, title: `Highlight at ${clockTime(m.offsetS)}` });
             await store.setClip(profile.id, m.id, { clipId: c.id, clipUrl: c.url, clipEditUrl: c.editUrl });
-            return { clipUrl: c.url, clipEditUrl: c.editUrl, existing: false };
+            return { clipId: c.id, clipUrl: c.url, clipEditUrl: c.editUrl, existing: false };
         } catch (err) {
             const status = err?.status === 401 || err?.status === 403 ? 403 : err?.status === 404 ? 404 : err?.status && err.status < 500 ? 400 : 502;
             const msg = err?.code === 'missing_scope' || /scope/i.test(String(err?.message))

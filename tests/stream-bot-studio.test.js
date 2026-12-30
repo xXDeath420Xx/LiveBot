@@ -351,7 +351,7 @@ test('actions: every Phase 2 type validates; Phase 1 steps stay valid', async ()
         { type: 'obs.source', source: 'Camera', visible: 'hide' }, { type: 'obs.mute', input: 'Mic/Aux', state: 'mute' }, { type: 'obs.volume', input: 'Music', volume: 40 },
         { type: 'obs.filter', source: 'Camera', filter: 'Blur', state: 'enable' }, { type: 'obs.stream', state: 'stop' }, { type: 'obs.record', state: 'toggle_pause' },
         { type: 'obs.replay', state: 'start' }, { type: 'obs.virtualcam', state: 'start' }, { type: 'obs.screenshot' }, { type: 'obs.text', source: 'Title', text: 'Hi {user.name}' },
-        { type: 'obs.browser_url', source: 'Alerts', url: 'https://example.com/a' }, { type: 'obs.browser_url', source: 'Alerts', url: '{message}' },
+        { type: 'obs.browser_url', source: 'Alerts', url: 'https://example.com/a' }, { type: 'obs.browser_url', source: 'Alerts', url: 'https://example.com/?m={message}' },
         { type: 'obs.browser_refresh', source: 'Alerts' }, { type: 'obs.hotkey', name: 'OBSBasic.StartStreaming' },
         { type: 'sound.play', sound: 'airhorn', volume: 50, mode: 'queue' }, { type: 'sound.stop' },
     ]);
@@ -366,6 +366,7 @@ test('actions: every Phase 2 type validates; Phase 1 steps stay valid', async ()
     bad({ type: 'obs.volume', input: 'Mic', volume: 120 }, /0 to 100/);
     bad({ type: 'obs.filter', source: 'Camera' }, /filter name/);
     bad({ type: 'obs.browser_url', source: 'Alerts', url: 'javascript:alert(1)' }, /http/);
+    bad({ type: 'obs.browser_url', source: 'Alerts', url: '{message}' }, /write out the site/);
     bad({ type: 'obs.browser_refresh' }, /browser source/);
     bad({ type: 'obs.hotkey', name: 'bad<name>' }, /hotkey name/);
     // Phase 1 steps as saved before Phase 2.

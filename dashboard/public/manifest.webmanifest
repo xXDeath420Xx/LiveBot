@@ -1,9 +1,9 @@
 {
     "id": "/",
-    "name": "CertiFried",
+    "name": "CertiFried MultiTool",
     "short_name": "CertiFried",
     "description": "The CertiFried dashboard: your servers, stream bot, highlights and alerts.",
-    "start_url": "/dashboard?source=pwa",
+    "start_url": "/home?source=pwa",
     "scope": "/",
     "display": "standalone",
     "background_color": "#0e0f11",

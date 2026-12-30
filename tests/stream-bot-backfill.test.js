@@ -24,13 +24,13 @@ const OWNER = {
         { id: 20972, started_at: D('2026-11-05T22:56:59Z'), ended_at: D('2026-11-06T01:45:00Z'), duration_minutes: 168, peak_viewers: 2, avg_viewers: '1.07', primary_category_name: null, title_at_start: 'OOT FINALLY GOT A REMAKE!!!' },
     ],
     follows: [{ id: 114, user_id: '888914772', user_login: 'reuben712', user_name: 'Reuben712', change_type: 'add', followed_at: D('2026-11-17T00:56:49Z') }],
-    bits: [{ id: 8, user_id: '400713709', user_login: 'member38', bits: 30, usage_type: 'power_up', power_up_type: 'gigantify_an_emote', message_text: 'mamabe62Lurk', occurred_at: D('2026-11-06T01:34:55Z') }],
+    bits: [{ id: 8, user_id: '400713709', user_login: 'owlmother_x', bits: 30, usage_type: 'power_up', power_up_type: 'gigantify_an_emote', message_text: 'mamabe62Lurk', occurred_at: D('2026-11-06T01:34:55Z') }],
     raids: [
-        { id: 2057, direction: 'in', other_user_id: '412729734', other_user_login: 'member26', viewers: 21, occurred_at: D('2026-11-05T09:11:30Z') },
-        { id: 3259, direction: 'out', other_user_id: '412729734', other_user_login: 'member26', viewers: 3, occurred_at: D('2026-11-09T01:50:49Z') },
+        { id: 2057, direction: 'in', other_user_id: '412729734', other_user_login: 'fernhollow', viewers: 21, occurred_at: D('2026-11-05T09:11:30Z') },
+        { id: 3259, direction: 'out', other_user_id: '412729734', other_user_login: 'fernhollow', viewers: 3, occurred_at: D('2026-11-09T01:50:49Z') },
     ],
     redemptions: [
-        { id: 115, reward_id: '69aaa8ef', reward_title: 'Lizard', reward_cost: 500, redeemer_user_login: 'member69', redeemer_user_id: '555', redeemer_user_name: 'Ginger', user_input: null, status: 'unfulfilled', redeemed_at: D('2026-11-06T01:43:57Z'), redemption_id: 'd72aaeaf-5d38', reward_kind: 'custom' },
+        { id: 115, reward_id: '69aaa8ef', reward_title: 'Lizard', reward_cost: 500, redeemer_user_login: 'therealpinemarten', redeemer_user_id: '555', redeemer_user_name: 'Ginger', user_input: null, status: 'unfulfilled', redeemed_at: D('2026-11-06T01:43:57Z'), redemption_id: 'd72aaeaf-5d38', reward_kind: 'custom' },
         { id: 999, reward_id: null, reward_title: 'Highlight my message', reward_cost: 100, redeemer_user_login: 'someone', user_input: 'hi', status: 'fulfilled', redeemed_at: D('2026-11-06T01:44:00Z'), redemption_id: 'auto-1', reward_kind: 'automatic' },
     ],
     resubs: [],
@@ -70,15 +70,15 @@ test('Twitch history: one row per thing that happened, each type mapped like the
     assert.equal(+f.occurredAt, +D('2026-11-17T00:56:49Z'), 'the time Twitch reports for the follow');
 
     const b = one('bits.used');
-    assert.deepEqual([b.amount, b.currency, b.user.login, b.user.name, b.metadata.kind, b.metadata.powerUp, b.message], [30, 'bits', 'member38', 'member38', 'power_up', 'gigantify_an_emote', 'mamabe62Lurk']);
+    assert.deepEqual([b.amount, b.currency, b.user.login, b.user.name, b.metadata.kind, b.metadata.powerUp, b.message], [30, 'bits', 'owlmother_x', 'owlmother_x', 'power_up', 'gigantify_an_emote', 'mamabe62Lurk']);
     assert.equal(evs.filter((e) => e.type === 'cheer').length, 0, 'a power-up is not a cheer; the 30 Bits counter minute is explained by it');
 
     const r = one('raid');
-    assert.deepEqual([r.user.id, r.user.login, r.amount, r.currency, r.metadata.viewers], ['412729734', 'member26', 21, 'viewers', 21]);
+    assert.deepEqual([r.user.id, r.user.login, r.amount, r.currency, r.metadata.viewers], ['412729734', 'fernhollow', 21, 'viewers', 21]);
 
     const red = one('redemption');
     assert.deepEqual([red.user.login, red.user.id, red.amount, red.currency, red.metadata.reward, red.metadata.redemptionId, red.metadata.status, red.dedupeKey],
-        ['member69', '555', 500, 'points', 'Lizard', 'd72aaeaf-5d38', 'unfulfilled', 'bf:tw:redeem:d72aaeaf-5d38']);
+        ['therealpinemarten', '555', 500, 'points', 'Lizard', 'd72aaeaf-5d38', 'unfulfilled', 'bf:tw:redeem:d72aaeaf-5d38']);
 
     const s = one('sub');
     assert.equal(s.user, null, 'the sub\'s name was never stored: none is made up');

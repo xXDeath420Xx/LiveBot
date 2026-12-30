@@ -33,6 +33,7 @@ async function cleanup() {
     }
     await pool.query("DELETE FROM ai_mod_signatures WHERE value_hash = ? AND source_guild_id = '100000000000493999'", [KEY]);
     await pool.query('DELETE FROM feed_latency_ledger WHERE platform IN (?)', [PLAT]);
+    await pool.query('DELETE FROM subscriptions WHERE streamer_id IN (493001, 493002)'); await pool.query('DELETE FROM stream_uptime WHERE streamer_id IN (493001, 493002)');
     await pool.query("DELETE FROM metrics_rollup_state WHERE name IN ('insights_days', 'member_flow')");
 }
 
@@ -91,6 +92,9 @@ async function seed() {
     await live('zzt-slow', 20, 7 * 3600_000, 120_000);
 
     await pool.query("INSERT INTO guild_settings (guild_id, timezone) VALUES (?, 'America/New_York')", [G]);
+    // One streamer announced in two channels, live on three days; and one whose announcements ended.
+    await pool.query('INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, departed_at) VALUES (?, 493001, ?, NULL), (?, 493001, ?, NULL), (?, 493002, ?, NOW())', [G, '1', G, '2', G, '1']);
+    for (const d of ['2026-11-11', '2026-11-13', '2026-11-16']) await pool.query("INSERT INTO stream_uptime (streamer_id, username, platform, stream_start, stream_end) VALUES (493001, 'rowan', 'twitch', ?, ?), (493002, 'gone', 'twitch', ?, ?)", [`${d} 18:00:00`, `${d} 20:00:00`, `${d} 18:00:00`, `${d} 20:00:00`]);
 }
 
 const channels = [
@@ -147,7 +151,9 @@ test('server insights loader: heatmap in the server timezone, channels, flow, re
     assert.equal(d.retention.length, 2);
     assert.equal(d.retentionTotals.joined, 4);
     assert.equal(d.retentionTotals.rate7, 2 / 3);
+    assert.deepEqual(d.streams.rows.map(r => [r.name, r.platforms, r.streams, r.hours]), [['rowan', ['twitch'], 3, 6]], 'once, though announced in two channels; the ended one is left out');
     const other = await loadServerInsights(pool, G2, { channels: [], tz: 'UTC', now: NOW });
+    assert.deepEqual(other.streams, { rows: [], waiting: 0 });
     assert.equal(other.heatmap.total, 1);
     assert.equal(other.retention.length, 1);
 });

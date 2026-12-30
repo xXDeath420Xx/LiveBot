@@ -7,7 +7,7 @@ import {
     entriesForGuild, blockedRows,
 } from '../core/streamer-blocklist-logic.js';
 
-const lyric = { id: 1, guild_id: 'g1', platform: 'twitch', platform_user_id: '1438198288', username: 'member35', streamer_discord_id: '1000000000071962692' };
+const lyric = { id: 1, guild_id: 'g1', platform: 'twitch', platform_user_id: '1438198288', username: 'briarsong420', streamer_discord_id: '1443107821666173088' };
 const kickOnly = { id: 2, guild_id: 'g1', platform: 'kick', platform_user_id: null, username: 'SomeKicker' };
 
 test('an entry with a user id matches that id even after a rename', () => {
@@ -15,22 +15,22 @@ test('an entry with a user id matches that id even after a rename', () => {
 });
 
 test('an entry with a user id does not catch a different account that took the old name', () => {
-    assert.equal(findBlock([lyric], { platform: 'twitch', platformUserId: '999', username: 'member35' }), null);
+    assert.equal(findBlock([lyric], { platform: 'twitch', platformUserId: '999', username: 'briarsong420' }), null);
 });
 
 test('a streamers row without an id falls back to the login, case-insensitively', () => {
-    assert.equal(findBlock([lyric], { platform: 'twitch', username: 'member35' }), lyric);
+    assert.equal(findBlock([lyric], { platform: 'twitch', username: 'briarsong420' }), lyric);
     assert.equal(findBlock([kickOnly], { platform: 'kick', platformUserId: '55', username: 'somekicker' }), kickOnly);
 });
 
 test('the platform has to match', () => {
-    assert.equal(findBlock([lyric], { platform: 'kick', username: 'member35' }), null);
+    assert.equal(findBlock([lyric], { platform: 'kick', username: 'briarsong420' }), null);
     assert.equal(findBlock([], { platform: 'twitch', username: 'x' }), null);
     assert.equal(findBlock(null, { platform: 'twitch', username: 'x' }), null);
 });
 
 test('the showcase looks entries up by the Discord account', () => {
-    assert.equal(findBlockByDiscordId([kickOnly, lyric], '1000000000071962692'), lyric);
+    assert.equal(findBlockByDiscordId([kickOnly, lyric], '1443107821666173088'), lyric);
     assert.equal(findBlockByDiscordId([kickOnly, lyric], '1'), null);
     assert.equal(findBlockByDiscordId([kickOnly], null), null);
 });
@@ -38,8 +38,8 @@ test('the showcase looks entries up by the Discord account', () => {
 test('blocked subscriptions are dropped only in the server that blocked them', () => {
     const byGuild = new Map([['g1', [lyric]]]);
     const subs = [
-        { subscription_id: 1, guild_id: 'g1', platform: 'twitch', platform_user_id: '1438198288', username: 'member35' },
-        { subscription_id: 2, guild_id: 'g2', platform: 'twitch', platform_user_id: '1438198288', username: 'member35' },
+        { subscription_id: 1, guild_id: 'g1', platform: 'twitch', platform_user_id: '1438198288', username: 'briarsong420' },
+        { subscription_id: 2, guild_id: 'g2', platform: 'twitch', platform_user_id: '1438198288', username: 'briarsong420' },
         { subscription_id: 3, guild_id: 'g1', platform: 'twitch', platform_user_id: '42', username: 'someoneelse' },
     ];
     const { kept, dropped } = splitBlockedSubscriptions(subs, byGuild);
@@ -48,8 +48,8 @@ test('blocked subscriptions are dropped only in the server that blocked them', (
 });
 
 test('channel links and @names become logins', () => {
-    assert.equal(parseStreamerInput('https://www.twitch.tv/member35?sr=a', 'twitch'), 'member35');
-    assert.equal(parseStreamerInput('@member35', 'twitch'), 'member35');
+    assert.equal(parseStreamerInput('https://www.twitch.tv/briarsong420?sr=a', 'twitch'), 'briarsong420');
+    assert.equal(parseStreamerInput('@briarsong420', 'twitch'), 'briarsong420');
     assert.equal(parseStreamerInput('kick.com/Some_Kicker/videos', 'kick'), 'some_kicker');
     assert.equal(parseStreamerInput('https://www.youtube.com/@Chan.Name', 'youtube'), 'chan.name');
     assert.equal(parseStreamerInput('https://tiktok.com/@tok_er', 'tiktok'), 'tok_er');
@@ -74,7 +74,7 @@ test('a network-wide entry drops the subscription in every server, a server entr
     const subs = [
         { subscription_id: 1, guild_id: 'g1', platform: 'twitch', platform_user_id: '4242', username: 'netblocked' },
         { subscription_id: 2, guild_id: 'g2', platform: 'twitch', platform_user_id: '4242', username: 'renamed' },
-        { subscription_id: 3, guild_id: 'g2', platform: 'twitch', platform_user_id: '1438198288', username: 'member35' },
+        { subscription_id: 3, guild_id: 'g2', platform: 'twitch', platform_user_id: '1438198288', username: 'briarsong420' },
         { subscription_id: 4, guild_id: 'g3', platform: 'kick', platform_user_id: null, username: 'netblocked' },
     ];
     const { kept, dropped } = splitBlockedSubscriptions(subs, byGuild, [everywhere]);
@@ -85,8 +85,8 @@ test('a network-wide entry drops the subscription in every server, a server entr
 test('posts that are already up are found when their streamer is blocked later', () => {
     const byGuild = new Map([['g1', [lyric]]]);
     const rows = [
-        { id: 10, guild_id: 'g1', platform: 'twitch', platform_user_id: '1438198288', username: 'member35' },
-        { id: 11, guild_id: 'g2', platform: 'twitch', platform_user_id: '1438198288', username: 'member35' },
+        { id: 10, guild_id: 'g1', platform: 'twitch', platform_user_id: '1438198288', username: 'briarsong420' },
+        { id: 11, guild_id: 'g2', platform: 'twitch', platform_user_id: '1438198288', username: 'briarsong420' },
         { id: 12, guild_id: 'g2', platform: 'twitch', platform_user_id: '4242', username: 'netblocked' },
         { id: 13, guild_id: 'g2', platform: 'twitch', platform_user_id: '7', username: 'fine' },
     ];
@@ -104,10 +104,9 @@ test('every path that announces a streamer consults the block list', () => {
         'utils/streamer-cross-pollinate.js': 'isStreamerIdBlocked(',
         'core/community-support-manager.js': 'findBlockedStreamer(guildId',
         'events/communitySupportTracker.js': 'isDiscordUserBlocked(guildId, mentionedId)',
-        'commands/admin/shoutout.js': 'findBlockedStreamer(guildId',
+        'core/shoutout-list.js': 'findBlockedStreamer(guildId',
         'core/showcase-manager.js': 'isDiscordUserBlocked(message.guildId',
         // posts that were already up when the block was added
-        'jobs/stream-live-editor.js': 'blockedLiveRows(found)',
         'core/team-live-board.js': 'blockedLiveRows(rows)',
         'jobs/cross-network-scheduler.js': 'blockedLiveRows(liveStreamers, () => config.target_guild_id)',
     };

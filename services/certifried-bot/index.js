@@ -140,16 +140,6 @@ class CertiFriedUtility {
 // Create singleton instance
 const certiFriedBot = new CertiFriedUtility();
 
-// Handle graceful shutdown
-process.on('SIGINT', async () => {
-    await certiFriedBot.stop();
-    process.exit(0);
-});
-
-process.on('SIGTERM', async () => {
-    await certiFriedBot.stop();
-    process.exit(0);
-});
-
+// index.js stops it (shutdown()). It must not listen for the signal itself: it would end the process in the middle of the rest.
 export { certiFriedBot, CertiFriedUtility };
 export default certiFriedBot;

@@ -32,6 +32,11 @@ export function resolverBases() {
     return resolverGroups().flatMap(g => g.bases);
 }
 
+/** Audio that one of our own resolvers relays (core/ytdlp-extractor.js): the only audio that may come from this machine. */
+export function isResolverAudio(url) {
+    return resolverBases().some(base => String(url ?? '').startsWith(`${base}/audio/`));
+}
+
 const secretCache = new Map(); // path -> { mtimeMs, value }
 
 function readSecretFile(file) {

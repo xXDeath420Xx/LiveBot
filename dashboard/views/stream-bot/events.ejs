@@ -3,7 +3,6 @@
   platforms [{ id, label }], olderHref, newestHref, profile (storeChat). Search and paging are plain GET forms and links.
 %>
 <%- include('_head', { pageTitle: 'Events', active: 'events' }) %>
-<% const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''; %>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Events</h1>
@@ -49,7 +48,7 @@
                 <tbody>
                     <% events.forEach((e) => { %>
                     <tr>
-                        <td class="cf-nowrap cf-cell-muted"><time datetime="<%= e.occurredAt %>"><%= _when(e.occurredAt) %></time></td>
+                        <td class="cf-nowrap cf-cell-muted"><%- cfTime(e.occurredAt) %></td>
                         <td class="sb-wrap"><%= e.text %><% if (e.test) { %> <span class="cf-pill is-info">Test</span><% } %></td>
                         <td><%= e.typeLabel %></td>
                         <td><%= e.platformLabel %></td>

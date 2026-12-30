@@ -83,8 +83,8 @@
     });
 
     var clr = $('sbg-clear');
-    if (clr) clr.addEventListener('click', function () {
-        if (!window.confirm('Take everyone out of ' + D.group + '? The group goes with them.')) return;
+    if (clr) clr.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Take everyone out of ' + D.group + '?', 'Take everyone out', { text: 'The group goes with them.', keep: 'Keep the group', danger: true })) return;
         clr.disabled = true;
         call('POST', '/stream/bot/api/groups/clear', { group: D.group }).then(function (r) {
             if (!r.ok) { clr.disabled = false; notice(errorOf(r, 'Could not empty it.'), 'bad'); return; }

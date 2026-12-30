@@ -5,7 +5,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Developer API · Studio Web · CertiFried', description: 'Keys that let your own tools read your stream events and run your automations.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Developer API · Studio Web', description: 'Keys that let your own tools read your stream events and run your automations.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-dev.css">
@@ -35,7 +35,7 @@
         </form>
         <div class="cf-notice is-warn" id="dv-once" hidden><div class="cf-notice-body">
             <p class="cf-notice-title">Your new key. Copy it now: it is not shown again.</p>
-            <p class="sw-inline-tools"><input type="text" id="dv-key" class="swd-key" readonly aria-label="Your new key"> <button type="button" class="btn btn-secondary btn-sm" data-copy="dv-key">Copy</button></p>
+            <p class="sw-inline-tools"><input type="password" id="dv-key" class="swd-key" readonly aria-label="Your new key" data-secret> <button type="button" class="btn btn-secondary btn-sm" data-copy="dv-key">Copy</button></p>
         </div></div>
     </section>
 
@@ -51,7 +51,7 @@
             <p class="cf-section-desc">Send the key in the Authorization header. Every address starts with <code><%= site %><%= base %></code>.</p></div></header>
         <div class="cf-rows">
             <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Watch your events</p></div><div class="cf-row-control"><pre class="swd-code">curl -N -H "Authorization: Bearer cfk_YOUR_KEY" <%= site %><%= base %>/events</pre></div></div>
-            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Run an automation</p></div><div class="cf-row-control"><pre class="swd-code">curl -X POST -H "Authorization: Bearer cfk_YOUR_KEY" -H "Content-Type: application/json" -d '{"args":{"level":"3"}}' <%= site %><%= base %>/automations/42/run</pre></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Run an automation</p><p class="cf-row-desc">42 is its number; <code>GET /automations</code> lists them.</p></div><div class="cf-row-control"><pre class="swd-code">curl -X POST -H "Authorization: Bearer cfk_YOUR_KEY" -H "Content-Type: application/json" -d '{"args":{"level":"3"}}' <%= site %><%= base %>/automations/42/run</pre></div></div>
             <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Change a channel value</p></div><div class="cf-row-control"><pre class="swd-code">curl -X PUT -H "Authorization: Bearer cfk_YOUR_KEY" -H "Content-Type: application/json" -d '{"value":"12"}' <%= site %><%= base %>/variables/deaths</pre></div></div>
         </div>
     </section>

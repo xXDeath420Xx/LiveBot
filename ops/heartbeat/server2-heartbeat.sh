@@ -4,7 +4,8 @@
 # Every monitor of the CertiFried server (Prometheus, both Alertmanagers, Loki, Uptime Kuma) runs ON that server,
 # so if the box, its network, nginx or the Cloudflare origin dies, nothing there can say so. This script runs on a
 # different machine (server2, at home) and checks the server from the outside, through Cloudflare, like a user:
-#   https://certifriedmultitool.com/api/health   must answer 200 with "status":"healthy" (or "degraded")
+#   https://certifriedmultitool.com/api/health   must answer 200 with "status":"healthy" (from outside it says only up or
+#                                                down and the time: dashboard/routes/health.js)
 #   https://status.certifriedmultitool.com/api/entry-page   must answer 200 (Uptime Kuma)
 # After 2 failed runs in a row (~10 min) it posts ONE message to the #server-alerts Discord webhook, and one
 # "recovered" message when it answers again. A daily 12:00 UTC "still watching" line goes to the log only.
@@ -57,7 +58,7 @@ fi
 fails=$((fails + 1))
 log "check failed ($fails in a row): health=[$h] status=[$s]"
 if [ "$fails" -ge "$FAILS_TO_ALERT" ] && [ "$alerted" != 1 ]; then
-  post "Heartbeat (server2): CertiFried server looks DOWN from outside" "$fails checks in a row from server2 (about $((fails * 5)) min): certifriedmultitool.com/api/health -> ${h}; status.certifriedmultitool.com -> ${s}. Every on-server monitor may be down with it. Check the OVH panel / ssh death@147.135.31.209."
+  post "Heartbeat (server2): CertiFried server looks DOWN from outside" "$fails checks in a row from server2 (about $((fails * 5)) min): certifriedmultitool.com/api/health -> ${h}; status.certifriedmultitool.com -> ${s}. Every on-server monitor may be down with it. Check the OVH panel / ssh death@server.certifriedmultitool.com."
   alerted=1
 fi
 echo "$fails $alerted" > "$STATE"

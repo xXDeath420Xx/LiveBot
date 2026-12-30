@@ -112,7 +112,8 @@ const clip = (s, n) => (s == null ? null : String(s).slice(0, n));
 
 /**
  * Claim a post for a channel before sending it.
- * @returns {Promise<{ok: boolean, reason?: string, ref?: object}>}  ok=false: already sent/claimed, or a duplicate
+ * @returns {Promise<{ok: boolean, reason?: string, unfinished?: boolean, ref?: object}>}  ok=false: already sent/claimed, or a duplicate;
+ *   unfinished: claimed but not sent (yet): another check is at it, or a process ended in the middle and it is taken over later
  */
 export async function claimPost(p, { db, now = Date.now() } = {}) {
     const ref = {
@@ -146,7 +147,9 @@ export async function claimPost(p, { db, now = Date.now() } = {}) {
               WHERE platform = ? AND source_id = ? AND channel_id = ? AND status = 'claimed' AND claimed_ms < ?`,
             [now, ref.path, ref.detectedMs, ref.platform, ref.sourceId, ref.channelId, now - STALE_CLAIM_MS]);
         if (take.affectedRows === 1) return { ok: true, ref };
-        return { ok: false, reason: 'already posted' };
+        const row = await conn.execute('SELECT status FROM feed_latency_ledger WHERE platform = ? AND source_id = ? AND channel_id = ?', [ref.platform, ref.sourceId, ref.channelId])
+            .then(([rows]) => rows?.[0], () => null);
+        return { ok: false, reason: 'already posted', ...(row?.status === 'claimed' ? { unfinished: true } : {}) };
     } catch (err) {
         failOpen(err, 'claim');
         return { ok: true, ref: null };
@@ -306,7 +309,7 @@ export async function recordGoLive({ platform, streamerId, startedAt, channelId,
  * the row on `${streamerId}:${startedAt seconds}`, so a stream that started a day ago and was posted then still
  * matches after a restart, even when the tracking row in live_announcements is gone (a post someone deleted, or the
  * B-5 channel-wide delete). stream-manager uses it before a NEW post so a long stream is not announced again as
- * "went live" hours later (audit D-4: Team Aura got 7 such posts at 04:30, up to 37 h after the start).
+ * "went live" hours later (audit D-4: one server got 7 such posts at 04:30, up to 37 h after the start).
  * Fails open (false) without a start time, the table, or the database.
  */
 export async function goLivePosted({ platform, streamerId, startedAt, channelId }, { db } = {}) {

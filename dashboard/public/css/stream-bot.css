@@ -39,6 +39,9 @@
 .sb-filter > label { font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text); }
 .sb-filter > :is(input, select) { width: 100%; }
 .sb-filter-end { flex: 0 0 auto; flex-direction: row; gap: var(--cf-2); }
+/* A field with its buttons beside it: the kit's column of controls would put them in columns that run off a phone. */
+.cf-rows .cf-row-control.cf-input-group { flex-direction: row; }
+.cf-rows .sb-auto-list > .cf-list-item:nth-child(1 of :not([hidden])) { border-top: 0; }   /* the first row a filter leaves */
 .sb-wrap { overflow-wrap: anywhere; }
 .sb-name-link { color: var(--cf-text); text-decoration: none; }
 .sb-name-link:hover { text-decoration: underline; }
@@ -51,6 +54,7 @@
 .sb-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--cf-3) var(--cf-4); margin: var(--cf-4) 0 0; }
 .sb-facts dt { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
 .sb-facts dd { margin: 2px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text); }
+.sb-facts .cf-pill { height: auto; min-height: 22px; padding-block: 3px; line-height: 1.3; white-space: normal; border-radius: 11px; }
 .sb-coverage { margin-top: var(--cf-4); }
 .sb-coverage-label { margin: 0 0 6px; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
 .sb-coverage .cf-chips { list-style: none; margin: 0; padding: 0; }
@@ -63,8 +67,10 @@
 /* Devices: a code or token shown once */
 .sb-secret { padding: var(--cf-4) var(--cf-5); }
 .sb-secret-label { margin: 0 0 6px; font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text); }
-.sb-code { margin: 0 0 4px; font-family: var(--cf-mono); font-size: 1.75rem; font-weight: 600; letter-spacing: 0.08em; color: var(--cf-text); }
+form > .sb-secret-label { margin: 0; padding: var(--cf-4) var(--cf-5) 0; }   /* the channel's name above its title and category, in line with them */
 .sb-secret input[readonly] { font-family: var(--cf-mono); font-size: var(--cf-text-sm); }
+.sb-secret input.sb-code { font-size: 1.25rem; font-weight: 600; letter-spacing: 0.08em; }
+.sb-secret .cf-secret { max-width: 22rem; margin: 6px 0; }
 
 /* Editor */
 .sb-msg-list { margin: 4px 0 0; padding-left: 1.2em; }
@@ -112,6 +118,8 @@ fieldset.sb-field { border: 0; margin: 0; padding: 0; min-width: 0; }
     .sb-tabs::-webkit-scrollbar { display: none; }
     .sb-filters, .sb-channel, .sb-block, .sb-secret, .sb-add { padding-left: var(--cf-4); padding-right: var(--cf-4); }
     .sb-filter { max-width: none; }
+    .sb-filters--pairs > .sb-filter { flex-basis: 8rem; }   /* two selects next to each other under the search box */
+    .sb-filters--pairs > .sb-filter:first-child { flex-basis: 100%; }
     .sb-block-tools { margin-left: 0; width: 100%; }
 }
 /* Viewers (H-747): rank rows on Viewers, Settings; the last watch-time count under the KPIs; sortable headers. */
@@ -147,9 +155,13 @@ fieldset.sb-field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .sb-heard-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .sb-heard-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
+/* The start page: the pages behind "More" (_parts.ejs) */
+.sb-part-links { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+
 /* Wave 3: webhook addresses (automation editor, Connections tip services) */
-.sb-hook-url { display: block; margin: 4px 0 0; padding: 6px 8px; border-radius: var(--cf-radius); background: var(--cf-surface-2); color: var(--cf-text); font-size: var(--cf-text-sm); word-break: break-all; user-select: all; }
+.sb-hook-url { font-family: var(--cf-mono); font-size: var(--cf-text-sm); }
 .sb-hook-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.sb-hook-steps { margin: 8px 0; padding-left: 1.3rem; color: var(--cf-text-2); font-size: var(--cf-text-sm); line-height: 1.5; }
 .sbx-currency-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .sbx-currency-fields > label { display: flex; flex-direction: column; gap: 4px; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
 .sbx-currency-fields > label.sb-check { flex-direction: row; align-items: center; }

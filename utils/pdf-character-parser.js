@@ -77,10 +77,9 @@ async function parseCharacterPDF(pdfBuffer) {
             name: fields['CharacterName'] || fields['CharacterName2'] || null,
             playerName: fields['PLAYER NAME'] || fields['PLAYER NAME2'] || null,
 
-            // Class info
-            class: extractClass(fields),
+            // Class info: class, level and all classes of the sheet
+            ...readClasses(fields),
             subclass: extractSubclass(fields),
-            level: extractLevel(fields),
 
             // Species/Race and Background
             species: fields['RACE'] || fields['RACE2'] || fields['SPECIES'] || null,
@@ -203,17 +202,32 @@ async function parseCharacterFromURL(url) {
 
 // ============ Extraction Functions ============
 
-function extractClass(fields) {
-    const classLevel = fields['CLASS  LEVEL'] || fields['CLASS & LEVEL'] || '';
-    const match = classLevel.match(/^([A-Za-z]+)/);
-    if (match) {
-        const className = match[1].toLowerCase();
-        // Return the actual D&D class name
-        if (DND_CLASSES.includes(className)) {
-            return className;
-        }
-    }
-    return 'fighter'; // Default
+/**
+ * The class line of a sheet, "Fighter 3 / Wizard 2". The game plays one class: the one with the most levels, the first
+ * when they are equal. The level is all of them together.
+ */
+function readClasses(fields) {
+    const line = fields['CLASS  LEVEL'] || fields['CLASS & LEVEL'] || '';
+    const classes = line.split('/').map(part => part.trim()).filter(Boolean).map(part => ({
+        class: DND_CLASSES.find(name => new RegExp(`\\b${name}\\b`, 'i').test(part)) || part.replace(/\d+/g, '').trim(),
+        level: Math.min(20, parseInt(part.match(/\d+/)?.[0], 10) || 1)
+    }));
+    const [main] = classes.filter(c => DND_CLASSES.includes(c.class)).sort((a, b) => b.level - a.level);
+    return {
+        class: main?.class || 'fighter', // Default
+        level: Math.min(20, classes.reduce((sum, c) => sum + c.level, 0)) || 1,
+        classes
+    };
+}
+
+const titled = (name) => name.replace(/\b[a-z]/g, c => c.toUpperCase());
+
+/** What to tell the player when the character is not what the sheet says, or null. */
+function classNote({ class: used, level, classes = [] }) {
+    const sheet = classes.map(c => `${titled(c.class)} ${c.level}`).join(' / ');
+    if (classes.length && !classes.some(c => c.class === used)) return `This game has no ${titled(classes[0].class)}, so ${titled(used)} was used.`;
+    if (classes.length > 1) return `This game plays one class. Your sheet says ${sheet}, so this is a level ${level} ${titled(used)}.`;
+    return null;
 }
 
 function extractSubclass(fields) {
@@ -264,18 +278,6 @@ function extractSubclass(fields) {
     }
 
     return null;
-}
-
-function extractLevel(fields) {
-    const classLevel = fields['CLASS  LEVEL'] || fields['CLASS & LEVEL'] || '';
-    const match = classLevel.match(/(\d+)/);
-    if (match) {
-        const level = parseInt(match[1], 10);
-        if (level >= 1 && level <= 20) {
-            return level;
-        }
-    }
-    return 1;
 }
 
 function extractStats(fields) {
@@ -637,7 +639,7 @@ function convertToRPGCharacter(parsedData) {
         // Class info (actual D&D class, not mapped)
         class: parsedData.class,
         subclass: parsedData.subclass || null,
-        multiclass: null, // TODO: Multiclass support
+        multiclass: parsedData.classes?.length > 1 ? JSON.stringify(parsedData.classes) : null,
 
         // Species and background
         species: parsedData.species || null,
@@ -756,6 +758,7 @@ export {
     parseCharacterPDF,
     parseCharacterFromURL,
     convertToRPGCharacter,
+    classNote,
     extractPDFFields,
     DND_CLASSES
 };

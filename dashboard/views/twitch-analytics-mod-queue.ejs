@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'AI mod queue · ' + (broadcasterLogin) + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'AI mod queue · ' + (broadcasterLogin), noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/cf-analytics.css">
     <style>
@@ -40,6 +40,18 @@
     </div>
     <% } %>
 
+    <% const check = locals.check || null; if (check && check.state === 'silent') { %>
+    <div class="cf-notice is-bad" role="status">
+        <i class="fas fa-circle-exclamation" aria-hidden="true"></i>
+        <div class="cf-notice-body">No AI has answered since <%- cfTime(check.since, { day: true }) %>, so chat messages are not being checked. Watch the chat yourselves until it is back.</div>
+    </div>
+    <% } else if (check && check.state === 'small') { %>
+    <div class="cf-notice is-warn" role="status">
+        <i class="fas fa-circle-info" aria-hidden="true"></i>
+        <div class="cf-notice-body">The main AI does not answer at the moment. A smaller one checks the chat and finds much less, so keep an eye on it yourselves.</div>
+    </div>
+    <% } %>
+
     <% if (!queue.length) { %>
     <div class="cf-rows"><div class="cf-state">
         <p class="cf-state-title">Nothing to review</p>
@@ -63,7 +75,7 @@
                     <span class="cf-status <%= sevTone[q.severity] || 'is-muted' %>"><%= q.severity %></span>
                     <% if (q.category) { %><span class="cf-an-muted" style="font-size: var(--cf-text-xs);"><%= q.category %></span><% } %>
                     <% if (q.confidence) { %><span class="cf-an-muted" style="font-size: var(--cf-text-xs);"><%= (Number(q.confidence) * 100).toFixed(0) %>% sure</span><% } %>
-                    <span class="cf-an-muted cf-an-mono" style="margin-left: auto;"><%= new Date(q.created_at).toISOString().slice(0, 16).replace('T', ' ') %> UTC</span>
+                    <span class="cf-an-muted cf-an-mono" style="margin-left: auto;"><%- cfTime(q.created_at) %></span>
                 </div>
                 <div class="mq-msg"><%= q.message_text %></div>
                 <% if (q.reason) { %><p class="cf-an-muted" style="margin: 6px 0 0; font-size: var(--cf-text-sm);">Why it was flagged: <%= q.reason %></p><% } %>
@@ -71,7 +83,7 @@
                     <form method="POST" action="/manage/<%= guildId %>/twitch-analytics/mod-queue/<%= q.id %>/dismissed"><button type="submit" class="btn btn-secondary btn-sm">Dismiss</button></form>
                     <form method="POST" action="/manage/<%= guildId %>/twitch-analytics/mod-queue/<%= q.id %>/actioned"><input type="hidden" name="action" value="handled"><button type="submit" class="btn btn-secondary btn-sm">Mark as handled</button></form>
                     <form method="POST" action="/manage/<%= guildId %>/twitch-analytics/mod-queue/<%= q.id %>/actioned"><input type="hidden" name="action" value="timeout_600"><button type="submit" class="btn btn-secondary btn-sm">Time out 10 minutes</button></form>
-                    <form method="POST" action="/manage/<%= guildId %>/twitch-analytics/mod-queue/<%= q.id %>/actioned" onsubmit="return confirm('Ban <%= q.chatter_user_login %> from the channel? This is permanent until you unban them.');"><input type="hidden" name="action" value="ban"><button type="submit" class="btn btn-danger btn-sm">Ban</button></form>
+                    <form method="POST" action="/manage/<%= guildId %>/twitch-analytics/mod-queue/<%= q.id %>/actioned" data-ask="Ban <%= q.chatter_user_login %> from the channel?" data-ask-go="Ban them" data-ask-text="They stay banned until you unban them."><input type="hidden" name="action" value="ban"><button type="submit" class="btn btn-danger btn-sm">Ban</button></form>
                 </div>
             </div>
         <% }) %>

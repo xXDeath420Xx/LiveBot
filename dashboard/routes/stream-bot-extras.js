@@ -4,7 +4,9 @@
  *   GET  /stream/bot/community/more              auctions, emote bingo, vote kick, extra currencies, emote combos; what runs now
  *   POST /stream/bot/api/extras/settings         save them (core/stream-bot/extras/settings.js validateExtras)
  *   POST /stream/bot/api/extras/commands         add the chat commands as automations (switched off)
- *   POST /stream/bot/api/extras/auction/close    close the open auction now (the highest bid that can still pay wins)
+ *   GET  /stream/bot/api/extras/status           { auction, bingo } that run now
+ *   POST /stream/bot/api/extras/auction/open     { item, seconds }     .../auction/close (the highest bid that can still pay wins)
+ *   POST /stream/bot/api/extras/bingo/start      { prize }             .../bingo/stop      each is said in Twitch and Kick chat
  *   POST /stream/bot/api/overlays/:id/look       { look } apply a ready-made look (core/stream-bot/overlays/gallery.js) and save
  *   POST /stream/bot/api/overlays/:id/boss       { action: 'reset' } a Stream Boss starts again with the first boss
  * Session only, the signed-in user's own profile; CSRF on writes (global middleware). Literal paths before /:id paths.
@@ -16,6 +18,7 @@ import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { validateExtras, extrasWithDefaults, LIMITS } from '../../core/stream-bot/extras/settings.js';
 import { extraDrafts, seedExtraCommands } from '../../core/stream-bot/extras/seed.js';
+import { madeList } from '../../core/stream-bot/ready-made.js';
 import { applyLook } from '../../core/stream-bot/overlays/gallery.js';
 import { validateConfig } from '../../core/stream-bot/overlays/config.js';
 import wave4bRouter from './stream-bot-wave4b.js';
@@ -45,13 +48,7 @@ async function load(req) {
     const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
     return { sb, profile, x: sb.extras || null };
 }
-async function commandState(sb, profile, settings) {
-    const names = new Map((await sb.store.listAutomations(profile.id)).map((a) => [a.name, a]));
-    return extraDrafts(settings).map((d) => {
-        const a = names.get(d.name);
-        return { name: d.name, command: d.trigger_config.match.text.trim(), id: a?.id || null, enabled: !!a?.enabled };
-    });
-}
+const commandState = async (sb, profile, settings) => madeList(extraDrafts(settings), await sb.store.listAutomations(profile.id));
 
 router.get('/stream/bot/community/more', needPage, async (req, res) => {
     try {
@@ -87,12 +84,24 @@ router.post('/stream/bot/api/extras/commands', needApi, apiRoute(async (req, res
     res.json({ ok: true, ...r, commands: await commandState(sb, profile, settings) });
 }));
 
-router.post('/stream/bot/api/extras/auction/close', needApi, apiRoute(async (req, res) => {
+router.get('/stream/bot/api/extras/status', needApi, apiRoute(async (req, res) => {
     const { profile, x } = await load(req);
-    if (!x) return res.status(503).json({ ok: false, error: 'This starts after the next CertiFried update.' });
-    const r = await x.games.closeAuction(profile);
-    res.json({ ok: true, message: r.reply || null, status: x.games.status(profile.id) });
+    res.json({ ok: true, status: x ? x.games.status(profile.id) : { auction: null, bingo: null } });
 }));
+const LIVE = {
+    'auction/open': (games, profile, req) => games.openAuction(profile, { item: req.body?.item, seconds: req.body?.seconds }, req.user.global_name || req.user.username || undefined),
+    'auction/close': (games, profile) => games.closeAuction(profile),
+    'bingo/start': (games, profile, req) => games.startBingo(profile, { prize: req.body?.prize }),
+    'bingo/stop': (games, profile) => games.stopBingo(profile),
+};
+for (const [path, act] of Object.entries(LIVE)) {
+    router.post(`/stream/bot/api/extras/${path}`, needApi, json, apiRoute(async (req, res) => {
+        const { profile, x } = await load(req);
+        if (!x) return res.status(503).json({ ok: false, error: 'This starts after the next CertiFried update.' });
+        const r = await act(x.games, profile, req);
+        res.status(r.ok ? 200 : 409).json({ ok: r.ok, error: r.error, message: r.text, status: x.games.status(profile.id) });
+    }));
+}
 
 router.post('/stream/bot/api/overlays/:id/look', needApi, json, apiRoute(async (req, res) => {
     const id = idOf(req.params.id);

@@ -6,6 +6,9 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
+import { STAT_TYPES } from '../../../../core/stat-display-manager.js';
+import { lookUpChannel } from '../../../../core/youtube-subscribers.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -68,16 +71,15 @@ router.get('/channels', async (req, res) => {
     try {
         const guild = req.guildObject;
 
-        const channels = guild.channels.cache
-            .filter(c => [0, 2, 5, 13, 15].includes(c.type)) // Text, Voice, Announcement, Stage, Forum
+        // Text, Voice, Announcement, Stage, Forum
+        const channels = (await pickerChannels(guild, c => [0, 2, 5, 13, 15].includes(c.type), (a, b) => a.position - b.position))
             .map(c => ({
                 id: c.id,
                 name: c.name,
                 type: c.type,
                 parentId: c.parentId,
                 position: c.position
-            }))
-            .sort((a, b) => a.position - b.position);
+            }));
 
         res.json({ success: true, channels });
     } catch (error) {
@@ -245,8 +247,7 @@ router.post('/stat-displays', async (req, res) => {
             return res.status(400).json({ error: 'Stat type is required' });
         }
 
-        const validTypes = ['members', 'humans', 'bots', 'online', 'channels', 'roles', 'boosts', 'time', 'date', 'role', 'twitch_followers'];
-        if (!validTypes.includes(stat_type)) {
+        if (!STAT_TYPES.includes(stat_type)) {
             return res.status(400).json({ error: 'Invalid stat type' });
         }
 
@@ -284,9 +285,23 @@ router.post('/stat-displays', async (req, res) => {
             }
         }
 
+        // The YouTube channel is looked up now: a wrong link or a hidden count is said here, not by a name that never changes.
+        let youtube = null;
+        if (stat_type === 'youtube_subscribers') {
+            try {
+                youtube = await lookUpChannel(req.body.youtube_channel);
+            } catch (error) {
+                logger.warn(`[API Core] YouTube channel not looked up for ${guildId}: ${error.message}`);
+                return res.status(503).json({ error: 'YouTube could not be asked just now. Try again in a few minutes.' });
+            }
+            if (!youtube) return res.status(400).json({ error: 'YouTube has no channel like that. Paste the link to the channel, or its @handle.' });
+            if (youtube.subscribers === null) return res.status(400).json({ error: `${youtube.title || 'That channel'} hides its subscriber count, so there is no number to show.` });
+        }
+
         const finalTemplate = template || `${stat_type.charAt(0).toUpperCase() + stat_type.slice(1)}: {value}`;
 
         // Create a new voice channel if requested
+        let created = null;
         if (channel_id === 'create') {
             const guild = req.guildObject;
             if (!guild) {
@@ -294,8 +309,8 @@ router.post('/stat-displays', async (req, res) => {
             }
             try {
                 const { ChannelType, PermissionsBitField } = await import('discord.js');
-                const newChannel = await guild.channels.create({
-                    name: finalTemplate.replace('{value}', '...'),
+                const newChannel = created = await guild.channels.create({
+                    name: finalTemplate.replace('{value}', youtube ? youtube.subscribers.toLocaleString('en-US') : '...'),
                     type: ChannelType.GuildVoice,
                     permissionOverwrites: [
                         { id: guildId, deny: [PermissionsBitField.Flags.Connect] } // Deny @everyone from joining
@@ -316,13 +331,19 @@ router.post('/stat-displays', async (req, res) => {
 
         const config = stat_type === 'role' ? JSON.stringify({ role_id: req.body.role_id })
             : stat_type === 'twitch_followers' ? JSON.stringify({ twitch_username: req.body.twitch_username.trim().toLowerCase() })
+            : youtube ? JSON.stringify({ youtube_channel_id: youtube.id, youtube_name: youtube.title, subscribers: youtube.subscribers })
             : null;
 
-        await pool.execute(`
-            INSERT INTO stat_display_channels (guild_id, channel_id, stat_type, template, config)
-            VALUES (?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE stat_type = VALUES(stat_type), template = VALUES(template), config = VALUES(config)
-        `, [guildId, channel_id, stat_type, finalTemplate, config]);
+        try {
+            await pool.execute(`
+                INSERT INTO stat_display_channels (guild_id, channel_id, stat_type, template, config)
+                VALUES (?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE stat_type = VALUES(stat_type), template = VALUES(template), config = VALUES(config)
+            `, [guildId, channel_id, stat_type, finalTemplate, config]);
+        } catch (error) {
+            await created?.delete('Its stat display could not be saved').catch(() => {});   // no channel without a display
+            throw error;
+        }
 
         logger.info(`[API Core] Stat display added: ${stat_type} → ${channel_id} in guild ${guildId}`);
         res.json({ success: true, message: 'Stat display channel added' });
@@ -373,7 +394,7 @@ router.patch('/stat-displays/:id', async (req, res) => {
             values.push(template);
         }
         if (stat_type !== undefined) {
-            if (!['members', 'humans', 'bots', 'online', 'channels', 'roles', 'boosts', 'time', 'date', 'role', 'twitch_followers'].includes(stat_type)) {
+            if (!STAT_TYPES.includes(stat_type)) {
                 return res.status(400).json({ error: 'Invalid stat type' });
             }
             updates.push('stat_type = ?');

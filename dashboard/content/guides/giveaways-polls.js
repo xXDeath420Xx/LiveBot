@@ -3,7 +3,8 @@
 // commands/community/manage.js (giveaway and poll groups), commands/community/manage-giveaway-handler.js,
 // commands/context/reroll-giveaway.js, dashboard/views/partials/manage/polls.ejs, core/polls-manager.js,
 // commands/community/manage-poll-handler.js, commands/discord/native-poll.js, core/guild-shortcuts.js,
-// core/feature-flags.js, core/manage-nav.js, core/universal-commands.js (describePath), docs/command-split-2026-11-18.md.
+// core/feature-flags.js, core/manage-nav.js, core/universal-commands.js (describePath), docs/command-split-2026-11-18.md,
+// core/feature-config-spec.js (tournaments, communitygoals), core/page-lists/tournaments.js and goals.js.
 export default {
     slug: 'giveaways-polls',
     title: 'Giveaways and polls',
@@ -14,13 +15,13 @@ export default {
         caption: 'A running giveaway with its party popper entries, and a poll with a bar for each answer.',
     },
     before: [
-        'You need **Manage Server**. Both pages are on the dashboard under **Events, polls & giveaways**: **Giveaways** and **Polls**. The `/manage giveaway` and `/manage poll` commands are in Discord\'s `/` menu.',
+        'You need **Manage Server**. Both pages are on the dashboard under **Community**: **Giveaways** and **Polls**. The `/manage giveaway` and `/manage poll` commands are in Discord\'s `/` menu.',
     ],
     steps: [
         {
             title: 'Start a giveaway',
             text: [
-                'Open **Giveaways** and select **Create giveaway**. Fill in the **Prize**, the **Number of winners** (1 to 100), how long it runs (from 10 seconds to 6 months), optional **Details**, and the **Channel**, then select **Start giveaway**.',
+                'Open **Giveaways** and select **Create giveaway**. Fill in the **Prize**, the **Number of winners** (1 to 100), how long it runs (from 10 seconds to 6 months), optional **Details**, and the **Channel**, then select **Start giveaway**. The form shows the giveaway as it will be posted and what comes when it ends.',
                 'The bot posts the giveaway and adds a party popper reaction to it. Members enter by adding the same reaction, and leave by removing it.',
                 'From Discord, run `/manage giveaway start` in the channel it belongs in, with up to 20 winners.',
             ],
@@ -58,11 +59,28 @@ export default {
             ],
             command: '/native-poll question:Best snack for movie night? option1:Popcorn option2:Nachos',
         },
+        {
+            title: 'Hold a tournament',
+            text: [
+                'Open **Tournaments** and select **Add a tournament**: its name, the format, how many may play, when it starts and the channel. **Open sign-ups** posts it with a **Join** button. It starts at that time, or when you press **Start**, and the bracket is posted and kept up to date.',
+                'Players report their match with `/tournament report` and the opponent confirms. **Edit** changes the prize, the rules and, until it starts, the rest; **Stop** cancels it. `/tournament create` does the same from Discord, for Manage Server, Manage Events or the **Organiser role**.',
+            ],
+            command: '/tournament create name:Winter Cup format:Single elimination signup-minutes:60',
+        },
+        {
+            title: 'Set the server a goal',
+            text: [
+                'Open **Community Goals** and select **Add a goal**: so many messages, minutes in voice, members or boosts, or something of your own that you move by hand. The post in the channel you choose shows the progress. With a reward, everybody who helped gets the coins, the XP or the role once the target is reached.',
+                'A deadline is optional. **Edit** changes the target, the deadline and the reward while it runs, and **Stop** cancels it. In Discord it is `/arcade goals create`, `/arcade goals add` and `/arcade goals cancel`.',
+            ],
+            command: '/arcade goals create title:Thousand messages type:Messages sent target:1000 days:7',
+        },
     ],
     notes: [
-        'A vote on a bot poll cannot be changed or taken back: the bot refuses a second vote on a single-choice poll.',
+        'Members can change their vote until the poll ends: pressing another answer moves it. On a poll that allows more than one choice, pressing a chosen answer again takes that vote back.',
+        'No bot poll shows who voted for what. **Anonymous voting** adds a line saying so and leaves the name off write-in answers. The results are on the **Polls** page once the poll ends, or while it runs if they are not hidden.',
         '`/manage poll results message-id:` shows a poll\'s results. On a poll with hidden results, `/manage poll peek message-id:` shows the live count privately to its creator or anyone with Manage Server.',
-        'Every reroll draws from the party popper reactions only, and only for a giveaway that has ended: `/manage giveaway reroll` on a running one says so instead of ending it.',
+        'Every reroll draws from the party popper reactions only, and only for a giveaway that has ended: `/manage giveaway reroll` on a running one says so instead of ending it. Nobody is drawn who has won it before or who has left the server.',
         '`/manage giveaway cancel` stops a giveaway without drawing, and `/manage giveaway delete` also removes its message. Servers that use giveaways or polls get `/giveaway` and `/poll` as short forms of `/manage giveaway` and `/manage poll`.',
     ],
     related: ['community', 'announcements', 'discord-events', 'economy'],

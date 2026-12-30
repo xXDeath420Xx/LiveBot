@@ -1,3 +1,7 @@
+import path from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { publicFetch } from '../utils/safe-fetch.js';
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import { recordBotMessage } from './bot-messages.js';
@@ -9,13 +13,27 @@ import { drawableText } from '../utils/drawable-text.js';
 import {
   roundedRectPath, paintBackground, paintAvatar, paintOrnament,
 } from '../utils/welcome-card-art.js';
-import { paletteOf, drawFromBag } from '../utils/welcome-card-palettes.js';
+import { paletteOf, drawFromBag, designsInUse } from '../utils/welcome-card-palettes.js';
 import { readableName } from '../utils/channel-name-style.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { renderTemplate } from './template-resolver.js';
 import { nameEmbedMentions, nameTextMentions } from './embed-user-names.js';
 import { scheduleRoleReminder } from './role-reminder.js';
 import { assignAutoroles as giveAutoroles } from './autoroles.js';
+
+const UPLOADS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dashboard', 'public', 'uploads');
+/**
+ * The bytes of a card's background from the address the server saved. Our own upload is read from the disk; any other address
+ * was typed by hand, so only public hosts are asked, and never a file of this machine.
+ */
+export async function cardPicture(url, { site = process.env.DASHBOARD_URL, uploads = UPLOADS, get = publicFetch } = {}) {
+  const u = new URL(String(url));
+  const own = site && u.origin === new URL(site).origin && /^\/uploads\/([A-Za-z0-9_-][A-Za-z0-9_.-]*)$/.exec(u.pathname);
+  if (own) return readFile(path.join(uploads, own[1]));
+  const res = await get(u.href, { maxBytes: 15 * 1024 * 1024 });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.buffer;
+}
 
 // Discord's limits for a message body and an embed description.
 const clip = (text, max) => {
@@ -143,17 +161,8 @@ function pickQuirky() {
  * otherwise reset it, and in a quiet server that shows up as the same card twice.
  */
 async function resolvePalette(guildId, config) {
-  const rotating = String(config.card_rotation || 'fixed').toLowerCase() === 'shuffle';
-
-  let keys = [];
-  try {
-    keys = safeJsonArray(config.card_pool) || [];
-  } catch (e) {
-    keys = [];
-  }
-
-  // paletteOf() falls back to the first palette when the key is missing or unknown.
-  if (!rotating || keys.length < 2) return paletteOf(keys[0]);
+  const keys = designsInUse(config);
+  if (keys.length < 2) return paletteOf(keys[0]);
 
   let remaining = [];
   let lastKey = null;
@@ -345,9 +354,12 @@ export async function handleGuildMemberAdd(member) {
  * `/manage welcome test` shows the same thing (register H-665: it used to draw an older card of its
  * own). `preview` keeps a shuffled card design from using up a turn in the server's rotation.
  *
+ * `look` is for another post made with the same editor (core/boost-thanks.js): its own placeholders (`values`), `footer`,
+ * light `design` and `kind` for the alt text, and none of the random join greetings.
+ *
  * @returns {Promise<{ payload: object, banner: boolean, style: 'text'|'embed' }>}
  */
-export async function renderWelcomePost(member, config, { preview = false } = {}) {
+export async function renderWelcomePost(member, config, { preview = false, look = null } = {}) {
   const guildId = member.guild.id;
   const style = welcomeStyle(config);
   {
@@ -370,8 +382,10 @@ export async function renderWelcomePost(member, config, { preview = false } = {}
       extra: {
         quirky: quirkyPhrase,
         quirky_plain: quirkyPlain,
+        ...look?.values,
       },
     });
+    const footer = look?.footer ?? `${readableName(member.guild.name)} • Member #${member.guild.memberCount}`;
 
     /* The card repeats the greeting under the member's name. Expanding
        {choice:…} a second time for the card would pick a DIFFERENT line from the
@@ -397,7 +411,8 @@ export async function renderWelcomePost(member, config, { preview = false } = {}
       // guild set; 'shuffle' deals from a bag so consecutive joins never match.
       // A preview shows the first design of the pool and leaves the stored bag alone.
       const palette = !light ? null
-        : preview ? paletteOf((safeJsonArray(config.card_pool) || [])[0])
+        : look ? paletteOf(look.design)
+        : preview ? paletteOf(designsInUse(config)[0])
         : await resolvePalette(guildId, config);
 
       // Background — custom image, or a plain card with rounded corners
@@ -428,7 +443,7 @@ export async function renderWelcomePost(member, config, { preview = false } = {}
 
       if (backgroundUrl) {
         try {
-          const background = await Canvas.loadImage(backgroundUrl);
+          const background = await Canvas.loadImage(await cardPicture(backgroundUrl));
           drawRoundedRect(0, 0, width, height, radius);
           ctx.clip();
           ctx.drawImage(background, 0, 0, width, height);
@@ -503,7 +518,8 @@ export async function renderWelcomePost(member, config, { preview = false } = {}
         .replace(/{user}/g, drawableText(displayNameFor(member)).trim())
         .replace(/{server}/g, member.guild.name)
         .replace(/{memberOrdinal}/g, ordinal(memberCount))
-        .replace(/{memberCount}/g, memberCount.toString());
+        .replace(/{memberCount}/g, memberCount.toString())
+        .replace(/{(\w+)}/g, (whole, key) => look?.values?.[key] ?? whole);
 
       let titleText;
       let subtitleText;
@@ -578,6 +594,7 @@ export async function renderWelcomePost(member, config, { preview = false } = {}
           username: displayNameFor(member),
           guildName: member.guild.name,
           memberCount,
+          kind: look?.kind,
         })}`,
       });
 
@@ -594,9 +611,9 @@ export async function renderWelcomePost(member, config, { preview = false } = {}
         .setColor(embedColor(config.embed_color) ?? (light ? 0x8FC7F0 : 0xCDC3FF))
         .setDescription(clip(messageContent, 4096))
         .setImage('attachment://welcome-image.png')
-        .setFooter({ text: `${readableName(member.guild.name)} • Member #${member.guild.memberCount}` })
+        .setFooter({ text: footer })
         .setTimestamp();
-      if (!light) embed.setTitle(clip(`👋 ${quirkyPlain}`, 256));
+      if (!light && !look) embed.setTitle(clip(`👋 ${quirkyPlain}`, 256));
 
       return { banner: true, style, payload: { content: `<@${member.id}>`, embeds: [embed], files: [attachment] } };
     }
@@ -608,7 +625,7 @@ export async function renderWelcomePost(member, config, { preview = false } = {}
         .setColor(embedColor(config.embed_color) ?? 0xCDC3FF)
         .setAuthor({ name: clip(displayNameFor(member), 256), iconURL: member.user.displayAvatarURL({ size: 128 }) })
         .setDescription(clip(messageContent, 4096))
-        .setFooter({ text: `${readableName(member.guild.name)} • Member #${member.guild.memberCount}` })
+        .setFooter({ text: footer })
         .setTimestamp();
       return { banner: false, style, payload: { content: `<@${member.id}>`, embeds: [embed] } };
     }

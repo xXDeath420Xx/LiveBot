@@ -63,7 +63,7 @@ function fakeMedia() {
     };
 }
 
-async function start({ intent = null } = {}) {
+async function start({ intent = null, ...options } = {}) {
     _resetIntentsForTests();
     if (intent) setIntent(G, HOST.id, intent);
     const media = fakeMedia();
@@ -80,9 +80,9 @@ async function start({ intent = null } = {}) {
     app.set('views', path.join(root, 'dashboard/views'));
     app.set('view engine', 'ejs');
     const roles = { [HOST.id]: [], [GUEST.id]: [] };
-    app.locals.client = { guilds: { cache: { has: (g) => g === G, get: (g) => (g === G ? { members: { fetch: async (id) => ({ permissions: { has: (p) => p === PermissionFlagsBits.ManageGuild && false }, roles: { cache: { has: (r) => (roles[id] || []).includes(r) } } }) } } : undefined) } } };
+    app.locals.client = { guilds: { cache: { has: (g) => g === G, get: (g) => (g === G ? { members: { fetch: async (id) => { if (roles[id] instanceof Error) throw roles[id]; return { permissions: { has: (p) => p === PermissionFlagsBits.ManageGuild && false }, roles: { cache: { has: (r) => (roles[id] || []).includes(r) } } }; } } } : undefined) } } };
     app.use((req, res, next) => { res.set('X-Frame-Options', 'SAMEORIGIN'); next(); }); // as the site's helmet does
-    app.use('/activity', activitiesRouter({ getCfg: () => cfg, db, fetchImpl: discord, media, store: null, startTicker: false }));
+    app.use('/activity', activitiesRouter({ getCfg: () => cfg, db, fetchImpl: discord, media, store: null, startTicker: false, ...options }));
     const srv = app.listen(0, '127.0.0.1');
     await new Promise((r) => srv.once('listening', r));
     const base = `http://127.0.0.1:${srv.address().port}/activity`;
@@ -157,6 +157,37 @@ test('the host controls, a guest cannot; posters are signed', async () => {
         assert.equal((await call(HOST, 'api/watch/control', { action: 'nope' })).status, 400);
         ctrl.abort();
     } finally { srv.close(); }
+});
+
+test('somebody who was banned loses the film at once, also the host and an open connection; a Discord that does not answer changes nothing', async () => {
+    let now = Date.now();
+    const { srv, base, call, roles } = await start({ clock: () => now, beatMs: 20 });
+    const listen = async (u) => {
+        const token = signSession({ user: u, instance: { instanceId: `i-100000000000000009-gc-${G}-${C}`, guildId: G, channelId: C }, cfg });
+        const r = await fetch(`${base}/api/watch/events`, { headers: { Authorization: `Bearer ${token}` } });
+        let text = '';
+        const over = (async () => { const dec = new TextDecoder(); for await (const b of r.body) text += dec.decode(b); return text; })().catch(() => text);
+        return { status: r.status, over, text: () => text };
+    };
+    try {
+        assert.equal((await call(HOST, 'api/watch/play', { itemId: ITEM })).status, 200);
+        const host = await listen(HOST);
+        const guest = await listen(GUEST);
+        roles[GUEST.id] = Object.assign(new Error('Service Unavailable'), { code: 0, status: 503 });
+        roles[HOST.id] = Object.assign(new Error('Unknown Member'), { code: 10007 });
+        now += 61_000;   // what was known about them is a minute old
+        assert.match(await Promise.race([host.over, new Promise((r) => setTimeout(() => r('still open'), 1500))]), /event: error\ndata: .*NOT_A_MEMBER/, 'the open connection ends');
+        for (const [p, body] of [['library'], ['state'], [`item/${ITEM}`], ['events'], ['control', { action: 'pause' }], ['next', {}], ['play', { itemId: ITEM }]]) {
+            const r = await call(HOST, `api/watch/${p}`, body);
+            assert.equal(r.status, 403, p);
+            assert.equal((await r.json()).error.code, 'NOT_A_MEMBER', p);
+        }
+        assert.equal((await call(GUEST, 'api/watch/state')).status, 200, 'the other one goes on watching');
+        const pings = guest.text().split('event: ping').length;
+        await new Promise((r) => setTimeout(r, 80));
+        assert.ok(guest.text().split('event: ping').length > pings);
+        assert.doesNotMatch(guest.text(), /NOT_A_MEMBER/);
+    } finally { srv.closeAllConnections(); srv.close(); }
 });
 
 test('video goes through signed links with no Jellyfin key, and old links die', async () => {

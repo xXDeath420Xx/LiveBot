@@ -8,6 +8,8 @@
  *   noteMemberActivity(member, 'voice')    from events/voiceStateUpdate.js when a voice session ends
  *   noteMemberActivity(member, 'join')     from events/guildMemberAdd.js; everything (a returning
  *                                          member gets their earned roles back straight away)
+ *   noteMemberActivity(member, 'tag')      from events/userUpdate.js and guildMemberUpdate.js, when they may have put on or
+ *                                          taken off the server's tag
  * plus sweepAllGuilds() every 15 minutes (jobs/statrole-scheduler.js), which finds qualifying members
  * with one aggregate query per stat type — so members who earned a role while the bot was down, or
  * who never trigger an event (invites, account age), are caught too.
@@ -20,9 +22,10 @@ import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { reportRoleAssignmentFailure } from './role-hierarchy-notifier.js';
+import { refuseReward } from './reward-roles.js';
 import {
     STAT_TYPES, DB_STAT_TYPES, MEMBER_STAT_TYPES, normaliseRuleRows, memberTimeStats, minimumByType,
-    evaluateMember, describeRule,
+    evaluateMember, describeRule, wearsTag,
 } from './statrole-rules.js';
 
 const RULE_CACHE_MS = 60_000;
@@ -32,11 +35,13 @@ const FULL_SCAN_INTERVAL_MS = 6 * 60 * 60_000;
 const FULL_SCAN_MAX_MEMBERS = 25_000;
 const MAX_CHANGES_PER_GUILD_SWEEP = 100;
 const UNMANAGEABLE_WARN_MS = 60 * 60_000;
+const TAG_AGAIN_MS = 2000;
 
 const TRIGGER_TYPES = {
     message: ['messages', 'level', 'account_age_days', 'server_days'],
     voice: ['voice_minutes'],
     join: Object.keys(STAT_TYPES),
+    tag: ['server_tag'],
 };
 
 const ruleCache = new Map();      // guildId -> { rules, expires }
@@ -67,11 +72,23 @@ function invalidateRulesInProcess(guildId) {
  * Dashboard save: validate, then replace the guild's rules in one transaction. Returns
  * { saved, errors }; nothing is written if any row is invalid. A sweep of the guild is started in
  * the background so new rules take effect without waiting for the next 15-minute run.
+ * `userId` is who saves: a new or changed rule needs a role they could give by hand (core/reward-roles.js).
  */
-export async function replaceGuildRules(guildId, input, { guild = null } = {}) {
+export async function replaceGuildRules(guildId, input, { guild = null, userId = null } = {}) {
     const validRoleIds = guild?.roles?.cache ? new Set(guild.roles.cache.keys()) : null;
     const { rules, errors } = normaliseRuleRows(input, { validRoleIds });
     if (errors.length) return { saved: 0, errors };
+
+    if (guild && userId) {
+        // The page posts every rule each time: the ones that stay as they are always pass.
+        const key = (r) => `${r.role_id}:${r.stat_type}:${Number(r.required_amount)}`;
+        const [saved] = await pool.execute('SELECT role_id, stat_type, required_amount FROM statrole_configs WHERE guild_id = ?', [guildId]);
+        const kept = new Set(saved.map(key));
+        for (const r of rules) {
+            const no = kept.has(key(r)) ? null : await refuseReward(guild, userId, r.role_id);
+            if (no) return { saved: 0, errors: [no] };
+        }
+    }
 
     const conn = await pool.getConnection();
     try {
@@ -150,8 +167,15 @@ export function paramsFor(sql, params) {
     return n > params.length && n % params.length === 0 ? Array.from({ length: n / params.length }, () => params).flat() : params;
 }
 
+/** What the member object itself says: account age, days here, the server tag. */
+function ownStats(member, now) {
+    const stats = memberTimeStats({ createdTimestamp: member.user?.createdTimestamp, joinedTimestamp: member.joinedTimestamp }, now);
+    const tag = wearsTag(member.user, member.guild.id);
+    return tag === undefined ? stats : { ...stats, server_tag: tag };
+}
+
 async function loadMemberStats(member, types) {
-    const stats = memberTimeStats({ createdTimestamp: member.user?.createdTimestamp, joinedTimestamp: member.joinedTimestamp }, Date.now());
+    const stats = ownStats(member, Date.now());
     for (const t of MEMBER_STAT_TYPES) if (!types.includes(t)) delete stats[t];
     for (const t of types) {
         if (!MEMBER_QUERIES[t]) continue;
@@ -200,14 +224,22 @@ async function applyChanges(member, { add, remove }) {
             continue;
         }
         try {
-            await member.roles.add(role, `Stat role: reached ${describeRule(rule)}`);
-            writes++;
+            // Written down first, as in core/voice-roles.js. The bot may stop between the two, or the database not answer, and a role nobody
+            // wrote down would never be taken back.
             await pool.execute(
                 `INSERT INTO statrole_grants (guild_id, user_id, role_id, stat_type, stat_value)
                  VALUES (?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE stat_type = VALUES(stat_type), stat_value = VALUES(stat_value), granted_at = CURRENT_TIMESTAMP`,
                 [guild.id, member.id, roleId, rule.stat_type, Math.round(value)]
             );
+            try {
+                await member.roles.add(role, `Stat role: reached ${describeRule(rule)}`);
+            } catch (err) {
+                // Discord said no: they do not have it. After anything else (no answer) they might, so the record stays.
+                if (Number(err?.code) >= 10_000) await pool.execute('DELETE FROM statrole_grants WHERE guild_id = ? AND user_id = ? AND role_id = ?', [guild.id, member.id, roleId]);
+                throw err;
+            }
+            writes++;
             logger.info(`[StatRoles] Granted ${role.name} to ${member.user?.tag || member.id} (${describeRule(rule)})`, { guildId: guild.id, userId: member.id });
         } catch (err) {
             logger.error(`[StatRoles] Failed to grant ${role.name}: ${err.message}`, { guildId: guild.id, userId: member.id, code: err.code });
@@ -272,7 +304,11 @@ export function noteMemberActivity(member, trigger = 'message') {
             const last = lastEval.get(key);
             if (last && now - last < MESSAGE_DEBOUNCE_MS) return;
         }
-        if (inFlight.has(key)) return;
+        if (inFlight.has(key)) {
+            // The tag on and off again within a moment: look once more when the first look is done.
+            if (trigger === 'tag') setTimeout(noteMemberActivity, TAG_AGAIN_MS, member, trigger).unref?.();
+            return;
+        }
         lastEval.set(key, now);
         if (lastEval.size > 50_000) {
             for (const [k, t] of lastEval) if (now - t > MESSAGE_DEBOUNCE_MS) lastEval.delete(k);
@@ -361,7 +397,7 @@ export async function sweepGuild(guild) {
         if (member.user?.bot) continue;
         // A member missing from an aggregate is below the smallest requirement for that type:
         // a known 0 for decision purposes, not "unknown".
-        const stats = { ...memberTimeStats({ createdTimestamp: member.user?.createdTimestamp, joinedTimestamp: member.joinedTimestamp }, now) };
+        const stats = ownStats(member, now);
         for (const t of DB_STAT_TYPES) if (types.has(t)) stats[t] = dbValues.get(userId)?.[t] ?? 0;
 
         const decision = evaluateMember({
@@ -374,6 +410,9 @@ export async function sweepGuild(guild) {
             logger.error(`[StatRoles] Applying changes failed: ${err.message}`, { guildId: guild.id, userId });
         }
     }
+
+    // Not done yet: look at everybody again with the next sweep, not in six hours.
+    if (fullScanDue && writes >= MAX_CHANGES_PER_GUILD_SWEEP) lastFullScan.delete(guild.id);
 
     // Grants for members who have left: forget them (their roles left with them). Absence only
     // counts when every member fetch succeeded — a failed chunk must not look like a departure.

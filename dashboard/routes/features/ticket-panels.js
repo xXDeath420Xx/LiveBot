@@ -1,7 +1,11 @@
 import express from 'express';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
+import { guildChannel } from '../../../utils/guild-channel.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { MIN_CLOSE_DAYS } from '../../../core/ticket-quiet.js';
+import { MAX_ASK_HOURS } from '../../../core/ticket-ask-close.js';
+import { CLOSED_TEXT_MAX, cleanOpenHours } from '../../../core/ticket-hours.js';
 
 const router = express.Router();
 
@@ -25,6 +29,14 @@ const WEB_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 const MAX_EXTRA_ROLES = 25;
 const MAX_PADDING = 10;
 const MAX_OPEN_LIMIT = 50;
+// Quiet tickets (migration 617, core/ticket-quiet.js): column -> [label, fewest days]. Empty is off.
+const QUIET_DAYS = {
+    remind_staff_days: ['Remind staff after', 1],
+    close_quiet_days: ['Close quiet tickets after', MIN_CLOSE_DAYS],
+};
+const MAX_QUIET_DAYS = 365;
+// Asking a member to close, and opening hours (migration 663; core/ticket-ask-close.js, core/ticket-hours.js).
+const LATER_COLUMNS = [...Object.keys(QUIET_DAYS), 'ask_close_button', 'ask_close_hours', 'open_hours', 'closed_text', 'closed_action'];
 const TEXT_KINDS = new Set([0, 5]);   // text and announcement channels
 const CATEGORY = 4;
 
@@ -80,6 +92,33 @@ export function cleanPanel(guildId, body, partial) {
         if (!Number.isInteger(n) || n < 0 || n > MAX_OPEN_LIMIT) return { error: `Open tickets per member must be a whole number from 1 to ${MAX_OPEN_LIMIT}, or empty for no limit.` };
         data.max_open_per_user = n === 0 ? null : n;
     }
+    for (const [key, [label, min]] of Object.entries(QUIET_DAYS)) {
+        if (!sent(key)) continue;
+        const raw = body[key] == null ? '' : String(body[key]).trim();
+        const n = raw === '' ? 0 : Number(raw);
+        if (!Number.isInteger(n) || n < 0 || n > MAX_QUIET_DAYS || (n > 0 && n < min)) {
+            return { error: `${label} must be a whole number of days from ${min} to ${MAX_QUIET_DAYS}, or empty for off.` };
+        }
+        data[key] = n || null;
+    }
+    if (sent('ask_close_button')) data.ask_close_button = onFlag(body.ask_close_button);
+    if (sent('ask_close_hours')) {
+        const raw = body.ask_close_hours == null ? '' : String(body.ask_close_hours).trim();
+        const n = raw === '' ? 0 : Number(raw);
+        if (!Number.isInteger(n) || n < 0 || n > MAX_ASK_HOURS) return { error: `Close without an answer after must be a whole number of hours from 1 to ${MAX_ASK_HOURS}, or empty to wait for one.` };
+        data.ask_close_hours = n || null;
+    }
+    if (sent('open_hours')) {
+        const hours = cleanOpenHours(body.open_hours);
+        if (hours.error) return hours;
+        data.open_hours = hours.value;
+    }
+    if (sent('closed_text')) {
+        const text = String(body.closed_text ?? '').replace(/\r\n/g, '\n').trim();
+        if (text.length > CLOSED_TEXT_MAX) return { error: `The text for closed hours must be ${CLOSED_TEXT_MAX} characters or fewer.` };
+        data.closed_text = text || null;
+    }
+    if (sent('closed_action')) data.closed_action = body.closed_action === 'open' ? 'open' : null;
 
     const guild = guildFor(guildId);
     const ids = [
@@ -125,6 +164,12 @@ export function cleanPanel(guildId, body, partial) {
         if ((partial ? sent(key) : true) && !data[key]) return { error: `${label} is required.` };
     }
     return { data };
+}
+
+/** The columns of migrations 617 and 663 the table has: a panel must still save before they have run. */
+async function laterColumns() {
+    const [cols] = await pool.query('SHOW COLUMNS FROM ticket_panels');
+    return cols.map((c) => c.Field).filter((name) => LATER_COLUMNS.includes(name));
 }
 
 /**
@@ -220,6 +265,7 @@ router.post('/:guildId/ticket-panels', async (req, res) => {
         const d = checked.data;
 
         // Insert panel
+        const later = await laterColumns();
         const [result] = await pool.execute(
             `INSERT INTO ticket_panels (
                 guild_id, panel_name, panel_channel_id,
@@ -230,8 +276,8 @@ router.post('/:guildId/ticket-panels', async (req, res) => {
                 support_role_ids, closed_category_id, closed_name_format, claimed_name_format,
                 confirm_close, claim_button, claim_locks_others, max_open_per_user,
                 dm_transcript_on_close, close_on_member_leave, number_padding,
-                web_slug, web_open, web_twitch_required
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                web_slug, web_open, web_twitch_required${later.map((c) => `, ${c}`).join('')}
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${', ?'.repeat(later.length)})`,
             [
                 guildId,
                 d.panel_name,
@@ -261,7 +307,8 @@ router.post('/:guildId/ticket-panels', async (req, res) => {
                 d.number_padding || 0,
                 d.web_slug || null,
                 d.web_open || 0,
-                d.web_twitch_required || 0
+                d.web_twitch_required || 0,
+                ...later.map((c) => d[c] ?? null)
             ]
         );
 
@@ -314,7 +361,7 @@ router.patch('/:guildId/ticket-panels/:panelId', async (req, res) => {
             'log_channel_id', 'alert_channel_id', 'is_active',
             'support_role_ids', 'closed_category_id', 'closed_name_format', 'claimed_name_format',
             'confirm_close', 'claim_button', 'claim_locks_others', 'max_open_per_user',
-            'dm_transcript_on_close', 'close_on_member_leave', 'number_padding',
+            'dm_transcript_on_close', 'close_on_member_leave', 'number_padding', ...await laterColumns(),
             'web_slug', 'web_open', 'web_twitch_required'
         ];
 
@@ -381,8 +428,8 @@ router.delete('/:guildId/ticket-panels/:panelId', async (req, res) => {
 
         // Check if panel has active tickets
         const [activeTickets] = await pool.execute(
-            "SELECT COUNT(*) as count FROM tickets WHERE panel_id = ? AND status != 'closed'",
-            [panelId]
+            "SELECT COUNT(*) as count FROM tickets WHERE panel_id = ? AND guild_id = ? AND status != 'closed'",
+            [panelId, guildId]
         );
 
         if (activeTickets[0].count > 0) {
@@ -401,13 +448,8 @@ router.delete('/:guildId/ticket-panels/:panelId', async (req, res) => {
         if (panels.length > 0 && panels[0].panel_message_id && global.botManager) {
             const panel = panels[0];
             try {
-                const client = global.botManager.getClientForGuild(guildId);
-                if (client) {
-                    const channel = await client.channels.fetch(panel.panel_channel_id).catch(() => null);
-                    if (channel) {
-                        await channel.messages.delete(panel.panel_message_id).catch(() => {});
-                    }
-                }
+                const channel = await guildChannel(guildFor(guildId), panel.panel_channel_id);
+                await channel?.messages.delete(panel.panel_message_id).catch(() => {});
             } catch (err) {
                 logger.warn('[Dashboard] Could not delete panel message:', err);
             }
@@ -467,21 +509,19 @@ router.post('/:guildId/ticket-panels/:panelId/deploy', async (req, res) => {
             });
         }
 
-        // Get bot client
-        const client = global.botManager ? global.botManager.getClientForGuild(guildId) : null;
-        if (!client) {
+        const guild = guildFor(guildId);
+        if (!guild) {
             return res.status(500).json({
                 success: false,
                 error: 'Bot client not available'
             });
         }
 
-        // Fetch channel
-        const channel = await client.channels.fetch(panel.panel_channel_id).catch(() => null);
+        const channel = await guildChannel(guild, panel.panel_channel_id);
         if (!channel || !channel.isTextBased()) {
             return res.status(400).json({
                 success: false,
-                error: 'Could not access panel channel'
+                error: 'The panel\'s channel is not on this server, or the bot cannot see it. Choose another one.'
             });
         }
 

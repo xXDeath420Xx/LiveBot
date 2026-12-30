@@ -9,6 +9,7 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { refuseReward } from '../../../../core/reward-roles.js';
 import {
     setup, getConfig, getTiers, addTier, removeTier, listSupporters, DEFAULT_DURATION_DAYS, decryptVerificationToken,
 } from '../../../../core/kofi-manager.js';
@@ -98,35 +99,6 @@ router.put('/config', async (req, res) => {
     }
 });
 
-/**
- * POST /test — post the thank-you message to a channel with sample values, so the page's preview
- * can be checked in Discord. Uses the values in the form (saved or not); built the same way as
- * announce() in dashboard/routes/webhooks/kofi.js. Pings nobody.
- */
-router.post('/test', async (req, res) => {
-    const { channel_id, thank_you_message } = req.body || {};
-    const message = thank_you_message == null ? '' : String(thank_you_message).trim();
-    if (message.length > 500) return res.status(400).json({ error: 'Thank-you message must be 500 characters or fewer.' });
-    if (!/^\d{15,25}$/.test(String(channel_id || ''))) return res.status(400).json({ error: 'Choose a thank-you channel first.' });
-    const client = global.botManager?.getClientForGuild?.(req.params.guildId) || req.botClient;
-    const guild = client?.guilds?.cache?.get(req.params.guildId);
-    const channel = guild?.channels?.cache?.get(String(channel_id));
-    if (!channel || ![0, 5].includes(channel.type)) return res.status(400).json({ error: 'Pick a text channel in this server.' });
-    const who = req.user?.id ? `<@${req.user.id}>` : 'Someone';
-    const amount = '**USD 5.00**';
-    const body = message
-        ? message.replace(/{user}/g, who).replace(/{amount}/g, amount).replace(/{tier}/g, 'Gold')
-        : `☕ ${who} sent a tip — ${amount}. Thank you!`;
-    try {
-        await channel.send({ content: `${body}
--# Test from the dashboard. Sample values.`.slice(0, 2000), allowedMentions: { parse: [] } });
-        res.json({ success: true });
-    } catch (err) {
-        logger.warn(`[API kofi] test post failed: ${err.message}`);
-        res.status(400).json({ error: 'The bot could not post there. Check it can view the channel and send messages.' });
-    }
-});
-
 router.post('/toggle', async (req, res) => {
     try {
         const enabled = req.body?.enabled ? 1 : 0;
@@ -160,17 +132,10 @@ router.post('/tiers', async (req, res) => {
     }
 
     try {
-        // Refuse a role we could never actually grant, rather than failing silently at payment time.
-        const guild = req.botClient?.guilds?.cache?.get(req.params.guildId);
-        if (guild) {
-            const role = guild.roles.cache.get(role_id);
-            const me = guild.members.me;
-            if (!role) return res.status(400).json({ error: 'That role no longer exists.' });
-            if (role.managed) return res.status(400).json({ error: `**${role.name}** is managed by an integration and cannot be assigned.` });
-            if (me && role.position >= me.roles.highest.position) {
-                return res.status(400).json({ error: `**${role.name}** sits above the bot's highest role — move the bot's role up first.` });
-            }
-        }
+        // Refuse a role we could never grant, or that this person could not give by hand, rather than at payment time.
+        const guild = req.guildObject || req.botClient?.guilds?.cache?.get(req.params.guildId);
+        const no = guild ? await refuseReward(guild, req.user.id, role_id) : null;
+        if (no) return res.status(400).json({ error: no });
 
         await addTier(req.params.guildId, { roleId: role_id, tierName: name, minAmount: amount });
         res.json({ success: true, tiers: await getTiers(req.params.guildId) });

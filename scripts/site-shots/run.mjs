@@ -21,6 +21,7 @@ import path from 'node:path';
 import { register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mergeManifest, strayFiles } from './manifest.mjs';
+import { fontEnvironment } from './fonts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -38,6 +39,8 @@ const THUMB_W = 480;
 const VIEWS = path.join(ROOT, 'dashboard/views');
 const PUBLIC = path.join(ROOT, 'dashboard/public');
 const MIME = { '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.woff': 'font/woff', '.gif': 'image/gif' };
+// What the local server says to an address no scene answers (ctx.stub). A page that shows it fails its shot.
+const NO_ANSWER = 'site-shots stub server';
 const SOCKET_STUB = 'window.io=function(){var s={on:function(){return s},off:function(){return s},once:function(){return s},emit:function(){return s},connect:function(){return s},disconnect:function(){return s},connected:false};return s};';
 
 async function main() {
@@ -78,14 +81,15 @@ async function main() {
                 return res.end(JSON.stringify(stub));
             }
             const demo = url.pathname.match(/^\/__demo\/([\w.-]+)$/);
-            const file = demo ? path.join(tmp, demo[1]) : path.resolve(PUBLIC, '.' + decodeURIComponent(url.pathname));
-            const okRoot = demo ? tmp : PUBLIC;
+            const shared = url.pathname === '/js/announce-template.js';   // the bot's own file, served from utils/ by server.js too
+            const file = demo ? path.join(tmp, demo[1]) : shared ? path.join(ROOT, 'utils/announce-template.js') : path.resolve(PUBLIC, '.' + decodeURIComponent(url.pathname));
+            const okRoot = demo ? tmp : shared ? path.join(ROOT, 'utils') : PUBLIC;
             if (file.startsWith(okRoot + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
                 res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
                 return fs.createReadStream(file).pipe(res);
             }
             res.writeHead(url.pathname.startsWith('/api/') ? 503 : 404, { 'content-type': 'application/json' });
-            return res.end(JSON.stringify({ error: 'site-shots stub server' }));
+            return res.end(JSON.stringify({ error: NO_ANSWER }));
         } catch (error) {
             res.writeHead(500, { 'content-type': 'text/plain' });
             return res.end(`render failed: ${error.stack || error.message}`);
@@ -99,6 +103,7 @@ async function main() {
         headless: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--hide-scrollbars', '--font-render-hinting=none'],
         userDataDir: path.join(tmp, 'profile'),
+        env: fontEnvironment(tmp),
     });
     const failures = [];
     const written = [];
@@ -106,8 +111,9 @@ async function main() {
     try {
         for (const s of shots) {
             const page = await browser.newPage();
-            const errors = [];
+            const errors = [], unanswered = [];
             page.on('pageerror', (e) => errors.push(e.message));
+            page.on('response', (r) => { if (r.url().startsWith(base) && r.status() >= 400) unanswered.push(new URL(r.url()).pathname); });
             try {
                 // Anything a page asks the outside world for that is not a font, icon or style sheet
                 // (avatars on Discord's CDN, embeds) is refused, so nothing real can be pulled in.
@@ -127,6 +133,9 @@ async function main() {
                 await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}' });
                 if (s.prepare) await page.evaluate(s.prepare.fn, s.prepare.arg ?? null);
                 await new Promise((r) => setTimeout(r, s.settle ?? 250));
+                if (await page.evaluate((t) => document.body.innerText.includes(t), NO_ANSWER)) {
+                    throw new Error(`the page shows "${NO_ANSWER}". Add a ctx.stub() for what it loads: ${[...new Set(unanswered)].join(', ')}`);
+                }
                 let buf;
                 if (s.clip) {
                     const el = await page.$(s.clip);

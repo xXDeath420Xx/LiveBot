@@ -34,6 +34,7 @@
 import express from 'express';
 import axios from 'axios';
 import logger from '../../utils/logger.js';
+import { siteTitle } from '../../core/names.js';
 
 const LOG = '[StudioAppAuth]';
 export const BASE_PATH = '/auth/studio-app/v1/twitch';
@@ -50,7 +51,7 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 
 function page(title, text) {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:48px 24px;background:#16161a;color:#e8e8ee}
+<title>${escapeHtml(siteTitle(title))}</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:48px 24px;background:#16161a;color:#e8e8ee}
 main{max-width:32rem;margin:0 auto}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#b4b4c0}</style></head>
 <body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p></main></body></html>`;
 }

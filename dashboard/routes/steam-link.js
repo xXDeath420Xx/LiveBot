@@ -164,8 +164,8 @@ router.get('/steam-library/:token', async (req, res) => {
     // relaxes framing; everything else keeps helmet's SAMEORIGIN.
     res.removeHeader('X-Frame-Options');
     res.setHeader('Content-Security-Policy',
-        "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-        "font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; frame-ancestors *");
+        "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; " +
+        "script-src 'unsafe-inline'; frame-ancestors *");
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.render('steam-library-public', {
         guildName: guild?.name || 'This server',

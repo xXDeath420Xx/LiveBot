@@ -19,7 +19,7 @@ import { UI } from './copy.js';
 import { createApi, isTransient } from './lib/api.js';
 import { createSession, SignedOutError } from './lib/session.js';
 import { createSync } from './lib/sync.js';
-import { connectTwitch } from './lib/twitch.js';
+import { connectTwitch, reviewState } from './lib/twitch.js';
 import { money, exactMoney, duration } from './lib/format.js';
 import { icon } from './art/icons.js';
 import { mountToasts, toast } from './ui/toast.js';
@@ -83,9 +83,7 @@ const api = createApi({
 // (Twitch's `state` query parameter) AND the server says the review save is open (GET /review). It switches
 // this panel's session to the shared, sandboxed example save; "Back to my save" signs in normally again.
 // The server decides what the review save may do; this only hides controls it refuses anyway.
-const REVIEW_STATES = new Set(['testing', 'hosted_test', 'ready_for_review', 'in_review']);
-const panelState = IS_PANEL ? new URLSearchParams(location.search).get('state') : null;
-app.review = { eligible: IS_PANEL && REVIEW_STATES.has(panelState), checked: false, offered: false, active: false, switchTo: () => switchToReview(), back: () => backFromReview() };
+app.review = { eligible: IS_PANEL && !!reviewState(), checked: false, offered: false, active: false, switchTo: () => switchToReview(), back: () => backFromReview() };
 
 async function checkReviewOffer() {
     if (!app.review.eligible || app.review.checked) return;

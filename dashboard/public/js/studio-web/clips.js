@@ -98,15 +98,17 @@
         td.appendChild(S.el('span', 'mw-clip-title', c.title || '(no title)'));
         td.appendChild(S.el('span', 'mw-clip-sub', (c.creator ? 'Clipped by ' + c.creator : '') + (c.featured ? (c.creator ? ' · ' : '') + 'Featured' : '')));
         tr.appendChild(td);
-        tr.appendChild(S.el('td', 'mw-num', S.num(c.views)));
-        tr.appendChild(S.el('td', 'mw-num', secs(c.durationSec)));
-        tr.appendChild(S.el('td', null, S.when(c.createdAt)));
+        var cell = function (label, cls, text) { var x = S.el('td', cls, text); x.setAttribute('data-label', label); tr.appendChild(x); };
+        cell('Views', 'mw-num', S.num(c.views));
+        cell('Length', 'mw-num', secs(c.durationSec));
+        cell('Made', null, S.when(c.createdAt));
         var act = S.el('td', 'mw-actions');
         var pv = S.el('button', 'btn btn-secondary btn-sm', 'Preview'); pv.type = 'button';
         pv.addEventListener('click', function () { preview(c); });
         var pl = S.el('button', 'btn btn-secondary btn-sm', 'Play on stream'); pl.type = 'button';
         pl.addEventListener('click', function () { play(c, pl); });
         act.appendChild(pv); act.appendChild(pl);
+        if (CLIP.test(String(c.id))) { var up = S.el('a', 'btn btn-secondary btn-sm', 'Download upright'); up.href = '/stream/bot/api/media/clips/file?shape=upright&id=' + encodeURIComponent(c.id); up.target = '_blank'; up.rel = 'noopener'; act.appendChild(up); }
         if (/^https:\/\/(clips\.twitch\.tv\/|(www\.)?twitch\.tv\/[A-Za-z0-9_]{1,25}\/clip\/)/.test(String(c.url || ''))) { var a = S.el('a', 'btn btn-secondary btn-sm', 'Open'); a.href = c.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; act.appendChild(a); }
         tr.appendChild(act);
         return tr;

@@ -59,8 +59,8 @@ test('H-765: Remove on the Devices page revokes, then deletes, after a confirmat
     assert.ok(view.includes('data-delete-device="<%= d.id %>" data-name="<%= d.name %>">Remove</button>'));
     assert.ok(view.includes('deleted after 30 days'));
     const js = read('dashboard/public/js/stream-bot.js');
-    assert.ok(/deviceAction\('data-delete-device', 'DELETE', '', 'Remove %s\?/.test(js), 'asks first (window.confirm in deviceAction)');
-    assert.ok(js.includes('window.confirm(question.replace'), 'deviceAction confirms');
+    assert.ok(js.includes("deviceAction('data-delete-device', 'DELETE', '', 'Remove', "), 'the same way as Revoke');
+    assert.match(js, /function deviceAction\([^)]*\) \{[\s\S]{0,260}if \(!await CFDialog\.ask\(does \+ ' '/, 'which asks first');
 });
 
 test('H-762: historical follows are swept only once the broadcaster has no CertiFried Twitch connection', async () => {

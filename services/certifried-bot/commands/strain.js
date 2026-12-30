@@ -8,9 +8,9 @@ import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 
 /**
- * Search for a strain by name
+ * Search for a strain by name (also /grow strain info)
  */
-async function findStrain(query) {
+export async function findStrain(query) {
     // Try exact match first
     let [rows] = await pool.execute(
         `SELECT * FROM tokes_strains WHERE LOWER(name) = LOWER(?) LIMIT 1`,

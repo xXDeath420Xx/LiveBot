@@ -6,29 +6,34 @@ import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import {
     REPORT_PATTERNS,
     EVIDENCE_POST_PATTERNS,
-    EVIDENCE_CHANNEL_PATTERNS,
+    isExemptFromPhishing,
     USER_ID_REGEX
 } from '../utils/report-patterns.js';
 import { isWhitelisted } from '../utils/automod-whitelist.js';
 import { scanImages } from './scam-image-ocr.js';
 import { hasImageAttachment, imageAttachments } from './message-images.js';
+import { effectiveContent, isForwarded } from '../utils/message-effective-content.js';
 import { learnScamImages } from './image-blocklist.js';
 import { imageStage as nsfwImageStage } from './nsfw-protection.js';
 import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
 import {
-    getSettings as getThreatSettings, loadOcrRules, obfuscationStage, qrStage, imageRulesStage, aiScamTextReview,
+    getSettings as getThreatSettings, loadOcrRules, obfuscationStage, qrStage, imageRulesStage, aiScamTextReview, sharedHostReview,
 } from './message-threats.js';
 import { textOpinion } from './ai-judge.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
 import { mightContainLink } from './obfuscated-url.js';
 import { scoreScamText, MATCH_THRESHOLD } from './scam-text-classifier.js';
 import { themeColor } from './guild-theme.js';
-import { isSafeDomain, normalizeHost, setOverrideSafeDomains } from './safe-domains.js';
+import { alertChannel, detectionEmbed } from './protection-alert.js';
+import { tellMember, nameField, wrongButton } from './phishing-notice.js';
+import { isSafeDomain, normalizeHost, setOverrideSafeDomains, overrideSafeDomains, listEntry, listNames, matchListed } from './safe-domains.js';
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 
 /**
  * Phishing Detection Manager - Checks messages against known phishing domains
  * Maintains an in-memory Set of domains for O(1) lookups on every message.
  * Domain list is synced from community GitHub lists every 4 hours.
+ * What counts as listed (a parent site too; never a shared host by itself) is matchListed, core/safe-domains.js.
  *
  * The never-flag list lives in core/safe-domains.js, shared with the Kick
  * defender — see the rationale there for why embed fixers are on it.
@@ -54,6 +59,9 @@ import { isSafeDomain, normalizeHost, setOverrideSafeDomains } from './safe-doma
  *
  * Load is idempotent and guarded, so the 41 constructor calls result in one
  * query rather than 41 racing ones.
+ *
+ * Only processes with bots load it (index.js). The website has none: it answers its
+ * few lookups from the database (lookupListed) instead of keeping 430,000 names.
  */
 let sharedDomainSet = new Set();
 /** Rows handled between pauses while the list is rebuilt (see breathe). */
@@ -67,20 +75,27 @@ let domainsLoadedAt = 0;
 const DOMAIN_TTL_MS = 30 * 60 * 1000;
 
 /**
- * The listed domain a host falls under — itself, or a parent domain (login.evil.example → evil.example) —
- * or null. Never-flag domains are never listed (they are skipped at load). Used by the message-threat QR
- * stage and /tools checkurl; message scanning itself keeps its exact-host lookup.
+ * The alert about a link that was removed (or, with listed: false, about the wording in a picture).
+ * @param {{ user:object, channel:object, action:string, domain:string, url:string, listed?:boolean }} p
  */
-export function phishingLookup(host) {
-    const h = normalizeHost(host);
-    if (!h || isSafeDomain(h)) return null;
-    if (sharedDomainSet.has(h)) return h;
-    const parts = h.split('.');
-    for (let i = 1; i < parts.length - 1; i++) {
-        const parent = parts.slice(i).join('.');
-        if (sharedDomainSet.has(parent)) return parent;
-    }
-    return null;
+export async function sendPhishingAlert(guild, config, { user, channel, action, domain, url, listed = true }) {
+    const alerts = await alertChannel(guild, config.alert_channel_id, config.threat_channel_id);
+    await alerts?.send({ embeds: [detectionEmbed(guild, {
+        title: 'Phishing Link Detected', description: `A message in ${channel} contained a known phishing domain.`,
+        user, channel, action,
+        found: [nameField(domain), { name: 'Full URL', value: url.length > 500 ? url.substring(0, 500) + '...' : url, inline: false }],
+    })], ...(listed ? { components: wrongButton() } : {}) });
+}
+
+/** Is the list in this process's memory? (Not its size: an empty list that was never loaded means "ask the database".) */
+const listLoaded = () => domainsLoadedAt > 0;
+
+/**
+ * The name on the list that covers a host — itself, or a site it is part of (login.evil.example → evil.example) —
+ * or null. From this process's memory, so only for processes with bots; anything else uses lookupListed.
+ */
+export function phishingLookup(host, url = '') {
+    return matchListed(host, (name) => sharedDomainSet.has(name), url).listed;
 }
 
 /** How many domains the shared list holds right now (0 = not loaded in this process). */
@@ -88,22 +103,101 @@ export function phishingListSize() {
     return sharedDomainSet.size;
 }
 
-/**
- * A domain-report decision (core/domain-reports.js), applied to the in-memory list at once — the full
- * reload that follows can take a while on 390k rows. block: add it; allow: drop it (and any listed
- * subdomain is left to the reload, which now skips it as safe).
- */
-export function applyDomainDecision(domain, kind) {
-    const h = normalizeHost(domain);
-    if (!h) return;
-    if (kind === 'block') sharedDomainSet.add(h);
-    else sharedDomainSet.delete(h);
+const ALLOW_TTL_MS = 60 * 1000;
+const COUNT_TTL_MS = 10 * 60 * 1000;
+let allowLoadedAt = 0;
+let counted = { at: 0, n: 0 };
+
+/** Approved disputes (core/domain-reports.js): the global allow list overrides the feeds. */
+async function loadAllowList() {
+    const [allow] = await pool.execute("SELECT domain FROM link_policy_domains WHERE guild_id = '0' AND kind = 'allow'");
+    setOverrideSafeDomains(allow.map(r => r.domain));
+    allowLoadedAt = Date.now();
 }
 
-/** Reload the shared list now (after a domain-report decision). */
-export async function reloadPhishingList() {
-    return new PhishingDetectionManager(null).loadDomains({ force: true });
+async function countListed() {
+    if (!counted.n || Date.now() - counted.at > COUNT_TTL_MS) {
+        const [[row]] = await pool.execute('SELECT COUNT(*) AS n FROM phishing_domains');
+        counted = { at: Date.now(), n: Number(row?.n) || 0 };
+    }
+    return counted.n;
 }
+
+/**
+ * Is a host on the scam list? For the link checkers and domain reports, in any process: from memory where the bots
+ * keep the list, else from the database by exact name and the names above it.
+ * @param {string} host
+ * @param {string} [url]  the whole link, so a listed page of a shared host is recognised
+ * @returns {Promise<{ available:boolean, listed:string|null, shared:string|null, size:number }>} available false: the
+ *          list could not be read (or is empty), so "not listed" would be a guess and the caller must say so
+ */
+export async function lookupListed(host, url = '') {
+    if (listLoaded() && sharedDomainSet.size) return { available: true, size: sharedDomainSet.size, ...matchListed(host, (name) => sharedDomainSet.has(name), url) };
+    const unknown = { available: false, listed: null, shared: null, size: 0 };
+    try {
+        if (Date.now() - allowLoadedAt > ALLOW_TTL_MS) await loadAllowList();
+        const size = await countListed();
+        if (!size) return unknown;
+        const names = listNames(host, url);
+        let found = new Set();
+        if (names.length) {
+            const [rows] = await pool.query('SELECT domain FROM phishing_domains WHERE domain IN (?)', [names.flatMap(n => [n, `www.${n}`])]);
+            found = new Set(rows.map(r => listEntry(r.domain)));
+        }
+        return { available: true, size, ...matchListed(host, (name) => found.has(name), url) };
+    } catch (error) {
+        logger.warn('[PhishingDetection] List lookup failed', { error: error.message });
+        return unknown;
+    }
+}
+
+/*
+ * Several processes hold their own copy of the list (the main bot and the custom-bot workers), so a refresh and a
+ * decision on one domain are told to all of them over the cache bus (core/cache-bus.js).
+ */
+const DECISION = 'core/phishing-detection-manager.js#applyDomainDecision';
+const RELOAD = 'core/phishing-detection-manager.js#reloadPhishingList';
+/** Other processes reload within this time of a refresh, not all in the same second (430,000 rows each). */
+export const RELOAD_SPREAD_MS = 60 * 1000;
+
+function applyDecisionInProcess(domain, kind) {
+    const h = listEntry(domain);
+    if (!h) return;
+    const allowed = new Set(overrideSafeDomains());
+    if (kind === 'allow') allowed.add(h);
+    else if (kind !== 'unblock') allowed.delete(h);
+    setOverrideSafeDomains(allowed);
+    // Never put one name into a list that was not loaded here: it would pass for the whole list.
+    if (!listLoaded()) return;
+    if (kind === 'block') sharedDomainSet.add(h);
+    else if (kind !== 'unallow') sharedDomainSet.delete(h);
+}
+
+/**
+ * A domain-report decision (core/domain-reports.js), in every process at once. No reload is needed: matching checks
+ * the allow list each time.
+ * @param {string} domain
+ * @param {'block'|'unblock'|'allow'|'unallow'} kind  on the list / off it / always allowed / no longer always allowed
+ */
+export function applyDomainDecision(domain, kind) {
+    applyDecisionInProcess(domain, kind);
+    publishInvalidate(DECISION, [domain, kind]);
+}
+registerInvalidator(DECISION, applyDecisionInProcess);
+
+async function reloadInProcess() {
+    return listLoaded() ? new PhishingDetectionManager(null).loadDomains({ force: true }) : sharedDomainSet;
+}
+
+/** The table was refreshed (jobs/phishing-list-updater.js): every process that keeps the list loads it again. */
+export async function reloadPhishingList() {
+    publishInvalidate(RELOAD, []);
+    return reloadInProcess();
+}
+registerInvalidator(RELOAD, () => {
+    const timer = setTimeout(() => { void reloadInProcess(); }, Math.random() * RELOAD_SPREAD_MS);
+    timer.unref?.();
+});
 
 class PhishingDetectionManager {
     constructor(client) {
@@ -138,10 +232,9 @@ class PhishingDetectionManager {
 
     async _loadDomains() {
         try {
-            // Approved disputes first (core/domain-reports.js): the global allow list overrides the feeds.
+            // Approved disputes first: the global allow list overrides the feeds.
             try {
-                const [allow] = await pool.execute("SELECT domain FROM link_policy_domains WHERE guild_id = '0' AND kind = 'allow'");
-                setOverrideSafeDomains(allow.map(r => r.domain));
+                await loadAllowList();
             } catch (error) {
                 logger.warn('[PhishingDetection] Could not load the global allow list, keeping the previous one', { error: error.message });
             }
@@ -156,7 +249,7 @@ class PhishingDetectionManager {
             let handled = 0;
             for (const row of rows) {
                 if (++handled % LOAD_SLICE === 0) await breathe();
-                const domain = normalizeHost(row.domain);
+                const domain = listEntry(row.domain);
                 if (!domain) continue;
                 if (isSafeDomain(domain)) { skipped++; continue; }
                 next.add(domain);
@@ -207,8 +300,10 @@ class PhishingDetectionManager {
                 if (domain.startsWith('www.')) {
                     domain = domain.slice(4);
                 }
-                if (!seen.has(domain)) {
-                    seen.add(domain);
+                // Once per site, but every page of a shared host (two bit.ly links are two links).
+                const key = listEntry(rawUrl) || domain;
+                if (!seen.has(key)) {
+                    seen.add(key);
                     results.push({ domain, url: rawUrl });
                 }
             } catch {
@@ -250,57 +345,44 @@ class PhishingDetectionManager {
      * Layer 1: explicit exempt list OR channel name pattern match.
      */
     isExemptChannel(channel, config) {
-        if (config.exempt_channels) {
-            try {
-                const exemptList = JSON.parse(config.exempt_channels);
-                if (Array.isArray(exemptList) && exemptList.includes(channel.id)) {
-                    return true;
-                }
-            } catch {
-                // Malformed JSON — skip
-            }
-        }
-
-        const name = channel.name?.toLowerCase() || '';
-        return EVIDENCE_CHANNEL_PATTERNS.some(pattern => name.includes(pattern));
+        return isExemptFromPhishing(channel, config);
     }
 
     /**
      * Check if a message looks like someone reporting/sharing evidence
-     * rather than posting a scam. Layer 2 heuristic.
-     * Returns true if ANY evidence signal matches (boolean, not scored).
+     * rather than posting a scam. Layer 2 heuristic: a moderator, a warning
+     * to the others, or a message about somebody. The link is removed either
+     * way; this only decides whether the sender is punished.
      */
     looksLikeEvidencePost(message) {
-        const content = message.content || '';
+        const perms = message.member?.permissions;
+        if (perms?.has(PermissionFlagsBits.Administrator) || perms?.has(PermissionFlagsBits.ModerateMembers)) return true;
 
-        if (EVIDENCE_POST_PATTERNS.some(p => p.test(content))) return true;
-        if (REPORT_PATTERNS.some(p => p.test(content))) return true;
+        // What was written around the link: words or numbers inside it ("steam-bot.example/1234...") are the scam's own.
+        const text = (message.content || '').replace(/(?:https?:\/\/|www\.)\S+/gi, ' ');
+        if (EVIDENCE_POST_PATTERNS.some(p => p.test(text))) return true;
 
-        const hasUserId = USER_ID_REGEX.test(content);
-        const hasImages = hasImageAttachment(message);
-        if (hasUserId && hasImages) return true;
-
-        if (message.member) {
-            const isAdmin = message.member.permissions.has(PermissionFlagsBits.Administrator);
-            const isMod = message.member.permissions.has(PermissionFlagsBits.ModerateMembers);
-            if (isAdmin || isMod) return true;
-        }
-
-        return false;
+        // A report is about somebody. "bot", "ban", "fake" or "promote" alone are words a scam uses as well.
+        const namesSomebody = message.mentions?.users?.size > 0 || USER_ID_REGEX.test(text);
+        return namesSomebody && (REPORT_PATTERNS.some(p => p.test(text)) || hasImageAttachment(message));
     }
 
     /**
      * Forward a suspected evidence post to the report channel and alert mods.
      * Deletes from original channel (still contains phishing link).
+     * The same for a scam link in a forwarded message: a forward carries no words of the member, so nobody can tell a
+     * warning from spam. It is removed and the moderators decide about the member.
      */
     async forwardEvidencePost(message, matchedDomain, matchedUrl, config) {
         const { guild, author, channel } = message;
+        const forwarded = isForwarded(message) && !message.content;
 
         const attachmentUrls = message.attachments.map(a => a.url);
-        const originalContent = message.content || '(no text content)';
+        const originalContent = effectiveContent(message) || '(no text content)';
 
         try {
             await message.delete();
+            void tellMember(message, config, { domain: matchedDomain, report: true });
         } catch (error) {
             logger.error('[PhishingDetection] Failed to delete evidence post', { error: error.message });
         }
@@ -314,7 +396,8 @@ class PhishingDetectionManager {
                         .setTitle('Possible Evidence Post Redirected')
                         .setDescription(
                             'This message was removed from its original channel because it contained a known phishing domain, ' +
-                            'but it appears to be an evidence/report post. No action was taken against the user.'
+                            (forwarded ? 'in a message that was forwarded from somewhere else.' : 'but it appears to be an evidence/report post.')
+                            + ' No action was taken against the user.'
                         )
                         .addFields(
                             { name: 'Author', value: `${author} (${author.tag})`, inline: true },
@@ -340,30 +423,29 @@ class PhishingDetectionManager {
             }
         }
 
-        if (config.alert_channel_id) {
-            try {
-                const alertChannel = guild.channels.cache.get(config.alert_channel_id);
-                if (alertChannel) {
-                    const embed = new EmbedBuilder()
-                        .setColor(themeColor(message.guild?.id, 'warning'))
-                        .setTitle('Phishing Detection — Evidence Post Flagged')
-                        .setDescription(
-                            `A message in ${channel} contained phishing domain \`${matchedDomain}\` but appeared to be an evidence/report post. ` +
-                            `Message was deleted and ${config.report_channel_id ? 'forwarded to <#' + config.report_channel_id + '>' : 'not forwarded (no report channel configured)'}. ` +
-                            'No action taken against the user.'
-                        )
-                        .addFields(
-                            { name: 'User', value: `${author} (${author.tag})`, inline: true },
-                            { name: 'Channel', value: `${channel}`, inline: true }
-                        )
-                        .setFooter({ text: `User ID: ${author.id}` })
-                        .setTimestamp();
+        try {
+            const alerts = await alertChannel(guild, config.alert_channel_id, config.threat_channel_id);
+            if (alerts) {
+                const embed = new EmbedBuilder()
+                    .setColor(themeColor(message.guild?.id, 'warning'))
+                    .setTitle('Phishing Detection — Evidence Post Flagged')
+                    .setDescription(
+                        `A message in ${channel} contained phishing domain \`${matchedDomain}\` ${forwarded ? 'and was forwarded from somewhere else' : 'but appeared to be an evidence/report post'}. ` +
+                        `Message was deleted and ${config.report_channel_id ? 'forwarded to <#' + config.report_channel_id + '>' : 'not forwarded (no report channel configured)'}. ` +
+                        'No action taken against the user.'
+                    )
+                    .addFields(
+                        { name: 'User', value: `${author} (${author.tag})`, inline: true },
+                        { name: 'Channel', value: `${channel}`, inline: true },
+                        nameField(matchedDomain)
+                    )
+                    .setFooter({ text: `User ID: ${author.id}` })
+                    .setTimestamp();
 
-                    await alertChannel.send({ embeds: [embed] });
-                }
-            } catch (error) {
-                logger.error('[PhishingDetection] Failed to send evidence alert', { error: error.message });
+                await alerts.send({ embeds: [embed], components: wrongButton() });
             }
+        } catch (error) {
+            logger.error('[PhishingDetection] Failed to send evidence alert', { error: error.message });
         }
 
         if (config.log_detections) {
@@ -390,9 +472,11 @@ class PhishingDetectionManager {
      * Check a message for phishing links.
      * Three-layer filter: channel exemption -> evidence heuristic -> normal action.
      * @param {Message} message - Discord message to check
+     * @param {{ before?: string|null }} [opts] before: an edited message's text before the edit (null = a new
+     *        message). Only links the edit added are checked; an edit cannot add a picture.
      * @returns {boolean} true if message was acted on
      */
-    async checkMessage(message) {
+    async checkMessage(message, { before = null } = {}) {
         // Skip bots and DMs
         if (message.author.bot || !message.guild) return false;
 
@@ -410,9 +494,10 @@ class PhishingDetectionManager {
         // What counts as an image is isImageAttachment's call, not a content-type prefix test — see
         // core/message-images.js. Reading the poster-supplied type here is what made the whole scan
         // skippable, and the skip was indistinguishable from a clean scan.
-        const hasImages = hasImageAttachment(message);
-        const hasUrlInText = /https?:\/\//i.test(message.content || '');
-        const maybeObfuscated = mightContainLink(message.content || '');
+        const hasImages = before === null && hasImageAttachment(message);
+        const text = effectiveContent(message);   // a forwarded message carries its text apart from its own
+        const hasUrlInText = /https?:\/\//i.test(text);
+        const maybeObfuscated = mightContainLink(text);
         if (!hasImages && !hasUrlInText && !maybeObfuscated) return false;
 
         // Phishing detection itself (null when off), and the message-threat stages that share this row.
@@ -431,7 +516,7 @@ class PhishingDetectionManager {
         // Obfuscated-URL "fake support" scam. Runs on text only, before any image is downloaded.
         let obfuscation = null;
         if (maybeObfuscated) {
-            const stage = await obfuscationStage(message, t);
+            const stage = await obfuscationStage(message, t, { before });
             if (stage.acted) return true;
             obfuscation = stage.analysis;
         }
@@ -467,8 +552,9 @@ class PhishingDetectionManager {
         // member pasting a scam URL to warn others, so it keeps the (softer) evidence
         // heuristic; a link that exists ONLY inside an image is image-derived and is
         // hardened — see the image-path note below.
-        const textDomainSet = new Set(this.extractDomains(message.content || '').map(d => d.domain));
-        const domains = this.extractDomains(`${message.content || ''}\n${ocrText}`);
+        const had = new Set(this.extractDomains(before || '').map(d => listEntry(d.url)));
+        const textDomainSet = new Set(this.extractDomains(text).map(d => d.domain));
+        const domains = this.extractDomains(`${text}\n${ocrText}`).filter(d => !had.has(listEntry(d.url)));
         // Hosts an obfuscated link was hiding ("https://@evil。com") are typed links too.
         for (const host of obfuscation?.hiddenHosts || []) {
             if (domains.some(d => d.domain === host)) continue;
@@ -476,25 +562,29 @@ class PhishingDetectionManager {
             textDomainSet.add(host);
         }
 
-        // Known phishing domain (in text OR image) — high confidence.
+        // Known phishing domain (in text OR image) — high confidence. matchListed checks the never-flag
+        // list again, not only at load: a false positive that survives a sync is a deleted message.
+        let shared = null;
         for (const { domain, url } of domains) {
-            // Re-checked here and not only at load: the in-memory list can be up
-            // to 30 minutes stale, and a false positive that survives a sync is
-            // a deleted message, not a slow lookup.
-            if (isSafeDomain(domain)) continue;
-            if (this.domainSet.has(domain) && !this.isWhitelisted(domain, config)) {
-                const inText = textDomainSet.has(domain);
-                // Image-path hardening: the evidence DOWNGRADE (delete-but-don't-punish)
-                // is gated on a forgeable caption keyword, so we only honor it for TYPED
-                // links. Links/scams that are image-only rely on the non-forgeable
-                // exemptions already applied above (exempt channel, admin/owner, whitelist).
-                if (inText && this.looksLikeEvidencePost(message)) {
-                    await this.forwardEvidencePost(message, domain, url, config);
-                    return true;
-                }
-                await this.takeAction(message, domain, url, config, inText ? 'auto-list' : 'image-domain');
+            const hit = matchListed(domain, (name) => this.domainSet.has(name), url);
+            if ((!hit.listed && !hit.shared) || this.isWhitelisted(domain, config)) continue;
+            const inText = textDomainSet.has(domain);
+            // Only the page builder / paste site / shortener itself is listed: never removed for that alone.
+            // The moderators are asked at the end, when nothing else in the message was reason to act.
+            if (hit.shared) {
+                if (inText) shared ??= { host: hit.shared, url };
+                continue;
+            }
+            // Image-path hardening: the evidence DOWNGRADE (delete-but-don't-punish)
+            // is gated on a forgeable caption keyword, so we only honor it for TYPED
+            // links. Links/scams that are image-only rely on the non-forgeable
+            // exemptions already applied above (exempt channel, admin/owner, whitelist).
+            if (inText && (this.looksLikeEvidencePost(message) || (isForwarded(message) && !message.content))) {
+                await this.forwardEvidencePost(message, hit.listed, url, config);
                 return true;
             }
+            await this.takeAction(message, hit.listed, url, config, inText ? 'auto-list' : 'image-domain');
+            return true;
         }
 
         // Scam-genre heuristic — runs ONLY on image-derived text (never plain chat).
@@ -526,7 +616,7 @@ class PhishingDetectionManager {
             // that (or advise mode) → a review alert with the verdict. No verdict → as before (nothing).
             if (genre.groups.length === MATCH_THRESHOLD - 1) {
                 const ai = await textOpinion(message, {
-                    text: [message.content, ocrText].filter(Boolean).join('\n'),
+                    text: [text, ocrText].filter(Boolean).join('\n'),
                     detector: 'Scam text in an image (one signal group short of the bar)', signals: genre.groups,
                 });
                 if (ai.decision === 'act') {
@@ -556,6 +646,7 @@ class PhishingDetectionManager {
         // The server's own rules for text inside images (message threats).
         if (ocrText && await imageRulesStage(message, t, ocrText)) return true;
 
+        if (shared) await sharedHostReview(message, shared);
         return false;
     }
 
@@ -570,9 +661,11 @@ class PhishingDetectionManager {
         const held = member ? await protectionHold(member, 'delete', 'Phishing detection') : null;
 
         // Otherwise always try to delete the message
+        let deleted = false;
         if (!held) {
             try {
                 await message.delete();
+                deleted = true;
             } catch (error) {
                 logger.error('[PhishingDetection] Failed to delete message', { error: error.message });
             }
@@ -586,6 +679,8 @@ class PhishingDetectionManager {
         // Log to database
         let detectionId = null;
         const detectionSource = source || (this.domainSet.has(matchedDomain) ? 'auto-list' : 'manual');
+        // A name on the phishing list, or the wording in a picture (then matchedDomain only says which words).
+        const listedName = !detectionSource.startsWith('image-genre');
         if (config.log_detections) {
             try {
                 const [res] = await pool.execute(
@@ -597,6 +692,13 @@ class PhishingDetectionManager {
             } catch (error) {
                 logger.error('[PhishingDetection] Failed to log detection', { error: error.message });
             }
+        }
+
+        // Tell the member. Somebody who is about to be removed can only be reached before that, so it goes first; the
+        // removal waits two seconds for it at most.
+        if (deleted) {
+            const sent = tellMember(message, config, { domain: listedName ? matchedDomain : null, picture: detectionSource.startsWith('image-') });
+            if (['kick', 'ban'].includes(config.action)) await Promise.race([sent, new Promise((r) => { setTimeout(r, 2000).unref?.(); })]);
         }
 
         // Apply secondary action. When the bot cannot (permission or role order) it says exactly why
@@ -638,32 +740,14 @@ class PhishingDetectionManager {
             if (cause) await reportManualAction(guild, { action: verb, member, channel, source: 'Phishing detection', problem: cause });
         }
 
-        // Send alert to configured channel
-        if (config.alert_channel_id) {
-            try {
-                const alertChannel = guild.channels.cache.get(config.alert_channel_id);
-                if (alertChannel) {
-                    const accountAge = Math.floor(author.createdAt.getTime() / 1000);
-                    const embed = new EmbedBuilder()
-                        .setColor(themeColor(member.guild?.id, 'danger'))
-                        .setTitle('Phishing Link Detected')
-                        .setDescription(`A message in ${channel} contained a known phishing domain.`)
-                        .addFields(
-                            { name: 'User', value: `${author} (${author.tag})`, inline: true },
-                            { name: 'Account Age', value: `<t:${accountAge}:R>`, inline: true },
-                            { name: 'Action Taken', value: held ? `none — ${held.why === 'paused' ? 'protections paused' : 'member is exempt'}` : config.action, inline: true },
-                            { name: 'Matched Domain', value: `\`${matchedDomain}\``, inline: true },
-                            { name: 'Full URL', value: matchedUrl.length > 500 ? matchedUrl.substring(0, 500) + '...' : matchedUrl, inline: false },
-                            { name: 'Channel', value: `${channel}`, inline: true }
-                        )
-                        .setFooter({ text: `User ID: ${author.id}` })
-                        .setTimestamp();
-
-                    await alertChannel.send({ embeds: [embed] });
-                }
-            } catch (error) {
-                logger.error('[PhishingDetection] Failed to send alert', { error: error.message });
-            }
+        // Tell the moderators: the alert channel, else the mod log or server log
+        try {
+            await sendPhishingAlert(guild, config, {
+                user: author, channel, domain: matchedDomain, url: matchedUrl, listed: listedName,
+                action: held ? `none — ${held.why === 'paused' ? 'protections paused' : 'member is exempt'}` : config.action,
+            });
+        } catch (error) {
+            logger.error('[PhishingDetection] Failed to send alert', { error: error.message });
         }
 
         logger.warn('[PhishingDetection] Phishing link blocked', {

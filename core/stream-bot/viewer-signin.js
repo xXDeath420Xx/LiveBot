@@ -28,6 +28,7 @@
  */
 import crypto from 'node:crypto';
 import { assertAllowedScopes } from './youtube/config.js';
+import { kickRevokeRequest } from './kick-api.js';
 
 export const VIEWER_PROVIDERS = Object.freeze({
     twitch: Object.freeze({
@@ -107,10 +108,7 @@ export function createViewerSignIn({ creds = {}, baseUrl, fetchImpl = globalThis
                 await call(p.revoke, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                     body: new URLSearchParams({ client_id: creds.twitch.clientId, token }) });
             } else {
-                const u = new URL(p.revoke);
-                u.searchParams.set('token', token);
-                u.searchParams.set('token_hint_type', 'access_token');
-                await call(u.toString(), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+                await call(...kickRevokeRequest({ ...creds.kick, token, hint: 'access_token' }));
             }
         } catch (e) { log('warn', 'token revoke failed (it expires on its own)', { provider, error: e?.message }); }
     }

@@ -8,11 +8,15 @@
  *   tr     Transcript on the staff controls of a closed ticket: the transcript, privately
  *   reo    Reopen on the staff controls
  *   del    Delete on the staff controls (transcript saved again first, then the channel goes)
+ *   ask    Ask to close on the ticket's first message (panel ask_close_button): staff only (core/ticket-ask-close.js)
+ *   acy    "Yes, close it" on that question, for the member the ticket belongs to
+ *   acn    "No, keep it open"
  * Staff = any of the ticket's staff roles (core/ticket-rules.js staffRoleIdsFor) or an Administrator.
  */
 import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { guildChannel } from '../../utils/guild-channel.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { ticketLabel } from '../../core/ticket-number.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
@@ -20,6 +24,7 @@ import {
     ticketStaffContext, claimTicket, reopenTicket, deleteClosedTicket, buildTicketTranscript, transcriptAttachment,
 } from '../../core/ticket-manager.js';
 import { isTicketStaff, parseTicketButtonId } from '../../core/ticket-rules.js';
+import { askToClose, askedText, keepTicketOpen } from '../../core/ticket-ask-close.js';
 import { canCloseTicket, runTicketClose, reportTicketButtonError } from './ticket_close.js';
 
 const ephemeral = (content) => ({ content, ephemeral: true });
@@ -44,7 +49,7 @@ export async function handleTicketControlButton(interaction) {
         const staff = isTicketStaff(member, staffRoleIds, { allowAdmin: true });
         const channel = interaction.channel?.id === ticket.channel_id
             ? interaction.channel
-            : await interaction.client.channels.fetch(ticket.channel_id).catch(() => null);
+            : await guildChannel(interaction.guild, ticket.channel_id);
 
         if (action === 'cfm') {
             if (ticket.status === 'closed') {
@@ -56,6 +61,25 @@ export async function handleTicketControlButton(interaction) {
                 return;
             }
             await runTicketClose(interaction, ticket, panel || guildConfig, { fromConfirm: true });
+            return;
+        }
+
+        if (action === 'acy' || action === 'acn') {
+            if (member.id !== ticket.user_id) {
+                await interaction.reply(ephemeral(`Only <@${ticket.user_id}> can answer this.${staff ? ' To close the ticket yourself, use Close Ticket.' : ''}`));
+                return;
+            }
+            if (ticket.status === 'closed') {
+                await interaction.update({ content: 'This ticket has already been closed.', embeds: [], components: [] });
+                return;
+            }
+            const answer = (text) => ({ content: '', embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, 'primary')).setDescription(text)], components: [] });
+            if (action === 'acy') {
+                await runTicketClose(interaction, ticket, panel || guildConfig, { fromConfirm: true, ack: answer(`${member} is done here.`) });
+                return;
+            }
+            await keepTicketOpen(ticket.id);
+            await interaction.update(answer(`${member} still needs help, so this ticket stays open.`));
             return;
         }
 
@@ -97,6 +121,13 @@ export async function handleTicketControlButton(interaction) {
                     ['Opened By', ticket.user_id && ticket.user_id !== '0' ? userLabel(ticket.user_id) : 'Website applicant']],
                 url: `https://discord.com/channels/${interaction.guildId}/${channel.id}`,
             }));
+            return;
+        }
+
+        if (action === 'ask') {
+            await interaction.deferReply({ ephemeral: true });
+            const asked = await askToClose({ guild: interaction.guild, channel, ticket, panel, actor: interaction.user });
+            await interaction.editReply(asked.ok ? askedText(asked) : asked.error);
             return;
         }
 

@@ -18,7 +18,7 @@ export default {
         caption: 'An achievement posted in the announcement channel when a member earns it, with the tier, the points and the rewards paid.',
     },
     before: [
-        'Achievements work in every server without any setup: members earn them from the start. To announce them you need **Manage Server**; the page is on the dashboard under **Levels & engagement**, then **Achievements**.',
+        'Achievements work in every server without any setup: members earn them from the start. To announce them you need **Manage Server**; the page is on the dashboard under **Community**, then **Achievements**.',
     ],
     steps: [
         {
@@ -33,11 +33,11 @@ export default {
         {
             title: 'Know what members can earn',
             text: [
-                'Achievements are counted per server, and all 26 can be earned. From chat and voice: **First Steps** (a first message), **Chatterbox** (1,000 messages), **Social Butterfly** (10,000 messages), **Voice Novice** (an hour in voice), **Voice Expert** (100 hours), **Early Adopter** and **Trailblazer** (joining while the server has at most 10 or 100 members) and **Night Owl** (a message between 2 and 5 AM, server time).',
+                'Achievements are counted per server, and 24 can be earned now. From chat and voice: **First Steps** (a first message), **Chatterbox** (1,000 messages), **Social Butterfly** (10,000 messages), **Voice Novice** (an hour in voice), **Voice Expert** (100 hours), **Early Adopter** and **Trailblazer** (joining while the server has at most 10 or 100 members) and **Night Owl** (a message between 2 and 5 AM, server time).',
                 'From the economy: **Beginner Gambler** (a first bet), **Lucky Streak** (winning 1,000 coins or more in one bet), **Millionaire** (1,000,000 coins after a bet) and **Daily Dedication** (a 30-day daily reward streak).',
                 'From the games: **Adventurer** and **Quest Master** (1 and 50 quests: a claimed `/owo quest` or a completed `/rpg quest`), **Pokemon Trainer** (a first Pokémon caught with `/pokemon catch` or found on `/pokemon adventure`; a starter does not count) and **Pokemon Master** (100 Pokémon), and **Duel Winner** (10 wins against other members in `/owo battle`, `/rpg pvp` or `/pokemon battle`).',
-                'From everything else: **Music Lover** (linking Last.fm with `/music lastfm link`), **Dedicated Scrobbler** (10,000 scrobbles on a Last.fm account verified as yours: `/music lastfm link` shows **Open Last.fm** and **Verify**; checked when you verify and when you open your own `/music lastfm profile`), **Meme Lord** (100 memes from `/fun meme`, `/fun creatememe` or `/fun creative meme`), **Fortune Seeker** (30 readings from `/knowledge fortune` or `/fun astrology horoscope` and `tarot`), **Animal Lover** (50 pictures from `/fun animals search`), **Game Researcher** (25 lookups with `/media game search` or `info`), **Movie Buff** (50 lookups with `/media movie search`, `info`, `tv` or `tvinfo`), **Birthday Star** (your birthday announced by the server\'s [birthdays](/docs/guides/community)) and **Completionist** for earning 10 achievements.',
-                'Each one counts only when the command worked: a search that found nothing or a game that is switched off in this server does not count. Pokémon, animal pictures and scrobbles count what you already had, so a long-time player can earn them on their next go.',
+                'From everything else: **Meme Lord** (100 memes from `/fun meme` or `/fun creatememe`), **Fortune Seeker** (30 readings from `/fun astrology horoscope`, `/fun astrology tarot` or `/knowledge fortune`), **Animal Lover** (50 pictures from `/fun animals search`), **Game Researcher** (25 lookups with `/media game search` or `info`), **Movie Buff** (50 lookups with `/media movie search`, `info`, `tv` or `tvinfo`), **Birthday Star** (your birthday announced by the server\'s [birthdays](/docs/guides/community)) and **Completionist** for earning 10 achievements.',
+                'Each one counts only when the command worked: a search that found nothing or a game that is switched off in this server does not count. Pokémon and animal pictures count what you already had, so a long-time player can earn them on their next go. **Music Lover** and **Dedicated Scrobbler** need Last.fm, which asks CertiFried for a paid plan, so they are hidden for now.',
             ],
         },
         {

@@ -278,9 +278,9 @@
         });
     }
     document.getElementById('sbs-refresh').addEventListener('click', load);
-    goBtn.addEventListener('click', function () {
+    goBtn.addEventListener('click', async function () {
         if (!plan) return;
-        if (!window.confirm('Switch over now? Your imported items go on and OBS swaps to the CertiFried overlays. You can undo it.')) return;
+        if (!await CFDialog.ask('Switch over now?', 'Switch over', 'Your imported items go on and OBS swaps to the CertiFried overlays. You can undo it.')) return;
         var include = Array.prototype.map.call(document.querySelectorAll('[data-include]:checked'), function (c) { return c.getAttribute('data-include'); });
         goBtn.disabled = true;
         say('sbs-go-status', 'Switching over…');
@@ -306,8 +306,8 @@
             load();
         });
     });
-    undoBtn.addEventListener('click', function () {
-        if (!window.confirm('Undo the last switchover? What it turned on goes off again and OBS goes back as it was.')) return;
+    undoBtn.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Undo the last switchover?', 'Undo it', { text: 'What it turned on goes off again and OBS goes back as it was.', keep: 'Leave it' })) return;
         undoBtn.disabled = true;
         say('sbs-undo-status', 'Putting it back…');
         call('POST', '/stream/bot/api/switchover/undo').then(function (r) {

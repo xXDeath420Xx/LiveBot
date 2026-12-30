@@ -5,14 +5,17 @@ import configCache from '../utils/configCache.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { themeColor } from './guild-theme.js';
 import { protectionHold, takeAutomatedAction, allowGlobalBan, isGlobalBanAllowed } from './protection-exempt.js';
+import { alertChannel } from './protection-alert.js';
 import { isSuperAdmin } from '../utils/constants.js';
 import { appealDecisionScope, isGlobalBanBanReason } from './global-ban-appeal-scope.js';
 import {
-    classifyBanSource, computeConfidence, shouldCreateEntry, entryConfidence, decideEnforcement,
+    classifyBanSource, computeConfidence, countVotes, shouldCreateEntry, entryConfidence, decideEnforcement,
     decideMessageEnforcement, guildTrust, isBurst, strongerSource, normaliseMode, normaliseThreshold,
     publicSummary, contextLabel, SOURCE_RANK,
 } from './global-ban-confidence.js';
 import { whyCannot } from './manual-action.js';
+import { actorIn, refuseAction } from './staff-rights.js';
+import { ENTRY_COLUMNS, entryForServer } from './global-ban-privacy.js';
 
 /**
  * Global Ban Manager - Shared cross-guild ban database
@@ -142,6 +145,7 @@ class GlobalBanManager {
 
     /**
      * Check a member on join against the global ban cache
+     * @returns {Promise<false|'alerted'|'removed'>} 'removed': banned or kicked, so nothing should greet them any more
      */
     async checkMember(member) {
         try {
@@ -162,8 +166,8 @@ class GlobalBanManager {
             const decision = this.decide(record, config);
             if (decision.action === 'none') return false;
 
-            await this.executeAction(member, record, decision.action, config, decision);
-            return true;
+            const removed = await this.executeAction(member, record, decision.action, config, decision);
+            return removed ? 'removed' : 'alerted';
         } catch (error) {
             logger.error('[GlobalBan] Error checking member', {
                 error: error.message,
@@ -234,6 +238,7 @@ class GlobalBanManager {
 
     /**
      * Execute an enforcement action on a member
+     * @returns {Promise<boolean>} true when they were banned or kicked
      */
     async executeAction(member, record, action, config, decision = null) {
         const { guild, user } = member;
@@ -246,7 +251,7 @@ class GlobalBanManager {
                 category: record?.category,
                 severity: record?.severity
             });
-            return;
+            return false;
         }
 
         // Unified allowlist / global pause: still alerted and logged, but nothing done to them and
@@ -331,16 +336,15 @@ class GlobalBanManager {
             severity: record.severity,
             category: record.category
         });
+        return !problem && (action === 'ban' || action === 'kick');
     }
 
     /**
      * Send an alert embed to the configured alert channel
      */
     async sendAlert(guild, user, record, action, config, { decision = null, problem = null, held = null } = {}) {
-        if (!config.alert_channel_id) return;
-
         try {
-            const channel = guild.channels.cache.get(config.alert_channel_id);
+            const channel = await alertChannel(guild, config.alert_channel_id);
             if (!channel) return;
 
             const actionLabels = { ban: 'Banned', kick: 'Kicked', alert: 'Alert Only' };
@@ -416,7 +420,9 @@ class GlobalBanManager {
 
     /**
      * Vote on a pending report
-     * Auto-promotes to global ban entry when threshold reached (3+ votes from 2+ guilds)
+     * Auto-promotes to global ban entry when enough approve: 3 from 2 servers, where new accounts and new or tiny servers
+     * count for less (countVotes in core/global-ban-confidence.js). Used by /globalban vote and by
+     * Open reports on the Global ban page (dashboard/routes/features/global-ban.js); both ask for Timeout Members first.
      */
     async voteOnReport(reportId, voterId, voterGuildId, vote, reason = null) {
         try {
@@ -430,6 +436,9 @@ class GlobalBanManager {
             // Can't vote on own report
             if (report.reporter_id === voterId) {
                 return { success: false, message: 'You cannot vote on your own report.' };
+            }
+            if (report.target_user_id === voterId) {
+                return { success: false, message: 'You cannot vote on a report about yourself.' };
             }
 
             // Insert vote (unique constraint will prevent duplicate votes)
@@ -450,30 +459,24 @@ class GlobalBanManager {
             const column = vote === 'approve' ? 'votes_approve' : 'votes_deny';
             await pool.execute(`UPDATE global_ban_reports SET ${column} = ${column} + 1 WHERE id = ?`, [reportId]);
 
-            // Check threshold: 3+ approve votes from 2+ distinct guilds
-            const [voteStats] = await pool.execute(
-                `SELECT COUNT(*) as total_approve, COUNT(DISTINCT voter_guild_id) as guild_count
-                 FROM global_ban_votes WHERE report_id = ? AND vote = 'approve'`,
+            const [votes] = await pool.execute(
+                `SELECT v.voter_id, v.voter_guild_id, v.vote, g.owner_id, g.member_count
+                 FROM global_ban_votes v LEFT JOIN guilds g ON g.guild_id = v.voter_guild_id WHERE v.report_id = ?`,
                 [reportId]
             );
+            const count = countVotes(votes, { needed: report.votes_required });
 
-            const stats = voteStats[0];
-            if (stats.total_approve >= report.votes_required && stats.guild_count >= 2) {
+            if (count.approved) {
                 await this.promoteReport(reportId, report);
-                return { success: true, promoted: true, message: 'Vote recorded. Report has been approved and promoted to a global ban entry.' };
+                return { success: true, promoted: true, message: 'Your vote is saved. The report is approved, and this person is now on the global ban list.' };
             }
-
-            // Check if denied by majority
-            const [denyStats] = await pool.execute(
-                `SELECT COUNT(*) as total_deny FROM global_ban_votes WHERE report_id = ? AND vote = 'deny'`,
-                [reportId]
-            );
-            if (denyStats[0].total_deny >= report.votes_required) {
+            if (count.denied) {
                 await pool.execute(`UPDATE global_ban_reports SET status = 'denied', reviewed_at = NOW() WHERE id = ?`, [reportId]);
-                return { success: true, denied: true, message: 'Vote recorded. Report has been denied by community votes.' };
+                return { success: true, denied: true, message: 'Your vote is saved. The report is refused and closed.' };
             }
 
-            return { success: true, message: `Vote recorded. Current: ${stats.total_approve} approve, ${denyStats[0].total_deny} deny (need ${report.votes_required} from 2+ guilds).` };
+            const why = count.less ? ' Votes from accounts or servers younger than 30 days, and from servers with fewer than 50 members, count for less.' : '';
+            return { success: true, message: `Your vote is saved. So far: ${count.approvals} approved, ${count.refusals} refused. ${report.votes_required} approvals from at least 2 servers put this person on the list.${why}` };
         } catch (error) {
             logger.error('[GlobalBan] Failed to record vote', { error: error.message });
             return { success: false, message: 'Database error while recording vote.' };
@@ -928,15 +931,8 @@ class GlobalBanManager {
         const decision = appealDecisionScope({ reviewerIsSuperAdmin: isSuperAdmin(String(reviewerId)), approved, inGuild: !!guild });
         if (decision.scope === 'refuse') return { success: false, scope: 'refuse', message: decision.message };
         try {
-            const [appeals] = await pool.execute(
-                'SELECT * FROM global_ban_appeals WHERE id = ? AND status IN ("pending","under_review")',
-                [appealId]
-            );
-            if (appeals.length === 0) {
-                return { success: false, message: 'Appeal not found or already resolved.' };
-            }
-
-            const appeal = appeals[0];
+            const appeal = await this.openAppeal(appealId);
+            if (!appeal) return { success: false, message: 'Appeal not found or already resolved.' };
             if (decision.scope === 'server') return await this.approveAppealForServer(appeal, guild, reviewerId, response);
             const status = approved ? 'approved' : 'denied';
 
@@ -967,20 +963,48 @@ class GlobalBanManager {
         }
     }
 
+    async openAppeal(appealId) {
+        const [[appeal]] = await pool.execute('SELECT * FROM global_ban_appeals WHERE id = ? AND status IN ("pending","under_review")', [appealId]);
+        return appeal || null;
+    }
+
+    /**
+     * Accept an appeal for one server, whoever presses the button: a page of a server never decides for the others, also not when somebody
+     * from the CertiFried team has it open. Called over the bot bridge, so the server comes as its id.
+     */
+    async acceptAppealHere(reviewerId, appealId, guildId, response = null) {
+        const guild = this.client.guilds?.cache?.get(String(guildId));
+        if (!guild) return { success: false, message: 'The bot is not in this server right now.' };
+        try {
+            const appeal = await this.openAppeal(appealId);
+            if (!appeal) return { success: false, message: 'Appeal not found or already resolved.' };
+            return await this.approveAppealForServer(appeal, guild, reviewerId, response);
+        } catch (error) {
+            logger.error('[GlobalBan] Failed to accept an appeal for a server', { guildId: guild.id, error: error.message });
+            return { success: false, message: 'Database error while reviewing appeal.' };
+        }
+    }
+
     /**
      * A server's moderators accept an appeal for their own server only: the global ban stops acting on the
      * person in this server (protection_allowlist kind 'globalban', core/protection-exempt.js allowGlobalBan;
      * raid, phishing, name filters and every other protection still apply) and a "Global Ban:" ban in this
-     * server is lifted. The shared ban and the appeal are unchanged.
+     * server is lifted. The shared ban and the appeal are unchanged. Asked live here, for the command and the
+     * page: Timeout Members, and Ban Members too when there is a ban to lift.
      */
     async approveAppealForServer(appeal, guild, reviewerId, response) {
         const userId = String(appeal.user_id);
+        const actor = await actorIn(guild, String(reviewerId));
+        const ban = await guild.bans.fetch(userId).catch(() => null);
+        const lifts = !!ban && isGlobalBanBanReason(ban.reason);
+        const why = refuseAction(actor, 'mute')
+            || (lifts && refuseAction(actor, 'unban') ? 'Accepting this appeal lifts their ban in this server, so it takes the Ban Members permission.' : null);
+        if (why) return { success: false, scope: 'server', message: why };
         const allow = await allowGlobalBan(guild, userId, String(reviewerId), `Global ban appeal #${appeal.id} approved for this server`);
         if (!allow.ok) return { success: false, scope: 'server', message: allow.error };
         let unbanned = false;
         try {
-            const ban = await guild.bans.fetch(userId).catch(() => null);
-            if (ban && isGlobalBanBanReason(ban.reason)) {
+            if (lifts) {
                 await guild.bans.remove(userId, `Global ban appeal #${appeal.id} approved for this server`);
                 unbanned = true;
             }
@@ -989,7 +1013,7 @@ class GlobalBanManager {
         }
         await this.logAction(appeal.global_ban_entry_id, String(guild.id), userId, 'appeal_server_allow', String(reviewerId), response || null);
         await this.notifyServerAllow(userId, guild.name, response);
-        return { success: true, scope: 'server', status: appeal.status, userId, unbanned };
+        return { success: true, scope: 'server', status: appeal.status, userId, unbanned, stillBanned: lifts && !unbanned };
     }
 
     /** DM: one server accepted the appeal for itself. Never throws. */
@@ -1030,22 +1054,24 @@ class GlobalBanManager {
     }
 
     /**
-     * Get full user record
+     * Somebody's record as a server may see it (core/global-ban-privacy.js): not who reported them or where, and of the log only what
+     * happened in this server. The log also holds what the team changed, reporters' names among it.
      */
-    async getUserRecord(userId) {
+    async getUserRecord(userId, guildId) {
         try {
-            const [entries] = await pool.execute(
-                'SELECT * FROM global_ban_entries WHERE user_id = ? ORDER BY created_at DESC',
+            const [found] = await pool.execute(
+                `SELECT ${ENTRY_COLUMNS} FROM global_ban_entries WHERE user_id = ? ORDER BY created_at DESC`,
                 [userId]
             );
+            const entries = found.map(entryForServer);
 
             const [reports] = await pool.execute(
-                'SELECT * FROM global_ban_reports WHERE target_user_id = ? ORDER BY created_at DESC LIMIT 10',
+                'SELECT id, category, severity, status, created_at FROM global_ban_reports WHERE target_user_id = ? ORDER BY created_at DESC LIMIT 10',
                 [userId]
             );
 
             const [appeals] = await pool.execute(
-                'SELECT * FROM global_ban_appeals WHERE user_id = ? ORDER BY created_at DESC LIMIT 10',
+                'SELECT id, status, created_at FROM global_ban_appeals WHERE user_id = ? ORDER BY created_at DESC LIMIT 10',
                 [userId]
             );
 
@@ -1057,8 +1083,8 @@ class GlobalBanManager {
             );
 
             const [actionLog] = await pool.execute(
-                'SELECT * FROM global_ban_action_log WHERE user_id = ? ORDER BY created_at DESC LIMIT 20',
-                [userId]
+                'SELECT action, details, created_at FROM global_ban_action_log WHERE user_id = ? AND guild_id = ? ORDER BY created_at DESC LIMIT 20',
+                [userId, String(guildId)]
             );
 
             return {
@@ -1086,7 +1112,7 @@ class GlobalBanManager {
 
         if (!interaction.member.permissions.has('ModerateMembers')) {
             return interaction.reply({
-                content: 'You need the Moderate Members permission to use these controls.',
+                content: 'You need the Timeout Members permission to use these controls.',
                 ephemeral: true
             });
         }
@@ -1094,7 +1120,7 @@ class GlobalBanManager {
         switch (action) {
             case 'view': {
                 await interaction.deferReply({ ephemeral: true });
-                const record = await this.getUserRecord(targetUserId);
+                const record = await this.getUserRecord(targetUserId, interaction.guildId);
                 if (!record) {
                     return interaction.editReply('Failed to fetch user record.');
                 }
@@ -1124,7 +1150,7 @@ class GlobalBanManager {
                         const ts = Math.floor(new Date(l.created_at).getTime() / 1000);
                         return `<t:${ts}:R> ${l.action}${l.details ? ` — ${l.details.substring(0, 50)}` : ''}`;
                     }).join('\n');
-                    embed.addFields({ name: 'Recent Activity', value: logText });
+                    embed.addFields({ name: 'What the list did in this server', value: logText });
                 }
 
                 return interaction.editReply({ embeds: [embed] });
@@ -1141,7 +1167,8 @@ class GlobalBanManager {
     }
 
     /**
-     * Handle a DM appeal from a user
+     * A private message to the bot that belongs to nothing else (events/messageCreate.js: not modmail, not a form). From
+     * somebody on the global ban list it is an appeal; everybody else is told where to get help.
      */
     async handleDMAppeal(message) {
         const userId = message.author.id;
@@ -1150,13 +1177,18 @@ class GlobalBanManager {
         // Check if user has an active ban
         const record = this.banCache.get(userId);
         if (!record) {
+            const site = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
             return message.reply({
                 embeds: [
                     new EmbedBuilder()
                         .setColor(themeColor(message.guild?.id, 'primary'))
-                        .setTitle('Global Ban Appeal')
-                        .setDescription('You don\'t have an active global ban. No appeal is needed.')
-                        .setTimestamp()
+                        .setTitle('This is a bot')
+                        .setDescription([
+                            'Nobody reads the messages sent to me here.',
+                            '**A question about a server, or a ban there?** Ask that server\'s staff. Only they can answer it or lift the ban.',
+                            `**How something works?** The guides are at ${site}/docs/guides`,
+                            ...(/\b(?:un)?ban|\bappeal/i.test(content) ? ['You are not on our shared ban list, so there is nothing to appeal with us.'] : []),
+                        ].join('\n\n'))
                 ]
             }).catch(() => {});
         }

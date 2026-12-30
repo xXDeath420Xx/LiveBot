@@ -12,7 +12,7 @@
  *
  * If migration 456 has not been applied yet, the job falls back to the old Kick-only query and plain sending.
  */
-import { createTimerStore, fireTimer, legacyTokens, renderPlain, timerTargets } from './timers.js';
+import { createTimerStore, fireTimer, legacyTokens, renderPlain, timerProblem, timerTargets, timerView } from './timers.js';
 import { youtubeBotConfig } from './youtube/config.js';
 
 let warnedSchema = false;
@@ -54,7 +54,11 @@ export async function fireRow(t, { sb, sendKick, logger = null }) {
         if (!profile?.enabled) return null;
         const channels = await sb.io.channelsFor(profile.id);
         let youtubeLevel = 'normal';
-        try { youtubeLevel = sb.youtube?.quota?.level?.() || 'normal'; } catch { /* no guard: YouTube is off */ }
+        try {
+            const q = sb.youtube?.quota;
+            // A channel whose share of the day is used up is left out like everybody is when the day is.
+            youtubeLevel = q?.allow?.('liveChatMessages.insert', profile.id)?.ok === false ? 'exhausted' : q?.level?.() || 'normal';
+        } catch { /* no guard: YouTube is off */ }
         targets = timerTargets(t.platforms, channels, { youtube: youtubeBotConfig().enabled && !!sb.youtube?.service, youtubeLevel })
             // A YouTube chat exists only during a broadcast: skip YouTube while it is not live (the service's own state, no API call).
             .filter((tg) => tg.platform !== 'youtube' || !!sb.youtube.service.streamInfo?.({ profileId: profile.id, channelId: tg.channelId })?.live);
@@ -98,6 +102,20 @@ export async function fireRow(t, { sb, sendKick, logger = null }) {
             return { status: 'running' };
         },
     });
+}
+
+/**
+ * "Post now" on the Timers page: one timer (a row from the store's getForProfile), whatever it waits for. Its next turn counts from
+ * now. → { ok, message } or { ok: false, error } in words for the page.
+ */
+export async function postNow(row, { sb, store, sendKick, logger = null }) {
+    const r = await fireRow({ ...row, kick_channel_id: row.c_channel_id, only_live: 0, min_chat_lines: 0, only_category: null }, { sb, sendKick, logger });
+    if (r?.sent) {
+        await store.markSent(row.id, r.nextIndex);
+        return { ok: true, message: row.automation_id ? 'Its automation is running.' : 'Posted.' };
+    }
+    const why = timerProblem(timerView(row), row.automation_id ? await sb.store.listAutomations(Number(row.profile_id)) : []);
+    return { ok: false, error: why || (r?.refused ? 'The message was not accepted. Check the channel on Connections.' : 'Nothing was posted: no linked channel to post in, or the message came out empty.') };
 }
 
 /** @returns {Promise<{ due, sent }>} */
@@ -144,4 +162,4 @@ export async function runDueTimers({ pool, logger = null, sendKick, getStreamBot
     return { due: rows.length, sent };
 }
 
-export default { runDueTimers, fireRow };
+export default { runDueTimers, fireRow, postNow };

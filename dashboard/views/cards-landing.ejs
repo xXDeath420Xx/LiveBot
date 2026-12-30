@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <%- include('partials/cards-page-css') %>
     <style>
         .hero { padding: 8px 0 32px; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 32px; align-items: center; }
@@ -43,7 +43,7 @@
         .cta h2 { font-size: var(--cf-text-lg); font-weight: 600; }
         .cta p { color: var(--cf-text-3); font-size: var(--cf-text-sm); margin-top: 2px; }
     </style>
-<%- include('partials/site-head', { title: 'Group cards · CertiFried', description: 'Free group greeting cards for birthdays, farewells and thank-yous. Share one link and everyone adds a message, a GIF, a photo or a voice note. No account needed.', path: '/cards' }) %>
+<%- include('partials/site-head', { title: 'Group cards', description: 'Free group greeting cards for birthdays, farewells and thank-yous. Share one link and everyone adds a message, a GIF, a photo or a voice note. No account needed.', path: '/cards' }) %>
 </head>
 <body class="cfs-body">
     <%- include('partials/site-header', { user, active: 'cards', returnTo: '/cards' }) %>

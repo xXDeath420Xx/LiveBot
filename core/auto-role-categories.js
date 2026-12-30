@@ -17,6 +17,9 @@ import { PermissionFlagsBits, EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { applyPanelEmbedExtras } from './reaction-role-embed.js';
+import { powersOf } from './reward-roles.js';
+import { hiddenChannels, isHiddenChannel } from './hidden-channels.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 /** A plain embed object plus the panel's author/link/footer, fitted to Discord's 6000 characters. */
 const panelEmbedWithExtras = (base, panel) => applyPanelEmbedExtras(new EmbedBuilder(base), panel);
@@ -42,8 +45,23 @@ function deriveRoleName(channelName) {
         .join(' ');
 }
 
-async function findOrCreateRole(guild, roleName, color) {
-    let role = guild.roles.cache.find(r => r.name === roleName);
+/**
+ * The role this feature gave a channel of the category, or null. The name alone says nothing: whoever makes or renames a channel writes it,
+ * and the role goes on a panel for everybody and is deleted with the last channel. Ours is on the category's panel, or opens another
+ * channel of that name here (`channels`), and never has staff permissions.
+ */
+async function ownRole(guild, cfg, roleName, channels) {
+    const named = guild.roles.cache.filter(r => r.name === roleName && !powersOf(r).length);
+    if (!named.size) return null;
+    const [onPanel] = cfg.reaction_panel_id
+        ? await pool.query('SELECT role_id FROM reaction_role_mappings WHERE panel_id = ?', [cfg.reaction_panel_id]) : [[]];
+    const listed = new Set(onPanel.map(m => String(m.role_id)));
+    const opens = (r) => channels.some(c => deriveRoleName(c.name) === roleName && c.permissionOverwrites?.cache?.get(r.id)?.allow?.has(PermissionFlagsBits.ViewChannel));
+    return named.find(r => listed.has(r.id)) ?? named.find(opens) ?? null;
+}
+
+async function findOrCreateRole(guild, roleName, color, own) {
+    let role = own;
     if (role) return role;
     try {
         role = await guild.roles.create({
@@ -120,7 +138,7 @@ async function appendToReactionPanel(client, guildId, panelId, roleId, emoji, la
         };
         // The panel's author, title link and footer (migration 515), kept inside Discord's limits.
         const embed = panelEmbedWithExtras(embedBase, panel);
-        const channel = await client?.channels?.fetch(panel.channel_id).catch(() => null);
+        const channel = await channelIn(client, guildId, panel.channel_id);
         if (!channel) { logger.warn(`${LOG} panel channel ${panel.channel_id} unreachable`); return; }
         const msg = await channel.messages.fetch(panel.message_id).catch(() => null);
         if (!msg) { logger.warn(`${LOG} panel message ${panel.message_id} missing — DB row still added`); return; }
@@ -140,12 +158,14 @@ export async function onChannelCreate(channel) {
     try {
         if (!channel.guildId || !channel.parentId) return;
         if (channel.type === 4) return; // ignore categories themselves
+        if (isHiddenChannel(channel)) return; // no name to make a role from, and the bot may not touch it
         const cfg = await getConfig(channel.guildId, channel.parentId);
         if (!cfg) return;
         const roleName = deriveRoleName(channel.name);
         if (!roleName) return;
         const color = cfg.role_color ? parseInt(cfg.role_color.replace('#', ''), 16) : 0x5865F2;
-        const role = await findOrCreateRole(channel.guild, roleName, color);
+        const siblings = [...(channel.guild.channels?.cache?.values() ?? [])].filter(c => c.id !== channel.id && c.parentId === channel.parentId);
+        const role = await findOrCreateRole(channel.guild, roleName, color, await ownRole(channel.guild, cfg, roleName, siblings));
         if (!role) return;
         await lockChannelToRole(channel, role);
         await appendToReactionPanel(channel.client, channel.guildId, cfg.reaction_panel_id, role.id, cfg.default_emoji, roleName);
@@ -192,7 +212,7 @@ async function removeFromReactionPanel(client, panelId, roleId) {
         };
         // The panel's author, title link and footer (migration 515), kept inside Discord's limits.
         const embed = panelEmbedWithExtras(embedBase, panel);
-        const ch = await client?.channels?.fetch(panel.channel_id).catch(() => null);
+        const ch = await channelIn(client, panel.guild_id, panel.channel_id);
         if (!ch) return;
         const msg = await ch.messages.fetch(panel.message_id).catch(() => null);
         if (!msg) return;
@@ -242,6 +262,7 @@ export async function onChannelDelete(channel) {
     try {
         if (!channel.guildId || !channel.parentId) return;
         if (channel.type === 4) return; // category itself
+        if (isHiddenChannel(channel)) return; // which role it had is not known
         const cfg = await getConfig(channel.guildId, channel.parentId);
         if (!cfg) return;
         const roleName = deriveRoleName(channel.name);
@@ -259,7 +280,11 @@ export async function onChannelDelete(channel) {
             logger.info(`${LOG} skipping role delete for @${roleName}: sibling still uses it`);
             return;
         }
-        const role = guild.roles.cache.find(r => r.name === roleName);
+        if (hiddenChannels(guild).some(c => c.parentId === channel.parentId)) {
+            logger.info(`${LOG} skipping role delete for @${roleName}: a channel the bot cannot see may still use it`);
+            return;
+        }
+        const role = await ownRole(guild, cfg, roleName, [channel]);
         if (!role) {
             // Role is already gone (user deleted it manually earlier). Make sure any
             // stale mapping on the panel is cleaned up anyway, by label.

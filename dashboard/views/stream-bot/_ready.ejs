@@ -1,0 +1,18 @@
+<%# "Ready to go live?" and the first steps of the stream bot. Locals: ready (core/stream-bot/ready.js readyList). %>
+<% if (locals.ready && ready.items.length) { const _pill = { ok: ['is-ok', 'Done'], todo: ['', 'To do'], warn: ['is-warn', 'Check'] }; %>
+<section class="cf-section" aria-labelledby="sb-ready-title">
+    <header class="cf-section-head"><div>
+        <h2 class="cf-section-title" id="sb-ready-title"><%= ready.setup ? 'Set up your stream bot' : ready.ready ? 'Ready to go live' : 'Ready to go live?' %></h2>
+        <p class="cf-section-desc"><%= ready.setup ? 'In this order. You can leave and come back; what is done is checked off here.' : ready.ready ? 'Everything below is in place right now.' : 'What a stream needs, as it is right now. Reload the page to check again.' %></p>
+    </div></header>
+    <div class="cf-rows"><div class="cf-list">
+        <% ready.items.forEach((i) => { %>
+        <div class="cf-list-item">
+            <div class="cf-list-main"><div class="cf-em"><%= i.text %></div>
+                <% if (i.note && i.note.seen) { %><div class="cf-muted">Last open <%- cfTime(i.note.seen) %>. Open OBS and reload this page.</div><% } else if (i.note) { %><div class="cf-muted"><%= i.note %></div><% } %></div>
+            <div class="cf-list-actions"><span class="cf-pill <%= _pill[i.state][0] %>"><%= _pill[i.state][1] %></span><% if (i.action) { %><a class="btn btn-sm <%= i.state === 'todo' && i.key === 'channel' ? 'btn-primary' : 'btn-secondary' %>" href="<%= i.href %>"><%= i.action %></a><% } %></div>
+        </div>
+        <% }) %>
+    </div></div>
+</section>
+<% } %>

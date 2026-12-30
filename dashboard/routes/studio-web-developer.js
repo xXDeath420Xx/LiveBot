@@ -16,6 +16,7 @@
  *   GET  /stream/bot/api/dev/v1/variables                variables:read
  *   GET  /stream/bot/api/dev/v1/variables/:name          variables:read
  *   PUT  /stream/bot/api/dev/v1/variables/:name          variables:write { value }
+ *   GET  /stream/bot/api/dev/v1/automations              automations:run { automations: [{ id, name, enabled }] }: the numbers to run
  *   POST /stream/bot/api/dev/v1/automations/:id/run      automations:run { args: { name: value } }
  *   POST /stream/bot/api/dev/v1/chat                     chat:send { platform: 'twitch' | 'kick', text }  (YouTube is refused:
  *                                                        every YouTube chat line costs the streamer's API quota)
@@ -116,6 +117,7 @@ export function createDeveloperRouter({ getSb = getStreamBot, db = realPool, lim
     router.post('/stream/bot/api/developer/keys/:id/revoke', needApi, saveLimiter, noStore, route(async (req, res, { keys, profile }) => {
         const id = /^\d{1,12}$/.test(String(req.params.id)) ? Number(req.params.id) : null;
         if (!id || !(await keys.revoke(profile.id, id))) return res.status(404).json({ ok: false, error: 'not_found', message: 'That key is not yours or is already revoked.' });
+        (await parts()).hub.close(profile.id, id);
         await recordActivity({ profileId: profile.id, actor: actorFromRequest(req), area: 'api', action: 'revoke', target: `key ${id}` });
         return res.json({ ok: true });
     }));
@@ -148,16 +150,23 @@ export function createDeveloperRouter({ getSb = getStreamBot, db = realPool, lim
         return res.json({ ok: true, events: hub.recent(profile.id, n) });
     }));
 
-    router.get(`${DEV_BASE}/events`, apiRead, keyApi('events:read', async (req, res, { hub, profile, key }) => {
-        let off = null;
+    router.get(`${DEV_BASE}/events`, apiRead, keyApi('events:read', async (req, res, { sb, hub, profile, key }) => {
+        let off = null, ka = null;
         const send = (ev) => { try { res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`); } catch { /* closed */ } };
-        off = hub.subscribe(profile.id, key.id, send);
+        const end = () => { clearInterval(ka); off?.(); res.end(); };
+        off = hub.subscribe(profile.id, key.id, send, end);
         if (!off) return res.status(429).json({ ok: false, error: 'too_many_streams', message: 'This key (or channel) already has the most open event streams. Close one first.' });
         res.status(200);
         res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         res.flushHeaders?.();
         res.write('retry: 5000\n: connected\n\n');
-        const ka = setInterval(() => { try { res.write(': keep-alive\n\n'); } catch { /* closed */ } }, keepAliveMs);
+        // The key may be revoked in another process, and the bot switched off for the channel. A database that does not answer ends nothing.
+        const stillAllowed = async () => Boolean(await sb.devapi.keys.resolve(bearerOf(req)) && (await sb.store.getProfile(profile.id))?.enabled);
+        ka = setInterval(async () => {
+            if (!await stillAllowed().catch(() => true)) return end();
+            try { res.write(': keep-alive\n\n'); } catch { /* closed */ }
+            return undefined;
+        }, keepAliveMs);
         ka.unref?.();
         req.on('close', () => { clearInterval(ka); off?.(); });
         return undefined;
@@ -166,9 +175,9 @@ export function createDeveloperRouter({ getSb = getStreamBot, db = realPool, lim
     router.get(`${DEV_BASE}/commands`, apiRead, keyApi('commands:read', async (req, res, { sb, profile }) => {
         const out = [];
         for (const c of (await sb.store.listChannels(profile.id).catch(() => [])).filter((x) => x.platform === 'twitch' || x.platform === 'kick')) {
-            const [rows] = await (sb.pool || db).query(`SELECT cc.command_name, cc.response, cc.cooldown, cc.mod_only, cc.is_enabled FROM tokes_custom_commands cc
+            const [rows] = await (sb.pool || db).query(`SELECT cc.command_name, cc.response, cc.cooldown, cc.mod_only, cc.broadcaster_only, cc.is_enabled FROM tokes_custom_commands cc
                 JOIN tokes_channels ch ON ch.id = cc.channel_id WHERE ch.platform = ? AND ch.channel_id = ? ORDER BY cc.command_name LIMIT 500`, [c.platform, String(c.platform_user_id)]).catch(() => [[]]);
-            for (const r of rows) out.push({ platform: c.platform, name: r.command_name, response: r.response, cooldown: Number(r.cooldown) || 0, modOnly: !!r.mod_only, enabled: !!r.is_enabled });
+            for (const r of rows) out.push({ platform: c.platform, name: r.command_name, response: r.response, cooldown: Number(r.cooldown) || 0, modOnly: !!r.mod_only, broadcasterOnly: !!r.broadcaster_only, enabled: !!r.is_enabled });
         }
         return res.json({ ok: true, commands: out });
     }));
@@ -196,6 +205,9 @@ export function createDeveloperRouter({ getSb = getStreamBot, db = realPool, lim
         return res.json({ ok: true, name, value });
     }));
 
+    router.get(`${DEV_BASE}/automations`, apiRead, keyApi('automations:run', async (req, res, { sb, profile }) => res.json({
+        ok: true, automations: (await sb.store.listAutomations(profile.id)).map((a) => ({ id: a.id, name: a.name, enabled: !!a.enabled })),
+    })));
     router.post(`${DEV_BASE}/automations/:id/run`, apiWrite, json, keyApi('automations:run', async (req, res, { sb, profile, actor }) => {
         const id = /^\d{1,12}$/.test(String(req.params.id)) ? Number(req.params.id) : null;
         const a = id ? await sb.store.getAutomation(profile.id, id) : null;

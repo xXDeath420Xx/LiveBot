@@ -24,7 +24,7 @@
     .tu-tags { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 8px; vertical-align: 1px; }
     .tu-change { margin-top: var(--cf-2); font-size: var(--cf-text-xs); color: var(--cf-text-3); }
     .tu-change b { color: var(--cf-text-2); font-weight: 600; }
-    .tu-foot { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; justify-content: space-between;
+    .tu-foot { position: sticky; bottom: var(--cfs-bar-h, 0px); z-index: 5; display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; justify-content: space-between;
         padding: var(--cf-3) var(--cf-5); margin-top: var(--cf-4); background: var(--cf-surface-1, var(--cf-surface)); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); box-shadow: var(--cf-shadow-pop); }
     .tu-foot p { margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
     .tu-res li { list-style: none; padding: 6px var(--cf-5); font-size: var(--cf-text-sm); }
@@ -32,7 +32,7 @@
     .tu-res .ok { color: var(--cf-success, #3ba55d); } .tu-res .bad { color: var(--cf-danger, #ed4245); } .tu-res .muted { color: var(--cf-text-3); }
     .tu-q { padding: var(--cf-4) var(--cf-5); }
     .tu-q + .tu-q { border-top: 1px solid var(--cf-border); }
-    .tu-q legend { font-weight: 600; color: var(--cf-text); margin-bottom: var(--cf-2); padding: 0; }
+    .tu-q legend { float: none; width: auto; font-size: var(--cf-text-md); line-height: 1.4; font-weight: 600; color: var(--cf-text); margin-bottom: var(--cf-2); padding: 0; }
     .tu-q fieldset { border: 0; margin: 0; padding: 0; }
     .tu-choices { display: flex; flex-wrap: wrap; gap: 8px; }
     .tu-choices label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--cf-border); border-radius: 999px; font-size: var(--cf-text-sm); cursor: pointer; background: var(--cf-surface-2); color: var(--cf-text-2); }
@@ -59,7 +59,7 @@
 <div class="page-section tu-root" id="tu-root" data-guild="<%= guild.id %>">
     <div class="page-section-header">
         <div>
-            <div class="page-section-title"><i class="fas fa-screwdriver-wrench" aria-hidden="true"></i><span>Server tune-up</span></div>
+            <div class="page-section-title"><i class="fas fa-screwdriver-wrench" aria-hidden="true"></i><h1><%= locals.pageTitle || 'Server tune-up' %></h1></div>
             <div class="page-section-subtitle">Changes worth making to this server, each with the evidence behind it. A backup is taken first and every run can be undone.</div>
         </div>
     </div>
@@ -155,7 +155,7 @@
             else if (k in el && typeof v !== 'string') el[k] = v;
             else el.setAttribute(k, v === true ? '' : v);
         }
-        for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+        for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
         return el;
     }
     function state(kind, title, text) {

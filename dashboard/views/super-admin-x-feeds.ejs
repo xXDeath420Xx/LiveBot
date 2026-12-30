@@ -1,8 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/super-admin-music.css?v=5">
     <style>
         .xf-grid { display: grid; gap: 0.9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr)); margin-bottom: 1.5rem; }
@@ -49,7 +48,7 @@
         .xf-section { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); margin: 0.5rem 0 0.6rem; }
         @media (max-width: 440px) { .xf-row .xf-btn { width: 100%; } }
     </style>
-<%- include('partials/site-head', { title: 'X feeds · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'X feeds · Owner console', noindex: true }) %>
 </head>
 <body>
     <%- include('partials/site-header', { user }) %>
@@ -269,7 +268,7 @@
         });
 
         $('ck-clear').addEventListener('click', async () => {
-            if (!window.confirm('Remove the saved X cookie? The fallback switches off.')) return;
+            if (!await CFDialog.ask('Remove the saved X cookie?', 'Remove the cookie', 'The fallback switches off.')) return;
             try { await api(API + '/cookie/clear', {}); say('ck-msg', 'Removed.', 'ok'); load(); }
             catch (e) { say('ck-msg', e.message, 'err'); }
         });

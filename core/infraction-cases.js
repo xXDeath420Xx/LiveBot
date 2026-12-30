@@ -1,5 +1,5 @@
 /*
- * Per-server case numbers for moderation records (TMC takeover, Task 4; migration 518).
+ * Per-server case numbers for moderation records (a server's takeover, part 4; migration 518).
  *
  * Every infractions row gets case_number: 1, 2, 3 ... counted separately in each server, the way Dyno shows
  * "Case 98 | Ban | name". The number comes from one counter row per server (moderation_case_counters), bumped with
@@ -7,7 +7,7 @@
  * the same moment can never get the same number (the counter row is locked until the record is in) and a record that
  * fails to save takes no number with it. A UNIQUE KEY (guild_id, case_number) backs that up.
  *
- * insertInfraction is the only place rows are added to infractions: moderation commands (core/moderation-manager.js
+ * insertInfraction is the only place new rows are added to infractions (putCaseBack returns a removed one): moderation commands (core/moderation-manager.js
  * logInfraction), escalation rules, automod's spam ladder, and the raid, self-bot and adaptive-spam detectors all go
  * through it (tests/moderation-case-numbers.test.js keeps it that way).
  *
@@ -68,6 +68,13 @@ export async function reserveCaseNumbers(conn, guildId, count = 1) {
     return first;
 }
 
+/**
+ * Reasons the spam protections write, read again where a server counts spam cases towards its escalation rules
+ * (core/escalation-manager.js): a Message spam rule with an action of its own, and adaptive spam.
+ */
+export const MESSAGE_SPAM_REASON = 'Automod: Message spam rule.';
+export const adaptiveSpamReason = (action) => `Automatic spam detection: ${action}`;
+
 /** Lock wait / deadlock / snapshot conflicts: the whole transaction can simply run again. */
 const RETRYABLE = new Set([1020, 1205, 1213]);   // ER_CHECKREAD, ER_LOCK_WAIT_TIMEOUT, ER_LOCK_DEADLOCK
 const ATTEMPTS = 4;
@@ -118,6 +125,44 @@ export async function insertInfraction(record, db = pool) {
     } finally {
         conn.release();
     }
+}
+
+// ── one case, after it was recorded (the member page of the dashboard) ─────────────────────────────
+
+const CASE_COLUMNS = 'id, guild_id, user_id, moderator_id, type, reason, duration_minutes, created_at, expires_at, is_active, case_number';
+
+/** A member's cases, newest first, and how many there are. */
+export async function casesOf(guildId, userId, { limit = 100, db = pool } = {}) {
+    const at = [String(guildId), String(userId)];
+    const [rows] = await db.query(`SELECT ${CASE_COLUMNS} FROM infractions WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, [...at, limit]);
+    if (rows.length < limit) return { rows, total: rows.length };
+    const [[count]] = await db.query('SELECT COUNT(*) AS n FROM infractions WHERE guild_id = ? AND user_id = ?', at);
+    return { rows, total: Number(count.n) };
+}
+
+/** One case of this server, or null. */
+export async function caseById(guildId, id, db = pool) {
+    const [rows] = await db.query(`SELECT ${CASE_COLUMNS} FROM infractions WHERE guild_id = ? AND id = ?`, [String(guildId), Number(id)]);
+    return rows[0] ?? null;
+}
+
+/** Each says whether there was such a case. */
+export async function setCaseReason(guildId, id, reason, db = pool) {
+    const [res] = await db.query('UPDATE infractions SET reason = ? WHERE guild_id = ? AND id = ?', [reason, String(guildId), Number(id)]);
+    return res.affectedRows > 0;
+}
+export async function deleteCase(guildId, id, db = pool) {
+    const [res] = await db.query('DELETE FROM infractions WHERE guild_id = ? AND id = ?', [String(guildId), Number(id)]);
+    return res.affectedRows > 0;
+}
+
+/** Put a removed case back as it was, its number included. False when it is there (again). */
+export async function putCaseBack(row, db = pool) {
+    const cols = CASE_COLUMNS.split(', ');
+    const dates = new Set(['created_at', 'expires_at']);   // text again after they were kept as JSON
+    const [res] = await db.query(`INSERT IGNORE INTO infractions (${CASE_COLUMNS}) VALUES (${cols.map(() => '?').join(', ')})`,
+        cols.map((c) => (dates.has(c) && row[c] ? new Date(row[c]) : row[c] ?? null)));
+    return res.affectedRows > 0;
 }
 
 /** ER_DUP_ENTRY on the (guild_id, case_number) key: the number handed out is already on a record. */
@@ -235,7 +280,7 @@ export async function runCaseNumberBackfill({ db = pool, logger = null, force = 
 export const CASE_TYPE_LABEL = Object.freeze({
     Ban: 'Ban', Unban: 'Unban', Kick: 'Kick', Mute: 'Mute', Unmute: 'Unmute', Warn: 'Warn',
     ClearInfractions: 'Clear infractions', RaidDetection: 'Raid detection', SelfbotDetection: 'Self-bot detection',
-    AdaptiveSpam: 'Spam', AntiSpam: 'Spam filter',
+    AdaptiveSpam: 'Spam', AntiSpam: 'Spam filter', Note: 'Note',
 });
 
 /**

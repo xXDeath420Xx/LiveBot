@@ -24,8 +24,9 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'disc
 import db from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
+import { cannotGive } from './reward-roles.js';
 import {
-    getEconomyConfig, getOrCreateUserEconomy, logTransaction, formatMoney, economyStatus, ECONOMY_DISABLED_MESSAGE,
+    getEconomyConfig, getOrCreateUserEconomy, changeBalances, logTransaction, formatMoney, economyStatus, ECONOMY_DISABLED_MESSAGE,
 } from './economy-manager.js';
 import {
     normalizeOffer, isEmptyOffer, involvesEconomy, describeOffer, offerToText, toDashboardRow,
@@ -220,9 +221,10 @@ export async function counterTrade({ tradeId, userId, give, want }) {
 /**
  * Accept and settle. Only the awaiting participant. One transaction for everything.
  * @param {object} opts
+ * @param {number|null} opts.terms the counter_count of the terms they have read (tradeComponents): whoever made the offer can still edit it
  * @param {import('discord.js').Guild} [opts.guild] used afterwards to move role items' roles
  */
-export async function acceptTrade({ tradeId, userId, guild = null }) {
+export async function acceptTrade({ tradeId, userId, terms, guild = null }) {
     const pre = await getTrade(tradeId);
     if (!pre) throw new TradeError('That trade no longer exists.');
     if (!sides(pre, userId)) throw new TradeError('This trade isn\'t yours to accept.');
@@ -251,7 +253,7 @@ export async function acceptTrade({ tradeId, userId, guild = null }) {
             [tradeId]);
         trade = hydrate(row);
         if (!trade || trade.status !== 'pending') throw new TradeError(`This trade is already ${trade?.status || 'gone'}.`);
-        if (trade.awaiting_id !== userId) throw new TradeError('The terms changed — have another look before accepting.');
+        if (trade.awaiting_id !== userId || Number(trade.counter_count) !== terms) throw new TradeError('The terms changed — have another look before accepting.');
         if (Number(row.lapsed)) throw new TradeError('This trade offer has expired.');
 
         const A = trade.initiator_id;
@@ -287,6 +289,12 @@ export async function acceptTrade({ tradeId, userId, guild = null }) {
                 [guildId, ...cardIds]);
         }
 
+        // A role item takes its role along, so it only changes hands while the bot can give that role (core/reward-roles.js).
+        for (const m of guild ? itemMeta.values() : []) {
+            const no = m.item_type === 'role' && m.role_id ? cannotGive(guild.roles.cache.get(String(m.role_id)), { noStaff: true }) : null;
+            if (no) throw new TradeError(`${m.item_name} cannot change hands now. ${no}`);
+        }
+
         const name = (id) => (id === userId ? 'You' : 'They');
         const problems = [
             ...(await checkHoldings(conn, guildId, A, aGives, { lock: true, who: name(A) })).problems,
@@ -308,13 +316,9 @@ export async function acceptTrade({ tradeId, userId, guild = null }) {
             }
         }
 
-        // Coins: each side's wallet changes by (received - given), guarded on covering what it gives.
-        for (const [who, gives, gets] of [[A, aGives, bGives], [B, bGives, aGives]]) {
-            if (!gives.coins && !gets.coins) continue;
-            const [res] = await conn.execute(
-                'UPDATE user_economy SET wallet = wallet - ? + ? WHERE guild_id = ? AND user_id = ? AND wallet >= ?',
-                [gives.coins, gets.coins, guildId, who, gives.coins]);
-            if (res.affectedRows === 0) throw new TradeError('A wallet no longer covers its side of the trade.');
+        // Coins: each side's wallet changes by (received - given); checkHoldings made sure it covers what it gives.
+        if (aGives.coins || bGives.coins) {
+            await changeBalances(guildId, [A, B], () => ({ [A]: { wallet: bGives.coins - aGives.coins }, [B]: { wallet: aGives.coins - bGives.coins } }), conn);
         }
 
         // Shop items.
@@ -569,7 +573,7 @@ export async function tradeEmbed(trade, note = null) {
 export function tradeComponents(trade) {
     if (trade.status !== 'pending') return [];
     return [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`trade:acc:${trade.id}`).setLabel('Accept').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`trade:acc:${trade.id}:${Number(trade.counter_count) || 0}`).setLabel('Accept').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(`trade:ctr:${trade.id}`).setLabel('Counter / Edit').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId(`trade:dec:${trade.id}`).setLabel('Decline').setStyle(ButtonStyle.Danger),
         new ButtonBuilder().setCustomId(`trade:can:${trade.id}`).setLabel('Cancel offer').setStyle(ButtonStyle.Secondary),

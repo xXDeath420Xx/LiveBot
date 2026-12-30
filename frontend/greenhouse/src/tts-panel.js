@@ -1,109 +1,88 @@
-// CertiFried text to speech in the Twitch panel (Wave F, gap #70). Built ONLY with
-// `node frontend/greenhouse/build.mjs --panel --with-tts` (entry src/panel-tts-entry.js); the default panel build, the version
-// under Twitch review, does not contain this file.
+// Text to speech in the Twitch panel (CertiFried Wave F, gap #70; in the package since 1.1.0, opened by extras.js). The viewer picks one
+// of the streamer's voices, types a message and spends LOYALTY POINTS, the stream bot's free tally; nothing here can be bought. The
+// message goes through the same filters, checks and limits as text to speech from chat (core/stream-bot/tts on the server), and the
+// sound plays in the streamer's own broadcast, never in this panel.
 //
-// A "Text to speech" bar under the game. When the channel turned panel text to speech on, the viewer picks one of the
-// streamer's voices, types a message and spends LOYALTY POINTS (the stream bot's free tally). Never Bits: this file has no
-// Bits product, no Twitch.ext.bits call and no transaction receipt. The message goes through the same filters, review
-// and limits as chat text to speech (core/stream-bot/tts on the server).
-//
-// Fetched URLs (Twitch guideline 2.12): https://certifriedmultitool.com/stream/bot/api/ext/tts/config and .../send, with the
-// panel's extension token (Authorization: Bearer). Identity sharing is needed to spend points (the panel asks for it).
-// Everything is built with createElement and text nodes (lib/dom.js h()); no HTML string is parsed.
+// A message needs the viewer's shared identity (Twitch guideline 7.1), and the last one read is shown with its sender's name (7.3).
+// Everything is built with createElement and text nodes (lib/dom.js h()).
 import { h, fill } from './lib/dom.js';
-import { SITE_ORIGIN } from './config.js';
+import { shareIdentity } from './lib/twitch.js';
+import { ask } from './lib/ext-api.js';
 
-const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\])$/;
-const TTS_API = `${LOOPBACK.test(location.hostname) ? location.origin : SITE_ORIGIN}/stream/bot/api/ext/tts`;
+const LOOK_AGAIN_MS = 15_000;
+const count = (n) => Number(n || 0).toLocaleString('en-US');
 
-let latestAuth = null;
-const listeners = [];
-
-// Catch the extension token before the game wires the helper: the game registers its own onAuthorized callback, and this
-// wrapper passes every token to both.
-const ext = window.Twitch && window.Twitch.ext;
-if (ext && typeof ext.onAuthorized === 'function') {
-    const original = ext.onAuthorized.bind(ext);
-    ext.onAuthorized = (cb) => original((auth) => {
-        latestAuth = auth;
-        for (const fn of listeners) fn(auth);
-        cb(auth);
-    });
-}
-
-async function call(method, pathName, body) {
-    if (!latestAuth || !latestAuth.token) return { ok: false, message: 'Twitch has not signed the panel in yet.' };
-    try {
-        const res = await fetch(`${TTS_API}/${pathName}`, {
-            method,
-            headers: { Authorization: `Bearer ${latestAuth.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-            body: body ? JSON.stringify(body) : undefined,
-        });
-        const data = await res.json().catch(() => ({}));
-        return { ok: res.ok && data.ok !== false, ...data };
-    } catch {
-        return { ok: false, message: 'The connection failed. Try again.' };
-    }
-}
-
-function mount() {
-    const status = h('p', { class: 'tts-status', role: 'status', 'aria-live': 'polite' });
-    const voice = h('select', { class: 'tts-voice', 'aria-label': 'Voice' });
-    const text = h('textarea', { class: 'tts-text', rows: '2', maxlength: '300', 'aria-label': 'Your message' });
-    const price = h('p', { class: 'tts-price' });
-    const send = h('button', { class: 'btn btn-primary tts-send', type: 'button' }, 'Read it on stream');
-    const share = h('button', { class: 'btn tts-share', type: 'button', hidden: true }, 'Share your Twitch identity');
-    const body = h('div', { class: 'tts-body', hidden: true }, voice, text, price, h('div', { class: 'tts-actions' }, share, send), status);
-    const toggle = h('button', { class: 'tts-toggle', type: 'button', 'aria-expanded': 'false' }, 'Text to speech');
-    const bar = h('section', { class: 'tts-bar', hidden: true, 'aria-label': 'Text to speech' }, toggle, body);
-    document.body.appendChild(bar);
+function createTts() {
+    const last = h('p', { class: 'card tts-last', hidden: true });
+    const status = h('p', { class: 'parts-status', role: 'status', 'aria-live': 'polite' });
+    const voice = h('select', { class: 'parts-select', id: 'tts-voice', on: { change: () => priceLine() } });
+    const text = h('textarea', { class: 'tts-text', id: 'tts-text', rows: '3', maxlength: '300' });
+    const price = h('p', { class: 'small muted' });
+    const send = h('button', { class: 'btn btn-primary', type: 'button', disabled: true, on: { click: () => sendIt() } }, 'Read it on stream');
+    const share = h('button', { class: 'btn btn-primary', type: 'button', hidden: true, on: { click: shareIdentity } }, 'Share your Twitch identity');
+    const el = h('div', { class: 'parts-body' },
+        h('label', { class: 'tts-label', for: 'tts-voice' }, 'Voice'), voice,
+        h('label', { class: 'tts-label', for: 'tts-text' }, 'Your message'), text,
+        price, h('div', { class: 'row-actions' }, share, send), status, last);
     let cfg = null;
-
-    toggle.addEventListener('click', () => {
-        body.hidden = !body.hidden;
-        toggle.setAttribute('aria-expanded', String(!body.hidden));
-    });
-    share.addEventListener('click', () => { if (ext && ext.actions && typeof ext.actions.requestIdShare === 'function') ext.actions.requestIdShare(); });
+    let timer = null;
 
     function priceLine() {
-        if (!cfg) return;
-        const v = (cfg.voices || []).find((x) => x.tag === voice.value);
-        const featured = v && v.premium;
-        const cost = featured ? cfg.premiumCost : cfg.cost;
-        const bal = cfg.balance == null ? '' : ` You have ${Number(cfg.balance).toLocaleString('en-US')}.`;
-        fill(price, `Costs ${Number(cost).toLocaleString('en-US')} ${cfg.currency}${featured ? ' (featured voice)' : ''}.${bal}${cfg.review ? ' A moderator may check it first.' : ''}`);
+        const picked = (cfg.voices || []).find((v) => v.tag === voice.value);
+        const cost = picked && picked.premium ? cfg.premiumCost : cfg.cost;
+        const balance = cfg.balance == null ? '' : ` You have ${count(cfg.balance)}.`;
+        fill(price, `Costs ${count(cost)} ${cfg.currency}${picked && picked.premium ? ' (featured voice)' : ''}.${balance}${cfg.review ? ' It may be checked before it is read.' : ''}`);
     }
-    voice.addEventListener('change', priceLine);
 
     async function load() {
-        const r = await call('GET', 'config');
-        if (!r.ok || !r.enabled) { bar.hidden = true; return; }
+        const r = await ask('GET', 'tts/config');
+        if (!r.ok || !r.enabled) { cfg = null; send.disabled = true; fill(status, r.message || 'Text to speech is switched off.'); return; }
+        const chosen = voice.value;
+        const names = (list) => (list || []).map((v) => v.tag).join();
+        if (!cfg || names(cfg.voices) !== names(r.voices)) {
+            fill(voice, (r.voices || []).map((v) => h('option', { value: v.tag, selected: chosen ? v.tag === chosen : !!v.isDefault }, `${v.label}${v.premium ? ' (featured)' : ''}`)));
+        }
         cfg = r;
-        bar.hidden = false;
-        fill(voice, (r.voices || []).map((v) => h('option', { value: v.tag, selected: !!v.isDefault }, `${v.label}${v.premium ? ' (featured)' : ''}`)));
-        text.setAttribute('maxlength', String(r.caps && r.caps.chars ? r.caps.chars : 300));
+        text.setAttribute('maxlength', String((r.caps && r.caps.chars) || 300));
         share.hidden = !r.needsIdentity;
-        send.disabled = !!r.needsIdentity || !r.known;
-        fill(status, r.needsIdentity ? 'Share your Twitch identity so your points can be used.' : r.known ? '' : 'Say something in chat first, so the channel knows you.');
+        send.hidden = !!r.needsIdentity;
+        send.disabled = !r.known;
+        fill(status, r.needsIdentity ? 'Share your Twitch identity so your points can be used and your name is shown with your message.'
+            : r.known ? null : 'Say something in chat first, so the channel knows you.');
         priceLine();
     }
 
-    send.addEventListener('click', async () => {
+    async function look() {
+        if (document.hidden) return;
+        const r = await ask('GET', 'tts/last');
+        if (!r.ok) return;
+        last.hidden = !r.last;
+        if (r.last) fill(last, h('span', { class: 'small muted' }, 'Read on stream'), h('strong', null, String(r.last.name)), h('span', null, String(r.last.text)));
+    }
+
+    async function sendIt() {
         const message = text.value.trim();
-        if (!message) { fill(status, 'Type a message first.'); return; }
+        if (!message) { fill(status, 'Type a message first.'); text.focus(); return; }
         send.disabled = true;
-        const r = await call('POST', 'send', { text: message, voice: voice.value });
+        const r = await ask('POST', 'tts/send', { text: message, voice: voice.value });
         send.disabled = false;
         if (!r.ok) { fill(status, r.message || 'That message cannot be read.'); return; }
         text.value = '';
-        if (r.balance != null && cfg) cfg.balance = r.balance;
+        if (r.balance != null) cfg.balance = r.balance;
         priceLine();
-        fill(status, r.status === 'review' ? 'Sent. A moderator checks it before it is read.' : 'Sent. It will be read in a moment.');
-    });
+        fill(status, r.status === 'review' ? 'Sent. The streamer or a moderator checks it before it is read.' : 'Sent. It will be read in a moment.');
+        look();
+    }
 
-    listeners.push(() => { load(); });
-    if (latestAuth) load();
+    return {
+        el,
+        async show() {
+            clearInterval(timer);
+            timer = setInterval(look, LOOK_AGAIN_MS);
+            await Promise.all([load(), look()]);
+        },
+        hide() { clearInterval(timer); }
+    };
 }
 
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
-else mount();
+export const ttsPart = { key: 'tts', label: 'Text to speech', create: createTts };

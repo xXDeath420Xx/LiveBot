@@ -1,9 +1,9 @@
 // Checked against: dashboard/views/partials/manage/confessions.ejs, dashboard/routes/features/confessions.js,
 // commands/fun/fun.js (confess), commands/fun/fun-confess-handler.js, core/command-registration.js (the /fun confess
 // slash exception), core/guild-shortcuts.js (/confess), core/feature-config-spec.js (qotd),
-// dashboard/views/partials/manage/feature-config.ejs, dashboard/views/partials/manage/_qotd-review.ejs,
-// dashboard/routes/api/features/qotd.js, commands/community/qotd.js, core/qotd-poster.js, core/qotd-selector.js,
-// jobs/qotd-scheduler.js, core/manage-nav.js, core/universal-commands.js (describePath), docs/command-split-2026-11-18.md.
+// core/page-lists/qotd.js, dashboard/views/partials/manage/feature-config.ejs, dashboard/views/partials/manage/_qotd.ejs,
+// dashboard/routes/api/features/qotd.js, commands/community/qotd.js, core/qotd-channels.js, core/qotd-decks.js,
+// core/qotd-poster.js, core/qotd-schedule.js, core/qotd-selector.js, jobs/qotd-scheduler.js, core/manage-nav.js, core/universal-commands.js (describePath), docs/command-split-2026-11-18.md.
 export default {
     slug: 'confessions-qotd',
     title: 'Confessions and question of the day',
@@ -14,7 +14,7 @@ export default {
         caption: 'An anonymous confession as it is posted in the confession channel.',
     },
     before: [
-        'You need **Manage Server**. Both pages are on the dashboard under **Levels & engagement**: **Confessions** and **Question of the Day**. `/fun confess` and `/qotd` are in Discord\'s `/` menu.',
+        'You need **Manage Server**. Both pages are on the dashboard under **Community**: **Confessions** and **Question of the Day**. `/fun confess` and `/qotd` are in Discord\'s `/` menu.',
     ],
     steps: [
         {
@@ -22,7 +22,7 @@ export default {
             text: [
                 'Open **Confessions**. Turn on **Confessions**, choose the **Confession channel**, and select **Save**.',
                 '**Length** sets the shortest and longest confession (10 to 1,000 characters unless you change it), and **Wait between confessions** how long a member waits before the next one (5 minutes by default, 0 for no wait).',
-                'To check each one first, turn on **Require approval** and pick a **Review channel**. The bot tells that channel when a confession is waiting; approve or reject it under **Waiting for review** on the page.',
+                'To check each one first, turn on **Require approval** and pick a **Review channel**. Each waiting confession is posted there with **Approve** and **Reject** buttons, for people with Manage Server; the same choice is under **Waiting for review** on the page.',
             ],
         },
         {
@@ -36,8 +36,9 @@ export default {
         {
             title: 'Add a question of the day channel',
             text: [
-                'Open **Question of the Day** and select **Add a channel** under **Channels**. Pick the **Schedule** (every day, on chosen days, or every set number of minutes), the **Time** and the **Timezone**, then the **Title**, roles to **Ping**, and whether to **Open a thread per question**.',
-                'The time is in the channel\'s own timezone, so 09:00 in Europe/London posts at nine in the morning London time all year. Daily and weekly channels post once per local day, up to 5 minutes after the time you set.',
+                'Open **Question of the Day** and select **Add a channel**. Choose the **Channel**, where the questions come from, and **When**: every day, on chosen days, or every set number of minutes. The **Timezone** starts as your server\'s own (**General settings**), so 09:00 is nine in the morning there all year.',
+                'The first question comes at the next of those times, not at once. **What gets posted** at the channel says when, and **Show me** draws the question as it will look. Daily and weekly channels ask once per local day, up to 5 minutes after the time you set.',
+                '**Edit** at the channel has the rest: the **Title**, roles to **Ping**, a thread for each question, pinning, questions or polls, and topics to leave out.',
             ],
             command: '/qotd setup channel channel:#general schedule:Daily time:09:00 timezone:Europe/London',
             image: 'confessions-qotd-qotd-discord',
@@ -45,16 +46,17 @@ export default {
         {
             title: 'Choose the questions',
             text: [
-                'A channel takes questions from the shared library unless you change it with `/qotd library source`: your own decks only, or your decks first and then the library. A library question is not repeated in your server for 90 days; `window:` sets another number of days.',
-                'Make your own with `/qotd deck create` and `/qotd card add`. Suggestions sent with `/qotd suggest` wait under **Member suggestions** on the page; **Approve** adds one to a deck. `/qotd post` posts the next question now.',
+                '**Questions from** at a channel is our library, a deck of your own, or your deck first and then the library. A library question does not come back in your server for 90 days, or the number of days you set. A deck is asked through once before it starts over.',
+                'Make a deck under **Your decks** and write its questions, one per line. A question with 2 to 10 answers is asked as a poll where the channel asks polls. Suggestions sent with `/qotd suggest` wait under **Member suggestions**; **Approve** adds one to a deck.',
+                '**What comes next** lists the coming questions with their times. **Ask next** at a question of a deck puts it in the queue, which is asked first. **Post one now** at the channel, or `/qotd post`, asks the next question at once and counts as the question of that day.',
             ],
-            command: '/qotd post channel:#general',
+            command: '/qotd post',
         },
     ],
     notes: [
-        'Turning **Enabled** off on the Question of the Day page stops every scheduled post. `/qotd post` still works.',
-        'A new channel starts with the page\'s defaults: every day at 09:00 UTC unless you change **Default time of day** and **Default timezone**.',
-        'Every `/qotd` command needs Manage Server except `/qotd suggest`, which any member can use.',
+        'The switch at the top of the Question of the Day page stops every scheduled question. **Post one now** and `/qotd post` still work.',
+        'A new channel starts with what is under **For new channels** on the page: every day at 09:00 unless you change it.',
+        'Every `/qotd` command needs Manage Server except `/qotd suggest`, which any member can use. A command without a channel is about the one you type it in, or the only one that is set up.',
         'Confessions are off until you save the page with **Confessions** on.',
     ],
     related: ['community', 'levels', 'giveaways-polls', 'privacy'],

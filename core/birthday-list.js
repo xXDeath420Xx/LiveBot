@@ -10,8 +10,8 @@ const FIELDS_MAX = 25;
 const EMBED_TEXT_MAX = 5800;
 
 /** A display name made safe for Discord markdown (so `ShadowNinja__XD` is not underlined). */
-export function escapeName(name) {
-    return String(name ?? 'Unknown member').slice(0, 80).replace(/([\\*_~`|[\]])/g, '\\$1').replace(/@/g, '@\u200b');
+export function escapeName(name, max = 80) {
+    return String(name ?? 'Unknown member').slice(0, max).replace(/([\\*_~`|[\]])/g, '\\$1').replace(/@/g, '@\u200b');
 }
 
 /** "Pacific Time" for an IANA zone, the setting itself for a legacy "UTC±H" one. */

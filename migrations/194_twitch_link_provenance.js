@@ -8,7 +8,7 @@ import pool from '../utils/db.js';
  * name and bound the first login that happened to exist — no proof of ownership. Dormant
  * accounts squatting a common handle got bound permanently, reporting broadcaster_type ''
  * and pinning real affiliate streamers to non-affiliate (T2Fast -> a blank 2012 `t2fast`
- * account, while their real channel was `member68`).
+ * account, while their real channel was `t2quick_garage`).
  *
  * Those guessed rows are indistinguishable from genuine links once written, so any audit
  * had to fall back on heuristics about the Twitch account (default avatar, empty bio) to

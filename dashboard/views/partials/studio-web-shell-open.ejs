@@ -20,6 +20,15 @@
   ];
 %>
 <div class="sw-shell">
+<% if (locals.newLayout) {
+     const _whose = locals.channelEditing ? channelEditing.ownerName + '\u2019s channel' : 'Your channels';
+     const _in = locals.channelMenu.find((s) => s.pages.some((p) => p.href === (locals.sitePlace || {}).page)); %>
+<%- include('place-menu-bar', { menuId: 'cfs-channel-menu', menuAt: _in ? _in.label : _whose }) %>
+<div class="sw-nav cfs-sheet" id="cfs-channel-menu" data-label="<%= _whose %>">
+    <%- include('place-menu-head', { title: _whose, menuId: 'cfs-channel-menu' }) %>
+    <nav class="sw-nav-body cfs-menu" aria-label="<%= _whose %>"><%- include('channel-menu') %></nav>
+</div>
+<% } else { %>
 <nav class="sw-nav" aria-label="Studio Web">
     <details class="sw-nav-menu" id="sw-nav-menu">
         <summary class="sw-nav-toggle">Studio Web menu</summary>
@@ -33,8 +42,7 @@
         </div>
     </details>
 </nav>
+<% } %>
 <div class="sw-main">
 <script src="/js/scope-banner.js" defer></script>
-<% if (locals.cfEditing) { %>
-<p class="sw-editing" role="status">You are working on <strong><%= locals.cfEditing.ownerName %></strong>'s channel. <%= locals.cfEditing.inArea ? 'This page is theirs.' : 'This page is your own: you were given ' + locals.cfEditing.areas.join(', ') + '.' %> <a href="/studio/web/editors">Switch back</a></p>
-<% } %>
+<%- include('editing-banner') %>

@@ -120,3 +120,25 @@ test('shared ban list: my bans are shared only when I share; a listed viewer in 
     assert.equal((await t.mod.setMembership(t.profile, 'twitch', { share: true, apply: 'auto' })).ok, false, 'auto needs the consent tick');
     assert.equal((await t.mod.setMembership(t.profile, 'youtube', { share: true })).ok, false, 'Twitch and Kick only');
 });
+
+test('YouTube: what CertiFried removes by itself is chat protection; what a moderator asks for in chat counts as the channel\'s share', async () => {
+    const t = await setup();
+    const did = [];
+    const note = (what) => async (pid, ev, o) => { did.push([what, ev.metadata.messageId ?? ev.user.id, o.protection]); return { status: 'ok' }; };
+    t.box.youtube = { service: { deleteMessage: note('delete'), moderate: note('timeout') } };
+    const yt = (...a) => chat(...a, 'youtube');
+    await t.mod.saveSettings(t.profile, { trusted: [{ platform: 'youtube', login: 'helper', commands: ['sweep'], liveOnly: false }], sweep: { action: 'timeout', seconds: 60 } });
+    await publish(t.box, yt(60, 'bot_a', 'cheap viewers', []));
+    await publish(t.box, yt(61, 'helper', '!sweep cheap viewers', []));
+    assert.ok(did.length > 0 && did.every((d) => d[2] === false), 'a sweep is asked for by a person');
+    did.length = 0;
+    await publish(t.box, chat(62, 'mod1', '!lockdown', ['moderator']));
+    await publish(t.box, yt(63, 'fresh', 'hello', []));
+    assert.deepEqual(did, [['delete', 'm-63-5', true]]);
+    did.length = 0;
+    await publish(t.box, chat(64, 'mod1', '!lockdown off', ['moderator']));
+    await t.mod.saveSettings(t.profile, { gate: { on: true, minAccountDays: 30, deleteMessages: true } });
+    t.mod.rules.gate = async () => ({ blocked: true });
+    await publish(t.box, yt(65, 'fresh', 'hello', []));
+    assert.deepEqual(did, [['delete', 'm-65-5', true]]);
+});

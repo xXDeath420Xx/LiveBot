@@ -80,7 +80,7 @@
 
         { "id": "web.go", "safety": "safe", "say": "go to YouTube",
           "patterns": ["go to {site}", "open {site} website", "open the website {site}", "go to the website {site}"] },
-        { "id": "web.goOn", "safety": "safe", "say": "go to member32 on Twitch",
+        { "id": "web.goOn", "safety": "safe", "say": "go to juniper420 on Twitch",
           "patterns": ["go to {handle} on {platform}", "open {handle} on {platform}"] },
         { "id": "web.search", "safety": "safe", "say": "google how to bake bread",
           "patterns": ["google {topic}", "google this {topic}", "google this topic {topic}", "search google for {topic}", "search for {topic}"] },

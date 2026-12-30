@@ -60,7 +60,7 @@ export async function up(db) {
    * Repair `streamers.discord_user_id` values that are not Discord ids.
    *
    * The column is VARCHAR, so a write path that had a username in hand instead of a snowflake was
-   * never stopped by the schema. Two rows carried the literal string 'member44'. Discord
+   * never stopped by the schema. Two rows carried the literal string 'riverstone242'. Discord
    * answers 400/50035 for those, which means every membership check on them fails permanently —
    * and would have made this feature's reconciler log an error for that streamer forever.
    *

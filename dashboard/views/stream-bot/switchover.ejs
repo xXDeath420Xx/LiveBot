@@ -7,7 +7,6 @@
 <%- include('_head', { pageTitle: 'Switch over', active: 'import', sbPage: 'switchover' }) %>
 <link rel="stylesheet" href="/css/stream-bot-switchover.css">
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _status = { applying: 'Started, not finished', applied: 'Switched over', partial: 'Switched over, OBS or Studio did not answer', undone: 'Undone' };
 %>
 <div class="cf-page-head">
@@ -56,8 +55,8 @@
     <div class="cf-rows">
         <% if (!history.length) { %><p class="cf-list-body">No switchovers yet.</p><% } %>
         <% history.forEach((h) => { %>
-        <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label"><%= _status[h.status] || h.status %>, <%= _when(h.createdAt) %></p>
-            <p class="cf-row-desc"><%= h.automations %> automations, <%= h.commands %> commands and <%= h.timers %> timers turned on; <%= h.obs %> OBS changes<%= h.apps.length ? '; ' + h.apps.map((a) => (a.app === 'firebot' ? 'Firebot' : 'Streamer.bot') + (a.closed ? ' closed' : a.stillRunning ? ' still open' : ' was not running')).join(', ') : '' %><%= h.undoneAt ? '. Undone ' + _when(h.undoneAt) : '' %>.</p></div></div>
+        <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label"><%= _status[h.status] || h.status %>, <%- cfTime(h.createdAt) %></p>
+            <p class="cf-row-desc"><%= h.automations %> automations, <%= h.commands %> commands and <%= h.timers %> timers turned on; <%= h.obs %> OBS changes<%= h.apps.length ? '; ' + h.apps.map((a) => (a.app === 'firebot' ? 'Firebot' : 'Streamer.bot') + (a.closed ? ' closed' : a.stillRunning ? ' still open' : ' was not running')).join(', ') : '' %><% if (h.undoneAt) { %>. Undone <%- cfTime(h.undoneAt) %><% } %>.</p></div></div>
         <% }) %>
     </div>
 </section>

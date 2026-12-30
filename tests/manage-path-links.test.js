@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { managePathTarget, pageSet, makeFinalHandler } from '../dashboard/middleware/not-found.js';
+import { managePathTarget, pageSet, makeFinalHandler, pageBeforeData, DATA_PATHS } from '../dashboard/middleware/not-found.js';
 import { buildManageNav, PAGE_ALIASES } from '../core/manage-nav.js';
 import { FEATURE_SPECS } from '../core/feature-config-spec.js';
 import { parsePageMap } from '../core/settings-index.js';
@@ -110,4 +110,38 @@ test('real Express: a router mounted after listen still wins, and an unmatched p
     } finally {
         await new Promise((r) => server.close(r));
     }
+});
+
+test('a page whose path is also a data endpoint opens as a page, and its own requests still get the data', () => {
+    const go = (url, headers, method = 'GET') => { const res = fakeRes(); res.redirect = (c, to) => { res.out = [c, to]; }; let passed = false; pageBeforeData({ ...req(method, url), headers }, res, () => { passed = true; }); return passed ? 'data' : res.out; };
+    const browser = { accept: 'text/html,application/xhtml+xml', 'sec-fetch-dest': 'document' };
+    assert.deepEqual(go(`/manage/${G}/achievements?x=1`, browser), [302, `/manage/${G}?page=achievements&x=1`]);
+    assert.deepEqual(go(`/manage/${G}/sticky`, browser), [302, `/manage/${G}?page=sticky`]);
+    assert.equal(go(`/manage/${G}/achievements`, { accept: '*/*', 'sec-fetch-dest': 'empty' }), 'data');
+    assert.equal(go(`/manage/${G}/achievements`, browser, 'POST'), 'data');
+    assert.equal(go(`/manage/${G}/logging`, browser), 'data', 'every other page is left to the final handler');
+});
+
+test('no other data endpoint hides a page', () => {
+    const template = fs.readFileSync(path.join(root, 'dashboard/views/manage-tailwind.ejs'), 'utf8');
+    const set = pageSet({ nav: buildManageNav(FEATURE_SPECS), pageMap: parsePageMap(template), aliases: PAGE_ALIASES });
+    const hidden = new Set();
+    const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const f = path.join(dir, e.name);
+        if (e.isDirectory()) { if (!['node_modules', 'public', 'views'].includes(e.name)) walk(f); continue; }
+        if (!f.endsWith('.js')) continue;
+        for (const m of fs.readFileSync(f, 'utf8').matchAll(/\.(?:get|all)\(\s*['"`]\/manage\/:guildId\/([a-z0-9-]+)['"`]/g)) if (set.has(m[1])) hidden.add(m[1]);
+    } };
+    walk(path.join(root, 'dashboard'));
+    // Routers mounted below /manage/:guildId name their addresses without that part.
+    const srv = fs.readFileSync(path.join(root, 'dashboard/server.js'), 'utf8');
+    const files = new Map([...srv.matchAll(/import\('\.\/(routes\/[^']+)'\)\.then\(\(\{ default: (\w+) \}\)/g)].map((m) => [m[2], m[1]]));
+    for (const m of srv.matchAll(/app\.use\('\/manage\/:guildId(?:\/([a-z0-9-]+))?',([^;]*?)(\w+)\);/g)) {
+        if (!files.has(m[3])) continue;
+        for (const r of fs.readFileSync(path.join(root, 'dashboard', files.get(m[3])), 'utf8').matchAll(/\.(?:get|all)\(\s*'\/([a-z0-9-]*)'/g)) {
+            const page = [m[1], r[1]].filter(Boolean).join('/');
+            if (set.has(page)) hidden.add(page);
+        }
+    }
+    assert.deepEqual([...hidden].filter((p) => !DATA_PATHS.includes(p)), []);
 });

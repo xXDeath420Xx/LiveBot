@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import ejs from 'ejs';
+import { cfTime } from '../dashboard/services/time-tag.js';
 import {
     parseBrackets, bracketsLabel, matchBrackets, decideProxy, webhookName, chunkContent, replyLine, frontText, cleanColor, cleanName,
 } from '../core/proxy/logic.js';
@@ -232,7 +233,7 @@ test('the /proxy page renders signed out and signed in, with the CSRF token on e
     const file = path.join(root, 'dashboard/views/proxy.ejs');
     const src = fs.readFileSync(file, 'utf8');
     const opts = { views: [path.join(root, 'dashboard/views')] };
-    const common = { bracketsLabel, frontText, avatarUrl: () => null, modes: ['off', 'front', 'latch', 'member'], csrfToken: 'tok' };
+    const common = { cfTime, bracketsLabel, frontText, avatarUrl: () => null, modes: ['off', 'front', 'latch', 'member'], csrfToken: 'tok' };
     const out = ejs.render(src, { ...common, signedIn: false, members: [], fronters: [], switches: [] }, { ...opts, filename: file });
     assert.match(out, /Sign in with Discord/);
     const members = [{ id: 7, name: 'Ash', prefix: '[', suffix: ']', color: '#8b5cf6', message_count: 3 }, { id: 8, name: 'Ro<b>wan', message_count: 0 }];

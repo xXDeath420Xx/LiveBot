@@ -15,7 +15,7 @@ const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')
 function bot({ perms = [], channels = {}, roles = {}, botTop = 10 } = {}) {
     return {
         has: (p) => perms.includes(p),
-        channel: (id) => (channels[id] ? { name: channels[id].name, has: (p) => channels[id].perms.includes(p) } : null),
+        channel: (id) => (channels[id] ? { tag: `#${channels[id].name}`, has: (p) => channels[id].perms.includes(p) } : null),
         role: (id) => roles[id] || null,
         botTop, botRoleName: 'CertiFried',
     };

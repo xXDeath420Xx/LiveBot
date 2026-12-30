@@ -88,6 +88,8 @@ test('every overlay type has a settings page in every theme; the alert box has a
     assert.match(g, /id="sbo-goal-value"[^>]*value="64"/);
     const c = render(D.edit('counter').template, D.edit('counter').locals);
     assert.match(c, /\{sdb:incr:deaths\}/);
+    for (const type of ['counter', 'nowplaying', 'canvas', 'sponsors']) assert.match(render(D.edit(type).template, D.edit(type).locals), /data-test-widget/, `${type}: a Test button`);
+    assert.equal((render(D.list.template, D.list.locals).match(/data-copy-overlay="/g) || []).length, D.list.locals.overlays.length, 'Copy on every overlay');
 });
 
 test('page JSON and viewer-chosen names cannot break out of their place', () => {

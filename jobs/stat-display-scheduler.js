@@ -1,8 +1,10 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
+import { refreshSubscribers } from '../core/youtube-subscribers.js';
 
 let scheduledTask = null;
 let clockTask = null;
+let youtubeTask = null;
 let initialUpdateScheduled = false;
 
 /**
@@ -44,7 +46,7 @@ export function startStatDisplayScheduler(client) {
                 stack: error.stack
             });
         }
-    });
+    }, { name: 'stat-channels' });
 
     scheduledTask.start();
     logger.info('[StatDisplayScheduler] Started (stats every 10 minutes)');
@@ -60,7 +62,7 @@ export function startStatDisplayScheduler(client) {
         } catch (error) {
             logger.error('[StatDisplayScheduler] Error updating clocks', { error: error.message });
         }
-    });
+    }, { name: 'clock-channels' });
     clockTask.start();
     logger.info('[StatDisplayScheduler] Clock cycle started (every 5 minutes)');
 
@@ -81,7 +83,22 @@ export function startStatDisplayScheduler(client) {
     }
 }
 
+/**
+ * The YouTube numbers for every server's displays, read once an hour. Started by the main bot process only (index.js
+ * main), so the custom-bot workers do not ask YouTube again; their displays show what is read here.
+ */
+export function startYouTubeCounts() {
+    if (youtubeTask) return;
+    youtubeTask = cron.schedule('43 * * * *', async () => {
+        try { await refreshSubscribers(); }
+        catch (error) { logger.warn(`[StatDisplayScheduler] YouTube subscribers not read, trying again in an hour: ${error.message}`); }
+    }, { name: 'youtube-subscribers' });
+    logger.info('[StatDisplayScheduler] YouTube subscribers started (every hour)');
+}
+
 export function stopStatDisplayScheduler() {
+    youtubeTask?.stop();
+    youtubeTask = null;
     if (scheduledTask) {
         scheduledTask.stop();
         scheduledTask = null;

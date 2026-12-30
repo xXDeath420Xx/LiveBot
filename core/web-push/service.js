@@ -8,7 +8,7 @@
  *     .unsubscribe(userId, endpoint) · .devices(userId) · .removeDevice(userId, id)
  *     .prefs(userId) → normalised settings · .savePrefs(userId, input, { manageableGuildIds, isOwner })
  *     .notifyUser(userId, category, { title, body, url, tag })   'highlights' | 'studio' | 'server_alerts' | 'test'
- *     .notifyGuild(guildId, category, { url, tag, streamer })    'mod_alerts' | 'go_live': people who switched it on for that
+ *     .notifyGuild(guildId, category, { url, tag, streamer })    'mod_alerts' | 'needs_fixing' | 'go_live': people who switched it on for that
  *                                                                server, re-checked against Discord when sent (verifyGuild)
  *     .notifyOwner(category, payload)                            server alerts: BOT_OWNER_ID only
  *
@@ -21,6 +21,7 @@ import { encryptPayload, vapidAuthorization, allowedEndpoint, deviceKind } from 
 
 export const CATEGORIES = Object.freeze([
     { key: 'mod_alerts', label: 'Mod alerts', help: 'Harassment detector alerts and AI moderation cards, for servers you choose below.', perGuild: true, default: true },
+    { key: 'needs_fixing', label: 'Something needs fixing', help: 'When the daily check finds that something stopped working in a server you choose below, for example because the bot lost a permission.', perGuild: true, default: true },
     { key: 'go_live', label: 'Go-live posts', help: 'When CertiFried posts a go-live in a server you choose below.', perGuild: true, default: false },
     { key: 'studio', label: 'CertiFried Studio', help: 'Studio lost its connection or closed unexpectedly.', perGuild: false, default: true },
     { key: 'highlights', label: 'Highlights ready', help: 'Your stream highlights are ranked and ready to clip.', perGuild: false, default: true },
@@ -135,6 +136,7 @@ export function createPushService({ store, keys = {}, fetchImpl = (...a) => fetc
             if (verifyGuild && !(await Promise.resolve(verifyGuild(guildId, u, category)).catch(() => false))) continue;
             const p = category === 'mod_alerts'
                 ? build({ title: 'Mod alert', body: `New mod alert in ${name}`, url, tag: tag || `mod-${guildId}`, urgency: 'high' })
+                : category === 'needs_fixing' ? build({ title: 'Needs fixing', body: `Something stopped working in ${name}`, url, tag: tag || `fix-${guildId}` })
                 : build({ title: 'Go-live', body: streamer ? `${short(streamer, 40)} is live (posted in ${name})` : `New go-live post in ${name}`, url, tag: tag || `live-${guildId}` });
             if (!allowSend(u, p.g)) continue;
             sent += (await deliver(u, p)).sent;

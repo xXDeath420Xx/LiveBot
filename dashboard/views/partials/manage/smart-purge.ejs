@@ -62,7 +62,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-hourglass-half"></i>
-                <span>Smart purge rules</span>
+                <h1><%= locals.pageTitle || 'Smart purge rules' %></h1>
             </div>
             <div class="page-section-subtitle">Every message gets its own timer, counted from when it was posted.</div>
         </div>
@@ -131,7 +131,7 @@
                                 %><% if (!rule.exempt_pinned && !rule.exempt_bots && !exemptRoles.length && !exemptUsers.length) { %> nothing. <strong class="sp-warn">This rule can delete pinned messages.</strong><% } %>
                             </p>
                             <p class="sp-meta">
-                                <% if (rule.last_run_at) { %>Last run <%= new Date(rule.last_run_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) %> UTC &middot; <%= rule.last_deleted %> removed on that run<% } else { %>Has not run yet<% } %>
+                                <% if (rule.last_run_at) { %>Last run <%- cfTime(rule.last_run_at) %> &middot; <%= rule.last_deleted %> removed on that run<% } else { %>Has not run yet<% } %>
                                 &middot; <%= rule.total_deleted %> deleted in total
                                 <% if (!rule.scan_complete) { %>&middot; <span class="sp-warn">still working through existing history</span><% } %>
                             </p>
@@ -145,7 +145,7 @@
                                 <input type="hidden" name="enabled" value="<%= rule.enabled ? '0' : '1' %>">
                                 <button type="submit" class="btn btn-sm btn-secondary"><%= rule.enabled ? 'Pause' : 'Resume' %></button>
                             </form>
-                            <form action="/manage/<%= guild.id %>/purge-rule/delete" method="POST" onsubmit="return confirm(<%= JSON.stringify('Delete the rule "' + rule.name + '"? Messages already deleted are not recoverable.') %>)">
+                            <form action="/manage/<%= guild.id %>/purge-rule/delete" method="POST" data-ask="Delete the rule &quot;<%= rule.name %>&quot;?" data-ask-go="Delete the rule" data-ask-text="Messages it has deleted cannot be brought back.">
                                 <input type="hidden" name="ruleId" value="<%= rule.id %>">
                                 <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                             </form>
@@ -444,18 +444,15 @@
     // A rule with no filters and no exemptions deletes literally everything in
     // the channel, pins included. That is a legitimate thing to want and a
     // terrible thing to do by accident, so make the person say so out loud.
-    form.addEventListener('submit', (e) => {
+    form.cfAsk = () => {
         const anyFilter = [...form.querySelectorAll('input[data-filter]')].some(cb => cb.checked)
             || form.querySelector('#sp-phrases').value.trim()
             || form.querySelector('#sp-regex').value.trim()
             || [...form.querySelector('#sp-filter-roles').selectedOptions].length
             || form.querySelector('#sp-filter-users').value.trim();
         const pinnedSafe = form.querySelector('[name="exempt_pinned"]').checked;
-        if (!anyFilter && !pinnedSafe) {
-            if (!confirm('This rule has no content filters and does not protect pinned messages, so it will delete EVERYTHING in the channel, including pins. Continue?')) {
-                e.preventDefault();
-            }
-        }
-    });
+        return anyFilter || pinnedSafe ? null
+            : ['Delete everything in the channel?', 'Save this rule', { text: 'This rule has no content filters and does not protect pinned messages, so it deletes every message in the channel, pins too.', danger: true }];
+    };
 })();
 </script>

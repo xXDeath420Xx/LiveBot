@@ -8,8 +8,8 @@ import { streamEndedDescription } from '../utils/announcer.js';
 // for a replay. Owner: link the replay for YouTube and Kick too.
 
 test('Kick links the channel\'s past streams page (Kick has no public VOD API)', async () => {
-    assert.deepEqual(await getEndedStreamVod('kick', 'member47'),
-        { url: 'https://kick.com/member47/videos', title: null, label: 'Watch past streams on Kick' });
+    assert.deepEqual(await getEndedStreamVod('kick', 'Hollyvale'),
+        { url: 'https://kick.com/hollyvale/videos', title: null, label: 'Watch past streams on Kick' });
     assert.equal(kickPastStreams(''), null);
 });
 
@@ -17,12 +17,12 @@ test('Twitch and YouTube use their own lookups, once per streamer per 5 minutes;
     const cache = new Map();
     let calls = 0;
     const youtubeReplay = async (u, o) => { calls++; return { url: 'https://www.youtube.com/watch?v=AAAAAAAAAAA', title: `t ${u} ${o.startedAt}`, label: 'Watch the replay' }; };
-    const a = await getEndedStreamVod('youtube', 'member26', { startedAt: '2026-12-03T17:40:00Z', youtubeReplay, cache, now: 1000 });
-    const b = await getEndedStreamVod('YouTube', 'member26', { youtubeReplay, cache, now: 2000 });
-    assert.equal(a.title, 't member26 2026-12-03T17:40:00Z');
+    const a = await getEndedStreamVod('youtube', 'Fernhollow', { startedAt: '2026-12-03T17:40:00Z', youtubeReplay, cache, now: 1000 });
+    const b = await getEndedStreamVod('YouTube', 'fernhollow', { youtubeReplay, cache, now: 2000 });
+    assert.equal(a.title, 't Fernhollow 2026-12-03T17:40:00Z');
     assert.equal(b, a, 'second server, same stream: the cached answer');
     assert.equal(calls, 1);
-    await getEndedStreamVod('youtube', 'member26', { youtubeReplay, cache, now: 1000 + 5 * 60_000 + 1 });
+    await getEndedStreamVod('youtube', 'Fernhollow', { youtubeReplay, cache, now: 1000 + 5 * 60_000 + 1 });
     assert.equal(calls, 2, 'asked again after 5 minutes');
 
     const twitchVod = async () => ({ url: 'https://www.twitch.tv/videos/1', title: 'vod' });
@@ -59,10 +59,10 @@ test('YouTube replay: the newest ended broadcast that started with this stream; 
     ];
     videos[0].liveStreamingDetails = undefined;
     const { fetchImpl } = ytApi(videos);
-    const r = await getLatestLiveReplay('member26', { startedAt: '2026-12-03T17:40:00Z', key: 'k', fetchImpl, cache: new Map() });
+    const r = await getLatestLiveReplay('Fernhollow', { startedAt: '2026-12-03T17:40:00Z', key: 'k', fetchImpl, cache: new Map() });
     assert.deepEqual(r, { url: 'https://www.youtube.com/watch?v=Live0000001', title: 'WET/BOBA LEGION', label: 'Watch the replay' });
 
-    const older = await getLatestLiveReplay('member26', { startedAt: '2026-12-04T09:00:00Z', key: 'k', fetchImpl, cache: new Map() });
+    const older = await getLatestLiveReplay('Fernhollow', { startedAt: '2026-12-04T09:00:00Z', key: 'k', fetchImpl, cache: new Map() });
     assert.equal(older, null, 'this stream\'s replay is not up (private, removed or still processing): no older replay instead');
 
     const stillLive = ytApi([bc('Live0000002', '2026-12-03T17:41:00Z', null)]);
@@ -81,7 +81,7 @@ test('YouTube replay never throws: no key, API errors and network failures give 
 test('the ended text: replay link when there is one; "VODs not enabled" only for Twitch', () => {
     assert.equal(streamEndedDescription('twitch', { url: 'https://www.twitch.tv/videos/1', title: 'vod' }), '**[Watch the VOD](https://www.twitch.tv/videos/1)**\nvod');
     assert.equal(streamEndedDescription('youtube', { url: 'https://www.youtube.com/watch?v=A', title: 'T', label: 'Watch the replay' }), '**[Watch the replay](https://www.youtube.com/watch?v=A)**\nT');
-    assert.equal(streamEndedDescription('kick', kickPastStreams('member62')), '**[Watch past streams on Kick](https://kick.com/member62/videos)**');
+    assert.equal(streamEndedDescription('kick', kickPastStreams('rowanvale')), '**[Watch past streams on Kick](https://kick.com/rowanvale/videos)**');
     assert.equal(streamEndedDescription('twitch', null), 'This streamer does not have VODs enabled — sorry you missed the stream!');
     assert.equal(streamEndedDescription('youtube', null), 'The stream has ended — sorry you missed it!');
     assert.doesNotMatch(streamEndedDescription('kick', null), /VODs enabled/);

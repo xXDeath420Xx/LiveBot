@@ -28,7 +28,7 @@ test('mapped custom bot is up and does not have it: gone', () => {
     assert.deepEqual(subscriptionGuildsGone(base({ mapping: new Map([['g', 'custom']]), readyBotIds: new Set([MAIN, 'custom']), guildRows: new Map([['g', { left_at: null }]]) })), ['g']);
 });
 
-test('mapped bot was deleted from our system: main bot stands in (member22 case)', () => {
+test('mapped bot was deleted from our system: main bot stands in (seen in one server)', () => {
     assert.deepEqual(subscriptionGuildsGone(base({ mapping: new Map([['g', 'deleted-bot']]), guildRows: new Map([['g', { left_at: null }]]) })), ['g']);
 });
 

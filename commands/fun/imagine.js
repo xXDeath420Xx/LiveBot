@@ -172,7 +172,7 @@ async function handleConfig(interaction) {
                 { name: 'Allowed Channel', value: config?.allowed_channel_id ? `<#${config.allowed_channel_id}>` : 'Anywhere', inline: true },
                 { name: 'Cooldown', value: `${config?.cooldown_seconds ?? DEFAULT_COOLDOWN}s`, inline: true },
             )
-            .setFooter({ text: 'Use /fun imagine config with options to change settings' });
+            .setFooter({ text: 'Use /imagine config with options to change settings' });
         return interaction.reply({ embeds: [embed], ephemeral: true });
     }
 

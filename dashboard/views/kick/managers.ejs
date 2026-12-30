@@ -221,8 +221,8 @@
       if (!v('sub-username')) { K.status($('sub-msg'), 'Enter a username.', 'bad'); return; }
       send('POST', '/kick/api/sublist', { username: v('sub-username'), reason: v('sub-reason') }, $('sub-msg'));
     });
-    $('sub-clear').addEventListener('click', function () {
-      if (confirm('Clear the entire sublist?')) send('POST', '/kick/api/sublist/clear', {}, $('sub-msg'));
+    $('sub-clear').addEventListener('click', async function () {
+      if (await CFDialog.ask('Clear the entire sublist?', 'Clear the list')) send('POST', '/kick/api/sublist/clear', {}, $('sub-msg'));
     });
 
     $('unban-add').addEventListener('click', function () {

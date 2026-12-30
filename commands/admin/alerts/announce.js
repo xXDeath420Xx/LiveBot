@@ -2,6 +2,14 @@ import { EmbedBuilder } from 'discord.js';
 import logger from '../../../utils/logger.js';
 import { getAnnouncementsManager } from '../../../jobs/announcement-scheduler.js';
 import { themeColor } from '../../../core/guild-theme.js';
+import { refusePostBy } from '../../../core/staff-rights.js';
+import { refuseAnnouncementPing } from '../../../core/announcement-manager.js';
+
+/** Why this person may not have the bot post there, with the ping the announcement has, or null. */
+async function refuse(interaction, channelId, ping = null) {
+    const channel = interaction.guild.channels.cache.get(channelId);
+    return await refusePostBy(interaction, channel) || await refuseAnnouncementPing(channel, ping, interaction.user.id);
+}
 
 export async function execute(interaction) {
     const subcommand = interaction.options.getSubcommand();
@@ -38,6 +46,8 @@ async function createAnnouncement(interaction, manager) {
     const embedColor = interaction.options.getString('embed-color');
     const embedImage = interaction.options.getString('embed-image');
     const embedThumbnail = interaction.options.getString('embed-thumbnail');
+    const no = await refuse(interaction, channel.id);
+    if (no) return interaction.reply({ content: no, ephemeral: true });
 
     // Build embed data if any embed options were provided
     let embedData = null;
@@ -211,6 +221,9 @@ async function toggleAnnouncement(interaction, manager) {
             });
         }
 
+        const no = enabled && await refuse(interaction, announcement.channel_id, announcement.ping_role_id);
+        if (no) return interaction.reply({ content: no, ephemeral: true });
+
         const success = await manager.toggleAnnouncement(announcementId, enabled);
 
         if (success) {
@@ -287,6 +300,9 @@ async function editAnnouncement(interaction, manager) {
                 ephemeral: true
             });
         }
+
+        const no = await refuse(interaction, announcement.channel_id, announcement.ping_role_id);
+        if (no) return interaction.reply({ content: no, ephemeral: true });
 
         const success = await manager.updateAnnouncement(announcementId, updates);
 

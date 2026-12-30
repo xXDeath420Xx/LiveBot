@@ -228,6 +228,63 @@ export function weeklyFlow(dailyRows, { weeks = 26, now = Date.now() } = {}) {
     return out;
 }
 
+// ── what happens while a streamer is live ───────────────────────────────────
+
+/**
+ * For each streamer a server announces: messages an hour while they are live next to the same time of day when they are
+ * not (so an evening that is busy anyway is not put down to the stream), and new members a day on stream days next to
+ * other days.
+ *
+ * streams: [{ username, platform, start, end }] (ms); hours: [{ hour_utc, messages }] (hours without messages left out);
+ * flow: [{ day, joins }]; from / to: the window in ms, whole UTC days; sinceMs: when counting began in this server.
+ * A streamer on several platforms under one name is one row. Compared only with enough of both: live on 3 days, and for
+ * every hour of the day that counts, 3 hours without them.
+ * @returns {{ rows: [{ name, platforms, streams, hours, live, usual, joinsLive, joinsUsual }], waiting: number }}
+ *   joins* are null when there are not 3 days of each kind; waiting: streamers with streams but too little to compare
+ */
+export function streamEffect(streams, hours, flow, { from, to, sinceMs = 0, limit = 15 } = {}) {
+    const first = Math.ceil(Math.max(from, sinceMs) / HOUR_MS);
+    const last = Math.floor(to / HOUR_MS);          // [first, last)
+    const messages = new Map((hours || []).map(h => [Math.floor(toMs(h.hour_utc) / HOUR_MS), Number(h.messages) || 0]));
+    const joins = new Map((flow || []).map(f => [typeof f.day === 'string' ? f.day.slice(0, 10) : isoDay(toMs(f.day)), Number(f.joins) || 0]));
+    const people = new Map();
+    for (const s of streams || []) {
+        const [start, end] = [toMs(s.start), toMs(s.end)];
+        const name = String(s.username || '').trim();
+        if (!name || !(end - start >= 10 * 60_000) || end <= first * HOUR_MS || start >= last * HOUR_MS) continue;
+        const p = people.get(name.toLowerCase()) || { name, platforms: new Set(), starts: new Set(), minutes: new Map() };
+        people.set(name.toLowerCase(), p);
+        p.platforms.add(String(s.platform || ''));
+        p.starts.add(Math.round(start / (30 * 60_000)));      // the same stream on two platforms starts within minutes
+        for (let h = Math.floor(start / HOUR_MS); h * HOUR_MS < end; h++) {
+            const share = Math.min(end, (h + 1) * HOUR_MS) - Math.max(start, h * HOUR_MS);
+            p.minutes.set(h, Math.max(p.minutes.get(h) || 0, share / 60_000));
+        }
+    }
+    const mean = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : 0);
+    const rows = [];
+    let waiting = 0;
+    for (const p of people.values()) {
+        const live = (h) => (p.minutes.get(h) || 0) >= 30;
+        const without = Array.from({ length: 24 }, () => []);
+        const liveHours = [];
+        for (let h = first; h < last; h++) { if (live(h)) liveHours.push(h); else if (!p.minutes.has(h)) without[h % 24].push(messages.get(h) || 0); }
+        const counted = liveHours.filter(h => without[h % 24].length >= 3);
+        const liveDays = new Set(liveHours.map(h => Math.floor(h / 24)));
+        if (new Set(counted.map(h => Math.floor(h / 24))).size < 3) { waiting++; continue; }
+        const onDays = []; const offDays = [];
+        for (let d = Math.ceil(first / 24); d < Math.floor(last / 24); d++) (liveDays.has(d) ? onDays : offDays).push(joins.get(isoDay(d * DAY_MS)) || 0);
+        const enough = onDays.length >= 3 && offDays.length >= 3;
+        rows.push({
+            name: p.name, platforms: [...p.platforms].filter(Boolean).sort(), streams: p.starts.size, hours: liveHours.length,
+            live: mean(counted.map(h => messages.get(h) || 0)), usual: mean(counted.map(h => mean(without[h % 24]))),
+            joinsLive: enough ? mean(onDays) : null, joinsUsual: enough ? mean(offDays) : null,
+        });
+    }
+    rows.sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
+    return { rows: rows.slice(0, limit), waiting };
+}
+
 // ── moderation accuracy ─────────────────────────────────────────────────────
 
 /** Actions a detector takes by itself (a review card or a log line is not one). */

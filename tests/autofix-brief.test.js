@@ -34,7 +34,11 @@ function resultRegex(name) {
 
 // ---------------------------------------------------------------- BRIEF.md
 
-test('brief states the run limits (5 looked at, 3 fixes) and the 90-minute cap', () => {
+/** The brief is not in the public copy (.publishignore), nor are the internal notes: its checks are left out there. */
+const PUBLIC_COPY = !existsSync(join(ROOT, 'docs/feature-health-register.md'));
+const brief = (name, fn) => test(name, { skip: PUBLIC_COPY && 'not in the public copy' }, fn);
+
+brief('brief states the run limits (5 looked at, 3 fixes) and the 90-minute cap', () => {
     assert.ok(BRIEF, 'scripts/autofix/BRIEF.md is missing');
     assert.equal(SCHEMA.properties.items.maxItems, 5);
     assert.equal(MAX_FIXES, 3);
@@ -44,7 +48,7 @@ test('brief states the run limits (5 looked at, 3 fixes) and the 90-minute cap',
     assert.match(BRIEF, /90 minutes/);
 });
 
-test('brief quotes the exact branch, sha and test-path patterns the server checks', () => {
+brief('brief quotes the exact branch, sha and test-path patterns the server checks', () => {
     for (const name of ['BRANCH_RE', 'SHA_RE', 'TEST_RE', 'FILE_RE']) {
         assert.ok(BRIEF.includes(resultRegex(name)), `${name} (${resultRegex(name)}) not quoted in BRIEF.md`);
     }
@@ -52,7 +56,7 @@ test('brief quotes the exact branch, sha and test-path patterns the server check
     assert.ok(BRIEF.includes('^autofix-\\d{8}-\\d{1,6}$'));
 });
 
-test('brief quotes the size limits of the output contract', () => {
+brief('brief quotes the size limits of the output contract', () => {
     assert.ok(BRIEF.includes(`at most ${MAX_TEXT} characters`), 'cause/summary limit');
     assert.ok(BRIEF.includes(`1 to ${MAX_FILES} repo-relative paths`), 'files limit');
     assert.ok(BRIEF.includes(`1 to ${MAX_TESTS} test file paths`), 'tests limit');
@@ -60,12 +64,12 @@ test('brief quotes the size limits of the output contract', () => {
     for (const v of ['fix', 'no_fix', 'needs_owner']) assert.ok(BRIEF.includes(`\`${v}\``), v);
 });
 
-test('brief says output only the JSON', () => {
+brief('brief says output only the JSON', () => {
     assert.match(BRIEF, /output only the JSON/);
     assert.match(BRIEF, /no prose, no code fence/);
 });
 
-test('brief gives the worktree path, the clone refresh, the node_modules link and the trailer', () => {
+brief('brief gives the worktree path, the clone refresh, the node_modules link and the trailer', () => {
     assert.ok(BRIEF.includes('/home/cfautofix/work/autofix-<YYYYMMDD>-<n>'));
     assert.ok(BRIEF.includes('git -C /home/cfautofix/repo fetch --prune origin'));
     assert.ok(BRIEF.includes('worktree add --no-track -b autofix-20261128-1 /home/cfautofix/work/autofix-20261128-1 origin/main'));
@@ -75,7 +79,7 @@ test('brief gives the worktree path, the clone refresh, the node_modules link an
     assert.ok(BRIEF.includes('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'));
 });
 
-test('brief lists every sensitive path as needs_owner', () => {
+brief('brief lists every sensitive path as needs_owner', () => {
     for (const p of [...SENSITIVE_PREFIXES, 'utils/constants.js', 'utils/bot-resolver.js', 'package.json', 'package-lock.json',
         '.gitattributes', '.gitmodules', '.gitleaks.toml', '.publishignore']) {
         const shown = p.endsWith('-') ? `${p}*` : p.startsWith('scripts/deploy') ? `${p}*` : p;
@@ -83,7 +87,7 @@ test('brief lists every sensitive path as needs_owner', () => {
     }
 });
 
-test('brief carries the standing rules', () => {
+brief('brief carries the standing rules', () => {
     assert.match(BRIEF, /Never edit, stage, commit .* `\/home\/death\/CertiFriedUtility`/);
     assert.match(BRIEF, /Never push, never run `scripts\/deploy\.sh`/);
     assert.match(BRIEF, /never restart or stop anything/);
@@ -93,7 +97,7 @@ test('brief carries the standing rules', () => {
     assert.match(BRIEF, /Never suggest credential, token, key or password rotation/);
 });
 
-test('brief only ever uses ssh as cfautofix with the cfautofix key, in the desktop guard grammar (ruling 16)', () => {
+brief('brief only ever uses ssh as cfautofix with the cfautofix key, in the desktop guard grammar (ruling 16)', () => {
     assert.ok(!/\bdeath@/.test(BRIEF), 'BRIEF.md must not show an ssh as death');
     const lines = BRIEF.split('\n');
     // every example line that runs ssh or scp, however it is spelled (bare `ssh ` is what the guard refuses)
@@ -103,9 +107,9 @@ test('brief only ever uses ssh as cfautofix with the cfautofix key, in the deskt
     assert.ok(ssh.length >= 10, `ssh examples: ${ssh.length}`);
     assert.ok(scp.length >= 2, 'the scp form is shown (up and down)');
     assert.equal(ssh.length + scp.length, examples.length, 'only /usr/bin/ssh and /usr/bin/scp lines');
-    const KEY = '-i /c/Users/crawf/.ssh/cfautofix_ed25519 -o BatchMode=yes';
+    const KEY = BRIEF.match(/-i \/c\/Users\/\w+\/\.ssh\/cfautofix_ed25519 -o BatchMode=yes/)[0];
     for (const l of ssh) {
-        assert.match(l, /^\s*\/usr\/bin\/ssh -i \/c\/Users\/crawf\/\.ssh\/cfautofix_ed25519 -o BatchMode=yes cfautofix@server\.certifriedmultitool\.com '[^']+'( [<>] [A-Za-z0-9._-]+)?$/, l);
+        assert.match(l, /^\s*\/usr\/bin\/ssh -i \/c\/Users\/\w+\/\.ssh\/cfautofix_ed25519 -o BatchMode=yes cfautofix@server\.certifriedmultitool\.com '[^']+'( [<>] [A-Za-z0-9._-]+)?$/, l);
     }
     for (const l of scp) {
         assert.ok(l.trim().startsWith(`/usr/bin/scp ${KEY} `), l);
@@ -114,7 +118,7 @@ test('brief only ever uses ssh as cfautofix with the cfautofix key, in the deskt
     assert.ok(!lines.some((l) => /^\s+ssh -i ~/.test(l)), 'no ~ key path (the guard needs the absolute path)');
 });
 
-test('brief states the local rule and the server limits the guard enforces', () => {
+brief('brief states the local rule and the server limits the guard enforces', () => {
     assert.match(BRIEF, /On this PC each Bash call is exactly one command/);
     assert.match(BRIEF, /no `cd`, `cat`, `echo`, pipes, `&&`, `;`,\s+variables, `\$\(\.\.\.\)`, `~`, wildcards, heredocs/);
     assert.match(BRIEF, /The only\s+redirections are `<`, `>`, `2>` and `2>&1`/);
@@ -129,7 +133,7 @@ test('brief states the local rule and the server limits the guard enforces', () 
     assert.match(BRIEF, /`SELECT`, `SHOW`, `EXPLAIN` or `DESCRIBE`; no other `mysql` options/);
 });
 
-test('brief: a left-out candidate is not promised to come back; cause and summary are defined per verdict', () => {
+brief('brief: a left-out candidate is not promised to come back; cause and summary are defined per verdict', () => {
     assert.ok(!/comes back another day/.test(BRIEF));
     assert.match(BRIEF, /an error that keeps happening\s+at the same rate never is/);
     assert.match(BRIEF, /- `fix`: `cause` is the root cause[^\n]*; `summary` is what the change does/);
@@ -494,7 +498,7 @@ test('M1: a table or column name outside ^[A-Za-z0-9_$]+$ stops the grant run', 
     assert.ok(SETUP.includes('[[ $t =~ $NAME_RE && $c =~ $NAME_RE ]] || badnames+=('), '--check reports them');
 });
 
-test('brief: PM2 logs only through Loki, the PM2 home off limits (ruling 11); SELECT/SHOW/EXPLAIN/DESCRIBE (ruling 12)', () => {
+brief('brief: PM2 logs only through Loki, the PM2 home off limits (ruling 11); SELECT/SHOW/EXPLAIN/DESCRIBE (ruling 12)', () => {
     assert.ok(BRIEF.includes('{job="pm2", owner="certifried"}'));
     assert.ok(BRIEF.includes('query={job=\\"pm2\\", owner=\\"certifried\\", app=\\"CertiFriedUtility\\"}'));
     assert.match(BRIEF, /Never touch `\/var\/lib\/certifried\/\.pm2` or `dump\.pm2`/);
@@ -503,7 +507,7 @@ test('brief: PM2 logs only through Loki, the PM2 home off limits (ruling 11); SE
     assert.match(BRIEF, /home\n?\s*`\/home\/cfautofix` is read-only to it/);
 });
 
-test('brief says credential columns are unreadable and the grants are not to be worked around', () => {
+brief('brief says credential columns are unreadable and the grants are not to be worked around', () => {
     assert.match(BRIEF, /cannot read credential columns/);
     assert.match(BRIEF, /Never try to work around the grants/);
 });

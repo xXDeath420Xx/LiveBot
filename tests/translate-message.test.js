@@ -79,11 +79,11 @@ test('bots and webhooks are refused', async () => {
     assert.match(r2.content, /bot or webhook/);
 });
 
-test('data is a Message context menu named Translate, no guild-only leak to DMs', () => {
+test('data is a Message context menu named Translate, for servers and for people\'s own accounts', () => {
     const j = data.toJSON();
     assert.equal(j.name, 'Translate');
     assert.equal(j.type, 3);
-    assert.equal(j.dm_permission, false);
+    assert.deepEqual([j.integration_types, j.contexts], [[0, 1], [0, 1, 2]]);
 });
 
 function fakeInteraction(over = {}) {

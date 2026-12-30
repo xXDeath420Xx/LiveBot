@@ -29,10 +29,14 @@ rm -rf "$T" && mkdir -p "$T"
 rsync -a --from0 --files-from="$WORK/publish.z" "$SRC/" "$T/" || fail "could not copy the tree for testing"
 (
     cd "$T" &&
+    # Some tests ask git which files there are, as in a clone of the public copy.
+    git init -q . && git add -Af . &&
     npm ci --no-audit --no-fund > "$WORK/cron-npm.log" 2>&1 &&
+    # The tests load the dashboard and the relay too, which have packages of their own (.github/workflows/ci.yml does the same).
+    for d in dashboard stream-relay; do (cd "$d" && npm ci --ignore-scripts --no-audit --no-fund >> "$WORK/cron-npm.log" 2>&1) || exit 1; done &&
     node --experimental-vm-modules --no-warnings scripts/publish/syntax-check.mjs . &&
     env -i PATH="$PATH" HOME="$WORK" CI=true \
-        node --test --test-force-exit --test-timeout=60000 $(grep -v '^#' tests/ci-list.txt) > "$WORK/cron-tests.log" 2>&1
+        node --test --test-force-exit --test-timeout=60000 --import ./tests/fixtures/flush-before-exit.js $(grep -v '^#' tests/ci-list.txt) > "$WORK/cron-tests.log" 2>&1
 ) || fail "install, syntax check or the DB-free tests failed (see $WORK/cron-tests.log)"
 rm -rf "$T"
 

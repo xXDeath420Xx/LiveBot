@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'AI usage · Twitch analytics · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'AI usage · Twitch analytics', noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/cf-analytics.css">
 </head>
@@ -100,7 +100,7 @@
             <tbody>
             <% recentFailures.forEach(r => { %>
             <tr>
-                <td data-label="Time" class="cf-an-mono"><%= new Date(r.created_at).toISOString().slice(0, 16).replace('T', ' ') %></td>
+                <td data-label="Time" class="cf-an-mono"><%- cfTime(r.created_at) %></td>
                 <td data-label="Channel ID" class="cf-an-mono"><%= r.broadcaster_id || '—' %></td>
                 <td data-label="Feature"><code><%= r.feature %></code></td>
                 <td data-label="Provider"><%= r.provider %></td>

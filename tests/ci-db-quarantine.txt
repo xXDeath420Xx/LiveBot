@@ -4,6 +4,4 @@
 # 2026-11-21 later: stream-bot-gaps, stream-bot-heart and stream-bot-realtime were fixed (a real dispatch-ordering bug plus two stale tests) and moved to tests/ci-db-list.txt.
 # 2026-12-21: avatar-protection, image-fingerprint, cfx drop-migration, theme-render and cfx frontend-privacy moved back to
 # tests/ci-db-list.txt: the subtests that need a file kept out of git now skip with the reason, the rest gate CI again.
-#
-# A service that CI does not start:
-tests/e2e/certifried-game.test.js        # calls the CertiFried extension API on 127.0.0.1:4020 and is not a node:test file; it exited 0 with every request failing, so CI counted it as passed (2026-12-16)
+# 2026-12-29: the list is empty; its last entry tested the closed game (CertiFried Tycoon) and went with it.

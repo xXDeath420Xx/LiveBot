@@ -31,6 +31,7 @@ import logger from '../utils/logger.js';
 import { safeJsonArray } from '../utils/safeJson.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { upsertDeadline, closeDeadline } from './temp-access-manager.js';
+import { jobBoard } from './job-progress.js';
 
 export const MAX_ROLES = 10;
 export const MAX_DELAY_MINUTES = 10080;      // 7 days
@@ -267,15 +268,17 @@ export async function resolveAutoroleDeadline(guild, row) {
  * Give to existing members
  * ------------------------------------------------------------------ */
 
-const jobs = new Map(); // guildId -> { cancel, counts, total, startedAt }
+/** The run itself, in whichever process it is: { counts, total, cursor }. autoroles_config keeps how far it got, for a restart. */
+const jobs = jobBoard('autorole-backfill');
+const alreadyRunning = () => Object.assign(new AutoroleError('Already running. It shows its progress below.'), { running: true });
 
 const STATUS_COLUMNS = `backfill_status, backfill_total, backfill_scanned, backfill_given, backfill_skipped, backfill_failed,
     backfill_cursor, backfill_started_by, backfill_note,
     UNIX_TIMESTAMP(backfill_started_at) * 1000 AS started_ms, UNIX_TIMESTAMP(backfill_finished_at) * 1000 AS finished_ms`;
 
 /**
- * Where the last run is. `interrupted` = the database says running but this process is not running it
- * (the bot restarted mid-run); starting again carries on from where it stopped.
+ * Where the last run is. `interrupted` = the database says running but no process is running it (a restart in the middle);
+ * starting again carries on from where it stopped.
  */
 export async function getBackfillStatus(guildId) {
     let row = {};
@@ -286,7 +289,8 @@ export async function getBackfillStatus(guildId) {
         if (error.code === 'ER_BAD_FIELD_ERROR') return { status: null, unavailable: true };
         throw error;
     }
-    const job = jobs.get(guildId);
+    const last = await jobs.status(guildId);
+    const job = last?.running ? last : null;
     const n = (v) => Number(v) || 0;
     const status = {
         status: row.backfill_status || null,
@@ -312,7 +316,7 @@ export async function getBackfillStatus(guildId) {
  */
 export async function startBackfill(guild, { startedBy = null } = {}) {
     const guildId = guild.id;
-    if (jobs.has(guildId)) throw new AutoroleError('Already running. It shows its progress below.');
+    if ((await jobs.status(guildId))?.running) throw alreadyRunning();
     const cfg = await getAutoroleConfig(guildId, { fresh: true });
     if (!cfg.enabled) throw new AutoroleError('Switch "Give roles on join" on and save first.');
     const ids = [...cfg.roles, ...cfg.botRoles];
@@ -335,35 +339,39 @@ export async function startBackfill(guild, { startedBy = null } = {}) {
     }
 
     const total = guild.memberCount || 0;
-    if (resume) {
-        await pool.execute(
-            "UPDATE autoroles_config SET backfill_status = 'running', backfill_total = ?, backfill_note = NULL, backfill_finished_at = NULL WHERE guild_id = ?",
-            [total, guildId]
-        );
-    } else {
-        await pool.execute(
-            `UPDATE autoroles_config SET backfill_status = 'running', backfill_total = ?, backfill_scanned = 0, backfill_given = 0,
-                    backfill_skipped = 0, backfill_failed = 0, backfill_cursor = NULL, backfill_started_by = ?,
-                    backfill_started_at = NOW(), backfill_finished_at = NULL, backfill_note = NULL
-              WHERE guild_id = ?`,
-            [total, startedBy, guildId]
-        );
+    const job = await jobs.start(guildId, { counts, total, cursor });
+    if (!job) throw alreadyRunning();
+    try {
+        if (resume) {
+            await pool.execute(
+                "UPDATE autoroles_config SET backfill_status = 'running', backfill_total = ?, backfill_note = NULL, backfill_finished_at = NULL WHERE guild_id = ?",
+                [total, guildId]
+            );
+        } else {
+            await pool.execute(
+                `UPDATE autoroles_config SET backfill_status = 'running', backfill_total = ?, backfill_scanned = 0, backfill_given = 0,
+                        backfill_skipped = 0, backfill_failed = 0, backfill_cursor = NULL, backfill_started_by = ?,
+                        backfill_started_at = NOW(), backfill_finished_at = NULL, backfill_note = NULL
+                  WHERE guild_id = ?`,
+                [total, startedBy, guildId]
+            );
+        }
+    } catch (error) {
+        await jobs.finish(guildId, job);
+        throw error;
     }
-
-    const job = { cancel: false, counts, total, cursor };
-    jobs.set(guildId, job);
     logger.info(`[Autoroles] ${resume ? 'resuming' : 'starting'} the existing-member run in ${guildId} (${total} members)`, { guildId });
     runBackfill(guildId, job, guild)
         .catch((error) => logger.error(`[Autoroles] existing-member run crashed in ${guildId}: ${error.message}`, { guildId, stack: error.stack }))
-        .finally(() => jobs.delete(guildId));
+        .finally(() => jobs.finish(guildId, job));
     return getBackfillStatus(guildId);
 }
 
-/** Ask a running job to stop after the member it is on. @returns whether one was running here. */
+/**
+ * Stop a run. It may be in another process, so it is asked through its row: it sees that the next time it saves its place,
+ * within a few seconds. @returns whether one was running (or had been interrupted).
+ */
 export async function cancelBackfill(guildId) {
-    const job = jobs.get(guildId);
-    if (job) { job.cancel = true; return true; }
-    // Interrupted by a restart and never resumed: just mark it stopped.
     const [res] = await pool.execute(
         "UPDATE autoroles_config SET backfill_status = 'cancelled', backfill_finished_at = NOW(), backfill_note = 'Stopped.' WHERE guild_id = ? AND backfill_status = 'running'",
         [guildId]
@@ -371,22 +379,29 @@ export async function cancelBackfill(guildId) {
     return res.affectedRows > 0;
 }
 
+/** Save the run's place. @returns false when somebody has stopped it meanwhile (cancelBackfill). */
 async function saveProgress(guildId, job) {
     const c = job.counts;
-    await pool.execute(
-        `UPDATE autoroles_config SET backfill_total = ?, backfill_scanned = ?, backfill_given = ?, backfill_skipped = ?,
-                backfill_failed = ?, backfill_cursor = ? WHERE guild_id = ?`,
-        [job.total, c.scanned, c.given, c.skipped, c.failed, job.cursor, guildId]
-    ).catch((error) => logger.warn(`[Autoroles] could not save run progress in ${guildId}: ${error.message}`));
+    try {
+        const [res] = await pool.execute(
+            `UPDATE autoroles_config SET backfill_total = ?, backfill_scanned = ?, backfill_given = ?, backfill_skipped = ?,
+                    backfill_failed = ?, backfill_cursor = ? WHERE guild_id = ? AND backfill_status = 'running'`,
+            [job.total, c.scanned, c.given, c.skipped, c.failed, job.cursor, guildId]
+        );
+        return res.affectedRows > 0;
+    } catch (error) {
+        logger.warn(`[Autoroles] could not save run progress in ${guildId}: ${error.message}`);
+        return true;
+    }
 }
 
 async function finish(guildId, job, status, note) {
-    await saveProgress(guildId, job);
-    await pool.execute(
-        'UPDATE autoroles_config SET backfill_status = ?, backfill_finished_at = NOW(), backfill_note = ? WHERE guild_id = ?',
-        [status, note ? String(note).slice(0, 255) : null, guildId]
-    ).catch((error) => logger.warn(`[Autoroles] could not close the run in ${guildId}: ${error.message}`));
     const c = job.counts;
+    await pool.execute(
+        `UPDATE autoroles_config SET backfill_total = ?, backfill_scanned = ?, backfill_given = ?, backfill_skipped = ?, backfill_failed = ?,
+                backfill_cursor = ?, backfill_status = ?, backfill_finished_at = NOW(), backfill_note = ? WHERE guild_id = ?`,
+        [job.total, c.scanned, c.given, c.skipped, c.failed, job.cursor, status, note ? String(note).slice(0, 255) : null, guildId]
+    ).catch((error) => logger.warn(`[Autoroles] could not close the run in ${guildId}: ${error.message}`));
     logger.info(`[Autoroles] existing-member run in ${guildId} ${status}: checked ${c.scanned}, given ${c.given}, skipped ${c.skipped}, failed ${c.failed}${note ? ` (${note})` : ''}`, { guildId });
     const guild = liveGuild(guildId);
     if (guild) {
@@ -403,7 +418,6 @@ async function runBackfill(guildId, job, startGuild) {
     let refusals = 0;
     let after = job.cursor || '0';
     for (;;) {
-        if (job.cancel) return finish(guildId, job, 'cancelled', 'Stopped.');
         const guild = liveGuild(guildId, startGuild);
         if (!guild || !guild.members.me) return finish(guildId, job, 'failed', 'The bot is no longer in the server.');
         // Re-read each page, so a change saved mid-run (or switching autoroles off) is honoured.
@@ -425,7 +439,6 @@ async function runBackfill(guildId, job, startGuild) {
         const members = [...page.values()].sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 
         for (const member of members) {
-            if (job.cancel) break;
             job.cursor = member.id;
             after = member.id;
             job.counts.scanned++;
@@ -464,19 +477,19 @@ async function runBackfill(guildId, job, startGuild) {
             }
             if (Date.now() - lastSave > BACKFILL_SAVE_MS) {
                 lastSave = Date.now();
-                await saveProgress(guildId, job);
+                if (!await saveProgress(guildId, job)) return finish(guildId, job, 'cancelled', 'Stopped.');
             }
         }
-        if (job.cancel) return finish(guildId, job, 'cancelled', 'Stopped.');
-        await saveProgress(guildId, job);
+        if (!await saveProgress(guildId, job)) return finish(guildId, job, 'cancelled', 'Stopped.');
         if (page.size < BACKFILL_PAGE) break;
     }
     return finish(guildId, job, 'done', null);
 }
 
 /**
- * Carry on with runs the last process left half done. Call once after the bots are ready; servers whose
- * bot is not connected yet are left 'running' (the page offers to resume them).
+ * Carry on with runs a restart left half done. Every bot process calls this once its bots are ready, so a run that another
+ * process (or the dashboard) is on already is left alone; servers whose bot is not connected yet stay 'running' (the page
+ * offers to resume them).
  */
 export async function resumeBackfills() {
     let rows = [];
@@ -489,11 +502,12 @@ export async function resumeBackfills() {
     let resumed = 0;
     for (const row of rows) {
         const guild = liveGuild(row.guild_id);
-        if (!guild || jobs.has(row.guild_id)) continue;
+        if (!guild) continue;
         try {
             await startBackfill(guild, { startedBy: row.backfill_started_by });
             resumed++;
         } catch (error) {
+            if (error.running) continue;
             const note = error instanceof AutoroleError ? error.message : 'Could not resume after a restart.';
             await pool.execute(
                 "UPDATE autoroles_config SET backfill_status = 'failed', backfill_finished_at = NOW(), backfill_note = ? WHERE guild_id = ?",

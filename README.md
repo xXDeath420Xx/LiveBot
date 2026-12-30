@@ -1,6 +1,6 @@
 # CertiFried
 
-CertiFried is a Discord bot with a web dashboard, plus a stream bot for Twitch and Kick. It handles
+CertiFried is a Discord bot with a web dashboard, plus a stream bot for Twitch, Kick and YouTube. It handles
 moderation and automod, logging, levels, go-live announcements, social and video feeds, tickets,
 music, schedules, games and a lot more, all configured from the dashboard.
 
@@ -21,7 +21,7 @@ CertiFried is free. There are no paid tiers and no locked features, and the sour
 | `services/certifried-bot/` | Twitch and Kick stream bot. |
 | `services/cfx/`, `frontend/greenhouse/` | Greenhouse Tycoon game server and Twitch extension front end. |
 | `desktop/studio/` | CertiFried Studio, the Electron desktop companion. |
-| `windrose-agent/`, `stream-relay/`, `cinema/`, `cf-jellyfin/` | Smaller services that run beside the bot. |
+| `windrose-agent/`, `stream-relay/`, `cf-jellyfin/` | Smaller services that run beside the bot. |
 | `migrations/` | Database migrations. |
 | `tests/` | Tests (`node --test`). |
 

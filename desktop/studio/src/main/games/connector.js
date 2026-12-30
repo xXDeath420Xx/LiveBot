@@ -27,6 +27,8 @@
  *                second for up to 7 s (Studio must answer the server within 10 s). Failure (1) and Unavailable (2) throw,
  *                so the step fails and an Effect board request is refunded.
  *     configure() / close() / status()
+ *   A web page can make the browser post to a port of this PC, and its text would pass for messages of a game: a connection that begins
+ *   like a request of a browser is closed (isWebRequest; emulators.js uses it too).
  *   encodeMessage(obj) / createSplitter() → { push(chunk) → objects[] }   (pure)
  *   effectRequest({ id, code, viewer, parameters, quantity, duration }) → the request object (pure)
  */
@@ -62,6 +64,9 @@ function createSplitter() {
     };
 }
 
+/** Does the first thing a connection says look like HTTP? */
+const isWebRequest = (first) => /^[A-Z]{3,10} \S+ HTTP\/\d/.test(Buffer.from(first).subarray(0, 4096).toString('latin1'));
+
 function effectRequest({ id, code, viewer = '', parameters = [], quantity = 1, duration = null, type = REQ.start }) {
     const r = { id, code: String(code), type, viewer: String(viewer || 'a viewer').slice(0, 80), viewers: [{ name: String(viewer || 'a viewer').slice(0, 80) }], quantity: Math.max(1, Math.min(99, Number(quantity) || 1)) };
     const params = (Array.isArray(parameters) ? parameters : String(parameters || '').split(',')).map((x) => String(x).trim()).filter(Boolean).slice(0, 10);
@@ -89,7 +94,10 @@ function createConnector({ getSettings, getSecret = () => null, net = netDefault
         peers.add(peer);
         const split = createSplitter();
         sock.setNoDelay?.(true);
+        let heard = false;
         sock.on('data', (chunk) => {
+            if (!heard && isWebRequest(chunk)) { note('refused a web page'); sock.destroy(); return; }
+            heard = true;
             let msgs;
             try { msgs = split.push(chunk); } catch (e) { note(`dropped: ${e.message}`); return; }
             for (const m of msgs) onMessage(peer, m);
@@ -220,4 +228,4 @@ function createConnector({ getSettings, getSecret = () => null, net = netDefault
     };
 }
 
-module.exports = { REQ, RESP, STATUS, DEFAULT_PORT, encodeMessage, createSplitter, effectRequest, createConnector };
+module.exports = { REQ, RESP, STATUS, DEFAULT_PORT, encodeMessage, createSplitter, effectRequest, isWebRequest, createConnector };

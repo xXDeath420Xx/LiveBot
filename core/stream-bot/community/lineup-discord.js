@@ -34,11 +34,12 @@
  * removed (lineup-panel.js panelChannelsChanged, cache bus) drops the channel at once; a button on a message the cache
  * does not know reads the rows again. Tested in tests/stream-bot-lineup-discord.test.js (DB-free, fake Discord objects).
  */
-import { ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, escapeMarkdown } from 'discord.js';
+import { escapeMarkdown } from 'discord.js';
 import { PANEL_BUTTONS, onPanelChannelsChanged } from './lineup-panel.js';
 import { cleanDisplayName, NOTE_MAX } from './lineup.js';
 import { containsSecret } from '../../secret-scan-logic.js';
 import { registerInvalidator, publishInvalidate } from '../../cache-bus.js';
+import { modalForm } from '../../modal-form.js';
 
 const COMMAND_RE = /^!(join|leave|pos)(?:\s+([\s\S]*))?$/i;
 const QUICK_RE = /^\s*!(?:join|leave|pos)(?:\s|$)/i;
@@ -90,18 +91,9 @@ export function replyFor(kind, r, name, { typed = false } = {}) {
 }
 
 function noteModal() {
-    return new ModalBuilder()
-        .setCustomId(PANEL_BUTTONS.modal)
-        .setTitle('Join the line-up')
-        .addComponents(new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-                .setCustomId('note')
-                .setLabel('Your note, such as your in-game name')
-                .setStyle(TextInputStyle.Short)
-                .setMinLength(1)
-                .setMaxLength(NOTE_MAX)
-                .setRequired(true),
-        ));
+    return modalForm(PANEL_BUTTONS.modal, 'Join the line-up', [
+        { id: 'note', label: 'Your note, such as your in-game name', min: 1, max: NOTE_MAX },
+    ]);
 }
 
 export function createLineupDiscord({ panels, games, ttlMs = 30_000, missTtlMs = 5_000, cooldownMs = 10_000, now = () => Date.now(), logger = null } = {}) {

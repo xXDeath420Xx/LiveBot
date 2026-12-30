@@ -5,7 +5,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-sort-numeric-up"></i>
-                <span>Counting</span>
+                <h1><%= locals.pageTitle || 'Counting' %></h1>
             </div>
             <div class="page-section-subtitle">Each channel keeps its own count, record and rules.</div>
         </div>
@@ -283,7 +283,7 @@
 
     const offBtn = e.target.closest('[data-disable]');
     if (offBtn) {
-      if (!confirm('Stop counting in this channel? Its stats are kept.')) return;
+      if (!await CFDialog.ask('Stop counting in this channel?', 'Stop counting', { text: 'Its stats are kept.', keep: 'Go on counting' })) return;
       try { await req(api(`/${offBtn.dataset.disable}/disable`), { method: 'POST' }); await load(); }
       catch (err) { showError(err.message); }
     }

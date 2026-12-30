@@ -1,0 +1,8 @@
+<%# The top of a place's menu: its name and Close (only while it is a sheet, on phones and tablets), and the search. Locals: title, menuId. %>
+<div class="cfs-sheet-top">
+    <div class="cfs-sheet-head"><strong><%= title %></strong><button type="button" class="btn btn-secondary btn-sm" data-sheet-close>Close</button></div>
+    <div class="cfs-find">
+        <input type="search" data-menu-find="<%= menuId %>" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false" enterkeyhint="go">
+        <p class="cfs-find-none" role="status" aria-live="polite" hidden></p>
+    </div>
+</div>

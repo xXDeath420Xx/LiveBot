@@ -3,7 +3,8 @@
  * their choice, a hydrate reminder, a sound). Replaces the Streamlabs / StreamElements loyalty stores.
  *
  *   createShop({ cstore, store, viewersRef, engineRef, ingest, now })
- *     validateItem(input, { automationIds }) → { ok, errors, value }
+ *     validateItem(input, { automationIds }) → { ok, errors, value, options }
+ *                  options: { delivery, restockTo, restockHours } when the input names a delivery (economy/store.js setItemOptions), else null
  *     run(profile, command, { ev, input, ctx }) → { reply, detail }      !store (the list) and !redeem <item>
  *     redeem(profile, ev, item, { ctx }) → { ok, reply, redemptionId }
  *     refund(profile, redemptionId, by) → { ok, error }
@@ -21,6 +22,7 @@ import { formatPoints } from '../viewers/settings.js';
 import { STORE_LIMITS } from './store.js';
 import { POINTS_PLATFORMS, noRewards, YT_POINTS_REPLY } from '../youtube/policy.js';
 import { economyHooks } from '../economy/hooks.js';
+import { DELIVERY } from '../economy/store.js';
 
 export const STORE_COMMANDS = Object.freeze([
     { key: 'list', label: 'What is in the store (!store)' },
@@ -28,6 +30,9 @@ export const STORE_COMMANDS = Object.freeze([
 ]);
 export const LIMIT_WINDOWS = Object.freeze(['day', 'ever']);
 export const LIMIT_WINDOW_LABEL = Object.freeze({ day: 'in 24 hours', ever: 'ever' });
+/** What happens when an item is redeemed (economy/inventory.js), and what a redemption's status means, as the Store page says it. */
+export const DELIVERY_LABEL = Object.freeze({ now: 'Its automation runs at once', inventory: 'It goes into the viewer\'s inventory (!use later)', manual: 'You hand it over yourself' });
+export const REDEMPTION_LABEL = Object.freeze({ done: 'Done', pending: 'Waiting for you', delivered: 'Handed over', inventory: 'In their inventory', refunded: 'Refunded' });
 const VIEWER_PLATFORMS = POINTS_PLATFORMS;
 
 const clean = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -52,9 +57,15 @@ export function validateItem(input = {}, { automationIds = null } = {}) {
         stock: intOrNull(input.stock, 0, 1_000_000), perUserLimit: intOrNull(input.perUserLimit, 1, 1000),
         limitWindow: LIMIT_WINDOWS.includes(input.limitWindow) ? input.limitWindow : 'day', cooldownSec: intOrNull(input.cooldownSec, 0, 86_400) || 0,
         automationId, enabled: input.enabled === undefined ? true : input.enabled === true || input.enabled === 'true' || input.enabled === 'on' || input.enabled === 1,
-        sortOrder: intOrNull(input.sortOrder, -1000, 1000) || 0,
     };
-    return { ok: !errors.length, errors, value };
+    let options = null;
+    if (input.delivery !== undefined) {
+        const restockTo = intOrNull(input.restockTo, 1, 1_000_000);
+        const restockHours = intOrNull(input.restockHours, 1, 720);
+        if ((restockTo == null) !== (restockHours == null)) errors.push('To fill the stock up again, give both how many and every how many hours, or neither.');
+        options = { delivery: DELIVERY.includes(input.delivery) ? input.delivery : 'now', restockTo, restockHours };
+    }
+    return { ok: !errors.length, errors, value, options };
 }
 
 /** The item a viewer typed: its number on the !store list, its exact name, or the only name that starts with it. */
@@ -176,4 +187,4 @@ export function createShop({ cstore, store, viewersRef, engineRef = null, ingest
     return { run, redeem, refund, validateItem, pickItem };
 }
 
-export default { createShop, validateItem, pickItem, STORE_COMMANDS, LIMIT_WINDOWS, LIMIT_WINDOW_LABEL };
+export default { createShop, validateItem, pickItem, STORE_COMMANDS, LIMIT_WINDOWS, LIMIT_WINDOW_LABEL, DELIVERY_LABEL, REDEMPTION_LABEL };

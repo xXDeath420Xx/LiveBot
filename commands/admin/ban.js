@@ -22,6 +22,8 @@ import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
 import { expand as expandModReason } from '../../core/moderation-aliases.js';
 import { protectedRoleFor, sendModerationDm, getModerationSettings, logInfraction, postPublicAction } from '../../core/moderation-manager.js';
 import { readBanRequestConfig, banRequestRole } from '../../core/ban-requests.js';
+import { pingsIn } from '../../core/ping-rules.js';
+import { isProtectedFromBanCommands } from '../../utils/owner-protection.js';
 
 const data = new SlashCommandBuilder()
     .setName('ban')
@@ -64,6 +66,7 @@ async function execute(interaction) {
 
     if (target.id === interaction.user.id) return interaction.reply({ content: "You can't ban yourself.", ephemeral: true });
     if (target.id === guild.ownerId) return interaction.reply({ content: "That's the server owner.", ephemeral: true });
+    if (isProtectedFromBanCommands(target.id)) return interaction.reply({ content: 'This user is the bot owner / developer and cannot be banned or kicked through this bot.', ephemeral: true });
     // Protected roles (dashboard Moderation page) cannot be actioned by bot moderation commands.
     const protectedRole = await protectedRoleFor(guild, member || target);
     if (protectedRole) {
@@ -182,7 +185,7 @@ async function execute(interaction) {
     }
     // Ping the approvers by role: a request nobody sees is a request nobody answers.
     const mention = cfg.approvers.map((r) => `<@&${r}>`).join(' ');
-    const msg = await channel.send({ content: mention || undefined, embeds: [embed], components: [row] });
+    const msg = await channel.send({ content: mention || undefined, embeds: [embed], components: [row], allowedMentions: pingsIn(mention) });
     void logFeatureEvent(() => (guild), 'moderation.banRequest', () => ({
         title: '📨 Ban Requested',
         fields: [
@@ -203,4 +206,4 @@ async function execute(interaction) {
 }
 
 export { data, execute };
-export default { category: 'admin', guildScoped: true, data, execute };
+export default { category: 'admin', ownPermission: true, guildScoped: true, data, execute };

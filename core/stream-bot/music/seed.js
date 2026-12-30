@@ -7,14 +7,14 @@
  *                                         "Song requests: announce requested songs" (trigger music.song_changed)
  *     aliases  true: every name the owner's Streamer.bot command answered to (a regex trigger such as
  *              ^!(?:skip|next|skipSong|nextSong)(?:\s|$)); false: the first name only, as a plain command trigger
- *   seedCommands(store, profileId, opts) → { created, existing }   never makes one twice (matched by name)
+ *   seedCommands(store, profileId, opts) → { created, ids, existing }   never makes one twice (../ready-made.js)
  *
  * Mod-only commands carry a "Viewer role: broadcaster or moderator" condition (Streamer.bot's Moderators group).
  */
 import { COMMANDS } from './text.js';
+import { addMissing } from '../ready-made.js';
 
 export const NAME_PREFIX = 'Song requests: ';
-const MAX_AUTOMATIONS = 200;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function commandDrafts({ aliases = false, enabled = false } = {}) {
@@ -44,17 +44,6 @@ export function commandDrafts({ aliases = false, enabled = false } = {}) {
     return out;
 }
 
-export async function seedCommands(store, profileId, opts = {}) {
-    const existing = new Set((await store.listAutomations(profileId)).map((a) => a.name));
-    let count = existing.size;
-    const created = [];
-    for (const d of commandDrafts(opts)) {
-        if (existing.has(d.name)) continue;
-        if (count >= MAX_AUTOMATIONS) break;
-        created.push(await store.createAutomation(profileId, d));
-        count++;
-    }
-    return { created: created.length, ids: created, existing: commandDrafts(opts).length - created.length };
-}
+export const seedCommands = (store, profileId, opts = {}) => addMissing(store, profileId, commandDrafts(opts));
 
 export default { commandDrafts, seedCommands, NAME_PREFIX };

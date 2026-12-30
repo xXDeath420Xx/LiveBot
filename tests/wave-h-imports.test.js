@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import './fixtures/stream-bot-steps.js';
 import { translateNightbot, translateStreamElements, toChannelCommand } from '../core/stream-bot/import/variables.js';
 import { parseNightbot, isNightbot } from '../core/stream-bot/import/nightbot.js';
 import { parseStreamElements, isStreamElements, parseLoyaltyCsv, seRoles } from '../core/stream-bot/import/streamelements.js';

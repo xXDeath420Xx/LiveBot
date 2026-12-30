@@ -1,7 +1,6 @@
 // handlers/cinema/state.js
 import pool from '../../utils/db.js';
 import { PermissionFlagsBits, ChannelType } from 'discord.js';
-import { getConfig as getFeatureConfig } from '../../core/feature-config.js';
 
 /** Pure: may this member operate playback controls? */
 export function canControl(member, state, config) {
@@ -11,7 +10,7 @@ export function canControl(member, state, config) {
   return member.permissions?.has?.(PermissionFlagsBits.ManageGuild) === true;
 }
 
-// The Go Live stream (the CertiFried-Cinema selfbot) was retired on 2026-11-20: every server plays films with Watch
+// The Go Live player was retired on 2026-11-20: every server plays films with Watch
 // Together (the Discord Activity), whatever an old row's watch_mode says.
 export async function getConfig(guildId) {
   const [rows] = await pool.execute('SELECT * FROM cinema_config WHERE guild_id = ?', [guildId]);
@@ -19,48 +18,30 @@ export async function getConfig(guildId) {
 }
 
 /**
- * Who may start a watch party, and in which voice channel (Watch party page: "Only this role can
- * start one" and "Default voice channel"; Cinema page: "Default voice channel").
+ * May this member start a film here, and from where they are now? (Cinema page: "Only this role can start a film" and
+ * "Default voice channel".)
  *
  * - host role: when set, only members with it (or Manage Server) can start playback.
- * - voice channel: the starter's own voice channel; when they are not in one, the Cinema page's
- *   default voice channel, else the Watch party page's. A default must still be a voice channel
- *   in this server.
+ * - voice channel: Watch Together opens in the voice channel the member is in, so they have to be in one. Someone who is
+ *   not is told to join the server's default channel, when it has one.
  *
- * Pure apart from the two config reads; `configs` can be passed in (tests, or a caller that has them).
- * @returns {Promise<{ok:true, vc:import('discord.js').VoiceChannel, usedDefault:boolean} | {ok:false, error:string}>}
+ * Pure. config: the cinema_config row (getConfig), or null.
+ * @returns {{ok:true} | {ok:false, error:string}}
  */
-export async function resolveWatchPartyStart(member, guild, configs = null) {
-  const cinemaCfg = configs?.cinema !== undefined ? configs.cinema : await getConfig(guild.id);
-  const partyCfg = configs?.jellyfin !== undefined ? configs.jellyfin : await getFeatureConfig('jellyfin', guild.id);
-
-  const hostRoleId = partyCfg?.host_role_id ? String(partyCfg.host_role_id) : null;
+export function resolveWatchPartyStart(member, guild, config) {
+  const hostRoleId = config?.host_role_id ? String(config.host_role_id) : null;
   if (hostRoleId && guild.roles?.cache?.has?.(hostRoleId)) {
     const isHost = member?.roles?.cache?.has?.(hostRoleId);
     const isManager = member?.permissions?.has?.(PermissionFlagsBits.ManageGuild) === true;
     if (!isHost && !isManager) {
-      return { ok: false, error: `Only members with the <@&${hostRoleId}> role can start a watch party here.` };
+      return { ok: false, error: `Only members with the <@&${hostRoleId}> role can start a film here.` };
     }
   }
 
   const own = member?.voice?.channel;
-  if (own) {
-    if (own.type !== ChannelType.GuildVoice) return { ok: false, error: 'Join a voice channel (not a stage) first.' };
-    return { ok: true, vc: own, usedDefault: false };
-  }
-  for (const id of [cinemaCfg?.default_vc_id, partyCfg?.voice_channel_id]) {
-    if (!id) continue;
-    const ch = guild.channels?.cache?.get?.(String(id));
-    if (ch && ch.type === ChannelType.GuildVoice) return { ok: true, vc: ch, usedDefault: true };
-  }
-  return { ok: false, error: 'Join a voice channel first.' };
-}
-
-export async function getActiveState() {
-  const [rows] = await pool.execute('SELECT * FROM cinema_state WHERE id = 1');
-  return rows[0] || null;
-}
-
-export async function setPanelMessageId(messageId) {
-  await pool.execute('UPDATE cinema_state SET panel_message_id = ? WHERE id = 1', [messageId]);
+  if (own && own.type !== ChannelType.GuildVoice) return { ok: false, error: 'Join a voice channel (not a stage) first.' };
+  if (own) return { ok: true };
+  const ch = config?.default_vc_id ? guild.channels?.cache?.get?.(String(config.default_vc_id)) : null;
+  const where = ch?.type === ChannelType.GuildVoice ? `<#${ch.id}>` : 'a voice channel';
+  return { ok: false, error: `Join ${where} first, then press Start again: Watch Together opens in the voice channel you are in.` };
 }

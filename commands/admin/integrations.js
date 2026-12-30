@@ -1,9 +1,11 @@
-import { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, ChannelType } from 'discord.js';
+import { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, ChannelType, escapeMarkdown } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getTwitchUser } from '../../utils/platforms/twitch-api.js';
-import { getTwitchScheduleManager } from '../../jobs/twitch-schedule-scheduler.js';
+import { getTwitchScheduleManager, switchDiscordEvents } from '../../jobs/twitch-schedule-scheduler.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
+import { refusePingBy } from '../../core/staff-rights.js';
+import { whatIsMissing } from '../../core/bot-permissions.js';
 
 export default {
   category: 'admin',
@@ -69,6 +71,17 @@ export default {
                 .setDescription('Apply to a specific streamer (optional — applies to all when omitted)')
             )
         )
+        .addSubcommand(sub =>
+          sub
+            .setName('events')
+            .setDescription('Also add the next streams to this server\'s Discord events')
+            .addBooleanOption(option =>
+              option.setName('on').setDescription('Add them, or stop and cancel the coming ones').setRequired(true)
+            )
+            .addStringOption(option =>
+              option.setName('streamer').setDescription('Only this streamer\'s schedule (all schedules when left out)')
+            )
+        )
     ),
 
   async execute(interaction) {
@@ -91,6 +104,9 @@ export default {
           break;
         case 'viewmode':
           await this.twitchViewMode(interaction);
+          break;
+        case 'events':
+          await this.twitchEvents(interaction);
           break;
       }
     }
@@ -136,6 +152,34 @@ export default {
     } catch (error) {
       logger.error('[integrations twitch viewmode] Error:', error);
       await interaction.editReply({ content: '❌ Failed to update view mode. Please try again.' });
+    }
+  },
+
+  /** The switch "Also add the next streams to Discord events" of the Twitch schedules page. */
+  async twitchEvents(interaction) {
+    await interaction.deferReply();
+    const on = interaction.options.getBoolean('on', true), streamer = interaction.options.getString('streamer')?.trim().replace(/^@/, '');
+    try {
+      const [syncs] = await pool.execute(
+        `SELECT tss.id, s.username FROM twitch_schedule_sync_config tss JOIN streamers s ON s.streamer_id = tss.streamer_id
+          WHERE tss.guild_id = ? AND s.platform = 'twitch'${streamer ? ' AND LOWER(s.username) = LOWER(?)' : ''}`,
+        streamer ? [interaction.guild.id, streamer] : [interaction.guild.id]);
+      if (!syncs.length) {
+        return await interaction.editReply({ allowedMentions: { parse: [] }, content: streamer
+          ? `This server does not post a Twitch schedule of **${escapeMarkdown(streamer)}**. \`/integrations twitch list\` shows the ones it has.`
+          : 'This server does not post any Twitch schedule yet. Add one with `/integrations twitch add` first.' });
+      }
+      for (const sync of syncs) {
+        if (!(await switchDiscordEvents(interaction.guild.id, sync.id, on))) return await interaction.editReply('That is not available yet. Try again after the next update of the bot.');
+      }
+      const names = syncs.map((s) => `**${escapeMarkdown(s.username)}**`).join(', ');
+      const missing = on && whatIsMissing(interaction.guild, 'add Discord events', ['CreateEvents']);
+      return await interaction.editReply({ allowedMentions: { parse: [] }, content: on
+        ? `The next streams of ${names} are added to this server's Discord events and follow the schedule.${missing ? `\n${missing} Then run \`/integrations twitch sync\`.` : ''}`
+        : `The streams of ${names} are not added to Discord events any more, and the coming ones are cancelled.` });
+    } catch (error) {
+      logger.error('[integrations twitch events] Error:', { error: error.message, guildId: interaction.guild.id });
+      return interaction.editReply('That could not be saved. Try again in a minute.');
     }
   },
 
@@ -216,6 +260,8 @@ export default {
     const channel = interaction.options.getChannel('channel');
     const mentionRole = interaction.options.getRole('mention-role');
     const customMessage = interaction.options.getString('custom-message');
+    const no = mentionRole && await refusePingBy(interaction, mentionRole);
+    if (no) return interaction.editReply({ content: no });
 
     try {
       await interaction.editReply('🔍 Validating Twitch username...');

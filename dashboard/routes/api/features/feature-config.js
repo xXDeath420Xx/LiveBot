@@ -7,18 +7,27 @@
  */
 
 import express from 'express';
-import { ChannelType } from 'discord.js';
+import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { FEATURE_SPECS, getSpec } from '../../../../core/feature-config-spec.js';
-import { getConfig, setConfig } from '../../../../core/feature-config.js';
+import { getConfig, readConfig, setConfig, isEnabledValue } from '../../../../core/feature-config.js';
 import { getVoiceInfo, getVoiceOptions } from '../../../../utils/piper-tts.js';
 import { invalidateTranslationConfig } from '../../../../core/translate/config.js';
 import { coerceChecks } from '../../../../core/feature-config-checks.js';
-import { parseDays, normaliseTime, isValidTimeZone } from '../../../../core/qotd-poster.js';
+import { heatSteps, heatStepsToStore, heatValuesToStore } from '../../../../core/automod-heat.js';
+import { parseDays, normaliseTime, isValidTimeZone } from '../../../../core/qotd-schedule.js';
 import { MOUNTS } from '../../../../core/command-mounts.js';
+import { commandType, isSlashPath } from '../../../../core/command-registration.js';
 import { customBotWatchNotice } from '../../../../core/activities/watch/guild-config.js';
 import { optInAfterSave, offNotice } from '../../../../core/opt-in-features.js';
+import { refuseNewRewards } from '../../../../core/reward-roles.js';
+import { refuseSwitchOn } from '../../../../core/given-roles.js';
+import { whatIsMissing } from '../../../../core/bot-permissions.js';
+import { actorIn, mayWriteIn } from '../../../../core/staff-rights.js';
+import { listFor, runList, doing } from '../../../../core/page-lists/index.js';
+import { NO_BOT } from '../../../../core/page-lists/words.js';
+import { recordChange, diffFields, settingsSummary, pageFromReferer } from '../../../../core/dashboard-changes.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -40,6 +49,21 @@ router.get('/', async (req, res) => {
     }
 });
 
+/** Notes about this server only, shown above the settings when the page opens and brought up to date after a save. */
+async function noticesFor(req, feature, config) {
+    const { guildId } = req.params;
+    const out = [];
+    // Cinema in a server run by a custom-branded bot: members open Watch Together through their own install.
+    if (feature === 'cinema') out.push(customBotWatchNotice(req.app?.locals?.client, guildId));
+    // Cannabis / Grow (opt-in): say plainly that nothing works until Enabled is switched on.
+    out.push(offNotice(feature, config));
+    if (feature === 'staff-contact') {
+        const { notPostedNotice } = await import('../../../../core/staff-contact-panel.js');
+        out.push(await notPostedNotice(guildId).catch(() => null));
+    }
+    return out.filter(Boolean);
+}
+
 /** GET /api/guilds/:guildId/feature-config/:feature */
 router.get('/:feature', async (req, res) => {
     try {
@@ -48,20 +72,26 @@ router.get('/:feature', async (req, res) => {
         if (!spec) return res.status(404).json({ error: `Unknown feature "${feature}"` });
 
         const client = global.botManager?.getClientForGuild?.(guildId) || req.app?.locals?.client || null;
-        const current = await getConfig(feature, guildId);
+        const current = spec.storage ? await getConfig(feature, guildId) : {};   // a part of another page may be a list and nothing else
         const payload = {
             success: true,
             spec: { ...publicSpec(feature), commandInfo: describeCommands(getSpec(feature).commands || [], client) },
             config: forPage(feature, current),
         };
-        // Cinema in a server run by a custom-branded bot: members open Watch Together through their own install.
-        if (feature === 'cinema') {
-            const notice = customBotWatchNotice(req.app?.locals?.client, guildId);
-            if (notice) payload.spec.notices = [notice];
+        const notices = await noticesFor(req, feature, current);
+        if (notices.length) payload.spec.notices = notices;
+
+        // Voice pickers: with the voices made from a real person that may be heard in this server, and a note when the
+        // saved one may not (an ordinary voice speaks instead; core/voice-clone/personal-voices.js).
+        const voiceField = spec.fields.find(f => f.type === 'voice');
+        if (voiceField) {
+            const { offeredVoiceGroups, savedVoiceNotice } = await import('../../../../core/voice-clone/personal-voices.js');
+            const where = { place: voiceField.place, guild: client?.guilds?.cache?.get(guildId) || { id: guildId } };
+            const saved = current?.[voiceField.key] ? String(current[voiceField.key]) : null;
+            payload.spec.voices = await offeredVoiceGroups(where, saved);
+            const notice = await savedVoiceNotice(saved, where);
+            if (notice) payload.spec.notices = [...(payload.spec.notices || []), notice];
         }
-        // Cannabis / Grow (opt-in): say plainly that nothing works until Enabled is switched on.
-        const off = offNotice(feature, current);
-        if (off) payload.spec.notices = [...(payload.spec.notices || []), off];
 
         // Context menus have no setup command — the menus are defined in code, so the guild's
         // rows are created on demand here. Opening the page is exactly when the list needs to
@@ -75,8 +105,12 @@ router.get('/:feature', async (req, res) => {
         // Some features also own a list of rows (watchers, channels, reports) that the settings
         // form cannot express. Ship it alongside so the page renders in one round trip.
         if (spec.list) {
-            payload.rows = await loadList(spec.list, guildId);
+            const list = await listFor(spec.list.editor);
+            const ctx = whoAndWhere(req);
+            Object.assign(payload, await listNow(spec, list, ctx));
+            if (list?.options) payload.spec.listEdit = withOptions(spec.list.edit, await list.options(ctx).catch(() => ({})));
         }
+        if (spec.board) payload.boardRows = await loadList(spec.board, guildId);
 
         res.json(payload);
     } catch (error) {
@@ -85,59 +119,154 @@ router.get('/:feature', async (req, res) => {
     }
 });
 
+/**
+ * Save one feature's settings: validate `body` against the spec, write it, run the feature's after-save step and
+ * record the change (core/dashboard-changes.js) with the exact before and after values of the fields that changed.
+ * Shared by PUT /:feature and the page's Revert (dashboard/routes/api/features/changes.js).
+ *   ctx.user      the signed-in user (req.user)
+ *   ctx.page      the manage page the save came from
+ *   ctx.raw       body holds stored values (a revert): written as they are, without the form coercion
+ *   ctx.revertOf  the change row this save reverts
+ * @returns {Promise<{ status: number, json: object, logged: boolean }>}
+ */
+export async function saveFeatureConfig(guildId, feature, body, ctx = {}) {
+    const spec = getSpec(feature);
+    if (!spec) return { status: 404, json: { error: `Unknown feature "${feature}"` }, logged: false };
+
+    const patch = {};
+    const rejected = [];
+    let current = null;
+    const input = body || {};
+
+    // A role the feature hands to members (`gives`): one this person could give by hand (core/reward-roles.js), also when they put an
+    // earlier value back. The saved one may stay.
+    const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || null;
+    const refuseGiven = async (field, role) => {
+        if (!field.gives || !role || !ctx.user?.id) return null;
+        current ??= await getConfig(feature, guildId);
+        return refuseNewRewards(guild, ctx.user.id, { role }, { role: current?.[field.key] });
+    };
+    // A channel the bot posts in for them (`posts`): one this person can write in, also when they put an earlier one back.
+    const refusePlace = async (field, id) => {
+        if (!field.posts || !id) return null;
+        current ??= await getConfig(feature, guildId);
+        if (String(current?.[field.key] ?? '') === String(id)) return null;
+        if (!guild) return NO_BOT;
+        const channel = guild.channels.cache.get(String(id));
+        return channel ? refusePost(guild, await actorIn(guild, ctx.user?.id), channel) : `Invalid value for: ${field.label}`;
+    };
+    for (const field of spec.fields) {
+        if (!(field.key in input)) continue;
+        if (ctx.raw) {
+            const no = await refuseGiven(field, input[field.key]) || await refusePlace(field, input[field.key]);
+            if (no) return { status: 400, json: { error: no }, logged: false };
+            patch[field.key] = input[field.key];
+            continue;
+        }
+        let coerced = coerce(field, input[field.key]);
+        // A voice that is no longer installed may still be re-saved unchanged (the page offers
+        // it as "Current: ..."), so saving other settings never changes or blocks it.
+        if (coerced === undefined && field.type === 'voice') {
+            current ??= await getConfig(feature, guildId);
+            if (String(current?.[field.key] ?? '') === String(input[field.key])) coerced = current[field.key];
+        }
+        if (coerced === undefined) { rejected.push(field.label); continue; }
+        // An emptied number or choice goes back to its default: the page shows that for an empty value anyway, and many columns refuse NULL.
+        if (coerced === null && field.default !== undefined && (field.type === 'number' || field.type === 'select')) coerced = field.default;
+        // A voice made from a real person: only where that person allowed it. The one already saved may be re-saved.
+        if (field.type === 'voice' && coerced) {
+            const { mayVoiceSpeak, refusalText } = await import('../../../../core/voice-clone/personal-voices.js');
+            const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || { id: guildId };
+            const may = await mayVoiceSpeak(coerced, { place: field.place, guild });
+            if (!may.ok) {
+                current ??= await getConfig(feature, guildId);
+                if (String(current?.[field.key] ?? '') !== String(coerced)) return { status: 400, json: { error: refusalText(may.reason) }, logged: false };
+            }
+        }
+        // Channel fields: each channel must be in this server and of the field's channelKind
+        // (ChannelType), checked when the bot can see the server. A channel already saved may be
+        // re-saved unchanged.
+        if ((field.type === 'channel' || field.type === 'channels') && coerced !== null) {
+            const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId);
+            if (guild) {
+                current ??= await getConfig(feature, guildId);
+                const saved = new Set(channelIdList(current?.[field.key]));
+                const bad = channelIdList(coerced).find(id => !saved.has(id) && !channelFitsKind(guild.channels.cache.get(id), field.channelKind));
+                if (bad) { rejected.push(field.label); continue; }
+            }
+        }
+        const notTheirs = await refuseGiven(field, coerced) || await refusePlace(field, coerced);
+        if (notTheirs) return { status: 400, json: { error: notTheirs }, logged: false };
+        patch[field.key] = coerced;
+    }
+
+    if (rejected.length) {
+        return { status: 400, json: { error: `Invalid value for: ${rejected.join(', ')}` }, logged: false };
+    }
+    if (!Object.keys(patch).length) {
+        return { status: 400, json: { error: 'No recognised settings in request' }, logged: false };
+    }
+
+    // `required`: the feature cannot work without it (and its table refuses an empty one), so "saved" would be untrue.
+    if (!ctx.raw) {
+        const now = async (key) => (key in patch ? patch[key] : (current ??= await getConfig(feature, guildId))?.[key]);
+        for (const field of spec.fields.filter((f) => f.required)) {
+            let hidden = false;   // a field the page hides (hideIf) is not asked for
+            for (const [k, v] of Object.entries(field.hideIf || {})) hidden ||= String(await now(k)) === String(v);
+            if (hidden) continue;
+            const v = await now(field.key);
+            if (v === null || v === undefined || v === '' || v === '[]') return { status: 400, json: { error: `${field.type === 'text' ? 'Fill in' : 'Choose'} "${field.label}" first.` }, logged: false };
+        }
+    }
+
+    const { value: before, failed: beforeUnread } = await readConfig(feature, guildId, { fresh: true });
+    // Switching the feature on gives the roles it has stored again (core/given-roles.js).
+    if ('enabled' in patch && ctx.user?.id) {
+        const no = await refuseSwitchOn({ guild, guildId, userId: ctx.user.id }, feature, { on: [1, true, '1'].includes(patch.enabled), writes: { leader: patch.leaderboard_role_id } });
+        if (no) return { status: 400, json: { error: no }, logged: false };
+    }
+    const config = await setConfig(feature, guildId, patch, ctx.user?.id || null);
+    let extra = '';
+    if (AFTER_SAVE[feature]) {
+        extra = await AFTER_SAVE[feature](guildId, before, config).catch((err) => {
+            logger.warn(`[API FeatureConfig] After-save step for ${feature} failed: ${err.message}`);
+            return '';
+        });
+    }
+
+    // Change history: only the fields whose value actually changed, so an unchanged re-save adds nothing. When either
+    // side could not be read, the save is recorded without values and cannot be reverted (they would be the defaults).
+    let logged = false;
+    const { value: after, failed: afterUnread } = await readConfig(feature, guildId);
+    const row = { guildId, user: ctx.user || null, page: ctx.page || null, method: ctx.revertOf ? 'REVERT' : 'PUT', route: `feature-config/${feature}`, revertOf: ctx.revertOf || null };
+    if (beforeUnread || afterUnread) {
+        await recordChange({ ...row, summary: `${spec.label} updated (the values could not be read, so this cannot be reverted)` });
+        logged = true;
+    } else {
+        const diff = diffFields(Object.keys(patch), before, after, spec);
+        if (Object.keys(diff.after).length) {
+            const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || null;
+            const summary = (ctx.revertOf ? 'Reverted. ' : '') + (settingsSummary(spec, diff, guild) || `${spec.label} updated`);
+            await recordChange({ ...row, summary, detail: { feature, before: diff.before, after: diff.after }, revertable: true });
+            logged = true;
+        }
+    }
+    return {
+        status: 200,
+        json: { success: true, message: extra ? `${spec.label} updated.${extra}` : `${spec.label} updated`, config: forPage(feature, config) },
+        logged,
+    };
+}
+
 /** PUT /api/guilds/:guildId/feature-config/:feature */
 router.put('/:feature', async (req, res) => {
     try {
         const { guildId, feature } = req.params;
-        const spec = getSpec(feature);
-        if (!spec) return res.status(404).json({ error: `Unknown feature "${feature}"` });
-
-        const patch = {};
-        const rejected = [];
-        let current = null;
-
-        for (const field of spec.fields) {
-            if (!(field.key in (req.body || {}))) continue;
-            let coerced = coerce(field, req.body[field.key]);
-            // A voice that is no longer installed may still be re-saved unchanged (the page offers
-            // it as "Current: ..."), so saving other settings never changes or blocks it.
-            if (coerced === undefined && field.type === 'voice') {
-                current ??= await getConfig(feature, guildId);
-                if (String(current?.[field.key] ?? '') === String(req.body[field.key])) coerced = current[field.key];
-            }
-            if (coerced === undefined) { rejected.push(field.label); continue; }
-            // Channel fields: each channel must be in this server and of the field's channelKind
-            // (ChannelType), checked when the bot can see the server. A channel already saved may be
-            // re-saved unchanged.
-            if ((field.type === 'channel' || field.type === 'channels') && coerced !== null) {
-                const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId);
-                if (guild) {
-                    current ??= await getConfig(feature, guildId);
-                    const saved = new Set(channelIdList(current?.[field.key]));
-                    const bad = channelIdList(coerced).find(id => !saved.has(id) && !channelFitsKind(guild.channels.cache.get(id), field.channelKind));
-                    if (bad) { rejected.push(field.label); continue; }
-                }
-            }
-            patch[field.key] = coerced;
-        }
-
-        if (rejected.length) {
-            return res.status(400).json({ error: `Invalid value for: ${rejected.join(', ')}` });
-        }
-        if (!Object.keys(patch).length) {
-            return res.status(400).json({ error: 'No recognised settings in request' });
-        }
-
-        const before = AFTER_SAVE[feature] ? await getConfig(feature, guildId) : null;
-        const config = await setConfig(feature, guildId, patch, req.user?.id || null);
-        let extra = '';
-        if (AFTER_SAVE[feature]) {
-            extra = await AFTER_SAVE[feature](guildId, before, config).catch((err) => {
-                logger.warn(`[API FeatureConfig] After-save step for ${feature} failed: ${err.message}`);
-                return '';
-            });
-        }
-        res.json({ success: true, message: extra ? `${spec.label} updated.${extra}` : `${spec.label} updated`, config: forPage(feature, config) });
+        const r = await saveFeatureConfig(guildId, feature, req.body, { user: req.user, page: pageFromReferer(req.get('Referer'), guildId) || feature });
+        // The middleware's generic row would only repeat this one without the values.
+        res.locals.changeLogged = true;
+        if (r.status === 200) r.json.notices = await noticesFor(req, feature, r.json.config);
+        res.status(r.status).json(r.json);
     } catch (error) {
         logger.error('[API FeatureConfig PUT] Error:', { error: error.message, feature: req.params.feature });
         res.status(500).json({ error: 'Failed to save settings' });
@@ -158,6 +287,33 @@ const AFTER_SAVE = {
         invalidateTranslationConfig(guildId);
         return '';
     },
+    // Word alerts: /words comes and goes with the switch (core/guild-shortcuts.js).
+    'word-alerts': async (guildId, before, after) => {
+        const on = (c) => c?.enabled === 1 || c?.enabled === true;
+        if (on(before) === on(after)) return '';
+        (await import('../../../../core/guild-shortcuts.js')).refreshSoon(guildId);
+        return on(after) ? ' Members can use /words here in a few minutes.' : '';
+    },
+    // Weekly recap: switching it on or moving the day starts with the next slot, and the page says when that is.
+    'weekly-recap': async (guildId, before, after) => {
+        const on = (c) => c?.enabled === 1 || c?.enabled === true;
+        if (!on(after)) return '';
+        const { nextRecap, restartRecapSchedule } = await import('../../../../core/weekly-recap-manager.js');
+        if (!on(before) || String(before?.day_of_week) !== String(after.day_of_week) || String(before?.hour) !== String(after.hour)) await restartRecapSchedule(guildId);
+        return ` Next post: ${(await nextRecap(guildId, after)).text}.`;
+    },
+    // Question of the Day: a server that switches it on again has not missed the questions of the time it was off.
+    qotd: async (guildId, before, after) => {
+        const { qotdSwitchOn, restartSchedules } = await import('../../../../core/qotd-channels.js');
+        if (qotdSwitchOn(before) || !qotdSwitchOn(after)) return '';
+        await restartSchedules(guildId);
+        return ' Each channel asks at its next time.';
+    },
+    // Event reminders: an event that runs already is not announced as "starting now".
+    'event-reminders': async (guildId, before, after) => {
+        await (await import('../../../../core/event-reminder-manager.js')).afterSettings(guildId, before, after);
+        return '';
+    },
     // Staff contact: "Contact panel channel" is where the bot posts (and keeps) the contact panel.
     'staff-contact': async (guildId, before, after) => {
         const prev = before?.contact_channel_id ? String(before.contact_channel_id) : null;
@@ -166,6 +322,21 @@ const AFTER_SAVE = {
         if (!guild) return next ? ' The bot is not available right now, so the contact panel will be posted the next time you save.' : '';
         const { syncStaffContactPanel, describePanelSync } = await import('../../../../core/staff-contact-panel.js');
         return describePanelSync(await syncStaffContactPanel(guild, { previousChannelId: prev !== next ? prev : null }));
+    },
+    // Requests to be announced: the message with the button follows the switch and its channel, and whoever saves has seen
+    // who may answer.
+    'stream-requests': async (guildId) => {
+        const { approversSeen, syncPanel } = await import('../../../../core/stream-requests.js');
+        const said = await syncPanel(guildId);
+        await approversSeen(guildId);
+        return said ? ` ${said}` : '';
+    },
+    // Monthly stream round-up: switching it on starts with the next post due, and the page says when that is.
+    'stream-roundup': async (guildId, before) => {
+        const { settingsOf, startRoundup } = await import('../../../../core/stream-roundup.js');
+        const was = settingsOf(before);
+        const said = await startRoundup(guildId, { switchedOn: !was.on || !was.channelId });
+        return said ? ` ${said}` : '';
     },
     // Orientation: a new guide channel moves the guide message there; an empty one removes it.
     orientation: async (guildId, before, after) => {
@@ -176,42 +347,6 @@ const AFTER_SAVE = {
         const { moveOrientationMessage, describeOrientationMove } = await import('../../../../core/orientation-manager.js');
         return describeOrientationMove(await moveOrientationMessage(client, guildId,
             { fromChannelId: prev, messageId: before?.message_id ? String(before.message_id) : null, toChannelId: next }));
-    },
-};
-
-/**
- * Features whose list rows are edited from the page. Each editor owns validation and the write,
- * and is shared with the feature's own slash command so both paths enforce the same rules.
- *   update(guildId, rowKey, patch) -> { ok, row } | { ok: false, error }
- *   create(guildId, rowKey)        -> { ok, created, row } | { ok: false, error }
- *   checkTarget(guildId, rowKey)   -> null when the new row's target is usable, else an error string
- */
-const LIST_EDITORS = {
-    // H-703: per-menu switch and role limit, keyed by menu name (core/context-menu-config.js).
-    'context-menus': {
-        rowId: /^[\p{L}\p{N} _'.-]{1,100}$/u,
-        async update(guildId, menuName, patch) {
-            const m = await import('../../../../core/context-menu-config.js');
-            return m.updateMenu(guildId, menuName, patch);
-        },
-    },
-    qotd: {
-        async update(guildId, id, patch) {
-            const m = await import('../../../../core/qotd-poster.js');
-            return m.updateChannelSchedule(guildId, id, patch);
-        },
-        async create(guildId, id) {
-            const m = await import('../../../../core/qotd-poster.js');
-            return m.createChannel(guildId, id);
-        },
-        async checkTarget(guildId, id) {
-            const { resolveBotForGuild } = await import('../../../../utils/bot-resolver.js');
-            const bot = await resolveBotForGuild(guildId, { db: pool });
-            const ch = await bot.rest(`/channels/${id}`).catch(() => null);
-            if (!ch || String(ch.guild_id) !== String(guildId)) return 'The bot cannot see that channel.';
-            if (ch.type !== 0 && ch.type !== 5) return 'Pick a text or announcement channel.';
-            return null;
-        },
     },
 };
 
@@ -240,7 +375,95 @@ function channelFitsKind(channel, kind) {
     return text.includes(channel.type) || voice.includes(channel.type);
 }
 
-/** The spec field list for a row editor, plus coerced values for whatever the body sent. */
+// ── Lists (core/page-lists) ────────────────────────────────────────────────────────────────────
+
+/** Who is asking about which server, as the lists take it. */
+function whoAndWhere(req) {
+    const { guildId } = req.params;
+    const client = global.botManager?.getClientForGuild?.(guildId) || null;
+    const guild = client?.guilds?.cache?.get(guildId) || null;
+    const user = req.user ? { id: String(req.user.id), name: req.user.global_name || req.user.username || null } : null;
+    return { guildId, guild, client: guild ? client : null, user };
+}
+
+/** A feature's list as it is now: { rows, addOff, start }, addOff being why nothing can be added right now, start what a new row begins with. A list that cannot be read is empty. */
+async function listNow(spec, list, ctx) {
+    if (!list?.rows) return { rows: await loadList(spec.list, ctx.guildId) };
+    try {
+        return { rows: await list.rows(ctx), addOff: await list.addOff?.(ctx) || null, start: await list.start?.(ctx) };
+    } catch (err) {
+        logger.warn(`[API FeatureConfig] Could not read the list ${spec.list.editor}: ${err.message}`);
+        return { rows: [] };
+    }
+}
+
+const withOptions = (fields, options = {}) => fields.map((f) => (options[f.key] ? { ...f, options: options[f.key] } : f));
+
+/** The fields of a button's form: `only` names the form a field belongs to when it is not in both. */
+function formOf(listSpec, op) {
+    if (op === 'add' || op === 'edit') return listSpec.edit.filter((f) => !f.only || f.only === op);
+    return (listSpec.actions || []).find((a) => a.key === op)?.fields || [];
+}
+
+/** showIf / hideIf, given how to read the other values; a list of values means any of them. isShown() in feature-config.ejs is the same rule. */
+function isShown(field, value) {
+    const is = ([key, want]) => [].concat(want).some((w) => String(value(key)) === String(w));
+    return Object.entries(field.showIf || {}).every(is) && !Object.entries(field.hideIf || {}).some(is);
+}
+
+/** Why the bot does not post in that channel for this person, or null. */
+async function refusePost(guild, actor, channel) {
+    return whatIsMissing(guild, 'post', ['ViewChannel', 'SendMessages', 'EmbedLinks'], channel)
+        || (await mayWriteIn(actor, channel) ? null : `You cannot write in #${channel.name} yourself, so the bot does not post there for you.`);
+}
+
+/** Why the bot does not ping these roles for this person, or null: they are for people who could ping them by hand. */
+function refusePing(guild, actor, roleIds) {
+    if (actor?.free || actor?.permissions?.has(PermissionFlagsBits.MentionEveryone)) return null;
+    const role = roleIds.map((id) => guild.roles.cache.get(id)).find((r) => r && !r.mentionable);
+    return role ? `You cannot ping @${role.name} yourself, so the bot does not do it for you. It takes the permission Mention @everyone, @here and All Roles.` : null;
+}
+
+/**
+ * What somebody typed into the form of a row, checked: { values } or { error }. A field the form does not show is left out, `required` ones
+ * have to be filled in, channels and roles are this server's. Where the bot will post (`posts`) and whom it will ping (`pings`) has to be
+ * something this person can do in Discord too; what the row had before may stay.
+ */
+async function readForm(fields, body, { guild, userId, saved = {} }) {
+    const sent = body && typeof body === 'object' ? body : {};
+    const value = (key) => (key in sent ? sent[key] : saved[key]);
+    let actor;
+    const asking = async () => (actor === undefined ? (actor = await actorIn(guild, userId)) : actor);
+    const values = {};
+    for (const field of fields.filter((f) => isShown(f, value))) {
+        const wrong = (more = '') => ({ error: `Invalid value for: ${field.label}${more}` });
+        let v = field.key in sent ? coerce(field, sent[field.key]) : saved[field.key] ?? field.default ?? null;
+        if (v === undefined) return wrong(field.type === 'number' && field.max !== undefined ? ` (${Number(field.min || 0).toLocaleString('en-US')} to ${Number(field.max).toLocaleString('en-US')})` : '');
+        if (['roles', 'channels'].includes(field.type)) v = channelIdList(v);
+        if (typeof v === 'string') v = v.trim();
+        if (field.required && (v === null || v === '' || v.length === 0)) {
+            return { error: `${['text', 'number', 'multiline', 'datetime'].includes(field.type) ? 'Fill in' : 'Choose'} "${field.label}" first.` };
+        }
+        const had = channelIdList(saved[field.key]);
+        const fresh = /^(channel|role)s?$/.test(field.type) ? channelIdList(v).filter((id) => !had.includes(id)) : [];
+        if (fresh.length) {
+            if (!guild) return { error: NO_BOT };
+            if (field.type.startsWith('role')) {
+                if (fresh.some((id) => id === guild.id || !guild.roles.cache.has(id))) return wrong();
+                const no = field.pings ? refusePing(guild, await asking(), fresh) : null;
+                if (no) return { error: no };
+            } else {
+                if (fresh.some((id) => !channelFitsKind(guild.channels.cache.get(id), field.channelKind))) return wrong();
+                const no = field.posts ? await refusePost(guild, await asking(), guild.channels.cache.get(fresh[0])) : null;
+                if (no) return { error: no };
+            }
+        }
+        values[field.key] = v === '' ? null : v;
+    }
+    return { values };
+}
+
+/** What the always open rows send: the fields that are in the body, checked one by one. */
 function coerceRow(spec, body) {
     const patch = {};
     const rejected = [];
@@ -254,54 +477,61 @@ function coerceRow(spec, body) {
     return { patch, rejected };
 }
 
-/** PUT /api/guilds/:guildId/feature-config/:feature/rows/:rowId — change one row. */
-router.put('/:feature/rows/:rowId', async (req, res) => {
-    try {
-        const { guildId, feature, rowId } = req.params;
-        const spec = getSpec(feature);
-        const editor = spec?.list?.editor && LIST_EDITORS[spec.list.editor];
-        if (!editor) return res.status(404).json({ error: 'This list cannot be edited here' });
-        if (!(editor.rowId || /^\d{15,25}$/).test(rowId)) return res.status(400).json({ error: 'Bad row id' });
+/** A button of a list: read its form, do it (core/page-lists), and answer with the list as it is then. */
+async function pressButton(req, res, op, rowId = null) {
+    const { feature, guildId } = req.params;
+    const spec = getSpec(feature);
+    const list = await listFor(spec?.list?.editor);
+    const refuse = (error, status = 400) => res.status(status).json({ error });
+    if (!doing(list, op) || (op === 'add' && spec.list.canAdd === false)) return refuse(op === 'add' ? 'Rows cannot be added here' : 'This list cannot be edited here', 404);
+    if (rowId !== null && !(list.rowId || /^\d{1,25}$/).test(rowId)) return refuse('Bad row id');
+    const ctx = whoAndWhere(req);
 
+    let values;
+    if (list.rows) {
+        const row = rowId === null ? null : (await list.rows(ctx)).find((r) => String(r.id) === rowId);
+        if (rowId !== null && !row) return refuse('That is not on the list any more. Reload the page.', 404);
+        if (row && !row.can.includes(op)) return refuse('That cannot be done now. Reload the page.');
+        if (op === 'add') {
+            if (spec.list.whenOn && !isEnabledValue((await getConfig(feature, guildId)).enabled)) return refuse(`${spec.label} is switched off in this server. Switch it on at the top of this page and save, then try again.`);
+            const off = await list.addOff?.(ctx);
+            if (off) return refuse(off);
+        }
+        const form = await readForm(withOptions(formOf(spec.list, op), await list.options?.(ctx)), req.body, { guild: ctx.guild, userId: ctx.user?.id, saved: row?.values });
+        if (form.error) return refuse(form.error);
+        values = form.values;
+    } else if (op === 'add') {   // the rows are always open; a new one is a channel
+        values = { id: String(req.body?.id || '') };
+        if (!/^\d{15,25}$/.test(values.id)) return refuse('Pick a channel first');
+    } else {
         const { patch, rejected } = coerceRow(spec, req.body);
-        if (rejected.length) return res.status(400).json({ error: `Invalid value for: ${rejected.join(', ')}` });
-        if (!Object.keys(patch).length) return res.status(400).json({ error: 'Nothing to change' });
-
-        const result = await editor.update(guildId, rowId, patch);
-        if (!result.ok) return res.status(400).json({ error: result.error });
-        const rows = await loadList(spec.list, guildId);
-        res.json({ success: true, message: 'Saved', row: rows.find(r => String(r[spec.list.key]) === rowId) || null });
-    } catch (error) {
-        logger.error('[API FeatureConfig row PUT] Error:', { error: error.message, feature: req.params.feature });
-        res.status(500).json({ error: 'Failed to save' });
+        if (rejected.length) return refuse(`Invalid value for: ${rejected.join(', ')}`);
+        if (!Object.keys(patch).length) return refuse('Nothing to change');
+        values = patch;
     }
-});
 
-/** POST /api/guilds/:guildId/feature-config/:feature/rows — add a row ({ id }). */
-router.post('/:feature/rows', async (req, res) => {
+    const r = await runList(guildId, spec.list.editor, op, { id: rowId, values, user: ctx.user });
+    if (!r.ok) return res.status(400).json({ error: r.error, ...(r.choices ? { choices: r.choices } : {}) });
+    if (r.log) res.locals.changeSummary = r.log;   // the line under "Recent changes"
+    const now = await listNow(spec, list, ctx);
+    const key = list.rows ? 'id' : spec.list.key;
+    return res.json({ success: true, message: r.say, ...now, row: now.rows.find((x) => String(x[key]) === (rowId ?? values.id)) || null });
+}
+
+const button = (op, failed) => async (req, res) => {
     try {
-        const { guildId, feature } = req.params;
-        const spec = getSpec(feature);
-        const editor = spec?.list?.editor && LIST_EDITORS[spec.list.editor];
-        if (!editor?.create || spec.list.canAdd === false) return res.status(404).json({ error: 'Rows cannot be added here' });
-        const id = String(req.body?.id || '');
-        if (!/^\d{15,25}$/.test(id)) return res.status(400).json({ error: 'Pick a channel first' });
-
-        const problem = await editor.checkTarget(guildId, id);
-        if (problem) return res.status(400).json({ error: problem });
-        const result = await editor.create(guildId, id);
-        if (!result.ok) return res.status(400).json({ error: result.error });
-        const rows = await loadList(spec.list, guildId);
-        res.json({
-            success: true,
-            message: result.created ? 'Added' : 'Already set up — turned back on',
-            row: rows.find(r => String(r[spec.list.key]) === id) || null,
-        });
+        await pressButton(req, res, op || req.params.action, req.params.rowId ?? null);
     } catch (error) {
-        logger.error('[API FeatureConfig row POST] Error:', { error: error.message, feature: req.params.feature });
-        res.status(500).json({ error: 'Failed to add' });
+        logger.error(`[API FeatureConfig list ${op || req.params.action}] Error:`, { error: error.message, feature: req.params.feature });
+        res.status(500).json({ error: failed });
     }
-});
+};
+
+/** /api/guilds/:guildId/feature-config/:feature/rows: Add, Edit (Save), Remove, and the list's own buttons (Start, Stop ...). */
+router.post('/:feature/rows', button('add', 'Failed to add'));
+router.put('/:feature/rows/:rowId', button('edit', 'Failed to save'));
+router.delete('/:feature/rows/:rowId', button('remove', 'Failed to remove'));
+router.post('/:feature/rows/:rowId/:action', button(null, 'That did not work. Try again in a moment.'));
 
 /**
  * Coerce and validate one field. Returns `undefined` for a value that fails validation, which
@@ -359,6 +589,12 @@ function coerce(field, raw) {
         case 'checks':
             return coerceChecks(field, raw);
 
+        case 'numbers':
+            return heatValuesToStore(raw);
+
+        case 'steps':
+            return heatStepsToStore(raw);
+
         case 'days': {
             // Weekdays as full lowercase names in week order, stored as a JSON array.
             const days = parseDays(raw);
@@ -374,31 +610,25 @@ function coerce(field, raw) {
             if (raw === '' || raw === null || raw === undefined) return null;
             return isValidTimeZone(String(raw)) ? String(raw) : undefined;
 
+        case 'datetime': {
+            // A moment: the page turns what was typed in the viewer's own clock into ISO text. In milliseconds from here on.
+            if (raw === '' || raw === null || raw === undefined) return null;
+            const at = Date.parse(String(raw));
+            return Number.isFinite(at) ? at : undefined;
+        }
+
         case 'text':
         case 'multiline':
         case 'message':
             // The same limits the page sets as maxlength. 'message' is text the bot posts, so
             // Discord's 2000-character message limit unless the spec gives a lower maxLength.
             // `list: true`: "rock, pop" is saved as ["rock","pop"] (the column holds a JSON array).
-            if (field.list) return listToJson(raw);
+            if (field.list) return field.each === 'time' ? timesToJson(raw) : listToJson(raw);
             if (raw === null || raw === undefined) return null;
-            // `json: true`: the text must be JSON (an object or array) or empty. The runtime ignores anything else
-            // without a word, so refusing it here is the only way the admin finds out.
-            if (field.json && String(raw).trim() && !isJsonObjectText(String(raw))) return undefined;
             return String(raw).slice(0, field.maxLength || (field.type === 'message' ? 2000 : field.type === 'multiline' ? 4000 : 500));
 
         default:
             return undefined;
-    }
-}
-
-/** True when `text` parses as a JSON object or array (heat thresholds are stored in either form), not a plain value. */
-export function isJsonObjectText(text) {
-    try {
-        const v = JSON.parse(text);
-        return !!v && typeof v === 'object';
-    } catch {
-        return false;
     }
 }
 
@@ -410,6 +640,13 @@ export function isJsonObjectText(text) {
 export function listToJson(raw) {
     const parts = Array.isArray(raw) ? raw : String(raw ?? '').split(',');
     return JSON.stringify([...new Set(parts.map((s) => String(s).trim().slice(0, 100)).filter(Boolean))].slice(0, 50));
+}
+
+/** A `list` field with `each: 'time'`: "9:30, 14:00" as ["09:30","14:00"], or undefined when one of them is not a time (the runtime would skip it without a word). */
+export function timesToJson(raw) {
+    const parts = (Array.isArray(raw) ? raw : String(raw ?? '').split(/[\s,;]+/)).map((s) => String(s).trim()).filter(Boolean);
+    const times = parts.map((s) => normaliseTime(s)?.slice(0, 5));
+    return times.includes(undefined) ? undefined : JSON.stringify([...new Set(times)].sort().slice(0, 50));
 }
 
 /** A stored `list` value (JSON array text, an array, or older plain text) as the page shows it: "a, b". */
@@ -430,6 +667,11 @@ export function forPage(key, config) {
             out[f.key] = listForPage(config[f.key]);
             continue;
         }
+        if (f.type === 'steps' && f.key in config) {
+            if (out === config) out = { ...config };
+            out[f.key] = heatSteps(config[f.key]).reverse();   // both stored forms as one list, the lowest heat first
+            continue;
+        }
         if (f.type !== 'number' || !f.scale || config[f.key] === null || config[f.key] === undefined || config[f.key] === '') continue;
         const n = Number(config[f.key]);
         if (!Number.isFinite(n)) continue;
@@ -441,7 +683,7 @@ export function forPage(key, config) {
 
 /** The spec minus anything the browser has no business knowing (table and column names). */
 function publicSpec(key) {
-    const s = FEATURE_SPECS[key];
+    const s = getSpec(key);
     return {
         key,
         label: s.label,
@@ -452,6 +694,7 @@ function publicSpec(key) {
         commands: s.commands || [],
         category: s.category || null,
         note: s.note || null,
+        noteLink: s.noteLink || null,   // { href, text }: a page of this site, after the note
         // Off until switched on in the dashboard (cannabis, grow); a failed read counts as off.
         optIn: s.optIn === true,
         // Present only when nothing in the runtime reads this feature's table. The page turns
@@ -464,10 +707,11 @@ function publicSpec(key) {
         voices: s.fields.some(f => f.type === 'voice') ? getVoiceOptions() : undefined,
         hasList: !!s.list,
         listTitle: s.list?.title || null,
+        listEmpty: s.list?.empty || null,
         listLabels: s.list?.labels || null,
         // Per-column display: 'number', 'date' or a { value: label } map (otherwise a bare 1/0 shows as Yes/No).
         listFormat: s.list?.format || null,
-        // Rows that are edited in place (see LIST_EDITORS). Field keys double as the row's column names.
+        // Rows that are edited here (core/page-lists). Always open: field keys double as the row's column names.
         listKey: s.list?.editor ? s.list.key : null,
         listEdit: s.list?.editor ? s.list.edit : null,
         listAddLabel: s.list?.editor && s.list.canAdd !== false ? (s.list.addLabel || 'Add') : null,
@@ -475,6 +719,11 @@ function publicSpec(key) {
         listNoun: s.list?.editor ? (s.list.noun || ['channel', 'channels']) : null,
         listSaveLabel: s.list?.editor ? (s.list.saveLabel || 'Save channel') : null,
         listMeta: s.list?.editor ? (s.list.meta || null) : null,
+        // Folded: every row is a name, what to know about it and its buttons; a form opens for Edit and Add.
+        listFolded: s.list?.folded ? { desc: s.list.desc || null, actions: s.list.actions || [], remove: s.list.remove || null, addSave: s.list.addSave || null, empty: s.list.empty || null } : null,
+        listFirst: s.list?.first === true,   // before the settings: the list is what the page is for
+        // A second list that is only read, under the first (the hunters of all time under the hunt).
+        board: s.board ? { title: s.board.title, labels: s.board.labels, format: s.board.format || null } : null,
     };
 }
 
@@ -503,6 +752,8 @@ function describeCommands(paths, client) {
         try { json = cmd.data?.toJSON?.() || null; } catch { json = null; }
         out.key = base;
         out.description = json?.description || null;
+        // Not in Discord's menu (core/command-registration.js): it only works typed as a message.
+        if (rest.length ? !isSlashPath(base, rest.join(' '), cmd) : commandType(base, cmd, json) === 'text') out.typed = true;
         if (rest.length) {
             const opt = (json?.options || []).find((o) => o.name === rest[0] && (o.type === 1 || o.type === 2));
             if (!opt) return out;

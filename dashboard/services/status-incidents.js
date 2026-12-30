@@ -13,7 +13,12 @@
  *                          the last sample before a restart tells us when the bot actually went
  *                          down, so restart incidents get a measured downtime when it is available.
  *   music_health_events    down / still_down / up transitions per music check; a down..up pair is
- *                          one incident (an unpaired down is ongoing).
+ *                          one incident. The monitor forgets what was down when the bot restarts and then
+ *                          writes no 'up', so an unpaired down ends with the first sample that does not
+ *                          name it any more; only without one it is ongoing.
+ *
+ * A planned restart that took less than LONG_OUTAGE_SEC (every deploy) is no incident: it is counted on
+ * its own (summary.planned) and its seconds are in the downtime.
  *
  * The derivation functions are pure (unit-tested in tests/status-incidents.test.js);
  * loadIncidents() does the reading.
@@ -65,6 +70,13 @@ export function deriveBotIncidents(events) {
 
         if (type === 'crash' || type === 'stop') {
             closeCluster();
+            if (pendingDown) {
+                // One outage written down twice: a crash whose shutdown still ran, or a second stop. As two, the first never ended.
+                if (type === 'crash' && pendingDown.type !== 'crash') Object.assign(pendingDown, { type: 'crash', severity: 'critical', title: 'Bot crashed' });
+                if (!pendingDown.detail && ev.details) pendingDown.detail = String(ev.details).slice(0, 500);
+                prev = { type, t };
+                continue;
+            }
             const inc = {
                 id: `bot-${ev.id}`,
                 source: 'bot',
@@ -196,7 +208,11 @@ export function finalizeIncident(inc, nowSec, measured = null) {
     };
 }
 
-export function summarize(incidents, windowDays) {
+/** A planned restart that was over quickly. */
+export const isRoutine = (i) => i.type === 'maintenance' && !i.ongoing && (i.duration_seconds ?? 0) < LONG_OUTAGE_SEC;
+
+export function summarize(all, windowDays) {
+    const incidents = all.filter((i) => !isRoutine(i));
     const bySeverity = Object.fromEntries(SEVERITY_ORDER.map(s => [s, 0]));
     const bySource = {};
     let ongoing = 0;
@@ -205,11 +221,12 @@ export function summarize(incidents, windowDays) {
         bySeverity[i.severity] = (bySeverity[i.severity] || 0) + 1;
         bySource[i.source] = (bySource[i.source] || 0) + 1;
         if (i.ongoing) ongoing++;
-        if (i.source === 'bot' && i.downtime_measured && i.duration_seconds != null) botDowntime += i.duration_seconds;
     }
+    for (const i of all) if (i.source === 'bot' && i.downtime_measured && i.duration_seconds != null) botDowntime += i.duration_seconds;
     const windowSec = windowDays * 86400;
     return {
         total: incidents.length,
+        planned: all.length - incidents.length,
         ongoing,
         by_severity: bySeverity,
         by_source: bySource,
@@ -263,6 +280,21 @@ export async function loadIncidents(pool, { days = 30, limit = 20, processName =
         sources.music_health_events = false;
     }
 
+    for (const inc of musicIncidents.filter((i) => i.end == null).slice(0, 100)) {
+        try {
+            const [[ok]] = await pool.execute(
+                `SELECT UNIX_TIMESTAMP(MIN(ts)) AS t FROM music_health_samples
+                  WHERE ts > FROM_UNIXTIME(?) AND NOT FIND_IN_SET(?, COALESCE(down, ''))`,
+                [inc.start, inc.check_id]);
+            if (ok?.t != null) inc.end = Number(ok.t);
+        } catch (e) {
+            if (!missingTable(e)) throw e;
+            sources.heartbeat = false;
+            break;
+        }
+    }
+    musicIncidents = musicIncidents.filter((i) => (i.end ?? nowSec) >= sinceSec);
+
     // Newest first. Restart incidents get their downtime measured from the heartbeat (one indexed
     // MAX() per incident; bounded so a pathological restart storm cannot run thousands of queries).
     const all = [...botIncidents, ...musicIncidents].sort((a, b) => b.start - a.start);
@@ -297,7 +329,7 @@ export async function loadIncidents(pool, { days = 30, limit = 20, processName =
     }
 
     return {
-        incidents: finals.slice(0, max),
+        incidents: finals.filter((i) => !isRoutine(i)).slice(0, max),
         summary: summarize(finals, windowDays),
         window_days: windowDays,
         sources,

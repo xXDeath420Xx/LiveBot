@@ -9,8 +9,7 @@
 %>
 <%- include('_head', { pageTitle: 'Import', active: 'import' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
-  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot' };
+  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list' };
   const _pl = (typeof publicLookup !== 'undefined' && publicLookup) || { login: null, auto: false };
   const _sources = (s) => String(s || '').split(',').filter(Boolean).map((x) => _src[x] || x).join(' and ');
   const _total = (sum) => { let n = 0; for (const c of Object.values((sum && sum.counts) || {})) n += (c.created || 0); return n; };
@@ -18,7 +17,7 @@
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Import</h1>
-        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot, Streamer.bot, Nightbot, StreamElements or Moobot. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
+        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot, Streamer.bot, Nightbot, StreamElements or Moobot, or paste the commands of any other bot. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
     </div>
 </div>
 <%- include('_tabs', { active: 'import' }) %>
@@ -41,6 +40,25 @@
         <p class="cf-list-body">Once Twitch is connected, we look up the commands on your public Nightbot, StreamElements and Moobot pages. Nothing is saved until you click Import.</p>
     </div>
 <% } %>
+</section>
+
+<section class="cf-section" aria-labelledby="sbi-list-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbi-list-title">Paste a list of commands</h2>
+        <p class="cf-section-desc">For Streamlabs Cloudbot and every other bot that has no export. Write or paste one command per line: its name, an equals sign and its reply. Nothing is saved until you check the preview and press Import.</p></div></header>
+    <div class="cf-rows">
+        <form id="sbi-list-form" novalidate>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sbi-list">Commands, one per line</label>
+                    <p class="cf-row-desc">Such as <code>!discord = Join us at discord.gg/example</code>. The line <code>every 20 minutes = Drink some water</code> becomes a timer.</p>
+                    <p class="cf-row-desc">A table copied from a web page or a sheet works too, when its first line names the columns, such as Command and Message. Variables such as <code>$(user)</code>, <code>${user}</code> and <code>{touser.name}</code> are changed to CertiFried's own.</p></div>
+                <div class="cf-row-control"><textarea id="sbi-list" rows="6" spellcheck="false" autocomplete="off" placeholder="!discord = Join us at discord.gg/example&#10;!hug = {user.name} hugs {touser.name}"></textarea></div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" id="sbi-list-status" role="status" aria-live="polite"></span>
+                <button type="submit" class="btn btn-primary btn-sm">Read the list</button>
+            </div>
+        </form>
+    </div>
 </section>
 
 <section class="cf-section" aria-labelledby="sbi-switch-title">
@@ -71,7 +89,7 @@
             <summary>Nightbot</summary>
             <div class="cf-expand-body">
                 <p class="cf-list-body">Nightbot has no download button, and CertiFried never signs in to Nightbot for you. Nightbot's own API gives your commands, timers and regulars as JSON once you are signed in to Nightbot: save each answer as a <code>.json</code> file and upload them one after another (they are combined in one preview). The answers start with <code>{"_total"</code> and hold <code>"commands"</code>, <code>"timers"</code> or <code>"regulars"</code>.</p>
-                <p class="cf-list-body">Commands whose reply has only your name, the text typed after the command and your channel name become channel commands; the rest become automations. <code>$(count)</code> becomes a counter that starts at Nightbot's count. Regulars become the viewer group "regulars".</p>
+                <p class="cf-list-body">Commands whose reply has only your name, the text typed after the command and your channel name become channel commands; the rest become automations. <code>$(count)</code> becomes a counter that starts at Nightbot's count. Regulars become the viewer group "regulars", and commands for regulars are for that group.</p>
             </div>
         </details>
         <details class="cf-expand">
@@ -131,10 +149,15 @@
         <details class="cf-expand" id="sbi-group-as_is"><summary></summary><div class="cf-expand-body"><div class="cf-list"></div></div></details>
         <details class="cf-expand" id="sbi-group-changed"><summary></summary><div class="cf-expand-body"><div class="cf-list"></div></div></details>
         <details class="cf-expand" id="sbi-group-skipped"><summary></summary><div class="cf-expand-body"><div class="cf-list"></div></div></details>
+        <details class="cf-expand" id="sbi-byhand"><summary></summary><div class="cf-expand-body">
+            <p class="cf-list-body">CertiFried has these, but the import could not fill them in for you.</p>
+            <div class="cf-table-wrap"><table class="cf-table cf-table--stack"><caption class="sr-only">Parts to add by hand</caption>
+                <thead><tr><th scope="col">What you used</th><th scope="col">Used</th><th scope="col">What to do</th></tr></thead><tbody></tbody></table></div>
+        </div></details>
         <details class="cf-expand" id="sbi-gaps"><summary></summary><div class="cf-expand-body">
-            <p class="cf-list-body">Features you used that CertiFried does not have yet, how often, and the phase planned to add them.</p>
-            <div class="cf-table-wrap"><table class="cf-table cf-table--stack"><caption class="sr-only">Features CertiFried does not have yet</caption>
-                <thead><tr><th scope="col">Feature</th><th scope="col">Used</th><th scope="col">Planned</th></tr></thead><tbody></tbody></table></div>
+            <p class="cf-list-body">Things you used that CertiFried does not have, and what comes closest.</p>
+            <div class="cf-table-wrap"><table class="cf-table cf-table--stack"><caption class="sr-only">Things CertiFried does not have</caption>
+                <thead><tr><th scope="col">What you used</th><th scope="col">Used</th><th scope="col">What comes closest</th></tr></thead><tbody></tbody></table></div>
         </div></details>
         <details class="cf-expand" id="sbi-connect"><summary></summary><div class="cf-expand-body"><div class="cf-list"></div></div></details>
         <details class="cf-expand" id="sbi-media"><summary></summary><div class="cf-expand-body">
@@ -150,8 +173,16 @@
 
 <section class="cf-section" id="sbi-result" aria-labelledby="sbi-res-title" hidden>
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbi-res-title">Imported</h2>
-        <p class="cf-section-desc">Everything below is switched off. Turn automations on on the Automations tab, Twitch channel commands on the Commands tab, and Kick channel commands and timed messages on your Kick channel's page. Importing the same file again does not create anything twice.</p></div></header>
-    <div class="cf-rows"><div class="cf-list" id="sbi-results"></div></div>
+        <p class="cf-section-desc">Everything arrived switched off. Turn on <a href="/stream/bot/automations">automations</a>, <a href="/stream/bot/timers">timers</a> and <a href="/studio/web/commands#swo">channel commands</a> on their own pages, or all of it with the <a href="/stream/bot/import/switchover">switchover</a>. Importing the same file again does not create anything twice.</p></div></header>
+    <div class="cf-rows">
+        <div class="cf-row" id="sbi-undo" hidden>
+            <div class="cf-row-text"><p class="cf-row-label">Take it out again</p>
+                <p class="cf-row-desc">Removes what this import added and you have not turned on, used or changed. Counters, quotes, viewers and replies of ready-made commands stay. Importing the same file again brings everything back.</p></div>
+            <div class="cf-row-control"><div class="cf-inline"><button type="button" class="btn btn-danger btn-sm" id="sbi-remove">Remove what this import added</button></div></div>
+        </div>
+        <p class="cf-status-line" id="sbi-res-status" role="status" aria-live="polite"></p>
+        <div class="cf-list" id="sbi-results"></div>
+    </div>
 </section>
 
 <section class="cf-section" aria-labelledby="sbi-rw-title">
@@ -208,7 +239,7 @@
                     <% if (!w.channels.length) { %>
                     <p class="cf-list-body">To apply them on Kick, add your Kick channel to the channel bot first.</p>
                     <% } %>
-                    <% if (w.twitch) { %><p class="cf-list-meta"><span>Sent to Twitch blocked terms <time datetime="<%= w.twitch.at %>"><%= _when(w.twitch.at) %></time></span><span><%= w.twitch.added %> added, <%= w.twitch.skipped %> already there<%= w.twitch.failed ? ', ' + w.twitch.failed + ' not added' : '' %></span></p><% } %>
+                    <% if (w.twitch) { %><p class="cf-list-meta"><span>Sent to Twitch blocked terms <%- cfTime(w.twitch.at) %></span><span><%= w.twitch.added %> added, <%= w.twitch.skipped %> already there<%= w.twitch.failed ? ', ' + w.twitch.failed + ' not added' : '' %></span></p><% } %>
                     <% if (_tt.connected && !_tt.scopeOk) { %>
                     <p class="cf-list-body">To add them to Twitch blocked terms, <a href="/stream/bot/connections">re-approve the Stream bot grant on Connections</a> first.</p>
                     <% } %>
@@ -244,11 +275,13 @@
                 <div class="cf-list-main">
                     <p class="cf-list-title">From <%= _sources(h.sources) %></p>
                     <p class="cf-list-meta">
-                        <span><time datetime="<%= new Date(h.createdAt).toISOString() %>"><%= _when(h.createdAt) %></time></span>
+                        <span><%- cfTime(h.createdAt) %></span>
                         <span><%= _total(h.summary) %> created</span>
+                        <% if (h.summary && h.summary.removed) { %><span><%= h.summary.removed %> removed again</span><% } %>
                         <% if (h.fileNames) { %><span><%= h.fileNames %></span><% } %>
                     </p>
                 </div>
+                <div class="cf-list-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/import?open=<%= h.id %>#sbi-result" data-open-import="<%= h.id %>" aria-label="Open the import from <%= _sources(h.sources) %>, <%= cfTime.text(h.createdAt) %>">Open</a></div>
             </div>
             <% }) %>
         </div>

@@ -4,7 +4,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-lock"></i>
-                <span>Verification</span>
+                <h1><%= locals.pageTitle || 'Verification' %></h1>
             </div>
             <div class="page-section-subtitle">The gate new members pass before they see the server, and the prunes that clear out accounts that never take part.</div>
         </div>
@@ -28,7 +28,8 @@
         <div class="cf-rows">
             <div class="cf-row cf-row--stack">
                 <div class="vf-stats" id="vfStats"><div class="vf-muted">Loading...</div></div>
-                <div id="vfChart" class="vf-chart" aria-hidden="true"></div>
+                <div id="vfChart" class="vf-chart" aria-hidden="true" hidden></div>
+                <div id="cfk-vf-chart-empty" class="vf-muted" hidden>Nobody has verified, failed or been auto-pruned in the last 30 days. Each day with any of these gets a bar here.</div>
             </div>
         </div>
     </section>
@@ -48,6 +49,10 @@
         </header>
         <div class="cf-rows">
             <div id="vfNoConfig" class="cf-notice is-warn" hidden>Verification is not set up yet. Use the setup wizard below, or pick a verified role here and save.</div>
+            <div id="cfk-vf-not-posted" class="cf-notice is-warn" hidden>
+                <div class="cf-notice-body"><strong>Not posted yet.</strong> Verification is on, but there is no message for new members to verify with, so nothing happens when somebody joins. Pick the verification channel below, then post it.</div>
+                <button type="button" class="btn btn-primary btn-sm" id="cfk-vf-post-now">Post it</button>
+            </div>
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="vfEnabled">Verification on</label>
@@ -76,14 +81,14 @@
                     <label class="cf-row-label" for="vfVerified">Verified role</label>
                     <p class="cf-row-desc">Given when someone verifies.</p>
                 </div>
-                <div class="cf-row-control"><select id="vfVerified" class="form-select"></select></div>
+                <div class="cf-row-control"><select data-gives="everybody" id="vfVerified" class="form-select"></select></div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="vfUnverified">Unverified role</label>
                     <p class="cf-row-desc">Optional. Held from joining until they verify.</p>
                 </div>
-                <div class="cf-row-control"><select id="vfUnverified" class="form-select"></select></div>
+                <div class="cf-row-control"><select data-gives="everybody" id="vfUnverified" class="form-select"></select></div>
             </div>
 
             <div id="vfCaptchaBox">
@@ -195,7 +200,7 @@
                     <label class="cf-row-label" for="wzVerified">Verified role</label>
                 </div>
                 <div class="cf-row-control">
-                    <select id="wzVerified" class="form-select"></select>
+                    <select data-gives="everybody" id="wzVerified" class="form-select"></select>
                     <input id="wzVerifiedName" class="form-control" maxlength="100" value="Verified" placeholder="Name for the new role" aria-label="Name for the new verified role">
                 </div>
             </div>
@@ -204,7 +209,7 @@
                     <label class="cf-row-label" for="wzUnverified">Unverified role</label>
                 </div>
                 <div class="cf-row-control">
-                    <select id="wzUnverified" class="form-select"></select>
+                    <select data-gives="everybody" id="wzUnverified" class="form-select"></select>
                     <input id="wzUnverifiedName" class="form-control" maxlength="100" value="Unverified" placeholder="Name for the new role" aria-label="Name for the new unverified role">
                 </div>
             </div>
@@ -451,7 +456,7 @@
                 <div class="cf-row-control">
                     <div id="inExemptUsers" class="cf-chips"></div>
                     <div class="cf-inline">
-                        <input type="search" id="inExemptUserQuery" class="form-control vf-pick" placeholder="Name, @mention or user ID" autocomplete="off">
+                        <input type="search" id="inExemptUserQuery" class="form-control vf-pick" aria-label="Find a member to exempt" placeholder="Name, @mention or user ID" autocomplete="off">
                         <button type="button" class="btn btn-sm btn-secondary" id="inExemptUserSearch">Search</button>
                     </div>
                     <div id="inExemptUserResults" class="vf-search-results" style="margin-top:6px;"></div>
@@ -709,7 +714,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const icon = (cls) => el('i', { class: cls });
@@ -810,7 +815,10 @@
       const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
       list.push(days.get(d) || { day: d, passed: 0, failed: 0, pruned: 0 });
     }
-    const max = Math.max(1, ...list.map(d => d.passed + d.failed + d.pruned));
+    const most = Math.max(...list.map(d => d.passed + d.failed + d.pruned));
+    const max = Math.max(1, most);
+    $('vfChart').hidden = !most;
+    $('cfk-vf-chart-empty').hidden = !!most;
     $('vfChart').replaceChildren(...list.map(d => {
       const h = (n) => `${(n / max) * 100}%`;
       const col = el('div', { class: 'vf-day', title: `${d.day}: ${d.passed} verified, ${d.failed} failed, ${d.pruned} auto-pruned` });
@@ -827,7 +835,10 @@
     $('vfNoConfig').hidden = has;
     const on = $('vfOnBadge');
     on.textContent = state.describe;
-    on.className = 'cf-pill vf-badge' + (c.enabled ? ' is-ok' : '');
+    const unposted = !!c.enabled && !c.messageId;
+    on.className = 'cf-pill vf-badge' + (unposted ? ' is-warn' : c.enabled ? ' is-ok' : '');
+    $('cfk-vf-not-posted').hidden = !unposted;
+    $('vfPanel').textContent = c.messageId ? 'Post the panel again' : 'Post the panel';
     $('vfEnabled').checked = !!c.enabled;
     $('vfEnabled').dispatchEvent(new Event('change'));   // the header switch (cf-pagehead.js) follows it
     $('vfMode').value = c.mode || 'button';
@@ -852,7 +863,7 @@
     if (state.roles && state.roles.verified && state.roles.verified.deleted) warn.push('The saved verified role was deleted — pick another.');
     $('vfPermWarn').hidden = !warn.length;
     $('vfPermWarn').textContent = warn.join(' ');
-    for (const id of ['vfSave', 'vfPanel']) $(id).disabled = !can();
+    for (const id of ['vfSave', 'vfPanel', 'cfk-vf-post-now']) $(id).disabled = !can();
   }
   function syncCaptchaBox() { $('vfCaptchaBox').style.opacity = $('vfMode').value === 'captcha' ? '1' : '.55'; }
 
@@ -880,7 +891,7 @@
       w.failures && w.failures.length ? `Could not change: ${w.failures.map(f => '#' + f.name).join(', ')}` : null,
     ].filter(Boolean);
     $('wzRecord').replaceChildren(...lines.map(l => el('div', { text: l })),
-      w.channels.length ? el('details', {}, el('summary', { text: 'Channels changed' }), el('div', { class: 'vf-muted', text: w.channels.map(n => '#' + n).join(', ') })) : null);
+      w.channels.length ? el('details', {}, el('summary', { text: 'Channels changed' }), el('div', { class: 'vf-muted', text: w.channels.map(n => '#' + n).join(', ') })) : '');
     $('wzUndo').disabled = !can() || w.status === 'undone' || !state.actor.perms.roles || !state.actor.perms.channels;
   }
 
@@ -1035,16 +1046,16 @@
       $('prQueueCount').textContent = String(q.prune.length);
       $('prQueue').replaceChildren(...(q.prune.length ? q.prune.map(r => el('div', { class: 'vf-item' }, ...userCell(r.user),
         el('span', { class: 'vf-muted', text: `joined ${when(r.joinedAt)} · removed ${rel(r.deadline)}` }),
-        can() ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onclick: () => {
-          if (!confirm(`Take ${r.user.displayName || r.userId} off the auto-prune queue? They will not be removed.`)) return;
+        can() ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onclick: async () => {
+          if (!await CFDialog.ask(`Take ${r.user.displayName || r.userId} off the auto-prune queue?`, 'Take them off', 'They are not removed then.')) return;
           act(() => req(api(`/prune/queue/${r.userId}`), { method: 'DELETE' }), 'Taken off the queue.');
         } }, 'Remove from queue') : null))
         : [el('div', { class: 'vf-muted', text: state.prune.enabled ? 'Nobody is waiting.' : 'Auto-prune is off.' })]));
       $('vfClockCount').textContent = String(q.verify.length);
       $('vfClock').replaceChildren(...(q.verify.length ? q.verify.map(r => el('div', { class: 'vf-item' }, ...userCell(r.user),
         el('span', { class: 'vf-muted', text: `${r.attempts} wrong · deadline ${rel(r.deadline)}` }),
-        can() ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onclick: () => {
-          if (!confirm(`Stop the clock for ${r.user.displayName || r.userId}? Nothing will happen to them at the deadline.`)) return;
+        can() ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onclick: async () => {
+          if (!await CFDialog.ask(`Stop the clock for ${r.user.displayName || r.userId}?`, 'Stop the clock', { text: 'Nothing happens to them at the deadline.', keep: 'Let it run' })) return;
           act(() => req(api(`/queue/verify/${r.userId}`), { method: 'DELETE' }), 'Clock stopped.');
         } }, 'Stop the clock') : null))
         : [el('div', { class: 'vf-muted', text: 'Nobody is on the clock.' })]));
@@ -1076,14 +1087,14 @@
     if (p.edits.length) {
       out.push(el('div', { class: 'vf-scroll' }, el('table', { class: 'vf-table' },
         el('thead', {}, el('tr', {}, el('th', { text: 'Channel' }), el('th', { text: 'For' }), el('th', { text: 'Change' }))),
-        el('tbody', {}, ...p.edits.map(e => el('tr', {}, el('td', { text: '#' + e.name }), el('td', { text: e.target }),
+        el('tbody', {}, ...p.edits.map(e => el('tr', {}, el('td', { text: e.type === 4 ? `${e.name} (category)` : '#' + e.name }), el('td', { text: e.target }),
           el('td', { class: e.change === 'hide' ? 'vf-bad' : 'vf-ok', text: (e.change === 'hide' ? 'cannot see' : 'can see') + (e.reason === 'gate' ? ' (verification channel)' : '') })))))));
     }
     if (p.skipped.length) {
       out.push(el('details', {}, el('summary', { text: `${p.skipped.length} channel(s) left alone` }),
         el('div', { class: 'vf-muted', text: p.skipped.map(s => `#${s.name} (${why[s.why] || s.why})`).join(', ') })));
     }
-    $('wzPreviewOut').replaceChildren(...out);
+    $('wzPreviewOut').replaceChildren(...out.filter(Boolean));
   }
   function pollProgress() {
     clearTimeout(pollTimer);
@@ -1101,7 +1112,7 @@
         : [el('div', { class: 'vf-ok', text: `Done: ${r.locked || 0} channel(s) hidden.` }), r.granted ? el('div', { text: `Verified role given to ${r.granted.count} of ${r.granted.of} member(s).` }) : null];
       if (r.failures && r.failures.length) lines.push(el('div', { class: 'vf-warn', text: `Could not change: ${r.failures.map(f => f.name).join(', ')}` }));
       for (const w of job.warnings || []) lines.push(el('div', { class: 'vf-warn', text: w }));
-      $('wzResult').replaceChildren(...lines);
+      $('wzResult').replaceChildren(...lines.filter(Boolean));
       load();
     }).catch(err => showError(err.message));
   }
@@ -1124,7 +1135,7 @@
 
   // ── events ─────────────────────────────────────────────────────────────────
   $('vfMode').addEventListener('change', syncCaptchaBox);
-  $('vfSave').addEventListener('click', () => {
+  $('vfSave').addEventListener('click', async () => {
     const body = {
       enabled: $('vfEnabled').checked, mode: $('vfMode').value,
       attempts: Number($('vfAttempts').value), windowMinutes: Number($('vfWindow').value),
@@ -1137,12 +1148,13 @@
     if (body.mode === 'captcha' && body.failAction !== 'none' && (c.mode !== 'captcha' || c.failAction !== body.failAction)) {
       const limit = body.windowMinutes ? ` or do not finish within ${fmtMin(body.windowMinutes)} of joining` : '';
       const verb = { timeout: 'timed out', kick: 'kicked', ban: 'banned' }[body.failAction];
-      if (!confirm(`Members who get ${body.attempts} codes wrong${limit} will be ${verb}. Continue?`)) return;
+      if (!await CFDialog.ask('Act on members who fail the check?', 'Save it', { text: `Members who get ${body.attempts} codes wrong${limit} are ${verb}.`, danger: true })) return;
     }
     act(() => post('/settings', body), (o) => `Saved. Verification: ${o.describe}.` + (c.messageId && c.mode !== body.mode ? ' Post the panel again so its wording matches.' : ''));
   });
-  $('vfPanel').addEventListener('click', () => {
+  for (const id of ['vfPanel', 'cfk-vf-post-now']) $(id).addEventListener('click', () => {
     const channelId = $('vfChannel').value || null;
+    if (!channelId) { showError('Pick the verification channel first.'); $('vfChannel').focus(); return; }
     act(() => post('/panel', { channelId }), (o) => `Panel posted: ${o.url}`);
   });
   for (const id of ['wzChannel', 'wzVerified', 'wzUnverified']) $(id).addEventListener('change', () => { syncWizardNames(); $('wzApply').disabled = true; });
@@ -1160,7 +1172,7 @@
   });
   $('wzApply').addEventListener('click', async () => {
     if (!lastPreviewBody) return;
-    if (!confirm('Apply this setup now? Every permission change is recorded and can be undone.')) return;
+    if (!await CFDialog.ask('Apply this setup now?', 'Apply it', 'Every permission change is recorded and can be undone.')) return;
     $('wzApply').disabled = true;
     $('wzResult').replaceChildren();
     const out = await act(() => post('/wizard/apply', { ...lastPreviewBody, confirm: true }), 'Setup started.', false);
@@ -1168,7 +1180,7 @@
   });
   $('wzUndo').addEventListener('click', async () => {
     const del = $('wzDeleteCreated').checked;
-    if (!confirm(`Revert every recorded permission change${del ? ' AND delete the channel and roles the wizard created' : ''}?`)) return;
+    if (!await CFDialog.ask('Undo every recorded permission change?', del ? 'Undo and delete' : 'Undo them', { text: del ? 'The channel and the roles the wizard created are deleted too.' : '', danger: del })) return;
     $('wzResult').replaceChildren();
     const out = await act(() => post('/wizard/undo', { deleteCreated: del, confirm: true }), 'Undo started.', false);
     if (out) pollProgress();
@@ -1227,15 +1239,15 @@
     if (nav) nav.click();
     else window.location.hash = '#protection-settings';
   });
-  $('inSave').addEventListener('click', () => {
+  $('inSave').addEventListener('click', async () => {
     const body = inactivityBody();
     const c = state.inactivity;
     const kicksNow = (body.neverEnabled && body.neverAction === 'kick') || (body.quietEnabled && body.quietAction === 'kick');
     if (kicksNow && !c.kicks) {
       const rules = [body.neverEnabled && body.neverAction === 'kick' ? `no activity within ${body.neverDays} days of joining` : null,
         body.quietEnabled && body.quietAction === 'kick' ? `no activity for ${body.quietDays} days` : null].filter(Boolean).join(' or ');
-      const warn = body.warnDays ? `They are warned by DM ${body.warnDays} day(s) first.` : 'There is NO warning DM.';
-      if (!confirm(`Kick members with ${rules}? ${warn} Up to ${body.maxPerSweep} per sweep and ${body.dailyCap} per day. Preview first if you have not.`)) return;
+      const warn = body.warnDays ? `They are warned by DM ${body.warnDays === 1 ? 'a day' : `${body.warnDays} days`} before.` : 'They are not warned first.';
+      if (!await CFDialog.ask(`Kick members with ${rules}?`, 'Save it', { text: `${warn} Up to ${body.maxPerSweep} at a time and ${body.dailyCap} a day. Look at the preview first if you have not.`, danger: true })) return;
     }
     act(() => post('/inactivity', body), 'Inactivity prune saved.');
   });
@@ -1246,9 +1258,9 @@
   $('inNext').addEventListener('click', () => loadInactivityPreview({ page: inPreviewState.page + 1 }));
   $('inRun').addEventListener('click', async () => {
     const c = state.inactivity;
-    if (!confirm(c.kicks
-      ? `Run the inactivity prune now? Members who are due will be warned or kicked (up to ${c.maxPerSweep} kicks, ${Math.max(0, c.dailyCap - c.kickedToday)} left today).`
-      : 'Run the inactivity prune now? It is log only: nobody is removed.')) return;
+    if (!await CFDialog.ask('Run the inactivity prune now?', 'Run it', { text: c.kicks
+      ? `Members who are due are warned or kicked (up to ${c.maxPerSweep} kicks, ${Math.max(0, c.dailyCap - c.kickedToday)} left today).`
+      : 'It is log only: nobody is removed.', danger: !!c.kicks })) return;
     const out = await act(() => post('/inactivity/run', { confirm: true }), 'Sweep started — the results appear here in a moment.', false);
     if (out) setTimeout(() => { load(); }, 8000);
   });
@@ -1259,11 +1271,11 @@
     bypass.push(id);
     renderBypass();
   });
-  $('prSave').addEventListener('click', () => {
+  $('prSave').addEventListener('click', async () => {
     const body = { enabled: $('prEnabled').checked, minutes: Number($('prMinutes').value), action: $('prAction').value, dm: $('prDm').checked, bypassRoleIds: bypass };
     if (body.enabled && !state.prune.enabled && body.action === 'kick'
-      && !confirm(`Switch auto-prune on? Anyone who joins from now on and has no real role after ${fmtMin(body.minutes)} will be kicked.`)) return;
-    if (!body.enabled && state.prune.enabled && !confirm('Switch auto-prune off? The queue is cleared.')) return;
+      && !await CFDialog.ask('Switch auto-prune on?', 'Switch it on', { text: `Anyone who joins from now on and has no real role after ${fmtMin(body.minutes)} is kicked.`, danger: true })) return;
+    if (!body.enabled && state.prune.enabled && !await CFDialog.ask('Switch auto-prune off?', 'Switch it off', 'The queue is cleared.')) return;
     act(() => post('/prune', body), (o) => `Auto-prune saved.${o.cleared ? ` ${o.cleared} member(s) cleared from the queue.` : ''}`);
   });
 

@@ -6,12 +6,21 @@ import configCache from '../../../utils/configCache.js';
 import { normaliseMode, normaliseThreshold, DEFAULT_THRESHOLD } from '../../../core/global-ban-confidence.js';
 import { logFeatureEvent, userLabel } from '../../../core/feature-log.js';
 import { liveConfigAccess } from '../../../core/protection-exempt.js';
+import { actorIn, refuseAction } from '../../../core/staff-rights.js';
+import { ENTRY_COLUMNS, entryForServer, evidenceTexts, withoutServer } from '../../../core/global-ban-privacy.js';
+import { appealsFor, reportPerson } from '../../../core/global-ban-reports.js';
+import { resolvePeople } from '../../../core/user-resolve.js';
+import { MAX_RESOLVE } from '../../../core/user-display.js';
 
 /*
  * Global Ban page API. Since migration 329: the server's mode (protect | alert | feed) and confidence
  * threshold, a privacy-safe network check for one user (/check/:userId — the same as `/globalban check`)
  * and network stats (/network — the same as `/globalban stats`). Config saves are partial: a field the
  * request leaves out keeps its value (the page used to wipe the exempt roles on every save).
+ *
+ * Reports and appeals are the ones of `/globalban report`, `vote` and `appeals` (core/global-ban-reports.js). Never the reporter's id or
+ * name, or the server that reported: the page promises that both stay private, so whatever shows an entry, a report or an appeal goes
+ * through core/global-ban-privacy.js.
  */
 const router = express.Router();
 const SNOWFLAKE = /^\d{15,25}$/;
@@ -123,10 +132,6 @@ router.get('/:guildId/global-ban/entries', ensureAuth, ensureGuildPerms, async (
         const { page = 1, limit = 25, severity, category, search } = req.query;
         const offset = (parseInt(page) - 1) * parseInt(limit);
 
-        // Never the reporter's id or name, or the server that reported: the page promises other servers never
-        // see who reported someone (the reporting moderator and server stay private).
-        const COLUMNS = 'id, user_id, username, severity, category, reason, evidence, source, ban_count, verified, active, '
-            + 'appealed, appeal_approved, created_at, updated_at, expires_at, confidence, signal_guilds';
         let query = 'SELECT * FROM global_ban_entries WHERE active = 1';
         const params = [];
 
@@ -147,14 +152,14 @@ router.get('/:guildId/global-ban/entries', ensureAuth, ensureGuildPerms, async (
         const countQuery = query.replace('SELECT *', 'SELECT COUNT(*) as total');
         const [countResult] = await pool.execute(countQuery, params);
 
-        query = query.replace('SELECT *', `SELECT ${COLUMNS}`) + ' ORDER BY created_at DESC LIMIT ? OFFSET ?';
+        query = query.replace('SELECT *', `SELECT ${ENTRY_COLUMNS}`) + ' ORDER BY created_at DESC LIMIT ? OFFSET ?';
         params.push(parseInt(limit), offset);
 
         const [entries] = await pool.execute(query, params);
 
         res.json({
             success: true,
-            entries,
+            entries: entries.map(entryForServer),
             pagination: {
                 page: parseInt(page),
                 limit: parseInt(limit),
@@ -178,7 +183,7 @@ router.get('/:guildId/global-ban/action-log', ensureAuth, ensureGuildPerms, asyn
         const offset = (parseInt(page) - 1) * parseInt(limit);
 
         const [logs] = await pool.execute(
-            `SELECT * FROM global_ban_action_log
+            `SELECT id, user_id, action, details, created_at FROM global_ban_action_log
              WHERE guild_id = ?
              ORDER BY created_at DESC LIMIT ? OFFSET ?`,
             [req.guildId, parseInt(limit), offset]
@@ -254,7 +259,7 @@ router.get('/:guildId/global-ban/lookup/:userId', ensureAuth, ensureGuildPerms, 
         const { userId } = req.params;
 
         const [entries] = await pool.execute(
-            'SELECT * FROM global_ban_entries WHERE user_id = ? ORDER BY created_at DESC',
+            `SELECT ${req.isSuperAdmin ? '*' : ENTRY_COLUMNS} FROM global_ban_entries WHERE user_id = ? ORDER BY created_at DESC`,
             [userId]
         );
         const [reports] = await pool.execute(
@@ -274,7 +279,7 @@ router.get('/:guildId/global-ban/lookup/:userId', ensureAuth, ensureGuildPerms, 
         }));
         res.json({
             success: true,
-            record: { entries, reports: safeReports, aggregateData }
+            record: { entries: req.isSuperAdmin ? entries : entries.map(entryForServer), reports: safeReports, aggregateData }
         });
     } catch (error) {
         logger.error('[API GlobalBan Lookup GET] Error:', error);
@@ -319,6 +324,127 @@ router.get('/:guildId/global-ban/network', ensureAuth, ensureGuildPerms, async (
     } catch (error) {
         logger.error('[API GlobalBan Network GET] Error:', error);
         res.status(500).json({ error: 'Failed to fetch network stats' });
+    }
+});
+
+/** Why this person may not see open reports and vote on them here, or null: the right `/globalban vote` asks for, read live. */
+async function refuseVote(req) {
+    if (!req.guildObject) return 'The bot is not in this server right now.';
+    return refuseAction(await actorIn(req.guildObject, req.user.id), 'mute');
+}
+
+/**
+ * GET /:guildId/global-ban/reports
+ * Reports nobody has decided yet, for people who may vote; anybody else gets the number only. Anyone signed in can file a report, so
+ * reason and evidence are a stranger's words. Who reported and from which server is never sent, and nobody sees a report about themselves.
+ */
+router.get('/:guildId/global-ban/reports', ensureAuth, ensureGuildPerms, async (req, res) => {
+    try {
+        const why = await refuseVote(req);
+        if (why) {
+            const [[count]] = await pool.execute("SELECT COUNT(*) AS open FROM global_ban_reports WHERE status = 'pending'");
+            return res.json({ success: true, canVote: false, why, open: Number(count?.open || 0), reports: [] });
+        }
+        const me = String(req.user.id);
+        const [rows] = await pool.execute(
+            `SELECT r.id, r.target_user_id, r.category, r.severity, r.evidence, r.reason, r.votes_approve, r.votes_deny, r.votes_required, r.created_at,
+                    r.reporter_id = ? AS own, v.vote AS my_vote
+             FROM global_ban_reports r LEFT JOIN global_ban_votes v ON v.report_id = r.id AND v.voter_id = ?
+             WHERE r.status = 'pending' AND r.target_user_id <> ? ORDER BY r.id LIMIT 100`, [me, me, me]);
+        res.json({
+            success: true, canVote: true, open: rows.length,
+            reports: rows.map((r) => ({
+                id: r.id, user_id: r.target_user_id, category: r.category, severity: r.severity, created_at: r.created_at,
+                reason: withoutServer(r.reason), evidence: evidenceTexts(r.evidence),
+                approve: Number(r.votes_approve || 0), deny: Number(r.votes_deny || 0), needed: Number(r.votes_required || 3),
+                own: !!Number(r.own), my_vote: r.my_vote || null,
+            })),
+        });
+    } catch (error) {
+        logger.error('[API GlobalBan Reports GET] Error:', error);
+        res.status(500).json({ error: 'Failed to load the open reports' });
+    }
+});
+
+/**
+ * POST /:guildId/global-ban/reports { user, category, severity, reason, evidence }
+ * Put somebody before the moderators of every server that uses the list. Who may do that: core/global-ban-reports.js reportPerson.
+ */
+router.post('/:guildId/global-ban/reports', ensureAuth, ensureGuildPerms, async (req, res) => {
+    try {
+        const guild = req.guildObject;
+        const manager = managerFor(req);
+        if (!guild || !manager) return res.status(503).json({ error: 'The global ban system is not running on this bot.' });
+        const b = req.body || {};
+        const r = await reportPerson({ guild, manager, actor: await actorIn(guild, req.user.id), userId: b.user, category: b.category, severity: b.severity, reason: b.reason, evidence: b.evidence });
+        if (!r.ok) return res.status(400).json({ error: r.text });
+        const name = r.user.globalName || r.user.username;
+        res.locals.changeSummary = `Reported ${name} to the shared ban list (report ${r.id})`;   // this server's own history, nobody else's
+        res.json({ success: true, message: `${name} is reported (report ${r.id}). Three approvals from at least two servers put them on the list.` });
+    } catch (error) {
+        logger.error('[API GlobalBan Report POST] Error:', error);
+        res.status(500).json({ error: 'The report could not be saved. Try again in a moment.' });
+    }
+});
+
+/**
+ * GET /:guildId/global-ban/appeals
+ * Open appeals of people who have to do with this server, for people who may accept them; anybody else gets no texts.
+ */
+router.get('/:guildId/global-ban/appeals', ensureAuth, ensureGuildPerms, async (req, res) => {
+    try {
+        const why = await refuseVote(req);
+        if (why) return res.json({ success: true, canAccept: false, why, appeals: [] });
+        const guild = req.guildObject;
+        const appeals = await appealsFor(guild);
+        const { users } = appeals.length ? await resolvePeople(guild, guild.client, [...new Set(appeals.map((a) => a.userId))].slice(0, MAX_RESOLVE)) : { users: {} };
+        res.json({ success: true, canAccept: true, why: null, appeals: appeals.map(({ userId, ...a }) => ({ ...a, user: users[userId] ?? { id: userId } })) });
+    } catch (error) {
+        logger.error('[API GlobalBan Appeals GET] Error:', error);
+        res.status(500).json({ error: 'Failed to load the appeals' });
+    }
+});
+
+/**
+ * POST /:guildId/global-ban/appeals/:appealId/accept { note }
+ * For this server only, whoever asks. The process that runs the server's bot asks Discord for the rights (acceptAppealHere).
+ */
+router.post('/:guildId/global-ban/appeals/:appealId/accept', ensureAuth, ensureGuildPerms, async (req, res) => {
+    const appealId = Number(req.params.appealId);
+    if (!Number.isSafeInteger(appealId) || appealId < 1) return res.status(400).json({ error: 'Choose an appeal.' });
+    try {
+        const manager = managerFor(req);
+        if (!manager) return res.status(503).json({ error: 'The global ban system is not running on this bot.' });
+        const r = await manager.acceptAppealHere(String(req.user.id), appealId, String(req.guildId), String(req.body?.note ?? '').trim() || null);
+        if (!r?.success) return res.status(400).json({ error: r?.message || 'The appeal could not be accepted. Try again in a moment.' });
+        res.locals.changeSummary = `Accepted global ban appeal ${appealId} for this server`;
+        res.json({ success: true, message: `Accepted for this server.${r.unbanned ? ' Their ban here is lifted.' : r.stillBanned ? ' Their ban here could not be lifted: give the bot the Ban Members permission, or unban them in Discord.' : ''}` });
+    } catch (error) {
+        logger.error('[API GlobalBan Appeal POST] Error:', error);
+        res.status(500).json({ error: 'The appeal could not be accepted. Try again in a moment.' });
+    }
+});
+
+/**
+ * POST /:guildId/global-ban/reports/:reportId/vote { vote: 'approve' | 'deny' }
+ * One vote per person, for this server (core/global-ban-manager.js voteOnReport, as `/globalban vote`).
+ */
+router.post('/:guildId/global-ban/reports/:reportId/vote', ensureAuth, ensureGuildPerms, async (req, res) => {
+    const reportId = Number(req.params.reportId);
+    const vote = req.body?.vote;
+    if (!Number.isSafeInteger(reportId) || reportId < 1 || !['approve', 'deny'].includes(vote)) return res.status(400).json({ error: 'Choose a report and a vote.' });
+    try {
+        const why = await refuseVote(req);
+        if (why) return res.status(403).json({ error: why });
+        const manager = managerFor(req);
+        if (!manager) return res.status(503).json({ error: 'The global ban system is not running on this bot.' });
+        const result = await manager.voteOnReport(reportId, String(req.user.id), String(req.guildId), vote);
+        if (!result?.success) return res.status(400).json({ error: result?.message || 'Your vote could not be saved.' });
+        logger.info(`[API GlobalBan Vote] Report #${reportId}: ${vote} from ${req.guildId}`);
+        res.json({ success: true, message: result.message, listed: !!result.promoted });
+    } catch (error) {
+        logger.error('[API GlobalBan Vote POST] Error:', error);
+        res.status(500).json({ error: 'Your vote could not be saved. Try again in a moment.' });
     }
 });
 

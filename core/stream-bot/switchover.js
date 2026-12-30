@@ -100,6 +100,7 @@ export function attentionFor(a, ctx = {}) {
         if (s.type === 'overlay.media' && p.media && !tmpl(p.media) && ctx.mediaNames && !ctx.mediaNames.has(String(p.media).toLowerCase()) && !named.has(String(p.media).toLowerCase())) why.push(`It shows "${clip(p.media, 60)}", which is not in your overlay media.`);
         if (s.type === 'sound.play' && p.sound && !/^https?:|[\\/]|\.[a-z0-9]{2,4}$/i.test(String(p.sound)) && !tmpl(p.sound) && ctx.soundNames && !ctx.soundNames.has(String(p.sound).toLowerCase())) why.push(`It plays the sound "${clip(p.sound, 60)}", which is not in your Sounds.`);
         if (s.type === 'obs.stream' && ['stop', 'toggle'].includes(String(p.state || 'toggle'))) why.push(p.state === 'stop' ? 'It stops your stream.' : 'It starts or stops your stream (toggle).');
+        if (s.type === 'obs.raw') why.push(`It sends a raw request to OBS (${clip(p.request, 60)}); look at what it does first.`);
         if (s.type === 'stream.say' && ctx.grantScopes && !ctx.grantScopes.has('user:write:chat')) why.push('It sends chat as you: re-approve Twitch on Connections first ("Send chat messages as you").');
         if (o.known) {
             if (['obs.scene', 'obs.preview'].includes(s.type) && p.scene && !tmpl(p.scene) && !o.scenes.has(p.scene)) why.push(`OBS has no scene called "${clip(p.scene, 60)}".`);

@@ -65,7 +65,7 @@ export const defaultHandlers = makeDefaultHandlers({
     async listCommands(channelRowId, prefix) {
         const { getAvailableCommands } = await import('../command-registry.js');
         const list = await getAvailableCommands(channelRowId);
-        return list.filter((c) => !c.modOnly).map((c) => `${prefix}${c.key}`).sort();
+        return list.filter((c) => !c.modOnly && !c.broadcasterOnly).map((c) => `${prefix}${c.key}`).sort();
     },
     async pageUrl(platform, channelId) { return pageUrlFor((await sbOf()).store, platform, channelId, BASE); },
     // Wave G fun defaults pack (!vanish, !winner, !emotes).

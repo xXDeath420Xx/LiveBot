@@ -3,7 +3,6 @@ import * as twitchApi from '../utils/platforms/twitch.js';
 import * as kickApi from '../utils/platforms/kick.js';
 import * as youtubeApi from '../utils/platforms/youtube.js';
 import * as tiktokApi from '../utils/platforms/tiktok.js';
-import * as rumbleApi from '../utils/platforms/rumble.js';
 import logger from '../utils/logger.js';
 import { updateAnnouncement, deleteAnnouncement, editAnnouncementStreamEnded } from '../utils/announcer.js';
 import { getEndedStreamVod } from './stream-end-vod.js';
@@ -11,14 +10,20 @@ import { reportRoleAssignmentFailure } from './role-hierarchy-notifier.js';
 import platformCache from '../utils/platformCache.js';
 import { resolveRoutedChannel } from './live-channel-routing.js';
 import { resolveStyle as resolveRenderStyle } from './stream-render-style.js';
-import { recordObservation, closeStaleSessions } from './stream-session-recorder.js';
-import { recordLiveRoleGrant, forgetLiveRoleGrant, cleanupLeftoverLiveRoles } from './live-role-grants.js';
+import { recordObservation, closeStaleSessions, broadcastOpen, broadcastPeak } from './stream-session-recorder.js';
+import { recordLiveRoleGrant, forgetLiveRoleGrant, takeBackLiveRole, cleanupLeftoverLiveRoles } from './live-role-grants.js';
 import { attachGoLiveFilters, goLivePasses } from './stream-alert-filters.js';
 import { dropBlockedSubscriptions, blockedLiveRows } from './streamer-blocklist.js';
 import { loadAutoTrackPings, applyAutoTrackPings } from './auto-track-ping.js';
 import { subscriptionsByOwner, onlyGuilds } from './feeds/fanout.js';
-import { recordGoLive, noteLiveDetected, liveDetection, goLivePosted, isLateRepost, goLiveCatchUp, COOLDOWN_NOTE, CATCHUP_NOTE } from './feeds/latency-ledger.js';
+import { recordGoLive, noteLiveDetected, liveDetection, goLivePosted, isLateRepost, goLiveCatchUp, toMs, COOLDOWN_NOTE, CATCHUP_NOTE } from './feeds/latency-ledger.js';
 import { createReannounceCooldowns, RESTART_BYPASS_WINDOW_MS } from './feeds/reannounce-cooldown.js';
+import { linkedUserSql, adoptOldLinks, refreshSignIns } from './streamer-links.js';
+import { isForeignChannel } from './feed-target.js';
+import { channelIn } from '../utils/guild-channel.js';
+import { channelUrl } from '../utils/channel-url.js';
+import { isTestPost } from './post-previews/test-mark.js';
+import { PAUSED_PLATFORMS } from './paused-platforms.js';
 
 
 // Platform backoff tracking for rate limit handling
@@ -106,6 +111,8 @@ const liveAnnouncements = new Map();
 // A NEW broadcast (different started_at) after the offline cleanup removed the post is posted at once, the first
 // time; further flaps wait out the cooldown (core/feeds/reannounce-cooldown.js, GoLiveSlow 2026-11-23).
 const reAnnounceCooldowns = createReannounceCooldowns(); // key: announcementKey
+// Servers whose saved channel belongs to another server: logged once each.
+const foreignChannelLogged = new Set();
 // Streams already announced once in a channel whose post went missing: logged once each (see isLateRepost).
 const lateRepostLogged = new Set();
 // Broadcasts a subscription's category / title filter held back (announcementKey -> { startedAt, since }). When the
@@ -122,6 +129,14 @@ const FILTER_HOLD_MIN_MS = 2 * 60_000;
 // Twitch/Kick APIs can flicker "offline" for 5+ minutes during hiccups.
 // 6 checks × 1-min cron = 6 minutes before we believe a stream is truly offline.
 const OFFLINE_GRACE_PERIOD = 6;
+
+// A post that is up is redrawn this often: title, game, preview, viewers, peak and time live. One job for all posts (LIVE-33,
+// 2026-12-29): two others used to edit the same ones, and the line with the viewers was missing on posts in the streamer's name.
+const POST_REFRESH_MS = 5 * 60_000;
+
+// Live roles wait like the posts: taken after OFFLINE_GRACE_PERIOD offline answers in a row, counted once per check of
+// everybody ("guild:member:role" -> count). One failed answer used to take a role from somebody who was live (LIVE-6).
+const offlineForRole = new Map();
 
 // Age-based failsafe for announcements that got stuck (cleanup failed, bot crashed, etc.)
 // Only applies to announcements that have accumulated offline checks — NOT live streams.
@@ -140,7 +155,6 @@ const platformModules = {
     kick: kickApi,
     youtube: youtubeApi,
     tiktok: tiktokApi,
-    rumble: rumbleApi,
 };
 
 // Tracks platforms we've already warned about as unsupported. Without this,
@@ -156,6 +170,9 @@ async function loadAnnouncementsFromDatabase() {
         const [rows] = await connection.query('SELECT * FROM live_announcements');
 
         for (const row of rows) {
+            // Reserved by a run that stopped before its post went out. The clean-up frees the slot in the database after five minutes; a copy
+            // of it in memory nobody would free, and that channel would get no post of this streamer until the next start.
+            if (row.message_id === 'PENDING') continue;
             const key = `${row.guild_id}-${row.platform}-${row.username}-${row.channel_id}`;
             liveAnnouncements.set(key, {
                 messageId: row.message_id,
@@ -169,8 +186,6 @@ async function loadAnnouncementsFromDatabase() {
                 offlineCheckCount: row.offline_check_count || 0, // Load persisted counter from database
                 createdAt: row.created_at, // Track creation time for age-based cleanup
                 startedAt: row.stream_started_at || null, // The broadcast this post is for (re-announce restart check)
-                lastTitle: row.last_title ?? null, // What the embed currently shows — see shouldRefreshEmbed()
-                lastGame: row.last_game ?? null,
                 renderStyle: row.render_style ?? null // Which look it was drawn with — see needsRestyle()
             });
         }
@@ -188,23 +203,77 @@ async function loadAnnouncementsFromDatabase() {
     }
 }
 
-// Clean up orphaned announcements (announcements with no matching subscription)
-async function cleanupOrphanedAnnouncements(client) {
-    let connection;
-    try {
-        connection = await pool.getConnection();
+// A post whose stream is over and that Discord does not let us edit or delete (its webhook was deleted, a permission is gone) is tried again
+// at the next checks and then left as it is, with one line in the log, until the bot starts again. Discord being away counts less than a no.
+const END_TRIES = 30, END_TRIES_OUTAGE = 24 * 60;
+const endTries = new Map();   // message id -> { refused, outage }: tries that failed
+const isGivenUp = (messageId) => { const t = endTries.get(String(messageId)); return !!t && (t.refused >= END_TRIES || t.outage >= END_TRIES_OUTAGE); };
 
-        // Find announcements that have no matching subscription
-        const [noSubscription] = await connection.query(`
+/** A live_announcements row as endPost() takes it. */
+const postOf = (a) => ({ guildId: a.guild_id, channelId: a.channel_id, messageId: a.message_id, pingMessageId: a.ping_message_id, username: a.username, platform: a.platform, startedAt: a.stream_started_at });
+
+/**
+ * End one post the way its server wants it: marked as ended (edit) or deleted, and its ping deleted with it.
+ * @param {{ guildId: string, channelId: string, messageId: string, pingMessageId?: string|null, username: string, platform: string, startedAt?: any }} post
+ * @returns {Promise<'done'|'again'|'given up'>} again: the next check tries it once more, so its record has to stay
+ */
+async function endPost(client, { guildId, channelId, messageId, pingMessageId = null, username, platform, startedAt = null }, { edit }) {
+    if (isGivenUp(messageId)) return 'given up';
+    let problem = { why: 'no answer', refused: false };
+    const failed = (x) => { problem = x; };
+    // The replay to link: Twitch VOD, YouTube replay, Kick videos page (never throws)
+    const ended = edit
+        ? await editAnnouncementStreamEnded(client, guildId, channelId, messageId, username, platform, await getEndedStreamVod(platform, username, { startedAt }), failed)
+        : await deleteAnnouncement(client, guildId, channelId, messageId, failed);
+    if (ended) endTries.delete(String(messageId));
+    else {
+        const tries = endTries.get(String(messageId)) || { refused: 0, outage: 0 };
+        tries[problem.refused ? 'refused' : 'outage']++;
+        if (endTries.size > 5000) endTries.clear();
+        endTries.set(String(messageId), tries);
+        logger.debug(`[Stream Manager] Post ${messageId} could not be ${edit ? 'marked as ended' : 'deleted'}: ${problem.why}`, { category: 'streams', guildId, channelId });
+        if (!isGivenUp(messageId)) return 'again';
+        logger.warn(`[Stream Manager] The post of ${username}'s stream could not be ${edit ? 'marked as ended' : 'deleted'} and stays as it is: ${problem.why}`, { category: 'streams', guildId, channelId, messageId });
+    }
+    deletePings(client, guildId, channelId, pingMessageId);
+    return ended ? 'done' : 'given up';
+}
+
+/** The ping of a post goes with it. There can be several messages: their ids, separated by commas (utils/announcer.js sendPings). */
+function deletePings(client, guildId, channelId, ids) {
+    for (const id of String(ids || '').split(',').filter(Boolean)) deleteAnnouncement(client, guildId, channelId, id).catch(() => {});
+}
+
+/** The user and application ids of all our bots. */
+function ourIds(client) {
+    const bots = [client, ...(global.botManager?.allClientValues?.() || [])];
+    return new Set(bots.flatMap(b => [b?.user?.id, b?.application?.id]).filter(Boolean));
+}
+
+/**
+ * Did one of our bots write this message, itself or through a webhook it made? Discord names the application behind such a webhook.
+ * Another alert bot writes "is LIVE on" too, and its posts are none of our business (LIVE-43, 2026-12-29).
+ */
+function isOwnPost(message, ids) {
+    return ids.has(message.webhookId ? message.applicationId : message.author?.id);
+}
+
+// End the posts of people a server does not follow any more: removed, paused (they left, staff took them off, a level rule) or
+// blocked. Runs before every check, so such a post is gone within a minute. Returns how many there were.
+async function cleanupOrphanedAnnouncements(client) {
+    try {
+        // Find announcements that have no matching subscription (one that is paused does not count: the check skips it, so
+        // nothing else would end its post)
+        const [noSubscription] = await pool.query(`
             SELECT la.*
             FROM live_announcements la
-            LEFT JOIN subscriptions s ON la.streamer_id = s.streamer_id AND la.guild_id = s.guild_id
-            WHERE s.subscription_id IS NULL
+            LEFT JOIN subscriptions s ON la.streamer_id = s.streamer_id AND la.guild_id = s.guild_id AND s.paused = 0
+            WHERE s.subscription_id IS NULL AND la.message_id <> 'PENDING'
         `);
 
         // ...and posts of a streamer blocked since the post went up, in that server or network-wide
         // (core/streamer-blocklist.js). The check skips blocked subscriptions, so nothing else would end them.
-        const [posted] = await connection.query(`
+        const [posted] = await pool.query(`
             SELECT la.*, st.platform_user_id
             FROM live_announcements la
             LEFT JOIN streamers st ON st.streamer_id = la.streamer_id
@@ -213,28 +282,24 @@ async function cleanupOrphanedAnnouncements(client) {
         const blocked = await blockedLiveRows(posted);
         const listed = new Set(noSubscription.map(a => a.id));
         const orphaned = [...noSubscription, ...blocked.filter(a => !listed.has(a.id))];
+        if (!orphaned.length) return 0;
 
-        logger.info(`Found ${orphaned.length} orphaned announcements to clean up (${blocked.length} of blocked streamers)`, { category: "streams" });
+        logger.debug(`Found ${orphaned.length} orphaned announcements to clean up (${blocked.length} of blocked streamers)`, { category: "streams" });
 
+        let ended = 0;
         for (const announcement of orphaned) {
             try {
                 // Delete the Discord message (use correct bot client for multi-bot guilds)
                 const guildClient = (global.botManager ? global.botManager.getClientForGuild(announcement.guild_id) : null) || client;
-                const deleteSuccess = await deleteAnnouncement(guildClient, announcement.channel_id, announcement.message_id);
-                // Also delete ping message if it exists
-                if (announcement.ping_message_id) {
-                    deleteAnnouncement(guildClient, announcement.channel_id, announcement.ping_message_id).catch(() => {});
-                }
-
-                // Best-effort Discord delete — proceed with DB cleanup regardless
-                // (subscription was removed, so the DB record must go either way)
+                if (await endPost(guildClient, postOf(announcement), { edit: false }) === 'again') continue;
+                ended++;
 
                 // Remove from in-memory tracking
                 const key = `${announcement.guild_id}-${announcement.platform}-${announcement.username}-${announcement.channel_id}`;
                 liveAnnouncements.delete(key);
 
                 // Delete from database
-                await connection.query(
+                await pool.query(
                     'DELETE FROM live_announcements WHERE id = ?',
                     [announcement.id]
                 );
@@ -252,13 +317,13 @@ async function cleanupOrphanedAnnouncements(client) {
             }
         }
 
-        logger.info(`Orphaned announcement cleanup complete. Removed ${orphaned.length} announcements.`, { category: "streams" });
+        if (ended) logger.info(`Orphaned announcement cleanup complete. Removed ${ended} announcements.`, { category: "streams" });
+        return ended;
     } catch (error) {
         if (error.code !== 'ER_NO_SUCH_TABLE') {
             logger.error('Failed to clean up orphaned announcements:', { error, category: "streams" });
         }
-    } finally {
-        if (connection) connection.release();
+        return 0;
     }
 }
 
@@ -272,7 +337,7 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
         // Get all announcement channels with guild_id (separate queries to avoid collation conflicts)
         const [gChannels] = await connection.query('SELECT DISTINCT announcement_channel_id, guild_id FROM guilds WHERE announcement_channel_id IS NOT NULL');
         const [gcChannels] = await connection.query('SELECT DISTINCT announcement_channel_id, guild_id FROM guild_config WHERE announcement_channel_id IS NOT NULL');
-        const [tChannels] = await connection.query('SELECT DISTINCT announcement_channel_id, NULL AS guild_id FROM twitch_teams WHERE announcement_channel_id IS NOT NULL');
+        const [tChannels] = await connection.query('SELECT DISTINCT announcement_channel_id, guild_id FROM twitch_teams WHERE announcement_channel_id IS NOT NULL');
         const [sChannels] = await connection.query('SELECT DISTINCT announcement_channel_id, guild_id FROM subscriptions WHERE announcement_channel_id IS NOT NULL');
         // Include cross-network notification target channels (unified community channels)
         const [cnChannels] = await connection.query('SELECT DISTINCT target_channel_id AS announcement_channel_id, target_guild_id AS guild_id FROM cross_network_notifications WHERE enabled = 1').catch(() => [[]]);
@@ -301,14 +366,13 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
             guildEditOnEnd[row.guild_id] = Number(row.edit_count) > Number(row.total) / 2;
         }
 
-        // Build set of all our bot user IDs for matching bot-direct messages
-        const ourBotIds = new Set();
-        if (client.user?.id) ourBotIds.add(client.user.id);
-        if (global.botManager?.clients) {
-            for (const [, botClient] of global.botManager.allClientEntries()) {
-                if (botClient.user?.id) ourBotIds.add(botClient.user.id);
-            }
-        }
+        // Whose posts stay up after the stream, because their server chose neither "deleted" nor "marked as ended". Nothing tracks those any
+        // more, and nothing is wrong with them.
+        const [keeping] = await connection.query(`SELECT sub.guild_id, s.platform, s.username FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id
+            WHERE sub.delete_on_end = 0 AND sub.edit_on_end = 0`);
+        const keeps = new Set(keeping.map((k) => `${k.guild_id}:${k.platform}:${k.username}`.toLowerCase()));
+
+        const ours = ourIds(client);
 
         logger.info(`Checking ${channels.length} announcement channels for untracked messages (${deep ? 'deep scan' : 'normal'})`, { category: "streams" });
 
@@ -322,7 +386,7 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
                     ? (global.botManager.getClientForGuild(guild_id) || client)
                     : client;
 
-                const channel = await guildClient.channels.fetch(announcement_channel_id).catch(() => null);
+                const channel = await channelIn(guildClient, guild_id, announcement_channel_id);
                 if (!channel || !channel.isTextBased()) continue;
 
                 // Fetch messages: deep mode scans full history (startup), normal mode scans 3 pages
@@ -340,10 +404,9 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
                 }
 
                 for (const [messageId, message] of allMessages) {
-                    // Match webhook messages OR bot-direct messages from any of our bots
-                    const isOurWebhook = !!message.webhookId;
-                    const isOurBot = message.author?.bot && ourBotIds.has(message.author.id);
-                    if (!isOurWebhook && !isOurBot) continue;
+                    if (!isOwnPost(message, ours) || isTestPost(message)) continue;
+                    // Sent this very moment, by a go-live push that runs beside this: its record may not be written yet.
+                    if (Date.now() - message.createdTimestamp < 2 * 60_000) continue;
 
                     const authorName = message.embeds?.[0]?.author?.name || '';
 
@@ -353,6 +416,7 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
                     // Only target LIVE announcement embeds ("is LIVE on")
                     // Skip non-stream messages (pinned info, welcome messages, etc.)
                     if (!authorName.includes('is LIVE on')) continue;
+                    if (isGivenUp(messageId)) continue;
 
                     // Check if this message is tracked in either announcement system
                     const [tracked] = await connection.query(
@@ -367,38 +431,16 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
                     // If not tracked in either system, it's orphaned — handle per guild's edit_on_end setting
                     if (tracked.length === 0 && crossTracked.length === 0) {
                         try {
-                            if (guildEditOnEnd[guild_id]) {
-                                // edit_on_end guild: edit to "stream ended" instead of deleting
-                                const match = authorName.match(/^(.+?) is LIVE on (\w+)/);
-                                const username = match?.[1] || 'Unknown';
-                                const platform = (match?.[2] || 'unknown').toLowerCase();
-
-                                const vod = await getEndedStreamVod(platform, username);
-
-                                const editSuccess = await editAnnouncementStreamEnded(
-                                    guildClient, announcement_channel_id, messageId,
-                                    username, platform, vod
-                                );
-
-                                if (editSuccess) {
-                                    totalEdited++;
-                                    logger.info(`Edited untracked orphan to stream-ended in channel ${announcement_channel_id}`, {
-                                        category: "streams", messageId, username, platform,
-                                        channelId: announcement_channel_id, guildId: guild_id
-                                    });
-                                } else {
-                                    logger.warn(`Failed to edit untracked orphan ${messageId} — will retry next cycle`, {
-                                        category: "streams", channelId: announcement_channel_id, guildId: guild_id
-                                    });
-                                }
-                            } else {
-                                await message.delete();
-                                totalDeleted++;
-                                logger.info(`Deleted untracked ${isOurWebhook ? 'webhook' : 'bot-direct'} message in channel ${announcement_channel_id}`, {
-                                    category: "streams",
-                                    messageId,
-                                    channelId: announcement_channel_id,
-                                    guildId: guild_id
+                            const match = authorName.match(/^(.+?) is LIVE on (\w+)/);
+                            const username = match?.[1] || 'Unknown';
+                            const platform = (match?.[2] || 'unknown').toLowerCase();
+                            if (keeps.has(`${guild_id || channel.guildId}:${platform}:${username}`.toLowerCase())) continue;
+                            const edit = !!guildEditOnEnd[guild_id];   // marked as ended instead of deleted
+                            if (await endPost(guildClient, { guildId: guild_id, channelId: announcement_channel_id, messageId, username, platform }, { edit }) === 'done') {
+                                if (edit) totalEdited++; else totalDeleted++;
+                                logger.info(`${edit ? 'Marked as ended' : 'Deleted'}: untracked ${message.webhookId ? 'webhook' : 'bot-direct'} message in channel ${announcement_channel_id}`, {
+                                    category: "streams", messageId, username, platform,
+                                    channelId: announcement_channel_id, guildId: guild_id
                                 });
                             }
                         } catch (cleanupError) {
@@ -425,8 +467,15 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
     }
 }
 
-// Clean up stale announcements based on age (failsafe for persistent announcements)
-async function cleanupStaleAnnouncementsByAge(client) {
+// A post no check reaches any more (its server chose another channel mid-stream, the platform stopped answering) is over once
+// nobody has seen that streamer live for a day. Never by the post's own age: some streams run for days (LIVE-3, 2026-12-29).
+const NOT_SEEN_LIVE_SQL = `la.created_at < DATE_SUB(NOW(), INTERVAL 1 DAY) AND NOT EXISTS (
+                  SELECT 1 FROM stream_uptime u
+                  WHERE u.streamer_id = la.streamer_id AND u.last_seen_at > DATE_SUB(NOW(), INTERVAL 1 DAY))`;
+
+// Clean up stale announcements (failsafe for persistent announcements). firstPass: right after a start nobody has been checked
+// yet, and the bot may have been off for long, so "not seen live" says nothing then.
+async function cleanupStaleAnnouncementsByAge(client, { firstPass = false } = {}) {
     let connection;
     try {
         connection = await pool.getConnection();
@@ -441,11 +490,11 @@ async function cleanupStaleAnnouncementsByAge(client) {
         // This catches announcements where the normal cleanup path failed (DB error, crash, etc.)
         // We do NOT force-remove by age alone — that kills genuinely long-running streams.
         const [staleAnnouncements] = await connection.query(`
-            SELECT *
-            FROM live_announcements
-            WHERE message_id != 'PENDING'
-              AND created_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)
-              AND offline_check_count >= ?
+            SELECT la.*
+            FROM live_announcements la
+            WHERE la.message_id != 'PENDING'
+              AND ((la.created_at < DATE_SUB(NOW(), INTERVAL ? MINUTE) AND la.offline_check_count >= ?)
+                ${firstPass ? '' : `OR (${NOT_SEEN_LIVE_SQL})`})
         `, [MAX_ANNOUNCEMENT_AGE_MINUTES, OFFLINE_GRACE_PERIOD]);
 
         if (staleAnnouncements.length === 0) {
@@ -467,35 +516,17 @@ async function cleanupStaleAnnouncementsByAge(client) {
                 // Delete or edit the Discord message (use correct bot client for multi-bot guilds)
                 const guildClient = global.botManager ? global.botManager.getClientForGuild(announcement.guild_id) : client;
 
-                let cleanupSuccess = true;
-                if (announcement.edit_on_end) {
-                    // edit_on_end: edit to "stream ended" instead of deleting
-                    const vod = await getEndedStreamVod(announcement.platform, announcement.username, { startedAt: announcement.stream_started_at });
-                    cleanupSuccess = await editAnnouncementStreamEnded(
-                        guildClient || client, announcement.channel_id, announcement.message_id,
-                        announcement.username, announcement.platform, vod
-                    );
-                } else if (announcement.delete_on_end !== 0) {
-                    cleanupSuccess = await deleteAnnouncement(guildClient || client, announcement.channel_id, announcement.message_id);
-                }
-
-                if (!cleanupSuccess) {
-                    logger.warn(`[Age-based Cleanup] Failed to edit/delete for ${announcement.username} — skipping DB cleanup for retry`, {
-                        category: 'streams', messageId: announcement.message_id, channelId: announcement.channel_id
-                    });
-                    continue;
-                }
-
-                // Delete ping message if it exists
-                if (announcement.ping_message_id) {
-                    deleteAnnouncement(guildClient || client, announcement.channel_id, announcement.ping_message_id).catch(() => {});
-                }
+                // Marked as ended, deleted, or (neither chosen) kept: then only its ping goes.
+                const touch = !!announcement.edit_on_end || announcement.delete_on_end !== 0;
+                const result = touch ? await endPost(guildClient || client, postOf(announcement), { edit: !!announcement.edit_on_end }) : 'kept';
+                if (result === 'again') continue;
+                if (result === 'kept') deletePings(guildClient || client, announcement.guild_id, announcement.channel_id, announcement.ping_message_id);
 
                 // Remove from in-memory tracking and set cooldown
                 const key = `${announcement.guild_id}-${announcement.platform}-${announcement.username}-${announcement.channel_id}`;
                 liveAnnouncements.delete(key);
                 reAnnounceCooldowns.start(key, {
-                    kind: (announcement.edit_on_end || announcement.delete_on_end !== 0) ? 'removed' : 'kept',
+                    kind: result === 'done' ? 'removed' : 'kept',
                     startedAt: announcement.stream_started_at || null,
                 });
 
@@ -550,7 +581,7 @@ async function reserveAnnouncementSlot(guildId, platform, username, channelId, s
         // cycle is live, not stale — otherwise each post deletes the other, every cycle.
         const keep = [...new Set([channelId, ...activeChannelIds])];
         const [staleRows] = await connection.query(
-            `SELECT id, channel_id, message_id, delete_on_end FROM live_announcements
+            `SELECT id, channel_id, message_id, delete_on_end, ping_message_id FROM live_announcements
              WHERE guild_id = ? AND platform = ? AND username = ? AND channel_id NOT IN (?)`,
             [guildId, platform, username, keep]
         );
@@ -559,9 +590,9 @@ async function reserveAnnouncementSlot(guildId, platform, username, channelId, s
                 // Try to delete the old Discord message if delete_on_end is enabled
                 if (stale.delete_on_end && stale.message_id !== 'PENDING') {
                     try {
-                        const guildClient = global.botManager ? global.botManager.getClientForGuild(guildId) : client;
+                        const guildClient = global.botManager?.getClientForGuild(guildId);
                         if (guildClient) {
-                            const oldChannel = await guildClient.channels.fetch(stale.channel_id).catch(() => null);
+                            const oldChannel = await channelIn(guildClient, guildId, stale.channel_id);
                             if (oldChannel) {
                                 await oldChannel.messages.delete(stale.message_id).catch(() => {});
                             }
@@ -570,6 +601,8 @@ async function reserveAnnouncementSlot(guildId, platform, username, channelId, s
                         // Best-effort cleanup of old Discord message
                     }
                 }
+                const pingClient = stale.ping_message_id && global.botManager?.getClientForGuild(guildId);
+                if (pingClient) deletePings(pingClient, guildId, stale.channel_id, stale.ping_message_id);
                 // Remove stale DB record and in-memory cache entry
                 await connection.query('DELETE FROM live_announcements WHERE id = ?', [stale.id]);
                 const staleKey = `${guildId}-${platform}-${username}-${stale.channel_id}`;
@@ -655,46 +688,23 @@ async function saveAnnouncementToDatabase(guildId, platform, username, channelId
 }
 
 /**
- * Does the live embed actually need rewriting?
- *
- * The embed shows title, game and the streamer's avatar — nothing that ticks on its own.
- * Going offline is handled separately (delete/edit-on-end), so only a title or category
- * change is worth an edit. A null lastTitle means the row predates change tracking, so
- * refresh once to record a baseline.
- */
-function embedContentChanged(announcementData, streamData) {
-    if (!announcementData || announcementData.lastTitle == null) return true;
-    const title = streamData.title || null;
-    const game = streamData.game_name || null;
-    return announcementData.lastTitle !== title || announcementData.lastGame !== game;
-}
-
-/**
  * The announcement is drawn in a different style than the one now configured.
  *
- * This is a correctness gap, not a routine refresh, so it bypasses the every-Nth-cycle embed
- * gate: one cycle takes minutes (every bot is checked serially), so waiting for cycle N would
- * leave announcements looking wrong for half an hour after someone changed the setting. It
+ * This is a correctness gap, not a routine refresh, so it does not wait for POST_REFRESH_MS. It
  * self-limits — once redrawn, the stored style matches and this stops firing.
  */
 function styleMismatched(announcementData, resolvedStyle) {
     return !!announcementData && announcementData.renderStyle !== resolvedStyle;
 }
 
-/**
- * A platform preview is a live frame, so freezing it at go-live defeats the point of choosing
- * it. Unlike a style mismatch this IS routine, so it stays behind the embed-update gate.
- */
-function previewNeedsRefresh(resolvedStyle) {
-    return resolvedStyle === 'twitch';
-}
-
-// Remember what the embed now shows, so the next pass can tell whether anything moved
-async function updateAnnouncementContentState(guildId, platform, username, channelId, title, game, renderStyle = null) {
+// Remember what the post now shows: the look for the next check, the rest for the team board (core/team-live-board.js)
+async function updateAnnouncementContentState(guildId, platform, username, channelId, title, game, renderStyle = null, viewers = null, peak = null) {
+    const count = (v) => (Number.isFinite(Number(v ?? NaN)) ? Number(v) : null);   // null: the platform does not tell
     try {
         await pool.execute(
-            'UPDATE live_announcements SET last_title = ?, last_game = ?, render_style = ? WHERE guild_id = ? AND platform = ? AND username = ? AND channel_id = ?',
-            [title ?? null, game ?? null, renderStyle, guildId, platform, username, channelId]
+            `UPDATE live_announcements SET last_title = ?, last_game = ?, render_style = ?, last_viewer_count = ?, peak_viewer_count = ?, last_edited_at = NOW()
+              WHERE guild_id = ? AND platform = ? AND username = ? AND channel_id = ?`,
+            [title ?? null, game ?? null, renderStyle, count(viewers), count(peak ?? viewers), guildId, platform, username, channelId]
         );
     } catch (error) {
         if (error.code !== 'ER_NO_SUCH_TABLE') {
@@ -765,34 +775,41 @@ async function clearAllAnnouncements() {
 async function performCycleSetup(client, cycleOptions = {}) {
     const { isFirstPass, shouldRunStaleCleanup, shouldRunUntrackedCleanup, shouldRunOrphanCleanup, currentPass } = cycleOptions;
 
+    // Who streamers are (core/streamer-links.js): the links from before, once, then who signed in to an account since.
+    if (isFirstPass || shouldRunOrphanCleanup) {
+        try {
+            if (isFirstPass) await adoptOldLinks();
+            await refreshSignIns();
+        } catch (error) {
+            logger.warn(`[Stream Manager] Could not bring the streamers' links up to date: ${error.message}`, { category: "streams" });
+        }
+    }
+
     // Only load announcements from database on first pass to preserve in-memory counters
+    if (isFirstPass) await loadAnnouncementsFromDatabase();
+
+    // Somebody who was removed, paused or blocked while live: their post, and the live role that came with it (core/live-role-grants.js;
+    // looked at from time to time as well, for servers that give a role and post nothing).
+    const ended = await cleanupOrphanedAnnouncements(client);
+    if (ended || isFirstPass || shouldRunOrphanCleanup) await cleanupLeftoverLiveRoles(client);
+
     if (isFirstPass) {
-        await loadAnnouncementsFromDatabase();
-        await cleanupOrphanedAnnouncements(client);
-        // Roles left on members whose subscription went away mid-stream (core/live-role-grants.js)
-        await cleanupLeftoverLiveRoles(client);
         // Deep scan on startup: scan full channel history to clear backlog of orphaned messages
         await cleanupUntrackedDiscordMessages(client, { deep: true });
         // Run age-based cleanup on startup to catch any stuck announcements immediately
-        await cleanupStaleAnnouncementsByAge(client);
+        await cleanupStaleAnnouncementsByAge(client, { firstPass: true });
     }
 
     // Run periodic cleanup tasks
     if (shouldRunStaleCleanup) {
         logger.info(`[Stream Manager] Running periodic age-based cleanup (cycle #${currentPass})`, { category: "streams" });
-        await cleanupStaleAnnouncementsByAge(client);
+        await cleanupStaleAnnouncementsByAge(client, { firstPass: isFirstPass });
     }
 
     // Stream history: close sessions nobody has seen live for hours (bot was down, streamer
     // untracked mid-stream). Cheap single UPDATE on the open_key index.
     if (isFirstPass || shouldRunStaleCleanup) {
         await closeStaleSessions();
-    }
-
-    if (shouldRunOrphanCleanup) {
-        logger.info(`[Stream Manager] Running periodic orphaned announcement cleanup (cycle #${currentPass})`, { category: "streams" });
-        await cleanupOrphanedAnnouncements(client);
-        await cleanupLeftoverLiveRoles(client);
     }
 
     if (shouldRunUntrackedCleanup) {
@@ -838,18 +855,23 @@ async function loadStreamContext(owner, { onlyStreamerIds = null } = {}) {
          * through this query.
          */
         where.push('sub.paused = 0');
+        // Platforms the bot may not look at (core/paused-platforms.js): their rows stay, nobody is checked.
+        where.push('s.platform NOT IN (?)');
+        queryParams.push(PAUSED_PLATFORMS);
         if (onlyStreamerIds?.size) {
             where.push('s.streamer_id IN (?)');
             queryParams.push([...onlyStreamerIds]);
         }
 
+        // Who the streamer is in each server: that server's own link, or their sign-in (core/streamer-links.js).
+        const linkedUser = await linkedUserSql('sub', 's', connection);
         const [subscriptions] = await connection.query(
             `SELECT sub.subscription_id, sub.guild_id,
                     COALESCE(sub.announcement_channel_id, gc.announcement_channel_id) AS sub_channel_id,
                     sub.announcement_channel_id AS explicit_channel_id,
                     sub.live_role_id AS sub_role_id, sub.override_nickname, sub.override_avatar_url, sub.post_as_streamer,
                     sub.team_subscription_id, sub.delete_on_end, sub.edit_on_end, sub.custom_message, sub.ping_role_id, sub.tracking_origin,
-                    s.streamer_id, s.discord_user_id, s.username, s.platform, s.profile_image_url, s.platform_user_id
+                    s.streamer_id, ${linkedUser} AS discord_user_id, s.username, s.platform, s.profile_image_url, s.platform_user_id
              FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
              LEFT JOIN guild_config gc ON sub.guild_id COLLATE utf8mb4_unicode_ci = gc.guild_id COLLATE utf8mb4_unicode_ci
@@ -919,10 +941,10 @@ function groupSubscriptionsByStreamer(subscriptions) {
             streamersToCheck.set(key, {
                 streamerInfo: {
                     streamer_id: sub.streamer_id,
-                    discord_user_id: sub.discord_user_id,
                     username: sub.username,
                     platform: sub.platform,
                     profile_image_url: sub.profile_image_url,
+                    platform_user_id: sub.platform_user_id,
                 },
                 subscriptions: []
             });
@@ -933,14 +955,38 @@ function groupSubscriptionsByStreamer(subscriptions) {
 }
 
 /**
+ * Twitch for all these streamers at once: 100 channels per question (utils/platforms/twitch.js liveStreams), not one or two
+ * questions each. What it answered a moment ago comes from the shared cache, so bots that follow the same people ask once.
+ * -> Map of lower-case name -> { isLive, streamData }. A name that is missing got no answer: not known, which is not "offline".
+ */
+async function askTwitch(streamers) {
+    const states = new Map();
+    const ask = [];
+    for (const s of streamers) {
+        const isLive = platformCache.peek('twitch', 'isLive', s.username);
+        const streamData = (isLive && platformCache.peek('twitch', 'getDetails', s.username)) || null;
+        if (isLive === undefined || (isLive && !streamData)) ask.push(s);
+        else states.set(s.username.toLowerCase(), { isLive, streamData });
+    }
+    if (ask.length) {
+        for (const [name, streamData] of await twitchApi.liveStreams(ask)) {
+            platformCache.set('twitch', 'isLive', name, !!streamData);
+            platformCache.set('twitch', 'getDetails', name, streamData);
+            states.set(name, { isLive: !!streamData, streamData });
+        }
+    }
+    return states;
+}
+
+/**
  * Run one streamer's check under the per-streamer wall-clock guard. A single hanging check (e.g. a
  * headless YouTube page.goto that never resolves) must NOT stall the whole cycle and starve every
- * streamer after it in the list. Abandon it and move on.
+ * streamer after it in the list. Abandon it and move on. Resolves to what the check returned (undefined: abandoned).
  */
 async function runStreamerGuarded(streamerInfo, run) {
     let timer;
     try {
-        await Promise.race([
+        return await Promise.race([
             run(),
             new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('per-streamer timeout')), PER_STREAMER_TIMEOUT_MS); }),
         ]);
@@ -955,8 +1001,12 @@ async function runStreamerGuarded(streamerInfo, run) {
     }
 }
 
-/** Give or take the live roles collected during a pass (Map guildId -> Map userId -> Map roleId -> op). */
-async function applyRoleOperations(roleOperationsByGuild) {
+/**
+ * Give or take the live roles collected during a pass (Map guildId -> Map userId -> Map roleId -> op).
+ *   mayTake  only the check of everybody takes roles: a go-live push looks at one channel, and the person may be live on another.
+ *   unsure   "guild:member" of people who were live on a channel that gave no answer in this pass: nothing is taken from them.
+ */
+async function applyRoleOperations(roleOperationsByGuild, { mayTake = false, unsure = new Set() } = {}) {
     logger.debug(`[Stream Manager] Role operations map size: ${roleOperationsByGuild.size}`, { category: "streams" });
     for (const [guildId, userRoleMap] of roleOperationsByGuild.entries()) {
         logger.debug(`[Stream Manager] Processing role changes for guild ${guildId}, users: ${userRoleMap.size}`, { category: "streams", guildId });
@@ -971,9 +1021,17 @@ async function applyRoleOperations(roleOperationsByGuild) {
                     }
 
                     const hasRole = member.roles.cache.has(roleId);
+                    const waitKey = `${guildId}:${discordUserId}:${roleId}`;
+                    if (shouldHaveRole || !hasRole) offlineForRole.delete(waitKey);
+                    else {
+                        if (!mayTake || shouldHaveRole === null || unsure.has(`${guildId}:${discordUserId}`)) continue;
+                        const offlineChecks = (offlineForRole.get(waitKey) || 0) + 1;
+                        offlineForRole.set(waitKey, offlineChecks);
+                        if (offlineChecks < OFFLINE_GRACE_PERIOD) continue;
+                    }
 
                     // Debug logging to understand why roles aren't being assigned
-                    (shouldHaveRole === hasRole ? logger.debug : logger.info)(`[Role Check] User: ${member.user.tag}, Role: ${liveRole.name} (${roleId}), shouldHaveRole: ${shouldHaveRole}, hasRole: ${hasRole}, streamer: ${streamerName}`, {
+                    (!shouldHaveRole === !hasRole ? logger.debug : logger.info)(`[Role Check] User: ${member.user.tag}, Role: ${liveRole.name} (${roleId}), shouldHaveRole: ${shouldHaveRole}, hasRole: ${hasRole}, streamer: ${streamerName}`, {
                         category: "streams",
                         guildId: guild.id,
                         discordUserId
@@ -1000,6 +1058,7 @@ async function applyRoleOperations(roleOperationsByGuild) {
                     } else if (!shouldHaveRole && hasRole) {
                         try {
                             await member.roles.remove(liveRole);
+                            offlineForRole.delete(waitKey);
                             logger.info(`Removed live role '${liveRole.name}' from ${member.user.tag}`, { guildId: guild.id, userId: member.id, category: "streams" });
                             forgetLiveRoleGrant(guild.id, member.id, liveRole.id).catch(() => {});
                         } catch (e) {
@@ -1018,20 +1077,15 @@ async function applyRoleOperations(roleOperationsByGuild) {
 /**
  * Main stream checking function.
  * cycleOptions is provided by the scheduler and shared across all bot calls in a cycle.
+ * Returns how many streamers gave no answer (their platform refused or was down).
  */
 async function checkStreamers(client, cycleOptions = {}) {
-    const { shouldUpdateEmbeds = false, currentPass = 0, onlyStreamerIds = null, forceLiveIds = null } = cycleOptions;
-    // When onlyStreamerIds is a Set, this is an EventSub-triggered targeted check for one (or a few)
-    // streamers who just went live — process ONLY them, skipping the full 500-streamer sweep.
+    const { currentPass = 0, onlyStreamerIds = null } = cycleOptions;
+    // When onlyStreamerIds is a Set, this is a targeted check (rescanGuildStreamers): ONLY those streamers.
     const scoped = onlyStreamerIds instanceof Set ? onlyStreamerIds : null;
-    // Streamers EventSub confirmed as live: trust that over Helix's laggy isLive check.
-    const forceLive = forceLiveIds instanceof Set ? forceLiveIds : null;
+    let noAnswer = 0;
 
-    if (shouldUpdateEmbeds) {
-        logger.info(`[Stream Manager] Cycle #${currentPass}: Will update embeds for live streamers`, { category: "streams" });
-    } else {
-        logger.debug(`[Stream Manager] Cycle #${currentPass}: Normal check`, { category: "streams" });
-    }
+    logger.debug(`[Stream Manager] Cycle #${currentPass}: Normal check`, { category: "streams" });
 
     try {
         const botIdentifier = client.botId || client.user?.id || 'unknown';
@@ -1041,7 +1095,7 @@ async function checkStreamers(client, cycleOptions = {}) {
         logger.debug(`[Stream Manager] Loaded ${subscriptions.length} subscriptions`, { category: "streams" });
         const streamersToCheck = groupSubscriptionsByStreamer(subscriptions);
 
-        // Targeted (EventSub-triggered) run: keep only the streamer(s) that just went live.
+        // Targeted run: keep only the streamers that were asked for.
         if (scoped) {
             for (const [key, { streamerInfo }] of streamersToCheck) {
                 if (!scoped.has(String(streamerInfo.streamer_id))) streamersToCheck.delete(key);
@@ -1053,6 +1107,8 @@ async function checkStreamers(client, cycleOptions = {}) {
 
         // Track role operations to batch them
         const roleOperationsByGuild = new Map();
+        const unsure = new Set();
+        const twitch = await askTwitch([...streamersToCheck.values()].map(s => s.streamerInfo).filter(s => s.platform === 'twitch'));
 
         let processedCount = 0;
         for (const { streamerInfo, subscriptions: subs } of streamersToCheck.values()) {
@@ -1063,9 +1119,16 @@ async function checkStreamers(client, cycleOptions = {}) {
                 streamer: streamerInfo.username,
                 platform: streamerInfo.platform
             });
-            const eventsubLive = !!forceLive && forceLive.has(String(streamerInfo.streamer_id));
-            await runStreamerGuarded(streamerInfo, () =>
-                processUniqueStreamer(client, streamerInfo, subs, guildsMap, teamsMap, roleOperationsByGuild, shouldUpdateEmbeds, eventsubLive));
+            const known = await runStreamerGuarded(streamerInfo, async () => {
+                const live = await resolveLiveState(streamerInfo, false, twitch);
+                // A targeted check only gives (a post, a role). What ends is left to the check of everybody, which waits.
+                if (live && (live.isLive || !scoped)) {
+                    await processUniqueStreamer(client, streamerInfo, subs, guildsMap, teamsMap, roleOperationsByGuild, false, live);
+                }
+                return !!live;
+            });
+            if (!known && platformModules[streamerInfo.platform]) noAnswer++;
+            if (!known && broadcastOpen(streamerInfo)) for (const s of subs) if (s.discord_user_id) unsure.add(`${s.guild_id}:${s.discord_user_id}`);
             logger.debug(`[Stream Manager] Completed processing streamer ${processedCount}/${streamersToCheck.size}: ${streamerInfo.username}`, {
                 category: "streams",
                 progress: `${processedCount}/${streamersToCheck.size}`
@@ -1074,10 +1137,12 @@ async function checkStreamers(client, cycleOptions = {}) {
 
         logger.debug(`[Stream Manager] Finished checking all ${processedCount} streamers`, { category: "streams" });
 
-        await applyRoleOperations(roleOperationsByGuild);
+        await applyRoleOperations(roleOperationsByGuild, { mayTake: !scoped, unsure });
     } catch (error) {
         logger.error("Failed to run stream checker process:", { error, category: "streams" });
+        if (scoped) throw error;   // a rescan says so instead of "nothing new"
     }
+    return noAnswer;
 }
 
 /**
@@ -1152,10 +1217,11 @@ async function checkStreamerNow(streamerId, { forceLive = false, guildIds = null
             // Live or not, the details and the history row: once for the streamer, shared by every bot.
             let live = null;
             await runStreamerGuarded(streamerInfo, async () => { live = await resolveLiveState(streamerInfo, forceLive); });
-            if (!live) continue;
+            // Only a stream that is running is handled here. What ends is left to the minute check, which waits for more answers.
+            if (!live?.isLive) continue;
             // Each bot then posts to its own servers, all bots at once (their Discord rate limits are separate).
             await Promise.all([...byOwner].map(([client, ownSubs]) => runStreamerGuarded(streamerInfo, () =>
-                processUniqueStreamer(client, streamerInfo, ownSubs, guildsMap, teamsMap, roleOperationsByGuild, false, forceLive, live))));
+                processUniqueStreamer(client, streamerInfo, ownSubs, guildsMap, teamsMap, roleOperationsByGuild, forceLive, live))));
         }
         await applyRoleOperations(roleOperationsByGuild);
     } catch (error) {
@@ -1173,8 +1239,9 @@ async function checkStreamerNow(streamerId, { forceLive = false, guildIds = null
  *
  * Returns null when the streamer cannot be checked now (platform in backoff, no live checker,
  * or the check failed), and the caller then skips this streamer for this pass.
+ * `twitch`: what askTwitch() found out for everybody of this pass; without it Twitch is asked about this one streamer.
  */
-async function resolveLiveState(streamer, eventsubLive = false) {
+async function resolveLiveState(streamer, eventsubLive = false, twitch = null) {
     // Check if platform is in backoff due to rate limiting or errors
     if (isPlatformInBackoff(streamer.platform)) {
         logger.debug(`[processUniqueStreamer] Skipping ${streamer.username} - platform ${streamer.platform} in backoff`, {
@@ -1220,10 +1287,15 @@ async function resolveLiveState(streamer, eventsubLive = false) {
         // stream could be live for a minute+ with no post. So when EventSub already told us the
         // streamer is online, TRUST it: drop the stale cache and skip the Helix isLive gate.
         let isLive;
+        let streamData = null;
         if (eventsubLive) {
             platformCache.invalidate(streamer.platform, streamer.username);
             isLive = true;
             logger.info(`[processUniqueStreamer] ${streamer.username} confirmed live via EventSub — skipping Helix isLive gate`, { category: "streams" });
+        } else if (streamer.platform === 'twitch') {
+            const state = (twitch || await askTwitch([streamer])).get(streamer.username.toLowerCase());
+            if (!state) return null;
+            ({ isLive, streamData } = state);
         } else {
             // Use platform cache to reduce API calls (30s TTL)
             isLive = await platformCache.get(
@@ -1245,8 +1317,7 @@ async function resolveLiveState(streamer, eventsubLive = false) {
             platform: streamer.platform
         });
 
-        let streamData = null;
-        if (isLive) {
+        if (isLive && !streamData) {
             logger.debug(`[processUniqueStreamer] Streamer ${streamer.username} is LIVE, fetching details...`, { category: "streams" });
             // Use platform cache for stream details (30s TTL)
             streamData = await platformCache.get(
@@ -1261,6 +1332,8 @@ async function resolveLiveState(streamer, eventsubLive = false) {
             // gets the real title/game/thumbnail instead of "Untitled Stream / N/A".
             if (!streamData && eventsubLive) {
                 streamData = await fetchDetailsWithRetry(api, streamer);
+                // For the check a minute from now: without this it reads the empty answer from before.
+                if (streamData) platformCache.set(streamer.platform, 'getDetails', streamer.username, streamData);
             }
             logger.debug(`[processUniqueStreamer] getStreamDetails returned for ${streamer.username}:`, {
                 category: "streams",
@@ -1271,7 +1344,7 @@ async function resolveLiveState(streamer, eventsubLive = false) {
             if (!streamData) {
                 logger.warn(`[Stream Manager] Streamer ${streamer.username} on ${streamer.platform} reported live but getStreamDetails returned null. Skipping announcement.`, { category: "streams" });
             }
-        } else {
+        } else if (!isLive) {
             logger.debug(`[processUniqueStreamer] Streamer ${streamer.username} is NOT live`, { category: "streams" });
         }
 
@@ -1280,11 +1353,9 @@ async function resolveLiveState(streamer, eventsubLive = false) {
         await recordObservation(streamer, isLive, streamData);
         return { isLive, streamData };
     } catch (error) {
-        // Record platform failure for backoff tracking
-        // Only trigger backoff for rate limit or API errors, not for individual streamer issues
-        if (error.status === 429 || error.message?.includes('rate limit') || error.message?.includes('Too Many Requests')) {
-            recordPlatformFailure(streamer.platform, error);
-        }
+        // Only the platform's own answer to this request ("too many requests") pauses the platform. A text that says "rate limit" may
+        // come from anywhere, and it stopped every streamer of the platform for minutes.
+        if (Number(error.response?.status ?? error.status) === 429) recordPlatformFailure(streamer.platform, error);
 
         logger.error(`Error checking live state for ${streamer.username} on ${streamer.platform}:`, {
             error: error.message || error,
@@ -1306,7 +1377,6 @@ async function processUniqueStreamer(
     guildsMap,
     teamsMap,
     roleOperationsByGuild,
-    shouldUpdateEmbeds = false,
     eventsubLive = false,
     sharedLive = null
 ) {
@@ -1361,14 +1431,17 @@ async function processUniqueStreamer(
                 const guild = await client.guilds.fetch(sub.guild_id).catch(() => null);
                 if (!guild) continue;
 
+                // The member this server links to them. A server can follow a streamer twice (once for a team).
+                const linkedUserId = subscriptions.find(s => s.guild_id === sub.guild_id && s.discord_user_id)?.discord_user_id || null;
                 let member = null;
-                if (streamer.discord_user_id) {
-                    member = await guild.members.fetch(streamer.discord_user_id).catch(() => null);
+                if (linkedUserId) {
+                    member = await guild.members.fetch(linkedUserId).catch(() => null);
                 }
 
                 guildOperations.set(sub.guild_id, {
                     guild,
                     member,
+                    linkedUserId,
                     guildDefault,
                     roleIds: new Set(),
                     channelAnnouncements: new Map()
@@ -1387,6 +1460,12 @@ async function processUniqueStreamer(
                     logger.info(`[processUniqueStreamer] Skipping ${streamer.username} in guild ${sub.guild_id} — member has ignored role`, {
                         category: "streams", streamer: streamer.username, guild_id: sub.guild_id
                     });
+                    // They got it in the middle of a stream: the live role from before goes with this check.
+                    const liveRole = sub.sub_role_id || teamsMap.get(sub.team_subscription_id)?.team_role_id || guildDefault.guild_role_id;
+                    if (liveRole && guildOp.member.roles.cache.has(liveRole)) {
+                        await takeBackLiveRole(guildOp.member, liveRole, 'They have a role now that leaves them out of live alerts')
+                            .catch((e) => logger.warn(`[LiveRoles] Could not take live role ${liveRole} in ${sub.guild_id}: ${e.message}`, { category: "streams", guildId: sub.guild_id }));
+                    }
                     continue;
                 }
             }
@@ -1422,6 +1501,15 @@ async function processUniqueStreamer(
                 logger.info(`[processUniqueStreamer] ${streamer.username} is hand-routed elsewhere in ${sub.guild_id} — team subscription ${sub.subscription_id} applies roles only, no second announcement`, {
                     category: "streams", guildId: sub.guild_id, skippedChannel: finalChannelId || null
                 });
+                finalChannelId = null;
+            }
+
+            // A channel of another server, saved before the dashboard refused those: no post (utils/announcer.js checks again).
+            if (finalChannelId && isForeignChannel(client.channels?.cache?.get(finalChannelId), sub.guild_id)) {
+                if (!foreignChannelLogged.has(`${sub.guild_id}:${finalChannelId}`)) {
+                    foreignChannelLogged.add(`${sub.guild_id}:${finalChannelId}`);
+                    logger.warn(`[processUniqueStreamer] ${streamer.username} is not announced in ${sub.guild_id}: channel ${finalChannelId} belongs to another server`, { category: "streams", guildId: sub.guild_id });
+                }
                 finalChannelId = null;
             }
 
@@ -1464,7 +1552,7 @@ async function processUniqueStreamer(
 
         // Process each guild
         for (const [guildId, guildOp] of guildOperations.entries()) {
-            const { guild, member, roleIds, channelAnnouncements } = guildOp;
+            const { guild, member, linkedUserId, roleIds, channelAnnouncements } = guildOp;
 
             logger.debug(`[processUniqueStreamer] Processing guild ${guildId} for ${streamer.username}`, {
                 category: "streams",
@@ -1475,10 +1563,10 @@ async function processUniqueStreamer(
             });
 
             // Track role operations
-            if (member && roleIds.size > 0 && streamer.discord_user_id) {
+            if (member && roleIds.size > 0) {
                 logger.debug(`[Stream Manager] Tracking role operations for ${streamer.username} in guild ${guildId}`, {
                     category: "streams",
-                    discord_user_id: streamer.discord_user_id,
+                    discord_user_id: linkedUserId,
                     roleIdsCount: roleIds.size,
                     isLive,
                     hasStreamData: !!streamData
@@ -1487,29 +1575,30 @@ async function processUniqueStreamer(
                     if (!roleOperationsByGuild.has(guildId)) {
                         roleOperationsByGuild.set(guildId, new Map());
                     }
-                    if (!roleOperationsByGuild.get(guildId).has(streamer.discord_user_id)) {
-                        roleOperationsByGuild.get(guildId).set(streamer.discord_user_id, new Map());
+                    if (!roleOperationsByGuild.get(guildId).has(linkedUserId)) {
+                        roleOperationsByGuild.get(guildId).set(linkedUserId, new Map());
                     }
 
-                    const userRoleMap = roleOperationsByGuild.get(guildId).get(streamer.discord_user_id);
+                    const userRoleMap = roleOperationsByGuild.get(guildId).get(linkedUserId);
 
-                    if (isLive && streamData) {
-                        // User is live on this platform - set role to true
-                        userRoleMap.set(roleId, {
-                            shouldHaveRole: true,
-                            member,
-                            streamerName: streamer.username
-                        });
-                    } else {
-                        // User is offline on this platform - only set to false if not already true from another platform
-                        const existingRole = userRoleMap.get(roleId);
-                        if (!existingRole || existingRole.shouldHaveRole !== true) {
-                            userRoleMap.set(roleId, {
-                                shouldHaveRole: false,
-                                member,
-                                streamerName: streamer.username
-                            });
-                        }
+                    // Live on one platform wins over everything another one says. Reported live without any details is
+                    // not certain enough to give the role and no reason to take it (null). Offline comes last.
+                    const shouldHaveRole = isLive ? (streamData ? true : null) : false;
+                    const existingRole = userRoleMap.get(roleId);
+                    if (!existingRole || (existingRole.shouldHaveRole !== true && shouldHaveRole !== false)) {
+                        userRoleMap.set(roleId, { shouldHaveRole, member, streamerName: streamer.username });
+                    }
+                }
+            }
+
+            // Offline: a post in a channel this stream is not announced in any more (another channel was chosen, one of two
+            // subscriptions was removed) ends with the stream too; nothing else looks at it.
+            if (!isLive) {
+                const mine = `${guildId}-${streamer.platform}-${streamer.username}-`;
+                for (const [key, post] of liveAnnouncements) {
+                    const channelId = key.startsWith(mine) ? key.slice(mine.length) : '';
+                    if (/^\d+$/.test(channelId) && !channelAnnouncements.has(channelId)) {
+                        channelAnnouncements.set(channelId, { deleteOnEnd: post.deleteOnEnd, editOnEnd: post.editOnEnd });
                     }
                 }
             }
@@ -1580,45 +1669,38 @@ async function processUniqueStreamer(
                 });
 
                 if (isLive && streamData) {
-                    // Even on an update pass, an unchanged stream needs no edit. The embed no longer
-                    // carries a live preview frame — just title, game and the streamer's avatar — so
-                    // rewriting it every 5 minutes only burned Discord edits and made messages jump
-                    // in clients. Refresh when the streamer actually changes something.
-                    // …unless the look itself has to change. A style switch has to reach every
-                    // currently-live announcement instead of waiting for a retitle, and a platform
-                    // preview is a live frame that should keep moving.
+                    // The post of their last stream could not be ended and is still tried: a new stream gets a post of its own. New only when
+                    // both starts are known, or a stream that comes back would be posted twice.
+                    if (announcementData && endTries.has(String(announcementData.messageId))) {
+                        const [started, before] = [toMs(streamData.started_at), toMs(announcementData.startedAt)];
+                        if (started != null && before != null && started - before > 60_000) {
+                            deletePings(global.botManager ? global.botManager.getClientForGuild(guild.id) : client, guild.id, channelId, announcementData.pingMessageId);
+                            liveAnnouncements.delete(announcementKey);
+                            await deleteAnnouncementFromDatabase(guild.id, streamer.platform, streamer.username, channelId);
+                            announcementData = undefined;
+                        } else endTries.delete(String(announcementData.messageId));   // the same stream after all
+                    }
+
+                    // Live: what was counted against it is void, whether its post is redrawn now or not. In memory AND in the
+                    // database (prevents age-based cleanup from seeing a stale DB counter after API blips).
+                    if (announcementData?.offlineCheckCount > 0) {
+                        announcementData.offlineCheckCount = 0;
+                        await updateOfflineCheckCount(guild.id, streamer.platform, streamer.username, channelId, 0);
+                    }
+
                     const resolvedRenderStyle = (await resolveRenderStyle({
                         guildId: guild.id,
                         channelId,
                         streamerId: streamer.streamer_id,
                     })).style;
 
-                    const restyleNeeded = styleMismatched(announcementData, resolvedRenderStyle);
+                    // A post that is up has nothing to do until it is due again, or its server chose another look. utils/announcer.js
+                    // holds an edit back when a channel has had its share for the minute; that post is still due the next minute, so
+                    // in a channel with many live posts every one gets its turn.
+                    const due = Date.now() - (announcementData?.refreshedAt || 0) >= POST_REFRESH_MS;
+                    if (announcementData && !due && !styleMismatched(announcementData, resolvedRenderStyle)) continue;
 
-                    if (announcementData && shouldUpdateEmbeds
-                        && !embedContentChanged(announcementData, streamData)
-                        && !restyleNeeded
-                        && !previewNeedsRefresh(resolvedRenderStyle)) {
-                        liveAnnouncements.set(announcementKey, announcementData);
-                        continue;
-                    }
-
-                    // Skip editing existing announcements on non-update passes to reduce API calls /
-                    // flickering — but never skip an announcement drawn in the wrong style. A full
-                    // cycle takes minutes and the embed gate is every 5th cycle, so honouring the
-                    // gate here would leave a changed setting unapplied for half an hour.
-                    if (announcementData && !shouldUpdateEmbeds && !restyleNeeded) {
-                        // Reset offline counter in memory AND database (prevents age-based cleanup
-                        // from seeing stale DB counter after API blips)
-                        if (announcementData.offlineCheckCount > 0) {
-                            announcementData.offlineCheckCount = 0;
-                            await updateOfflineCheckCount(guild.id, streamer.platform, streamer.username, channelId, 0);
-                        }
-                        liveAnnouncements.set(announcementKey, announcementData);
-                        continue;
-                    }
-
-                    logger.info(`[processUniqueStreamer] Streamer is LIVE - creating/updating announcement for ${streamer.username}`, {
+                    logger[announcementData ? 'debug' : 'info'](`[processUniqueStreamer] Streamer is LIVE - creating/updating announcement for ${streamer.username}`, {
                         category: "streams",
                         hasAnnouncementData: !!announcementData,
                         channel: channelId,
@@ -1627,16 +1709,7 @@ async function processUniqueStreamer(
 
                     try {
                         // Build platform URL
-                        const platformUrls = {
-                            twitch: `https://twitch.tv/${streamer.username}`,
-                            kick: `https://kick.com/${streamer.username}`,
-                            youtube: `https://youtube.com/channel/${streamer.username}`,
-                            tiktok: `https://tiktok.com/@${streamer.username}`,
-                            facebook: `https://facebook.com/gaming/${streamer.username}`,
-                            instagram: `https://instagram.com/${streamer.username}`,
-                        };
-
-                        const platformUrl = platformUrls[streamer.platform] || `https://${streamer.platform}.com/${streamer.username}`;
+                        const platformUrl = channelUrl(streamer.platform, streamer.username) || `https://${streamer.platform}.com/${streamer.username}`;
 
                         const subContext = {
                             streamer_id: streamer.streamer_id,
@@ -1648,7 +1721,7 @@ async function processUniqueStreamer(
                             override_nickname: subscription.override_nickname,
                             override_avatar_url: subscription.override_avatar_url,
                             post_as_streamer: subscription.post_as_streamer ?? null,
-                            discord_user_id: streamer.discord_user_id
+                            discord_user_id: linkedUserId
                         };
 
                         const liveData = {
@@ -1661,6 +1734,7 @@ async function processUniqueStreamer(
                             profileImageUrl: streamer.profile_image_url || null,
                             // Rendered onto the announcement card
                             viewerCount: streamData.viewer_count ?? null,
+                            peakViewers: broadcastPeak(streamer),
                             startedAt: streamData.started_at || null
                         };
 
@@ -1735,7 +1809,7 @@ async function processUniqueStreamer(
                                 streamer.username,
                                 channelId,
                                 streamer.streamer_id,
-                                streamer.discord_user_id,
+                                linkedUserId,
                                 deleteOnEnd,
                                 editOnEnd,
                                 [...channelAnnouncements.keys()]
@@ -1759,10 +1833,12 @@ async function processUniqueStreamer(
                         // This prevents duplicate LIVE messages when stream flickers offline/online.
                         if (!existingAnnouncement) {
                             try {
-                                const announceCh = await guildClient.channels.fetch(channelId).catch(() => null);
+                                const announceCh = await channelIn(guildClient, guild.id, channelId);
                                 if (announceCh?.isTextBased()) {
                                     const recentMsgs = await announceCh.messages.fetch({ limit: 50 });
+                                    const ours = ourIds(guildClient);
                                     for (const [oldMsgId, oldMsg] of recentMsgs) {
+                                        if (!isOwnPost(oldMsg, ours) || isTestPost(oldMsg)) continue;
                                         const oldAuthor = oldMsg.embeds?.[0]?.author?.name || '';
                                         // Match this exact streamer's orphaned LIVE embed
                                         if (oldAuthor.includes(`${streamer.username} is LIVE on`) || oldAuthor.includes(`${streamer.username.charAt(0).toUpperCase() + streamer.username.slice(1)} is LIVE on`)) {
@@ -1774,12 +1850,7 @@ async function processUniqueStreamer(
                                             if (trackedRow.length > 0) continue;
 
                                             // Orphaned — clean it up
-                                            if (editOnEnd) {
-                                                const vod = await getEndedStreamVod(streamer.platform, streamer.username);
-                                                await editAnnouncementStreamEnded(guildClient, channelId, oldMsgId, streamer.username, streamer.platform, vod);
-                                            } else if (deleteOnEnd) {
-                                                await deleteAnnouncement(guildClient, channelId, oldMsgId);
-                                            }
+                                            if (editOnEnd || deleteOnEnd) await endPost(guildClient, { guildId: guild.id, channelId, messageId: oldMsgId, username: streamer.username, platform: streamer.platform }, { edit: !!editOnEnd });
 
                                             logger.info(`[processUniqueStreamer] Cleaned up orphaned LIVE message before creating new announcement`, {
                                                 category: "streams", oldMessageId: oldMsgId, username: streamer.username, guildId: guild.id
@@ -1814,14 +1885,13 @@ async function processUniqueStreamer(
                                 streamerId: streamer.streamer_id,
                                 platform: streamer.platform,
                                 username: streamer.username,
-                                discordUserId: streamer.discord_user_id,
+                                discordUserId: linkedUserId,
                                 deleteOnEnd: deleteOnEnd,
                                 editOnEnd: editOnEnd,
                                 offlineCheckCount: 0, // Reset counter since stream is live
                                 startedAt: streamData.started_at || null,
-                                lastTitle: streamData.title || null,
-                                lastGame: streamData.game_name || null,
-                                renderStyle: resolvedRenderStyle
+                                renderStyle: resolvedRenderStyle,
+                                refreshedAt: Date.now()
                             });
 
                             await saveAnnouncementToDatabase(
@@ -1831,7 +1901,7 @@ async function processUniqueStreamer(
                                 channelId,
                                 message.id,
                                 streamer.streamer_id,
-                                streamer.discord_user_id,
+                                linkedUserId,
                                 streamData.started_at || new Date(),
                                 deleteOnEnd,
                                 editOnEnd,
@@ -1871,7 +1941,7 @@ async function processUniqueStreamer(
                             await updateAnnouncementContentState(
                                 guild.id, streamer.platform, streamer.username, channelId,
                                 streamData.title || null, streamData.game_name || null,
-                                resolvedRenderStyle
+                                resolvedRenderStyle, streamData.viewer_count, broadcastPeak(streamer)
                             );
 
                             logger.info(`[processUniqueStreamer] Announcement created/updated for ${streamer.username}`, {
@@ -1889,7 +1959,7 @@ async function processUniqueStreamer(
                             category: "streams"
                         });
                     }
-                } else {
+                } else if (!isLive) {
                     // Stream is OFFLINE - handle cleanup with grace period
                     if (announcementData) {
                         const shouldDelete = announcementData.deleteOnEnd !== undefined ? announcementData.deleteOnEnd : deleteOnEnd;
@@ -1919,69 +1989,26 @@ async function processUniqueStreamer(
                                 // Check edit_on_end flag (per-subscription, stored on announcement)
                                 const shouldEdit = announcementData.editOnEnd !== undefined ? announcementData.editOnEnd : editOnEnd;
 
-                                if (shouldEdit) {
-                                    // Edit announcement to "stream ended" — works regardless of deleteOnEnd
-                                    const guildClient = global.botManager ? global.botManager.getClientForGuild(guild.id) : client;
-
-                                    // The replay to link: Twitch VOD, YouTube replay, Kick videos page (never throws)
-                                    const vod = await getEndedStreamVod(streamer.platform, streamer.username, { startedAt: announcementData.startedAt });
-
-                                    const editSuccess = await editAnnouncementStreamEnded(
-                                        guildClient, channelId, announcementData.messageId,
-                                        streamer.username, streamer.platform, vod
-                                    );
-
-                                    if (editSuccess) {
-                                        // Delete the separate ping message if it exists
-                                        if (announcementData.pingMessageId) {
-                                            deleteAnnouncement(guildClient, channelId, announcementData.pingMessageId).catch(() => {});
-                                        }
-                                        liveAnnouncements.delete(announcementKey);
-                                        reAnnounceCooldowns.start(announcementKey, { kind: 'removed', startedAt: announcementData.startedAt || null });
-                                        await deleteAnnouncementFromDatabase(guild.id, streamer.platform, streamer.username, channelId);
-
-                                        logger.info(`[processUniqueStreamer] Edited announcement to stream-ended for ${streamer.username} (edit_on_end)`, {
-                                            category: "streams",
-                                            hasVod: !!vod,
-                                            offlineCheckCount: currentCount,
-                                            guildId: guild.id
-                                        });
-                                    } else {
-                                        logger.warn(`[processUniqueStreamer] Failed to edit stream-ended for ${streamer.username} — keeping tracking record for retry`, {
-                                            category: "streams",
-                                            messageId: announcementData.messageId,
-                                            channelId,
-                                            guildId: guild.id
-                                        });
-                                    }
-                                } else if (shouldDelete) {
+                                if (shouldEdit || shouldDelete) {
                                     // Get the correct bot client for this guild (supports multi-bot system)
                                     const guildClient = global.botManager ? global.botManager.getClientForGuild(guild.id) : client;
 
-                                    // Delete Discord message — only remove tracking if Discord delete succeeded
-                                    const deleteSuccess = await deleteAnnouncement(guildClient, channelId, announcementData.messageId);
-                                    if (deleteSuccess) {
-                                        // Delete the separate ping message if it exists
-                                        if (announcementData.pingMessageId) {
-                                            deleteAnnouncement(guildClient, channelId, announcementData.pingMessageId).catch(() => {});
-                                        }
+                                    // Marked as ended (regardless of deleteOnEnd) or deleted. The record goes when that worked, or is given up.
+                                    const result = await endPost(guildClient, {
+                                        guildId: guild.id, channelId, messageId: announcementData.messageId, pingMessageId: announcementData.pingMessageId,
+                                        username: streamer.username, platform: streamer.platform, startedAt: announcementData.startedAt,
+                                    }, { edit: !!shouldEdit });
+                                    if (result !== 'again') {
                                         liveAnnouncements.delete(announcementKey);
-                                        reAnnounceCooldowns.start(announcementKey, { kind: 'removed', startedAt: announcementData.startedAt || null });
+                                        reAnnounceCooldowns.start(announcementKey, { kind: result === 'done' ? 'removed' : 'kept', startedAt: announcementData.startedAt || null });
                                         await deleteAnnouncementFromDatabase(guild.id, streamer.platform, streamer.username, channelId);
-
-                                        logger.info(`[processUniqueStreamer] Deleted announcement for ${streamer.username} after ${currentCount} offline checks`, {
+                                    }
+                                    if (result === 'done') {
+                                        logger.info(`[processUniqueStreamer] ${shouldEdit ? 'Edited announcement to stream-ended' : 'Deleted announcement'} for ${streamer.username} after ${currentCount} offline checks`, {
                                             category: "streams",
-                                            deleted: true,
-                                            offlineCheckCount: currentCount
-                                        });
-                                    } else {
-                                        // Discord delete failed — keep tracking so age-based cleanup can retry
-                                        logger.warn(`[processUniqueStreamer] Failed to delete Discord message for ${streamer.username} — keeping tracking record for retry`, {
-                                            category: "streams",
-                                            messageId: announcementData.messageId,
-                                            channelId,
-                                            guildId: guild.id,
-                                            offlineCheckCount: currentCount
+                                            deleted: !shouldEdit,
+                                            offlineCheckCount: currentCount,
+                                            guildId: guild.id
                                         });
                                     }
                                 } else {
@@ -1989,10 +2016,7 @@ async function processUniqueStreamer(
                                     // The message stays in the channel (deleteOnEnd=false) but we
                                     // stop counting this streamer as "live" in the dashboard
                                     // Delete the separate ping message since stream is over
-                                    if (announcementData.pingMessageId) {
-                                        const guildClient2 = global.botManager ? global.botManager.getClientForGuild(guild.id) : client;
-                                        deleteAnnouncement(guildClient2, channelId, announcementData.pingMessageId).catch(() => {});
-                                    }
+                                    deletePings(global.botManager ? global.botManager.getClientForGuild(guild.id) : client, guild.id, channelId, announcementData.pingMessageId);
                                     liveAnnouncements.delete(announcementKey);
                                     reAnnounceCooldowns.start(announcementKey, { kind: 'kept', startedAt: announcementData.startedAt || null });
                                     await deleteAnnouncementFromDatabase(guild.id, streamer.platform, streamer.username, channelId);
@@ -2027,12 +2051,7 @@ async function processUniqueStreamer(
         }
 
     } catch (error) {
-        // Record platform failure for backoff tracking
-        // Only trigger backoff for rate limit or API errors, not for individual streamer issues
-        if (error.status === 429 || error.message?.includes('rate limit') || error.message?.includes('Too Many Requests')) {
-            recordPlatformFailure(streamer.platform, error);
-        }
-
+        // Discord or the database, for this one streamer: what the platform said is known by now (resolveLiveState).
         logger.error(`Error processing unique streamer ${streamer.username} on ${streamer.platform}:`, {
             error: error.message || error,
             stack: error.stack,
@@ -2047,13 +2066,16 @@ function getLiveAnnouncements() {
 
 
 /**
- * Force a Twitch live-check for every tracked streamer in a guild. Used by the
- * `/stream livecheck` admin command and the dashboard "Rescan live" button.
+ * Check every tracked streamer of a guild now. Used by the `/stream livecheck` admin command and the
+ * dashboard "Rescan live" button.
  *
- * Returns a summary: how many streamers were in scope, how many showed up live,
+ * fresh: the platforms are asked again instead of using an answer from a moment ago. Nobody is assumed to be live: until
+ * 2026-12-29 everybody was, which took over 20 minutes in a large server and wrote streams that never happened.
+ *
+ * Returns a summary: how many streamers were in scope, how many gave an answer,
  * and how many were newly announced (vs. already in live_announcements for this guild).
  */
-async function rescanGuildStreamers(guildId, { forceLive = true } = {}) {
+async function rescanGuildStreamers(guildId, { fresh = true } = {}) {
     const connection = await pool.getConnection();
     let subs;
     try {
@@ -2071,11 +2093,16 @@ async function rescanGuildStreamers(guildId, { forceLive = true } = {}) {
 
     // Capture pre-scan announcement ids so we can tell what the rescan newly added
     const [preRows] = await pool.query(
-        'SELECT streamer_id FROM live_announcements WHERE guild_id = ?', [guildId]);
+        'SELECT streamer_id, message_id FROM live_announcements WHERE guild_id = ?', [guildId]);
     const preAnnounced = new Set(preRows.map(r => String(r.streamer_id)));
+    // The dashboard remembers the posts of an earlier scan, and does not hear when the bot ended them: those are forgotten here.
+    const posted = new Set(preRows.map(r => String(r.message_id)));
+    for (const [key, a] of liveAnnouncements) {
+        if (key.startsWith(`${guildId}-`) && !posted.has(String(a.messageId))) liveAnnouncements.delete(key);
+    }
 
     const ids = new Set(subs.map(s => String(s.streamer_id)));
-    const forceSet = forceLive ? new Set(ids) : null;
+    if (fresh) for (const s of subs) platformCache.invalidate(s.platform, s.username);
     const allClients = global.botManager?.clients ? (global.botManager.allClientValues?.() || [...global.botManager.clients.values()]) : [];
     // Only the client that owns this guild loads its subscriptions (see the guild filter in
     // checkStreamers): the mapped custom bot, else the default bot. Running every client made a
@@ -2086,9 +2113,9 @@ async function rescanGuildStreamers(guildId, { forceLive = true } = {}) {
         ? allClients.find(c => !c.isDefaultBot && String(c.botId) === String(mapping.bot_id))
         : allClients.find(c => c.isDefaultBot);
     const clients = owner ? [owner] : allClients;
-    let errors = 0;
+    let errors = 0, noAnswer = 0;
     for (const client of clients) {
-        try { await checkStreamers(client, { onlyStreamerIds: ids, forceLiveIds: forceSet, currentPass: 'rescan' }); }
+        try { noAnswer += await checkStreamers(client, { onlyStreamerIds: ids, currentPass: 'rescan' }); }
         catch (e) { errors++; logger.warn(`[Stream Manager] rescanGuildStreamers error for ${guildId}: ${e.message}`); }
     }
 
@@ -2099,7 +2126,8 @@ async function rescanGuildStreamers(guildId, { forceLive = true } = {}) {
 
     return {
         scope: subs.length,
-        scanned: subs.length,
+        scanned: subs.length - noAnswer,
+        noAnswer,
         announced: nowLive.length,
         errors,
         newlyLive: nowLive.map(r => ({ streamerId: String(r.streamer_id), username: r.username, channelId: r.channel_id })),
@@ -2112,10 +2140,5 @@ export {
     checkStreamerNow,
     rescanGuildStreamers,
     getLiveAnnouncements,
-    clearAllAnnouncements,
-    updateOfflineCheckCount,
-    deleteAnnouncementFromDatabase,
-    saveAnnouncementToDatabase,
-    embedContentChanged,
-    updateAnnouncementContentState
+    clearAllAnnouncements
 };

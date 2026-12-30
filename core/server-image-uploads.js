@@ -24,20 +24,24 @@ export const UPLOAD_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.ur
  * The file names this module manages, as the code writes them:
  *   avatar_<guild>_<ms>.png (and the _orig upload, removed after resizing)   dashboard/server.js update-bot-appearance
  *   welcome_<guild>_<ms>.<png|jpg|jpeg>                                       update-welcome, core/welcome-background.js
- *   schedule_<guild>_<ms>_<n>.<png|jpg|jpeg|webp>                             saveScheduleUpload
+ *   schedule_<guild>_<ms>_<n>.<png|jpg|jpeg|webp>                             saveScheduleUpload, scripts/schedule-own-poster.mjs
  *   schedule_bg_<ms>_<random>.<png|jpg|webp>                                  utils/schedule-background.js (generated)
+ *   event_<guild>_<number>.webp                                               core/event-card-picture.js
  */
-export const SERVER_IMAGE_FILE = /^(?:avatar_\d+_\d+(?:_orig)?\.(?:png|jpe?g|gif|webp)|welcome_\d+_\d+\.(?:png|jpe?g)|schedule_\d+_\d+_\d+\.(?:png|jpe?g|webp)|schedule_bg_\d+_[a-z0-9]+\.(?:png|jpe?g|webp))$/;
+export const SERVER_IMAGE_FILE = /^(?:avatar_\d+_\d+(?:_orig)?\.(?:png|jpe?g|gif|webp)|welcome_\d+_\d+\.(?:png|jpe?g)|schedule_\d+_\d+_\d+\.(?:png|jpe?g|webp)|schedule_bg_\d+_[a-z0-9]+\.(?:png|jpe?g|webp)|event_\d+_\d+\.webp)$/;
 
 /** Every column that can hold a link to one of these files. Fixed list; never from input. */
 export const REF_COLUMNS = Object.freeze([
     ['guild_config', 'bot_avatar_url'],
     ['welcome_settings', 'card_background_url'],
+    ['welcome_settings', 'boost_card_background_url'],
     ['twitch_schedule_sync_config', 'background_url'],
     ['twitch_schedule_sync_config', 'background_cache_url'],
     ['twitch_schedule_sync_config', 'side_art_url'],
+    ['twitch_schedule_sync_config', 'own_poster'],   // a description that names several (core/schedule-own-poster.js)
     ['schedule_templates', 'source_url'],
     ['schedule_templates', 'cache_url'],
+    ['steam_game_nights', 'image_url'],
     ['server_backups', 'snapshot_json'],
 ]);
 

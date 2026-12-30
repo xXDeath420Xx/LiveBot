@@ -1,12 +1,13 @@
 /**
  * Minigames API — `/api/guilds/:guildId/minigames/*`
  *
- * Cat Bot, Grow a Tree and Timezones are all inert until a guild opts in, which until now
- * could only be done from chat. Each is a single config row.
+ * Cat Bot and Timezones are inert until a guild opts in, which until now could only be done
+ * from chat. Each is a single config row. (The page's tree is a list: core/page-lists/tree.js.)
  */
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { rowName } from '../../../../core/hidden-channels.js';
 
 const router = express.Router({ mergeParams: true });
 const SNOWFLAKE = /^\d{15,25}$/;
@@ -14,10 +15,9 @@ const SNOWFLAKE = /^\d{15,25}$/;
 router.get('/', async (req, res) => {
     const g = req.params.guildId;
     try {
-        const [catChannels, [[tree]], [[tz]], [[settings]]] = await Promise.all([
+        const [catChannels, [[tz]], [[settings]]] = await Promise.all([
             pool.execute('SELECT channel_id, enabled, spawn_min, spawn_max, appear_msg, caught_msg FROM catbot_channels WHERE guild_id = ?', [g])
                 .then(([rows]) => rows),
-            pool.execute('SELECT guild_id, size, name FROM gat_trees WHERE guild_id = ?', [g]),
             pool.execute('SELECT * FROM tz_guild_config WHERE guild_id = ?', [g]),
             pool.execute('SELECT * FROM catbot_settings WHERE guild_id = ?', [g]),
         ]);
@@ -29,11 +29,10 @@ router.get('/', async (req, res) => {
                 channels: catChannels.map(c => ({
                     ...c,
                     enabled: !!c.enabled,
-                    channel_name: guild?.channels?.cache?.get(c.channel_id)?.name ?? null,
+                    channel_name: rowName(guild?.channels?.cache?.get(c.channel_id)),
                 })),
                 settings: settings || null,
             },
-            growtree: { planted: !!tree, tree: tree || null },
             timezone: { enabled: !!tz?.enabled, config: tz || null },
         });
     } catch (err) {
@@ -50,9 +49,11 @@ router.post('/catbot', async (req, res) => {
     try {
         const { setupChannel, forgetChannel, scheduleRespawn } = await import('../../../../core/catbot/spawn-manager.js');
         if (enabled === false) {
-            await forgetChannel(channel_id);
+            await forgetChannel(channel_id, req.params.guildId);
             return res.json({ success: true, enabled: false });
         }
+        const guild = req.botClient?.guilds?.cache?.get(req.params.guildId);
+        if (!guild?.channels.cache.has(String(channel_id))) return res.status(400).json({ error: 'Pick a channel in this server.' });
         await setupChannel(req.params.guildId, channel_id);
         await scheduleRespawn(channel_id);
         res.json({ success: true, enabled: true });

@@ -22,6 +22,7 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionF
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { getKnockConfig } from './voice-knock-config.js';
+import { statesIn } from './voice-people.js';
 
 export const COOLDOWN_MS = 2 * 60_000;
 export const CARD_TTL_MS = 10 * 60_000;
@@ -84,14 +85,10 @@ export function settledCard(knockerName, outcome, notifyId = null) {
 
 // ── reading the room ───────────────────────────────────────────────────────────────────────────────────────────────
 
-/**
- * The humans in a voice channel, from the guild's voice states rather than channel.members: custom bots cache only
- * 200 members per server (core/bot-manager.js makeCache), so channel.members can miss people in a big server.
- */
+/** The humans in a voice channel (core/voice-people.js), as members: whoever is not cached is looked up. */
 export async function callMembers(channel) {
-    const states = [...channel.guild.voiceStates.cache.values()].filter(vs => vs.channelId === channel.id);
     const out = [];
-    for (const vs of states) {
+    for (const vs of statesIn(channel.guild, channel.id)) {
         const member = vs.member ?? await channel.guild.members.fetch(vs.id).catch(() => null);
         if (member && !member.user?.bot) out.push(member);
     }
@@ -163,7 +160,7 @@ async function sayKnock(client, channel, knocker, knockerName) {
         if (isOptedOut(knocker.id)) return;
         const reader = await import('./voice-reader-manager.js');
         const { speakableName } = await import('../utils/speech-text.js');
-        const spoken = (await reader.getUserSpokenName(knocker.id).catch(() => null)) || speakableName(knockerName) || 'Someone';
+        const spoken = (await reader.chosenNameIn(channel.guild.id, knocker.id).catch(() => null)) || speakableName(knockerName) || 'Someone';
         const voice = await pickKnockVoice(channel.guild.id, reader);
         await reader.speakTextInVoice({ client, guild: channel.guild, channel, text: `${spoken} is knocking.`, voice, authorId: knocker.id });
     } catch (err) {

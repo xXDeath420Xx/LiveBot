@@ -9,13 +9,11 @@
 const thSaved = locals.theme || {};
 const thDefaults = locals.defaultTheme || {};
 const thEnabled = thSaved.enabled !== false;
-// Text channels for Send test, from the guild the route already has (no extra queries).
-const thChannels = (guild && guild.channels && guild.channels.cache)
-    ? Array.from(guild.channels.cache.values())
-        .filter(c => c && (c.type === 0 || c.type === 5))
-        .map(c => ({ id: c.id, name: c.name, position: c.rawPosition || c.position || 0 }))
-        .sort((a, b) => a.position - b.position)
-    : [];
+// Text channels for Send test, from the list the page already has (the ones the bot can see).
+const thChannels = (Array.isArray(locals.channels) ? locals.channels : [])
+    .filter(c => c && !c.hiddenFromBot && (c.type === 0 || c.type === 5))
+    .map(c => ({ id: c.id, name: c.name, position: c.rawPosition || c.position || 0 }))
+    .sort((a, b) => a.position - b.position);
 const thBot = (guild && guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried';
 %>
 <style>
@@ -49,7 +47,7 @@ const thBot = (guild && guild.members && guild.members.me && guild.members.me.di
         <div>
             <div class="page-section-title">
                 <i class="fas fa-palette" aria-hidden="true"></i>
-                <span>Theme</span>
+                <h1><%= locals.pageTitle || 'Theme' %></h1>
             </div>
             <div class="page-section-subtitle">Colours are named by meaning, so a red brand can still keep a clear success colour.</div>
         </div>
@@ -324,7 +322,7 @@ const thBot = (guild && guild.members && guild.members.me && guild.members.me.di
     });
 
     document.getElementById('themeReset').addEventListener('click', async () => {
-        if (!confirm('Reset every colour and the footer to the defaults?')) return;
+        if (!await CFDialog.ask('Reset every colour and the footer to the defaults?', 'Reset them', { keep: 'Keep mine' })) return;
         showErr('');
         try {
             const data = await send('/manage/' + guildId + '/theme', { reset: true });

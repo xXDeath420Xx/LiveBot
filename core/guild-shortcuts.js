@@ -4,12 +4,18 @@
  * The global list has to stay under Discord's 100 cap, so these live inside parent commands. A server has its
  * own list of up to 100 commands on top of the global one, and that is where the shortcuts go. Feature
  * shortcuts appear only in servers where that feature is on (the same rule as the dashboard catalog: flag on, or
- * real config and not flagged off); the rest appear everywhere.
+ * real config and not flagged off); the rest appear everywhere. None appears where the server switched its command
+ * off on the Commands page: it would only answer that it is disabled.
  *
  * A shortcut is not a second implementation. applyShortcut() turns `/confess` back into `/fun confess` before
  * any gate runs, so restrictions, feature switches, cooldowns and the handler are exactly the nested command's.
  * A shortcut for a subcommand group (/birthday) carries the group's subcommands; one for a plain subcommand
  * (/confess) carries its options. Permissions are copied from the parent, so /giveaway stays Manage Server.
+ *
+ * The games are typed commands (core/command-registration.js), which hardly anybody finds. A server that has a game on
+ * gets it in Discord's menu this way (GAME-51): /trivia for /arcade trivia, and the whole command where the game is one
+ * (/cat, an entry without `sub`; it arrives under its own name, so there is nothing to turn back). They come last, so in
+ * a full list they never push out another shortcut.
  *
  * Registering them:
  *  - Custom bots replace each server's list whole on deploy (core/bot-manager.js runCommandDeploy), so shortcuts
@@ -30,13 +36,15 @@ import { createHash } from 'crypto';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { guildsWithFeaturesOn } from './feature-flags.js';
-import { buildDeployJson } from './command-mounts.js';
+import { buildDeployJson, commandChars, slashPath, MAX_COMMAND_CHARS, MOUNTS } from './command-mounts.js';
 import { localizeCommands } from '../utils/command-localization.js';
+import { privateValue } from './private-values.js';
 
 const LOG = '[GuildShortcuts]';
 const SUB = 1, GROUP = 2;
 
-// shortcut → the nested path it stands for, and the feature that must be on (none = every server)
+// shortcut → the nested path it stands for (no `sub`: the whole typed command), and the feature that must be on
+// (none = every server)
 export const SHORTCUTS = {
     // Member features
     confess: { parent: 'fun', sub: 'confess', feature: 'confessions' },
@@ -44,8 +52,8 @@ export const SHORTCUTS = {
     suggest: { parent: 'engage', sub: 'suggest', feature: 'suggestions' },
     emojihunt: { parent: 'arcade', sub: 'emojihunt', feature: 'emoji_hunts' },
     goals: { parent: 'arcade', sub: 'goals', feature: 'community_goals' },
-    tree: { parent: 'arcade', sub: 'tree', feature: 'growtree' },
     loyalty: { parent: 'level', sub: 'loyalty', feature: 'loyalty' },
+    words: { parent: 'settings', sub: 'words', feature: 'word_alerts' },
     // Staff features (Manage Server, copied from /manage)
     giveaway: { parent: 'manage', sub: 'giveaway', feature: 'giveaways' },
     poll: { parent: 'manage', sub: 'poll', feature: 'polls' },
@@ -56,11 +64,45 @@ export const SHORTCUTS = {
     throne: { parent: 'creator', sub: 'throne' },
     charts: { parent: 'server', sub: 'charts' },
     // One server
-    // Member72 (owner of 1000000000090693544, served by Server 14) asked for /joinvc, 2026-11-21: /voice join.
-    joinvc: { parent: 'voice', sub: 'join', guilds: ['1000000000090693544'] },
+    // A server's owner asked for /joinvc, 2026-11-21: /voice join.
+    joinvc: { parent: 'voice', sub: 'join', guilds: privateValue('joinvcServers', []) },
+    // Games, where the server has them on
+    cat: { parent: 'cat', feature: 'catbot' },
+    tree: { parent: 'tree', feature: 'growtree' },
+    fish: { parent: 'fish', feature: 'fishing' },
+    pokemon: { parent: 'pokemon', feature: 'pokemon' },
+    rpg: { parent: 'rpg', feature: 'rpg' },
+    cah: { parent: 'cah', feature: 'cah' },
+    wordgame: { parent: 'wordgame', feature: 'word_games' },
+    tournament: { parent: 'tournament', feature: 'tournaments' },
+    trivia: { parent: 'arcade', sub: 'trivia', feature: 'trivia' },
+    hangman: { parent: 'arcade', sub: 'hangman', feature: 'trivia' },
+    counting: { parent: 'arcade', sub: 'counting', feature: 'counting' },
+    fourinarow: { parent: 'arcade', sub: 'fourinarow', feature: 'board_games' },
+    tictactoe: { parent: 'arcade', sub: 'tictactoe', feature: 'board_games' },
+    memory: { parent: 'arcade', sub: 'memory', feature: 'board_games' },
+    gofish: { parent: 'arcade', sub: 'gofish', feature: 'board_games' },
 };
 
+/** What a typed path is called in Discord's menu where its game is on ("arcade trivia start" is "trivia start"), or null. */
+export function menuPathFor(path) {
+    const p = String(path || '');
+    for (const [name, s] of Object.entries(SHORTCUTS)) {
+        const stands = s.sub ? `${s.parent} ${s.sub}` : s.parent;
+        if (s.feature && (p === stands || p.startsWith(`${stands} `))) return name + p.slice(stands.length);
+    }
+    return null;
+}
+
+/** The Commands page rows that decide about a shortcut, the stronger first, by the names core/command-restrictions.js reads. */
+function ruleNames(s) {
+    if (!s.sub) return [s.parent];
+    const moved = Object.keys(MOUNTS).find(child => slashPath(child) === `${s.parent} ${s.sub}`);
+    return moved ? [moved] : [`${s.parent}:${s.sub}`, s.parent];
+}
+
 const FEATURE_KEYS = [...new Set(Object.values(SHORTCUTS).map(s => s.feature).filter(Boolean))];
+const RULE_NAMES = [...new Set(Object.values(SHORTCUTS).flatMap(ruleNames))];
 const hashOf = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16);
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -76,6 +118,12 @@ export function buildShortcutJson(topLevel, names, { modules = null } = {}) {
         const s = SHORTCUTS[name];
         if (!s || byName.has(name)) continue;
         const parent = byName.get(s.parent) ?? textParentJson(modules, s.parent);
+        if (!s.sub) {
+            // One command over Discord's size limit makes it refuse a custom bot's whole list, so rather without this one.
+            if (parent && commandChars(parent) > MAX_COMMAND_CHARS) logger.warn(`${LOG} /${name} is too big for Discord's menu`);
+            else if (parent) out.push({ ...parent, type: 1 });
+            continue;
+        }
         const target = parent?.options?.find(o => o.name === s.sub && (o.type === SUB || o.type === GROUP));
         if (!target) continue;
         out.push({
@@ -105,7 +153,7 @@ function textParentJson(modules, name) {
 export function applyShortcut(interaction) {
     const s = SHORTCUTS[interaction.commandName];
     const base = interaction.options;
-    if (!s || !interaction.commandGuildId || !base) return null;
+    if (!s?.sub || !interaction.commandGuildId || !base) return null;
     const shim = Object.create(base);
     if (base.getSubcommand?.(false)) {
         // Stands for a group: the member picked one of the group's subcommands.
@@ -125,28 +173,38 @@ export function applyShortcut(interaction) {
 }
 
 /**
- * guildId → Set of feature keys on there, for the features shortcuts need. Same rule as the catalog
+ * (guildId) → the shortcut names it should have now. Which features are on is the catalog's rule
  * (core/feature-flags.js guildsWithFeaturesOn): the feature's own switch where it has one (Confessions
  * off on its page, or from the catalog, removes /confess), otherwise real config unless flagged off.
  */
-async function activeFeatures() {
-    return guildsWithFeaturesOn(FEATURE_KEYS);
+async function currentNames() {
+    const [active, [rows]] = await Promise.all([
+        guildsWithFeaturesOn(FEATURE_KEYS),
+        pool.query('SELECT guild_id, command_name, allowed FROM guild_command_restrictions WHERE command_name IN (?)', [RULE_NAMES]),
+    ]);
+    const allowed = new Map(rows.map(r => [`${r.guild_id}:${r.command_name}`, !!r.allowed]));
+    return (guildId) => namesFor(guildId, active, allowed);
 }
 
-/** Shortcut names a guild should have, given activeFeatures(). */
-export function namesFor(guildId, active) {
+/**
+ * Shortcut names a guild should have: `active` is guildId → Set of feature keys on there, `allowed` is
+ * "guildId:command" → false where the Commands page has the command switched off.
+ */
+export function namesFor(guildId, active, allowed = new Map()) {
     const on = active.get(String(guildId));
     return Object.keys(SHORTCUTS).filter(n => {
         const s = SHORTCUTS[n];
         if (s.guilds && !s.guilds.includes(String(guildId))) return false;
-        return !s.feature || on?.has(s.feature);
+        if (s.feature && !on?.has(s.feature)) return false;
+        const rule = ruleNames(s).find(c => allowed.has(`${guildId}:${c}`));
+        return !rule || allowed.get(`${guildId}:${rule}`);
     });
 }
 
 /** guildId → shortcut names, for the custom-bot deploy. */
 export async function shortcutNamesByGuild(guildIds) {
-    const active = await activeFeatures();
-    return new Map(guildIds.map(g => [String(g), namesFor(g, active)]));
+    const names = await currentNames();
+    return new Map(guildIds.map(g => [String(g), names(g)]));
 }
 
 /** Main bot: bring one server's shortcut commands to `desired`, touching nothing else. Returns true on change. */
@@ -197,7 +255,7 @@ export function reconcileShortcuts(botManager, opts = {}) {
 }
 
 async function runReconcile(botManager, { onlyGuild = null } = {}) {
-    const active = await activeFeatures();
+    const names = await currentNames();
     const customGuilds = new Set();
     botManager.shortcutSigs ??= new Map();
 
@@ -209,7 +267,7 @@ async function runReconcile(botManager, { onlyGuild = null } = {}) {
     for (const [botId, client] of botManager.clients) {
         if (client.isDefaultBot || !client.assignedGuilds?.length) continue;
         const guilds = client.assignedGuilds.map(String).filter(g => !onlyGuild || g === onlyGuild);
-        const stale = guilds.some(g => botManager.shortcutSigs.get(`${botId}:${g}`) !== namesFor(g, active).join(','));
+        const stale = guilds.some(g => botManager.shortcutSigs.get(`${botId}:${g}`) !== names(g).join(','));
         if (stale) await botManager.deployCommandsForBot(client, botId);
     }
 
@@ -224,7 +282,7 @@ async function runReconcile(botManager, { onlyGuild = null } = {}) {
     for (const guildId of main.guilds.cache.keys()) {
         if (customGuilds.has(guildId) || (onlyGuild && guildId !== onlyGuild)) continue;
         try {
-            if (await syncMainBotGuild(rest, appId, guildId, buildShortcutJson(topLevel, namesFor(guildId, active), { modules: main.commands }))) changed++;
+            if (await syncMainBotGuild(rest, appId, guildId, buildShortcutJson(topLevel, names(guildId), { modules: main.commands }))) changed++;
         } catch (e) {
             failed++;
             logger.warn(`${LOG} guild ${guildId}: ${e.status || ''} ${e.message}`);

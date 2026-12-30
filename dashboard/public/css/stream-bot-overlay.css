@@ -115,6 +115,7 @@ body.sbo.sbo-plate--none { --sbo-plate: transparent; }
 .sbo-badge, .sbo-pmark { display: inline-block; width: 1.05em; height: 1.05em; margin-right: 0.28em; vertical-align: -0.16em; border-radius: 3px; }
 .sbo-badge img { display: block; width: 100%; height: 100%; }
 .sbo-emote { display: inline-block; height: 1.7em; width: auto; margin: -0.35em 0.06em; vertical-align: middle; }
+.sbo-gif { display: block; max-width: 100%; max-height: 8em; margin: 0.35em 0 0.15em; border-radius: 8px; }
 .sbo-line.is-highlight { box-shadow: inset 3px 0 0 var(--sbo-accent); }
 
 /* ── Recent events ── */
@@ -130,6 +131,8 @@ body.sbo.sbo-plate--none { --sbo-plate: transparent; }
 .sbo-goal-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
 .sbo-goal-title { font-weight: 700; letter-spacing: -0.01em; }
 .sbo-goal-nums { font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.92; }
+/* YouTube's own number next to a goal's or a tip jar's */
+.sbo-beside { margin-left: 0.7em; white-space: nowrap; }
 .sbo-goal-track { height: 0.62em; min-height: 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
 .sbo-goal-fill { height: 100%; width: 0; border-radius: inherit; background: var(--sbo-bar, var(--sbo-accent)); transition: width 900ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 /* Wave D (#59): goal tiers, marks under the bar with their labels */

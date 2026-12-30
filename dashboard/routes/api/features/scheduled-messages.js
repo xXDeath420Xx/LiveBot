@@ -21,9 +21,10 @@ import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { getGuildTimezone, getZoneAbbreviation, getLocalDateParts } from '../../../../utils/guild-timezone.js';
 import ScheduledAnnouncementsManager, {
-    validatePostInput, describeSchedule, scheduleFields, embedFields, pollFields, nextRunAfterSkipping, MAX_PER_GUILD, MIN_INTERVAL_MINUTES,
+    validatePostInput, refuseMessage, describeSchedule, scheduleFields, embedFields, pollFields, nextRunAfterSkipping, MAX_PER_GUILD, MIN_INTERVAL_MINUTES,
 } from '../../../../core/scheduled-announcements-manager.js';
 import { getAnnouncementsManager } from '../../../../jobs/announcement-scheduler.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -86,10 +87,7 @@ router.get('/', async (req, res) => {
             'SELECT * FROM scheduled_announcements WHERE guild_id = ? ORDER BY enabled DESC, next_run ASC, id ASC',
             [guildId]);
         const guild = guildFor(req);
-        const channels = guild
-            ? [...guild.channels.cache.values()].filter((c) => c.type === 0 || c.type === 5)
-                .sort((a, b) => a.rawPosition - b.rawPosition).map((c) => ({ id: c.id, name: c.name }))
-            : [];
+        const channels = (await pickerChannels(guild, (c) => c.type === 0 || c.type === 5)).map((c) => ({ id: c.id, name: c.name }));
         const roles = guild
             ? [...guild.roles.cache.values()].filter((r) => r.id !== guild.id && !r.managed)
                 .sort((a, b) => b.position - a.position).map((r) => ({ id: r.id, name: r.name }))
@@ -117,6 +115,8 @@ router.post('/', async (req, res) => {
         const result = validatePostInput(req.body || {}, guildFor(req), tz);
         if (!result.ok) return res.status(400).json({ error: result.error });
         const r = result.row;
+        const no = await refuseMessage(guildFor(req), req.user.id, null, r);
+        if (no) return res.status(403).json({ error: no });
         const [ins] = await pool.execute(
             `INSERT INTO scheduled_announcements
                 (guild_id, channel_id, name, message_content, embed_data, poll_data, ping_role_id, schedule_type, schedule_value,
@@ -150,6 +150,8 @@ router.put('/:id', async (req, res) => {
             if (on && row.end_at && new Date(row.end_at) <= new Date()) return res.status(400).json({ error: 'Its end date has passed. Edit it to set a new one.' });
             if (on && row.max_runs != null && Number(row.run_count) >= Number(row.max_runs)) return res.status(400).json({ error: 'It has already posted as many times as it was set to. Edit it to raise the limit.' });
             if (on && row.schedule_type === 'once' && row.last_run) return res.status(400).json({ error: 'A one-off message that has been posted cannot be turned back on. Edit it to pick a new time.' });
+            const no = on ? await refuseMessage(guildFor(req), req.user.id, row, { ...row, enabled: 1 }) : null;
+            if (no) return res.status(403).json({ error: no });
             await manager.toggleAnnouncement(id, on);
             return res.json({ success: true, message: on ? 'Resumed' : 'Paused', post: view(await loadRow(guildId, id), tz) });
         }
@@ -157,6 +159,8 @@ router.put('/:id', async (req, res) => {
         const result = validatePostInput(body, guildFor(req), tz);
         if (!result.ok) return res.status(400).json({ error: result.error });
         const r = result.row;
+        const no = await refuseMessage(guildFor(req), req.user.id, row, r);
+        if (no) return res.status(403).json({ error: no });
         // An edit starts the count again when the limit would already be reached.
         const resetCount = r.max_runs != null && Number(row.run_count) >= r.max_runs;
         await pool.execute(
@@ -197,6 +201,8 @@ router.post('/:id/send', async (req, res) => {
     try {
         const row = await loadRow(guildId, id);
         if (!row) return res.status(404).json({ error: 'That scheduled message no longer exists.' });
+        const no = await refuseMessage(guildFor(req), req.user.id, null, { ...row, enabled: 1 });
+        if (no) return res.status(403).json({ error: no });
         const manager = getAnnouncementsManager(guildId) || new ScheduledAnnouncementsManager(null);
         if (req.body?.instead !== true) {
             const result = await manager.sendAnnouncement(row, { countRun: false });

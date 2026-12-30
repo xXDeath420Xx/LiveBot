@@ -14,6 +14,8 @@
  *
  * A message: { id: 'tw:<id>' | 'kk:<id>' | 'yt:<id>', platform, userId, login, name, color, badges: [{ kind: 'img', src, title } |
  * { kind: 'role', role }], parts: [{ t: 'text', v } | { t: 'emote', src, alt }], at }.
+ * A Twitch cheer and a GIF are text parts, so whatever shows no pictures reads them as before; the Chat overlay draws `pic` (an image path,
+ * followed by the number of Bits as text) and, when its GIFs are on, `gif` (GIPHY's own address: Twitch asks to use it exactly as it is).
  * Image `src` values are paths under the overlay's own URL (img/…): the overlay fetches emotes and badges through
  * this server (overlays/images.js), never from Twitch or Kick directly.
  */
@@ -22,6 +24,8 @@ const TEXT_MAX = 500;
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const TW_EMOTE = /^[A-Za-z0-9_]{1,80}$/;
 const KICK_EMOTE = /^\d{1,12}$/;
+const CHEER = /^[a-z0-9]{1,40}$/;
+const GIF_URL = /^https:\/\/(?:media\d?|i)\.giphy\.com\/[^\s"'<>]{1,800}$/;
 const COLOR = /^#[0-9a-f]{6}$/i;
 const ROLE_BADGES = new Set(['broadcaster', 'moderator', 'vip', 'subscriber', 'founder', 'og', 'verified', 'staff', 'sub_gifter', 'artist']);
 const KICK_TOKEN = /\[emote:(\d{1,12}):([^\]\s]{1,60})\]/g;
@@ -54,12 +58,19 @@ function twitchParts(msg) {
             parts.push({ t: 'emote', src: `img/tw-emote/${fr.emote.id}`, alt: s(text, 60) || 'emote' });
         } else {
             const v = s(text, TEXT_MAX - used);
-            if (v) parts.push({ t: 'text', v });
+            const { prefix, tier, bits } = fr?.cheermote || {};
+            const name = text.slice(0, -String(bits).length);
+            if (fr?.type === 'cheermote' && CHEER.test(String(prefix)) && Number.isInteger(tier) && text === name + bits && v === text) {
+                parts.push({ t: 'text', v: name, pic: `img/tw-cheer/${prefix}/${tier}` }, { t: 'text', v: String(bits) });
+            } else if (v) parts.push({ t: 'text', v, ...(fr?.type === 'gif' && GIF_URL.test(String(fr.gif?.url)) ? { gif: fr.gif.url } : {}) });
         }
         used += text.length;
     }
     return parts.length ? parts : [{ t: 'text', v: '' }];
 }
+
+/** A line for a Chat overlay with GIFs switched off: their description only. */
+export const withoutGifs = (m) => (m.parts?.some((p) => p.gif) ? { ...m, parts: m.parts.map(({ gif, ...p }) => p) } : m);
 
 /** Twitch EventSub chat notifications → what the Chat overlay does. */
 export function twitchChat(subType, e) {

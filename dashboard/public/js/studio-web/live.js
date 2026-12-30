@@ -62,10 +62,15 @@
             if (!r.ok) return;
             var d = r.data;
             var c = d.counts || {};
-            var tips = (d.tips || [])[0];
+            var amounts = function (list) { return (list || []).map(function (t) { return t.currency ? t.total.toLocaleString(undefined, { maximumFractionDigits: 2 }) + '\u00a0' + t.currency : compact(t.total); }); };
+            var tips = amounts(d.tips), y = d.youtube || {};
             var vals = { followers: compact(c.followers), subs: compact(c.subs), bits: compact(c.bits), raids: compact(c.raids), redemptions: compact(c.redemptions),
-                tips: tips ? (tips.currency ? tips.total.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ' + tips.currency : compact(tips.total)) : '0' };
+                tips: tips.join(' + ') || '0' };
             Array.prototype.forEach.call(document.querySelectorAll('[data-kpi]'), function (n) { n.textContent = vals[n.getAttribute('data-kpi')] || '0'; });
+            // YouTube's numbers are in none of these: they stand beside (core/stream-bot/youtube/policy.js)
+            var beside = { followers: y.followers ? compact(y.followers) : '', subs: y.members ? compact(y.members) : '', tips: amounts(y.tips).join(' + ') };
+            Object.keys(beside).forEach(function (k) { if (beside[k]) document.querySelector('[data-kpi="' + k + '"]').appendChild(el('span', 'sw-beside', 'YouTube ' + beside[k])); });
+            document.querySelector('[data-kpi="tips"]').classList.toggle('is-long', tips.length > 1);
             var pill = $('swl-live-pill');
             if (pill) { pill.textContent = d.live ? 'Live' : 'Offline'; pill.className = 'cf-pill' + (d.live ? ' is-ok' : ''); }
             var since = $('swl-sess-since');
@@ -78,7 +83,12 @@
             if (t.gifter) parts.push('Top gifter: ' + t.gifter.name + ' (' + t.gifter.count + ')');
             if ((c.gifted || 0) > 0) parts.push(compact(c.gifted) + ' gifted');
             if ((c.raiders || 0) > 0) parts.push(compact(c.raiders) + ' viewers raided in');
-            $('swl-tops').textContent = parts.length ? parts.join(' · ') : 'No supporters yet this stream.';
+            if (!parts.length) parts.push('No supporters yet this stream');
+            if (d.viewers) parts.push('Up to ' + compact(d.viewers.max) + ' viewers at once, ' + compact(Math.round(d.viewers.avg)) + ' on average');
+            if (d.youtubeViewers) parts.push('on YouTube up to ' + compact(d.youtubeViewers.max) + ', ' + compact(Math.round(d.youtubeViewers.avg)) + ' on average');
+            if (d.newChatters) parts.push(compact(d.newChatters) + ' in chat for the first time');
+            if (d.minutes) parts.push((d.live ? 'Live for ' : 'Lasted ') + (d.minutes >= 60 ? Math.floor(d.minutes / 60) + ' h ' : '') + (d.minutes % 60) + ' min');
+            $('swl-tops').textContent = parts.join(' · ');
         });
     }
     function sessionSoon() { if (!$('swl-kpis')) return; clearTimeout(sessionTimer); sessionTimer = setTimeout(loadSession, 3000); }
@@ -157,8 +167,23 @@
     var chat = $('swl-chat');
     var panel = { platforms: [], mod: {} };
     var seenChat = {};
-    function moderate(btn, line, action) {
-        if (action === 'ban' && !window.confirm('Ban ' + (line.user && line.user.name ? line.user.name : 'this viewer') + ' on ' + (PLATFORM[line.platform] || line.platform) + '?')) return;
+    /** What an app does on YouTube is counted; the note is there when the channel's share of the day gets short. */
+    function drawNote() {
+        var yt = $('swl-say-platform').value === 'youtube';
+        var u = panel.youtubeUse;
+        $('swl-say-text').maxLength = yt ? 200 : 500;
+        var note = !yt || !u ? '' : [u.live ? '' : 'You are not live on YouTube, and it has a chat only while you stream.', u.note].filter(Boolean).join(' ');
+        $('swl-say-note').hidden = !note;
+        $('swl-say-note').textContent = note;
+    }
+    /** Going live and the day's count change while the page is open. */
+    function freshNote() {
+        drawNote();
+        if ($('swl-say-platform').value === 'youtube') api('GET', '/stream/bot/api/chat/panel').then(function (r) { if (r.ok) { panel.youtubeUse = r.data.youtubeUse; drawNote(); } });
+    }
+    if (chat) $('swl-say-platform').addEventListener('change', freshNote);
+    async function moderate(btn, line, action) {
+        if (action === 'ban' && !await CFDialog.ask('Ban ' + (line.user && line.user.name ? line.user.name : 'this viewer') + ' on ' + (PLATFORM[line.platform] || line.platform) + '?', 'Ban them')) return;
         btn.disabled = true;
         say('swl-chat-status', 'Working…');
         api('POST', '/stream/bot/api/chat/moderate', {
@@ -166,6 +191,7 @@
             userId: line.user && line.user.id ? String(line.user.id) : null, seconds: action === 'timeout' ? 600 : null,
         }).then(function (r) {
             btn.disabled = false;
+            if (line.platform === 'youtube') freshNote();
             if (!r.ok) { say('swl-chat-status', errText(r, 'That did not work.'), 'bad'); return; }
             say('swl-chat-status', action === 'delete' ? 'Message deleted.' : action === 'timeout' ? 'Timed out for 10 minutes.' : 'Banned.', 'ok');
             if (action !== 'timeout') btn.closest('.sw-chat-line').classList.add('is-gone');
@@ -185,12 +211,12 @@
         p.appendChild(document.createTextNode(' ' + (ev.message || '')));
         li.appendChild(p);
         var roles = (ev.user && ev.user.roles) || [];
-        var canAct = (ev.platform === 'twitch' || ev.platform === 'kick') && panel.platforms.indexOf(ev.platform) >= 0 && roles.indexOf('broadcaster') < 0;
+        var canAct = panel.platforms.indexOf(ev.platform) >= 0 && roles.indexOf('broadcaster') < 0;
         var twitchOk = ev.platform !== 'twitch' || panel.mod.connected;
         if (canAct && twitchOk) {
             var tools = el('div', 'sw-chat-tools');
             var name = (ev.user && ev.user.name) || 'this viewer';
-            [['delete', 'Delete', ev.platform === 'kick' || panel.mod.delete], ['timeout', 'Time out', ev.platform === 'kick' || panel.mod.ban], ['ban', 'Ban', ev.platform === 'kick' || panel.mod.ban]].forEach(function (a) {
+            [['delete', 'Delete', ev.platform !== 'twitch' || panel.mod.delete], ['timeout', 'Time out', ev.platform !== 'twitch' || panel.mod.ban], ['ban', 'Ban', ev.platform !== 'twitch' || panel.mod.ban]].forEach(function (a) {
                 if (!a[2]) return;
                 if (a[0] === 'delete' && !(ev.metadata && ev.metadata.messageId)) return;
                 if (a[0] !== 'delete' && !(ev.user && ev.user.id)) return;
@@ -215,8 +241,9 @@
             sel.textContent = '';
             (panel.platforms || []).forEach(function (p) { var o = el('option', '', PLATFORM[p] || p); o.value = p; sel.appendChild(o); });
             var can = (panel.platforms || []).length > 0;
-            if (!can) { var o = el('option', '', 'No Twitch or Kick channel'); o.value = ''; sel.appendChild(o); }
+            if (!can) { var o = el('option', '', 'No channel linked'); o.value = ''; sel.appendChild(o); }
             sel.disabled = !can; $('swl-say-text').disabled = !can; $('swl-say-send').disabled = !can;
+            drawNote();
             if (panel.platforms && panel.platforms.indexOf('twitch') >= 0 && !(panel.mod && panel.mod.connected)) say('swl-chat-status', panel.reconnect || 'Reconnect Twitch to allow moderation', 'warn');
             return api('GET', '/stream/bot/api/events?type=chat&limit=60');
         }).then(function (r) {
@@ -235,6 +262,7 @@
         $('swl-say-send').disabled = true;
         api('POST', '/stream/bot/api/chat/say', { platform: platform, text: text }).then(function (r) {
             $('swl-say-send').disabled = false;
+            if (platform === 'youtube') freshNote();
             if (!r.ok) { say('swl-chat-status', errText(r, 'The message was not sent.'), 'bad'); return; }
             $('swl-say-text').value = '';
             say('swl-chat-status', 'Sent to ' + (PLATFORM[platform] || platform) + '.', 'ok');

@@ -2,7 +2,7 @@
 // the clicker's current voice channel via the bot that received the interaction
 // (so custom bots play as themselves).
 import { PermissionFlagsBits } from 'discord.js';
-import { getSoundById, playSound, listSounds } from '../../core/soundboard-manager.js';
+import { getSoundById, playSound, listSounds, soundboardRefusal } from '../../core/soundboard-manager.js';
 import { panelPayload } from '../../commands/music/soundboard.js';
 
 // Panel pagination: sb_page:<n> — re-render the panel for that page in place.
@@ -21,6 +21,8 @@ export async function handleSoundboardPlay(interaction) {
   if (!sound || sound.guild_id !== interaction.guildId) {
     return interaction.reply({ content: 'That sound no longer exists.', ephemeral: true });
   }
+  const no = await soundboardRefusal(interaction.member, 'play');
+  if (no) return interaction.reply({ content: no, ephemeral: true, allowedMentions: { parse: [] } });
   const vc = interaction.member?.voice?.channel;
   if (!vc) return interaction.reply({ content: 'Join a voice channel first, then tap the button.', ephemeral: true });
 

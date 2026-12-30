@@ -5,6 +5,8 @@ import { sendLogEmbed } from '../core/log-manager.js';
 import { onUserUpdate as checkNameFilters } from '../core/name-filters.js';
 import { onUserUpdate as checkAvatarProtection } from '../core/avatar-protection.js';
 import { observeFlags } from '../core/user-flag-observations.js';
+import { noteMemberActivity as noteStatRoleActivity } from '../core/statrole-manager.js';
+import { tagServers } from '../core/statrole-rules.js';
 
 /**
  * Whether this client is the bot that logs for a guild: a guild with a custom bot is logged by that bot,
@@ -17,6 +19,19 @@ async function logsForGuild(client, guildId) {
     return rows.some(r => String(r.bot_id) === client.user?.id);
 }
 
+/** Stat roles: somebody put a server's tag on, or took it off. Only that server's rules are looked at. Never throws. */
+async function checkServerTag(oldUser, newUser) {
+    for (const guildId of tagServers(oldUser, newUser)) {
+        try {
+            const guild = newUser.client.guilds.cache.get(guildId);
+            if (!guild || !await logsForGuild(newUser.client, guildId)) continue;
+            noteStatRoleActivity(await guild.members.fetch(newUser.id), 'tag');
+        } catch (e) {
+            logger.debug(`[User] Server tag not checked in ${guildId}: ${e.message}`);   // not a member there
+        }
+    }
+}
+
 export default {
     name: Events.UserUpdate,
     async execute(oldUser, newUser) {
@@ -25,6 +40,7 @@ export default {
         void checkNameFilters(oldUser, newUser);
         // Avatar protection: a new avatar is checked the same way (core/avatar-protection.js). Never throws.
         void checkAvatarProtection(oldUser, newUser);
+        void checkServerTag(oldUser, newUser);
 
         // Flag observation — if Discord changed this user's public_flags (added/removed SPAMMER,
         // QUARANTINED, etc.) we want to know. Fire-and-forget.

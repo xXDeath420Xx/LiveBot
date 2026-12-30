@@ -10,6 +10,8 @@ import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
+import { openedFrom } from '../../core/pressed-component.js';
+import { onlyOnce } from '../../core/only-once.js';
 import {
   getConfig, latestApplication, buildApplicationModal, reviewEmbed, reviewButtons, inviteTarget, overRejoinLimit,
 } from '../../core/join-gate.js';
@@ -44,10 +46,20 @@ export async function handleJoinGateApply(interaction) {
 /** `jgate_form:<guildId>` — the submitted answers. */
 export async function handleJoinGateSubmit(interaction) {
   const guildId = interaction.customId.split(':')[1];
+  // Only somebody the gate has sent its message can apply: it carries the button that opens this form.
+  if (!openedFrom(interaction, `jgate_apply:${guildId}`)) {
+    return interaction.reply({ content: 'Press the button in the message from the server again.', ...EPHEMERAL });
+  }
   const guild = interaction.client.guilds.cache.get(guildId);
   if (!guild) return interaction.reply({ content: 'That server is no longer reachable from here.', ...EPHEMERAL });
 
   await interaction.deferReply(EPHEMERAL);
+  return onlyOnce(`join-gate:${guildId}:${interaction.user.id}`, () => submitApplication(interaction, guild),
+    () => interaction.editReply('Your application is being sent already.'));
+}
+
+async function submitApplication(interaction, guild) {
+  const guildId = guild.id;
 
   const cfg = await getConfig(guildId);
   const who = interaction.fields.getTextInputValue('who');
@@ -144,18 +156,23 @@ export async function handleJoinGateDecision(interaction) {
       ...EPHEMERAL });
   }
 
+  // First, so that nothing is decided when Discord does not take the answer or the settings cannot be read: then it can be pressed again.
   await interaction.deferUpdate();
-
-  const guild = interaction.guild;
   const cfg = await getConfig(app.guild_id);
-  let inviteCode = null;
-  let dmNote = 'their DMs are closed';
 
   // Mark the decision BEFORE the invite: the gate reads this row on rejoin, and an approved person
   // arriving before the write lands would be kicked by the very gate that just cleared them.
-  await pool.execute(
-    'UPDATE join_gate_applications SET status = ?, decided_by = ?, decided_at = NOW() WHERE id = ?',
+  // Only while it is open: when two moderators press together, one of them decides.
+  const [claimed] = await pool.execute(
+    `UPDATE join_gate_applications SET status = ?, decided_by = ?, decided_at = NOW() WHERE id = ? AND status = 'pending'`,
     [approve ? 'approved' : 'denied', interaction.user.id, appId]);
+  if (!claimed.affectedRows) {
+    return interaction.followUp({ content: `Application #${appId} was decided by somebody else a moment ago.`, ...EPHEMERAL });
+  }
+
+  const guild = interaction.guild;
+  let inviteCode = null;
+  let dmNote = 'their DMs are closed';
 
   if (approve) {
     const target = await inviteTarget(guild, cfg);
@@ -166,7 +183,9 @@ export async function handleJoinGateDecision(interaction) {
       }).catch(err => { logger.warn(`[JoinGate] invite creation failed for #${appId}: ${err.message}`); return null; });
       if (invite) {
         inviteCode = invite.code;
-        await pool.execute('UPDATE join_gate_applications SET invite_code = ? WHERE id = ?', [invite.code, appId]);
+        // Kept for the record only: the person hears of their invite either way.
+        await pool.execute('UPDATE join_gate_applications SET invite_code = ? WHERE id = ?', [invite.code, appId])
+          .catch(err => logger.warn(`[JoinGate] the invite of #${appId} was not written down: ${err.message}`));
       }
     }
   }

@@ -8,6 +8,7 @@
  */
 import { SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
+import { refusePostBy } from '../../core/staff-rights.js';
 
 const REQUIRED_SCOPES = [
     'moderator:read:followers',
@@ -44,8 +45,8 @@ const data = new SlashCommandBuilder()
  * Resolve the Discord user → Twitch broadcaster binding for a specific guild.
  *
  * Two tables are involved:
- *  - twitch_oauth_accounts: identity verification (email scope only). Confirms
- *    the Discord user owns the Twitch account.
+ *  - twitch_oauth_accounts: the account the member signed in to on /link/twitch.
+ *    Proves the Discord user owns it.
  *  - twitch_role_sync_config: per-guild broadcaster OAuth with the SCOPES
  *    constant from auth-twitch-broadcaster.js. This is the scoped token that
  *    unlocks EventSub subscriptions for analytics.
@@ -86,7 +87,7 @@ async function execute(interaction) {
     const { identity, broadcaster } = await getLinkedTwitch(interaction.user.id, interaction.guildId);
     if (!identity) {
         return interaction.reply({
-            content: `You haven't linked your Twitch account yet. Link it here, then run this command again: ${(process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '')}/auth/twitch/link?guildId=${interaction.guildId}`,
+            content: `You haven't linked your Twitch account yet. Link it here, then run this command again: ${(process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '')}/link/twitch`,
             ephemeral: true,
         });
     }
@@ -102,6 +103,8 @@ async function execute(interaction) {
 
     if (sub === 'setup') {
         const channel = interaction.options.getChannel('channel');
+        const no = await refusePostBy(interaction, channel);
+        if (no) return interaction.reply({ content: no, ephemeral: true });
         await pool.execute(
             `INSERT INTO twitch_analytics_config (broadcaster_id, enabled, alert_discord_guild_id, alert_discord_channel_id)
              VALUES (?, 1, ?, ?)

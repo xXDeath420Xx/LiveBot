@@ -61,7 +61,8 @@
  * ok ack whose partLength === offset + length after the whole body went out. inbound_started fires on the first
  * chunk's ack (offset 0), inbound_done on the finalize ack.
  *
- *   createVaultRelay({ store, ownerLive, token, logger, onEvent, now, timeouts }) -> { app, listen(port), close(), state() }
+ *   createVaultRelay({ store, ownerLive, token, logger, onEvent, onSeen, now, timeouts }) -> { app, listen(port), close(), state() }
+ *   onSeen(): the receiver called (core/pc-helpers.js)
  *   store: { getInbound(id), setReceived(id, bytes, { from }?), markInboundDone(id, finalName), markAbandoned(id) }
  *   (core/vault-inbound.js). setReceived with `from` changes the row only while received_bytes is exactly `from`.
  */
@@ -117,7 +118,7 @@ function validFinalName(v) {
 }
 
 export function createVaultRelay({
-    store, ownerLive = null, token = process.env.VAULT_RELAY_TOKEN, logger = null, onEvent = null,
+    store, ownerLive = null, token = process.env.VAULT_RELAY_TOKEN, logger = null, onEvent = null, onSeen = () => {},
     now = () => Date.now(), timeouts = {},
 } = {}) {
     const T = { ...DEFAULT_TIMEOUTS, ...timeouts };
@@ -152,7 +153,7 @@ export function createVaultRelay({
     let liveCache = { at: -Infinity, value: true, pending: null };
     let liveTrouble = false;   // ownerLive() failed or timed out, and that was logged; reset by an answer
 
-    const seen = () => { lastSeenAt = now(); };
+    const seen = () => { lastSeenAt = now(); void onSeen(); };
     const isOnline = () => !closed && (now() - lastSeenAt <= T.onlineMs || waiters.length > 0 || activeFetches > 0);
     const chunkJobs = () => { let n = 0; for (const c of chains.values()) n += c.jobs.length; return n; };
     const busyUpload = (id) => chains.has(id) || finals.has(id);

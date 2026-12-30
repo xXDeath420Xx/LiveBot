@@ -2,6 +2,7 @@ import express from 'express';
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
+import { decideConfession } from '../../../core/confession-review.js';
 
 const router = express.Router();
 
@@ -128,33 +129,21 @@ router.post('/manage/:guildId/confessions/config', async (req, res) => {
   }
 });
 
-// Approve confession: posts it to the confession channel (the same anonymous post /confess makes
-// when no approval is needed) and records the message, so it is not posted twice.
-router.post('/manage/:guildId/confessions/:confessionId/approve', async (req, res) => {
+/** Approve posts it in the confession channel; the buttons on the card in the review channel do the same. */
+async function decide(req, res, decision) {
+  const { guildId, confessionId } = req.params;
   try {
-    const { guildId, confessionId } = req.params;
-
-    const [[row]] = await pool.execute('SELECT * FROM confessions WHERE id = ? AND guild_id = ?', [confessionId, guildId]);
-    if (!row) return res.status(404).json({ error: 'That confession no longer exists.' });
-    if (!row.message_id) {
-      const [[config]] = await pool.execute('SELECT channel_id FROM confession_config WHERE guild_id = ?', [guildId]);
-      const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
-      if (!guild) return res.status(503).json({ error: 'The bot is not connected to this server right now.' });
-      const channel = guild.channels.cache.get(config?.channel_id || row.channel_id);
-      if (!channel?.isTextBased?.()) return res.status(400).json({ error: 'The confession channel is gone. Choose another one and save first.' });
-      const { confessionEmbed } = await import('../../../commands/fun/fun-confess-handler.js');
-      const message = await channel.send({ embeds: [confessionEmbed(guildId, row.confession_number, row.content)] });
-      await pool.execute('UPDATE confessions SET approved = 1, message_id = ? WHERE id = ? AND guild_id = ?', [message.id, confessionId, guildId]);
-    } else {
-      await pool.execute('UPDATE confessions SET approved = 1 WHERE id = ? AND guild_id = ?', [confessionId, guildId]);
-    }
-
+    const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) ?? null;
+    const result = await decideConfession({ guild, guildId, confessionId, decision });
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
     res.json({ success: true });
   } catch (error) {
-    logger.error('[Dashboard] Error approving confession', { error: error.message });
-    res.status(500).json({ error: 'Failed to approve confession' });
+    logger.error(`[Dashboard] Error on confession ${decision}`, { error: error.message, guildId });
+    res.status(500).json({ error: `Could not ${decision} the confession.` });
   }
-});
+}
+
+router.post('/manage/:guildId/confessions/:confessionId/approve', (req, res) => decide(req, res, 'approve'));
 
 // Reveal who sent a confession: server admins only, each reveal written to audit_logs first.
 // The audit row names the admin and the confession, never the sender, so the sender still
@@ -197,21 +186,6 @@ router.post('/manage/:guildId/confessions/:confessionId/sender', async (req, res
   }
 });
 
-// Reject confession
-router.post('/manage/:guildId/confessions/:confessionId/reject', async (req, res) => {
-  try {
-    const { guildId, confessionId } = req.params;
-
-    await pool.execute(
-      'UPDATE confessions SET approved = -1 WHERE id = ? AND guild_id = ?',
-      [confessionId, guildId]
-    );
-
-    res.json({ success: true });
-  } catch (error) {
-    logger.error('[Dashboard] Error rejecting confession', { error: error.message });
-    res.status(500).json({ error: 'Failed to reject confession' });
-  }
-});
+router.post('/manage/:guildId/confessions/:confessionId/reject', (req, res) => decide(req, res, 'reject'));
 
 export default router;

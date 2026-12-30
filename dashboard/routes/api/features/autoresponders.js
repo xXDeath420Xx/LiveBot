@@ -1,6 +1,8 @@
 import express from 'express';
+import { regexProblem } from '../../../../core/automod-patterns.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { invalidateAutoResponses } from '../../../../core/auto-response-manager.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -44,9 +46,9 @@ function cleanAutoresponder(guildId, d, partial) {
     if (!partial || sent('match_type')) {
         out.match_type = MATCH_TYPES.has(d.match_type) ? d.match_type : 'contains';
     }
-    const trigger = out.trigger_text ?? d.trigger_text;
-    if (out.match_type === 'regex' && trigger) {
-        try { new RegExp(trigger); } catch { return { error: 'Invalid regex pattern' }; }
+    if (!partial && out.match_type === 'regex') {
+        const problem = regexProblem(out.trigger_text);
+        if (problem) return { error: problem };
     }
     if (!partial || sent('response_type')) out.response_type = RESPONSE_TYPES.has(d.response_type) ? d.response_type : 'text';
     const type = out.response_type || (partial ? null : 'text');
@@ -140,7 +142,7 @@ router.post('/', async (req, res) => {
             ]
         );
 
-        invalidateManagerCache(guildId);
+        invalidateAutoResponses(guildId);
         res.json({ success: true });
     } catch (error) {
         logger.error('[API Autoresponders POST]', { error: error.message });
@@ -155,10 +157,11 @@ router.put('/:id', async (req, res) => {
         const checked = cleanAutoresponder(guildId, req.body || {}, true);
         if (checked.error) return res.status(400).json({ error: checked.error });
         const d = checked.data;
-        if (d.trigger_text !== undefined && d.match_type === undefined) {
-            // A new trigger on a regex auto-response must still compile.
-            const [[row]] = await pool.execute('SELECT match_type FROM autoresponders WHERE id = ? AND guild_id = ?', [id, guildId]);
-            if (row?.match_type === 'regex') { try { new RegExp(d.trigger_text); } catch { return res.status(400).json({ error: 'Invalid regex pattern' }); } }
+        if (d.trigger_text !== undefined || d.match_type !== undefined) {
+            // Checked together with the part that was not sent.
+            const [[row]] = await pool.execute('SELECT trigger_text, match_type FROM autoresponders WHERE id = ? AND guild_id = ?', [id, guildId]);
+            const problem = (d.match_type ?? row?.match_type) === 'regex' ? regexProblem(d.trigger_text ?? row?.trigger_text ?? '') : null;
+            if (problem) return res.status(400).json({ error: problem });
         }
 
         const allowed = ['trigger_text', 'response_text', 'match_type', 'case_sensitive',
@@ -177,9 +180,16 @@ router.put('/:id', async (req, res) => {
 
         if (sets.length === 0) return res.status(400).json({ error: 'Nothing to update' });
 
+        // created_by is whoever wrote the reply as it stands: a ping in it goes out only if they may ping (core/ping-rules.js).
+        // A PUT that changes the text makes it the editor's; saving the form with the same text does not.
+        if (d.response_text !== undefined && req.user?.id) {
+            sets.unshift('created_by = IF(BINARY response_text = ?, created_by, ?)');
+            params.unshift(d.response_text, req.user.id);
+        }
+
         params.push(id, guildId);
         await pool.execute(`UPDATE autoresponders SET ${sets.join(', ')} WHERE id = ? AND guild_id = ?`, params);
-        invalidateManagerCache(guildId);
+        invalidateAutoResponses(guildId);
         res.json({ success: true });
     } catch (error) {
         logger.error('[API Autoresponders PUT]', { error: error.message });
@@ -187,15 +197,25 @@ router.put('/:id', async (req, res) => {
     }
 });
 
+/** The bot's reason for switching one off (core/auto-response-manager.js) ends when a person switches it. Works before migration 610 too. */
+async function switchResponse(sql, params) {
+    try {
+        return await pool.execute(sql, params);
+    } catch (error) {
+        if (error.code !== 'ER_BAD_FIELD_ERROR') throw error;
+        return pool.execute(sql.replace(', disabled_reason = NULL', ''), params);
+    }
+}
+
 // PUT /:id/toggle — enable/disable
 router.put('/:id/toggle', async (req, res) => {
     try {
         const { guildId, id } = req.params;
-        await pool.execute(
-            'UPDATE autoresponders SET enabled = NOT enabled WHERE id = ? AND guild_id = ?',
+        await switchResponse(
+            'UPDATE autoresponders SET enabled = NOT enabled, disabled_reason = NULL WHERE id = ? AND guild_id = ?',
             [id, guildId]
         );
-        invalidateManagerCache(guildId);
+        invalidateAutoResponses(guildId);
         res.json({ success: true });
     } catch (error) {
         logger.error('[API Autoresponders toggle]', { error: error.message });
@@ -208,23 +228,12 @@ router.delete('/:id', async (req, res) => {
     try {
         const { guildId, id } = req.params;
         const [result] = await pool.execute('DELETE FROM autoresponders WHERE id = ? AND guild_id = ?', [id, guildId]);
-        invalidateManagerCache(guildId);
+        invalidateAutoResponses(guildId);
         res.json({ success: result.affectedRows > 0, error: result.affectedRows === 0 ? 'Not found' : undefined });
     } catch (error) {
         logger.error('[API Autoresponders DELETE]', { error: error.message });
         res.status(500).json({ error: 'Failed to delete' });
     }
 });
-
-function invalidateManagerCache(guildId) {
-    try {
-        const botManager = global.botManager;
-        if (botManager) {
-            for (const [, client] of botManager.clients) {
-                client.autoResponseManager?.invalidateCache(guildId);
-            }
-        }
-    } catch { /* best effort */ }
-}
 
 export default router;

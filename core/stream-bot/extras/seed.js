@@ -3,10 +3,11 @@
  * "Currency: run its command"), added switched off like the Community ones (core/stream-bot/community/seed.js).
  *
  *   extraDrafts(settings) → drafts        !bid, !auction, !bingo, !votekick, and !<word> for each extra currency
- *   seedExtraCommands(store, profileId, settings) → { created, ids, existing }   never makes one twice (matched by name)
+ *   seedExtraCommands(store, profileId, settings) → { created, ids, existing }   never makes one twice (../ready-made.js)
  * Twitch and Kick only (YouTube viewers take no part in games and currencies).
  */
-const MAX_AUTOMATIONS = 200;
+import { addMissing } from '../ready-made.js';
+
 const PLATFORMS = ['twitch', 'kick'];
 const cmd = (text) => ({ platforms: PLATFORMS, match: { mode: 'command', text, caseSensitive: false } });
 const cool = (scope, seconds) => ({ type: 'cooldown', scope, seconds });
@@ -28,18 +29,6 @@ export function extraDrafts(settings = {}) {
     return list;
 }
 
-export async function seedExtraCommands(store, profileId, settings) {
-    const list = extraDrafts(settings);
-    const existing = new Set((await store.listAutomations(profileId)).map((a) => a.name));
-    let count = existing.size;
-    const ids = [];
-    for (const d of list) {
-        if (existing.has(d.name)) continue;
-        if (count >= MAX_AUTOMATIONS) break;
-        ids.push(await store.createAutomation(profileId, d));
-        count++;
-    }
-    return { created: ids.length, ids, existing: list.length - ids.length };
-}
+export const seedExtraCommands = (store, profileId, settings) => addMissing(store, profileId, extraDrafts(settings));
 
 export default { extraDrafts, seedExtraCommands };

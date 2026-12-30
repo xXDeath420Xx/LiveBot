@@ -1,5 +1,7 @@
+import { jobBoard, STOPPED } from './job-progress.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { channelName, hiddenChannels } from './hidden-channels.js';
 
 /**
  * Guild activity audits — who is actually still here, measured over a trailing window.
@@ -9,7 +11,7 @@ import logger from '../utils/logger.js';
  *   • voice time, read from the bot's own voice_activity log
  *
  * A text-only audit reads a member who sits in voice for ten hours a week as inactive. The
- * first run of this in the Server 3 flagged 18 members as gone quiet; four were in
+ * first run of this in one server flagged 18 members as gone quiet; four were in
  * voice the whole time and ten more had voice hours with zero messages. In a guild that
  * runs on voice, that mistake is the one that costs real members.
  *
@@ -212,6 +214,33 @@ async function listContainers(rest, guildId) {
     return [...targets.values()];
 }
 
+/** One sweep per server at a time, from the page or /activity, in whichever process (core/job-progress.js). */
+const sweeps = jobBoard('activity-audit');
+
+/**
+ * Start an audit in the background. Takes what runAudit takes.
+ * @returns {Promise<{result: Promise<{auditId:number}>}|null>} null while one is running for this server
+ */
+export async function startAudit(client, guildId, opts = {}) {
+    const job = await sweeps.start(guildId, { done: 0, total: null, name: null });
+    if (!job) return null;
+    const onProgress = (p) => { Object.assign(job, p); opts.onProgress?.(p); };
+    const result = runAudit(client, guildId, { ...opts, onProgress })
+        .then(({ auditId }) => { job.auditId = auditId; return { auditId }; }, (error) => { job.error = error.message; throw error; })
+        .finally(() => sweeps.finish(guildId, job));
+    return { result };
+}
+
+/**
+ * The running sweep, for the page. After the end it is reported for another minute with `finished`, so the last question
+ * still gets the outcome; one that a restart cut off says so until the next one starts.
+ */
+export async function auditProgress(guildId) {
+    const job = await sweeps.status(guildId);
+    if (!job || job.running) return job;
+    return job.finishedAt && Date.now() - job.finishedAt > 60_000 ? null : { ...job, finished: true };
+}
+
 /**
  * Run a full audit and persist it.
  *
@@ -229,6 +258,8 @@ export async function runAudit(client, guildId, opts = {}) {
     const cutoffMs = Date.now() - days * 86400000;
     const rest = client.rest;
 
+    // Only one runs at a time (startAudit), so a row that still says running was cut off by a restart.
+    await pool.execute("UPDATE activity_audits SET status = 'failed', error_text = ?, completed_at = NOW() WHERE guild_id = ? AND status = 'running'", [STOPPED, guildId]);
     const [ins] = await pool.execute(
         `INSERT INTO activity_audits (guild_id, window_days, status, requested_by, source)
          VALUES (?, ?, 'running', ?, ?)`,
@@ -240,7 +271,10 @@ export async function runAudit(client, guildId, opts = {}) {
         const containers = await listContainers(rest, guildId);
 
         const text = new Map();   // userId -> counters
-        const denied = [];
+        // Discord leaves the channels the bot cannot see out of that list (hidden-channels.js). They were not read either.
+        const guild = client.guilds?.cache?.get(guildId);
+        const hidden = guild ? [...hiddenChannels(guild).values()].filter(c => MESSAGEABLE.has(c.type)) : [];
+        const denied = hidden.map(c => ({ id: c.id, name: channelName(c) }));
         let totalMessages = 0, humanMessages = 0, botMessages = 0, readable = 0;
 
         for (let i = 0; i < containers.length; i++) {
@@ -347,7 +381,7 @@ export async function runAudit(client, guildId, opts = {}) {
             bots: rows.length - humans.length,
         };
         const scanned = {
-            containers: containers.length, readable, denied: denied.length,
+            containers: containers.length + hidden.length, readable, denied: denied.length,
             deniedChannels: denied.slice(0, 25),
         };
 

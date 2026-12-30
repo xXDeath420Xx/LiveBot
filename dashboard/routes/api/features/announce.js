@@ -10,9 +10,11 @@ import express from 'express';
 import multer from 'multer';
 import { PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
+import { rowName } from '../../../../core/hidden-channels.js';
+import { actorIn, refusePosting } from '../../../../core/staff-rights.js';
 import { parseHexColor, textLength, TEXT_LIMIT } from '../../../../core/announcement-card.js';
 import {
-    publishAnnouncement, deleteAnnouncement, listAnnouncements, loadAnnouncement, markDeleted, MAX_IMAGE_BYTES,
+    publishAnnouncement, refuseAnnouncementPing, deleteAnnouncement, listAnnouncements, loadAnnouncement, markDeleted, IMAGE_TOO_BIG, MAX_IMAGE_BYTES,
 } from '../../../../core/announcement-manager.js';
 
 const router = express.Router({ mergeParams: true });
@@ -22,7 +24,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX
 
 function handleUploadError(err, req, res, next) {
     if (err instanceof multer.MulterError) {
-        return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'That picture is over 10 MB.' : err.message });
+        return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? IMAGE_TOO_BIG : err.message });
     }
     if (err) return res.status(400).json({ error: err.message });
     next();
@@ -40,7 +42,9 @@ async function postableChannel(req, channelId) {
     if (!perms?.has(need)) {
         return { error: `The bot needs View Channel, Send Messages and Attach Files in #${channel.name}.` };
     }
-    return { channel };
+    // As /manage announce asks it: the bot writes only where this person can write themselves
+    const no = await refusePosting(await actorIn(guild, req.user?.id), channel);
+    return no ? { error: no, status: 403 } : { channel };
 }
 
 function readFields(req, guildId) {
@@ -85,7 +89,7 @@ router.get('/', async (req, res) => {
             textLimit: TEXT_LIMIT,
             posts: rows.map(r => ({
                 ...r,
-                channel_name: guild?.channels?.cache?.get(r.channel_id)?.name ?? null,
+                channel_name: rowName(guild?.channels?.cache?.get(r.channel_id)),
                 url: `https://discord.com/channels/${req.params.guildId}/${r.channel_id}/${r.message_id}`,
             })),
         });
@@ -106,7 +110,7 @@ router.get('/:channelId/:messageId', async (req, res) => {
         res.json({ success: true, post: { ...post, channelId: channel.id, messageId: req.params.messageId } });
     } catch (e) {
         if (e.code === 10008) {
-            await markDeleted(req.params.messageId).catch(() => {});
+            await markDeleted(req.params.guildId, req.params.messageId).catch(() => {});
             return res.status(404).json({ error: 'That message was deleted in Discord.', gone: true });
         }
         logger.error('[API Announce GET one] ' + e.message);
@@ -123,6 +127,8 @@ router.post('/', upload.single('image'), handleUploadError, async (req, res) => 
         if (img.error) return res.status(400).json({ error: img.error });
         const { channel, error, status } = await postableChannel(req, req.body.channelId);
         if (error) return res.status(status || 400).json({ error });
+        const no = await refuseAnnouncementPing(channel, f.fields.pingRoleId, req.user?.id);
+        if (no) return res.status(400).json({ error: no });
 
         const msg = await publishAnnouncement({
             channel, fields: f.fields, image: img.image, userId: req.user?.id, source: 'dashboard',

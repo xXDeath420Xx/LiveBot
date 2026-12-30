@@ -7,7 +7,8 @@ import logger from '../../utils/logger.js';
 import {
     startRecording, stopRecording, recordingStatus, getRecordConfig, updateRecordConfig, mayRecord,
 } from '../../core/voice-recorder.js';
-import { effectiveMaxMinutes, uploadLimitBytes, maxMinutesForLimit, formatDuration, HARD_MAX_MINUTES } from '../../core/voice-recording-mixer.js';
+import { effectiveMaxMinutes, maxMinutesForLimit, formatDuration, HARD_MAX_MINUTES } from '../../core/voice-recording-mixer.js';
+import { uploadLimit } from '../../core/upload-limit.js';
 
 const REC_COLOR = '#E74C3C';
 
@@ -109,7 +110,7 @@ export async function handleRecordingSettings(interaction) {
     const cfg = Object.keys(changes).length ? await updateRecordConfig(guild.id, changes) : current;
     if (Object.keys(changes).length) logger.info(`[Recorder] settings changed in ${guild.id} by ${interaction.user.id}: ${JSON.stringify(changes)}`);
 
-    const uploadCap = maxMinutesForLimit(uploadLimitBytes(guild.premiumTier));
+    const uploadCap = maxMinutesForLimit(uploadLimit(guild));
     const effective = effectiveMaxMinutes({ configured: cfg.maxMinutes, premiumTier: guild.premiumTier });
     const embed = new EmbedBuilder().setColor(cfg.enabled ? REC_COLOR : '#95A5A6').setTitle('Voice recording settings')
         .setDescription(cfg.enabled

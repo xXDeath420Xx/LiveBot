@@ -2,21 +2,22 @@
   GET /stream/bot (dashboard/routes/stream-bot.js). Locals: channels [{ id, platform, platformLabel, login, displayName,
   live (true|false|null), liveSince, ok (true|false|null) }], devicesOnline [{ deviceId, kind, name, connectedAt }],
   counts [{ type, label, n, total }], events [eventView], automationCount, enabledCount, grant ({ login, status } | null),
-  showImportNudge (optional: a Twitch channel is connected and nothing has been imported yet).
+  showImportNudge (optional: a Twitch channel is connected and nothing has been imported yet),
+  ready (core/stream-bot/ready.js, for _ready.ejs), parts (core/stream-bot/start-parts.js, for _parts.ejs: right after the first steps
+  while no channel is linked, at the end of the page once there is one).
   The live feed (#sb-feed) is filled by /js/stream-bot.js from GET /stream/bot/api/feed. The title and category editor
   (#sb-chan-forms) and the Redemptions list (#sb-redeem-list) are filled by /js/stream-bot-live.js from
   /stream/bot/api/channel/* and /stream/bot/api/redemptions (dashboard/routes/stream-bot-live.js).
 %>
 <%- include('_head', { pageTitle: 'Overview', active: 'overview' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _num = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
   const _kindLabel = { studio: 'CertiFried Studio', overlay: 'Overlay' };
 %>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Stream bot</h1>
-        <p class="cf-page-sub">Your Twitch and Kick events, the automations they run, and the devices that carry out the ones on your PC.</p>
+        <p class="cf-page-sub">The events of your linked channels, the automations they run, and the devices that carry out the ones on your PC.</p>
     </div>
     <div class="cf-page-actions">
         <a class="btn btn-primary btn-sm" href="/stream/bot/automations/new">New automation</a>
@@ -33,15 +34,8 @@
 </div>
 <% } %>
 
-<% if (!channels.length) { %>
-<div class="cf-notice is-accent">
-    <div class="cf-notice-body">
-        <span class="cf-notice-title">Start by linking a channel</span>
-        <p>Connect Twitch or Kick on the Connections page. Events from your channels show up here as they happen, and automations run on them.</p>
-    </div>
-    <a class="btn btn-primary btn-sm" href="/stream/bot/connections">Open Connections</a>
-</div>
-<% } %>
+<%- include('_ready') %>
+<% if (!channels.length) { %><%- include('_parts') %><% } %>
 
 <dl class="cf-kpis" aria-label="At a glance">
     <div class="cf-kpi"><dt>Linked channels</dt><dd class="cf-kpi-value"><%= channels.length %></dd></div>
@@ -64,7 +58,7 @@
                     <div class="cf-list-main">
                         <div class="cf-em"><%= c.displayName || c.login %> <span class="cf-muted">on <%= c.platformLabel %></span></div>
                         <div class="cf-muted">
-                            <% if (c.live === true) { %>Live since <time datetime="<%= c.liveSince %>"><%= _when(c.liveSince) %></time><% } else if (c.live === false) { %>Offline since <time datetime="<%= c.liveSince %>"><%= _when(c.liveSince) %></time><% } else { %>No live or offline event yet<% } %>
+                            <% if (c.live === true) { %>Live since <%- cfTime(c.liveSince) %><% } else if (c.live === false) { %>Offline since <%- cfTime(c.liveSince) %><% } else { %>No live or offline event yet<% } %>
                         </div>
                     </div>
                     <div class="cf-list-actions">
@@ -88,7 +82,7 @@
             <div class="cf-list">
                 <% devicesOnline.forEach((d) => { %>
                 <div class="cf-list-item">
-                    <div class="cf-list-main"><div class="cf-em"><%= d.name %></div><div class="cf-muted"><%= _kindLabel[d.kind] || d.kind %>, connected <time datetime="<%= d.connectedAt %>"><%= _when(d.connectedAt) %></time></div></div>
+                    <div class="cf-list-main"><div class="cf-em"><%= d.name %></div><div class="cf-muted"><%= _kindLabel[d.kind] || d.kind %>, connected <%- cfTime(d.connectedAt) %></div></div>
                     <div class="cf-list-actions"><span class="cf-pill is-ok">Online</span></div>
                 </div>
                 <% }) %>
@@ -108,7 +102,7 @@
 
 <section class="cf-section" aria-labelledby="sb-redeem-title" id="sb-redeem-section">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-redeem-title">Redemptions</h2>
-        <p class="cf-section-desc">Channel point redemptions from the last 7 days. Fulfil marks one done; Refund gives the points back. Twitch only lets CertiFried change rewards that CertiFried created, so redemptions of any other reward are listed but cannot be changed here. To change those, use Recreate under CertiFried on the <a href="/stream/bot/import">Import page</a>.</p></div>
+        <p class="cf-section-desc">Channel point redemptions from the last 7 days. Fulfil marks one done; Refund gives the points back. Twitch only lets CertiFried change rewards that CertiFried created, so redemptions of any other reward are listed but cannot be changed here. To change those, make a CertiFried copy of the reward under <a href="/studio/web/rewards">Channel point rewards</a>.</p></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sb-redeem-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-secondary btn-sm" id="sb-redeem-refresh">Refresh</button></div></header>
     <div class="cf-rows" id="sb-redeem-list"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading.</p></div></div>
 </section>
@@ -144,13 +138,15 @@
             <% events.forEach((e) => { %>
             <li class="sb-feed-item">
                 <span class="sb-feed-text"><%= e.text %></span>
-                <span class="sb-feed-meta"><%= e.typeLabel %> · <%= e.platformLabel %><% if (e.test) { %> · test<% } %> · <time datetime="<%= e.occurredAt %>"><%= _when(e.occurredAt) %></time></span>
+                <span class="sb-feed-meta"><%= e.typeLabel %> · <%= e.platformLabel %><% if (e.test) { %> · test<% } %> · <%- cfTime(e.occurredAt) %></span>
             </li>
             <% }) %>
         </ol>
         <% if (!events.length) { %><div class="cf-state cf-state--compact" id="sb-feed-empty"><p class="cf-state-title">No events yet.</p><p class="cf-state-text">Use Test on an automation to see one here.</p></div><% } %>
     </div>
 </section>
+
+<% if (channels.length) { %><%- include('_parts') %><% } %>
 
 <script src="/js/stream-bot-live.js" defer></script>
 <%- include('_foot') %>

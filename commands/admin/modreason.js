@@ -1,8 +1,8 @@
 /**
  * /modreason — manage per-guild moderation reason aliases.
  *
- * Admins register short tokens that /ban and the /admin mod commands (warn, mute, kick, ban and the rest that
- * take a reason, also typed as !warn, !kick...) expand before persisting (core/moderation-aliases.js reasonOption).
+ * Staff register short tokens that /warn, /timeout, /kick, /ban and the /admin mod commands (all that take a
+ * reason, also typed as !warn, !kick...) expand before persisting (core/moderation-aliases.js reasonOption).
  * See core/moderation-aliases.js for the storage + expand logic.
  */
 import { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
@@ -40,7 +40,7 @@ async function execute(interaction) {
         const out = await add(guildId, alias, reason, interaction.user.id);
         if (!out.ok) return interaction.editReply({ content: out.error });
         return interaction.editReply({
-            content: `✓ Saved. \`${out.row.alias}\` now expands to:\n> ${out.row.full_reason.slice(0, 600)}\nType it as the whole reason in \`/ban\` or \`/admin mod\` warn, mute, kick or ban.`,
+            content: `✓ Saved. \`${out.row.alias}\` now expands to:\n> ${out.row.full_reason.slice(0, 600)}\nType it as the whole reason in \`/warn\`, \`/timeout\`, \`/kick\`, \`/ban\` or an \`/admin mod\` command.`,
         });
     }
 
@@ -84,4 +84,4 @@ async function autocomplete(interaction) {
 }
 
 export { data, execute, autocomplete };
-export default { category: 'admin', guildScoped: true, data, execute, autocomplete };
+export default { category: 'admin', ownPermission: true, guildScoped: true, data, execute, autocomplete };

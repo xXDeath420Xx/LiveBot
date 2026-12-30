@@ -8,10 +8,11 @@
  *                          vts.*, voicemod.*, wavelink.*, lumia.*, tits.*, obsbot.* (one capability per app)
  *
  * Files: a step names one of the folders the streamer allowed in Studio and a file inside it, never a full path; Studio
- * refuses anything outside the folder. obs.raw runs only when the streamer turned it on in Studio, and Studio refuses the
- * requests that could show the stream key or change OBS profiles, outputs or folders.
- * Tested in tests/stream-bot-studio-extras.test.js.
+ * refuses anything outside the folder. obs.raw runs only when the streamer turned it on in Studio, and only for the requests in
+ * RAW_ALLOWED; its variables are filled in inside the JSON's strings only (../safe-fill.js).
+ * Tested in tests/stream-bot-studio-extras.test.js and tests/stream-bot-safe-fill.test.js.
  */
+import { jsonProblem } from '../safe-fill.js';
 
 const f = (name, kind, label, extra = {}) => ({ name, kind, label, ...extra });
 const num = (v) => (v === '' || v == null ? NaN : Number(v));
@@ -43,6 +44,29 @@ function fileFields(s, out, err) {
     if (!out.file) err('enter the file name in that folder.');
     else if (/^[a-z]:|^[\\/]|\.\.|:/i.test(out.file) && !out.file.includes('{')) err('use a file name inside the folder, not a full path.');
 }
+
+/**
+ * The raw OBS requests an automation may send. Everything else is refused: what takes a settings object or a file path, and what adds,
+ * renames or removes things in OBS. The same list is in CertiFried Studio (desktop/studio/src/main/obs-actions.js), which checks again
+ * before it sends one; tests/stream-bot-safe-fill.test.js compares the two.
+ */
+export const RAW_ALLOWED = new Set([
+    // reading status
+    'GetVersion', 'GetStats', 'GetStreamStatus', 'GetRecordStatus', 'GetVirtualCamStatus', 'GetReplayBufferStatus', 'GetOutputStatus', 'GetStudioModeEnabled', 'GetSourceActive', 'GetInputList', 'GetSpecialInputs',
+    // scenes
+    'GetSceneList', 'GetGroupList', 'GetCurrentProgramScene', 'SetCurrentProgramScene', 'GetCurrentPreviewScene', 'SetCurrentPreviewScene', 'SetStudioModeEnabled',
+    // transitions
+    'GetTransitionKindList', 'GetSceneTransitionList', 'GetCurrentSceneTransitionCursor', 'SetCurrentSceneTransition', 'SetCurrentSceneTransitionDuration', 'TriggerStudioModeTransition', 'SetTBarPosition',
+    'GetSceneSceneTransitionOverride', 'SetSceneSceneTransitionOverride',
+    // mute, volume, filters on or off
+    'GetInputMute', 'SetInputMute', 'ToggleInputMute', 'GetInputVolume', 'SetInputVolume', 'SetSourceFilterEnabled',
+    // whether a source shows, and where
+    'GetSceneItemList', 'GetGroupSceneItemList', 'GetSceneItemId', 'GetSceneItemSource', 'GetSceneItemEnabled', 'SetSceneItemEnabled', 'GetSceneItemTransform', 'SetSceneItemTransform', 'GetSceneItemIndex', 'SetSceneItemIndex',
+    // media
+    'GetMediaInputStatus', 'SetMediaInputCursor', 'OffsetMediaInputCursor', 'TriggerMediaInputAction',
+]);
+/** Said about every automation with a raw request that comes from an import or a pack (it arrives switched off, like the others). */
+export const RAW_NOTE = 'It sends a raw request to OBS: look at what it does before you turn it on';
 
 const OBS = 'OBS';
 export const STUDIO_EXTRA_ACTIONS = Object.freeze([
@@ -83,14 +107,14 @@ export const STUDIO_EXTRA_ACTIONS = Object.freeze([
         [f('name', 'template', 'Chapter name (optional)', { optional: true })],
         (s, out) => { out.name = txt(s.name, 300); }, { templates: ['name'] }),
     def('obs.raw', 'OBS: raw request (advanced)', 'obsextra', OBS,
-        [f('request', 'text', 'Request name, such as SetCurrentSceneTransition'), f('data', 'template', 'Request data as JSON (optional)', { optional: true })],
+        [f('request', 'text', 'Request name, such as SetCurrentSceneTransition'), f('data', 'template', 'Request data as JSON (optional); variables go inside the quotes', { optional: true, fill: 'json' })],
         (s, out, err) => {
             out.request = txt(s.request, 80).trim();
             if (!/^[A-Z][A-Za-z]{2,79}$/.test(out.request)) err('enter an obs-websocket request name, such as SetCurrentSceneTransition.');
+            else if (!RAW_ALLOWED.has(out.request)) err(`${out.request} cannot be sent from an automation. Allowed are requests for scenes, transitions, mute, volume, filters on or off, where a source is and whether it shows, media control, and reading the status.`);
             out.data = txt(s.data, 20000).trim();
-            if (out.data && !out.data.includes('{args') && !out.data.includes('{user')) {
-                try { const d = JSON.parse(out.data); if (!d || typeof d !== 'object' || Array.isArray(d)) err('the data must be a JSON object.'); } catch { err('the data must be JSON, such as {"sceneName":"Live"}.'); }
-            }
+            const bad = jsonProblem(out.data);
+            if (bad) err(bad);
         }, { templates: ['data'] }),
 
     // ── W3.1 MIDI out ──

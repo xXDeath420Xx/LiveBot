@@ -1,28 +1,41 @@
 import db from '../utils/db.js';
 import logger from '../utils/logger.js';
 
+/*
+ * The server economy: wallets, the bank and everything under /economy earn, bank and social.
+ *
+ * Every change of a balance, here and in the games, the shop, heists, trades, polls and rewards, goes through changeBalance() (one
+ * member) or changeBalances() (several at once). Nothing else writes user_economy (tests/economy-balance.test.js looks).
+ */
+
 // ============================================
-// HELPER FUNCTIONS
+// BALANCES
 // ============================================
 
+const WALLET_COLUMNS = 'id, guild_id, user_id, wallet, bank, bank_capacity, daily_streak, work_streak, last_daily, last_weekly, last_work, last_crime, last_rob, total_earned';
+
+async function readWallet(conn, guildId, userId, { lock = false } = {}) {
+    const [rows] = await conn.execute(
+        `SELECT ${WALLET_COLUMNS} FROM user_economy WHERE guild_id = ? AND user_id = ?${lock ? ' FOR UPDATE' : ''}`,
+        [guildId, userId]
+    );
+    const row = rows?.[0];
+    return row ? { ...row, wallet: Number(row.wallet) || 0, bank: Number(row.bank) || 0, bank_capacity: Number(row.bank_capacity) || 0 } : null;
+}
+
 /**
- * Get or create user economy profile
+ * Get a member's economy row; the first time, make it with the server's starting balance. Whatever pays or charges a member first
+ * (a daily reward, a counting milestone, a lost bet) starts them with the same coins.
  * @param {string} guildId - Guild ID
  * @param {string} userId - User ID
  * @param {Object} config - Economy configuration
+ * @param {Object} [opts] conn: a connection inside a transaction; lock: hold the row until that transaction ends
  * @returns {Promise<Object>} User economy data
  */
-export async function getOrCreateUserEconomy(guildId, userId, config) {
-    const [rows] = await db.execute(
-        'SELECT id, guild_id, user_id, wallet, bank, bank_capacity, daily_streak, work_streak, last_daily, last_weekly, last_work, last_crime, last_rob, total_earned FROM user_economy WHERE guild_id = ? AND user_id = ?',
-        [guildId, userId]
-    );
+export async function getOrCreateUserEconomy(guildId, userId, config, { conn = db, lock = false } = {}) {
+    const found = await readWallet(conn, guildId, userId, { lock });
+    if (found) return found;
 
-    if (rows && rows.length > 0) {
-        return rows[0];
-    }
-
-    // Create new economy profile and return the data directly (avoid duplicate SELECT)
     // A saved starting balance of 0 is kept (the Economy page allows it); only a missing value is 1000.
     const savedStart = Number(config.starting_balance);
     const startingBalance = config.starting_balance !== null && config.starting_balance !== undefined && Number.isFinite(savedStart) && savedStart >= 0
@@ -31,29 +44,100 @@ export async function getOrCreateUserEconomy(guildId, userId, config) {
     // or 10,000 when that is 0 (so members can still bank).
     const bankCapacity = Number(config.max_bank_capacity) > 0 ? Number(config.max_bank_capacity) : (startingBalance * 10 || 10000);
 
-    const [result] = await db.execute(
-        `INSERT INTO user_economy (guild_id, user_id, wallet, bank, bank_capacity)
+    // IGNORE: another command may have made the row a moment ago. Either way it is read back.
+    await conn.execute(
+        `INSERT IGNORE INTO user_economy (guild_id, user_id, wallet, bank, bank_capacity)
          VALUES (?, ?, ?, 0, ?)`,
         [guildId, userId, startingBalance, bankCapacity]
     );
+    return readWallet(conn, guildId, userId, { lock });
+}
 
-    // Return constructed object instead of re-querying
-    return {
-        id: result.insertId,
-        guild_id: guildId,
-        user_id: userId,
-        wallet: startingBalance,
-        bank: 0,
-        bank_capacity: bankCapacity,
-        daily_streak: 0,
-        work_streak: 0,
-        last_daily: null,
-        last_weekly: null,
-        last_work: null,
-        last_crime: null,
-        last_rob: null,
-        total_earned: 0
-    };
+/** Columns a change may set besides the amounts. */
+const STAMPS = new Set(['last_daily', 'last_weekly', 'last_work', 'last_crime', 'last_rob', 'daily_streak', 'work_streak']);
+
+async function applyChanges(conn, guildId, userIds, decide, config) {
+    // Always locked in the same order, so two commands about the same two members cannot block each other.
+    const rows = {};
+    for (const id of userIds) rows[id] = await getOrCreateUserEconomy(guildId, id, config, { conn, lock: true });
+
+    const changes = await decide(rows);
+    for (const id of userIds) {
+        const { wallet = 0, bank = 0, earned = 0, spent = 0, set = {} } = changes?.[id] || {};
+        const row = rows[id];
+        if (wallet < 0 && row.wallet + wallet < 0) throw new Error('Insufficient funds');
+        if (bank < 0 && row.bank + bank < 0) throw new Error('Insufficient funds in bank');
+
+        const parts = Object.entries({ wallet, bank, total_earned: earned, total_spent: spent }).filter(([, n]) => n)
+            .map(([column, n]) => [`${column} = ${column} + ?`, n]);
+        for (const [column, value] of Object.entries(set)) {
+            if (!STAMPS.has(column)) throw new Error(`Not a column a balance change may set: ${column}`);
+            parts.push([`${column} = ?`, value]);
+        }
+        if (parts.length) {
+            await conn.execute(`UPDATE user_economy SET ${parts.map(([sql]) => sql).join(', ')} WHERE guild_id = ? AND user_id = ?`,
+                [...parts.map(([, value]) => value), guildId, id]);
+        }
+        rows[id] = { ...row, ...set, before: row.wallet, wallet: row.wallet + wallet, bank: row.bank + bank };
+    }
+    return { rows, changes };
+}
+
+/**
+ * Change the balances of several members together, or of none.
+ *
+ * One transaction locks their rows, `decide` looks at the real numbers and says what to add, and that is written before anybody else
+ * can look. Two commands sent at the same moment wait for each other, so coins cannot be spent, claimed or won twice.
+ *
+ * @param {string[]} userIds
+ * @param {(rows: Object<string, Object>) => Object<string, {wallet?: number, bank?: number, earned?: number, spent?: number, set?: Object, log?: Object}>} decide
+ *        rows and answer are keyed by user id. wallet and bank: what is added (negative takes away; below zero is refused).
+ *        earned, spent: what counts in the totals. set: cooldown stamps and streaks written with it (STAMPS).
+ *        log: the ledger row, { type, text, amount?, userId?, itemId? }. Throw an Error to refuse: nothing changes and the member reads it.
+ * @param {Object} [conn] a connection inside the caller's own transaction. The change is then part of that transaction, and the
+ *        caller writes its ledger rows after its own commit.
+ * @returns {Promise<Object<string, Object>>} the rows after the change; `before` is the wallet before it
+ */
+export async function changeBalances(guildId, userIds, decide, conn = null) {
+    const ids = [...new Set(userIds.map(String))].sort();
+    const config = await getEconomyConfig(guildId, conn || db);
+    if (conn) return (await applyChanges(conn, guildId, ids, decide, config)).rows;
+
+    // New members get their row before the transaction: two first commands at once would lock each other out inside one.
+    for (const id of ids) await getOrCreateUserEconomy(guildId, id, config);
+
+    const connection = await db.getConnection();
+    let result;
+    try {
+        await connection.beginTransaction();
+        result = await applyChanges(connection, guildId, ids, decide, config);
+        await connection.commit();
+    } catch (error) {
+        await connection.rollback();
+        throw error;
+    } finally {
+        connection.release();
+    }
+
+    // The ledger comes after the commit: the coins have moved, so a failure here is logged and never shown to the member.
+    for (const id of ids) {
+        const log = result.changes?.[id]?.log;
+        if (!log) continue;
+        const { before, wallet } = result.rows[id];
+        try {
+            await logTransaction(guildId, id, log.type, log.amount ?? wallet - before, before, wallet, log.text ?? null, log.userId ?? null, log.itemId ?? null);
+        } catch (error) {
+            logger.error('[Economy] A balance changed but its ledger row failed', { guildId, userId: id, type: log.type, error: error.message });
+        }
+    }
+    return result.rows;
+}
+
+/** changeBalances for one member. `change` is what to add, or a function of the locked row that says so (or throws to refuse). */
+export async function changeBalance(guildId, userId, change, conn = null) {
+    const id = String(userId);
+    const rows = await changeBalances(guildId, [id], async (r) => ({ [id]: typeof change === 'function' ? await change(r[id]) : change }), conn);
+    return rows[id];
 }
 
 /**
@@ -87,10 +171,11 @@ export const ECONOMY_DEFAULTS = Object.freeze({
 /**
  * Get economy configuration for a guild
  * @param {string} guildId - Guild ID
+ * @param {Object} [conn] - read it over this connection (inside a transaction, which should not wait for a second one)
  * @returns {Promise<Object>} Economy configuration
  */
-export async function getEconomyConfig(guildId) {
-    const [rows] = await db.execute(
+export async function getEconomyConfig(guildId, conn = db) {
+    const [rows] = await conn.execute(
         'SELECT guild_id, enabled, currency_name, currency_emoji, starting_balance, daily_amount, weekly_amount, work_min_amount, work_max_amount, work_cooldown, crime_min_amount, crime_max_amount, crime_success_rate, crime_fine_multiplier, rob_min_amount, rob_max_amount, rob_success_rate, rob_fine_amount, allow_gifting, allow_trading, max_bank_capacity FROM economy_config WHERE guild_id = ?',
         [guildId]
     );
@@ -212,67 +297,32 @@ export async function getBalance(guildId, userId) {
 }
 
 /**
- * Add currency to user's wallet
+ * Add currency to user's wallet: rewards of every kind, and what an admin gives.
  * @param {string} guildId - Guild ID
  * @param {string} userId - User ID
  * @param {number} amount - Amount to add
  * @param {string} reason - Reason for addition
+ * @param {Object} [log] - type of the ledger row ('reward', 'admin_give'), userId: the admin
  * @returns {Promise<Object>} Updated economy data
  */
-export async function addCurrency(guildId, userId, amount, reason = 'Admin addition') {
-    const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-
-    await db.execute(
-        'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-        [amount, amount, guildId, userId]
-    );
-
-    await logTransaction(
-        guildId,
-        userId,
-        'reward',
-        amount,
-        economy.wallet,
-        economy.wallet + amount,
-        reason
-    );
-
-    economy.wallet += amount;
-    return economy;
+export async function addCurrency(guildId, userId, amount, reason = 'Admin addition', { type = 'reward', userId: by = null } = {}) {
+    return changeBalance(guildId, userId, { wallet: amount, earned: amount, log: { type, text: reason, userId: by } });
 }
 
 /**
- * Remove currency from user's wallet
+ * Remove currency from user's wallet, at most what is in it.
  * @param {string} guildId - Guild ID
  * @param {string} userId - User ID
  * @param {number} amount - Amount to remove
  * @param {string} reason - Reason for removal
- * @returns {Promise<Object>} Updated economy data
+ * @param {Object} [log] - type of the ledger row ('fine', 'admin_take'), userId: the admin
+ * @returns {Promise<Object>} Updated economy data; before - wallet is what was taken
  */
-export async function removeCurrency(guildId, userId, amount, reason = 'Admin removal') {
-    const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-
-    const actualAmount = Math.min(amount, economy.wallet);
-
-    await db.execute(
-        'UPDATE user_economy SET wallet = wallet - ? WHERE guild_id = ? AND user_id = ?',
-        [actualAmount, guildId, userId]
-    );
-
-    await logTransaction(
-        guildId,
-        userId,
-        'fine',
-        -actualAmount,
-        economy.wallet,
-        economy.wallet - actualAmount,
-        reason
-    );
-
-    economy.wallet -= actualAmount;
-    return economy;
+export async function removeCurrency(guildId, userId, amount, reason = 'Admin removal', { type = 'fine', userId: by = null } = {}) {
+    return changeBalance(guildId, userId, (row) => {
+        const taken = Math.min(amount, Math.max(0, row.wallet));
+        return { wallet: -taken, log: taken > 0 ? { type, text: reason, userId: by } : null };
+    });
 }
 
 /**
@@ -289,69 +339,28 @@ export async function transferCurrency(guildId, senderId, receiverId, amount) {
     if (!config.allow_gifting) {
         throw new Error('Transfers are disabled in this server');
     }
-
-    const senderEconomy = await getOrCreateUserEconomy(guildId, senderId, config);
-    const receiverEconomy = await getOrCreateUserEconomy(guildId, receiverId, config);
-
-    if (amount > senderEconomy.wallet) {
-        throw new Error('Insufficient funds');
+    if (!Number.isInteger(amount) || amount < 1) {
+        throw new Error('The amount has to be at least 1');
     }
 
-    // Use transaction to ensure atomicity
-    const connection = await db.getConnection();
-
-    try {
-        await connection.beginTransaction();
-
-        // Deduct from sender
-        await connection.execute(
-            'UPDATE user_economy SET wallet = wallet - ? WHERE guild_id = ? AND user_id = ?',
-            [amount, guildId, senderId]
-        );
-
-        // Add to receiver
-        await connection.execute(
-            'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-            [amount, amount, guildId, receiverId]
-        );
-
-        await connection.commit();
-
-        // Log transactions (outside of transaction)
-        await logTransaction(
-            guildId,
-            senderId,
-            'transfer',
-            -amount,
-            senderEconomy.wallet,
-            senderEconomy.wallet - amount,
-            `Transferred to user ${receiverId}`,
-            receiverId
-        );
-
-        await logTransaction(
-            guildId,
-            receiverId,
-            'transfer',
-            amount,
-            receiverEconomy.wallet,
-            receiverEconomy.wallet + amount,
-            `Received from user ${senderId}`,
-            senderId
-        );
-
-        return true;
-    } catch (error) {
-        await connection.rollback();
-        throw error;
-    } finally {
-        connection.release();
-    }
+    await changeBalances(guildId, [senderId, receiverId], (rows) => {
+        if (amount > rows[senderId].wallet) throw new Error('Insufficient funds');
+        return {
+            [senderId]: { wallet: -amount, log: { type: 'transfer', text: `Transferred to user ${receiverId}`, userId: receiverId } },
+            [receiverId]: { wallet: amount, earned: amount, log: { type: 'transfer', text: `Received from user ${senderId}`, userId: senderId } },
+        };
+    });
+    return true;
 }
 
 // ============================================
 // DAILY/WEEKLY REWARDS
 // ============================================
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+/** Milliseconds since a stored time; Infinity when it never happened. */
+const since = (time) => (time ? Date.now() - new Date(time).getTime() : Infinity);
 
 /**
  * Claim daily reward
@@ -361,82 +370,24 @@ export async function transferCurrency(guildId, senderId, receiverId, amount) {
  */
 export async function claimDaily(guildId, userId) {
     const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-
-    console.log(`[Economy Daily] ENTRY - userId: ${userId}, last_daily raw: ${economy.last_daily}, type: ${typeof economy.last_daily}`);
-
-    // Check cooldown
-    if (economy.last_daily) {
-        // MySQL returns datetime in server timezone (PST), but JS Date() interprets it as local
-        // We need to handle this properly
-        let lastDaily;
-        if (economy.last_daily instanceof Date) {
-            lastDaily = economy.last_daily;
-        } else {
-            // If it's a string, parse it as UTC since MySQL stores in server time
-            lastDaily = new Date(economy.last_daily);
-        }
-
-        const now = new Date();
-        const timeDiff = now.getTime() - lastDaily.getTime();
-        const hoursSince = timeDiff / (1000 * 60 * 60);
-
-        console.log(`[Economy Daily] Debug - Now: ${now.toISOString()}, LastDaily: ${lastDaily.toISOString()}, Raw: ${economy.last_daily}, Hours since: ${hoursSince.toFixed(2)}`);
-
-        if (hoursSince < 24) {
-            const hoursLeft = Math.ceil(24 - hoursSince);
-            console.log(`[Economy Daily] Debug - Hours left: ${hoursLeft}`);
-            throw new Error(`Already claimed! Come back in ${hoursLeft} hours.`);
-        }
-
-        // Check if streak continues (within 48 hours)
-        if (hoursSince <= 48) {
-            await db.execute(
-                'UPDATE user_economy SET daily_streak = daily_streak + 1 WHERE guild_id = ? AND user_id = ?',
-                [guildId, userId]
-            );
-            economy.daily_streak += 1;
-        } else {
-            // Streak broken
-            await db.execute(
-                'UPDATE user_economy SET daily_streak = 1 WHERE guild_id = ? AND user_id = ?',
-                [guildId, userId]
-            );
-            economy.daily_streak = 1;
-        }
-    } else {
-        // First daily
-        economy.daily_streak = 1;
-    }
-
-    // Calculate reward with streak bonus
     const baseAmount = config.daily_amount;
-    const streakBonus = Math.min(economy.daily_streak * 50, 1000); // Max 1000 bonus
-    const totalAmount = baseAmount + streakBonus;
+    let streak, streakBonus;
 
-    // Add to wallet
-    await db.execute(
-        'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ?, last_daily = NOW() WHERE guild_id = ? AND user_id = ?',
-        [totalAmount, totalAmount, guildId, userId]
-    );
+    const after = await changeBalance(guildId, userId, (row) => {
+        const hours = since(row.last_daily) / HOUR;
+        if (hours < 24) throw new Error(`Already claimed! Come back in ${Math.ceil(24 - hours)} hours.`);
 
-    await logTransaction(
-        guildId,
-        userId,
-        'daily',
-        totalAmount,
-        economy.wallet,
-        economy.wallet + totalAmount,
-        `Daily reward with ${economy.daily_streak}x streak`
-    );
+        // The streak goes on when the last claim was at most 48 hours ago
+        streak = hours <= 48 ? row.daily_streak + 1 : 1;
+        streakBonus = Math.min(streak * 50, 1000); // Max 1000 bonus
+        const total = baseAmount + streakBonus;
+        return {
+            wallet: total, earned: total, set: { last_daily: new Date(), daily_streak: streak },
+            log: { type: 'daily', text: `Daily reward with ${streak}x streak` },
+        };
+    });
 
-    return {
-        totalAmount,
-        baseAmount,
-        streakBonus,
-        streak: economy.daily_streak,
-        newBalance: economy.wallet + totalAmount
-    };
+    return { totalAmount: after.wallet - after.before, baseAmount, streakBonus, streak, newBalance: after.wallet };
 }
 
 /**
@@ -446,47 +397,35 @@ export async function claimDaily(guildId, userId) {
  * @returns {Promise<Object>} Reward information
  */
 export async function claimWeekly(guildId, userId) {
-    const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
+    const { weekly_amount: amount } = await getEconomyConfig(guildId);
 
-    // Check cooldown (7 days)
-    if (economy.last_weekly) {
-        const lastWeekly = new Date(economy.last_weekly);
-        const now = new Date();
-        const daysSince = (now.getTime() - lastWeekly.getTime()) / (1000 * 60 * 60 * 24);
+    const after = await changeBalance(guildId, userId, (row) => {
+        const days = since(row.last_weekly) / (24 * HOUR);
+        if (days < 7) throw new Error(`Already claimed! Come back in ${Math.ceil(7 - days)} days.`);
+        return { wallet: amount, earned: amount, set: { last_weekly: new Date() }, log: { type: 'weekly', text: 'Weekly reward' } };
+    });
 
-        if (daysSince < 7) {
-            const daysLeft = Math.ceil(7 - daysSince);
-            throw new Error(`Already claimed! Come back in ${daysLeft} days.`);
-        }
-    }
-
-    const amount = config.weekly_amount;
-
-    await db.execute(
-        'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ?, last_weekly = NOW() WHERE guild_id = ? AND user_id = ?',
-        [amount, amount, guildId, userId]
-    );
-
-    await logTransaction(
-        guildId,
-        userId,
-        'weekly',
-        amount,
-        economy.wallet,
-        economy.wallet + amount,
-        'Weekly reward'
-    );
-
-    return {
-        amount,
-        newBalance: economy.wallet + amount
-    };
+    return { amount, newBalance: after.wallet };
 }
 
 // ============================================
 // WORK COMMAND
 // ============================================
+
+const JOBS = [
+    { name: 'Pizza Delivery', emoji: '🍕' },
+    { name: 'Dog Walking', emoji: '🐕' },
+    { name: 'Car Wash', emoji: '🚗' },
+    { name: 'Lawn Mowing', emoji: '🌿' },
+    { name: 'Grocery Bagging', emoji: '🛒' },
+    { name: 'Package Delivery', emoji: '📦' },
+    { name: 'Babysitting', emoji: '👶' },
+    { name: 'Tutoring', emoji: '📚' }
+];
+
+/** A whole number between two settings, both included. */
+const between = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
 /**
  * Work for money
@@ -496,68 +435,42 @@ export async function claimWeekly(guildId, userId) {
  */
 export async function work(guildId, userId) {
     const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
+    const job = pick(JOBS);
+    const baseAmount = between(config.work_min_amount, config.work_max_amount);
+    let streak, streakBonus;
 
-    // Check cooldown
-    if (economy.last_work) {
-        const lastWork = new Date(economy.last_work);
-        const now = new Date();
-        const secondsSince = (now.getTime() - lastWork.getTime()) / 1000;
-
-        if (secondsSince < config.work_cooldown) {
-            const secondsLeft = Math.ceil(config.work_cooldown - secondsSince);
-            const minutesLeft = Math.ceil(secondsLeft / 60);
-            throw new Error(`You're tired! Rest for ${minutesLeft} more minutes before working again.`);
+    const after = await changeBalance(guildId, userId, (row) => {
+        const waited = since(row.last_work);
+        if (waited < config.work_cooldown * 1000) {
+            throw new Error(`You're tired! Rest for ${Math.ceil((config.work_cooldown * 1000 - waited) / MINUTE)} more minutes before working again.`);
         }
-    }
 
-    // Random work scenarios
-    const jobs = [
-        { name: 'Pizza Delivery', emoji: '🍕' },
-        { name: 'Dog Walking', emoji: '🐕' },
-        { name: 'Car Wash', emoji: '🚗' },
-        { name: 'Lawn Mowing', emoji: '🌿' },
-        { name: 'Grocery Bagging', emoji: '🛒' },
-        { name: 'Package Delivery', emoji: '📦' },
-        { name: 'Babysitting', emoji: '👶' },
-        { name: 'Tutoring', emoji: '📚' }
-    ];
+        // Work streak bonus: 10 for every earlier shift. A whole day without work ends it, as with the daily reward.
+        const earlier = waited <= 48 * HOUR ? row.work_streak : 0;
+        streak = earlier + 1;
+        streakBonus = Math.min(earlier * 10, 500);
+        const total = baseAmount + streakBonus;
+        return {
+            wallet: total, earned: total, set: { last_work: new Date(), work_streak: streak },
+            log: { type: 'work', text: `Worked as ${job.name}` },
+        };
+    });
 
-    const job = jobs[Math.floor(Math.random() * jobs.length)];
-    const amount = Math.floor(Math.random() * (config.work_max_amount - config.work_min_amount + 1)) + config.work_min_amount;
-
-    // Work streak bonus
-    const streakBonus = Math.min(economy.work_streak * 10, 500);
-    const totalAmount = amount + streakBonus;
-
-    await db.execute(
-        'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ?, last_work = NOW(), work_streak = work_streak + 1 WHERE guild_id = ? AND user_id = ?',
-        [totalAmount, totalAmount, guildId, userId]
-    );
-
-    await logTransaction(
-        guildId,
-        userId,
-        'work',
-        totalAmount,
-        economy.wallet,
-        economy.wallet + totalAmount,
-        `Worked as ${job.name}`
-    );
-
-    return {
-        job,
-        totalAmount,
-        baseAmount: amount,
-        streakBonus,
-        streak: economy.work_streak + 1,
-        newBalance: economy.wallet + totalAmount
-    };
+    return { job, totalAmount: baseAmount + streakBonus, baseAmount, streakBonus, streak, newBalance: after.wallet };
 }
 
 // ============================================
 // CRIME MECHANICS
 // ============================================
+
+// name: what was done; doing: what somebody is caught at
+const CRIMES = [
+    { name: 'Robbed a bank', doing: 'robbing a bank', emoji: '🏦' },
+    { name: 'Stole a car', doing: 'stealing a car', emoji: '🚗' },
+    { name: 'Pickpocketed someone', doing: 'pickpocketing someone', emoji: '👛' },
+    { name: 'Sold contraband', doing: 'selling contraband', emoji: '📦' },
+    { name: 'Hacked a system', doing: 'hacking a system', emoji: '💻' }
+];
 
 /**
  * Commit a crime
@@ -567,81 +480,25 @@ export async function work(guildId, userId) {
  */
 export async function commitCrime(guildId, userId) {
     const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-
-    // Check cooldown (30 minutes)
-    if (economy.last_crime) {
-        const lastCrime = new Date(economy.last_crime);
-        const now = new Date();
-        const minutesSince = (now.getTime() - lastCrime.getTime()) / (1000 * 60);
-
-        if (minutesSince < 30) {
-            const minutesLeft = Math.ceil(30 - minutesSince);
-            throw new Error(`The heat is still on! Wait ${minutesLeft} more minutes before committing another crime.`);
-        }
-    }
-
     const success = Math.random() < config.crime_success_rate;
+    const crime = pick(CRIMES);
+    const amount = between(config.crime_min_amount, config.crime_max_amount);
 
-    const crimes = [
-        { name: 'Robbed a bank', emoji: '🏦' },
-        { name: 'Stole a car', emoji: '🚗' },
-        { name: 'Pickpocketed someone', emoji: '👛' },
-        { name: 'Sold contraband', emoji: '📦' },
-        { name: 'Hacked a system', emoji: '💻' }
-    ];
+    const after = await changeBalance(guildId, userId, (row) => {
+        // Check cooldown (30 minutes)
+        const minutes = since(row.last_crime) / MINUTE;
+        if (minutes < 30) throw new Error(`The heat is still on! Wait ${Math.ceil(30 - minutes)} more minutes before committing another crime.`);
 
-    const crime = crimes[Math.floor(Math.random() * crimes.length)];
-    const amount = Math.floor(Math.random() * (config.crime_max_amount - config.crime_min_amount + 1)) + config.crime_min_amount;
+        const set = { last_crime: new Date() };
+        if (success) return { wallet: amount, earned: amount, set, log: { type: 'crime', text: `Successfully ${crime.name.toLowerCase()}` } };
+        // Can't take more than they have
+        const fine = Math.min(Math.floor(amount * config.crime_fine_multiplier), Math.max(0, row.wallet));
+        return { wallet: -fine, set, log: { type: 'fine', text: `Caught ${crime.doing}` } };
+    });
 
-    if (success) {
-        await db.execute(
-            'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ?, last_crime = NOW() WHERE guild_id = ? AND user_id = ?',
-            [amount, amount, guildId, userId]
-        );
-
-        await logTransaction(
-            guildId,
-            userId,
-            'crime',
-            amount,
-            economy.wallet,
-            economy.wallet + amount,
-            `Successfully ${crime.name.toLowerCase()}`
-        );
-
-        return {
-            success: true,
-            crime,
-            amount,
-            newBalance: economy.wallet + amount
-        };
-    } else {
-        const fine = Math.floor(amount * config.crime_fine_multiplier);
-        const actualFine = Math.min(fine, economy.wallet); // Can't take more than they have
-
-        await db.execute(
-            'UPDATE user_economy SET wallet = wallet - ?, last_crime = NOW() WHERE guild_id = ? AND user_id = ?',
-            [actualFine, guildId, userId]
-        );
-
-        await logTransaction(
-            guildId,
-            userId,
-            'fine',
-            -actualFine,
-            economy.wallet,
-            economy.wallet - actualFine,
-            `Caught trying to ${crime.name.toLowerCase()}`
-        );
-
-        return {
-            success: false,
-            crime,
-            fine: actualFine,
-            newBalance: economy.wallet - actualFine
-        };
-    }
+    return success
+        ? { success, crime, amount, newBalance: after.wallet }
+        : { success, crime, fine: after.before - after.wallet, newBalance: after.wallet };
 }
 
 /**
@@ -653,111 +510,34 @@ export async function commitCrime(guildId, userId) {
  */
 export async function robUser(guildId, robberId, targetId) {
     const config = await getEconomyConfig(guildId);
-    const robberEconomy = await getOrCreateUserEconomy(guildId, robberId, config);
-    const targetEconomy = await getOrCreateUserEconomy(guildId, targetId, config);
-
-    // Check robber's cooldown
-    if (robberEconomy.last_rob) {
-        const lastRob = new Date(robberEconomy.last_rob);
-        const now = new Date();
-        const hoursSince = (now.getTime() - lastRob.getTime()) / (1000 * 60 * 60);
-
-        if (hoursSince < 1) {
-            const minutesLeft = Math.ceil((1 - hoursSince) * 60);
-            throw new Error(`You need to wait ${minutesLeft} more minutes before robbing again!`);
-        }
-    }
-
-    // Target must have at least 500 in wallet
-    if (targetEconomy.wallet < 500) {
-        throw new Error('Target doesn\'t have enough money in their wallet to rob! (Minimum: 500)');
-    }
-
     const success = Math.random() < config.rob_success_rate;
 
-    if (success) {
-        const maxSteal = Math.min(targetEconomy.wallet, config.rob_max_amount);
-        const minSteal = Math.min(config.rob_min_amount, maxSteal);
-        const stolenAmount = Math.floor(Math.random() * (maxSteal - minSteal + 1)) + minSteal;
+    const rows = await changeBalances(guildId, [robberId, targetId], ({ [robberId]: robber, [targetId]: target }) => {
+        const minutes = since(robber.last_rob) / MINUTE;
+        if (minutes < 60) throw new Error(`You need to wait ${Math.ceil(60 - minutes)} more minutes before robbing again!`);
 
-        const connection = await db.getConnection();
-
-        try {
-            await connection.beginTransaction();
-
-            // Transfer money
-            await connection.execute(
-                'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ?, last_rob = NOW() WHERE guild_id = ? AND user_id = ?',
-                [stolenAmount, stolenAmount, guildId, robberId]
-            );
-
-            await connection.execute(
-                'UPDATE user_economy SET wallet = wallet - ? WHERE guild_id = ? AND user_id = ?',
-                [stolenAmount, guildId, targetId]
-            );
-
-            await connection.commit();
-
-            // Log transactions
-            await logTransaction(
-                guildId,
-                robberId,
-                'rob',
-                stolenAmount,
-                robberEconomy.wallet,
-                robberEconomy.wallet + stolenAmount,
-                `Successfully robbed user ${targetId}`,
-                targetId
-            );
-
-            await logTransaction(
-                guildId,
-                targetId,
-                'rob',
-                -stolenAmount,
-                targetEconomy.wallet,
-                targetEconomy.wallet - stolenAmount,
-                `Robbed by user ${robberId}`,
-                robberId
-            );
-
-            return {
-                success: true,
-                stolenAmount,
-                newBalance: robberEconomy.wallet + stolenAmount
-            };
-        } catch (error) {
-            await connection.rollback();
-            throw error;
-        } finally {
-            connection.release();
+        // Target must have at least 500 in wallet
+        if (target.wallet < 500) {
+            throw new Error('Target doesn\'t have enough money in their wallet to rob! (Minimum: 500)');
         }
-    } else {
-        const fine = config.rob_fine_amount;
-        const actualFine = Math.min(fine, robberEconomy.wallet);
 
-        await db.execute(
-            'UPDATE user_economy SET wallet = wallet - ?, last_rob = NOW() WHERE guild_id = ? AND user_id = ?',
-            [actualFine, guildId, robberId]
-        );
-
-        await logTransaction(
-            guildId,
-            robberId,
-            'fine',
-            -actualFine,
-            robberEconomy.wallet,
-            robberEconomy.wallet - actualFine,
-            `Failed to rob user ${targetId}`,
-            targetId
-        );
-
+        const set = { last_rob: new Date() };
+        if (!success) {
+            const fine = Math.min(config.rob_fine_amount, Math.max(0, robber.wallet));
+            return { [robberId]: { wallet: -fine, set, log: { type: 'fine', text: `Failed to rob user ${targetId}`, userId: targetId } } };
+        }
+        const maxSteal = Math.min(target.wallet, config.rob_max_amount);
+        const stolen = between(Math.min(config.rob_min_amount, maxSteal), maxSteal);
         return {
-            success: false,
-            fine: actualFine,
-            newBalance: robberEconomy.wallet - actualFine
+            [robberId]: { wallet: stolen, earned: stolen, set, log: { type: 'rob', text: `Successfully robbed user ${targetId}`, userId: targetId } },
+            [targetId]: { wallet: -stolen, log: { type: 'rob', text: `Robbed by user ${robberId}`, userId: robberId } },
         };
-    }
+    });
+
+    const { before, wallet } = rows[robberId];
+    return success
+        ? { success, stolenAmount: wallet - before, newBalance: wallet }
+        : { success, fine: before - wallet, newBalance: wallet };
 }
 
 // ============================================
@@ -772,28 +552,13 @@ export async function robUser(guildId, robberId, targetId) {
  * @returns {Promise<Object>} Result
  */
 export async function deposit(guildId, userId, amount) {
-    const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-
-    if (amount > economy.wallet) {
-        throw new Error('Insufficient funds in wallet');
-    }
-
-    const spaceInBank = economy.bank_capacity - economy.bank;
-    if (amount > spaceInBank) {
-        throw new Error(`Your bank only has space for ${spaceInBank} more!`);
-    }
-
-    await db.execute(
-        'UPDATE user_economy SET wallet = wallet - ?, bank = bank + ? WHERE guild_id = ? AND user_id = ?',
-        [amount, amount, guildId, userId]
-    );
-
-    return {
-        amount,
-        newWallet: economy.wallet - amount,
-        newBank: economy.bank + amount
-    };
+    const after = await changeBalance(guildId, userId, (row) => {
+        if (amount > row.wallet) throw new Error('Insufficient funds in wallet');
+        const space = Math.max(0, row.bank_capacity - row.bank);
+        if (amount > space) throw new Error(`Your bank only has space for ${space} more!`);
+        return { wallet: -amount, bank: amount };
+    });
+    return { amount, newWallet: after.wallet, newBank: after.bank };
 }
 
 /**
@@ -804,23 +569,11 @@ export async function deposit(guildId, userId, amount) {
  * @returns {Promise<Object>} Result
  */
 export async function withdraw(guildId, userId, amount) {
-    const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-
-    if (amount > economy.bank) {
-        throw new Error('Insufficient funds in bank');
-    }
-
-    await db.execute(
-        'UPDATE user_economy SET wallet = wallet + ?, bank = bank - ? WHERE guild_id = ? AND user_id = ?',
-        [amount, amount, guildId, userId]
-    );
-
-    return {
-        amount,
-        newWallet: economy.wallet + amount,
-        newBank: economy.bank - amount
-    };
+    const after = await changeBalance(guildId, userId, (row) => {
+        if (amount > row.bank) throw new Error('Insufficient funds in bank');
+        return { wallet: amount, bank: -amount };
+    });
+    return { amount, newWallet: after.wallet, newBank: after.bank };
 }
 
 // ============================================
@@ -871,6 +624,8 @@ export async function getTransactions(guildId, userId, limit = 10) {
 
 export default {
     getOrCreateUserEconomy,
+    changeBalance,
+    changeBalances,
     getEconomyConfig,
     economyStatus,
     noteEarnings,

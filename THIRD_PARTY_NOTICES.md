@@ -4,8 +4,12 @@ CertiFried is licensed under the GNU Affero General Public License, version 3 or
 any later version. See [LICENSE](LICENSE). Code and assets written by others keep their own licences,
 listed here. If you redistribute CertiFried, or run a modified copy as a service, these notices go with it.
 
+<!-- The tables between "table" marks and the package lists at the end are written by
+     scripts/publish/third-party-notices.mjs from scripts/publish/third-party-list.mjs and the lockfiles. -->
+
 ## Code and data inside this repository
 
+<!-- table:in-repository -->
 | Path | Origin | Licence | Notes |
 |---|---|---|---|
 | `core/critters/**`, `commands/fun/critters*.js`, `handlers/critters-*.js`, `core/critters-*.js`, `dashboard/routes/api/features/critters.js`, `dashboard/views/partials/manage/critters.ejs`, `migrations/463_critters_schema.js` | Written clean-room on 2026-11-19 to replace a module derived from [OwO Bot](https://github.com/ChristopherBThai/Discord-OwO-Bot) (CC BY-NC-SA 4.0); only command names and game ideas are shared | AGPL-3.0-or-later (CertiFried) | See [LICENSE-OWO-NOTICE.md](LICENSE-OWO-NOTICE.md). No OwO Bot code, text or data is published. |
@@ -17,13 +21,26 @@ listed here. If you redistribute CertiFried, or run a modified copy as a service
 | `data/words/english-large.txt` | Union of Webster's 2nd International (public domain), GNU aspell word lists and [dwyl/english-words](https://github.com/dwyl/english-words) `words_alpha.txt` | Public domain / aspell (SCOWL) terms / The Unlicense | Validation only. dwyl notes the upstream infochimps list keeps its own copyright. |
 | `data/words/wordseek-words.txt` | Filtered from [first20hours/google-10000-english](https://github.com/first20hours/google-10000-english) | No standard licence; its notice allows educational, personal and research use (LDC terms) and advises against commercial use without an LDC licence | Kept by owner decision (2026-11-20): CertiFried is non-commercial (no sales or profit; donations only). This data file stays under its source's own terms and is not covered by CertiFried's AGPL grant; anyone reusing CertiFried commercially should replace it. |
 | `data/words/coordle-answers.txt` | Wordle answer list from a [public gist](https://gist.github.com/cfreshman/a03ef2cba789d8cf00c08f767e0fad7b) | None stated | Kept by owner decision (2026-11-20): CertiFried is non-commercial (no sales or profit; donations only). This data file stays under its source's own terms and is not covered by CertiFried's AGPL grant; anyone reusing CertiFried commercially should replace it. |
-| `scripts/theme-audit/vendor/axe.min.js` | [axe-core](https://github.com/dequelabs/axe-core) by Deque Systems | MPL-2.0 | Licence text in `scripts/theme-audit/vendor/axe-LICENSE.txt`. Development tool only. |
-| `dashboard/public/sprites/html2canvas.min.js` | [html2canvas](https://github.com/niklasvh/html2canvas) by Niklas von Hertzen | MIT | Licence header kept in the file. |
-| `models/nsfw/marqo-nsfw-384.onnx` | Marqo `nsfw-image-detection-384` | Apache-2.0 | See `models/nsfw/NOTICE-marqo-nsfw-384.md` and `LICENSE-marqo-nsfw-384.txt`. Not in git: installed on the server. |
-| `models/nsfw/falconsai-nsfw-vit-int8.onnx` | Falconsai `nsfw_image_detection` | Apache-2.0 | See `models/nsfw/NOTICE-falconsai-nsfw-vit.md`. Not in git: installed on the server. |
+| `scripts/theme-audit/vendor/**` | [axe-core](https://github.com/dequelabs/axe-core) by Deque Systems | MPL-2.0 | Licence text in `scripts/theme-audit/vendor/axe-LICENSE.txt`. Development tool only. |
 | `eng.traineddata` | [tesseract-ocr/tessdata](https://github.com/tesseract-ocr/tessdata) | Apache-2.0 | English OCR model. |
 | `assets/fonts/NotoEmoji-Regular.ttf` | [Noto Emoji](https://github.com/googlefonts/noto-emoji) by Google | SIL Open Font License 1.1 | Licence text in `assets/fonts/OFL-NotoEmoji.txt`. |
+| `assets/fonts/Gloock-Regular.ttf` | [Gloock](https://github.com/duartp/gloock) by Duarte Pinto | SIL Open Font License 1.1 | Licence text in `assets/fonts/OFL-Gloock.txt`. |
+| `dashboard/public/fonts/*.woff2` | The website's fonts and the fonts of greeting cards, as served by [Google Fonts](https://github.com/google/fonts): Latin and extended Latin letters only | SIL Open Font License 1.1; Permanent Marker and Satisfy: Apache-2.0 | Licence and copyright of each font in `dashboard/public/fonts/licences/`. |
 | `desktop/studio/assets/fonts/Geist*.woff2`, `frontend/greenhouse/src/fonts/Geist*.woff2` | [Geist](https://github.com/vercel/geist-font) by Vercel | SIL Open Font License 1.1 | Licence text next to the fonts (`OFL-Geist.txt`, `Geist-OFL.txt`). |
+| `scripts/site-shots/fonts/**` | [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr) 0.7.0 by the Mozilla Foundation: the emoji of [Twemoji](https://github.com/twitter/twemoji) by Twitter, Inc and other contributors as a font | Emoji: CC BY 4.0; font build: Apache-2.0 | Only for `scripts/site-shots`, which takes the pictures of the guides. Unchanged. Licence text next to the font. |
+| `dashboard/public/vendor/bootstrap-5.3.3/**` | [Bootstrap](https://github.com/twbs/bootstrap) 5.3.3 by the Bootstrap Authors | MIT | Licence text in the folder. |
+| `dashboard/public/vendor/chart.js-4.4.1/**` | [Chart.js](https://github.com/chartjs/Chart.js) 4.4.1 by the Chart.js Contributors | MIT | Licence text in the folder. |
+| `dashboard/public/vendor/fontawesome-6.5.1/**` | [Font Awesome Free](https://github.com/FortAwesome/Font-Awesome) 6.5.1 by Fonticons, Inc.: the icons of the website and the dashboard | Icons: CC BY 4.0; fonts: SIL Open Font License 1.1; code: MIT | Licence text in the folder. Icons of brands are trademarks of their owners. |
+| `dashboard/public/vendor/hls.js-1.5.13/**` | [hls.js](https://github.com/video-dev/hls.js) 1.5.13 by Dailymotion | Apache-2.0 | Licence text in the folder. Plays films in Watch Together. |
+| `dashboard/public/vendor/html2canvas-1.4.1/**` | [html2canvas](https://github.com/niklasvh/html2canvas) 1.4.1 by Niklas von Hertzen | MIT | Licence text in the folder. |
+| `dashboard/public/vendor/jquery-3.6.0/**` | [jQuery](https://github.com/jquery/jquery) 3.6.0 by the OpenJS Foundation and other contributors | MIT | Licence text in the folder. |
+| `dashboard/public/vendor/papaparse-5.4.1/**` | [Papa Parse](https://github.com/mholt/PapaParse) 5.4.1 by Matthew Holt | MIT | Licence text in the folder. |
+| `dashboard/public/css/output.css` | Made with [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) 3.4.19 by Tailwind Labs, Inc. | MIT | Licence header kept in the file. |
+| `dashboard/public/images/kick.png`, `dashboard/public/images/kick-logo.svg` | The logo of [Kick](https://kick.com) | Trademark of its owner | Names the service on pages about Kick. CertiFried is not affiliated with Kick. |
+| `desktop/studio/src/voice/silero_vad.onnx` | [Silero VAD](https://github.com/snakers4/silero-vad) by the Silero Team | MIT | Hears when somebody speaks, for voice commands in CertiFried Studio. Licence text in `silero_vad.LICENSE.txt` next to it. |
+| `desktop/studio/src/voice/whisper/whisper.dll`, `desktop/studio/src/voice/whisper/ggml*.dll` | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.5 with ggml, built by `desktop/studio/scripts/build-whisper.ps1` | MIT | Voice commands in CertiFried Studio. In the installer, not in the public repository. Licence text in `LICENSE.whisper.cpp.txt` next to them. |
+| `desktop/studio/src/voice/whisper/msvcp140*.dll`, `desktop/studio/src/voice/whisper/vcruntime140*.dll`, `desktop/studio/src/voice/whisper/vcomp140.dll` | Microsoft Visual C++ runtime | Microsoft's licence terms for redistributable files of Visual Studio | Needed by whisper.cpp. In the installer, not in the public repository. |
+<!-- /table -->
 
 ## KumaBot Defender data
 
@@ -44,6 +61,7 @@ See also `services/certifried-bot/defender/data/NOTICE.md` and `SOURCE.txt` in t
 Used by `core/voice-clone/**`, `services/voice-sidecar/**` and the training worker in `windows/voice-worker/`. The models are
 downloaded on the server or the training PC and are not in git. Public credits: `/legal/voice#credits`.
 
+<!-- table:own-voice -->
 | Component | Origin | Licence | Notes |
 |---|---|---|---|
 | Base voice checkpoint `en/en_US/libritts_r/medium/best.ckpt` (SHA-256 `e0f93367abeb352bdc2190415a8b8a98f6128cfc0f549407aa80aca80bcbc1af`) | [rhasspy/piper-checkpoints](https://huggingface.co/datasets/rhasspy/piper-checkpoints), trained on [LibriTTS-R](https://www.openslr.org/141/) (Koizumi, Zen, Karita, Ding, Yatabe, Morioka, Bacchiani, Zhang, Han, Bapna, 2023; derived from LibriTTS / LibriSpeech / LibriVox) | CC BY 4.0 | Every own voice is fine-tuned from it (modified: further trained on one person's recordings). Attribution on `/legal/voice#credits`. |
@@ -55,8 +73,32 @@ downloaded on the server or the training PC and are not in git. Public credits: 
 | [whisper.cpp](https://github.com/ggerganov/whisper.cpp) with Whisper small.en | ggml / OpenAI | MIT | Live-check transcripts (already installed for voice transcription). |
 | `core/voice-clone/prompts.json` | Sentences from Project Gutenberg public-domain books | Public domain | No Project Gutenberg trademark text is included. |
 | LibriSpeech dev-clean (calibration only, not shipped) | Panayotov, Chen, Povey, Khudanpur ([openslr.org/12](https://www.openslr.org/12)) | CC BY 4.0 | `services/voice-sidecar/calibrate.py`; results in `core/voice-clone/thresholds.json`. |
+<!-- /table -->
 
 No zero-shot voice-cloning model is used (owner decision 2026-11-20).
+
+## Models, programs and data of the hosted service
+
+What the hosted service and CertiFried Studio load or run besides. None of it is in this repository.
+
+<!-- table:hosted-service -->
+| What | Origin | Licence | Notes |
+|---|---|---|---|
+| Voices: Kokoro (`models/kokoro/**`) | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad | Apache-2.0 | Text to speech. |
+| Voices: Piper (`piper_models/**`) | [Piper](https://github.com/rhasspy/piper) and its [voices](https://huggingface.co/rhasspy/piper-voices) by Rhasspy and the people who recorded them | Program and models: MIT. Each voice also has the terms of its recordings, in the `MODEL_CARD` next to it: most are CC0, public domain or CC BY; some are CC BY-SA, some are for non-commercial use only (for example `en_US-ryan`, CC BY-NC-SA 4.0), the `lessac` voices have the Blizzard 2013 research licence, and a few name no free licence (`en_GB-alan`) | Text to speech. CertiFried is non-commercial (no sales or profit; donations only). The stream bot shows the licence next to each voice and leaves those that are not free for every use off until the streamer turns them on. |
+| Speech recognition | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with the [Whisper](https://github.com/openai/whisper) models base.en, small and small.en by OpenAI | MIT | Voice transcripts and captions. |
+| Speech recognition in 25 languages | [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA | CC BY 4.0 | Live captions. Changed: converted for whisper.cpp and stored with fewer bits. |
+| Pictures: `models/nsfw/marqo-nsfw-384.onnx` | Marqo `nsfw-image-detection-384` | Apache-2.0 | See `models/nsfw/NOTICE-marqo-nsfw-384.md` and `LICENSE-marqo-nsfw-384.txt`. Not in git: installed on the server. |
+| Pictures: `models/nsfw/falconsai-nsfw-vit-int8.onnx` | Falconsai `nsfw_image_detection` | Apache-2.0 | See `models/nsfw/NOTICE-falconsai-nsfw-vit.md`. Not in git: installed on the server. |
+| Pictures: CLIP | The picture half of [CLIP ViT-B/32](https://github.com/openai/CLIP) by OpenAI, in the version [Xenova/clip-vit-base-patch32](https://huggingface.co/Xenova/clip-vit-base-patch32) | MIT | Finds similar moments in a streamer's own recordings. |
+| Language models | [Qwen2.5 7B](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct) and [Qwen3.6 35B A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) by the Qwen team, [nomic-embed-text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) by Nomic, run with [Ollama](https://github.com/ollama/ollama) | Models: Apache-2.0; Ollama: MIT | AI replies, moderation and recaps on our own machines. |
+| Translation | [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate) with [Argos Translate](https://github.com/argosopentech/argos-translate) and its language packages | AGPL-3.0; Argos Translate and its packages: MIT or CC0 | Run as a separate program. |
+| Programs the bot starts | [FFmpeg](https://ffmpeg.org), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [go-librespot](https://github.com/devgianlu/go-librespot) | FFmpeg: LGPL-2.1-or-later, with GPL parts GPL-2.0-or-later; yt-dlp: The Unlicense; go-librespot: GPL-3.0 | Sound, video and Spotify playback. Run as separate programs, not linked into CertiFried. |
+| Lists of scam domains | [Phishing.Database](https://github.com/Phishing-Database/Phishing.Database) by Mitchell Krog, Nissar Chababy and the Phishing.Database Contributors; [discord-phishing-links](https://github.com/nikolaischunk/discord-phishing-links) by nikolaischunk; [scam-links](https://github.com/Discord-AntiScam/scam-links) by the Discord-AntiScam project | Phishing.Database and discord-phishing-links: MIT; scam-links states no licence | Asked for while the bot runs and compared with the links in messages; not in this repository. The open address `/api/public/threats/domains` leaves the entries of scam-links out. See `/docs/open-data`. |
+| Trivia questions | [Open Trivia Database](https://opentdb.com) and the people who wrote its questions | CC BY-SA 4.0 | Asked for while the bot runs; not in this repository. |
+| Digimon: levels, evolutions and descriptions | [Digi-API](https://digi-api.com) and [Wikimon](https://wikimon.net) | Wikimon's texts: CC BY-SA 3.0 | Loaded into our database by `scripts/import-digimon.mjs`. The game names both under its cards. |
+| CertiFried Studio: what it downloads on first use of voice commands | Whisper base.en or large-v3-turbo from the [whisper.cpp project](https://huggingface.co/ggerganov/whisper.cpp); with an NVIDIA graphics card also three files of the CUDA 12.9 runtime from NVIDIA | Models: MIT; CUDA: NVIDIA's CUDA Toolkit licence | Downloaded by Studio from their makers to the streamer's PC. |
+<!-- /table -->
 
 ## Not published in this repository
 
@@ -65,7 +107,6 @@ right to redistribute them, or because they are full third-party source trees ke
 
 - `data/digimon-images/` — Digimon artwork (© Bandai / Toei Animation). The `/digimon` game shows no
   pictures without it.
-- `dashboard/public/sprites/img/` — Fortnite sprite artwork (© Epic Games).
 - `docs/Discord-OwO-Bot-master/` — upstream OwO Bot source (CC BY-NC-SA 4.0).
 - `docs/PretendYoureXyzzy-master/` — upstream Pretend You're Xyzzy source (BSD-2-Clause) with Cards
   Against Humanity card data (CC BY-NC-SA 2.0).
@@ -87,15 +128,13 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 
 ### CertiFried (bot and dashboard)
 
-726 packages (29 development-only). By licence: MIT 569, Apache-2.0 60, ISC 32, BSD-3-Clause 19, BSD-2-Clause 15, LGPL-3.0-or-later 10, Apache-2.0 AND LGPL-3.0-or-later 3, GPL-3.0 2, AGPL-3.0-only 2, 0BSD 2, (MIT OR CC0-1.0) 2, (Apache-2.0 AND BSD-3-Clause) 1, Apache-2.0 AND LGPL-3.0-or-later AND MIT 1, Python-2.0 1, GPL3 1, (MIT OR WTFPL) 1, Unlicense 1, BlueOak-1.0.0 1, (MIT AND Zlib) 1, not stated in package metadata 1, (BSD-2-Clause OR MIT OR Apache-2.0) 1.
+723 packages (28 development-only). By licence: MIT 563, Apache-2.0 54, ISC 33, BSD-2-Clause 19, BSD-3-Clause 16, LGPL-3.0-or-later 10, BlueOak-1.0.0 7, Apache-2.0 AND LGPL-3.0-or-later 3, Unlicense 2, GPL-3.0 2, AGPL-3.0-only 2, 0BSD 2, (MIT OR CC0-1.0) 2, (Apache-2.0 AND BSD-3-Clause) 1, Apache-2.0 AND LGPL-3.0-or-later AND MIT 1, GPL3 1, (MIT OR WTFPL) 1, (MIT AND Zlib) 1, not stated in package metadata 1, (BSD-2-Clause OR MIT OR Apache-2.0) 1, FSL-1.1-Apache-2.0 1.
 
 <details><summary>Package list</summary>
 
 | Package | Version | Licence | Use |
 |---|---|---|---|
 | @anthropic-ai/sdk | 0.71.0 | MIT | runtime |
-| @babel/code-frame | 7.27.1 | MIT | runtime |
-| @babel/helper-validator-identifier | 7.28.5 | MIT | runtime |
 | @babel/runtime | 7.28.4 | MIT | runtime |
 | @bufbuild/protobuf | 2.10.1 | (Apache-2.0 AND BSD-3-Clause) | runtime |
 | @colors/colors | 1.6.0 | MIT | runtime |
@@ -172,6 +211,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @img/sharp-win32-ia32 | 0.35.5 | Apache-2.0 AND LGPL-3.0-or-later | optional |
 | @img/sharp-win32-x64 | 0.35.5 | Apache-2.0 AND LGPL-3.0-or-later | optional |
 | @ioredis/commands | 1.4.0 | MIT | runtime |
+| @isaacs/nonrecursive-glob-match | 1.1.14 | BlueOak-1.0.0 | runtime |
 | @jridgewell/gen-mapping | 0.3.13 | MIT | runtime |
 | @jridgewell/resolve-uri | 3.1.2 | MIT | runtime |
 | @jridgewell/sourcemap-codec | 1.5.5 | MIT | runtime |
@@ -190,6 +230,27 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @napi-rs/canvas-win32-x64-msvc | 0.1.83 | MIT | optional |
 | @napi-rs/wasm-runtime | 1.1.1 | MIT | optional |
 | @nodable/entities | 3.1.0 | MIT | runtime |
+| @opentelemetry/api | 1.10.0 | Apache-2.0 | runtime |
+| @oxc-parser/binding-android-arm-eabi | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-android-arm64 | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-darwin-arm64 | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-darwin-x64 | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-freebsd-x64 | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-arm-gnueabihf | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-arm-musleabihf | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-arm64-gnu | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-arm64-musl | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-ppc64-gnu | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-riscv64-gnu | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-riscv64-musl | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-s390x-gnu | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-x64-gnu | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-linux-x64-musl | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-openharmony-arm64 | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-win32-arm64-msvc | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-win32-ia32-msvc | 0.152.0 | MIT | optional |
+| @oxc-parser/binding-win32-x64-msvc | 0.152.0 | MIT | optional |
+| @oxc-project/types | 0.152.0 | MIT | runtime |
 | @pdf-lib/standard-fonts | 1.0.0 | MIT | runtime |
 | @pdf-lib/upng | 1.0.1 | MIT | runtime |
 | @playwright/test | 1.58.1 | Apache-2.0 | dev |
@@ -202,7 +263,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @protobufjs/path | 1.1.2 | BSD-3-Clause | runtime |
 | @protobufjs/pool | 1.1.0 | BSD-3-Clause | runtime |
 | @protobufjs/utf8 | 1.1.2 | BSD-3-Clause | runtime |
-| @puppeteer/browsers | 2.13.2 | Apache-2.0 | runtime |
+| @puppeteer/browsers | 3.2.7 | Apache-2.0 | runtime |
 | @rollup/rollup-android-arm-eabi | 4.59.0 | MIT | optional |
 | @rollup/rollup-android-arm64 | 4.59.0 | MIT | optional |
 | @rollup/rollup-darwin-arm64 | 4.59.0 | MIT | optional |
@@ -232,6 +293,13 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @sapphire/shapeshift | 4.0.0 | MIT | runtime |
 | @sapphire/snowflake | 3.5.5 | MIT | runtime |
 | @sec-ant/readable-stream | 0.4.1 | MIT | runtime |
+| @sentry/bundler-plugins | 11.16.0 | MIT | runtime |
+| @sentry/conventions | 0.34.0 | MIT | runtime |
+| @sentry/core | 11.16.0 | MIT | runtime |
+| @sentry/node | 11.16.0 | MIT | runtime |
+| @sentry/opentelemetry | 11.16.0 | MIT | runtime |
+| @sentry/server-runtime-injection | 11.16.0 | MIT | runtime |
+| @sentry/server-utils | 11.16.0 | MIT | runtime |
 | @sindresorhus/is | 8.1.0 | MIT | runtime |
 | @snazzah/davey | 0.1.10 | MIT | runtime |
 | @snazzah/davey-android-arm-eabi | 0.1.10 | MIT | optional |
@@ -250,7 +318,6 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @snazzah/davey-win32-x64-msvc | 0.1.10 | MIT | optional |
 | @so-ric/colorspace | 1.1.6 | MIT | runtime |
 | @tokenizer/token | 0.3.0 | MIT | runtime |
-| @tootallnate/quickjs-emscripten | 0.23.0 | MIT | runtime |
 | @tybys/wasm-util | 0.10.1 | MIT | optional |
 | @types/debug | 4.1.12 | MIT | runtime |
 | @types/estree | 1.0.8 | MIT | runtime |
@@ -262,7 +329,6 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @types/node | 24.10.0 | MIT | runtime |
 | @types/triple-beam | 1.3.5 | MIT | runtime |
 | @types/ws | 8.18.1 | MIT | runtime |
-| @types/yauzl | 2.10.3 | MIT | optional |
 | @vitalets/google-translate-api | 9.2.1 | MIT | runtime |
 | @vladfrangu/async_event_emitter | 2.4.7 | MIT | runtime |
 | @web-scrobbler/metadata-filter | 3.2.0 | MIT | runtime |
@@ -270,51 +336,43 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | abort-controller | 3.0.0 | MIT | runtime |
 | accepts | 1.3.8 | MIT | runtime |
 | acorn | 8.16.0 | MIT | runtime |
-| adm-zip | 0.5.18 | MIT | runtime |
+| adm-zip | 0.6.1 | MIT | runtime |
 | agent-base | 6.0.2 | MIT | runtime |
 | agent-base | 7.1.4 | MIT | runtime |
 | an-array-of-english-words | 2.0.0 | MIT | dev |
-| ansi-regex | 5.0.1 | MIT | runtime |
-| ansi-styles | 4.3.0 | MIT | runtime |
+| ansi-regex | 6.6.0 | MIT | runtime |
+| ansi-styles | 6.2.3 | MIT | runtime |
 | any-promise | 1.3.0 | MIT | runtime |
 | anymatch | 3.1.3 | ISC | dev |
 | anynum | 1.0.1 | MIT | runtime |
 | append-field | 1.0.0 | MIT | runtime |
-| argparse | 2.0.1 | Python-2.0 | runtime |
 | arr-union | 3.1.0 | MIT | runtime |
 | array-flatten | 1.1.1 | MIT | runtime |
-| ast-types | 0.13.4 | MIT | runtime |
 | async | 3.2.6 | MIT | runtime |
 | async-mutex | 0.5.0 | MIT | runtime |
 | asynckit | 0.4.0 | MIT | runtime |
 | aws-ssl-profiles | 1.1.2 | MIT | runtime |
-| axios | 1.20.0 | MIT | runtime |
-| b4a | 1.9.0 | Apache-2.0 | runtime |
+| axios | 1.23.0 | MIT | runtime |
 | balanced-match | 1.0.2 | MIT | runtime |
-| balanced-match | 4.0.4 | MIT | dev |
-| bare-events | 2.9.2 | Apache-2.0 | runtime |
-| bare-fs | 4.8.2 | Apache-2.0 | runtime |
-| bare-path | 3.1.2 | Apache-2.0 | runtime |
-| bare-stream | 2.13.4 | Apache-2.0 | runtime |
-| bare-url | 2.5.4 | Apache-2.0 | runtime |
+| balanced-match | 4.0.4 | MIT | runtime |
 | base64-js | 1.5.1 | MIT | runtime |
 | base64url | 3.0.1 | MIT | runtime |
-| basic-ftp | 5.3.1 | MIT | runtime |
 | better-sqlite3 | 12.10.0 | MIT | runtime |
 | binary-extensions | 2.3.0 | MIT | dev |
 | bindings | 1.5.0 | MIT | runtime |
 | bl | 4.1.0 | MIT | runtime |
 | bmp-js | 0.1.0 | MIT | runtime |
-| body-parser | 1.20.8 | MIT | runtime |
+| body-parser | 1.20.9 | MIT | runtime |
 | boolbase | 1.0.0 | ISC | runtime |
-| boolean | 3.2.0 | MIT | runtime |
+| boolbase | 2.0.0 | ISC | runtime |
 | brace-expansion | 1.1.21 | MIT | runtime |
 | brace-expansion | 2.1.7 | MIT | runtime |
 | brace-expansion | 5.0.12 | MIT | dev |
+| brace-expansion | 5.1.6 | MIT | runtime |
 | braces | 3.0.3 | MIT | dev |
 | buffer | 5.7.1 | MIT | runtime |
 | buffer | 6.0.3 | MIT | runtime |
-| buffer-crc32 | 0.2.13 | MIT | runtime |
+| buffer-crc32 | 0.2.13 | MIT | optional |
 | buffer-equal-constant-time | 1.0.1 | BSD-3-Clause | runtime |
 | bundle-require | 5.1.0 | MIT | runtime |
 | busboy | 1.6.0 | MIT | runtime |
@@ -325,25 +383,23 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | cacheable-request | 13.0.19 | MIT | runtime |
 | call-bind-apply-helpers | 1.0.2 | MIT | runtime |
 | call-bound | 1.0.4 | MIT | runtime |
-| callsites | 3.1.0 | MIT | runtime |
 | canvas | 3.2.0 | MIT | runtime |
 | chalk | 5.6.2 | MIT | runtime |
 | chokidar | 3.6.0 | MIT | dev |
 | chokidar | 4.0.3 | MIT | runtime |
 | chownr | 1.1.4 | ISC | runtime |
-| chromium-bidi | 14.0.0 | Apache-2.0 | runtime |
+| chromium-bidi | 157.0.8090-0 | Apache-2.0 | runtime |
 | chrono-node | 2.9.1 | MIT | runtime |
 | chunk-data | 0.1.0 | MIT | runtime |
-| cliui | 8.0.1 | ISC | runtime |
+| cliui | 9.0.1 | ISC | runtime |
 | clone-deep | 0.2.4 | MIT | runtime |
 | cluster-key-slot | 1.1.2 | Apache-2.0 | runtime |
 | color | 5.0.2 | MIT | runtime |
-| color-convert | 2.0.1 | MIT | runtime |
 | color-convert | 3.1.2 | MIT | runtime |
-| color-name | 1.1.4 | MIT | runtime |
 | color-name | 2.0.2 | MIT | runtime |
 | color-string | 2.1.2 | MIT | runtime |
 | combined-stream | 1.0.8 | MIT | runtime |
+| commander | 11.1.0 | MIT | runtime |
 | commander | 4.1.1 | MIT | runtime |
 | concat-map | 0.0.1 | MIT | runtime |
 | confbox | 0.1.8 | MIT | runtime |
@@ -354,14 +410,16 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | cookie-parser | 1.4.7 | MIT | runtime |
 | cookie-signature | 1.0.6 | MIT | runtime |
 | cookie-signature | 1.0.7 | MIT | runtime |
+| cookiejar | 2.1.4 | MIT | runtime |
 | cors | 2.8.5 | MIT | runtime |
-| cosmiconfig | 9.0.0 | MIT | runtime |
 | cron | 3.5.0 | MIT | runtime |
 | css-select | 5.2.2 | BSD-2-Clause | runtime |
+| css-select | 7.0.0 | BSD-2-Clause | runtime |
 | css-what | 6.2.2 | BSD-2-Clause | runtime |
+| css-what | 8.1.0 | BSD-2-Clause | runtime |
+| cssomnom | 0.1.12 | Apache-2.0 | runtime |
 | cycletls | 2.0.5 | GPL3 | runtime |
 | data-uri-to-buffer | 4.0.1 | MIT | runtime |
-| data-uri-to-buffer | 6.0.2 | MIT | runtime |
 | debug | 2.6.9 | MIT | runtime |
 | debug | 3.2.7 | MIT | runtime |
 | debug | 4.4.3 | MIT | runtime |
@@ -371,61 +429,57 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | deepmerge | 4.3.1 | MIT | runtime |
 | define-data-property | 1.1.4 | MIT | runtime |
 | define-properties | 1.2.1 | MIT | runtime |
-| degenerator | 5.0.1 | MIT | runtime |
 | delayed-stream | 1.0.0 | MIT | runtime |
 | denque | 2.1.0 | Apache-2.0 | runtime |
 | depd | 2.0.0 | MIT | runtime |
 | destroy | 1.2.0 | MIT | runtime |
 | detect-libc | 2.1.2 | Apache-2.0 | runtime |
-| detect-node | 2.1.0 | MIT | runtime |
-| devtools-protocol | 0.0.1608973 | BSD-3-Clause | runtime |
+| devtools-protocol | 0.0.1717327 | BSD-3-Clause | runtime |
 | discord-api-types | 0.38.52 | MIT | runtime |
 | discord-player | 7.2.0 | MIT | runtime |
 | discord-voip | 7.2.0 | MIT | runtime |
 | discord.js | 14.27.0 | Apache-2.0 | runtime |
 | dom-serializer | 2.0.0 | MIT | runtime |
+| dom-serializer | 3.2.0 | MIT | runtime |
 | domelementtype | 2.3.0 | BSD-2-Clause | runtime |
+| domelementtype | 3.0.0 | BSD-2-Clause | runtime |
 | domhandler | 5.0.3 | BSD-2-Clause | runtime |
+| domhandler | 6.0.1 | BSD-2-Clause | runtime |
 | domutils | 3.2.2 | BSD-2-Clause | runtime |
+| domutils | 4.1.2 | BSD-2-Clause | runtime |
 | dotenv | 16.6.1 | BSD-2-Clause | runtime |
+| dotenv | 17.4.2 | BSD-2-Clause | runtime |
 | dunder-proto | 1.0.1 | MIT | runtime |
 | ecdsa-sig-formatter | 1.0.11 | Apache-2.0 | runtime |
 | ee-first | 1.1.1 | MIT | runtime |
 | ejs | 3.1.10 | Apache-2.0 | runtime |
-| emoji-regex | 8.0.0 | MIT | runtime |
+| emoji-regex | 10.6.0 | MIT | runtime |
 | enabled | 2.0.0 | MIT | runtime |
 | encodeurl | 1.0.2 | MIT | runtime |
 | encodeurl | 2.0.0 | MIT | runtime |
 | end-of-stream | 1.4.5 | MIT | runtime |
 | entities | 4.5.0 | BSD-2-Clause | runtime |
-| env-paths | 2.2.1 | MIT | runtime |
-| error-ex | 1.3.4 | MIT | runtime |
+| entities | 7.0.1 | BSD-2-Clause | runtime |
+| entities | 9.0.0 | BSD-2-Clause | runtime |
 | es-define-property | 1.0.1 | MIT | runtime |
 | es-errors | 1.3.0 | MIT | runtime |
 | es-object-atoms | 1.1.1 | MIT | runtime |
 | es-set-tostringtag | 2.1.0 | MIT | runtime |
-| es6-error | 4.1.1 | MIT | runtime |
 | esbuild | 0.27.4 | MIT | runtime |
 | escalade | 3.2.0 | MIT | runtime |
 | escape-html | 1.0.3 | MIT | runtime |
 | escape-string-regexp | 4.0.0 | MIT | runtime |
-| escodegen | 2.1.0 | BSD-2-Clause | runtime |
-| esprima | 4.0.1 | BSD-2-Clause | runtime |
-| estraverse | 5.3.0 | BSD-2-Clause | runtime |
-| esutils | 2.0.3 | BSD-2-Clause | runtime |
 | etag | 1.8.1 | MIT | runtime |
 | event-target-shim | 5.0.1 | MIT | runtime |
 | events | 3.3.0 | MIT | runtime |
-| events-universal | 1.0.1 | Apache-2.0 | runtime |
 | expand-template | 2.0.3 | (MIT OR WTFPL) | runtime |
 | express | 4.22.3 | MIT | runtime |
+| express-rate-limit | 8.7.4 | MIT | runtime |
 | express-session | 1.18.2 | MIT | runtime |
-| extract-zip | 2.0.1 | BSD-2-Clause | runtime |
 | fast-deep-equal | 3.1.3 | MIT | runtime |
-| fast-fifo | 1.3.2 | MIT | runtime |
-| fast-xml-builder | 1.3.1 | MIT | runtime |
-| fast-xml-parser | 5.11.2 | MIT | runtime |
-| fd-slicer | 1.1.0 | MIT | runtime |
+| fast-xml-builder | 1.3.4 | MIT | runtime |
+| fast-xml-parser | 5.12.2 | MIT | runtime |
+| fd-slicer | 1.1.0 | MIT | optional |
 | fdir | 6.5.0 | MIT | runtime |
 | fecha | 4.2.3 | MIT | runtime |
 | fetch-blob | 3.2.0 | MIT | runtime |
@@ -438,7 +492,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | fix-dts-default-cjs-exports | 1.0.1 | MIT | runtime |
 | flatbuffers | 25.9.23 | Apache-2.0 | runtime |
 | fn.name | 1.1.0 | MIT | runtime |
-| follow-redirects | 1.16.1 | MIT | runtime |
+| follow-redirects | 1.16.3 | MIT | runtime |
 | for-in | 0.1.8 | MIT | runtime |
 | for-in | 1.0.2 | MIT | runtime |
 | for-own | 0.1.5 | MIT | runtime |
@@ -454,15 +508,15 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | function-bind | 1.1.2 | MIT | runtime |
 | generate-function | 2.3.1 | MIT | runtime |
 | get-caller-file | 2.0.5 | ISC | runtime |
+| get-east-asian-width | 1.7.0 | MIT | runtime |
 | get-intrinsic | 1.3.0 | MIT | runtime |
 | get-proto | 1.0.1 | MIT | runtime |
-| get-stream | 5.2.0 | MIT | runtime |
 | get-stream | 9.0.1 | MIT | runtime |
-| get-uri | 6.0.5 | MIT | runtime |
 | github-from-package | 0.0.0 | MIT | runtime |
+| glob | 14.0.6 | BlueOak-1.0.0 | runtime |
 | glob | 7.2.3 | ISC | runtime |
 | glob-parent | 5.1.2 | ISC | dev |
-| global-agent | 3.0.0 | BSD-3-Clause | runtime |
+| global-agent | 4.1.7 | BSD-3-Clause | runtime |
 | globalthis | 1.0.4 | MIT | runtime |
 | gopd | 1.2.0 | MIT | runtime |
 | got | 15.1.0 | MIT | runtime |
@@ -477,6 +531,8 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | helmet | 8.1.0 | MIT | runtime |
 | himalaya | 1.1.1 | ISC | runtime |
 | html-entities | 2.6.0 | MIT | runtime |
+| html-escaper | 3.0.3 | MIT | runtime |
+| htmlparser2 | 10.1.0 | MIT | runtime |
 | http-cache-semantics | 4.3.0 | BSD-2-Clause | runtime |
 | http-errors | 2.0.0 | MIT | runtime |
 | http-errors | 2.0.1 | MIT | runtime |
@@ -490,36 +546,29 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | idb-keyval | 6.2.2 | Apache-2.0 | runtime |
 | ieee754 | 1.2.1 | BSD-3-Clause | runtime |
 | ignore-by-default | 1.0.1 | ISC | dev |
-| import-fresh | 3.3.1 | MIT | runtime |
 | inflight | 1.0.6 | ISC | runtime |
 | inherits | 2.0.4 | ISC | runtime |
 | ini | 1.3.8 | ISC | runtime |
 | ioredis | 5.8.2 | MIT | runtime |
-| ip-address | 10.7.3 | MIT | runtime |
+| ip-address | 10.7.8 | MIT | runtime |
 | ipaddr.js | 1.9.1 | MIT | runtime |
-| is-arrayish | 0.2.1 | MIT | runtime |
 | is-binary-path | 2.1.0 | MIT | dev |
 | is-buffer | 1.1.6 | MIT | runtime |
 | is-extendable | 0.1.1 | MIT | runtime |
 | is-extglob | 2.1.1 | MIT | dev |
-| is-fullwidth-code-point | 3.0.0 | MIT | runtime |
 | is-glob | 4.0.3 | MIT | dev |
 | is-number | 7.0.0 | MIT | dev |
 | is-plain-object | 2.0.4 | MIT | runtime |
 | is-property | 1.0.2 | MIT | runtime |
 | is-stream | 2.0.1 | MIT | runtime |
 | is-stream | 4.0.1 | MIT | runtime |
-| is-unsafe | 2.0.2 | MIT | runtime |
+| is-unsafe | 2.0.4 | MIT | runtime |
 | is-url | 1.2.4 | MIT | runtime |
 | isobject | 3.0.1 | MIT | runtime |
 | isomorphic-unfetch | 4.0.2 | MIT | runtime |
 | jake | 10.9.4 | Apache-2.0 | runtime |
 | joycon | 3.1.1 | MIT | runtime |
-| js-tokens | 4.0.0 | MIT | runtime |
-| js-yaml | 4.3.2 | MIT | runtime |
-| json-parse-even-better-errors | 2.3.1 | MIT | runtime |
 | json-schema-to-ts | 3.1.1 | MIT | runtime |
-| json-stringify-safe | 5.0.1 | ISC | runtime |
 | jsonfile | 6.2.0 | MIT | runtime |
 | jsonwebtoken | 9.0.3 | MIT | runtime |
 | jsqr | 1.4.0 | Apache-2.0 | runtime |
@@ -534,8 +583,9 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | lazy-cache | 1.0.4 | MIT | runtime |
 | libsodium | 0.7.15 | ISC | runtime |
 | libsodium-wrappers | 0.7.15 | ISC | runtime |
-| lilconfig | 3.1.3 | MIT | runtime |
+| lilconfig | 3.1.5 | MIT | runtime |
 | lines-and-columns | 1.2.4 | MIT | runtime |
+| linkedom | 0.18.15 | ISC | runtime |
 | load-tsconfig | 0.2.5 | MIT | runtime |
 | lodash | 4.18.1 | MIT | runtime |
 | lodash.defaults | 4.2.0 | MIT | runtime |
@@ -552,12 +602,12 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | long | 5.3.2 | Apache-2.0 | runtime |
 | lowercase-keys | 3.0.0 | MIT | runtime |
 | lowercase-keys | 4.0.1 | MIT | runtime |
-| lru-cache | 7.18.3 | ISC | runtime |
+| lru-cache | 11.5.3 | BlueOak-1.0.0 | runtime |
 | lru.min | 1.1.5 | MIT | runtime |
 | luxon | 3.5.0 | MIT | runtime |
 | magic-bytes.js | 1.13.1 | MIT | runtime |
 | magic-string | 0.30.21 | MIT | runtime |
-| matcher | 3.0.0 | MIT | runtime |
+| matcher | 4.0.0 | MIT | runtime |
 | math-intrinsics | 1.1.0 | MIT | runtime |
 | media-typer | 0.3.0 | MIT | runtime |
 | mediaplex | 1.0.0 | MIT | runtime |
@@ -586,27 +636,27 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | mimic-response | 3.1.0 | MIT | runtime |
 | mimic-response | 4.0.0 | MIT | runtime |
 | minimatch | 10.2.6 | BlueOak-1.0.0 | dev |
+| minimatch | 11.0.30 | BlueOak-1.0.0 | runtime |
 | minimatch | 3.1.5 | ISC | runtime |
-| minimatch | 5.1.6 | ISC | runtime |
+| minimatch | 5.1.9 | ISC | runtime |
 | minimist | 1.2.8 | MIT | runtime |
+| minipass | 7.1.3 | BlueOak-1.0.0 | runtime |
 | mitt | 3.0.1 | MIT | runtime |
 | mixin-object | 2.0.1 | MIT | runtime |
 | mkdirp-classic | 0.5.3 | MIT | runtime |
 | mlly | 1.8.1 | MIT | runtime |
+| modern-tar | 0.8.6 | MIT | runtime |
 | moment | 2.31.0 | MIT | runtime |
 | moment-timezone | 0.5.48 | MIT | runtime |
 | ms | 2.0.0 | MIT | runtime |
 | ms | 2.1.3 | MIT | runtime |
-| multer | 2.4.0 | MIT | runtime |
-| mysql2 | 3.22.6 | MIT | runtime |
+| multer | 2.5.0 | MIT | runtime |
+| mysql2 | 3.27.0 | MIT | runtime |
 | mz | 2.7.0 | MIT | runtime |
-| named-placeholders | 1.1.6 | MIT | runtime |
 | napi-build-utils | 2.0.0 | MIT | runtime |
 | negotiator | 0.6.3 | MIT | runtime |
-| netmask | 2.0.2 | MIT | runtime |
 | node-abi | 3.80.0 | MIT | runtime |
 | node-addon-api | 7.1.1 | MIT | runtime |
-| node-cron | 3.0.3 | ISC | runtime |
 | node-domexception | 1.0.0 | MIT | runtime |
 | node-ensure | 0.0.0 | MIT | runtime |
 | node-fetch | 2.7.0 | MIT | runtime |
@@ -616,6 +666,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | normalize-path | 3.0.0 | MIT | dev |
 | normalize-url | 8.1.1 | MIT | runtime |
 | nth-check | 2.1.1 | BSD-2-Clause | runtime |
+| nth-check | 3.0.1 | BSD-2-Clause | runtime |
 | oauth | 0.10.2 | MIT | runtime |
 | object-assign | 4.1.1 | MIT | runtime |
 | object-hash | 3.0.0 | MIT | runtime |
@@ -626,15 +677,12 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | once | 1.4.0 | ISC | runtime |
 | one-time | 1.0.0 | MIT | runtime |
 | onnxruntime-common | 1.22.0-dev.20250409-89f8206ba4 | MIT | runtime |
-| onnxruntime-common | 1.24.3 | MIT | runtime |
-| onnxruntime-node | 1.24.3 | MIT | runtime |
+| onnxruntime-common | 1.31.1 | MIT | runtime |
+| onnxruntime-node | 1.31.1 | MIT | runtime |
 | onnxruntime-web | 1.22.0-dev.20250409-89f8206ba4 | MIT | runtime |
 | opencollective-postinstall | 2.0.3 | MIT | runtime |
-| pac-proxy-agent | 7.2.0 | MIT | runtime |
-| pac-resolver | 7.0.1 | MIT | runtime |
+| oxc-parser | 0.152.0 | MIT | runtime |
 | pako | 1.0.11 | (MIT AND Zlib) | runtime |
-| parent-module | 1.0.1 | MIT | runtime |
-| parse-json | 5.2.0 | MIT | runtime |
 | parseurl | 1.3.3 | MIT | runtime |
 | passport | 0.7.0 | MIT | runtime |
 | passport-discord | 0.1.4 | ISC | runtime |
@@ -642,6 +690,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | passport-strategy | 1.0.0 | MIT | runtime |
 | path-expression-matcher | 1.6.2 | MIT | runtime |
 | path-is-absolute | 1.0.1 | MIT | runtime |
+| path-scurry | 3.0.0 | BlueOak-1.0.0 | runtime |
 | path-to-regexp | 0.1.13 | MIT | runtime |
 | pathe | 2.0.3 | MIT | runtime |
 | pause | 0.0.1 | not stated in package metadata | runtime |
@@ -649,7 +698,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | pdf-parse | 1.1.1 | MIT | runtime |
 | pdfjs-dist | 5.4.449 | Apache-2.0 | runtime |
 | peek-readable | 4.1.0 | MIT | runtime |
-| pend | 1.2.0 | MIT | runtime |
+| pend | 1.2.0 | MIT | optional |
 | phonemizer | 1.2.1 | Apache-2.0 | runtime |
 | picocolors | 1.1.1 | ISC | runtime |
 | picomatch | 2.3.2 | MIT | dev |
@@ -664,22 +713,18 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | postcss-load-config | 6.0.1 | MIT | runtime |
 | prebuild-install | 7.1.3 | MIT | runtime |
 | process | 0.11.10 | MIT | runtime |
-| progress | 2.0.3 | MIT | runtime |
 | protobufjs | 7.6.6 | BSD-3-Clause | runtime |
 | proxy-addr | 2.0.8 | MIT | runtime |
-| proxy-agent | 6.5.0 | MIT | runtime |
-| proxy-from-env | 1.1.0 | MIT | runtime |
-| proxy-from-env | 2.1.0 | MIT | runtime |
 | pstree.remy | 1.1.8 | MIT | dev |
 | pump | 3.0.3 | MIT | runtime |
-| puppeteer | 24.43.1 | Apache-2.0 | runtime |
-| puppeteer-core | 24.43.1 | Apache-2.0 | runtime |
+| puppeteer | 25.18.1 | Apache-2.0 | runtime |
+| puppeteer-core | 25.18.1 | Apache-2.0 | runtime |
 | puppeteer-extra | 3.3.6 | MIT | runtime |
 | puppeteer-extra-plugin | 3.2.3 | MIT | runtime |
 | puppeteer-extra-plugin-stealth | 2.11.2 | MIT | runtime |
 | puppeteer-extra-plugin-user-data-dir | 2.4.1 | MIT | runtime |
 | puppeteer-extra-plugin-user-preferences | 2.4.1 | MIT | runtime |
-| qs | 6.16.0 | BSD-3-Clause | runtime |
+| qs | 6.16.3 | BSD-3-Clause | runtime |
 | quick-lru | 5.1.1 | MIT | runtime |
 | random-bytes | 1.0.0 | MIT | runtime |
 | random-item | 1.0.0 | MIT | runtime |
@@ -695,23 +740,21 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | redis-parser | 3.0.0 | MIT | runtime |
 | regenerator-runtime | 0.13.11 | MIT | runtime |
 | replace-string | 2.0.0 | MIT | runtime |
-| require-directory | 2.1.1 | MIT | runtime |
 | resolve-alpn | 1.2.1 | MIT | runtime |
-| resolve-from | 4.0.0 | MIT | runtime |
 | resolve-from | 5.0.0 | MIT | runtime |
 | responselike | 4.0.2 | MIT | runtime |
+| rettiwt-api | 7.2.0 | ISC | runtime |
 | reverbnation-scraper | 2.0.0 | MIT | runtime |
 | rimraf | 3.0.2 | ISC | runtime |
-| roarr | 2.15.4 | BSD-3-Clause | runtime |
 | rollup | 4.59.0 | MIT | runtime |
 | rxjs | 7.8.2 | Apache-2.0 | optional |
 | safe-buffer | 5.2.1 | MIT | runtime |
 | safe-stable-stringify | 2.5.0 | MIT | runtime |
 | safer-buffer | 2.1.2 | MIT | runtime |
-| semver | 7.8.5 | ISC | runtime |
-| semver-compare | 1.0.0 | MIT | runtime |
+| semver | 7.8.6 | ISC | runtime |
 | send | 0.19.0 | MIT | runtime |
-| serialize-error | 7.0.1 | MIT | runtime |
+| sentry | 0.50.0 | FSL-1.1-Apache-2.0 | runtime |
+| serialize-error | 8.1.0 | MIT | runtime |
 | serve-static | 1.16.2 | MIT | runtime |
 | setprototypeof | 1.2.0 | ISC | runtime |
 | shallow-clone | 0.1.2 | MIT | runtime |
@@ -724,38 +767,32 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | simple-get | 4.0.1 | MIT | runtime |
 | simple-update-notifier | 2.0.0 | MIT | dev |
 | smart-buffer | 4.2.0 | MIT | runtime |
-| socks | 2.8.7 | MIT | runtime |
+| socks | 2.8.11 | MIT | runtime |
 | socks-proxy-agent | 8.0.5 | MIT | runtime |
 | soundcloud.ts | 0.5.5 | MIT | runtime |
-| source-map | 0.6.1 | BSD-3-Clause | optional |
 | source-map | 0.7.6 | BSD-3-Clause | runtime |
 | spotify-uri | 4.1.0 | MIT | runtime |
 | spotify-url-info | 3.3.0 | MIT | runtime |
-| sprintf-js | 1.1.3 | BSD-3-Clause | runtime |
-| sql-escaper | 1.5.2 | MIT | runtime |
+| sql-escaper | 1.10.5 | MIT | runtime |
 | stack-trace | 0.0.10 | MIT | runtime |
 | standard-as-callback | 2.1.0 | MIT | runtime |
 | statuses | 2.0.1 | MIT | runtime |
 | statuses | 2.0.2 | MIT | runtime |
 | streamsearch | 1.1.0 | MIT | runtime |
-| streamx | 2.28.1 | MIT | runtime |
 | string_decoder | 1.3.0 | MIT | runtime |
-| string-width | 4.2.3 | MIT | runtime |
-| strip-ansi | 6.0.1 | MIT | runtime |
+| string-width | 7.2.0 | MIT | runtime |
+| string-width | 8.3.0 | MIT | runtime |
+| strip-ansi | 7.2.0 | MIT | runtime |
 | strip-json-comments | 2.0.1 | MIT | runtime |
-| strnum | 2.4.2 | MIT | runtime |
+| strnum | 2.5.1 | MIT | runtime |
 | strtok3 | 6.3.0 | MIT | runtime |
 | sucrase | 3.35.1 | MIT | runtime |
 | supports-color | 5.5.0 | MIT | dev |
 | tagged-tag | 1.0.0 | MIT | runtime |
 | tar-fs | 2.1.4 | MIT | runtime |
-| tar-fs | 3.1.3 | MIT | runtime |
 | tar-stream | 2.2.0 | MIT | runtime |
-| tar-stream | 3.2.2 | MIT | runtime |
-| teex | 1.0.1 | MIT | runtime |
 | tesseract.js | 7.0.0 | Apache-2.0 | runtime |
 | tesseract.js-core | 7.0.0 | Apache-2.0 | runtime |
-| text-decoder | 1.2.7 | Apache-2.0 | runtime |
 | text-hex | 1.0.0 | MIT | runtime |
 | thenify | 3.3.1 | MIT | runtime |
 | thenify-all | 1.6.0 | MIT | runtime |
@@ -779,18 +816,20 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | tslib | 2.8.1 | 0BSD | runtime |
 | tsup | 8.5.1 | MIT | runtime |
 | tunnel-agent | 0.6.0 | Apache-2.0 | runtime |
-| type-fest | 0.13.1 | (MIT OR CC0-1.0) | runtime |
+| tweetnacl | 1.0.3 | Unlicense | runtime |
+| type-fest | 0.20.2 | (MIT OR CC0-1.0) | runtime |
 | type-fest | 5.10.0 | (MIT OR CC0-1.0) | runtime |
 | type-is | 1.6.18 | MIT | runtime |
 | typed-emitter | 2.1.0 | MIT | runtime |
 | typed-query-selector | 2.12.3 | MIT | runtime |
 | typescript | 5.9.3 | Apache-2.0 | runtime |
 | ufo | 1.6.3 | MIT | runtime |
+| uhyphen | 0.2.0 | ISC | runtime |
 | uid-safe | 2.1.5 | MIT | runtime |
 | uid2 | 0.0.4 | MIT | runtime |
 | uint8array-extras | 1.6.0 | MIT | runtime |
 | undefsafe | 2.0.5 | MIT | dev |
-| undici | 6.29.0 | MIT | runtime |
+| undici | 6.29.1 | MIT | runtime |
 | undici-types | 6.21.0 | MIT | runtime |
 | undici-types | 7.16.0 | MIT | runtime |
 | unfetch | 5.0.0 | MIT | runtime |
@@ -798,33 +837,32 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | unpipe | 1.0.0 | MIT | runtime |
 | util-deprecate | 1.0.2 | MIT | runtime |
 | utils-merge | 1.0.1 | MIT | runtime |
-| uuid | 11.1.1 | MIT | runtime |
-| uuid | 8.3.2 | MIT | runtime |
 | vary | 1.1.2 | MIT | runtime |
 | wasm-feature-detect | 1.8.0 | Apache-2.0 | runtime |
 | web-streams-polyfill | 3.3.3 | MIT | runtime |
-| webdriver-bidi-protocol | 0.4.1 | Apache-2.0 | runtime |
+| webdriver-bidi-protocol | 1.0.2 | Apache-2.0 | runtime |
 | webidl-conversions | 3.0.1 | BSD-2-Clause | runtime |
 | whatwg-url | 5.0.0 | MIT | runtime |
 | winston | 3.18.3 | MIT | runtime |
 | winston-daily-rotate-file | 5.0.0 | MIT | runtime |
 | winston-transport | 4.9.0 | MIT | runtime |
-| wrap-ansi | 7.0.0 | MIT | runtime |
+| wrap-ansi | 9.0.2 | MIT | runtime |
 | wrappy | 1.0.2 | ISC | runtime |
-| ws | 8.22.0 | MIT | runtime |
-| xml-naming | 0.3.0 | MIT | runtime |
+| ws | 8.23.0 | MIT | runtime |
+| x-client-transaction-id | 0.3.3 | MIT | runtime |
+| xml-naming | 0.3.1 | MIT | runtime |
 | y18n | 5.0.8 | ISC | runtime |
-| yargs | 17.7.2 | MIT | runtime |
-| yargs-parser | 21.1.1 | ISC | runtime |
-| yauzl | 2.10.0 | MIT | runtime |
+| yargs | 18.2.0 | MIT | runtime |
+| yargs-parser | 22.0.0 | ISC | runtime |
+| yauzl | 2.10.0 | MIT | optional |
 | zlibjs | 0.3.1 | MIT | runtime |
-| zod | 3.25.76 | MIT | runtime |
+| zod | 4.6.7 | MIT | runtime |
 
 </details>
 
 ### CertiFried Studio (desktop/studio)
 
-323 packages (271 development-only). By licence: MIT 250, ISC 34, BSD-3-Clause 9, BlueOak-1.0.0 9, Apache-2.0 7, BSD-2-Clause 5, 0BSD 2, (MIT OR CC0-1.0) 2, Python-2.0 1, (MIT OR X11) 1, WTFPL OR ISC 1, WTFPL 1, (WTFPL OR MIT) 1.
+330 packages (261 development-only). By licence: MIT 255, ISC 34, BSD-3-Clause 10, BlueOak-1.0.0 9, Apache-2.0 7, BSD-2-Clause 5, (MIT OR CC0-1.0) 3, 0BSD 2, Python-2.0 1, (MIT OR X11) 1, WTFPL OR ISC 1, WTFPL 1, (WTFPL OR MIT) 1.
 
 <details><summary>Package list</summary>
 
@@ -892,6 +930,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @types/responselike | 1.0.3 | MIT | dev |
 | @xmldom/xmldom | 0.8.15 | MIT | dev |
 | abbrev | 4.0.0 | ISC | dev |
+| adm-zip | 0.6.1 | MIT | runtime |
 | agent-base | 7.1.4 | MIT | dev |
 | ajv | 8.20.0 | MIT | dev |
 | ansi-regex | 5.0.1 | MIT | dev |
@@ -940,8 +979,8 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | debug | 4.4.3 | MIT | runtime |
 | decompress-response | 6.0.0 | MIT | dev |
 | defer-to-connect | 2.0.1 | MIT | dev |
-| define-data-property | 1.1.4 | MIT | dev |
-| define-properties | 1.2.1 | MIT | dev |
+| define-data-property | 1.1.4 | MIT | runtime |
+| define-properties | 1.2.1 | MIT | runtime |
 | delayed-stream | 1.0.0 | MIT | dev |
 | detect-node | 2.1.0 | MIT | dev |
 | dir-compare | 4.2.0 | MIT | dev |
@@ -963,13 +1002,13 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | env-paths | 2.2.1 | MIT | dev |
 | env-paths | 3.0.0 | MIT | dev |
 | err-code | 2.0.3 | MIT | dev |
-| es-define-property | 1.0.1 | MIT | dev |
-| es-errors | 1.3.0 | MIT | dev |
+| es-define-property | 1.0.1 | MIT | runtime |
+| es-errors | 1.3.0 | MIT | runtime |
 | es-object-atoms | 1.1.2 | MIT | dev |
 | es-set-tostringtag | 2.1.0 | MIT | dev |
 | es6-error | 4.1.1 | MIT | dev |
 | escalade | 3.2.0 | MIT | dev |
-| escape-string-regexp | 4.0.0 | MIT | dev |
+| escape-string-regexp | 4.0.0 | MIT | runtime |
 | eventemitter3 | 5.0.4 | MIT | runtime |
 | exponential-backoff | 3.1.3 | Apache-2.0 | dev |
 | fast-deep-equal | 3.1.3 | MIT | dev |
@@ -991,12 +1030,13 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | get-stream | 5.2.0 | MIT | dev |
 | glob | 7.2.3 | ISC | dev |
 | global-agent | 3.0.0 | BSD-3-Clause | dev |
-| globalthis | 1.0.4 | MIT | dev |
-| gopd | 1.2.0 | MIT | dev |
+| global-agent | 4.1.7 | BSD-3-Clause | runtime |
+| globalthis | 1.0.4 | MIT | runtime |
+| gopd | 1.2.0 | MIT | runtime |
 | got | 11.8.6 | MIT | dev |
 | graceful-fs | 4.2.12 | BlueOak-1.0.0 | runtime |
 | has-flag | 4.0.0 | MIT | dev |
-| has-property-descriptors | 1.0.2 | MIT | dev |
+| has-property-descriptors | 1.0.2 | MIT | runtime |
 | has-symbols | 1.1.0 | MIT | dev |
 | has-tostringtag | 1.0.2 | MIT | dev |
 | hasown | 2.0.4 | MIT | dev |
@@ -1033,6 +1073,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | lowercase-keys | 2.0.0 | MIT | dev |
 | lru-cache | 6.0.0 | ISC | dev |
 | matcher | 3.0.0 | MIT | dev |
+| matcher | 4.0.0 | MIT | runtime |
 | math-intrinsics | 1.1.0 | MIT | dev |
 | mime | 2.6.0 | MIT | dev |
 | mime-db | 1.52.0 | MIT | dev |
@@ -1058,9 +1099,11 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | node-int64 | 0.4.0 | MIT | dev |
 | nopt | 9.0.0 | ISC | dev |
 | normalize-url | 6.1.0 | MIT | dev |
-| object-keys | 1.1.1 | MIT | dev |
+| object-keys | 1.1.1 | MIT | runtime |
 | obs-websocket-js | 5.0.8 | MIT | runtime |
 | once | 1.4.0 | ISC | dev |
+| onnxruntime-common | 1.31.1 | MIT | runtime |
+| onnxruntime-node | 1.31.1 | MIT | runtime |
 | p-cancelable | 2.1.1 | MIT | dev |
 | p-limit | 3.1.0 | MIT | dev |
 | path-is-absolute | 1.0.1 | MIT | dev |
@@ -1099,9 +1142,10 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | semver | 5.7.3 | ISC | dev |
 | semver | 6.3.2 | ISC | dev |
 | semver | 7.7.4 | ISC | dev |
-| semver | 7.8.6 | ISC | dev |
+| semver | 7.8.6 | ISC | runtime |
 | semver-compare | 1.0.0 | MIT | dev |
 | serialize-error | 7.0.1 | MIT | dev |
+| serialize-error | 8.1.0 | MIT | runtime |
 | shebang-command | 2.0.0 | MIT | dev |
 | shebang-regex | 3.0.0 | MIT | dev |
 | signal-exit | 3.0.7 | ISC | dev |
@@ -1129,6 +1173,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | tslib | 2.9.1 | 0BSD | dev |
 | tsyringe | 4.10.0 | MIT | dev |
 | type-fest | 0.13.1 | (MIT OR CC0-1.0) | dev |
+| type-fest | 0.20.2 | (MIT OR CC0-1.0) | runtime |
 | type-fest | 3.13.1 | (MIT OR CC0-1.0) | runtime |
 | uiohook-napi | 1.5.5 | MIT | runtime |
 | undici | 6.29.1 | MIT | dev |
@@ -1289,9 +1334,200 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 
 </details>
 
+### CertiFried Loupedeck plugin (desktop/loupedeck-plugin)
+
+180 packages (178 development-only). By licence: MIT 138, ISC 14, Apache-2.0 12, BlueOak-1.0.0 11, BSD-3-Clause 2, 0BSD 1, (MIT OR CC0-1.0) 1, BSD-2-Clause 1.
+
+<details><summary>Package list</summary>
+
+| Package | Version | Licence | Use |
+|---|---|---|---|
+| @esbuild/aix-ppc64 | 0.25.10 | MIT | dev |
+| @esbuild/android-arm | 0.25.10 | MIT | dev |
+| @esbuild/android-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/android-x64 | 0.25.10 | MIT | dev |
+| @esbuild/darwin-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/darwin-x64 | 0.25.10 | MIT | dev |
+| @esbuild/freebsd-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/freebsd-x64 | 0.25.10 | MIT | dev |
+| @esbuild/linux-arm | 0.25.10 | MIT | dev |
+| @esbuild/linux-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/linux-ia32 | 0.25.10 | MIT | dev |
+| @esbuild/linux-loong64 | 0.25.10 | MIT | dev |
+| @esbuild/linux-mips64el | 0.25.10 | MIT | dev |
+| @esbuild/linux-ppc64 | 0.25.10 | MIT | dev |
+| @esbuild/linux-riscv64 | 0.25.10 | MIT | dev |
+| @esbuild/linux-s390x | 0.25.10 | MIT | dev |
+| @esbuild/linux-x64 | 0.25.10 | MIT | dev |
+| @esbuild/netbsd-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/netbsd-x64 | 0.25.10 | MIT | dev |
+| @esbuild/openbsd-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/openbsd-x64 | 0.25.10 | MIT | dev |
+| @esbuild/openharmony-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/sunos-x64 | 0.25.10 | MIT | dev |
+| @esbuild/win32-arm64 | 0.25.10 | MIT | dev |
+| @esbuild/win32-ia32 | 0.25.10 | MIT | dev |
+| @esbuild/win32-x64 | 0.25.10 | MIT | dev |
+| @inquirer/external-editor | 1.0.3 | MIT | dev |
+| @inquirer/figures | 1.0.15 | MIT | dev |
+| @isaacs/cliui | 8.0.2 | ISC | dev |
+| @isaacs/cliui | 9.0.0 | BlueOak-1.0.0 | dev |
+| @logitech/plugin-sdk | 0.1.1 | MIT | runtime |
+| @logitech/plugin-toolkit | 0.1.1 | MIT | dev |
+| @pkgjs/parseargs | 0.11.0 | MIT | dev |
+| @types/inquirer | 9.0.10 | MIT | dev |
+| @types/node | 26.6.6 | MIT | dev |
+| @types/picomatch | 4.0.3 | MIT | dev |
+| @types/through | 0.0.33 | MIT | dev |
+| abort-controller | 3.0.0 | MIT | dev |
+| ansi-escapes | 4.3.2 | MIT | dev |
+| ansi-regex | 5.0.1 | MIT | dev |
+| ansi-regex | 6.6.0 | MIT | dev |
+| ansi-styles | 4.3.0 | MIT | dev |
+| ansi-styles | 6.2.3 | MIT | dev |
+| archiver | 7.0.1 | MIT | dev |
+| archiver-utils | 5.0.2 | MIT | dev |
+| async | 3.2.6 | MIT | dev |
+| b4a | 1.9.0 | Apache-2.0 | dev |
+| balanced-match | 1.0.2 | MIT | dev |
+| balanced-match | 4.0.4 | MIT | dev |
+| bare-buffer | 3.7.3 | Apache-2.0 | dev |
+| bare-events | 2.9.2 | Apache-2.0 | dev |
+| bare-fs | 4.8.5 | Apache-2.0 | dev |
+| bare-path | 3.1.3 | Apache-2.0 | dev |
+| bare-stream | 2.13.4 | Apache-2.0 | dev |
+| bare-url | 2.5.8 | Apache-2.0 | dev |
+| base64-js | 1.5.1 | MIT | dev |
+| bl | 4.1.0 | MIT | dev |
+| brace-expansion | 2.1.8 | MIT | dev |
+| brace-expansion | 5.0.13 | MIT | dev |
+| buffer | 5.7.1 | MIT | dev |
+| buffer | 6.0.3 | MIT | dev |
+| buffer-crc32 | 1.0.0 | MIT | dev |
+| chalk | 4.1.2 | MIT | dev |
+| change-case | 5.4.4 | MIT | dev |
+| chardet | 2.2.0 | MIT | dev |
+| cli-cursor | 3.1.0 | MIT | dev |
+| cli-spinners | 2.9.2 | MIT | dev |
+| cli-width | 4.1.0 | ISC | dev |
+| clone | 1.0.4 | MIT | dev |
+| color-convert | 2.0.1 | MIT | dev |
+| color-name | 1.1.4 | MIT | dev |
+| compress-commons | 6.0.2 | MIT | dev |
+| core-util-is | 1.0.3 | MIT | dev |
+| crc-32 | 1.2.2 | Apache-2.0 | dev |
+| crc32-stream | 6.0.0 | MIT | dev |
+| cross-spawn | 7.0.6 | MIT | dev |
+| defaults | 1.0.4 | MIT | dev |
+| dlv | 1.1.3 | MIT | dev |
+| eastasianwidth | 0.2.0 | MIT | dev |
+| emoji-regex | 8.0.0 | MIT | dev |
+| emoji-regex | 9.2.2 | MIT | dev |
+| es-errors | 1.3.0 | MIT | dev |
+| esbuild | 0.25.10 | MIT | dev |
+| event-target-shim | 5.0.1 | MIT | dev |
+| events | 3.3.0 | MIT | dev |
+| events-universal | 1.0.1 | Apache-2.0 | dev |
+| fast-fifo | 1.3.2 | MIT | dev |
+| fdir | 6.5.0 | MIT | dev |
+| foreground-child | 3.3.1 | ISC | dev |
+| function-bind | 1.1.2 | MIT | dev |
+| glob | 10.5.0 | ISC | dev |
+| glob | 11.1.0 | BlueOak-1.0.0 | dev |
+| graceful-fs | 4.2.12 | BlueOak-1.0.0 | dev |
+| handlebars | 4.7.10 | MIT | dev |
+| has-flag | 4.0.0 | MIT | dev |
+| hasown | 2.0.4 | MIT | dev |
+| iconv-lite | 0.7.3 | MIT | dev |
+| ieee754 | 1.2.1 | BSD-3-Clause | dev |
+| inherits | 2.0.4 | ISC | dev |
+| inquirer | 9.3.8 | MIT | dev |
+| is-core-module | 2.18.0 | MIT | dev |
+| is-fullwidth-code-point | 3.0.0 | MIT | dev |
+| is-interactive | 1.0.0 | MIT | dev |
+| is-stream | 2.0.1 | MIT | dev |
+| is-unicode-supported | 0.1.0 | MIT | dev |
+| isarray | 1.0.0 | MIT | dev |
+| isbinaryfile | 5.0.7 | MIT | dev |
+| isexe | 2.0.0 | ISC | dev |
+| jackspeak | 3.4.3 | BlueOak-1.0.0 | dev |
+| jackspeak | 4.2.3 | BlueOak-1.0.0 | dev |
+| lazystream | 1.0.1 | MIT | dev |
+| lodash | 4.18.1 | MIT | dev |
+| log-symbols | 4.1.0 | MIT | dev |
+| lru-cache | 10.4.3 | ISC | dev |
+| lru-cache | 11.5.3 | BlueOak-1.0.0 | dev |
+| mimic-fn | 2.1.0 | MIT | dev |
+| minimatch | 10.2.6 | BlueOak-1.0.0 | dev |
+| minimatch | 5.1.9 | ISC | dev |
+| minimatch | 9.0.9 | ISC | dev |
+| minimist | 1.2.8 | MIT | dev |
+| minipass | 7.1.3 | BlueOak-1.0.0 | dev |
+| mute-stream | 1.0.0 | ISC | dev |
+| neo-async | 2.6.2 | MIT | dev |
+| node-plop | 0.32.3 | MIT | dev |
+| normalize-path | 3.0.0 | MIT | dev |
+| onetime | 5.1.2 | MIT | dev |
+| ora | 5.4.1 | MIT | dev |
+| package-json-from-dist | 1.0.1 | BlueOak-1.0.0 | dev |
+| path-key | 3.1.1 | MIT | dev |
+| path-parse | 1.0.7 | MIT | dev |
+| path-scurry | 1.11.1 | BlueOak-1.0.0 | dev |
+| path-scurry | 2.0.2 | BlueOak-1.0.0 | dev |
+| picomatch | 4.0.7 | MIT | dev |
+| process | 0.11.10 | MIT | dev |
+| process-nextick-args | 2.0.1 | MIT | dev |
+| readable-stream | 2.3.8 | MIT | dev |
+| readable-stream | 3.6.2 | MIT | dev |
+| readable-stream | 4.8.0 | MIT | dev |
+| readdir-glob | 1.1.3 | Apache-2.0 | dev |
+| resolve | 1.22.14 | MIT | dev |
+| restore-cursor | 3.1.0 | MIT | dev |
+| run-async | 3.0.0 | MIT | dev |
+| rxjs | 7.8.2 | Apache-2.0 | dev |
+| safe-buffer | 5.1.2 | MIT | dev |
+| safe-buffer | 5.2.1 | MIT | dev |
+| safer-buffer | 2.1.2 | MIT | dev |
+| shebang-command | 2.0.0 | MIT | dev |
+| shebang-regex | 3.0.0 | MIT | dev |
+| signal-exit | 3.0.7 | ISC | dev |
+| signal-exit | 4.1.0 | ISC | dev |
+| source-map | 0.6.1 | BSD-3-Clause | dev |
+| streamx | 2.28.1 | MIT | dev |
+| string_decoder | 1.1.1 | MIT | dev |
+| string_decoder | 1.3.0 | MIT | dev |
+| string-width | 4.2.3 | MIT | dev |
+| string-width | 5.1.2 | MIT | dev |
+| strip-ansi | 6.0.1 | MIT | dev |
+| strip-ansi | 7.2.0 | MIT | dev |
+| supports-color | 7.2.0 | MIT | dev |
+| supports-preserve-symlinks-flag | 1.0.0 | MIT | dev |
+| tar-stream | 3.2.2 | MIT | dev |
+| teex | 1.0.1 | MIT | dev |
+| text-decoder | 1.2.7 | Apache-2.0 | dev |
+| tinyglobby | 0.2.17 | MIT | dev |
+| title-case | 4.3.2 | MIT | dev |
+| tslib | 2.9.1 | 0BSD | dev |
+| type-fest | 0.21.3 | (MIT OR CC0-1.0) | dev |
+| uglify-js | 3.19.3 | BSD-2-Clause | dev |
+| undici-types | 8.9.0 | MIT | dev |
+| util-deprecate | 1.0.2 | MIT | dev |
+| wcwidth | 1.0.1 | MIT | dev |
+| which | 2.0.2 | ISC | dev |
+| wordwrap | 1.0.0 | MIT | dev |
+| wrap-ansi | 6.2.0 | MIT | dev |
+| wrap-ansi | 7.0.0 | MIT | dev |
+| wrap-ansi | 8.1.0 | MIT | dev |
+| ws | 8.22.1 | MIT | runtime |
+| yaml | 2.9.1 | ISC | dev |
+| yoctocolors-cjs | 2.1.3 | MIT | dev |
+| zip-stream | 6.0.1 | MIT | dev |
+
+</details>
+
 ### Dashboard package (dashboard)
 
-213 packages (76 development-only). By licence: MIT 187, ISC 11, Apache-2.0 8, not stated in package metadata 3, BSD-3-Clause 2, CC-BY-4.0 1, BSD-2-Clause 1.
+202 packages (76 development-only). By licence: MIT 179, ISC 10, Apache-2.0 7, not stated in package metadata 2, BSD-3-Clause 2, CC-BY-4.0 1, BSD-2-Clause 1.
 
 <details><summary>Package list</summary>
 
@@ -1308,6 +1544,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | @socket.io/component-emitter | 3.1.2 | MIT | runtime |
 | @types/cors | 2.8.19 | MIT | runtime |
 | @types/node | 25.0.3 | MIT | runtime |
+| @types/ws | 8.18.2 | MIT | runtime |
 | accepts | 1.3.8 | MIT | runtime |
 | any-promise | 1.3.0 | MIT | dev |
 | anymatch | 3.1.3 | ISC | dev |
@@ -1318,26 +1555,23 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | autoprefixer | 10.4.23 | MIT | dev |
 | aws-ssl-profiles | 1.1.2 | MIT | runtime |
 | balanced-match | 1.0.2 | MIT | runtime |
-| base64id | 2.0.0 | MIT | runtime |
 | base64url | 3.0.1 | MIT | runtime |
-| baseline-browser-mapping | 2.9.10 | Apache-2.0 | dev |
+| baseline-browser-mapping | 2.11.44 | Apache-2.0 | dev |
 | binary-extensions | 2.3.0 | MIT | dev |
-| body-parser | 1.20.3 | MIT | runtime |
-| brace-expansion | 2.0.2 | MIT | runtime |
+| body-parser | 1.20.9 | MIT | runtime |
+| brace-expansion | 2.1.8 | MIT | runtime |
 | braces | 3.0.3 | MIT | dev |
-| browserslist | 4.28.1 | MIT | dev |
-| buffer-from | 1.1.2 | MIT | runtime |
+| browserslist | 4.29.6 | MIT | dev |
 | busboy | 1.6.0 | MIT | runtime |
 | bytes | 3.1.2 | MIT | runtime |
 | call-bind-apply-helpers | 1.0.2 | MIT | runtime |
 | call-bound | 1.0.4 | MIT | runtime |
 | camelcase-css | 2.0.1 | MIT | dev |
-| caniuse-lite | 1.0.30001761 | CC-BY-4.0 | dev |
+| caniuse-lite | 1.0.30001834 | CC-BY-4.0 | dev |
 | chokidar | 3.6.0 | MIT | dev |
 | commander | 4.1.1 | MIT | dev |
 | compressible | 2.0.18 | MIT | runtime |
-| compression | 1.8.1 | MIT | runtime |
-| concat-stream | 2.0.0 | MIT | runtime |
+| compression | 1.8.2 | MIT | runtime |
 | content-disposition | 0.5.4 | MIT | runtime |
 | content-type | 1.0.5 | MIT | runtime |
 | cookie | 0.7.1 | MIT | runtime |
@@ -1345,10 +1579,8 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | cookie-signature | 1.0.6 | MIT | runtime |
 | cookie-signature | 1.0.7 | MIT | runtime |
 | cors | 2.8.5 | MIT | runtime |
-| cssesc | 3.0.0 | MIT | dev |
 | debug | 2.6.9 | MIT | runtime |
-| debug | 4.3.7 | MIT | runtime |
-| denque | 2.1.0 | Apache-2.0 | runtime |
+| debug | 4.4.3 | MIT | runtime |
 | depd | 2.0.0 | MIT | runtime |
 | destroy | 1.2.0 | MIT | runtime |
 | didyoumean | 1.2.2 | Apache-2.0 | dev |
@@ -1357,18 +1589,18 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | dunder-proto | 1.0.1 | MIT | runtime |
 | ee-first | 1.1.1 | MIT | runtime |
 | ejs | 3.1.10 | Apache-2.0 | runtime |
-| electron-to-chromium | 1.5.267 | ISC | dev |
+| electron-to-chromium | 1.5.507 | ISC | dev |
 | encodeurl | 1.0.2 | MIT | runtime |
 | encodeurl | 2.0.0 | MIT | runtime |
-| engine.io | 6.6.4 | MIT | runtime |
+| engine.io | 6.6.13 | MIT | runtime |
 | engine.io-parser | 5.2.3 | MIT | runtime |
 | es-define-property | 1.0.1 | MIT | runtime |
 | es-errors | 1.3.0 | MIT | runtime |
-| es-object-atoms | 1.1.1 | MIT | runtime |
+| es-object-atoms | 1.1.2 | MIT | runtime |
 | escalade | 3.2.0 | MIT | dev |
 | escape-html | 1.0.3 | MIT | runtime |
 | etag | 1.8.1 | MIT | runtime |
-| express | 4.21.2 | MIT | runtime |
+| express | 4.22.3 | MIT | runtime |
 | express-rate-limit | 7.5.1 | MIT | runtime |
 | express-session | 1.18.2 | MIT | runtime |
 | fast-glob | 3.3.3 | MIT | dev |
@@ -1392,8 +1624,9 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | hasown | 2.0.2 | MIT | runtime |
 | helmet | 8.1.0 | MIT | runtime |
 | http-errors | 2.0.0 | MIT | runtime |
+| http-errors | 2.0.1 | MIT | runtime |
 | iconv-lite | 0.4.24 | MIT | runtime |
-| iconv-lite | 0.7.0 | MIT | runtime |
+| iconv-lite | 0.7.3 | MIT | runtime |
 | inherits | 2.0.4 | ISC | runtime |
 | ipaddr.js | 1.9.1 | MIT | runtime |
 | is-binary-path | 2.1.0 | MIT | dev |
@@ -1407,8 +1640,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | lilconfig | 3.1.3 | MIT | dev |
 | lines-and-columns | 1.2.4 | MIT | dev |
 | long | 5.3.2 | Apache-2.0 | runtime |
-| lru-cache | 7.18.3 | ISC | runtime |
-| lru.min | 1.1.2 | MIT | runtime |
+| lru.min | 1.1.5 | MIT | runtime |
 | math-intrinsics | 1.1.0 | MIT | runtime |
 | media-typer | 0.3.0 | MIT | runtime |
 | merge-descriptors | 1.0.3 | MIT | runtime |
@@ -1419,24 +1651,21 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | mime-db | 1.52.0 | MIT | runtime |
 | mime-db | 1.54.0 | MIT | runtime |
 | mime-types | 2.1.35 | MIT | runtime |
-| minimatch | 5.1.6 | ISC | runtime |
-| minimist | 1.2.8 | MIT | runtime |
-| mkdirp | 0.5.6 | MIT | runtime |
+| minimatch | 5.1.9 | ISC | runtime |
 | ms | 2.0.0 | MIT | runtime |
 | ms | 2.1.3 | MIT | runtime |
-| multer | 2.0.2 | MIT | runtime |
-| mysql2 | 3.15.3 | MIT | runtime |
+| multer | 2.5.0 | MIT | runtime |
+| mysql2 | 3.27.0 | MIT | runtime |
 | mz | 2.7.0 | MIT | dev |
-| named-placeholders | 1.1.3 | MIT | runtime |
-| nanoid | 3.3.11 | MIT | dev |
+| nanoid | 3.3.20 | MIT | dev |
 | negotiator | 0.6.3 | MIT | runtime |
 | negotiator | 0.6.4 | MIT | runtime |
-| node-releases | 2.0.27 | MIT | dev |
+| node-releases | 2.0.69 | MIT | dev |
 | normalize-path | 3.0.0 | MIT | dev |
 | oauth | 0.10.2 | MIT | runtime |
 | object-assign | 4.1.1 | MIT | runtime |
 | object-hash | 3.0.0 | MIT | dev |
-| object-inspect | 1.13.4 | MIT | runtime |
+| object-inspect | 1.14.0 | MIT | runtime |
 | on-finished | 2.4.1 | MIT | runtime |
 | on-headers | 1.1.0 | MIT | runtime |
 | parseurl | 1.3.3 | MIT | runtime |
@@ -1445,28 +1674,27 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | passport-oauth2 | 1.8.0 | MIT | runtime |
 | passport-strategy | 1.0.0 | MIT | runtime |
 | path-parse | 1.0.7 | MIT | dev |
-| path-to-regexp | 0.1.12 | MIT | runtime |
+| path-to-regexp | 0.1.13 | MIT | runtime |
 | pause | 0.0.1 | not stated in package metadata | runtime |
 | picocolors | 1.1.1 | ISC | runtime |
-| picomatch | 2.3.1 | MIT | dev |
-| picomatch | 4.0.3 | MIT | dev |
+| picomatch | 2.3.2 | MIT | dev |
+| picomatch | 4.0.7 | MIT | dev |
 | pify | 2.3.0 | MIT | dev |
 | pirates | 4.0.7 | MIT | dev |
-| postcss | 8.5.6 | MIT | dev |
+| postcss | 8.5.35 | MIT | dev |
 | postcss-import | 15.1.0 | MIT | dev |
 | postcss-js | 4.1.0 | MIT | dev |
 | postcss-load-config | 6.0.1 | MIT | dev |
 | postcss-nested | 6.2.0 | MIT | dev |
-| postcss-selector-parser | 6.1.2 | MIT | dev |
+| postcss-selector-parser | 6.1.6 | MIT | dev |
 | postcss-value-parser | 4.2.0 | MIT | dev |
-| proxy-addr | 2.0.7 | MIT | runtime |
-| qs | 6.13.0 | BSD-3-Clause | runtime |
+| proxy-addr | 2.0.8 | MIT | runtime |
+| qs | 6.16.2 | BSD-3-Clause | runtime |
 | queue-microtask | 1.2.3 | MIT | dev |
 | random-bytes | 1.0.0 | MIT | runtime |
 | range-parser | 1.2.1 | MIT | runtime |
-| raw-body | 2.5.2 | MIT | runtime |
+| raw-body | 2.5.3 | MIT | runtime |
 | read-cache | 1.0.0 | MIT | dev |
-| readable-stream | 3.6.2 | MIT | runtime |
 | readdirp | 3.6.0 | MIT | dev |
 | resolve | 1.22.11 | MIT | dev |
 | reusify | 1.1.0 | MIT | dev |
@@ -1474,21 +1702,20 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | safe-buffer | 5.2.1 | MIT | runtime |
 | safer-buffer | 2.1.2 | MIT | runtime |
 | send | 0.19.0 | MIT | runtime |
-| seq-queue | 0.0.5 | not stated in package metadata | runtime |
 | serve-static | 1.16.2 | MIT | runtime |
 | setprototypeof | 1.2.0 | ISC | runtime |
-| side-channel | 1.1.0 | MIT | runtime |
-| side-channel-list | 1.0.0 | MIT | runtime |
+| side-channel | 1.1.1 | MIT | runtime |
+| side-channel-list | 1.0.1 | MIT | runtime |
 | side-channel-map | 1.0.1 | MIT | runtime |
 | side-channel-weakmap | 1.0.2 | MIT | runtime |
-| socket.io | 4.8.1 | MIT | runtime |
-| socket.io-adapter | 2.5.5 | MIT | runtime |
-| socket.io-parser | 4.2.4 | MIT | runtime |
-| source-map-js | 1.2.1 | BSD-3-Clause | dev |
-| sqlstring | 2.3.3 | MIT | runtime |
+| socket.io | 4.8.4 | MIT | runtime |
+| socket.io-adapter | 2.5.9 | MIT | runtime |
+| socket.io-parser | 4.2.7 | MIT | runtime |
+| source-map-js | 1.3.0 | BSD-3-Clause | dev |
+| sql-escaper | 1.10.5 | MIT | runtime |
 | statuses | 2.0.1 | MIT | runtime |
+| statuses | 2.0.2 | MIT | runtime |
 | streamsearch | 1.1.0 | MIT | runtime |
-| string_decoder | 1.3.0 | MIT | runtime |
 | sucrase | 3.35.1 | MIT | dev |
 | supports-preserve-symlinks-flag | 1.0.0 | MIT | dev |
 | tailwindcss | 3.4.19 | MIT | dev |
@@ -1499,23 +1726,43 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | toidentifier | 1.0.1 | MIT | runtime |
 | ts-interface-checker | 0.1.13 | Apache-2.0 | dev |
 | type-is | 1.6.18 | MIT | runtime |
-| typedarray | 0.0.6 | MIT | runtime |
 | uid-safe | 2.1.5 | MIT | runtime |
 | uid2 | 0.0.4 | MIT | runtime |
 | undici-types | 7.16.0 | MIT | runtime |
 | unpipe | 1.0.0 | MIT | runtime |
-| update-browserslist-db | 1.2.3 | MIT | dev |
-| util-deprecate | 1.0.2 | MIT | runtime |
+| update-browserslist-db | 1.4.0 | MIT | dev |
+| util-deprecate | 1.0.2 | MIT | dev |
 | utils-merge | 1.0.1 | MIT | runtime |
 | vary | 1.1.2 | MIT | runtime |
-| ws | 8.17.1 | MIT | runtime |
-| xtend | 4.0.2 | MIT | runtime |
+| ws | 8.23.4 | MIT | runtime |
+
+</details>
+
+### Discord Activities (frontend/activities)
+
+11 packages (0 development-only). By licence: MIT 9, Unlicense 1, Apache-2.0 1.
+
+<details><summary>Package list</summary>
+
+| Package | Version | Licence | Use |
+|---|---|---|---|
+| @discord/embedded-app-sdk | 2.5.0 | MIT | runtime |
+| @types/lodash | 4.17.27 | MIT | runtime |
+| @types/lodash.transform | 4.6.9 | MIT | runtime |
+| @types/uuid | 10.0.0 | MIT | runtime |
+| big-integer | 1.6.52 | Unlicense | runtime |
+| decimal.js-light | 2.5.1 | MIT | runtime |
+| eventemitter3 | 5.0.4 | MIT | runtime |
+| hls.js | 1.7.4 | Apache-2.0 | runtime |
+| lodash.transform | 4.6.0 | MIT | runtime |
+| uuid | 11.1.1 | MIT | runtime |
+| zod | 3.25.76 | MIT | runtime |
 
 </details>
 
 ### Stream relay (stream-relay)
 
-96 packages (0 development-only). By licence: MIT 90, Apache-2.0 2, ISC 2, BSD-2-Clause 1, BSD-3-Clause 1.
+94 packages (0 development-only). By licence: MIT 89, ISC 2, BSD-2-Clause 1, Apache-2.0 1, BSD-3-Clause 1.
 
 <details><summary>Package list</summary>
 
@@ -1527,7 +1774,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | array-flatten | 1.1.1 | MIT | runtime |
 | aws-ssl-profiles | 1.1.2 | MIT | runtime |
 | basic-auth-connect | 1.1.0 | MIT | runtime |
-| body-parser | 1.20.5 | MIT | runtime |
+| body-parser | 1.20.9 | MIT | runtime |
 | bytes | 3.1.2 | MIT | runtime |
 | call-bind-apply-helpers | 1.0.2 | MIT | runtime |
 | call-bound | 1.0.4 | MIT | runtime |
@@ -1540,7 +1787,6 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | cookie-signature | 1.0.7 | MIT | runtime |
 | dateformat | 4.6.3 | MIT | runtime |
 | debug | 2.6.9 | MIT | runtime |
-| denque | 2.1.0 | Apache-2.0 | runtime |
 | depd | 2.0.0 | MIT | runtime |
 | destroy | 1.2.0 | MIT | runtime |
 | dotenv | 16.6.1 | BSD-2-Clause | runtime |
@@ -1552,7 +1798,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | es-object-atoms | 1.1.2 | MIT | runtime |
 | escape-html | 1.0.3 | MIT | runtime |
 | etag | 1.8.1 | MIT | runtime |
-| express | 4.22.2 | MIT | runtime |
+| express | 4.22.3 | MIT | runtime |
 | finalhandler | 1.3.2 | MIT | runtime |
 | forwarded | 0.2.0 | MIT | runtime |
 | fresh | 0.5.2 | MIT | runtime |
@@ -1567,13 +1813,13 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | http-errors | 2.0.1 | MIT | runtime |
 | http2-express | 1.1.0 | MIT | runtime |
 | iconv-lite | 0.4.24 | MIT | runtime |
-| iconv-lite | 0.7.2 | MIT | runtime |
+| iconv-lite | 0.7.4 | MIT | runtime |
 | inherits | 2.0.4 | ISC | runtime |
 | ipaddr.js | 1.9.1 | MIT | runtime |
 | is-property | 1.0.2 | MIT | runtime |
 | lodash | 4.18.1 | MIT | runtime |
 | long | 5.3.2 | Apache-2.0 | runtime |
-| lru.min | 1.1.4 | MIT | runtime |
+| lru.min | 1.1.5 | MIT | runtime |
 | math-intrinsics | 1.1.0 | MIT | runtime |
 | media-typer | 0.3.0 | MIT | runtime |
 | merge-descriptors | 1.0.3 | MIT | runtime |
@@ -1585,16 +1831,15 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | mkdirp | 2.1.6 | MIT | runtime |
 | ms | 2.0.0 | MIT | runtime |
 | ms | 2.1.3 | MIT | runtime |
-| mysql2 | 3.22.4 | MIT | runtime |
-| named-placeholders | 1.1.6 | MIT | runtime |
+| mysql2 | 3.27.0 | MIT | runtime |
 | negotiator | 0.6.3 | MIT | runtime |
 | node-media-server | 2.7.4 | MIT | runtime |
 | object-inspect | 1.13.4 | MIT | runtime |
 | on-finished | 2.4.1 | MIT | runtime |
 | parseurl | 1.3.3 | MIT | runtime |
 | path-to-regexp | 0.1.13 | MIT | runtime |
-| proxy-addr | 2.0.7 | MIT | runtime |
-| qs | 6.15.2 | BSD-3-Clause | runtime |
+| proxy-addr | 2.0.8 | MIT | runtime |
+| qs | 6.16.3 | BSD-3-Clause | runtime |
 | range-parser | 1.2.1 | MIT | runtime |
 | raw-body | 2.5.3 | MIT | runtime |
 | safe-buffer | 5.2.1 | MIT | runtime |
@@ -1602,11 +1847,11 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | send | 0.19.2 | MIT | runtime |
 | serve-static | 1.16.3 | MIT | runtime |
 | setprototypeof | 1.2.0 | ISC | runtime |
-| side-channel | 1.1.0 | MIT | runtime |
+| side-channel | 1.1.1 | MIT | runtime |
 | side-channel-list | 1.0.1 | MIT | runtime |
 | side-channel-map | 1.0.1 | MIT | runtime |
 | side-channel-weakmap | 1.0.2 | MIT | runtime |
-| sql-escaper | 1.3.3 | MIT | runtime |
+| sql-escaper | 1.10.6 | MIT | runtime |
 | statuses | 2.0.2 | MIT | runtime |
 | supports-color | 7.2.0 | MIT | runtime |
 | toidentifier | 1.0.1 | MIT | runtime |
@@ -1616,330 +1861,13 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | unpipe | 1.0.0 | MIT | runtime |
 | utils-merge | 1.0.1 | MIT | runtime |
 | vary | 1.1.2 | MIT | runtime |
-| ws | 8.21.0 | MIT | runtime |
-
-</details>
-
-### Cinema (cinema)
-
-306 packages (0 development-only). By licence: MIT 234, Apache-2.0 19, ISC 18, LGPL-3.0-or-later 10, BSD-3-Clause 7, Apache-2.0 AND LGPL-3.0-or-later 3, not stated in package metadata 3, Unlicense 3, 0BSD 2, Apache-2.0 AND LGPL-3.0-or-later AND MIT 1, MPL 2.0 1, GNU General Public License v3.0 1, BSD-2-Clause 1, (MIT OR WTFPL) 1, (BSD-2-Clause OR MIT OR Apache-2.0) 1, MIT AND MPL-2.0 1.
-
-<details><summary>Package list</summary>
-
-| Package | Version | Licence | Use |
-|---|---|---|---|
-| @babel/runtime | 7.29.7 | MIT | runtime |
-| @dank074/discord-video-stream | 6.0.0 | ISC | runtime |
-| @discordjs/builders | 1.14.1 | Apache-2.0 | runtime |
-| @discordjs/collection | 2.1.1 | Apache-2.0 | runtime |
-| @discordjs/formatters | 0.6.2 | Apache-2.0 | runtime |
-| @discordjs/util | 1.2.0 | Apache-2.0 | runtime |
-| @emnapi/core | 1.11.0 | MIT | optional |
-| @emnapi/runtime | 1.11.0 | MIT | optional |
-| @emnapi/wasi-threads | 1.2.2 | MIT | optional |
-| @fidm/asn1 | 1.0.4 | MIT | runtime |
-| @fidm/x509 | 1.2.1 | MIT | runtime |
-| @img/colour | 1.1.0 | MIT | runtime |
-| @img/sharp-darwin-arm64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-darwin-x64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-libvips-darwin-arm64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-darwin-x64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linux-arm | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linux-arm64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linux-ppc64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linux-riscv64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linux-s390x | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linux-x64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linuxmusl-arm64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-libvips-linuxmusl-x64 | 1.2.4 | LGPL-3.0-or-later | optional |
-| @img/sharp-linux-arm | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-linux-arm64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-linux-ppc64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-linux-riscv64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-linux-s390x | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-linux-x64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-linuxmusl-arm64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-linuxmusl-x64 | 0.34.5 | Apache-2.0 | optional |
-| @img/sharp-wasm32 | 0.34.5 | Apache-2.0 AND LGPL-3.0-or-later AND MIT | optional |
-| @img/sharp-win32-arm64 | 0.34.5 | Apache-2.0 AND LGPL-3.0-or-later | optional |
-| @img/sharp-win32-ia32 | 0.34.5 | Apache-2.0 AND LGPL-3.0-or-later | optional |
-| @img/sharp-win32-x64 | 0.34.5 | Apache-2.0 AND LGPL-3.0-or-later | optional |
-| @leichtgewicht/ip-codec | 2.0.5 | MIT | runtime |
-| @lng2004/node-datachannel | 0.32.0-20260202 | MPL 2.0 | runtime |
-| @minhducsun2002/leb128 | 1.0.0 | MIT | runtime |
-| @napi-rs/wasm-runtime | 1.1.4 | MIT | optional |
-| @noble/curves | 1.9.7 | MIT | runtime |
-| @noble/hashes | 1.8.0 | MIT | runtime |
-| @otplib/core | 12.0.1 | MIT | runtime |
-| @otplib/plugin-crypto | 12.0.1 | MIT | runtime |
-| @otplib/plugin-thirty-two | 12.0.1 | MIT | runtime |
-| @otplib/preset-default | 12.0.1 | MIT | runtime |
-| @otplib/preset-v11 | 12.0.1 | MIT | runtime |
-| @peculiar/asn1-cms | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-csr | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-ecc | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-pfx | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-pkcs8 | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-pkcs9 | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-rsa | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-schema | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-x509 | 2.7.0 | MIT | runtime |
-| @peculiar/asn1-x509-attr | 2.7.0 | MIT | runtime |
-| @peculiar/utils | 2.0.3 | MIT | runtime |
-| @peculiar/x509 | 1.14.3 | MIT | runtime |
-| @sapphire/async-queue | 1.5.5 | MIT | runtime |
-| @sapphire/shapeshift | 4.0.0 | MIT | runtime |
-| @seydx/node-av-darwin-arm64 | 5.2.4 | MIT | optional |
-| @seydx/node-av-darwin-x64 | 5.2.4 | MIT | optional |
-| @seydx/node-av-linux-arm64 | 5.2.4 | MIT | optional |
-| @seydx/node-av-linux-x64 | 5.2.4 | MIT | optional |
-| @seydx/node-av-win32-arm64-mingw | 5.2.4 | MIT | optional |
-| @seydx/node-av-win32-arm64-msvc | 5.2.4 | MIT | optional |
-| @seydx/node-av-win32-x64-mingw | 5.2.4 | MIT | optional |
-| @seydx/node-av-win32-x64-msvc | 5.2.4 | MIT | optional |
-| @shinyoshiaki/binary-data | 0.6.1 | MIT | runtime |
-| @shinyoshiaki/jspack | 0.0.6 | not stated in package metadata | runtime |
-| @snazzah/davey | 0.1.11 | MIT | runtime |
-| @snazzah/davey-android-arm-eabi | 0.1.11 | MIT | optional |
-| @snazzah/davey-android-arm64 | 0.1.11 | MIT | optional |
-| @snazzah/davey-darwin-arm64 | 0.1.11 | MIT | optional |
-| @snazzah/davey-darwin-x64 | 0.1.11 | MIT | optional |
-| @snazzah/davey-freebsd-x64 | 0.1.11 | MIT | optional |
-| @snazzah/davey-linux-arm-gnueabihf | 0.1.11 | MIT | optional |
-| @snazzah/davey-linux-arm64-gnu | 0.1.11 | MIT | optional |
-| @snazzah/davey-linux-arm64-musl | 0.1.11 | MIT | optional |
-| @snazzah/davey-linux-x64-gnu | 0.1.11 | MIT | optional |
-| @snazzah/davey-linux-x64-musl | 0.1.11 | MIT | optional |
-| @snazzah/davey-wasm32-wasi | 0.1.11 | MIT | optional |
-| @snazzah/davey-win32-arm64-msvc | 0.1.11 | MIT | optional |
-| @snazzah/davey-win32-ia32-msvc | 0.1.11 | MIT | optional |
-| @snazzah/davey-win32-x64-msvc | 0.1.11 | MIT | optional |
-| @tybys/wasm-util | 0.10.2 | MIT | optional |
-| accepts | 1.3.8 | MIT | runtime |
-| aes-js | 3.1.2 | MIT | runtime |
-| ansi-regex | 5.0.1 | MIT | runtime |
-| ansi-styles | 4.3.0 | MIT | runtime |
-| array-flatten | 1.1.1 | MIT | runtime |
-| asn1js | 3.0.10 | BSD-3-Clause | runtime |
-| async | 0.2.10 | MIT | runtime |
-| asyncc | 2.0.9 | MIT | runtime |
-| atomic-sleep | 1.0.0 | MIT | runtime |
-| base64-js | 1.5.1 | MIT | runtime |
-| bl | 4.1.0 | MIT | runtime |
-| bluebird | 3.7.2 | MIT | runtime |
-| body-parser | 1.20.5 | MIT | runtime |
-| buffer | 5.7.1 | MIT | runtime |
-| buffer | 6.0.3 | MIT | runtime |
-| buffer-crc32 | 1.0.0 | MIT | runtime |
-| bytes | 3.1.2 | MIT | runtime |
-| call-bind-apply-helpers | 1.0.2 | MIT | runtime |
-| call-bound | 1.0.4 | MIT | runtime |
-| camelcase | 5.3.1 | MIT | runtime |
-| chalk | 4.1.2 | MIT | runtime |
-| chownr | 1.1.4 | ISC | runtime |
-| cliui | 6.0.0 | ISC | runtime |
-| cmake-ts | 1.0.2 | MIT | runtime |
-| color-convert | 2.0.1 | MIT | runtime |
-| color-name | 1.1.4 | MIT | runtime |
-| commander | 14.0.3 | MIT | runtime |
-| content-disposition | 0.5.4 | MIT | runtime |
-| content-type | 1.0.5 | MIT | runtime |
-| cookie | 0.7.2 | MIT | runtime |
-| cookie-signature | 1.0.7 | MIT | runtime |
-| core-util-is | 1.0.3 | MIT | runtime |
-| date-fns | 2.30.0 | MIT | runtime |
-| debug | 2.6.9 | MIT | runtime |
-| debug | 4.4.0 | MIT | runtime |
-| debug | 4.4.3 | MIT | runtime |
-| debug-level | 4.1.1 | MIT | runtime |
-| decamelize | 1.2.0 | MIT | runtime |
-| decompress-response | 6.0.0 | MIT | runtime |
-| deep-extend | 0.6.0 | MIT | runtime |
-| depd | 2.0.0 | MIT | runtime |
-| destroy | 1.2.0 | MIT | runtime |
-| detect-libc | 2.1.2 | Apache-2.0 | runtime |
-| dijkstrajs | 1.0.3 | MIT | runtime |
-| discord-api-types | 0.38.48 | MIT | runtime |
-| discord.js-selfbot-v13 | 3.7.1 | GNU General Public License v3.0 | runtime |
-| dns-packet | 5.6.1 | MIT | runtime |
-| dotenv | 16.6.1 | BSD-2-Clause | runtime |
-| dunder-proto | 1.0.1 | MIT | runtime |
-| duplexer2 | 0.1.4 | BSD-3-Clause | runtime |
-| ee-first | 1.1.1 | MIT | runtime |
-| emoji-regex | 8.0.0 | MIT | runtime |
-| encodeurl | 2.0.0 | MIT | runtime |
-| end-of-stream | 1.4.5 | MIT | runtime |
-| es-define-property | 1.0.1 | MIT | runtime |
-| es-errors | 1.3.0 | MIT | runtime |
-| es-object-atoms | 1.1.2 | MIT | runtime |
-| escape-html | 1.0.3 | MIT | runtime |
-| etag | 1.8.1 | MIT | runtime |
-| expand-template | 2.0.3 | (MIT OR WTFPL) | runtime |
-| express | 4.22.2 | MIT | runtime |
-| fast-deep-equal | 3.1.3 | MIT | runtime |
-| fast-safe-stringify | 2.1.1 | MIT | runtime |
-| fetch-cookie | 3.2.0 | Unlicense | runtime |
-| finalhandler | 1.3.2 | MIT | runtime |
-| find-process | 2.1.1 | MIT | runtime |
-| find-up | 4.1.0 | MIT | runtime |
-| flatstr | 1.0.12 | MIT | runtime |
-| fluent-ffmpeg | 2.1.3 | MIT | runtime |
-| forwarded | 0.2.0 | MIT | runtime |
-| fresh | 0.5.2 | MIT | runtime |
-| fs-constants | 1.0.0 | MIT | runtime |
-| fs-extra | 11.3.5 | MIT | runtime |
-| function-bind | 1.1.2 | MIT | runtime |
-| generate-function | 2.3.1 | MIT | runtime |
-| get-caller-file | 2.0.5 | ISC | runtime |
-| get-intrinsic | 1.3.0 | MIT | runtime |
-| get-proto | 1.0.1 | MIT | runtime |
-| github-from-package | 0.0.0 | MIT | runtime |
-| gopd | 1.2.0 | MIT | runtime |
-| graceful-fs | 4.2.11 | ISC | runtime |
-| has-flag | 4.0.0 | MIT | runtime |
-| has-symbols | 1.1.0 | MIT | runtime |
-| hasown | 2.0.4 | MIT | runtime |
-| http-errors | 2.0.1 | MIT | runtime |
-| iconv-lite | 0.4.24 | MIT | runtime |
-| ieee754 | 1.2.1 | BSD-3-Clause | runtime |
-| inherits | 2.0.4 | ISC | runtime |
-| ini | 1.3.8 | ISC | runtime |
-| int64-buffer | 1.1.0 | MIT | runtime |
-| ip | 2.0.1 | MIT | runtime |
-| ipaddr.js | 1.9.1 | MIT | runtime |
-| is-fullwidth-code-point | 3.0.0 | MIT | runtime |
-| is-plain-object | 2.0.4 | MIT | runtime |
-| is-property | 1.0.2 | MIT | runtime |
-| isarray | 1.0.0 | MIT | runtime |
-| isexe | 2.0.0 | ISC | runtime |
-| isobject | 3.0.1 | MIT | runtime |
-| jsonfile | 6.2.1 | MIT | runtime |
-| locate-path | 5.0.0 | MIT | runtime |
-| lodash | 4.18.1 | MIT | runtime |
-| loglevel | 1.9.2 | MIT | runtime |
-| map-lru | 2.1.0 | Unlicense | runtime |
-| math-intrinsics | 1.1.0 | MIT | runtime |
-| media-typer | 0.3.0 | MIT | runtime |
-| merge-descriptors | 1.0.3 | MIT | runtime |
-| methods | 1.1.2 | MIT | runtime |
-| mime | 1.6.0 | MIT | runtime |
-| mime-db | 1.52.0 | MIT | runtime |
-| mime-types | 2.1.35 | MIT | runtime |
-| mimic-response | 3.1.0 | MIT | runtime |
-| minimist | 1.2.8 | MIT | runtime |
-| mkdirp-classic | 0.5.3 | MIT | runtime |
-| mp4box | 0.5.4 | BSD-3-Clause | runtime |
-| ms | 2.0.0 | MIT | runtime |
-| ms | 2.1.3 | MIT | runtime |
-| multicast-dns | 7.2.5 | MIT | runtime |
-| napi-build-utils | 2.0.0 | MIT | runtime |
-| negotiator | 0.6.3 | MIT | runtime |
-| node-abi | 3.92.0 | MIT | runtime |
-| node-addon-api | 8.8.0 | MIT | runtime |
-| node-av | 5.2.4 | MIT | runtime |
-| node-int64 | 0.4.0 | MIT | runtime |
-| object-inspect | 1.13.4 | MIT | runtime |
-| on-finished | 2.4.1 | MIT | runtime |
-| once | 1.4.0 | ISC | runtime |
-| otplib | 12.0.1 | MIT | runtime |
-| p-cancelable | 2.1.1 | MIT | runtime |
-| p-debounce | 5.1.0 | MIT | runtime |
-| p-limit | 2.3.0 | MIT | runtime |
-| p-locate | 4.1.0 | MIT | runtime |
-| p-try | 2.2.0 | MIT | runtime |
-| parseurl | 1.3.3 | MIT | runtime |
-| path-exists | 4.0.0 | MIT | runtime |
-| path-to-regexp | 0.1.13 | MIT | runtime |
-| pngjs | 5.0.0 | MIT | runtime |
-| prebuild-install | 7.1.3 | MIT | runtime |
-| prism-media | 1.3.5 | Apache-2.0 | runtime |
-| process-nextick-args | 2.0.1 | MIT | runtime |
-| proxy-addr | 2.0.7 | MIT | runtime |
-| pump | 3.0.4 | MIT | runtime |
-| pvtsutils | 1.3.6 | MIT | runtime |
-| pvutils | 1.1.5 | MIT | runtime |
-| qrcode | 1.5.4 | MIT | runtime |
-| qs | 6.15.2 | BSD-3-Clause | runtime |
-| range-parser | 1.2.1 | MIT | runtime |
-| raw-body | 2.5.3 | MIT | runtime |
-| rc | 1.2.8 | (BSD-2-Clause OR MIT OR Apache-2.0) | runtime |
-| readable-stream | 2.3.8 | MIT | runtime |
-| readable-stream | 3.6.2 | MIT | runtime |
-| reflect-metadata | 0.2.2 | Apache-2.0 | runtime |
-| require-directory | 2.1.1 | MIT | runtime |
-| require-main-filename | 2.0.0 | ISC | runtime |
-| rx.mini | 1.4.0 | not stated in package metadata | runtime |
-| safe-buffer | 5.1.2 | MIT | runtime |
-| safe-buffer | 5.2.1 | MIT | runtime |
-| safer-buffer | 2.1.2 | MIT | runtime |
-| semver | 7.8.2 | ISC | runtime |
-| send | 0.19.2 | MIT | runtime |
-| serve-static | 1.16.3 | MIT | runtime |
-| set-blocking | 2.0.0 | ISC | runtime |
-| set-cookie-parser | 2.7.2 | MIT | runtime |
-| setprototypeof | 1.2.0 | ISC | runtime |
-| sharp | 0.34.5 | Apache-2.0 | runtime |
-| side-channel | 1.1.0 | MIT | runtime |
-| side-channel-list | 1.0.1 | MIT | runtime |
-| side-channel-map | 1.0.1 | MIT | runtime |
-| side-channel-weakmap | 1.0.2 | MIT | runtime |
-| simple-concat | 1.0.1 | MIT | runtime |
-| simple-get | 4.0.1 | MIT | runtime |
-| sonic-boom | 4.2.1 | MIT | runtime |
-| statuses | 2.0.2 | MIT | runtime |
-| string_decoder | 1.1.1 | MIT | runtime |
-| string_decoder | 1.3.0 | MIT | runtime |
-| string-width | 4.2.3 | MIT | runtime |
-| strip-ansi | 6.0.1 | MIT | runtime |
-| strip-json-comments | 2.0.1 | MIT | runtime |
-| supports-color | 7.2.0 | MIT | runtime |
-| tar-fs | 2.1.4 | MIT | runtime |
-| tar-stream | 2.2.0 | MIT | runtime |
-| thirty-two | 1.0.2 | not stated in package metadata | runtime |
-| thunky | 1.1.0 | MIT | runtime |
-| tldts | 6.1.86 | MIT | runtime |
-| tldts | 7.4.2 | MIT | runtime |
-| tldts-core | 6.1.86 | MIT | runtime |
-| tldts-core | 7.4.2 | MIT | runtime |
-| toidentifier | 1.0.1 | MIT | runtime |
-| tough-cookie | 5.1.2 | BSD-3-Clause | runtime |
-| tough-cookie | 6.0.1 | BSD-3-Clause | runtime |
-| tree-kill | 1.2.2 | MIT | runtime |
-| ts-mixer | 6.0.4 | MIT | runtime |
-| tslib | 1.14.1 | 0BSD | runtime |
-| tslib | 2.8.1 | 0BSD | runtime |
-| tsyringe | 4.10.0 | MIT | runtime |
-| tunnel-agent | 0.6.0 | Apache-2.0 | runtime |
-| tweetnacl | 1.0.3 | Unlicense | runtime |
-| type-is | 1.6.18 | MIT | runtime |
-| undici | 7.27.2 | MIT | runtime |
-| universalify | 2.0.1 | MIT | runtime |
-| unpipe | 1.0.0 | MIT | runtime |
-| unzipper | 0.12.3 | MIT | runtime |
-| util-deprecate | 1.0.2 | MIT | runtime |
-| utils-merge | 1.0.1 | MIT | runtime |
-| vary | 1.1.2 | MIT | runtime |
-| werift | 0.23.0 | MIT | runtime |
-| werift-common | 0.0.3 | MIT | runtime |
-| werift-dtls | 0.5.7 | MIT | runtime |
-| werift-ice | 0.2.2 | MIT | runtime |
-| werift-rtp | 0.8.8 | MIT | runtime |
-| werift-sctp | 0.0.11 | MIT | runtime |
-| which | 1.3.1 | ISC | runtime |
-| which-module | 2.0.1 | ISC | runtime |
-| wrap-ansi | 6.2.0 | MIT | runtime |
-| wrappy | 1.0.2 | ISC | runtime |
-| ws | 8.21.0 | MIT | runtime |
-| y18n | 4.0.3 | ISC | runtime |
-| yargs | 15.4.1 | MIT | runtime |
-| yargs-parser | 18.1.3 | ISC | runtime |
-| zeromq | 6.5.0 | MIT AND MPL-2.0 | runtime |
+| ws | 8.23.4 | MIT | runtime |
 
 </details>
 
 ### Windrose agent (windrose-agent)
 
-68 packages (0 development-only). By licence: MIT 38, BSD-3-Clause 12, ISC 9, Apache-2.0 7, BSD-2-Clause 1, Unlicense 1.
+68 packages (0 development-only). By licence: MIT 35, BSD-3-Clause 12, ISC 9, Apache-2.0 7, not stated in package metadata 3, BSD-2-Clause 1, Unlicense 1.
 
 <details><summary>Package list</summary>
 
@@ -1967,12 +1895,12 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | bcrypt-pbkdf | 1.0.2 | BSD-3-Clause | runtime |
 | bl | 4.1.0 | MIT | runtime |
 | buffer | 5.7.1 | MIT | runtime |
-| buildcheck | 0.0.7 | MIT | optional |
+| buildcheck | 0.0.7 | not stated in package metadata | optional |
 | chownr | 1.1.4 | ISC | runtime |
 | cliui | 8.0.1 | ISC | runtime |
 | color-convert | 2.0.1 | MIT | runtime |
 | color-name | 1.1.4 | MIT | runtime |
-| cpu-features | 0.0.10 | MIT | optional |
+| cpu-features | 0.0.10 | not stated in package metadata | optional |
 | debug | 4.4.3 | MIT | runtime |
 | docker-modem | 5.0.7 | Apache-2.0 | runtime |
 | dockerode | 4.0.12 | Apache-2.0 | runtime |
@@ -1998,7 +1926,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | safe-buffer | 5.2.1 | MIT | runtime |
 | safer-buffer | 2.1.2 | MIT | runtime |
 | split-ca | 1.0.1 | ISC | runtime |
-| ssh2 | 1.17.0 | MIT | runtime |
+| ssh2 | 1.17.0 | not stated in package metadata | runtime |
 | string_decoder | 1.3.0 | MIT | runtime |
 | string-width | 4.2.3 | MIT | runtime |
 | strip-ansi | 6.0.1 | MIT | runtime |
@@ -2018,22 +1946,21 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 
 ### Jellyfin bridge (cf-jellyfin)
 
-131 packages (0 development-only). By licence: MIT 107, Apache-2.0 10, ISC 7, BSD-3-Clause 3, BSD-2-Clause 1, (MIT OR WTFPL) 1, (BSD-2-Clause OR MIT OR Apache-2.0) 1, 0BSD 1.
+129 packages (0 development-only). By licence: MIT 106, Apache-2.0 10, ISC 7, BSD-3-Clause 2, BSD-2-Clause 1, (MIT OR WTFPL) 1, (BSD-2-Clause OR MIT OR Apache-2.0) 1, 0BSD 1.
 
 <details><summary>Package list</summary>
 
 | Package | Version | Licence | Use |
 |---|---|---|---|
-| @discordjs/builders | 1.14.1 | Apache-2.0 | runtime |
+| @discordjs/builders | 1.15.0 | Apache-2.0 | runtime |
 | @discordjs/collection | 1.5.3 | Apache-2.0 | runtime |
 | @discordjs/collection | 2.1.1 | Apache-2.0 | runtime |
 | @discordjs/formatters | 0.6.2 | Apache-2.0 | runtime |
-| @discordjs/rest | 2.6.1 | Apache-2.0 | runtime |
+| @discordjs/rest | 2.6.3 | Apache-2.0 | runtime |
 | @discordjs/util | 1.2.0 | Apache-2.0 | runtime |
 | @discordjs/ws | 1.2.3 | Apache-2.0 | runtime |
 | @sapphire/async-queue | 1.5.5 | MIT | runtime |
 | @sapphire/shapeshift | 4.0.0 | MIT | runtime |
-| @sapphire/snowflake | 3.5.3 | MIT | runtime |
 | @sapphire/snowflake | 3.5.5 | MIT | runtime |
 | @types/node | 25.6.0 | MIT | runtime |
 | @types/ws | 8.18.1 | MIT | runtime |
@@ -2044,7 +1971,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | better-sqlite3 | 11.10.0 | MIT | runtime |
 | bindings | 1.5.0 | MIT | runtime |
 | bl | 4.1.0 | MIT | runtime |
-| body-parser | 1.20.5 | MIT | runtime |
+| body-parser | 1.20.9 | MIT | runtime |
 | buffer | 5.7.1 | MIT | runtime |
 | bytes | 3.1.2 | MIT | runtime |
 | call-bind-apply-helpers | 1.0.2 | MIT | runtime |
@@ -2060,8 +1987,8 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | depd | 2.0.0 | MIT | runtime |
 | destroy | 1.2.0 | MIT | runtime |
 | detect-libc | 2.1.2 | Apache-2.0 | runtime |
-| discord-api-types | 0.38.47 | MIT | runtime |
-| discord.js | 14.26.4 | Apache-2.0 | runtime |
+| discord-api-types | 0.38.60 | MIT | runtime |
+| discord.js | 14.28.1 | Apache-2.0 | runtime |
 | dotenv | 16.6.1 | BSD-2-Clause | runtime |
 | dunder-proto | 1.0.1 | MIT | runtime |
 | ee-first | 1.1.1 | MIT | runtime |
@@ -2069,11 +1996,11 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | end-of-stream | 1.4.5 | MIT | runtime |
 | es-define-property | 1.0.1 | MIT | runtime |
 | es-errors | 1.3.0 | MIT | runtime |
-| es-object-atoms | 1.1.1 | MIT | runtime |
+| es-object-atoms | 1.1.2 | MIT | runtime |
 | escape-html | 1.0.3 | MIT | runtime |
 | etag | 1.8.1 | MIT | runtime |
 | expand-template | 2.0.3 | (MIT OR WTFPL) | runtime |
-| express | 4.22.1 | MIT | runtime |
+| express | 4.22.3 | MIT | runtime |
 | fast-deep-equal | 3.1.3 | MIT | runtime |
 | file-uri-to-path | 1.0.0 | MIT | runtime |
 | finalhandler | 1.3.2 | MIT | runtime |
@@ -2086,7 +2013,7 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | github-from-package | 0.0.0 | MIT | runtime |
 | gopd | 1.2.0 | MIT | runtime |
 | has-symbols | 1.1.0 | MIT | runtime |
-| hasown | 2.0.3 | MIT | runtime |
+| hasown | 2.0.4 | MIT | runtime |
 | http-errors | 2.0.1 | MIT | runtime |
 | iconv-lite | 0.4.24 | MIT | runtime |
 | ieee754 | 1.2.1 | BSD-3-Clause | runtime |
@@ -2111,27 +2038,26 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | napi-build-utils | 2.0.0 | MIT | runtime |
 | negotiator | 0.6.3 | MIT | runtime |
 | node-abi | 3.91.0 | MIT | runtime |
-| object-inspect | 1.13.4 | MIT | runtime |
+| object-inspect | 1.14.0 | MIT | runtime |
 | on-finished | 2.4.1 | MIT | runtime |
 | once | 1.4.0 | ISC | runtime |
 | parseurl | 1.3.3 | MIT | runtime |
 | path-to-regexp | 0.1.13 | MIT | runtime |
 | prebuild-install | 7.1.3 | MIT | runtime |
-| proxy-addr | 2.0.7 | MIT | runtime |
+| proxy-addr | 2.0.8 | MIT | runtime |
 | pump | 3.0.4 | MIT | runtime |
-| qs | 6.14.2 | BSD-3-Clause | runtime |
-| qs | 6.15.1 | BSD-3-Clause | runtime |
+| qs | 6.16.2 | BSD-3-Clause | runtime |
 | range-parser | 1.2.1 | MIT | runtime |
 | raw-body | 2.5.3 | MIT | runtime |
 | rc | 1.2.8 | (BSD-2-Clause OR MIT OR Apache-2.0) | runtime |
 | readable-stream | 3.6.2 | MIT | runtime |
 | safe-buffer | 5.2.1 | MIT | runtime |
 | safer-buffer | 2.1.2 | MIT | runtime |
-| semver | 7.7.4 | ISC | runtime |
+| semver | 7.8.6 | ISC | runtime |
 | send | 0.19.2 | MIT | runtime |
 | serve-static | 1.16.3 | MIT | runtime |
 | setprototypeof | 1.2.0 | ISC | runtime |
-| side-channel | 1.1.0 | MIT | runtime |
+| side-channel | 1.1.1 | MIT | runtime |
 | side-channel-list | 1.0.1 | MIT | runtime |
 | side-channel-map | 1.0.1 | MIT | runtime |
 | side-channel-weakmap | 1.0.2 | MIT | runtime |
@@ -2147,13 +2073,13 @@ The LGPL-3.0 `libvips` binaries come with `sharp` as separate, dynamically loade
 | tslib | 2.8.1 | 0BSD | runtime |
 | tunnel-agent | 0.6.0 | Apache-2.0 | runtime |
 | type-is | 1.6.18 | MIT | runtime |
-| undici | 6.24.1 | MIT | runtime |
+| undici | 6.29.1 | MIT | runtime |
 | undici-types | 7.19.2 | MIT | runtime |
 | unpipe | 1.0.0 | MIT | runtime |
 | util-deprecate | 1.0.2 | MIT | runtime |
 | utils-merge | 1.0.1 | MIT | runtime |
 | vary | 1.1.2 | MIT | runtime |
 | wrappy | 1.0.2 | ISC | runtime |
-| ws | 8.20.0 | MIT | runtime |
+| ws | 8.23.0 | MIT | runtime |
 
 </details>

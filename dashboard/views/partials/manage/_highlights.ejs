@@ -1,0 +1,66 @@
+<%#
+  Where "Highlight Message" puts what staff pick. Included by feature-config.ejs on the Context Menus page, where that menu is switched and
+  limited to roles. The setting is the `highlights` spec, saved through /feature-config/highlights; /moderation highlight changes the same one.
+%>
+<% const hlText = (channels || []).filter((c) => c.type === 0 || c.type === 5 || c.type === undefined); %>
+<section class="cf-section" id="cfk-highlights" aria-labelledby="cfk-hl-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-hl-title">Highlighted messages</h2>
+            <p class="cf-section-desc">Staff right-click a message, choose Apps, then Highlight Message, and the bot puts a copy in this channel.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-hl-channel">Highlights go to</label>
+                <p class="cf-row-desc" id="cfk-hl-desc">Without a channel the menu tells staff that none is chosen.</p>
+            </div>
+            <div class="cf-row-control">
+                <select id="cfk-hl-channel" class="form-select" aria-describedby="cfk-hl-desc" data-no-savebar disabled>
+                    <option value="">No channel</option>
+                    <% hlText.forEach((c) => { %><option value="<%= c.id %>" data-kind="text">#<%= c.name %></option><% }) %>
+                </select>
+            </div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="cfk-hl-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-primary" id="cfk-hl-save" disabled>Save channel</button>
+        </div>
+    </div>
+</section>
+<script>
+(function () {
+    const [channel, status, save] = ['channel', 'status', 'save'].map((n) => document.getElementById(`cfk-hl-${n}`));
+    if (!channel) return;
+    const api = '/api/guilds/<%= guild.id %>/feature-config/highlights';
+    const say = (text, tone) => { status.textContent = text; status.className = `cf-status-line${tone ? ` is-${tone}` : ''}`; };
+    const show = (id) => {
+        const value = String(id || '');
+        if (value && ![...channel.options].some((o) => o.value === value)) {
+            const gone = document.createElement('option');
+            gone.value = value;
+            gone.textContent = 'A channel that is gone';
+            channel.appendChild(gone);
+        }
+        channel.value = value;
+    };
+    const ask = async (options) => {
+        const r = await fetch(api, { credentials: 'same-origin', ...options }).catch(() => null);
+        const d = await r?.json().catch(() => null);
+        if (!r?.ok || !d) throw new Error(d?.error || 'Could not reach the dashboard. Try again.');
+        return d;
+    };
+    ask().then((d) => { show(d.config.highlight_channel_id); channel.disabled = save.disabled = false; }, (e) => say(e.message, 'bad'));
+    save.addEventListener('click', async () => {
+        save.disabled = true;
+        say('Saving', 'busy');
+        try {
+            const d = await ask({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ highlight_channel_id: channel.value }) });
+            show(d.config.highlight_channel_id);
+            say('Saved', 'ok');
+        } catch (e) { say(e.message, 'bad'); }
+        save.disabled = false;
+    });
+})();
+</script>

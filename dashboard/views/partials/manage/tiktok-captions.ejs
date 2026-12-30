@@ -1,0 +1,148 @@
+<%# TikTok page: rules that send videos with certain words in the caption to another channel (GET/POST/PATCH/DELETE
+    /api/guilds/:id/tiktok-captions, core/caption-routes.js). The list is drawn by the script below; the form adds a rule, and changes
+    the one whose Edit button was pressed. Locals: guild, channels, tiktokSubs. %>
+<section class="cf-section" id="cfk-captions" data-guild-id="<%= guild.id %>" aria-labelledby="tt-captions-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="tt-captions-title">Send some videos to another channel</h2>
+            <p class="cf-section-desc">When the caption of a new video has one of your words, it is posted in the channel you choose here instead of the creator's video channel.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <% if (!tiktokSubs.length) { %>
+        <%- include('../kit/_state', { kind: 'empty', title: 'No creators yet', text: 'Add a TikTok creator above first.', id: null, boxed: false, compact: true }) %>
+        <% } else { %>
+        <div id="cfk-captions-list" aria-live="polite"><div class="cf-state cf-state--compact cf-state--loading" role="status"><span class="cf-spinner" aria-hidden="true"></span><p class="cf-state-text">Loading</p></div></div>
+        <form id="cfk-captions-form">
+            <div class="cf-rows-head" id="cfk-captions-head">Add a rule</div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-fields">
+                    <div class="cf-field">
+                        <label for="cfk-captions-creator">Creator</label>
+                        <select id="cfk-captions-creator" class="form-select">
+                            <% tiktokSubs.forEach(sub => { %><option value="<%= sub.subscription_id %>">@<%= sub.username %></option><% }); %>
+                        </select>
+                    </div>
+                    <div class="cf-field">
+                        <label for="cfk-captions-channel">Post in</label>
+                        <select id="cfk-captions-channel" class="form-select">
+                            <option value="">Choose a channel</option>
+                            <% channels.forEach(ch => { %><option value="<%= ch.id %>">#<%= ch.name %></option><% }); %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-field">
+                    <label for="cfk-captions-words">Words in the caption</label>
+                    <textarea id="cfk-captions-words" class="form-control" rows="2" maxlength="4000" placeholder="ellie, puppy, #dogsoftiktok" aria-describedby="cfk-captions-words-desc"></textarea>
+                    <span class="cf-field-hint" id="cfk-captions-words-desc">Separate them with commas. One of them is enough. Whole words count, capital letters do not matter, and hashtags work too.</span>
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" role="status" aria-live="polite" id="cfk-captions-status"></span>
+                <button type="button" class="btn btn-secondary" id="cfk-captions-cancel" hidden>Cancel</button>
+                <button type="submit" class="btn btn-primary" id="cfk-captions-save">Add rule</button>
+            </div>
+        </form>
+        <% } %>
+    </div>
+</section>
+<% if (tiktokSubs.length) { %>
+<script>
+(function () {
+    const root = document.getElementById('cfk-captions'), $ = (id) => document.getElementById('cfk-captions-' + id);
+    const api = `/api/guilds/${root.dataset.guildId}/tiktok-captions`;
+    const channelName = (id) => { const o = [...$('channel').querySelectorAll('option')].find((x) => x.value === id); return o ? o.textContent : 'a deleted channel'; };
+    let routes = [], editing = null;
+
+    async function req(method, tail, body) {
+        const res = await fetch(api + tail, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        return data;
+    }
+    const say = (text, cls) => { $('status').textContent = text; $('status').className = `cf-status-line ${cls || ''}`; };
+    function node(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
+
+    function draw() {
+        const list = $('list');
+        list.replaceChildren();
+        if (!routes.length) {
+            const none = node('div', 'cf-state cf-state--compact');
+            none.append(node('p', 'cf-state-text', 'No rules yet: every video goes to its creator\'s channel.'));
+            list.append(none);
+        }
+        for (const r of routes) {
+            const row = node('div', 'cf-list-item cf-list-item--multi'), main = node('div', 'cf-list-main'), actions = node('div', 'cf-list-actions'), who = r.creator ? `@${r.creator}` : 'A creator you no longer follow';
+            main.append(node('div', 'cf-list-title', `${who} to ${channelName(r.channelId)}`), node('p', 'cf-list-body', r.words.join(', ')));
+            for (const [act, label, cls] of [['edit', 'Edit', 'btn-secondary'], ['remove', 'Remove', 'btn-danger']]) {
+                if (act === 'edit' && !r.creator) continue;
+                const b = node('button', `btn btn-sm ${cls}`, label);
+                b.type = 'button';
+                b.dataset.act = act;
+                b.dataset.id = r.id;
+                b.setAttribute('aria-label', `${label} the rule for ${who}: ${r.words.slice(0, 3).join(', ')}`);
+                actions.append(b);
+            }
+            row.append(main, actions);
+            list.append(row);
+        }
+    }
+    function open(route) {
+        editing = route;
+        $('head').textContent = route ? `Change the rule for @${route.creator}` : 'Add a rule';
+        $('save').textContent = route ? 'Save' : 'Add rule';
+        $('cancel').hidden = !route;
+        $('words').value = route ? route.words.join(', ') : '';
+        if (route) $('creator').value = String(route.creatorId);
+        $('channel').value = route ? route.channelId : '';
+    }
+    async function load() {
+        try {
+            routes = (await req('GET', '')).routes;
+            draw();
+        } catch (err) {
+            $('list').replaceChildren(node('p', 'cf-status-line is-bad', err.message));
+        }
+    }
+
+    $('list').addEventListener('click', async (e) => {
+        const b = e.target.closest('button[data-act]');
+        if (!b) return;
+        const route = routes.find((r) => String(r.id) === b.dataset.id);
+        if (!route) return;
+        say('');
+        if (b.dataset.act === 'edit') { open(route); $('words').focus(); return; }
+        if (!await CFDialog.ask('Remove this rule?', 'Remove the rule', 'These videos go to the creator\'s channel again.')) return;
+        b.disabled = true;
+        try {
+            await req('DELETE', `/${route.id}`);
+            if (editing && editing.id === route.id) open(null);
+            say('Removed.', 'is-ok');
+            await load();
+        } catch (err) {
+            b.disabled = false;
+            say(err.message, 'is-bad');
+        }
+    });
+    $('cancel').addEventListener('click', () => { open(null); say(''); });
+    $('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!$('words').value.trim()) { say('Write at least one word or #hashtag.', 'is-bad'); $('words').focus(); return; }
+        if (!$('channel').value) { say('Choose a channel.', 'is-bad'); $('channel').focus(); return; }
+        $('save').disabled = true;
+        say('Saving', 'is-busy');
+        try {
+            await req(editing ? 'PATCH' : 'POST', editing ? `/${editing.id}` : '', { creatorId: $('creator').value, words: $('words').value, channelId: $('channel').value });
+            open(null);
+            say('Saved. It counts from the next video on.', 'is-ok');
+            await load();
+        } catch (err) {
+            say(err.message, 'is-bad');
+        } finally {
+            $('save').disabled = false;
+        }
+    });
+    load();
+})();
+</script>
+<% } %>

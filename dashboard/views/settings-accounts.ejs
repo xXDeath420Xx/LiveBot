@@ -1,0 +1,88 @@
+<%#
+  GET /settings/accounts (dashboard/routes/linked-accounts.js). Locals: accounts and channels of core/linked-accounts.js. Each
+  account is drawn linked and not linked, one of them hidden, so js/linked-accounts.js only swaps them after Unlink.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Linked accounts · CertiFried', description: 'The accounts you have linked to your Discord account.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <style>
+        .la-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2); }
+        .la-as { margin: 2px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text); overflow-wrap: anywhere; }
+        .la-as .cf-muted { color: var(--cf-text-3); }
+        .la-note { margin: 2px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+        .la-note.is-bad { color: var(--cf-warning-ink); }
+        .cf-rows .la-do { display: flex; flex-flow: row wrap; justify-content: flex-end; align-items: center; gap: var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+        .la-status { min-height: 1.5em; margin: var(--cf-2) 0 0; }
+        @media (max-width: 640px) { .cf-rows .la-do { justify-content: flex-start; } }
+    </style>
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page">
+<%
+  const _me = user.global_name || user.globalName || user.username;
+%>
+<div class="cf-page-head">
+    <div>
+        <h1 class="cf-page-title">Linked accounts</h1>
+        <p class="cf-page-sub">The accounts you have linked to your Discord account, <%= _me %>. Nobody else sees this page.</p>
+    </div>
+</div>
+
+<section class="cf-section" aria-labelledby="la-title">
+    <header class="cf-section-head"><div>
+        <h2 class="cf-section-title" id="la-title">Your accounts</h2>
+        <p class="cf-section-desc">Commands are typed in Discord, in any server with the bot.</p>
+    </div></header>
+    <div class="cf-rows" id="la-list">
+        <% accounts.forEach((a) => { const l = a.linked, since = l && l.since; %>
+        <div class="cf-row" data-account="<%= a.key %>" data-name="<%= a.name %>"<% if (a.unlinkAt) { %> data-method="<%= a.unlinkAt.method %>" data-url="<%= a.unlinkAt.url %>"<% } %>>
+            <div class="cf-row-text">
+                <h3 class="cf-row-label la-name"><%= a.name %> <% if (l) { %><span class="cf-pill<%= l.guess ? '' : ' is-ok' %>" data-when="linked"><%= l.guess ? 'Matched by name' : 'Linked' %></span><% } %></h3>
+                <% if (l) { %><p class="la-as" data-when="linked"><% if (l.href) { %><a href="<%= l.href %>" target="_blank" rel="noopener"><%= l.as || 'Your profile' %></a><% } else if (l.as) { %><%= l.as %><% } %><% if (since) { %><span class="cf-muted"><%= l.href || l.as ? ', since ' : 'Since ' %><%- cfTime(since, { day: true }) %></span><% } %></p>
+                <% if (l.note) { %><p class="la-note<%= l.bad ? ' is-bad' : '' %>" data-when="linked"><%= l.note %></p><% } %><% } %>
+                <% if (a.failed) { %><p class="la-note is-bad">This one could not be looked up just now. Reload the page in a minute.</p><% } %>
+                <p class="cf-row-desc"><%= a.use %></p>
+            </div>
+            <div class="cf-row-control la-do">
+                <% if (l) { %>
+                <% if (a.page && l.again) { %><a class="btn btn-secondary btn-sm" data-when="linked" href="<%= a.page %>"><%= l.again %><span class="visually-hidden"> (<%= a.name %>)</span></a><% } %>
+                <% if (a.canUnlink) { %><button type="button" class="btn btn-secondary btn-sm" data-when="linked" data-unlink data-stops="<%= a.stops %>">Unlink<span class="visually-hidden"> <%= a.name %></span></button>
+                <% } else if (a.unlinkBy) { %><span data-when="linked"><% a.unlinkBy.split('`').forEach((t, i) => { if (i % 2) { %><code><%= t %></code><% } else { %><%= t %><% } }) %></span><% } %>
+                <% } %>
+                <span data-when="none"<% if (l) { %> hidden<% } %>><% if (a.page) { %><a class="btn btn-primary btn-sm" href="<%= a.page %>">Link<span class="visually-hidden"> <%= a.name %></span></a><% } else { %>Link it with <code><%= a.command %></code><% } %></span>
+            </div>
+        </div>
+        <% }) %>
+    </div>
+    <p class="cf-status-line la-status" id="la-status" role="status" aria-live="polite"></p>
+</section>
+
+<% if (channels.length) { %>
+<section class="cf-section" aria-labelledby="la-ch-title">
+    <header class="cf-section-head"><div>
+        <h2 class="cf-section-title" id="la-ch-title">Your channels</h2>
+        <p class="cf-section-desc">Channels your stream bot and Restream use. You add and remove them there.</p>
+    </div></header>
+    <div class="cf-rows">
+        <% channels.forEach((c) => { %>
+        <div class="cf-row">
+            <div class="cf-row-text"><span class="cf-row-label"><%= c.platform %>: <%= c.name %></span><p class="cf-row-desc"><%= c.where %></p></div>
+            <div class="cf-row-control la-do"><a class="btn btn-secondary btn-sm" href="<%= c.manage %>">Manage<span class="visually-hidden"> <%= c.platform %> for <%= c.where %></span></a></div>
+        </div>
+        <% }) %>
+    </div>
+</section>
+<% } %>
+
+<aside class="cf-notice" role="note"><p class="cf-notice-body">You sign in with Discord itself, so it is not in the list. <a href="/settings/sign-ins">Your sign-ins</a> shows every browser that is signed in. <a href="/privacy/me">Your data</a> has everything else we keep about you, to download or delete.</p></aside>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/linked-accounts.js" defer></script>
+</body>
+</html>

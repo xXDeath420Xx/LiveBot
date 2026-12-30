@@ -87,3 +87,9 @@
 #sbm-w-pick { margin-top: var(--cf-2); width: 100%; }
 #sbm-w-pick[hidden] { display: none; }
 @media (max-width: 640px) { .sbm-tier-row { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); } .sbm-tier-row select { grid-column: 1 / -1; } }
+
+/* Game watcher: the pictures a moment was learned from. */
+.sbw-pics { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: var(--cf-3); }
+.sbw-pics > li { display: flex; flex-direction: column; gap: var(--cf-2); }
+.sbw-pics img { display: block; width: 100%; height: auto; min-height: 4rem; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-sm, 6px); background: var(--cf-surface-3); }
+.sbw-pics > .sbw-pics-more { justify-content: center; }

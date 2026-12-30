@@ -18,6 +18,8 @@
  * is refused, even when its link is valid.
  */
 import logger from '../utils/logger.js';
+import { FEATURE_SPECS } from './feature-config-spec.js';
+import { guildChannel } from '../utils/guild-channel.js';
 import { PAGES } from './manage-nav.js';
 
 /* ----------------------------------------------------------------------------------------------- Discord limits */
@@ -236,7 +238,8 @@ export function validateEdit(input, { attachmentNames = [], keepsOtherContent = 
  *   kind 'live'      read-only
  *   kind 'advisory'  editable, with a note (the saved copy on another page would overwrite the change)
  *
- * table.col is read for rows of THIS server only (guildCol). `page` is a /manage page key (core/manage-nav.js) or null.
+ * table.col is read for rows of THIS server only (guildCol), and for those that match `where` (fixed SQL) when there is one: such
+ * a source is the more exact of two on the same table. `page` is a /manage page key (core/manage-nav.js) or null.
  */
 const src = (key, label, how, page, table, col, extra = {}) => Object.freeze({ key, label, how, page, table, col, guildCol: 'guild_id', kind: 'live', ...extra });
 
@@ -261,10 +264,10 @@ export const LIVE_SOURCES = Object.freeze([
     src('holiday', 'Holiday countdown', 'The bot rewrites it every day.', 'holidays', 'holiday_countdown_pins', 'message_id'),
     src('fourtwenty', '4:20 panel', 'The bot refreshes it.', 'holidays', 'fourtwenty_panels', 'message_id'),
     src('steam-panel', 'Steam library panel', 'The bot updates it as the library changes.', 'steam-library', 'steam_library_config', 'panel_message_id'),
+    src('event-card', 'Event card', 'The bot updates its sign-ups.', 'event-reminders', 'steam_game_nights', 'message_id', { where: 'title IS NOT NULL' }),
     src('steam-night', 'Game night', 'The bot updates its sign-ups.', 'steam-library', 'steam_game_nights', 'message_id'),
     src('music-panel', 'Music player panel', 'The bot rewrites it as tracks change.', 'music', 'music_panels', 'message_id'),
     src('theater-panel', 'Cinema panel', 'The bot updates it during a watch session.', null, 'theater_panels', 'message_id'),
-    src('cinema-panel', 'Cinema panel', 'The bot updates it during a watch session.', null, 'cinema_state', 'panel_message_id'),
     src('community-goal', 'Community goal', 'The bot updates its progress.', null, 'community_goals', 'message_id'),
     src('todo', 'To-do list', 'The bot rewrites it when items change.', 'todo', 'todo_lists', 'message_id'),
     src('form-panel', 'Form panel', 'The bot builds it from the form\'s settings.', 'forms', 'form_panels', 'message_id'),
@@ -293,7 +296,6 @@ export const LIVE_SOURCES = Object.freeze([
     src('cat-spawn', 'Cat spawn', 'The bot updates it when it is caught.', null, 'catbot_channels', 'cat_message_id'),
     src('pvp-board', 'RPG battle board', 'The bot rewrites it every turn.', 'rpg', 'dnd_pvp_matches', 'board_message_id'),
     src('lfg', 'Looking-for-group post', 'The bot updates it as people join.', null, 'lfg_posts', 'message_id'),
-    src('sprite-tracker', 'Sprite tracker post', 'The bot updates it as the tracker data changes.', null, 'epic_sprite_discord_embeds', 'message_id'),
     // posted from a page that keeps its own copy: editable, with a note
     src('custom-embed', 'Custom embed', 'It is the posted copy of a saved embed. Change it on Custom embeds too, or the next "Update Discord message" there puts the saved version back.', 'custom-embeds', 'custom_embeds', 'message_id', { kind: 'advisory' }),
     src('announcement-post', 'Announcement', 'It was posted from the Announce page, which can edit it again from its own copy and would replace changes made here.', 'announce', 'announcement_posts', 'message_id', { kind: 'advisory' }),
@@ -303,7 +305,7 @@ export const LIVE_SOURCES = Object.freeze([
 export const LIVE_SOURCE_PAGES = [...new Set(LIVE_SOURCES.map(s => s.page).filter(Boolean))];
 
 /** The title the manage navigation gives a page ("Custom embeds"), for the link text. */
-export const pageTitleFor = (page) => PAGES.find(p => p.page === page)?.title || null;
+export const pageTitleFor = (page) => PAGES.find(p => p.page === page)?.title || FEATURE_SPECS[page]?.label || null;
 
 let _query = null;
 async function defaultQuery(sql, params) {
@@ -329,12 +331,12 @@ export async function classifyMessages(guildId, messageIds, { query = defaultQue
     if (!ids.length) return found;
     await Promise.all(sources.map(async (s) => {
         try {
-            const rows = await query(`SELECT \`${s.col}\` AS mid FROM \`${s.table}\` WHERE \`${s.guildCol}\` = ? AND \`${s.col}\` IN (?)`, [String(guildId), ids]);
+            const rows = await query(`SELECT \`${s.col}\` AS mid FROM \`${s.table}\` WHERE \`${s.guildCol}\` = ? AND \`${s.col}\` IN (?)${s.where ? ` AND ${s.where}` : ''}`, [String(guildId), ids]);
             for (const r of rows || []) {
                 const id = String(r.mid);
                 // a message in two tables: a live one wins over an advisory one
                 const had = found.get(id);
-                if (!had || (had.kind === 'advisory' && s.kind === 'live')) {
+                if (!had || s.where || (had.kind === 'advisory' && s.kind === 'live')) {
                     found.set(id, { key: s.key, label: s.label, how: s.how, page: s.page, pageTitle: pageTitleFor(s.page), kind: s.kind });
                 }
             }
@@ -519,15 +521,6 @@ export function createEditLimiter({ max = 20, windowMs = 60_000, gapMs = 2000, n
 
 const fail = (status, error, extra = {}) => ({ ok: false, status, error, ...extra });
 
-/** The channel when it belongs to this server: guild channels first, then threads (guild.channels does not hold those). */
-async function findChannel(guild, channelId) {
-    let ch = guild.channels?.cache?.get?.(channelId) || null;
-    if (!ch) ch = await guild.client.channels.fetch(channelId).catch(() => null);
-    if (!ch) return null;
-    if (String(ch.guildId ?? ch.guild?.id) !== String(guild.id)) return null;
-    return ch;
-}
-
 /**
  * Fetch a message of this server and make sure it is the server's own bot's.
  * @returns {Promise<{ ok: true, message, channel, botId } | { ok: false, status, error }>}
@@ -537,7 +530,7 @@ export async function loadMessage({ guild, channelId, messageId, requireOwn = tr
     const client = guild?.client;
     const botId = client?.user?.id;
     if (!client || !botId) return fail(503, 'The bot cannot be reached right now. Try again in a moment.');
-    const channel = await findChannel(guild, channelId);
+    const channel = await guildChannel(guild, channelId);
     if (!channel) return fail(404, 'That channel is not in this server, or the bot cannot see it.');
     if (typeof channel.isTextBased === 'function' && !channel.isTextBased()) return fail(400, 'That channel does not hold messages.');
     let message;
@@ -564,7 +557,7 @@ export async function listChannelMessages({ guild, channelId, before = null, cla
     const client = guild?.client;
     const botId = client?.user?.id;
     if (!botId) return fail(503, 'The bot cannot be reached right now. Try again in a moment.');
-    const channel = await findChannel(guild, channelId);
+    const channel = await guildChannel(guild, channelId);
     if (!channel) return fail(404, 'That channel is not in this server, or the bot cannot see it.');
     if (typeof channel.isTextBased === 'function' && !channel.isTextBased()) return fail(400, 'That channel does not hold messages.');
     let batch;

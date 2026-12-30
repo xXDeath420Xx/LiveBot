@@ -126,6 +126,13 @@ export async function syncStaffContactPanel(guild, { previousChannelId = null } 
     }
 }
 
+/** The page's notice while a panel channel is chosen but no panel was ever posted there (a choice from before the bot could post it); else null. */
+export async function notPostedNotice(guildId) {
+    const [[row]] = await pool.execute('SELECT contact_channel_id, contact_message_id FROM staff_contact_config WHERE guild_id = ?', [guildId]);
+    if (!row?.contact_channel_id || row.contact_message_id) return null;
+    return { kind: 'warn', title: 'Not posted yet.', text: 'A channel is chosen, but the contact panel was never posted in it, so members cannot see it. Press Save to post it.' };
+}
+
 /** One or two sentences for the dashboard after a save ('' when nothing happened). */
 export function describePanelSync(result) {
     if (!result) return '';
@@ -141,4 +148,4 @@ export function describePanelSync(result) {
     return text ? ` ${text}` : '';
 }
 
-export default { syncStaffContactPanel, buildStaffContactPanel, isStaffContactPanel, describePanelSync, PANEL_BUTTON_IDS };
+export default { syncStaffContactPanel, buildStaffContactPanel, isStaffContactPanel, notPostedNotice, describePanelSync, PANEL_BUTTON_IDS };

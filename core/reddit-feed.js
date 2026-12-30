@@ -24,6 +24,45 @@ export function redditPostPasses(feed, post) {
     return true;
 }
 
+/** The message for one post; also what the feeds page shows (core/post-previews/feeds.js). */
+export function redditMessage(feed, post) {
+  const embed = new EmbedBuilder()
+    .setColor('#FF4500')
+    .setTitle(post.title.substring(0, 256))
+    .setURL(post.permalink)
+    .setDescription(post.selftext ? post.selftext.substring(0, 400) : 'No text content.')
+    .setAuthor({
+      name: `New post in r/${feed.subreddit}`,
+      iconURL: 'https://www.redditinc.com/assets/images/site/reddit-logo.png'
+    })
+    .addFields({ name: 'Author', value: `u/${post.author}`, inline: true })
+    .setTimestamp(post.createdAt || new Date());
+
+  // The Atom feed carries no score, so only show the field when we actually
+  // have one (i.e. when Reddit OAuth credentials are configured).
+  if (post.score !== null) {
+    embed.addFields({ name: 'Upvotes', value: post.score.toString(), inline: true });
+  }
+
+  if (post.thumbnail) {
+    embed.setThumbnail(post.thumbnail);
+  }
+
+  // custom_message / ping_role_id empty: no content, exactly as before.
+  const { content, allowedMentions } = buildFeedContent({
+    template: feed.custom_message,
+    pingRoleId: feed.ping_role_id,
+    vars: {
+      subreddit: `r/${feed.subreddit}`,
+      title: post.title,
+      author: `u/${post.author}`,
+      flair: post.flair || '',
+      url: post.permalink,
+    },
+  });
+  return { content, allowedMentions, embeds: [embed] };
+}
+
 /**
  * Check all Reddit feeds and post new content
  */
@@ -81,41 +120,7 @@ async function processFeed(feed, client) {
         // Filtered-out posts are skipped but still move the cursor (latestPostId), so they are
         // never reconsidered.
         if (!redditPostPasses(feed, post)) continue;
-        const embed = new EmbedBuilder()
-          .setColor('#FF4500')
-          .setTitle(post.title.substring(0, 256))
-          .setURL(post.permalink)
-          .setDescription(post.selftext ? post.selftext.substring(0, 400) : 'No text content.')
-          .setAuthor({
-            name: `New post in r/${feed.subreddit}`,
-            iconURL: 'https://www.redditinc.com/assets/images/site/reddit-logo.png'
-          })
-          .addFields({ name: 'Author', value: `u/${post.author}`, inline: true })
-          .setTimestamp(post.createdAt || new Date());
-
-        // The Atom feed carries no score, so only show the field when we actually
-        // have one (i.e. when Reddit OAuth credentials are configured).
-        if (post.score !== null) {
-          embed.addFields({ name: 'Upvotes', value: post.score.toString(), inline: true });
-        }
-
-        if (post.thumbnail) {
-          embed.setThumbnail(post.thumbnail);
-        }
-
-        // custom_message / ping_role_id empty: no content, exactly as before.
-        const { content, allowedMentions } = buildFeedContent({
-          template: feed.custom_message,
-          pingRoleId: feed.ping_role_id,
-          vars: {
-            subreddit: `r/${feed.subreddit}`,
-            title: post.title,
-            author: `u/${post.author}`,
-            flair: post.flair || '',
-            url: post.permalink,
-          },
-        });
-        await channel.send({ content, allowedMentions, embeds: [embed] });
+        await channel.send(redditMessage(feed, post));
       }
 
       await pool.execute(

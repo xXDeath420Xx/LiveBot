@@ -1,10 +1,11 @@
 /*
  * Wave A: the auto shoutout list. Channels the streamer lists get a shoutout the first time they chat in a stream and/or when
- * they raid, once per stream each. On Twitch it can also send the native shoutout (POST /helix/chat/shoutouts,
+ * they raid, once per stream each; nothing in an offline chat. On Twitch it can also send the native shoutout (POST /helix/chat/shoutouts,
  * moderator:manage:shoutouts, already granted), which Twitch allows once every 2 minutes per channel and once an hour per target:
  * the queue below keeps 2 minutes between native shoutouts and sends the chat line straight away. Kick gets the chat line.
  *
- *   createAutoShoutouts({ store, io, helix, logger, now, gapMs }) → { onPublish(pid, ev), drain(), state(pid) }
+ *   createAutoShoutouts({ store, io, helix, isLive, logger, now, gapMs }) → { onPublish(pid, ev), drain(), state(pid) }
+ *     isLive(pid, platform, channelId) → true, false, or null when it cannot be told: then a first chat line waits, a raid does not.
  *     onPublish takes every published event (feed.publish wrapper): chat (first line this stream), raid, stream.online / offline
  *     (a new stream starts a fresh "once per stream" list).
  *   shoutoutText(template, entry, platform)  {name} and {url} filled
@@ -17,7 +18,7 @@ export function shoutoutText(template, entry, platform) {
     return String(entry.message || template || 'Go give {name} a follow: {url}').replace(/\{name\}/gi, entry.name || entry.login).replace(/\{url\}/gi, url).slice(0, 500);
 }
 
-export function createAutoShoutouts({ store, io, helix, logger = null, now = () => Date.now(), gapMs = NATIVE_GAP_MS, settingsTtlMs = 60_000 }) {
+export function createAutoShoutouts({ store, io, helix, isLive, logger = null, now = () => Date.now(), gapMs = NATIVE_GAP_MS, settingsTtlMs = 60_000 }) {
     const done = new Map();       // 'pid:platform:channelId' -> Set of logins already shouted out this stream
     const queue = [];             // native Twitch shoutouts waiting: { pid, login }
     const lastNative = new Map(); // pid -> ms
@@ -64,7 +65,10 @@ export function createAutoShoutouts({ store, io, helix, logger = null, now = () 
         const login = String(ev.user?.login || '').toLowerCase();
         const entry = cfg.list.find((x) => x.login === login && (x.platform || 'twitch') === ev.platform);
         if (!entry) return null;
-        const seen = done.get(key) || new Set();
+        if (done.get(key)?.has(login)) return null;
+        const live = await isLive(pid, ev.platform, String(ev.channelId)).catch(() => null);
+        if (ev.type === 'chat' ? live !== true : live === false) return null;
+        const seen = done.get(key) || new Set();   // read after the wait: their next line may have been quicker
         if (seen.has(login)) return null;
         seen.add(login);
         done.set(key, seen);

@@ -338,7 +338,7 @@ test('dry run sends nothing; webhook and Discord steps reach io; failures do not
     assert.equal(real.status, 'partial');
     const body = JSON.parse(io.hooks[0].body);
     assert.equal(body.event.type, 'tip'); assert.equal(body.automation.name, 'All'); assert.equal('raw' in body.event, false);
-    assert.deepEqual(io.dispatched[0].params, { title: 'Juniper', message: 'Coffee is on me', durationMs: 5000, style: 'default' });
+    assert.deepEqual(io.dispatched[0].params, { title: 'Juniper', message: 'Coffee is on me', durationMs: 5000 }, 'the old Style box did nothing and is not sent any more');
     await store.deleteAutomation(profile.id, a.id);
 });
 
@@ -383,7 +383,7 @@ test('save-time validation of conditions, triggers and actions', () => {
     assert.equal(validateConditions([{ type: 'role', roles: [] }]).ok, false);
     assert.deepEqual(validateConditions([{ type: 'cooldown', scope: 'user', seconds: '30' }]).value, [{ type: 'cooldown', scope: 'user', seconds: 30 }]);
     assert.equal(validateConditions([{ type: 'metadata', path: 'a;drop', value: 'x' }]).ok, false);
-    assert.equal(validateConditions(new Array(11).fill({ type: 'cooldown', seconds: 1 })).ok, false, 'at most 10');
+    assert.equal(validateConditions(new Array(26).fill({ type: 'cooldown', seconds: 1 })).ok, false, 'at most 25');
     assert.equal(validateTrigger('nope').ok, false);
     assert.deepEqual(validateTrigger('follow', { platforms: ['kick', 'studio'] }).value, { platforms: ['kick'] });
     assert.deepEqual(validateTrigger('follow', { platforms: ['youtube'] }).value, { platforms: ['youtube'] }, 'YouTube subscribers are follows (2026-11-20)');
@@ -402,7 +402,7 @@ test('save-time validation of conditions, triggers and actions', () => {
     const deep = (n) => (n === 0 ? [{ type: 'delay', seconds: 1 }] : [{ type: 'random', branches: [{ actions: deep(n - 1) }, { actions: [{ type: 'delay', seconds: 1 }] }] }]);
     assert.equal(validateActions(deep(3), ctx).ok, true);
     assert.equal(validateActions(deep(4), ctx).ok, false, 'nesting limit');
-    assert.equal(validateActions(new Array(26).fill({ type: 'delay', seconds: 1 }), ctx).ok, false, 'step limit');
+    assert.equal(validateActions(new Array(101).fill({ type: 'delay', seconds: 1 }), ctx).ok, false, 'step limit');
     assert.equal(countSteps(deep(2)), 5);
     const v = validateActions([{ type: 'obs.scene', scene: 'BRB' }, { type: 'sound.play', sound: 'airhorn.mp3', volume: 300, queueSeconds: 99999 }], ctx);
     assert.equal(v.ok, true); assert.equal(v.value[1].volume, 100); assert.equal(v.value[1].queueSeconds, 3600);

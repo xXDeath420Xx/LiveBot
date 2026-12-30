@@ -4,12 +4,14 @@ import logger from '../../utils/logger.js';
 import { getSelfPromoConfig, invalidateSelfPromoConfig } from '../../core/self-promo-handler.js';
 import { invalidateConfig as invalidateCommunityConfig } from '../../core/community-support-manager.js';
 import { invalidateAutoTrackConfig, scanGuildForActiveStreamers } from '../../events/presenceUpdate.js';
-import { autoTrackOptionUpdates, describeAutoTrackOptions } from '../../core/auto-track-rules.js';
+import { TELL_ME_LABEL, setTellMeSwitch, tellMeSwitch } from '../../core/go-live-pings.js';
+import { autoTrackOptionUpdates, describeAutoTrackOptions, optionRow } from '../../core/auto-track-rules.js';
+import { refuseAutoTrack } from '../../core/given-roles.js';
 import { STYLES, STYLE_LABELS, DEFAULT_STYLE, setStyle, clearStyle, listStyles, resolveStyle } from '../../core/stream-render-style.js';
-import {
-    getConfig as getTempAccessConfig, invalidateConfig as invalidateTempAccessConfig,
-    trackInvite, untrackInvite, getTrackedInvites, pardon as pardonTempAccess,
-} from '../../core/temp-access-manager.js';
+import { pardon as pardonTempAccess } from '../../core/temp-access-manager.js';
+import { OPEN_LINKS, createGuestLink, rolesInTheWay, saveTrialSettings, stopGuestLink, trialOverview, trialSettings } from '../../core/guest-trials.js';
+import { actorIn } from '../../core/staff-rights.js';
+import { themeColor } from '../../core/guild-theme.js';
 import {
     handleVerification as handleVerificationCommand, handleAutoPrune as handleAutoPruneCommand,
 } from './systems-verify-handler.js';
@@ -229,6 +231,13 @@ export default {
                                     { name: 'Kick', value: 'kick' },
                                     { name: 'YouTube', value: 'youtube' }
                                 ))
+                )
+                .addSubcommand(sub =>
+                    sub
+                        .setName('tell-me')
+                        .setDescription('Button under go-live posts: members choose to be mentioned next time')
+                        .addBooleanOption(opt =>
+                            opt.setName('on').setDescription('Show the button "Tell me next time"').setRequired(true))
                 )
                 .addSubcommand(sub =>
                     sub.setName('status').setDescription('Show every live-style setting in this server')
@@ -457,8 +466,19 @@ export default {
                 embed.addFields({ name: `Streamer overrides (${streamerRows.length})`, value: names.join('\n').slice(0, 1024) });
             }
 
+            const tellMe = await tellMeSwitch(guildId);
+            if (tellMe !== null) embed.addFields({ name: `Button "${TELL_ME_LABEL}"`, value: tellMe ? 'On' : 'Off' });
+
             if (!rows.length) embed.setFooter({ text: 'Nothing overridden — every announcement uses the platform preview.' });
             return interaction.editReply({ embeds: [embed] });
+        }
+
+        if (subcommand === 'tell-me') {
+            const on = interaction.options.getBoolean('on');
+            await setTellMeSwitch(guildId, on);
+            return interaction.editReply(on
+                ? `Go-live posts get the button **${TELL_ME_LABEL}**. A member who presses it is mentioned in the server when that streamer goes live again; pressing it again stops that.`
+                : `The button **${TELL_ME_LABEL}** is off, and nobody is mentioned because of it. What members chose is kept in case you switch it on again.`);
         }
 
         const style = interaction.options.getString('style');
@@ -807,7 +827,12 @@ export default {
             track_youtube: interaction.options.getBoolean('youtube') ?? undefined,
             track_kick: interaction.options.getBoolean('kick') ?? undefined,
         });
-        const optNames = opts.columns.map(c => c.replace(' = ?', ''));
+        const optNames = Object.keys(optionRow(opts));
+
+        // The live role of a rule is chosen on the dashboard; switching the rule on again, or finding more members with it, gives it anew.
+        const [[was]] = await pool.execute('SELECT * FROM guild_streamer_auto_track WHERE guild_id = ? AND role_id <=> ? LIMIT 1', [guildId, roleId]);
+        const no = await refuseAutoTrack({ guild: interaction.guild, guildId, userId: interaction.user.id }, was || null, { ...optionRow(opts), role_id: roleId, enabled: 1 });
+        if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
 
         // Application-layer enforcement: only one NULL-role row per guild
         if (!roleId) {
@@ -947,90 +972,42 @@ export default {
 
     async tempAccessSetup(interaction) {
         await interaction.deferReply({ ephemeral: true });
-        const guild = interaction.guild;
-        const tempRole = interaction.options.getRole('temp_role');
-        const accessRole = interaction.options.getRole('access_role');
-        const hours = interaction.options.getInteger('hours');
-        const logChannel = interaction.options.getChannel('log_channel');
-        const dmOnKick = interaction.options.getBoolean('dm_on_kick');
-        const keepRole = interaction.options.getBoolean('keep_role_on_pass');
+        const { guild, options } = interaction;
+        const accessRole = options.getRole('access_role');
+        const out = await saveTrialSettings(guild, await actorIn(guild, interaction.user.id, { member: interaction.member }), {
+            enabled: true, guestRoleId: options.getRole('temp_role').id, accessRoleIds: accessRole ? [accessRole.id] : undefined,
+            hours: options.getInteger('hours') ?? undefined, logChannelId: options.getChannel('log_channel')?.id,
+            tellThem: options.getBoolean('dm_on_kick') ?? undefined, keepRole: options.getBoolean('keep_role_on_pass') ?? undefined,
+        });
+        if (!out.ok) return interaction.editReply({ content: out.text, allowedMentions: { parse: [] } });
 
-        if (tempRole.managed) {
-            return interaction.editReply({
-                content: `${tempRole} is managed by an integration, so the bot cannot assign or remove it. Make a plain role for guests instead.`,
-            });
-        }
-        if (accessRole?.managed) {
-            return interaction.editReply({
-                content: `${accessRole} is managed by an integration and cannot be granted by the bot.`,
-            });
-        }
-
-        // Both roles have to sit below the bot's highest role or every grant and
-        // every removal silently 403s at runtime. Better to refuse now.
-        const me = await guild.members.fetchMe();
-        const tooHigh = [tempRole, accessRole].filter(r => r && me.roles.highest.comparePositionTo(r) <= 0);
-        if (tooHigh.length) {
-            return interaction.editReply({
-                content: `The bot's highest role sits below ${tooHigh.map(r => `${r}`).join(' and ')}, so it can't assign ${tooHigh.length > 1 ? 'them' : 'it'}. Move the bot's role above ${tooHigh.length > 1 ? 'those roles' : 'that role'} and run this again.`,
-            });
-        }
-
-        const existing = await getTempAccessConfig(guild.id);
-        const accessIds = accessRole ? [accessRole.id] : (existing?.accessRoleIds ?? []);
-
-        await pool.execute(`
-            INSERT INTO temp_access_config
-                (guild_id, enabled, temp_role_id, access_role_ids, trial_hours, dm_on_kick, keep_role_on_pass, log_channel_id, created_by)
-            VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-                enabled = 1,
-                temp_role_id      = VALUES(temp_role_id),
-                access_role_ids   = VALUES(access_role_ids),
-                trial_hours       = VALUES(trial_hours),
-                dm_on_kick        = VALUES(dm_on_kick),
-                keep_role_on_pass = VALUES(keep_role_on_pass),
-                log_channel_id    = VALUES(log_channel_id)
-        `, [
-            guild.id,
-            tempRole.id,
-            JSON.stringify(accessIds),
-            hours ?? existing?.trial_hours ?? 24,
-            (dmOnKick ?? existing?.dm_on_kick ?? 1) ? 1 : 0,
-            (keepRole ?? existing?.keep_role_on_pass ?? 0) ? 1 : 0,
-            logChannel?.id ?? existing?.log_channel_id ?? null,
-            interaction.user.id,
-        ]);
-        invalidateTempAccessConfig(guild.id);
-
-        const cfg = await getTempAccessConfig(guild.id);
+        const s = out.settings;
         const embed = new EmbedBuilder()
-            .setColor('#FB923C')
+            .setColor(themeColor(guild.id, 'success'))
             .setTitle('Temporary Access Configured')
             .addFields(
-                { name: 'Guest role', value: `<@&${cfg.temp_role_id}>`, inline: true },
-                { name: 'Also granted', value: cfg.accessRoleIds.length ? cfg.accessRoleIds.map(id => `<@&${id}>`).join(', ') : 'nothing', inline: true },
-                { name: 'Trial length', value: `${cfg.trial_hours} hours`, inline: true },
-                { name: 'On pass', value: cfg.keep_role_on_pass ? 'keep the guest role' : 'remove the guest role', inline: true },
-                { name: 'On removal', value: cfg.dm_on_kick ? 'DM the guest first' : 'no DM', inline: true },
-                { name: 'Log channel', value: cfg.log_channel_id ? `<#${cfg.log_channel_id}>` : 'none', inline: true },
+                { name: 'Guest role', value: `<@&${s.guestRoleId}>`, inline: true },
+                { name: 'Also granted', value: s.accessRoleIds.length ? s.accessRoleIds.map(id => `<@&${id}>`).join(', ') : 'nothing', inline: true },
+                { name: 'Trial length', value: `${s.hours} hours`, inline: true },
+                { name: 'On pass', value: s.keepRole ? 'keep the guest role' : 'remove the guest role', inline: true },
+                { name: 'On removal', value: s.tellThem ? 'DM the guest first' : 'no DM', inline: true },
+                { name: 'Log channel', value: s.logChannelId ? `<#${s.logChannelId}>` : 'none', inline: true },
             )
             .setDescription(
                 'A guest who joins through a link from `/systems temp-access invite`, or who is handed the guest role, ' +
                 'is removed from the server unless they post a message, join voice, or are given any other role before their trial runs out.'
             );
-
-        // An autorole would hand every new member a role we didn't grant, which
-        // this system reads as "somebody adopted them" — every trial would end the
-        // moment it began. Worth saying out loud rather than letting it look broken.
-        const [autoroles] = await pool.execute(
-            'SELECT roles_to_assign FROM autoroles_config WHERE guild_id = ? AND is_enabled = 1',
-            [guild.id]
-        ).catch(() => [[]]);
-        if (autoroles?.length) {
+        const inTheWay = await rolesInTheWay(guild, s);
+        if (inTheWay.length) {
             embed.addFields({
-                name: '⚠️ Autoroles are enabled here',
-                value: 'Every new member is given a role automatically, and this system treats any role it did not grant as proof someone adopted the guest — so invite-based trials will end instantly. Disable autoroles, or add the autorole as the `access_role`.',
+                name: 'Roles for new members are in the way',
+                value: `Everybody who joins gets ${inTheWay.join(', ')}. A role from somebody else ends a trial, so guests stay at once. Give it as the \`access_role\` too, or switch it off on the Utilities page.`.slice(0, 1024),
+            });
+        }
+        if (out.oldLinks) {
+            embed.addFields({
+                name: 'Guest links made before',
+                value: 'They still give the old roles and start no trial. End them with `/systems temp-access revoke-invite` and make new ones with `/systems temp-access invite`.',
             });
         }
 
@@ -1039,114 +1016,67 @@ export default {
 
     async tempAccessInvite(interaction) {
         await interaction.deferReply({ ephemeral: true });
-        const guild = interaction.guild;
-        const cfg = await getTempAccessConfig(guild.id);
-        if (!cfg) {
-            return interaction.editReply({ content: 'Run `/systems temp-access setup` first — there is no guest role to tie a link to.' });
-        }
+        const { guild, options } = interaction;
+        const out = await createGuestLink(guild, interaction.user, {
+            channelId: (options.getChannel('channel') || interaction.channel).id, uses: options.getInteger('max_uses') ?? 0, hours: options.getInteger('expires_hours') ?? 0,
+        });
+        if (!out.ok) return interaction.editReply({ content: out.text });
 
-        const channel = interaction.options.getChannel('channel') || interaction.channel;
-        const maxUses = interaction.options.getInteger('max_uses') ?? 0;
-        const expiresHours = interaction.options.getInteger('expires_hours') ?? 0;
-
-        let invite;
-        try {
-            invite = await channel.createInvite({
-                maxUses,
-                maxAge: expiresHours * 3600,
-                unique: true,
-                reason: `Temporary guest access invite created by ${interaction.user.tag}`.replace(/[^\x00-\xFF]/g, ''),
-            });
-        } catch (err) {
-            return interaction.editReply({ content: `Could not create an invite in ${channel}: ${err.message}` });
-        }
-
-        await trackInvite(guild.id, invite, interaction.user.id);
-
+        const s = await trialSettings(guild.id);
         const embed = new EmbedBuilder()
-            .setColor('#FB923C')
+            .setColor(themeColor(guild.id, 'success'))
             .setTitle('Guest Invite Created')
-            .setDescription(`https://discord.gg/${invite.code}`)
+            .setDescription(out.url)
             .addFields(
-                { name: 'Lands in', value: `${channel}`, inline: true },
-                { name: 'Uses', value: maxUses === 0 ? 'unlimited' : String(maxUses), inline: true },
-                { name: 'Link expires', value: expiresHours === 0 ? 'never' : `in ${expiresHours}h`, inline: true },
-                { name: 'Grants', value: `<@&${cfg.temp_role_id}>${cfg.accessRoleIds.length ? ` + ${cfg.accessRoleIds.map(id => `<@&${id}>`).join(', ')}` : ''}`, inline: false },
-                { name: 'Guest trial', value: `${cfg.trial_hours} hours of silence and they are removed`, inline: false },
+                { name: 'Lands in', value: `${out.channel}`, inline: true },
+                { name: 'Uses', value: out.uses === 0 ? 'unlimited' : String(out.uses), inline: true },
+                { name: 'Link expires', value: out.hours === 0 ? 'never' : `in ${out.hours}h`, inline: true },
+                { name: 'Grants', value: [s.guestRoleId, ...s.accessRoleIds].map(id => `<@&${id}>`).join(' + '), inline: false },
+                { name: 'Guest trial', value: `${s.hours} hours of silence and they are removed`, inline: false },
             )
-            .setFooter({ text: 'Anyone joining through this link starts a trial. Other invites are unaffected.' });
-
+            .setFooter({ text: 'Discord gives the roles as somebody joins through this link, and their trial starts. Other invites are unaffected.' });
         await interaction.editReply({ embeds: [embed] });
     },
 
     async tempAccessStatus(interaction) {
         await interaction.deferReply({ ephemeral: true });
-        const guild = interaction.guild;
-        const cfg = await getTempAccessConfig(guild.id);
-        if (!cfg) {
-            return interaction.editReply({ content: 'Temporary access is not configured here. Set it up with `/systems temp-access setup`.' });
-        }
-
-        const invites = await getTrackedInvites(guild.id);
-        const [counts] = await pool.execute(
-            `SELECT status, COUNT(*) AS c FROM temp_access_members WHERE guild_id = ? AND kind = 'trial' GROUP BY status`,
-            [guild.id]
-        );
-        const tally = Object.fromEntries(counts.map(r => [r.status, r.c]));
+        const { guild } = interaction;
+        const { settings: s, links, counts } = await trialOverview(guild);
+        if (!s) return interaction.editReply({ content: 'Temporary access is not configured here. Set it up with `/systems temp-access setup` or on the Channel access page of the dashboard.' });
 
         const embed = new EmbedBuilder()
-            .setColor(cfg.enabled ? '#FB923C' : '#6B7280')
-            .setTitle(`Temporary Access — ${cfg.enabled ? 'enabled' : 'disabled'}`)
+            .setColor(themeColor(guild.id, 'primary'))
+            .setTitle(`Temporary Access: ${s.enabled ? 'on' : 'off'}`)
             .addFields(
-                { name: 'Guest role', value: `<@&${cfg.temp_role_id}>`, inline: true },
-                { name: 'Also granted', value: cfg.accessRoleIds.length ? cfg.accessRoleIds.map(id => `<@&${id}>`).join(', ') : 'nothing', inline: true },
-                { name: 'Trial length', value: `${cfg.trial_hours} hours`, inline: true },
+                { name: 'Guest role', value: `<@&${s.guestRoleId}>`, inline: true },
+                { name: 'Also granted', value: s.accessRoleIds.length ? s.accessRoleIds.map(id => `<@&${id}>`).join(', ') : 'nothing', inline: true },
+                { name: 'Trial length', value: `${s.hours} hours`, inline: true },
                 {
-                    name: `Guest invites (${invites.length})`,
-                    value: invites.length
-                        ? invites.map(i => `\`${i.invite_code}\` → <#${i.channel_id}> · ${i.uses_seen} use(s)`).join('\n').slice(0, 1000)
+                    name: `Guest invites (${links.length})`,
+                    value: links.length
+                        ? links.map(i => `\`${i.invite_code}\` → <#${i.channel_id}> · ${i.uses_seen} use(s)`).join('\n').slice(0, 1000)
                         : 'none — create one with `/systems temp-access invite`',
                 },
-                {
-                    name: 'Trials so far',
-                    value: [
-                        `on trial now: **${tally.pending || 0}**`,
-                        `stayed: **${(tally.passed || 0) + (tally.exempt || 0)}**`,
-                        `removed: **${tally.kicked || 0}**`,
-                        `left on their own: **${tally.left || 0}**`,
-                    ].join('\n'),
-                },
+                { name: 'Trials so far', value: `on trial now: **${counts.now}**\nstayed: **${counts.stayed}**\nremoved: **${counts.removed}**\nleft on their own: **${counts.left}**` },
             );
-
         await interaction.editReply({ embeds: [embed] });
     },
 
     async tempAccessList(interaction) {
         await interaction.deferReply({ ephemeral: true });
-        const [rows] = await pool.execute(
-            `SELECT user_id, source, invite_code, started_at, expires_at
-               FROM temp_access_members
-              WHERE guild_id = ? AND status = 'pending' AND kind = 'trial'
-              ORDER BY expires_at ASC
-              LIMIT 40`,
-            [interaction.guild.id]
-        );
-        if (!rows.length) {
-            return interaction.editReply({ content: 'Nobody is on a temporary-access trial right now.' });
-        }
+        const { guests } = await trialOverview(interaction.guild);
+        if (!guests.length) return interaction.editReply({ content: 'Nobody is on a temporary-access trial right now.' });
 
-        const lines = rows.map(r => {
+        const lines = guests.slice(0, 40).map(r => {
             const ts = Math.floor(new Date(r.expires_at).getTime() / 1000);
             const how = r.source === 'invite' ? `invite \`${r.invite_code || '?'}\`` : 'given the role';
             return `<@${r.user_id}> — runs out <t:${ts}:R> (${how})`;
         });
-
         const embed = new EmbedBuilder()
-            .setColor('#FB923C')
-            .setTitle(`Guests on trial (${rows.length})`)
+            .setColor(themeColor(interaction.guildId, 'primary'))
+            .setTitle(`Guests on trial (${guests.length})`)
             .setDescription(lines.join('\n').slice(0, 4000))
             .setFooter({ text: 'A message, joining voice, or any other role keeps them. /systems temp-access pardon overrides.' });
-
         await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
     },
 
@@ -1165,45 +1095,22 @@ export default {
     async tempAccessRevokeInvite(interaction) {
         await interaction.deferReply({ ephemeral: true });
         const code = interaction.options.getString('code').trim().replace(/^.*\//, '');
-        const alsoDelete = interaction.options.getBoolean('delete') ?? true;
-
-        const untracked = await untrackInvite(interaction.guild.id, code);
-        if (!untracked) {
-            return interaction.editReply({ content: `\`${code}\` is not a tracked guest invite.` });
-        }
-
-        let deleted = false;
-        if (alsoDelete) {
-            try {
-                const invites = await interaction.guild.invites.fetch();
-                const invite = invites.get(code);
-                if (invite) { await invite.delete('Guest invite revoked'); deleted = true; }
-            } catch (err) {
-                logger.warn(`[TempAccess] could not delete invite ${code}: ${err.message}`);
-            }
-        }
-
+        const out = await stopGuestLink(interaction.guild, code, { remove: interaction.options.getBoolean('delete') ?? true });
         await interaction.editReply({
-            content: `\`${code}\` no longer grants guest access${deleted ? ' and has been deleted from Discord' : ''}. Guests already on trial are unaffected.`,
+            content: out.ok ? `\`${code}\` no longer grants guest access${out.removed ? ' and has been deleted from Discord' : ''}. Guests already on trial are unaffected.` : out.text,
         });
     },
 
     async tempAccessToggle(interaction) {
         await interaction.deferReply({ ephemeral: true });
         const enabled = interaction.options.getBoolean('enabled');
-        const [res] = await pool.execute(
-            'UPDATE temp_access_config SET enabled = ? WHERE guild_id = ?',
-            [enabled ? 1 : 0, interaction.guild.id]
-        );
-        invalidateTempAccessConfig(interaction.guild.id);
-
-        if (!res.affectedRows) {
-            return interaction.editReply({ content: 'Temporary access is not configured here yet.' });
-        }
+        if (!await trialSettings(interaction.guild.id)) return interaction.editReply({ content: 'Temporary access is not configured here yet.' });
+        const out = await saveTrialSettings(interaction.guild, await actorIn(interaction.guild, interaction.user.id, { member: interaction.member }), { enabled });
+        if (!out.ok) return interaction.editReply({ content: out.text });
         await interaction.editReply({
             content: enabled
                 ? 'Temporary access is on. New guests start a trial and expired trials are acted on.'
-                : 'Temporary access is off. No new trials start and nobody will be removed — existing trials stay paused until you turn it back on.',
+                : `Temporary access is off. No new trials start and nobody will be removed — existing trials stay paused until you turn it back on.${out.openLinks ? ` ${OPEN_LINKS}` : ''}`,
         });
     }
 };

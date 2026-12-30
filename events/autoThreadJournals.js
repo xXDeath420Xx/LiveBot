@@ -7,6 +7,7 @@ import { ChannelType } from 'discord.js';
 import logger from '../utils/logger.js';
 import { displayNameFor } from '../utils/display-name.js';
 import { isFeatureOn } from '../core/feature-config.js';
+import { postRuleFor } from '../core/channel-post-rules.js';
 
 // Channel name keywords that should auto-thread
 const JOURNAL_KEYWORDS = ['grow-journal', 'growjournal', 'grow-diary', 'growdiary', 'plant-journal'];
@@ -41,6 +42,8 @@ export default {
 
         if (!isJournalChannel) return;
         if (!(await growOn(message.guild.id))) return;
+        // Channel post rules open the thread here, with the server's own name for it (core/post-threads.js)
+        if (Number((await postRuleFor(message.guild.id, message.channel.id).catch(() => null))?.thread_enabled)) return;
 
         // Only create threads for messages with content or images
         const hasContent = message.content && message.content.length > 10;

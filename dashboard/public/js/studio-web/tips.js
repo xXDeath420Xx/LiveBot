@@ -79,8 +79,8 @@
         box.appendChild(r);
         r.querySelector('[data-k="url"]').focus();
     });
-    document.getElementById('swt-newkey').addEventListener('click', function () {
-        if (window.confirm('Make a new address? The old one stops working at once.')) save(true);
+    document.getElementById('swt-newkey').addEventListener('click', async function () {
+        if (await CFDialog.ask('Make a new address?', 'Make a new address', { text: 'The old one stops working at once.', keep: 'Keep this one', danger: true })) save(true);
     });
     form.addEventListener('submit', function (e) { e.preventDefault(); save(false); });
 })();

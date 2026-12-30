@@ -17,6 +17,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import logger from '../../../utils/logger.js';
 import { checkUrl } from '../../../core/message-threats.js';
+import { PER_MINUTE } from '../../content/open-data.js';
 
 const router = express.Router();
 
@@ -24,10 +25,10 @@ const LOG = '[PublicCheckUrl]';
 
 const limiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 30,
+    max: PER_MINUTE.checkurl,
     standardHeaders: true,
     legacyHeaders: false,
-    message: { ok: false, error: 'rate_limited', message: 'You can check 30 URLs per minute from this IP. Slow down and try again shortly.' },
+    message: { ok: false, error: 'rate_limited', message: `You can check ${PER_MINUTE.checkurl} links a minute. Try again in a minute.` },
     keyGenerator: (req) => (req.headers['cf-connecting-ip'] || req.ip || 'unknown').toString(),
 });
 
@@ -64,6 +65,7 @@ function toPublicShape(input, result) {
         flagged: !!result.listed,
         safe: !!result.safe,
         listed_as: result.listedAs || null,
+        shared_host: !!result.sharedHost,   // anybody can publish there: the lists name the whole site, not this page
         domains_checked_against: Number(result.listSize) || 0,
         attribution: 'Checked against CertiFried bot threat intelligence (https://certifriedmultitool.com)',
         checked_at: new Date().toISOString(),
@@ -77,6 +79,10 @@ async function handle(req, res, rawInput) {
     }
     try {
         const result = await checkUrl(input, null);   // no guildId → no per-guild allow-list applied
+        // Without the list "not flagged" would be a guess, so say that it could not be checked.
+        if (result.host && !result.available && !result.safe) {
+            return res.status(503).json({ ok: false, error: 'unavailable', message: 'The phishing list cannot be read right now. Try again in a minute.' });
+        }
         return res.json(toPublicShape(input, result));
     } catch (err) {
         logger.error(`${LOG} check failed`, { err: err.message, inputLen: input.length });
@@ -92,19 +98,7 @@ router.post('/checkurl', limiter, express.json({ limit: '4kb' }), async (req, re
     return handle(req, res, req.body?.url);
 });
 
-// Human-readable landing — explains the API to anyone who opens the URL in a browser.
-router.get('/', (_req, res) => {
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.send(JSON.stringify({
-        service: 'CertiFried public threat API',
-        endpoints: {
-            'GET  /api/public/checkurl?url=<domain-or-url>': 'Check a URL or host against the phishing + safe-domain lists',
-            'POST /api/public/checkurl': 'Same, with `{"url": "<domain-or-url>"}` body',
-        },
-        rate_limit: '30 requests/minute per IP',
-        attribution_required: 'If you expose results, please credit certifriedmultitool.com',
-        docs: 'https://certifriedmultitool.com/',
-    }, null, 2));
-});
+// The bare address: the page that explains all of them.
+router.get('/', (_req, res) => res.redirect(302, '/docs/open-data'));
 
 export default router;

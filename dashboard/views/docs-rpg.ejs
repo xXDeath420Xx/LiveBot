@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'D&D 5e guide · CertiFried', description: 'How to play the Dungeons & Dragons 5e game in Discord with the CertiFried bot and its AI Dungeon Master: characters, sessions, rolls, rests, combat, dungeons, parties and PvP.', path: '/docs/rpg' }) %>
+<%- include('partials/site-head', { title: 'D&D 5e guide', description: 'How to play the Dungeons & Dragons 5e game in Discord with the CertiFried bot and its AI Dungeon Master: characters, sessions, rolls, rests, combat, dungeons, parties and PvP.', path: '/docs/rpg' }) %>
     <style>
         .rpg-crumb { margin: 0 0 var(--cf-3); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
         .rpg-crumb a { color: var(--cf-text-2); text-decoration: none; }
@@ -49,7 +49,7 @@
 
             <div class="cfs-prose">
                 <h2 id="quickstart">Quick start</h2>
-                <p>The <code>/rpg</code> commands are not in Discord's <code>/</code> menu. Type them as a normal message, starting with <code>/rpg</code>, and give options as <code>name:value</code>, as in the examples on this page.</p>
+                <p>The <code>/rpg</code> commands are not in Discord's <code>/</code> menu. Type them as a normal message, starting with <code>/rpg</code>, and give options as <code>name:value</code>, as in the examples on this page. A value may have several words: <code>name:Thorin Oakenshield</code>.</p>
                 <h3>1. Create a character</h3>
                 <code class="rpg-code">/rpg character create name:Thorin class:Fighter species:Dwarf background:Soldier</code>
                 <h3>2. Start an adventure</h3>
@@ -158,7 +158,7 @@
                     <li><strong>Parties</strong>: <code>/rpg party create</code> and <code>/rpg party invite</code> to play together.</li>
                     <li><strong>PvP</strong>: <code>/rpg pvp challenge</code> for a duel, a ranked match or a tournament, with a leaderboard (<code>/rpg pvp leaderboard</code>).</li>
                     <li><strong>Spells</strong>: <code>/rpg spell cast</code>, <code>/rpg spell slots</code>, <code>/rpg spell learn</code>.</li>
-                    <li><strong>Campaigns</strong>: <code>/rpg campaign create</code> for a homebrew, official-module or hybrid campaign that others join with <code>/rpg campaign join</code>.</li>
+                    <li><strong>Campaigns</strong>: <code>/rpg campaign create</code> for a homebrew, official-module or hybrid campaign that others join with <code>/rpg campaign join</code>. Staff can also make one ready for the members on the RPG page of the dashboard.</li>
                 </ul>
 
                 <h2 id="inventory">Inventory</h2>

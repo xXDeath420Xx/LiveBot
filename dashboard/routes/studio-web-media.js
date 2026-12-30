@@ -12,6 +12,8 @@
  *     GET  /stream/bot/api/media                 settings, the Wave D overlays you have, the word vote, recent automatic clips, what is set up
  *     PUT  /stream/bot/api/media                 settings { shoutout, autoClip, pasted, gif, topWords, gameInfo }
  *     GET  /stream/bot/api/media/clips           your clips from Twitch (?from&to&featured=1&sort=views|newest&after=)
+ *     GET  /stream/bot/api/media/clips/file      ?id=&shape=upright|wide  opened as a page: on to the video file of one of your clips at
+ *                                                Twitch (it never runs through here), or a page that says why there is none
  *     POST /stream/bot/api/media/clips/play      { id } one of your clips on your open Clip players
  *     POST /stream/bot/api/media/clips/channel   { channel } a channel's clip, as a shoutout would pick it (a test of !so)
  *     POST /stream/bot/api/media/words           { what: start | stop | clear, seconds }
@@ -38,6 +40,7 @@ const PAGES = Object.freeze(['clips', 'media', 'widget-api']);
 const CLIP_SCOPE = 'clips:edit';
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const CLIP_ID = /^[A-Za-z0-9_-]{6,128}$/;
 
 function needPage(req, res, next) {
     if (signedIn(req)) return next();
@@ -51,7 +54,7 @@ function needApi(req, res, next) {
 
 export function createMediaRouter({ getSb = getStreamBot, limits = {} } = {}) {
     const router = express.Router();
-    const lim = { read: 60, save: 30, ...limits };
+    const lim = { read: 60, save: 30, file: 20, ...limits };
     const userKey = (req) => `u:${String(req.user?.id || 'anon')}`;
     const limiter = (max, message) => rateLimit({ windowMs: 60_000, max, standardHeaders: true, legacyHeaders: false, keyGenerator: userKey, message: { ok: false, error: 'rate_limited', message } });
     const readLimiter = limiter(lim.read, 'Too many requests. Wait a minute.');
@@ -89,6 +92,31 @@ export function createMediaRouter({ getSb = getStreamBot, limits = {} } = {}) {
             }
         });
     }
+
+    // ── the video file of a clip (opened in a new tab by "Download upright" on Clips and Highlights) ──
+    const sayNo = (req, res, status, title, error, action = null) => res.status(status).set('Cache-Control', 'no-store').render('error-tailwind', { user: req.user, title, error, action });
+    const fileLimiter = rateLimit({ windowMs: 60_000, max: lim.file, standardHeaders: true, legacyHeaders: false, keyGenerator: userKey, handler: (req, res) => sayNo(req, res, 429, 'Too many downloads at once', 'Wait a minute, then try again.') });
+    router.get('/stream/bot/api/media/clips/file', needPage, fileLimiter, async (req, res) => {
+        const id = String(req.query?.id || '');
+        const upright = req.query?.shape !== 'wide';
+        const self = (shape) => `/stream/bot/api/media/clips/file?id=${encodeURIComponent(id)}&shape=${shape}`;
+        try {
+            if (!CLIP_ID.test(id)) return sayNo(req, res, 404, 'That is not a clip', 'Open the download from the Clips page or from Highlights.', { href: '/studio/web/clips', label: 'Clips' });
+            const sb = await getSb();
+            if (!sb?.helix?.clipFiles) return sayNo(req, res, 503, 'Not ready yet', 'Clips are not loaded on this server yet. Try again in a minute.', { href: self(upright ? 'upright' : 'wide'), label: 'Try again' });
+            const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
+            const f = await sb.helix.clipFiles(profile.id, id);
+            const url = upright ? f.upright : f.wide;
+            if (url) return res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).redirect(302, url);
+            if (!f.wide) return sayNo(req, res, 409, 'Twitch is still making this clip', 'That takes up to a minute after a clip was made. Then try again.', { href: self(upright ? 'upright' : 'wide'), label: 'Try again' });
+            return sayNo(req, res, 409, 'No upright version of this clip', 'Twitch makes one of every new clip, but has none of this one. On Twitch, open the Clips Manager in your Creator Dashboard, press the scissors next to the clip and save the upright layout. Then try again.', { href: self('wide'), label: 'Download the wide version' });
+        } catch (err) {
+            if (err?.code === 'missing_scope' || err?.code === 'no_grant' || err?.code === 'needs_reauth') return sayNo(req, res, 409, 'Twitch has to be reconnected first', 'Downloading a clip needs the permission to manage your clips. Reconnect Twitch on Connections, then try again.', { href: RECONNECT_HREF, label: 'Connections' });
+            if (err?.status === 404) return sayNo(req, res, 404, 'Twitch does not have this clip', 'It is not a clip of your channel, or it was deleted.', { href: '/studio/web/clips', label: 'Clips' });
+            logger.warn(`${LOG} clip file failed`, { status: err?.status, error: err?.message });
+            return sayNo(req, res, 502, 'Twitch did not answer', 'Try again in a minute.', { href: CLIP_ID.test(id) ? self(upright ? 'upright' : 'wide') : '/studio/web/clips', label: 'Try again' });
+        }
+    });
 
     // ── API ──
     router.get('/stream/bot/api/media', needApi, readLimiter, route(async (req, res, { sb, m, profile }) => {
@@ -135,7 +163,7 @@ export function createMediaRouter({ getSb = getStreamBot, limits = {} } = {}) {
 
     router.post('/stream/bot/api/media/clips/play', needApi, saveLimiter, route(async (req, res, { m, profile }) => {
         const id = String(req.body?.id || '');
-        if (!/^[A-Za-z0-9_-]{6,128}$/.test(id)) return res.status(400).json({ ok: false, error: 'invalid', message: 'That is not a clip.' });
+        if (!CLIP_ID.test(id)) return res.status(400).json({ ok: false, error: 'invalid', message: 'That is not a clip.' });
         const own = await m.twitchIdOf(profile.id);
         const [clip] = await m.clipSource.byIds([id]).catch(() => []);
         if (!clip || !own || clip.broadcasterId !== own) return res.status(404).json({ ok: false, error: 'not_found', message: 'That clip is not one of your channel\'s.' });

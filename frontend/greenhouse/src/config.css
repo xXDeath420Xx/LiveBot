@@ -1,7 +1,47 @@
-/* The extension's configuration page: nothing to configure. Its own small stylesheet (the panel's CSS
-   sizes the page for the 318 x 496 panel, which would clip this page). */
-:root { color-scheme: dark; }
-html, body { margin: 0; background: #0e0f11; color: #ececef; font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif; }
-main { max-width: 560px; padding: 24px 20px; }
-h1 { font-size: 21px; font-weight: 600; margin: 0 0 12px; }
-p { margin: 0 0 10px; color: #a7a9b1; }
+/* The extension's configuration page (config.html, config-view.js). Its own small stylesheet: the panel's CSS sizes the page for the
+   318 x 496 panel, which would clip this page. The --cf-* tokens are put in front of it by build.mjs. */
+@font-face {
+    font-family: 'Geist';
+    src: url('./Geist-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; background: var(--cf-bg); color: var(--cf-text); font: 15px/1.5 var(--cf-font); }
+main { max-width: 640px; padding: 24px 20px; }
+h1 { font-size: 21px; font-weight: 600; margin: 0 0 8px; }
+h2 { font-size: 16px; font-weight: 600; margin: 0; }
+h3 { font-size: 14px; font-weight: 600; margin: 0; }
+p { margin: 0; color: var(--cf-text-2); }
+main > p { margin-bottom: 20px; }
+.head { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between; }
+a { color: var(--cf-accent-fg); }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+#cfg, .group, .group-lists { display: grid; gap: 16px; }
+.group { padding: 16px; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); }
+.group ol { margin: 0; padding-left: 20px; }
+.setting { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; }
+.setting + .setting { padding-top: 16px; border-top: 1px solid var(--cf-border); }
+.setting-text { flex: 1 1 auto; min-width: 0; display: grid; gap: 4px; }
+.setting-text label { font-weight: 600; }
+.setting-text p { font-size: 14px; }
+.switch { appearance: none; flex: none; position: relative; width: 44px; height: 24px; margin: 2px 0 0; border: 1px solid var(--cf-border-strong); border-radius: 12px; background: var(--cf-surface-3); cursor: pointer; }
+.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--cf-text-2); }
+.switch:checked { background: var(--cf-accent); border-color: var(--cf-accent); }
+.switch:checked::after { left: 23px; background: var(--cf-on-accent); }
+.switch:disabled, select:disabled, button:disabled { opacity: 0.55; cursor: default; }
+select, button, .button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius); background: var(--cf-surface-2); color: var(--cf-text); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+select { width: 100%; max-width: 360px; }
+.button { display: inline-block; text-decoration: none; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.main { background: var(--cf-accent); border-color: var(--cf-accent); color: var(--cf-on-accent); }
+.status { font-size: 14px; }
+.status:empty { display: none; }
+.status.bad { color: var(--cf-danger); }
+.messages { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.message { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--cf-border); border-radius: var(--cf-radius); }
+.message-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.message-text strong { margin-right: 6px; }
+.message-from { display: block; font-size: 13px; color: var(--cf-text-2); }

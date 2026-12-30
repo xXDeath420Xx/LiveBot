@@ -60,9 +60,21 @@
 .sw-nav-list a:hover { color: var(--cf-text); background: var(--cf-surface-2); }
 .sw-nav-list a:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 1px; }
 .sw-nav-list a[aria-current="page"] { color: var(--cf-text); font-weight: 600; border-left-color: var(--cf-accent); background: var(--cf-surface-2); }
+/* The menu of your channels (partials/channel-menu.ejs): sections that open, one-page sections as plain links. The shell is a sheet
+   on phones and tablets (.cfs-sheet in cf-site.css). */
+.sw-nav-sec > summary, .sw-nav-one { display: flex; align-items: center; justify-content: space-between; gap: var(--cf-2); min-height: 36px; padding: 6px 8px; margin-left: -8px; border-radius: var(--cf-radius-sm);
+    color: var(--cf-text); font-size: var(--cf-text-sm); font-weight: 500; text-decoration: none; cursor: pointer; list-style: none; }
+.sw-nav-sec > summary::-webkit-details-marker { display: none; }
+.sw-nav-sec > summary::after { content: ''; width: 6px; height: 6px; margin-right: 4px; border: solid var(--cf-text-3); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform 0.12s; }
+.sw-nav-sec[open] > summary::after { transform: rotate(45deg); }
+.sw-nav-sec > summary:hover, .sw-nav-one:hover, .sw-nav-one[aria-current="page"] { background: var(--cf-surface-2); }
+.sw-nav-sec > summary:focus-visible, .sw-nav-one:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 1px; }
+.sw-nav-sec > .sw-nav-list { margin: 2px 0 8px 8px; }
+@media (max-width: 63.99rem) { .sw-nav-sec > summary, .sw-nav-one, .sw-nav-sec .sw-nav-list a { min-height: 44px; display: flex; align-items: center; } .cfs-sheet .sw-nav-body { padding: 0 0 0 8px; } }
 @media (min-width: 64rem) {
     .sw-shell { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: var(--cf-6); align-items: start; }
     .sw-nav { position: sticky; top: calc(var(--cf-header-h, 56px) + var(--cf-4)); margin: 0; }
+    .sw-nav.cfs-sheet { max-height: calc(100vh - var(--cf-header-h, 56px) - 2 * var(--cf-4)); padding: 2px; overflow-y: auto; overscroll-behavior: contain; }   /* longer than the window: it scrolls by itself */
     .sw-nav-menu { border: 0; background: transparent; }
     .sw-nav-toggle { display: none; }
     .sw-nav-body { padding: 0 0 0 8px; }
@@ -81,12 +93,18 @@
 .sw-kpi { margin: 0; padding: var(--cf-3) var(--cf-4); background: var(--cf-surface); min-width: 0; }
 .sw-kpi dt { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
 .sw-kpi dd { margin: 2px 0 0; font-size: 1.5rem; font-weight: 600; line-height: 1.2; color: var(--cf-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sw-kpi dd.is-long { font-size: var(--cf-text-md); }
 .sw-tops { margin: var(--cf-3) 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
 .sw-live-grid { display: grid; gap: 0 var(--cf-6); }
 @media (min-width: 72rem) { .sw-live-grid:not(.is-single) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .sw-live-col { min-width: 0; }
 .sw-inline-tools { display: flex; flex-wrap: wrap; gap: var(--cf-2); align-items: center; }
 .sw-inline-tools select { width: auto; min-width: 9rem; }
+/* In a settings row the kit puts controls below each other; these stand side by side and wrap. */
+.cf-rows .cf-row-control.sw-inline-tools { flex-flow: row wrap; justify-content: flex-end; }
+@media (max-width: 640px) { .cf-rows .cf-row--switch:has(> .sw-inline-tools) { grid-template-columns: minmax(0, 1fr); align-items: stretch; } }   /* a switch with a field beside it: below the text */
+/* A footer placed straight in the section, below its rows: the buttons at the right, their answer beside them. */
+.sw-page .cf-section > .cf-section-foot, .sw-page .cf-section > form > .cf-section-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--cf-2) var(--cf-3); margin-top: var(--cf-3); }
 .sw-feed, .sw-chat { list-style: none; margin: 0; padding: 0; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); overflow-y: auto; }
 .sw-feed { max-height: 34rem; }
 .sw-chat { height: 30rem; }
@@ -147,9 +165,12 @@
 .sw-filterbar { display: flex; flex-wrap: wrap; gap: var(--cf-2); align-items: center; margin: 0 0 var(--cf-5); }
 .sw-filterbar .btn[aria-pressed="true"] { border-color: var(--cf-accent); color: var(--cf-text); background: var(--cf-surface-2); font-weight: 600; }
 .sw-table-wrap { overflow-x: auto; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); }
+/* YouTube's own number next to one it may not be added to */
+.sw-beside { display: block; font-size: var(--cf-text-xs); font-weight: 400; color: var(--cf-text-2); white-space: nowrap; }
 .sw-table { width: 100%; border-collapse: collapse; font-size: var(--cf-text-sm); color: var(--cf-text); }
 .sw-table th { padding: 8px var(--cf-4); text-align: left; font-size: var(--cf-text-xs); font-weight: 600; color: var(--cf-text-3); border-bottom: 1px solid var(--cf-border); white-space: nowrap; }
 .sw-table td { padding: 8px var(--cf-4); border-top: 1px solid var(--cf-border); vertical-align: top; overflow-wrap: anywhere; }
+.sw-table td .btn { overflow-wrap: normal; white-space: nowrap; }   /* on a phone "Delete" broke into "Delet" and "e" */
 .sw-table tbody tr:first-child td { border-top: 0; }
 .sw-table .is-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cf-expand > .sw-table-wrap { margin-top: var(--cf-3); }
@@ -206,6 +227,3 @@
 @media (prefers-reduced-motion: reduce) { .sw-mod-ping { animation: none; } }
 .cf-row.is-focus { box-shadow: inset 3px 0 0 var(--cf-info); }
 
-/* Wave H (#54): the banner while an editor works on another streamer's channel (views/partials/studio-web-shell-open.ejs). */
-.sw-editing { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; margin: 0 0 var(--cf-4); padding: var(--cf-3) var(--cf-4);
-    border: 1px solid var(--cf-border); border-left: 3px solid var(--cf-accent-line); border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); }

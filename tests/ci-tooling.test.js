@@ -115,7 +115,7 @@ test('deploy.sh: ship waits for CI, the staging smoke runs the Playwright browse
     assert.match(spec, /m\.type\(\) !== 'error'/);
 });
 
-test('Renovate policy: exact pins, 14-day minimum age, weekly grouped minor/patch, separate majors, no automerge', () => {
+test('Renovate policy: exact pins, 14-day minimum age, weekly grouped minor/patch, separate majors, Renovate merges nothing', () => {
     const cfg = createRequire(import.meta.url)(path.join(root, 'scripts/renovate/config.cjs'));
     assert.equal(cfg.platform, 'forgejo');
     assert.deepEqual(cfg.repositories, ['certifried/CertiFriedUtility', 'certifried/yourmafia-v3']);
@@ -129,6 +129,7 @@ test('Renovate policy: exact pins, 14-day minimum age, weekly grouped minor/patc
     assert.deepEqual(cfg.schedule, ['* 0-5 * * 1']);
     const groups = cfg.packageRules.filter((r) => r.groupName);
     assert.ok(groups.some((r) => r.groupSlug === 'minor-patch' && r.matchUpdateTypes.join() === 'minor,patch'));
+    assert.ok(groups.some((r) => r.groupSlug === 'small'), 'the ones scripts/deploy.sh small-updates takes over: tests/small-updates.test.js');
     assert.ok(groups.some((r) => r.groupSlug === 'studio-minor-patch' && r.matchFileNames.includes('desktop/studio/**')));
     assert.ok(!groups.some((r) => (r.matchUpdateTypes || []).includes('major')), 'majors are never grouped');
     assert.ok(!cfg.packageRules.some((r) => r.automerge), 'no rule turns automerge on');

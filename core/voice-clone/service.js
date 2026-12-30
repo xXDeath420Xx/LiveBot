@@ -2,7 +2,8 @@
  * Own-voice feature (invite-only): the rules, in one place. Routes (dashboard/routes/voice-clone.js), the worker API
  * (worker-api.js), synthesis (synth.js) and /privacy (core/privacy-manager.js) all go through this.
  *
- *   createVoiceCloneService({ store, files, sidecar, transcribe, decode, logger, ownerLive, prompts, now })
+ *   createVoiceCloneService({ store, files, sidecar, transcribe, decode, logger, ownerLive, prompts, now, trainingHelper })
+ *     trainingHelper(): { lastSeenAt, quietSince } of the training computer (core/pc-helpers.js), or null
  *
  * The person:   state(user) · signConsent(user, body, req) · startChallenge(user) · submitChallengeClip(user, index, audio)
  *               nextPrompt(user) · addTake(user, promptIndex, audio) · removeTake(user, sampleId) · startTraining(user)
@@ -16,7 +17,7 @@
  * VoiceError (message in plain words, status for the HTTP answer).
  */
 import crypto from 'node:crypto';
-import { STATUS, LIMITS, BASE_MODEL, OPEN_JOB_STATES } from './constants.js';
+import { STATUS, JOB_STATE, LIMITS, BASE_MODEL, OPEN_JOB_STATES } from './constants.js';
 import { CONSENT_VERSION, CONSENT_SHA256 } from './consent-text.js';
 import { inviteGate, regionGate, validateConsentForm } from './gate.js';
 import { makeChallenge, checkReading, checkScriptTake } from './challenge.js';
@@ -41,7 +42,7 @@ const newVoiceId = () => `vc${crypto.randomBytes(12).toString('hex')}`;
 
 export function createVoiceCloneService({
     store, files, sidecar, transcribe, decode, logger = null, ownerLive = async () => true, prompts = [], now = () => Date.now(),
-    thresholds = () => loadThresholds(), env = process.env,
+    thresholds = () => loadThresholds(), env = process.env, trainingHelper = async () => null,
 } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[VoiceClone] ${msg}`, meta); } catch { /* ignore */ } };
     const challenges = new Map();     // userId -> { sentences, expiresAt, results: [], voiceId }
@@ -104,6 +105,7 @@ export function createVoiceCloneService({
         const summary = await store.sampleSummary(v.id);
         const job = await store.latestJobFor(v.id);
         const lock = await consentLockout(userId);
+        const helper = await trainingHelper().catch(() => null);
         out.voice = {
             id: v.id, status: v.status, displayName: v.display_name, createdAt: v.created_at, approvedAt: v.approved_at, lastUsedAt: v.last_used_at,
             userApproved: !!v.user_approved_at, adminApproved: !!v.admin_approved_at, reviewNote: v.review_note, keepSamples: !!v.keep_samples,
@@ -113,8 +115,9 @@ export function createVoiceCloneService({
             samplesExpireAt: summary.firstAt ? new Date(new Date(summary.firstAt).getTime() + LIMITS.sampleRetentionDays * 86400_000) : null,
             job: job ? {
                 state: job.state, step: job.step, totalSteps: job.total_steps, etaS: job.eta_s, pauseReason: job.pause_reason, error: job.error,
-                purged: !!job.purge_receipt_at, ahead: OPEN_JOB_STATES.includes(job.state) ? await store.queuePosition(job.id) : 0, createdAt: job.created_at,
+                recordingsGone: job.state === JOB_STATE.FAILED && !summary.count, purged: !!job.purge_receipt_at, ahead: OPEN_JOB_STATES.includes(job.state) ? await store.queuePosition(job.id) : 0, createdAt: job.created_at,
             } : null,
+            helperQuietSince: helper?.quietSince ?? null, helperWorks: !!helper?.lastSeenAt && !helper.quietSince,
             consentLockedUntil: lock.lockedUntil, consentAttemptsLeft: lock.left,
             legacy: !!v.legacy_voice_id, consentMethod: (await store.consentById(v.consent_id))?.consent_method || 'live_check',
             viewerText: v.features?.viewerText?.on === true, iSaid: v.features?.iSaid?.on ?? (v.features?.viewerText?.on === true),
@@ -361,7 +364,7 @@ export function createVoiceCloneService({
         const userId = String(user.id);
         const v = await requireVoice(userId, [STATUS.QUEUED, STATUS.TRAINING]);
         const n = await store.cancelOpenJobs(v.id, 'cancelled by the voice owner');
-        await store.setVoiceStatus(v.id, v.model_sha256 ? STATUS.REVIEW : STATUS.CONSENT_OK);
+        await store.setVoiceStatus(v.id, withoutTraining(v));
         await event({ voiceId: v.id, userId, actor: 'user', event: 'training_cancelled', detail: { jobs: n } });
         return { ok: true };
     }
@@ -542,7 +545,7 @@ export function createVoiceCloneService({
     async function unsuspend(adminId, voiceId) {
         const v = await store.voiceById(voiceId);
         if (!v || v.status !== STATUS.SUSPENDED) throw new VoiceError('That voice is not suspended.', 409);
-        const back = v.approved_at ? STATUS.ACTIVE : (v.model_sha256 ? STATUS.REVIEW : (v.centroid_encrypted ? STATUS.CONSENT_OK : STATUS.DRAFT));
+        const back = withoutTraining(v);
         await store.updateVoice(v.id, { status: back, suspended_at: null });
         await event({ voiceId: v.id, userId: v.owner_user_id, actor: 'admin', event: 'voice_unsuspended', detail: { by: String(adminId), status: back } });
         return { ok: true, status: back };
@@ -571,8 +574,28 @@ export function createVoiceCloneService({
         return n;
     }
 
+    /** What a voice is without a training under way: in use when its model was approved, waiting for approval, or still recording. */
+    const withoutTraining = (v) => (v.approved_at ? STATUS.ACTIVE : (v.model_sha256 ? STATUS.REVIEW : (v.centroid_encrypted ? STATUS.CONSENT_OK : STATUS.DRAFT)));
+
+    /** Nobody picked the job up before the recordings expired: closed, so that the page says so instead of "waiting". */
+    async function closeWithoutRecordings() {
+        let closed = 0;
+        for (const job of await store.queuedJobs()) {
+            const v = await store.voiceById(job.voice_id);
+            if (!v) continue;
+            const { ms } = await store.sampleSummary(v.id);
+            if (ms >= (v.legacy_voice_id ? LIMITS.legacyMinTrainingMinutes : LIMITS.minTrainingMinutes) * 60_000) continue;
+            if (!await store.closeQueuedJob(job.id, `the training computer did not get to it before the recordings were deleted, ${LIMITS.sampleRetentionDays} days after they were made`)) continue;
+            await store.setVoiceStatus(v.id, withoutTraining(v), [STATUS.QUEUED]);
+            await event({ voiceId: v.id, userId: v.owner_user_id, actor: 'system', event: 'training_closed_no_recordings', detail: { jobId: job.id, queuedAt: job.created_at } });
+            log('warn', 'a training was closed: its recordings expired before the PC picked it up', { voiceId: v.id, jobId: job.id });
+            closed++;
+        }
+        return closed;
+    }
+
     async function runJanitor() {
-        const out = { samplesPurged: 0, idleDeleted: 0, draftsDeleted: 0 };
+        const out = { samplesPurged: 0, idleDeleted: 0, draftsDeleted: 0, trainingsClosed: 0 };
         for (const voiceId of await store.voicesWithSamplesToPurge(LIMITS.sampleRetentionDays, LIMITS.samplePurgeAfterTrainingDays)) {
             const v = await store.voiceById(voiceId);
             if (!v) continue;
@@ -580,6 +603,7 @@ export function createVoiceCloneService({
                 && !(await store.openJobFor(v.id));
             out.samplesPurged += await purgeSamples(v.id, { all: !!afterTraining });
         }
+        out.trainingsClosed = await closeWithoutRecordings();
         for (const voiceId of await store.idleVoices(LIMITS.voiceIdleDays)) {
             await deleteVoice(voiceId, { actor: 'system', reason: 'idle_365_days' });
             out.idleDeleted++;

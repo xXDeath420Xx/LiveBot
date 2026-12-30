@@ -16,47 +16,30 @@ import * as twitchApi from '../../utils/platforms/twitch.js';
 import * as kickApi from '../../utils/platforms/kick.js';
 import * as youtubeApi from '../../utils/platforms/youtube.js';
 import * as tiktokApi from '../../utils/platforms/tiktok.js';
-import * as rumbleApi from '../../utils/platforms/rumble.js';
-import encryption from '../../utils/encryption.js';
 import { accessibleAttachment } from '../../utils/accessible-attachment.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { validateAnnounceTemplate } from '../../utils/announce-template.js';
+import { visibleChannels } from '../../core/hidden-channels.js';
+import { linkedUserSql, linkInServer } from '../../core/streamer-links.js';
+import { pausedPlatformText } from '../../core/paused-platforms.js';
+import { ON_LIST_SQL, restartSubscriptions } from '../../core/streamer-departure.js';
+import { paginateLines, safeName } from '../../core/role-tools.js';
+import { channelUrl } from '../../utils/channel-url.js';
+import { powerWarning, refuseReward } from '../../core/reward-roles.js';
 
 export const platformChoices = [
     { name: 'Twitch', value: 'twitch' },
     { name: 'Kick', value: 'kick' },
     { name: 'YouTube', value: 'youtube' },
-    { name: 'TikTok', value: 'tiktok' },
-    { name: 'Rumble', value: 'rumble' }
+    { name: 'TikTok', value: 'tiktok' }
 ];
 
 const platformModules = {
     twitch: twitchApi,
     kick: kickApi,
     youtube: youtubeApi,
-    tiktok: tiktokApi,
-    rumble: rumbleApi
+    tiktok: tiktokApi
 };
-
-// Rumble is the only platform whose live status can't be derived from a username
-// (its pages are Cloudflare-blocked) — it needs a per-streamer Live Stream API key.
-// Store it encrypted, keyed by username, so utils/platforms/rumble.js can look it up.
-async function storeRumbleKey(username, key, guildId, addedBy) {
-    await pool.execute(`CREATE TABLE IF NOT EXISTS rumble_stream_keys (
-        rumble_username VARCHAR(255) NOT NULL PRIMARY KEY,
-        api_key TEXT NOT NULL,
-        discord_user_id VARCHAR(20) NULL,
-        added_by VARCHAR(20) NULL,
-        guild_id VARCHAR(20) NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-    )`);
-    await pool.execute(
-        `INSERT INTO rumble_stream_keys (rumble_username, api_key, added_by, guild_id)
-         VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE api_key=VALUES(api_key), added_by=VALUES(added_by), guild_id=VALUES(guild_id)`,
-        [username, JSON.stringify(encryption.encrypt(key)), addedBy || null, guildId || null]
-    );
-}
 
 export async function handleSetup(interaction) {
     await interaction.deferReply({ ephemeral: true });
@@ -66,6 +49,8 @@ export async function handleSetup(interaction) {
     const message = interaction.options.getString('message');
     const msgCheck = validateAnnounceTemplate(message);
     if (!msgCheck.ok) return interaction.editReply(`❌ ${msgCheck.error}\nNothing was saved.`);
+    const no = liveRole ? await refuseReward(interaction.guild, interaction.user.id, liveRole.id) : null;
+    if (no) return interaction.editReply({ content: `${no} Nothing was saved.`, allowedMentions: { parse: [] } });
 
     let connection;
     try {
@@ -141,6 +126,8 @@ export async function handleSetup(interaction) {
         }
         if (liveRole) {
             embed.addFields({ name: 'Live Role', value: `<@&${liveRole.id}>`, inline: true });
+            const power = powerWarning(liveRole);
+            if (power) embed.addFields({ name: 'About this role', value: power });
         }
         if (message) {
             embed.addFields({ name: 'Custom Message', value: message, inline: false });
@@ -176,7 +163,7 @@ export async function handleAdd(interaction) {
 
         const api = platformModules[platform];
         if (!api) {
-            return await interaction.editReply(`Platform ${platform} is not supported yet.`);
+            return await interaction.editReply(pausedPlatformText(platform) || `Platform ${platform} is not supported yet.`);
         }
 
         let platformUserId = null;
@@ -202,24 +189,6 @@ export async function handleAdd(interaction) {
             } else if (platform === 'youtube') {
                 platformUserId = username;
                 canonicalUsername = username;
-            } else if (platform === 'rumble') {
-                // No API key required — the channel page carries live status.
-                const v = await rumbleApi.validateUser(username);
-                if (!v) {
-                    return await interaction.editReply(`Rumble channel "${username}" not found. Use the name from \`rumble.com/user/<name>\` or \`rumble.com/c/<name>\`.`);
-                }
-                platformUserId = v.platformUserId;
-                canonicalUsername = v.canonicalUsername;
-
-                // A key is optional, and only used as a fallback if the scrape ever fails.
-                const apiKey = interaction.options.getString('api_key')?.trim();
-                if (apiKey) {
-                    const kv = await rumbleApi.validateKey(apiKey);
-                    if (!kv.ok) {
-                        return await interaction.editReply(`That Rumble API key didn't work: **${kv.reason}**. You can leave \`api_key\` empty — it's no longer required.`);
-                    }
-                    await storeRumbleKey(canonicalUsername, apiKey, interaction.guild.id, interaction.user.id);
-                }
             } else {
                 platformUserId = username;
                 canonicalUsername = username;
@@ -240,8 +209,8 @@ export async function handleAdd(interaction) {
             streamerId = existingStreamer[0].streamer_id;
         } else {
             const [result] = await connection.query(
-                'INSERT INTO streamers (platform, platform_user_id, username, discord_user_id) VALUES (?, ?, ?, ?)',
-                [platform, platformUserId, canonicalUsername, discordUser?.id || null]
+                'INSERT INTO streamers (platform, platform_user_id, username) VALUES (?, ?, ?)',
+                [platform, platformUserId, canonicalUsername]
             );
             streamerId = result.insertId;
         }
@@ -252,7 +221,11 @@ export async function handleAdd(interaction) {
         );
 
         if (existingSub.length > 0) {
-            return await interaction.editReply(`${canonicalUsername} on ${platform} is already being tracked in this server.`);
+            // Paused or removed here: adding them again starts them again, with the settings they had.
+            const restarted = await restartSubscriptions(interaction.guild.id, { streamerId }, { db: connection });
+            return await interaction.editReply(restarted
+                ? `${canonicalUsername} on ${platform} was paused in this server and is announced again, with the settings they had.`
+                : `${canonicalUsername} on ${platform} is already being tracked in this server.`);
         }
 
         const streamEnd = await getStreamEndDefaults(interaction.guild.id);
@@ -260,6 +233,8 @@ export async function handleAdd(interaction) {
             'INSERT INTO subscriptions (guild_id, streamer_id, delete_on_end, edit_on_end) VALUES (?, ?, ?, ?)',
             [interaction.guild.id, streamerId, streamEnd.delete_on_end, streamEnd.edit_on_end]
         );
+        // For this server only (core/streamer-links.js).
+        const link = discordUser ? await linkInServer({ guildId: interaction.guild.id, streamerId, userId: discordUser.id, source: 'staff' }, connection) : null;
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'success'))
@@ -267,8 +242,10 @@ export async function handleAdd(interaction) {
             .setDescription(`Successfully added **${canonicalUsername}** from **${platform}** to your tracked streamers!`)
             .setTimestamp();
 
-        if (discordUser) {
+        if (link?.ok) {
             embed.addFields({ name: 'Linked Discord User', value: `<@${discordUser.id}>`, inline: true });
+        } else if (link) {
+            embed.addFields({ name: 'Linked Discord User', value: `<@${link.userId}>, who signed in to that account themselves. That cannot be changed here.`, inline: false });
         }
 
         // Cross-pollinate to other servers where this user is a member
@@ -322,7 +299,7 @@ export async function handleRemove(interaction) {
 
         const [result] = await connection.query(
             // Soft-delete so Dashboard > Streaming > "Recently removed" can quick-restore it.
-            "UPDATE subscriptions SET paused = 1, departed_at = NOW(), departed_reason = 'manual' WHERE guild_id = ? AND streamer_id = ? AND departed_at IS NULL",
+            "UPDATE subscriptions SET paused = 1, departed_at = NOW(), departed_reason = 'manual' WHERE guild_id = ? AND streamer_id = ? AND (departed_reason IS NULL OR departed_reason <> 'manual')",
             [interaction.guild.id, streamerId]
         );
 
@@ -330,10 +307,7 @@ export async function handleRemove(interaction) {
             return await interaction.editReply(`${streamers[0].username} on ${platform} was not being tracked in this server.`);
         }
 
-        await connection.query(
-            'DELETE FROM live_announcements WHERE guild_id = ? AND streamer_id = ?',
-            [interaction.guild.id, streamerId]
-        );
+        // Live right now: the stream check ends the post and takes the live role within a minute (core/stream-manager.js).
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'danger'))
@@ -358,6 +332,32 @@ export async function handleRemove(interaction) {
     }
 }
 
+/**
+ * The streamer list as pages of text: every platform under its own heading, small ones together, at most `perPage` names
+ * and 3,500 characters a page (Discord takes 4,096 in a description; a field takes 1,024, about 25 names).
+ */
+export function streamerListPages(streamers, { perPage = 30 } = {}) {
+    const byPlatform = new Map();
+    for (const s of streamers) byPlatform.set(s.platform, [...(byPlatform.get(s.platform) || []), s]);
+    const pages = [];
+    let used = 0;
+    for (const [platform, list] of byPlatform) {
+        const lines = list.map((s) => `${s.is_live > 0 ? '\ud83d\udfe2' : '\u26ab'} ${safeName(s.username)}${s.discord_user_id ? ` (<@${s.discord_user_id}>)` : ''}${s.paused ? ' · paused' : ''}`);
+        paginateLines(lines, { maxLines: perPage, maxChars: 3400 }).forEach((chunk, i) => {
+            const text = `**${platform.charAt(0).toUpperCase() + platform.slice(1)} (${list.length})${i ? ', continued' : ''}**\n${chunk.join('\n')}`;
+            const last = pages.length - 1;
+            if (last >= 0 && used + chunk.length <= perPage && pages[last].length + text.length < 3500) {
+                pages[last] += `\n\n${text}`;
+                used += chunk.length;
+            } else {
+                pages.push(text);
+                used = chunk.length;
+            }
+        });
+    }
+    return pages;
+}
+
 export async function handleList(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
@@ -368,11 +368,11 @@ export async function handleList(interaction) {
         connection = await pool.getConnection();
 
         let query = `
-            SELECT s.platform, s.username, s.discord_user_id,
+            SELECT s.platform, s.username, ${await linkedUserSql()} AS discord_user_id, sub.paused,
                    (SELECT COUNT(*) FROM live_announcements WHERE streamer_id = s.streamer_id AND guild_id = ?) as is_live
             FROM subscriptions sub
             JOIN streamers s ON sub.streamer_id = s.streamer_id
-            WHERE sub.guild_id = ?
+            WHERE sub.guild_id = ? AND ${ON_LIST_SQL}
         `;
         const params = [interaction.guild.id, interaction.guild.id];
 
@@ -392,37 +392,29 @@ export async function handleList(interaction) {
             return await interaction.editReply(msg);
         }
 
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(platform ? `Tracked ${platform.charAt(0).toUpperCase() + platform.slice(1)} Streamers` : 'Tracked Streamers')
-            .setTimestamp();
-
         const liveCount = streamers.filter(s => s.is_live > 0).length;
-        embed.setDescription(`Tracking **${streamers.length}** streamers (${liveCount} currently live)`);
+        const pages = streamerListPages(streamers);
+        const view = (at) => ({
+            embeds: [new EmbedBuilder()
+                .setColor(themeColor(interaction.guildId, 'primary'))
+                .setTitle(platform ? `Tracked ${platform.charAt(0).toUpperCase() + platform.slice(1)} Streamers` : 'Tracked Streamers')
+                .setDescription(`Tracking **${streamers.length}** streamers (${liveCount} currently live)\n\n${pages[at]}`)
+                .setTimestamp()],
+            components: pages.length < 2 ? [] : [new ActionRowBuilder().addComponents(
+                new ButtonBuilder().setCustomId('streamer_list_prev').setLabel('Previous').setStyle(ButtonStyle.Secondary).setDisabled(at === 0),
+                new ButtonBuilder().setCustomId('streamer_list_at').setLabel(`${at + 1} / ${pages.length}`).setStyle(ButtonStyle.Secondary).setDisabled(true),
+                new ButtonBuilder().setCustomId('streamer_list_next').setLabel('Next').setStyle(ButtonStyle.Secondary).setDisabled(at === pages.length - 1))],
+        });
 
-        const byPlatform = {};
-        for (const streamer of streamers) {
-            if (!byPlatform[streamer.platform]) {
-                byPlatform[streamer.platform] = [];
-            }
-            byPlatform[streamer.platform].push(streamer);
-        }
-
-        for (const [plat, list] of Object.entries(byPlatform)) {
-            const lines = list.map(s => {
-                const status = s.is_live > 0 ? '\ud83d\udfe2' : '\u26ab';
-                const user = s.discord_user_id ? ` (<@${s.discord_user_id}>)` : '';
-                return `${status} ${s.username}${user}`;
-            });
-
-            embed.addFields({
-                name: `${plat.charAt(0).toUpperCase() + plat.slice(1)} (${list.length})`,
-                value: lines.join('\n') || 'None',
-                inline: false
-            });
-        }
-
-        await interaction.editReply({ embeds: [embed] });
+        const reply = await interaction.editReply(view(0));
+        if (pages.length < 2) return;
+        let at = 0;
+        const collector = reply.createMessageComponentCollector({ componentType: ComponentType.Button, time: 300000, filter: i => i.user.id === interaction.user.id });
+        collector.on('collect', async (i) => {
+            at = Math.max(0, Math.min(pages.length - 1, at + (i.customId === 'streamer_list_next' ? 1 : -1)));
+            await i.update(view(at)).catch(() => {});
+        });
+        collector.on('end', () => { interaction.editReply({ components: [] }).catch(() => {}); });
 
     } catch (error) {
         logger.error('[Streamer List] Error:', { error, category: 'streams' });
@@ -440,7 +432,7 @@ export async function handleCheckLive(interaction) {
         connection = await pool.getConnection();
 
         const [liveStreamers] = await connection.query(`
-            SELECT s.platform, s.username, s.discord_user_id, s.platform_user_id
+            SELECT s.platform, s.username, MAX(la.discord_user_id) AS discord_user_id, s.platform_user_id
             FROM live_announcements la
             JOIN streamers s ON la.streamer_id = s.streamer_id
             WHERE la.guild_id = ?
@@ -462,20 +454,10 @@ export async function handleCheckLive(interaction) {
             .setTitle(`\ud83d\udd34 ${liveStreamers.length} Streamer${liveStreamers.length > 1 ? 's' : ''} Currently Live`)
             .setTimestamp();
 
-        const platformUrls = {
-            twitch: (username) => `https://twitch.tv/${username}`,
-            kick: (username) => `https://kick.com/${username}`,
-            youtube: (id) => `https://youtube.com/channel/${id}`,
-            tiktok: (username) => `https://tiktok.com/@${username}`,
-            facebook: (username) => `https://facebook.com/gaming/${username}`
-        };
-
         const lines = liveStreamers.map(s => {
-            const url = platformUrls[s.platform]
-                ? platformUrls[s.platform](s.platform === 'youtube' ? s.platform_user_id : s.username)
-                : '#';
+            const url = channelUrl(s.platform, s.platform === 'youtube' ? s.platform_user_id || s.username : s.username);
             const user = s.discord_user_id ? ` (<@${s.discord_user_id}>)` : '';
-            return `\ud83d\udfe2 [${s.username}](${url}) - ${s.platform}${user}`;
+            return `\ud83d\udfe2 ${url ? `[${s.username}](${url})` : s.username} - ${s.platform}${user}`;
         });
 
         embed.setDescription(lines.join('\n'));
@@ -501,13 +483,13 @@ export async function handleEdit(interaction) {
         connection = await pool.getConnection();
 
         const [rows] = await connection.query(`
-            SELECT s.streamer_id, s.username, s.platform, s.discord_user_id,
+            SELECT s.streamer_id, s.username, s.platform,
                    sub.subscription_id, sub.announcement_channel_id, sub.custom_message,
-                   sub.live_role_id, sub.delete_on_end, sub.notify_videos,
+                   sub.live_role_id, sub.delete_on_end, sub.tiktok_vod_notifications,
                    sub.video_announcement_channel_id
             FROM streamers s
             JOIN subscriptions sub ON s.streamer_id = sub.streamer_id
-            WHERE s.platform = ? AND LOWER(s.username) = ? AND sub.guild_id = ?
+            WHERE s.platform = ? AND LOWER(s.username) = ? AND sub.guild_id = ? AND ${ON_LIST_SQL}
         `, [platform, username, interaction.guild.id]);
 
         if (rows.length === 0) {
@@ -546,7 +528,7 @@ export async function handleEdit(interaction) {
             embed.addFields(
                 {
                     name: 'Video Post Notifications',
-                    value: streamer.notify_videos ? '\u2705 Enabled' : '\u274c Disabled',
+                    value: streamer.tiktok_vod_notifications ? '\u2705 Enabled' : '\u274c Disabled',
                     inline: true
                 },
                 {
@@ -604,7 +586,7 @@ export async function handleEdit(interaction) {
                 {
                     label: 'Video Notifications',
                     description: 'Toggle TikTok video post notifications',
-                    value: 'notify_videos',
+                    value: 'tiktok_vod_notifications',
                     emoji: '\ud83c\udfac'
                 },
                 {
@@ -644,8 +626,8 @@ export async function handleEdit(interaction) {
                 await handleRoleSetting(menuInteraction, streamer);
             } else if (setting === 'delete_on_end') {
                 await handleToggleSetting(menuInteraction, streamer, 'delete_on_end', 'Delete on End');
-            } else if (setting === 'notify_videos') {
-                await handleToggleSetting(menuInteraction, streamer, 'notify_videos', 'Video Notifications');
+            } else if (setting === 'tiktok_vod_notifications') {
+                await handleToggleSetting(menuInteraction, streamer, 'tiktok_vod_notifications', 'Video Notifications');
             }
         });
 
@@ -662,7 +644,7 @@ export async function handleEdit(interaction) {
 }
 
 async function handleChannelSetting(interaction, streamer, columnName, settingName) {
-    const channels = interaction.guild.channels.cache.filter(
+    const channels = visibleChannels(interaction.guild).filter(
         c => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement
     );
 
@@ -865,6 +847,9 @@ async function handleRoleSetting(interaction, streamer) {
 
     roleCollector.on('collect', async (selectInteraction) => {
         const roleId = selectInteraction.values[0] === 'default' ? null : selectInteraction.values[0];
+        const no = roleId ? await refuseReward(interaction.guild, interaction.user.id, roleId) : null;
+        if (no) return selectInteraction.update({ content: `${no} The live role stays as it was.`, components: [], embeds: [], allowedMentions: { parse: [] } });
+        const power = powerWarning(interaction.guild.roles.cache.get(roleId));
 
         let connection;
         try {
@@ -875,7 +860,7 @@ async function handleRoleSetting(interaction, streamer) {
             );
 
             await selectInteraction.update({
-                content: `\u2705 Live role updated to ${roleId ? `<@&${roleId}>` : 'default role'}!`,
+                content: `\u2705 Live role updated to ${roleId ? `<@&${roleId}>` : 'default role'}!${power ? `\n${power}` : ''}`,
                 components: [],
                 embeds: []
             });
@@ -961,7 +946,7 @@ export async function handleMassAdd(interaction) {
             try {
                 const api = platformModules[platform];
                 if (!api) {
-                    failed.push(`${username} (platform not supported)`);
+                    failed.push(`${username} (${pausedPlatformText(platform) ? `${platform} alerts are paused` : 'platform not supported'})`);
                     continue;
                 }
 
@@ -984,14 +969,6 @@ export async function handleMassAdd(interaction) {
                     }
                     platformUserId = String(user.user.id);
                     canonicalUsername = user.user.username || username;
-                } else if (platform === 'rumble') {
-                    const v = await rumbleApi.validateUser(username);
-                    if (!v) {
-                        failed.push(`${username} (not found)`);
-                        continue;
-                    }
-                    platformUserId = v.platformUserId;
-                    canonicalUsername = v.canonicalUsername;
                 } else {
                     platformUserId = username;
                 }
@@ -1018,7 +995,8 @@ export async function handleMassAdd(interaction) {
                 );
 
                 if (existingSub.length > 0) {
-                    skipped.push(canonicalUsername);
+                    const restarted = await restartSubscriptions(interaction.guild.id, { streamerId }, { db: connection });
+                    (restarted ? added : skipped).push(restarted ? `${canonicalUsername} (started again)` : canonicalUsername);
                     continue;
                 }
 
@@ -1109,15 +1087,11 @@ export async function handleMassRemove(interaction) {
 
                 const [result] = await connection.query(
                     // Soft-delete so Dashboard > Streaming > "Recently removed" can quick-restore it.
-            "UPDATE subscriptions SET paused = 1, departed_at = NOW(), departed_reason = 'manual' WHERE guild_id = ? AND streamer_id = ? AND departed_at IS NULL",
+            "UPDATE subscriptions SET paused = 1, departed_at = NOW(), departed_reason = 'manual' WHERE guild_id = ? AND streamer_id = ? AND (departed_reason IS NULL OR departed_reason <> 'manual')",
                     [interaction.guild.id, streamerId]
                 );
 
                 if (result.affectedRows > 0) {
-                    await connection.query(
-                        'DELETE FROM live_announcements WHERE guild_id = ? AND streamer_id = ?',
-                        [interaction.guild.id, streamerId]
-                    );
                     removed.push(streamers[0].username);
                 } else {
                     notFound.push(username);
@@ -1177,8 +1151,8 @@ export async function handleClear(interaction) {
         .addComponents(confirmButton, cancelButton);
 
     const warningMsg = platform
-        ? `Are you sure you want to remove ALL **${platform}** streamers from this server? This cannot be undone!`
-        : 'Are you sure you want to remove ALL tracked streamers from this server? This cannot be undone!';
+        ? `Take all **${platform}** streamers off this server's list? Nothing is announced for them any more. The dashboard keeps them under Recently removed for 30 days.`
+        : 'Take all streamers off this server\'s list? Nothing is announced for them any more. The dashboard keeps them under Recently removed for 30 days.';
 
     const response = await interaction.reply({
         content: warningMsg,
@@ -1203,7 +1177,8 @@ export async function handleClear(interaction) {
             try {
                 connection = await pool.getConnection();
 
-                let query = 'DELETE sub FROM subscriptions sub JOIN streamers s ON sub.streamer_id = s.streamer_id WHERE sub.guild_id = ?';
+                let query = `UPDATE subscriptions sub JOIN streamers s ON sub.streamer_id = s.streamer_id
+                    SET sub.paused = 1, sub.departed_at = NOW(), sub.departed_reason = 'manual' WHERE sub.guild_id = ? AND ${ON_LIST_SQL}`;
                 const params = [interaction.guild.id];
 
                 if (platform) {
@@ -1212,16 +1187,6 @@ export async function handleClear(interaction) {
                 }
 
                 const [result] = await connection.query(query, params);
-
-                let announceQuery = 'DELETE la FROM live_announcements la JOIN streamers s ON la.streamer_id = s.streamer_id WHERE la.guild_id = ?';
-                const announceParams = [interaction.guild.id];
-
-                if (platform) {
-                    announceQuery += ' AND s.platform = ?';
-                    announceParams.push(platform);
-                }
-
-                await connection.query(announceQuery, announceParams);
 
                 const msg = platform
                     ? `Successfully removed ${result.affectedRows} **${platform}** streamer subscriptions.`
@@ -1303,7 +1268,7 @@ export async function handleImport(interaction) {
                 try {
                     const api = platformModules[platform];
                     if (!api) {
-                        failed.push(`${username} (platform not supported)`);
+                        failed.push(`${username} (${pausedPlatformText(platform) ? `${platform} alerts are paused` : 'platform not supported'})`);
                         continue;
                     }
 
@@ -1329,14 +1294,6 @@ export async function handleImport(interaction) {
                         }
                         platformUserId = String(user.user.id);
                         canonicalUsername = user.user.username || username;
-                    } else if (platform === 'rumble') {
-                        const v = await rumbleApi.validateUser(username);
-                        if (!v) {
-                            failed.push(`${username} (not found)`);
-                            continue;
-                        }
-                        platformUserId = v.platformUserId;
-                        canonicalUsername = v.canonicalUsername;
                     }
 
                     const [existingStreamer] = await connection.query(
@@ -1349,8 +1306,8 @@ export async function handleImport(interaction) {
                         streamerId = existingStreamer[0].streamer_id;
                     } else {
                         const [result] = await connection.query(
-                            'INSERT INTO streamers (platform, platform_user_id, username, discord_user_id) VALUES (?, ?, ?, ?)',
-                            [platform, platformUserId, canonicalUsername, discordUserId]
+                            'INSERT INTO streamers (platform, platform_user_id, username) VALUES (?, ?, ?)',
+                            [platform, platformUserId, canonicalUsername]
                         );
                         streamerId = result.insertId;
                     }
@@ -1361,7 +1318,8 @@ export async function handleImport(interaction) {
                     );
 
                     if (existingSub.length > 0) {
-                        skipped.push(canonicalUsername);
+                        const restarted = await restartSubscriptions(interaction.guild.id, { streamerId }, { db: connection });
+                        (restarted ? added : skipped).push(restarted ? `${canonicalUsername} (started again)` : canonicalUsername);
                         continue;
                     }
 
@@ -1370,6 +1328,7 @@ export async function handleImport(interaction) {
                         'INSERT INTO subscriptions (guild_id, streamer_id, delete_on_end, edit_on_end) VALUES (?, ?, ?, ?)',
                         [interaction.guild.id, streamerId, streamEnd.delete_on_end, streamEnd.edit_on_end]
                     );
+                    if (discordUserId) await linkInServer({ guildId: interaction.guild.id, streamerId, userId: discordUserId, source: 'staff' }, connection);
 
                     added.push(canonicalUsername);
 
@@ -1433,10 +1392,10 @@ export async function handleExport(interaction) {
         connection = await pool.getConnection();
 
         let query = `
-            SELECT s.platform, s.username, s.discord_user_id
+            SELECT s.platform, s.username, ${await linkedUserSql()} AS discord_user_id
             FROM subscriptions sub
             JOIN streamers s ON sub.streamer_id = s.streamer_id
-            WHERE sub.guild_id = ?
+            WHERE sub.guild_id = ? AND ${ON_LIST_SQL}
         `;
         const params = [interaction.guild.id];
 

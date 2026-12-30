@@ -10,9 +10,9 @@
  *   GET /1/timers    { _total, status, timers: [{ _id, name, message, interval: '<cron>', lines, enabled }] }
  *   GET /1/regulars  { _total, status, regulars: [{ _id, name, displayName, provider }] }
  *
- * userLevel: everyone, regular, subscriber, twitch_vip, moderator, owner. "Regular" has no Twitch role: the command becomes an
- * automation for moderators and VIPs, and the regulars list itself becomes the viewer group "regulars" (wave 4 groups), so the
- * streamer can add an "In a group" condition. Nightbot cooldowns are per channel ("global").
+ * userLevel: everyone, regular, subscriber, twitch_vip, moderator, owner. "Regular" has no Twitch role: the regulars list becomes the
+ * viewer group "regulars" (wave 4 groups) and the command an automation for that group (mapper.js; for moderators and VIPs when
+ * there is no such list). Nightbot cooldowns are per channel ("global").
  */
 import { translateNightbot } from './variables.js';
 import { emptyBundle, commandEntry, cronMinutes, str, num, list } from './bot-common.js';
@@ -39,12 +39,11 @@ export function parseNightbot(obj) {
         const level = String(c.userLevel || 'everyone').toLowerCase();
         const roles = NIGHTBOT_LEVELS[level] ?? [];
         const notes = [];
-        if (level === 'regular') notes.push('Nightbot regulars have no Twitch role: moderators and VIPs may use it here. Add an "In a group: regulars" condition to keep it to your regulars');
         if (!Object.hasOwn(NIGHTBOT_LEVELS, level)) notes.push(`Nightbot's "${str(level, 30)}" level was not kept: everyone may use it`);
         if (c.alias) notes.push(`In Nightbot it also ran ${str(c.alias, 60)}; that link was not kept`);
         const e = commandEntry({
             sourceId: c._id || c.name, name: c.name, reply: c.message, enabled: true, roles, cooldown: { global: num(c.coolDown, 0) },
-            uses: c.count ?? null, notes, translate: translateNightbot, updatedAt: c.updatedAt,
+            uses: c.count ?? null, notes, translate: translateNightbot, updatedAt: c.updatedAt, regulars: level === 'regular',
         });
         if (!e) { bundle.dropped.push({ category: 'commands', name: str(c.name, 100), reason: 'Its name has a space or is empty, so it cannot be a chat command' }); continue; }
         bundle.commands.push(e.entry);

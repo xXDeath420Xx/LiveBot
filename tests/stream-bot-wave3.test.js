@@ -295,7 +295,7 @@ test('DonorDrive links are parsed for DonorDrive hosts only; the poller seeds fi
     let list = [{ donationID: 'a', amount: 5 }];
     const urls = [];
     const got = [];
-    const store = { pollTipSources: async () => [{ id: 4, profileId: 1, source: 'donordrive', ref: 'www.extra-life.org/participants/12345' }], setTipSourceStatus: async () => {} };
+    const store = { pollTipSources: async () => [{ id: 4, profileId: 1, source: 'donordrive', ref: 'www.extra-life.org/participants/12345' }], setTipSourceStatus: async () => {}, setTipSourceSeen: async () => {} };
     const poller = createDonorDrivePoller({ store, ingest: { tipForSource: async (row, d) => got.push(d.donationID) }, fetchImpl: async (u) => { urls.push(u); return { ok: true, status: 200, json: async () => list }; } });
     assert.equal(await poller.pollOnce(), 0);
     list = [{ donationID: 'c', amount: 1 }, { donationID: 'b', amount: 2 }, { donationID: 'a', amount: 5 }];

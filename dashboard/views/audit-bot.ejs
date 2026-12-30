@@ -12,8 +12,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: (guild.name + ' · Audit bot') + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: guild.name + ' · Audit bot', noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
 </head>
 <body class="cfs-body cf-site">
@@ -83,7 +83,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="ab-spam-title">Adaptive spam detection</h2>
-                <p class="cf-section-desc">Learns how each member normally posts and flags the same message spreading across channels. Members it acts on are also added to the global ban list as spam.</p>
+                <p class="cf-section-desc">Catches a member who repeats a message or posts it across channels. Members it acts on are also added to the global ban list as spam.</p>
             </div>
         </header>
         <form class="cf-rows" id="spamForm">
@@ -92,24 +92,24 @@
                 <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="s-on" name="enabled" <%= sp.enabled ? 'checked' : '' %>></div>
             </div>
             <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="s-th">Cross-channel threshold</label><p class="cf-row-desc">Channels the same message must appear in to be flagged. From 2 to 10.</p></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="s-th">Cross-channel threshold</label><p class="cf-row-desc">From this many channels on, the same message counts towards a member's spam score. From 2 to 10.</p></div>
                 <div class="cf-row-control"><span class="cf-input-unit"><input id="s-th" type="number" name="cross_channel_threshold" min="2" max="10" value="<%= sp.cross_channel_threshold ?? 3 %>"><span class="cf-unit">channels</span></span></div>
             </div>
             <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="s-tf">Cross-channel timeframe</label><p class="cf-row-desc">The window for cross-channel detection. From 1 to 30.</p></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="s-now">Act at once from</label><p class="cf-row-desc">The same message in this many channels is acted on straight away. Never fewer than the threshold above. From 2 to 10 (default 6).</p></div>
+                <div class="cf-row-control"><span class="cf-input-unit"><input id="s-now" type="number" name="decisive_channel_count" min="2" max="10" value="<%= sp.decisive_channel_count ?? 6 %>"><span class="cf-unit">channels</span></span></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="s-tf">Cross-channel timeframe</label><p class="cf-row-desc">Copies within this time count as one spread. From 1 to 30.</p></div>
                 <div class="cf-row-control"><span class="cf-input-unit"><input id="s-tf" type="number" name="cross_channel_timeframe_minutes" min="1" max="30" value="<%= sp.cross_channel_timeframe_minutes ?? 5 %>"><span class="cf-unit">minutes</span></span></div>
             </div>
             <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="s-dev">Deviation multiplier</label><p class="cf-row-desc">Flag when a member's rate exceeds their usual rate by this factor. From 1.5 to 5.</p></div>
-                <div class="cf-row-control"><span class="cf-input-unit"><input id="s-dev" type="number" name="deviation_multiplier" min="1.5" max="5" step="0.1" value="<%= sp.deviation_multiplier ?? '2.0' %>"><span class="cf-unit">times</span></span></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="s-7d">New account multiplier, 7 days</label><p class="cf-row-desc">Makes the score count for more on accounts under 7 days old. From 1 to 1.5.</p></div>
+                <div class="cf-row-control"><span class="cf-input-unit"><input id="s-7d" type="number" name="new_account_multiplier_7d" min="1" max="1.5" step="0.1" value="<%= Math.min(1.5, sp.new_account_multiplier_7d ?? 1.5) %>"><span class="cf-unit">times</span></span></div>
             </div>
             <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="s-7d">New account multiplier, 7 days</label><p class="cf-row-desc">Score boost for accounts under 7 days old. From 1 to 3.</p></div>
-                <div class="cf-row-control"><span class="cf-input-unit"><input id="s-7d" type="number" name="new_account_multiplier_7d" min="1" max="3" step="0.1" value="<%= sp.new_account_multiplier_7d ?? '1.5' %>"><span class="cf-unit">times</span></span></div>
-            </div>
-            <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="s-24h">New account multiplier, 24 hours</label><p class="cf-row-desc">Score boost for accounts under 24 hours old. From 1 to 5.</p></div>
-                <div class="cf-row-control"><span class="cf-input-unit"><input id="s-24h" type="number" name="new_account_multiplier_24h" min="1" max="5" step="0.1" value="<%= sp.new_account_multiplier_24h ?? '2.0' %>"><span class="cf-unit">times</span></span></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="s-24h">New account multiplier, 24 hours</label><p class="cf-row-desc">Makes the score count for more on accounts under 24 hours old. From 1 to 2.</p></div>
+                <div class="cf-row-control"><span class="cf-input-unit"><input id="s-24h" type="number" name="new_account_multiplier_24h" min="1" max="2" step="0.1" value="<%= Math.min(2, sp.new_account_multiplier_24h ?? 2) %>"><span class="cf-unit">times</span></span></div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="s-act">Action</label><p class="cf-row-desc">What happens to a member flagged for spam.</p></div>
@@ -156,7 +156,7 @@
                     <tbody>
                     <% recent.forEach(e => { %>
                     <tr>
-                        <td class="cf-nowrap"><%= new Date(e.created_at).toISOString().slice(0, 16).replace('T', ' ') %> UTC</td>
+                        <td class="cf-nowrap"><%- cfTime(e.created_at) %></td>
                         <td><%= e.username || 'unknown' %> <span class="cf-muted cf-mono"><%= e.user_id %></span></td>
                         <td><%= categoryLabels[e.category] || e.category %></td>
                         <td class="cf-cell-muted"><%= e.source === 'manual_report' ? 'Report' : e.source === 'system' ? 'Spam detection' : e.source %></td>
@@ -291,7 +291,7 @@
     document.getElementById('spamForm').addEventListener('submit', function (e) {
         e.preventDefault();
         var f = e.target, body = { exempt_channels: exempt };
-        ['cross_channel_threshold', 'cross_channel_timeframe_minutes', 'deviation_multiplier', 'new_account_multiplier_7d',
+        ['cross_channel_threshold', 'decisive_channel_count', 'cross_channel_timeframe_minutes', 'new_account_multiplier_7d',
          'new_account_multiplier_24h', 'action', 'alert_channel_id'].forEach(function (n) { body[n] = f.elements[n].value; });
         body.enabled = f.elements.enabled.checked;
         post('adaptive-spam', body, document.getElementById('spamStatus'), document.getElementById('saveSpam'));

@@ -267,6 +267,12 @@
             ? glyph('M4 3h2.6v3.6L9.3 3H12L8.6 7.6 12 13H9.2L6.6 8.8V13H4z', '#53fc18', 'Kick', '#0b0e0f')
             : glyph('M4 3h9v6l-3 3H8l-2 2v-2H4zm4 2v3h1.2V5zm2.6 0v3h1.2V5z', '#9146ff', 'Twitch');
     }
+    /** YouTube's own number next to another one: its rules do not allow adding the two. */
+    function besideYouTube(text) {
+        var s = el('span', 'sbo-beside');
+        s.appendChild(platformMark('youtube')); s.appendChild(el('span', null, text));
+        return s;
+    }
     var PALETTE = ['#ff8a80', '#ffb74d', '#ffd54f', '#aed581', '#4dd0e1', '#81d4fa', '#b39ddb', '#f48fb1', '#80cbc4', '#e6ee9c'];
     function nameColor(m) {
         var c = m.color;
@@ -280,6 +286,14 @@
     }
     var chatBox = null;
     var seen = {};
+    /** A picture in a chat line; its words when it does not load. */
+    function chatPicture(cls, src, words) {
+        var img = el('img', cls);
+        img.alt = words || '';
+        img.src = src;
+        img.addEventListener('error', function () { if (img.parentNode) img.parentNode.replaceChild(document.createTextNode(words || ''), img); });
+        return img;
+    }
     function chatLine(m) {
         if (!chatBox || !m || seen[m.id]) return;
         seen[m.id] = true;
@@ -314,11 +328,11 @@
         line.appendChild(head);
         (m.parts || []).forEach(function (p) {
             if (p.t === 'emote' && p.src) {
-                var img = el('img', 'sbo-emote');
-                img.alt = p.alt || '';
-                img.src = url(p.src);
-                img.addEventListener('error', function () { if (img.parentNode) img.parentNode.replaceChild(document.createTextNode(p.alt || ''), img); });
-                line.appendChild(img);
+                line.appendChild(chatPicture('sbo-emote', url(p.src), p.alt));
+            } else if (p.pic) {   // a Twitch cheer
+                line.appendChild(chatPicture('sbo-emote', url(p.pic), p.v));
+            } else if (p.gif && cfg.gifs) {   // straight from GIPHY: Twitch asks to use the address as it is
+                line.appendChild(chatPicture('sbo-gif', p.gif, p.v));
             } else if (p.v) {
                 line.appendChild(document.createTextNode(p.v));
             }
@@ -363,8 +377,10 @@
     function fmt(n) { var x = Number(n) || 0; return x.toLocaleString('en-US', { maximumFractionDigits: 2 }); }
     function drawGoal(g) {
         if (!goalNodes || !g) return;
+        goalNodes.box.hidden = g.current === null;   // a real number that is not known yet, or no goal running on Twitch
         goalNodes.title.textContent = g.title || cfg.title || '';
         goalNodes.nums.textContent = cfg.showNumbers === false ? '' : fmt(g.current) + ' / ' + fmt(g.target);
+        if (g.youtube && cfg.showNumbers !== false) goalNodes.nums.appendChild(besideYouTube(fmt(g.youtube)));
         var pct = g.target > 0 ? Math.min(100, (Number(g.current) || 0) / g.target * 100) : 0;
         goalNodes.fill.style.width = pct.toFixed(2) + '%';
         // Wave D (#59): the goal's tiers as marks on the bar with their labels; a tier reached just now pops.
@@ -966,7 +982,8 @@
         var sl = s ? secsLeft(s.endsAt) : 0;
         if (s && sl > 0) {
             n.root.hidden = false;
-            n.count.textContent = s.count + (s.count === 1 ? ' sub' : ' subs');
+            n.count.textContent = s.count || !s.youtube ? s.count + (s.count === 1 ? ' sub' : ' subs') : '';
+            if (s.youtube) n.count.appendChild(besideYouTube(num(s.youtube)));
             n.left.textContent = mmss(sl);
             n.fill.style.width = Math.min(100, sl / (Number(cfg.subTrainSec) || 60) * 100).toFixed(1) + '%';
             n.foot.textContent = s.last ? 'Last: ' + s.last : '';
@@ -981,7 +998,9 @@
         var h = (bottom - top) * pct;
         W.fill.setAttribute('y', String(bottom - h));
         W.fill.setAttribute('height', String(h));
-        if (W.total) W.total.textContent = (d.label || num(d.total)) + (d.targetLabel ? ' of ' + d.targetLabel : '');
+        if (!W.total) return;
+        W.total.textContent = (d.label || num(d.total)) + (d.targetLabel ? ' of ' + d.targetLabel : '');
+        if (d.youtube) W.total.appendChild(besideYouTube(d.youtube));
     }
     function dropCoin(add) {
         if (!W.drops) return;
@@ -1093,7 +1112,7 @@
             var item = el('div', 'sbo-label sbo-panel');
             if (cfg.showTitles) item.appendChild(el('span', 'sbo-label-title', titles[k] || k));
             var val = el('span', 'sbo-label-value');
-            if (v) { val.appendChild(el('span', 'sbo-name', v.name)); if (v.detail) val.appendChild(el('span', 'sbo-label-detail', v.detail)); }
+            if (v) { val.appendChild(el('span', 'sbo-name', v.name)); if (v.detail) val.appendChild(el('span', 'sbo-label-detail', v.detail)); if (v.youtube) val.appendChild(besideYouTube(v.youtube)); }
             else val.textContent = cfg.empty || '';
             item.appendChild(val);
             W.box.appendChild(item);
@@ -1103,22 +1122,24 @@
     function drawViewers(c) {
         if (!W.box) return;
         clear(W.box);
-        c = c || { live: false, total: 0, platforms: {} };
+        c = c || { live: false, platforms: {} };
         if (cfg.hideOffline && !c.live) { W.box.hidden = true; return; }
         W.box.hidden = false;
         var plats = (cfg.platforms || []).filter(function (p) { return c.platforms && c.platforms[p]; });
-        if (cfg.mode === 'each' && plats.length) {
-            plats.forEach(function (p) {
-                var row = el('span', 'sbo-viewers-item');
-                row.appendChild(platformMark(p));
-                row.appendChild(el('span', 'sbo-viewers-num', num(c.platforms[p].viewers)));
-                W.box.appendChild(row);
-            });
-        } else {
-            var total = plats.reduce(function (a, p) { return a + (Number(c.platforms[p].viewers) || 0); }, 0);
-            if (cfg.label) W.box.appendChild(el('span', 'sbo-viewers-label', cfg.label));
-            W.box.appendChild(el('span', 'sbo-viewers-num', num(total)));
-        }
+        var sum = function (list) { return num(list.reduce(function (a, p) { return a + (Number(c.platforms[p].viewers) || 0); }, 0)); };
+        var signed = function (list) {
+            var row = el('span', 'sbo-viewers-item');
+            list.forEach(function (p) { row.appendChild(platformMark(p)); });
+            row.appendChild(el('span', 'sbo-viewers-num', sum(list)));
+            W.box.appendChild(row);
+        };
+        if (cfg.mode === 'each' && plats.length) { plats.forEach(function (p) { signed([p]); }); return; }
+        if (cfg.label) W.box.appendChild(el('span', 'sbo-viewers-label', cfg.label));
+        // YouTube is never in a sum with others (core/stream-bot/youtube/policy.js): while it is live its number stands beside theirs.
+        var others = plats.filter(function (p) { return p !== 'youtube'; });
+        if (others.length === plats.length || !others.length || !c.platforms.youtube.live) { W.box.appendChild(el('span', 'sbo-viewers-num', sum(others.length ? others : plats))); return; }
+        if (others.some(function (p) { return c.platforms[p].live; })) signed(others);
+        signed(['youtube']);
     }
     // ── scene screen: artwork, title, scrolling line, countdown, glows and weather (all in % of the artwork) ──
     var sceneStop = null;

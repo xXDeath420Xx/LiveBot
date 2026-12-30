@@ -2,7 +2,7 @@ import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import logger from '../utils/logger.js';
 import { openSecret } from '../utils/secret-field.js';
 import db from '../utils/db.js';
-import { EmbedBuilder, WebhookClient, MessageFlags } from 'discord.js';
+import { ChannelType, EmbedBuilder, WebhookClient, MessageFlags } from 'discord.js';
 import { safeJsonArray } from '../utils/safeJson.js';
 import configCache from '../utils/configCache.js';
 import { getMessageById, markMessagesDeleted, withheldAuthor, saveMessage, CAPTURE_ALL_SINCE } from '../utils/message-cache.js';
@@ -11,14 +11,20 @@ import { describeDeleter, whyNotStored, snowflakeTime, isSelfCleanup, SELF_CLEAN
 import { previousVersion } from './message-revisions.js';
 import { summarizeEmbeds, renderEmbedSummary } from '../utils/embed-summary.js';
 import { themeColor } from './guild-theme.js';
+import { isQuietRoleChange } from './quiet-role-changes.js';
 import { redactSecrets } from './secret-scan-logic.js';
 import { recordBotMessage } from './bot-messages.js';
-import { optInAllowed } from './log-actions.js';
+import { categoryOn } from './log-actions.js';
 import { messageJumpUrl, withJumpLink } from './log-links.js';
 import { isMessageLoggingOptedOut } from './privacy-settings.js';
 import { preserveDeletedAttachments, describeAttachments, getEvidenceConfig } from './evidence-capture.js';
 import { embedToContainer } from '../utils/log-v2-wrap.js';
 import { nameEmbedMentions } from './embed-user-names.js';
+import { goneName } from './gone-names.js';
+import { asks, whoDid, whoMoved, whoFields, whoNamed, whoMeta } from './log-who.js';
+import { channelChanges, roleChanges, serverChanges, threadChanges } from './log-words.js';
+import { onlyCounterChanged } from './counter-channels.js';
+import { ROOM_FEATURE } from './action-notes.js';
 
 /**
  * Resolve whether a guild wants its modlog rendered as Components V2.
@@ -50,6 +56,7 @@ import {
 } from './join-request-tracker.js';
 import { riskFieldForJoin } from './member-insight.js';
 import { diffAfterJoin, cachedInvite } from './invite-cache.js';
+import { channelName, channelTag, visibilityChanged } from './hidden-channels.js';
 import {
     resolveInvite, joinMethodText, inviteFields, historyField, profileField, statusField, verificationState,
     gatherJoinFacts,
@@ -60,14 +67,14 @@ import {
 // ===========================
 
 /**
- * Get webhook client for a channel, checking for custom webhook URL first
+ * The webhook link this server saved for one of its log channels, or null: then the bot posts itself. Only its own: a link that another
+ * server saved for the same channel id would send this server's log there.
  */
-async function getLogWebhookClient(client, channelId) {
+async function getLogWebhookClient(guildId, channelId) {
     try {
-        // Check for custom webhook URL from channel_settings
         const [rows] = await db.execute(
-            'SELECT webhook_url FROM channel_settings WHERE channel_id = ?',
-            [channelId]
+            'SELECT webhook_url FROM channel_settings WHERE channel_id = ? AND guild_id = ?',
+            [channelId, guildId]
         );
 
         if (rows && rows.length > 0 && rows[0].webhook_url) {
@@ -119,15 +126,10 @@ async function resolveLogTarget(guildId, eventType) {
 
     const enabledEvents = safeJsonArray(config.enabled_events, 'logging enabled_events');
 
-    // Check if this event type is enabled (null/empty = all events allowed, defer to log_event_config)
-    if (enabledEvents.length > 0 && !enabledEvents.includes(eventType)) {
-        logger.debug(`[sendLogEmbed] Event type '${eventType}' not enabled for guild ${guildId}. Enabled: ${enabledEvents.join(', ')}`);
-        return null;
-    }
-
-    // Categories wired on 2026-10-06 need an explicit tick saved since then (core/log-actions.js OPT_IN_CATEGORIES).
-    if (!optInAllowed(eventType, enabledEvents, config.events_saved_at)) {
-        logger.debug(`[sendLogEmbed] Opt-in event '${eventType}' not switched on since it was wired, guild ${guildId}`);
+    // The rule is categoryOn (core/log-actions.js), the same one the page's switches show.
+    const choice = { list: enabledEvents, savedAt: config.events_saved_at };
+    if (!categoryOn(eventType, choice)) {
+        logger.debug(`[sendLogEmbed] Event type '${eventType}' is off for guild ${guildId}. Saved list: ${enabledEvents.join(', ') || 'none'}`);
         return null;
     }
 
@@ -145,7 +147,7 @@ async function resolveLogTarget(guildId, eventType) {
         const eventConfig = eventConfigRows[0];
 
         // If event is explicitly disabled in log_event_config, don't log
-        if (eventConfig.enabled === 0) {
+        if (!categoryOn(eventType, { ...choice, row: eventConfig })) {
             logger.debug(`[sendLogEmbed] Event '${eventType}' explicitly disabled in log_event_config for guild ${guildId}`);
             return null;
         }
@@ -223,6 +225,10 @@ function invalidateLogActionColorsInProcess(guildId) {
  * migration 420). They apply only to what members do in channels — the categories below — and only
  * when the caller names the subject (sendLogEmbed's 5th argument). Moderation, security and server
  * logs are never hidden by them: ignoring a channel must not hide a ban.
+ *
+ * log_counter_channels (migration 785) is the switch below them: also log the renames of counter channels
+ * (core/counter-channels.js), off unless the server turns it on. log_voice_rooms (migration 788) is the same for temporary voice
+ * channels (isRoomNoise).
  */
 const IGNORABLE_LOG_EVENTS = new Set([
     'messageDelete', 'messageUpdate', 'channelPinsUpdate',
@@ -233,20 +239,19 @@ const IGNORABLE_LOG_EVENTS = new Set([
     'commandUsage',
 ]);
 
-const NO_LOG_IGNORES = Object.freeze({ channels: new Set(), roles: new Set(), bots: false, any: false });
+const NO_LOG_IGNORES = Object.freeze({ channels: new Set(), roles: new Set(), bots: false, any: false, counters: false, rooms: false });
 
 /** A guild's ignore lists, cached through utils/configCache.js (dropped when the dashboard saves). */
 async function logIgnoreFilters(guildId) {
     try {
         return await configCache.get('logging_ignores', guildId, async () => {
-            const [rows] = await db.execute(
-                'SELECT ignored_channels, ignored_roles, ignore_bots FROM logging_config WHERE guild_id = ?', [guildId]);
+            const [rows] = await db.execute('SELECT * FROM logging_config WHERE guild_id = ?', [guildId]);
             const row = rows?.[0];
             if (!row) return NO_LOG_IGNORES;
             const channels = new Set(safeJsonArray(row.ignored_channels, 'logging ignored_channels').map(String));
             const roles = new Set(safeJsonArray(row.ignored_roles, 'logging ignored_roles').map(String));
             const bots = !!row.ignore_bots;
-            return { channels, roles, bots, any: bots || channels.size > 0 || roles.size > 0 };
+            return { channels, roles, bots, any: bots || channels.size > 0 || roles.size > 0, counters: !!row.log_counter_channels, rooms: !!row.log_voice_rooms };
         });
     } catch (error) {
         // Columns missing (migration 420 not applied) or the DB is unreachable: log as before.
@@ -320,8 +325,9 @@ async function sendLogEmbed(guild, eventType, embed, action = eventType, subject
         // A colour the server chose for this action; otherwise the embed keeps the colour its action gave it.
         const customColor = await customActionColor(guild.id, action);
         if (customColor) embed.setColor(customColor);
-        // <@id> in an embed draws as @unknown-user on any app that has not loaded that member: name them instead.
-        await nameEmbedMentions(embed, guild);
+        // <@id> in an embed draws as @unknown-user on any app that has not loaded that member, and <#id> as # unknown once the channel
+        // is gone: names instead.
+        await nameEmbedMentions(embed, guild, { places: true });
 
         logger.debug(`[sendLogEmbed] Attempting to send ${eventType} log to channel ${targetChannelId} for guild ${guild.id}`);
 
@@ -329,12 +335,13 @@ async function sendLogEmbed(guild, eventType, embed, action = eventType, subject
         // container form; everyone else gets the legacy embed. Both payload
         // shapes are accepted by both webhook.send and channel.send.
         const v2 = await usesModlogV2(guild.id);
+        // allowedMentions: a log repeats what members wrote, and the text of a container can ping.
         const payload = v2
-            ? { components: [embedToContainer(embed)], flags: MessageFlags.IsComponentsV2 }
+            ? { components: [embedToContainer(embed)], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } }
             : { embeds: [embed] };
 
         // Try to use webhook first (respects custom webhooks from dashboard)
-        const webhookClient = await getLogWebhookClient(guild.client, targetChannelId);
+        const webhookClient = await getLogWebhookClient(guild.id, targetChannelId);
 
         if (webhookClient) {
             try {
@@ -390,21 +397,23 @@ async function editLogEmbed(guild, handle, embed) {
     try {
         const customColor = await customActionColor(guild.id, handle.action);
         if (customColor) embed.setColor(customColor);
-        // <@id> in an embed draws as @unknown-user on any app that has not loaded that member: name them instead.
-        await nameEmbedMentions(embed, guild);
+        // <@id> in an embed draws as @unknown-user on any app that has not loaded that member, and <#id> as # unknown once the channel
+        // is gone: names instead.
+        await nameEmbedMentions(embed, guild, { places: true });
         const v2 = await usesModlogV2(guild.id);
         const payload = v2
             ? { components: [embedToContainer(embed)], flags: MessageFlags.IsComponentsV2 }
             : { embeds: [embed] };
+        const edited = v2 ? { components: payload.components, allowedMentions: { parse: [] } } : payload;
         if (handle.webhook) {
-            await handle.webhook.editMessage(handle.messageId, v2 ? { components: payload.components } : payload);
+            await handle.webhook.editMessage(handle.messageId, edited);
         } else if (handle.message?.edit) {
-            await handle.message.edit(v2 ? { components: payload.components } : payload);
+            await handle.message.edit(edited);
         } else {
             const channel = await guild.channels.fetch(handle.channelId);
             const msg = await channel.messages.fetch(handle.messageId);
             if (msg.author?.id !== guild.client.user?.id) return false;
-            await msg.edit(v2 ? { components: payload.components } : payload);
+            await msg.edit(edited);
         }
         return true;
     } catch (error) {
@@ -413,6 +422,12 @@ async function editLogEmbed(guild, handle, embed) {
     }
 }
 
+/**
+ * One row of the Action log.
+ * @param who  who did it, from core/log-who.js whoDid(). Fills moderator_id and the reason where the caller has none, for_user_id (for
+ *             whom one of our bots acted) and metadata.by. The log waited for the audit log to say so: the row keeps the
+ *             time it happened.
+ */
 async function saveAuditLog(
     guildId,
     eventType,
@@ -424,15 +439,21 @@ async function saveAuditLog(
     reason,
     oldValue,
     newValue,
-    metadata = {}
+    metadata = {},
+    who = null
 ) {
+    const columns = ['guild_id', 'event_type', 'user_id', 'target_id', 'moderator_id', 'channel_id', 'action', 'reason', 'old_value', 'new_value', 'metadata'];
+    const values = [guildId, eventType, userId || null, targetId || null, moderatorId || who?.id || null, channelId || null,
+        action, reason || who?.reason || null, oldValue || null, newValue || null, JSON.stringify({ ...metadata, ...whoMeta(who) })];
+    const marks = columns.map(() => '?');
+    const late = who?.at ? Math.round((Date.now() - who.at) / 1000) : 0;
+    if (late > 0) { columns.push('`timestamp`'); marks.push('NOW() - INTERVAL ? SECOND'); values.push(late); }
+    const insert = (extra = [], more = []) => db.execute(
+        `INSERT INTO audit_logs (${[...columns, ...extra].join(', ')}) VALUES (${[...marks, ...extra.map(() => '?')].join(', ')})`, [...values, ...more]);
     try {
-        await db.execute(
-            `INSERT INTO audit_logs (guild_id, event_type, user_id, target_id, moderator_id, channel_id, action, reason, old_value, new_value, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [guildId, eventType, userId || null, targetId || null, moderatorId || null, channelId || null,
-             action, reason || null, oldValue || null, newValue || null, JSON.stringify(metadata)]
-        );
+        // for_user_id came with migration 786: without it the row is kept as before.
+        if (who?.forId) await insert(['for_user_id'], [who.forId]).catch((error) => (error?.code === 'ER_BAD_FIELD_ERROR' ? insert() : Promise.reject(error)));
+        else await insert();
     } catch (error) {
         logger.error(`[AUDIT LOG] Failed to save audit log: ${error.message}`, { guildId, eventType, error: error.message });
     }
@@ -529,6 +550,7 @@ function deletionForRow(a) {
 
 const ts = (ms, style = 'f') => `<t:${Math.floor(ms / 1000)}:${style}>`;
 
+/** @returns {Promise<{ source:string, optedOut:boolean }|undefined>} who deleted it (core/delete-attribution-live.js), for core/deleted-pings.js */
 async function logMessageDelete(message) {
     if (!message.guild) return;
 
@@ -660,7 +682,7 @@ async function logMessageDelete(message) {
         .setDescription(`Message${authorTag ? ` by ${authorTag}` : ''} was deleted in ${channelLabel}`)
         .addFields(
             { name: 'Author', value: authorInfo.slice(0, 1024), inline: true },
-            { name: 'Channel', value: `${message.channel?.name || channelId}`, inline: true },
+            { name: 'Channel', value: `${message.channel?.name || goneName(channelId) || channelId}`, inline: true },
             { name: 'Message ID', value: messageId, inline: true },
             { name: 'Sent', value: sentAt ? `${ts(sentAt)} (${ts(sentAt, 'R')})` : 'Unknown', inline: true },
             { name: 'Deleted', value: `${ts(deletedAt)} (${ts(deletedAt, 'R')})`, inline: true },
@@ -688,6 +710,7 @@ async function logMessageDelete(message) {
     // only discord.js held (sent before full capture, or not saved) is stored first, so the record exists.
     if (live) await saveMessage(live);
     await markMessagesDeleted([messageId], 'DELETE', deletionForRow(attribution));
+    return { source: attribution?.source ?? 'unknown', optedOut };
 }
 
 /** Attachment names/URLs from a message_logs row (JSON array of URLs). */
@@ -937,8 +960,8 @@ async function logVoiceStateUpdate(oldState, newState) {
     const userId = newState.member.id;
 
     // FIX: Add null checks for oldState.channel and newState.channel
-    const oldChannelName = oldState.channel ? `#${oldState.channel.name}` : 'Unknown Channel';
-    const newChannelName = newState.channel ? `#${newState.channel.name}` : 'Unknown Channel';
+    const oldChannelName = channelTag(oldState.channel, 'Unknown Channel');
+    const newChannelName = channelTag(newState.channel, 'Unknown Channel');
 
     if (!oldState.channelId && newState.channelId) {
         logger.info(`Member ${newState.member.user.tag} joined voice channel ${newChannelName}.`, {
@@ -1148,9 +1171,9 @@ async function logMemberJoin(member, opts = {}) {
     if (opts.awaitFollowUp) await follow;
 }
 
-async function logMemberLeave(member) {
+async function logMemberLeave(member, opts) {
     // This is an alias for logGuildMemberRemove for consistency with event naming
-    return logGuildMemberRemove(member);
+    return logGuildMemberRemove(member, opts);
 }
 
 async function logMemberNicknameUpdate(oldMember, newMember) {
@@ -1159,8 +1182,10 @@ async function logMemberNicknameUpdate(oldMember, newMember) {
 
     const guildId = newMember.guild.id;
     const userId = newMember.id;
+    const [before, after] = [oldMember.nickname || 'None', newMember.nickname || 'None'];
+    const asked = whoDid(newMember.guild, asks.nickname(newMember));
 
-    logger.info(`Member ${newMember.user.tag} nickname changed from "${oldMember.nickname || 'None'}" to "${newMember.nickname || 'None'}".`, {
+    logger.info(`Member ${newMember.user.tag} nickname changed from "${before}" to "${after}".`, {
         guildId,
         userId,
         oldNickname: oldMember.nickname,
@@ -1174,11 +1199,13 @@ async function logMemberNicknameUpdate(oldMember, newMember) {
         .setDescription(`${newMember}'s nickname was changed`)
         .addFields(
             { name: 'User', value: `${newMember.user.tag} (${newMember.id})`, inline: false },
-            { name: 'Old Nickname', value: oldMember.nickname || 'None', inline: true },
-            { name: 'New Nickname', value: newMember.nickname || 'None', inline: true }
+            { name: 'Old Nickname', value: before, inline: true },
+            { name: 'New Nickname', value: after, inline: true }
         )
         .setTimestamp();
 
+    const by = await asked;
+    embed.addFields(whoFields(by, { aboutId: userId }));
     await sendLogEmbed(newMember.guild, 'memberUpdate', embed, 'memberUpdate.nickname', { member: newMember });
 
     await saveAuditLog(
@@ -1190,9 +1217,10 @@ async function logMemberNicknameUpdate(oldMember, newMember) {
         null,
         'Nickname updated',
         null,
-        oldMember.nickname || 'None',
-        newMember.nickname || 'None',
-        { username: newMember.user.tag }
+        before,
+        after,
+        { username: newMember.user.tag },
+        by
     );
 }
 
@@ -1205,11 +1233,18 @@ async function logMemberRoleUpdate(oldMember, newMember) {
     const oldRoles = oldMember.roles.cache.map(r => r.id);
     const newRoles = newMember.roles.cache.map(r => r.id);
 
-    const addedRoles = newRoles.filter(roleId => !oldRoles.includes(roleId));
-    const removedRoles = oldRoles.filter(roleId => !newRoles.includes(roleId));
+    // Without what the bot itself does all day (core/quiet-role-changes.js).
+    const addedRoles = newRoles.filter(roleId => !oldRoles.includes(roleId) && !isQuietRoleChange(guildId, userId, roleId));
+    const removedRoles = oldRoles.filter(roleId => !newRoles.includes(roleId) && !isQuietRoleChange(guildId, userId, roleId));
+    if (!addedRoles.length && !removedRoles.length) return;
+
+    // The names now: a role that is deleted has none a moment later. One change has one entry, whether it gives, takes or both.
+    const namesOf = (ids) => ids.map(id => newMember.guild.roles.cache.get(id)?.name || goneName(id) || id).join(', ');
+    const [addedNames, removedNames] = [namesOf(addedRoles), namesOf(removedRoles)];
+    const by = await whoDid(newMember.guild, asks.roles(newMember, addedRoles, removedRoles));
 
     if (addedRoles.length > 0) {
-        const roleNames = addedRoles.map(id => newMember.guild.roles.cache.get(id)?.name || id).join(', ');
+        const roleNames = addedNames;
         logger.info(`Roles added to ${newMember.user.tag}: ${roleNames}.`, {
             guildId,
             userId,
@@ -1223,9 +1258,10 @@ async function logMemberRoleUpdate(oldMember, newMember) {
             .setDescription(`${newMember} received new roles`)
             .addFields(
                 { name: 'User', value: `${newMember.user.tag} (${newMember.id})`, inline: false },
-                { name: 'Roles Added', value: roleNames, inline: false }
+                { name: 'Roles Added', value: roleNames, inline: false },
+                ...whoFields(by, { aboutId: userId })
             )
-            .setTimestamp();
+            .setTimestamp(by.at);
 
         await sendLogEmbed(newMember.guild, 'memberUpdate', embed, 'memberUpdate.rolesAdded', { member: newMember });
 
@@ -1240,12 +1276,13 @@ async function logMemberRoleUpdate(oldMember, newMember) {
             null,
             null,
             roleNames,
-            { username: newMember.user.tag, roleIds: addedRoles }
+            { username: newMember.user.tag, roleIds: addedRoles },
+            by
         );
     }
 
     if (removedRoles.length > 0) {
-        const roleNames = removedRoles.map(id => newMember.guild.roles.cache.get(id)?.name || id).join(', ');
+        const roleNames = removedNames;
         logger.info(`Roles removed from ${newMember.user.tag}: ${roleNames}.`, {
             guildId,
             userId,
@@ -1259,9 +1296,10 @@ async function logMemberRoleUpdate(oldMember, newMember) {
             .setDescription(`${newMember} lost roles`)
             .addFields(
                 { name: 'User', value: `${newMember.user.tag} (${newMember.id})`, inline: false },
-                { name: 'Roles Removed', value: roleNames, inline: false }
+                { name: 'Roles Removed', value: roleNames, inline: false },
+                ...whoFields(by, { aboutId: userId })
             )
-            .setTimestamp();
+            .setTimestamp(by.at);
 
         await sendLogEmbed(newMember.guild, 'memberUpdate', embed, 'memberUpdate.rolesRemoved', { member: newMember });
 
@@ -1276,7 +1314,8 @@ async function logMemberRoleUpdate(oldMember, newMember) {
             null,
             roleNames,
             null,
-            { username: newMember.user.tag, roleIds: removedRoles }
+            { username: newMember.user.tag, roleIds: removedRoles },
+            by
         );
     }
 }
@@ -1284,7 +1323,7 @@ async function logMemberRoleUpdate(oldMember, newMember) {
 async function logVoiceJoin(newState) {
     if (!newState.member || !newState.guild || !newState.channel) return;
 
-    logger.info(`Member ${newState.member.user.tag} joined voice channel #${newState.channel.name}.`, {
+    logger.info(`Member ${newState.member.user.tag} joined voice channel ${channelTag(newState.channel)}.`, {
         guildId: newState.guild.id,
         userId: newState.member.id,
         channelId: newState.channelId,
@@ -1297,7 +1336,7 @@ async function logVoiceJoin(newState) {
         .setDescription(`${newState.member} joined ${newState.channel}`)
         .addFields(
             { name: 'User', value: `${newState.member.user.tag} (${newState.member.id})`, inline: true },
-            { name: 'Channel', value: newState.channel.name, inline: true }
+            { name: 'Channel', value: channelName(newState.channel), inline: true }
         )
         .setTimestamp();
 
@@ -1314,21 +1353,25 @@ async function logVoiceJoin(newState) {
         'Joined voice channel',
         null,
         null,
-        newState.channel.name,
+        channelName(newState.channel),
         { username: newState.member.user.tag }
     );
 }
 
-async function logVoiceLeave(oldState) {
+/** A channel's name for a log written a moment later: from the channel, or the last name of one that is gone. */
+const nameThen = (channel, id) => channelName(channel, goneName(id) ?? `Unknown Channel (${id})`);
+
+/** @param opts.channel  the channel as it was when they left: a temporary one is deleted before this runs (core/voice-rooms.js) */
+async function logVoiceLeave(oldState, { channel = oldState.channel } = {}) {
     // Only require guild and channelId - member might be partial
     if (!oldState.guild || !oldState.channelId) return;
 
     // Try to get member info, fallback to basic data
     const member = oldState.member || oldState.guild.members.cache.get(oldState.id);
-    const channelName = oldState.channel?.name || `Unknown Channel (${oldState.channelId})`;
+    const left = nameThen(channel, oldState.channelId);
     const userName = member?.user?.tag || `Unknown User (${oldState.id})`;
 
-    logger.info(`Member ${userName} left voice channel #${channelName}.`, {
+    logger.info(`Member ${userName} left voice channel ${channelTag(channel, left)}.`, {
         guildId: oldState.guild.id,
         userId: oldState.id,
         channelId: oldState.channelId,
@@ -1338,18 +1381,19 @@ async function logVoiceLeave(oldState) {
     const embed = new EmbedBuilder()
         .setColor(themeColor(oldState.guild.id, 'danger'))
         .setTitle('🔇 Voice Channel Leave')
-        .setDescription(`${member || `<@${oldState.id}>`} left ${oldState.channel || channelName}`)
+        .setDescription(`${member || `<@${oldState.id}>`} left ${channel || left}`)
         .addFields(
             { name: 'User', value: `${userName} (${oldState.id})`, inline: true },
-            { name: 'Channel', value: channelName, inline: true }
+            { name: 'Channel', value: left, inline: true }
         )
         .setTimestamp();
 
-    await sendLogEmbed(oldState.guild, 'voiceUpdate', embed, 'voiceUpdate.leave',
-        { channel: oldState.channel, channelId: oldState.channelId, member: oldState.member, userId: oldState.id });
+    const subject = { channel, channelId: oldState.channelId, member: oldState.member, userId: oldState.id };
+    const by = await whoMoved(oldState.guild, oldState.id, null);
+    embed.addFields(whoFields(by, { label: 'Disconnected by', aboutId: oldState.id }));
+    await sendLogEmbed(oldState.guild, 'voiceUpdate', embed, 'voiceUpdate.leave', subject);
 
-    // oldState.channel is null when the channel no longer exists — handleTempChannels deletes an
-    // emptied temp channel before this runs — and oldState.member can be uncached.
+    // oldState.member can be uncached.
     await saveAuditLog(
         oldState.guild.id,
         'VOICE_LEAVE',
@@ -1359,55 +1403,82 @@ async function logVoiceLeave(oldState) {
         oldState.channelId,
         'Left voice channel',
         null,
-        channelName,
+        left,
         null,
-        { username: userName }
+        { username: userName },
+        by
     );
 }
 
-async function logVoiceMove(oldState, newState) {
-    if (!newState.member || !newState.guild || !oldState.channel || !newState.channel) return;
+/** @param opts  the two channels as they were when somebody moved */
+async function logVoiceMove(oldState, newState, { from: left = oldState.channel, to: entered = newState.channel } = {}) {
+    if (!newState.member || !newState.guild) return;
+    const { guild, member, channelId } = newState;
+    const [from, to] = [nameThen(left, oldState.channelId), nameThen(entered, channelId)];
 
-    logger.info(`Member ${newState.member.user.tag} switched voice channel from #${oldState.channel.name} to #${newState.channel.name}.`, {
-        guildId: newState.guild.id,
-        userId: newState.member.id,
+    logger.info(`Member ${member.user.tag} switched voice channel from ${channelTag(left, from)} to ${channelTag(entered, to)}.`, {
+        guildId: guild.id,
+        userId: member.id,
         oldChannelId: oldState.channelId,
-        newChannelId: newState.channelId,
+        newChannelId: channelId,
         category: 'voiceUpdate'
     });
 
     const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setTitle('🔀 Voice Channel Move')
-        .setDescription(`${newState.member} moved voice channels`)
+        .setDescription(`${member} moved voice channels`)
         .addFields(
-            { name: 'User', value: `${newState.member.user.tag} (${newState.member.id})`, inline: false },
-            { name: 'From', value: oldState.channel.name, inline: true },
-            { name: 'To', value: newState.channel.name, inline: true }
+            { name: 'User', value: `${member.user.tag} (${member.id})`, inline: false },
+            { name: 'From', value: from, inline: true },
+            { name: 'To', value: to, inline: true }
         )
         .setTimestamp();
 
-    await sendLogEmbed(newState.guild, 'voiceUpdate', embed, 'voiceUpdate.move',
-        { channels: [oldState.channel, newState.channel], member: newState.member });
+    const subject = { channels: [left, entered].filter(Boolean), member };
+    const by = await whoMoved(guild, member.id, channelId);
+    embed.addFields(whoFields(by, { label: 'Moved by', aboutId: member.id }));
+    await sendLogEmbed(guild, 'voiceUpdate', embed, 'voiceUpdate.move', subject);
 
     await saveAuditLog(
-        newState.guild.id,
+        guild.id,
         'VOICE_MOVE',
-        newState.member.id,
-        newState.member.id,
+        member.id,
+        member.id,
         null,
-        newState.channelId,
+        channelId,
         'Switched voice channels',
         null,
-        oldState.channel.name,
-        newState.channel.name,
-        { username: newState.member.user.tag }
+        from,
+        to,
+        { username: member.user.tag },
+        by
     );
 }
 
 // ===========================
 // CHANNEL EVENT HANDLERS
 // ===========================
+
+/**
+ * A temporary voice channel (core/voice-rooms.js) is made when somebody joins the channel for it and goes with the last one in it, and its
+ * owner locks and renames it as they like. Nobody decided anything about the server, so that it was made, changed or deleted is not
+ * logged, unless the server asks for it on the Logging page. What somebody else does to it, a moderator for example, is.
+ * @param by  who did it, from whoDid(). What our bot did counts as done by whoever asked it to; for nobody means by itself
+ */
+async function isRoomNoise(channel, by) {
+    if (channel?.type !== ChannelType.GuildVoice || (await logIgnoreFilters(channel.guild.id)).rooms) return false;
+    if (by.ours && by.how === ROOM_FEATURE) return true;   // the bot itself, whether or not the room is on the list by now
+    try {
+        const { roomOwner } = await import('./voice-rooms.js');
+        const owner = await roomOwner(channel.id);
+        const who = by.ours ? by.forId : by.id;
+        return !!owner && (!who || who === owner);
+    } catch (error) {
+        logger.debug(`[logs] whether ${channel.id} is a temporary channel is not known: ${error.message}`);
+        return false;
+    }
+}
 
 async function logChannelCreate(channel) {
     if (!channel.guild) return;
@@ -1483,141 +1554,68 @@ async function logChannelDelete(channel) {
 
 async function logChannelUpdate(oldChannel, newChannel) {
     if (!newChannel.guild) return;
+    // The bot gained or lost sight of the channel: its "new" name and permissions are no change anybody made.
+    if (visibilityChanged(oldChannel, newChannel)) return;
 
-    // Skip stat display channel renames (automated updates, not user actions)
-    if (oldChannel.name !== newChannel.name) {
-        const [statCh] = await db.execute(
-            'SELECT 1 FROM stat_display_channels WHERE channel_id = ? LIMIT 1',
-            [newChannel.id]
-        );
-        if (statCh.length > 0) return;
-    }
-
-    const changes = [];
-
-    // Name change
-    if (oldChannel.name !== newChannel.name) {
-        changes.push(`**Name:** ${oldChannel.name} → ${newChannel.name}`);
-    }
-
-    // Topic change (text channels)
-    if ('topic' in oldChannel && 'topic' in newChannel && oldChannel.topic !== newChannel.topic) {
-        const oldTopic = oldChannel.topic || '(none)';
-        const newTopic = newChannel.topic || '(none)';
-        changes.push(`**Topic:** ${oldTopic.substring(0, 50)}${oldTopic.length > 50 ? '...' : ''} → ${newTopic.substring(0, 50)}${newTopic.length > 50 ? '...' : ''}`);
-    }
-
-    // NSFW toggle
-    if ('nsfw' in oldChannel && 'nsfw' in newChannel && oldChannel.nsfw !== newChannel.nsfw) {
-        changes.push(`**NSFW:** ${oldChannel.nsfw ? 'Yes' : 'No'} → ${newChannel.nsfw ? 'Yes' : 'No'}`);
-    }
-
-    // Slowmode change
-    if ('rateLimitPerUser' in oldChannel && 'rateLimitPerUser' in newChannel && oldChannel.rateLimitPerUser !== newChannel.rateLimitPerUser) {
-        changes.push(`**Slowmode:** ${oldChannel.rateLimitPerUser}s → ${newChannel.rateLimitPerUser}s`);
-    }
-
-    // Hierarchy / placement changes intentionally skipped — moving channels between
-    // categories or reordering fires cascading channelUpdate events for every affected
-    // channel. Renames, topic, NSFW, slowmode, perms, etc. still log.
-    // if (oldChannel.parentId !== newChannel.parentId) { ... }
-    // if (oldChannel.position !== newChannel.position) { ... }
-
-    // Voice channel specific
-    if ('bitrate' in oldChannel && 'bitrate' in newChannel && oldChannel.bitrate !== newChannel.bitrate) {
-        changes.push(`**Bitrate:** ${oldChannel.bitrate / 1000}kbps → ${newChannel.bitrate / 1000}kbps`);
-    }
-    if ('userLimit' in oldChannel && 'userLimit' in newChannel && oldChannel.userLimit !== newChannel.userLimit) {
-        changes.push(`**User Limit:** ${oldChannel.userLimit || 'Unlimited'} → ${newChannel.userLimit || 'Unlimited'}`);
-    }
-
-    // Permission overwrites change
-    const oldPerms = oldChannel.permissionOverwrites?.cache;
-    const newPerms = newChannel.permissionOverwrites?.cache;
-    if (oldPerms && newPerms) {
-        const oldPermIds = new Set(oldPerms.keys());
-        const newPermIds = new Set(newPerms.keys());
-
-        // Check for added permissions
-        for (const id of newPermIds) {
-            if (!oldPermIds.has(id)) {
-                const overwrite = newPerms.get(id);
-                const targetType = overwrite.type === 0 ? 'role' : 'member';
-                changes.push(`**Permissions Added:** ${targetType} override`);
-                break; // Just note that permissions changed, don't spam
-            }
-        }
-
-        // Check for removed permissions
-        for (const id of oldPermIds) {
-            if (!newPermIds.has(id)) {
-                changes.push(`**Permissions Removed:** override removed`);
-                break;
-            }
-        }
-
-        // Check for modified permissions
-        for (const id of oldPermIds) {
-            if (newPermIds.has(id)) {
-                const oldOverwrite = oldPerms.get(id);
-                const newOverwrite = newPerms.get(id);
-                if (oldOverwrite.allow.bitfield !== newOverwrite.allow.bitfield ||
-                    oldOverwrite.deny.bitfield !== newOverwrite.deny.bitfield) {
-                    changes.push(`**Permissions Modified:** override updated`);
-                    break;
-                }
-            }
-        }
-    }
-
-    // Default auto-archive duration (threads)
-    if ('defaultAutoArchiveDuration' in oldChannel && 'defaultAutoArchiveDuration' in newChannel &&
-        oldChannel.defaultAutoArchiveDuration !== newChannel.defaultAutoArchiveDuration) {
-        changes.push(`**Auto-Archive:** ${oldChannel.defaultAutoArchiveDuration}min → ${newChannel.defaultAutoArchiveDuration}min`);
-    }
-
-    if (changes.length === 0) return;
-
-    logger.info(`[CHANNEL UPDATE] #${newChannel.name}: ${changes.join(', ')}`, {
-        guildId: newChannel.guild.id,
-        channelId: newChannel.id,
-        category: 'channelUpdate'
+    // Everything is read before the first wait: discord.js changes these objects when the next update comes.
+    const { guild, id, name } = newChannel;
+    const { lines: changes, keys, rules } = channelChanges(oldChannel, newChannel);
+    const renamed = oldChannel.name !== name ? [oldChannel.name, name] : null;
+    const ask = asks.channelChanged(newChannel, keys, rules);
+    const settings = (channel) => JSON.stringify({
+        name: channel.name,
+        topic: 'topic' in channel ? channel.topic : null,
+        nsfw: 'nsfw' in channel ? channel.nsfw : null,
+        slowmode: 'rateLimitPerUser' in channel ? channel.rateLimitPerUser : null
     });
-
+    const [before, after] = [settings(oldChannel), settings(newChannel)];
     const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setTitle('🔧 Channel Updated')
         .setDescription(`${newChannel} was updated`)
-        .addFields(
-            { name: 'Channel', value: `${newChannel.name} (${newChannel.id})`, inline: false },
-            { name: 'Changes', value: changes.join('\n'), inline: false }
-        )
         .setTimestamp();
 
-    await sendLogEmbed(newChannel.guild, 'channelUpdate', embed);
+    // Skip stat display channel renames (automated updates, not user actions)
+    if (renamed) {
+        const [statCh] = await db.execute(
+            'SELECT 1 FROM stat_display_channels WHERE channel_id = ? LIMIT 1',
+            [id]
+        );
+        if (statCh.length > 0) return;
+    }
+    if (changes.length === 0) return;
+
+    const by = await whoDid(guild, ask);
+    // A counter channel: a bot put a new number or time in its name, and changed nothing else (core/counter-channels.js).
+    if (renamed && by.bot && changes.length === 1 && onlyCounterChanged(...renamed) && !(await logIgnoreFilters(guild.id)).counters) return;
+    if (await isRoomNoise(newChannel, by)) return;
+
+    logger.info(`[CHANNEL UPDATE] #${name}: ${changes.join(', ')}`, {
+        guildId: guild.id,
+        channelId: id,
+        category: 'channelUpdate'
+    });
+
+    embed.addFields(
+        { name: 'Channel', value: `${name} (${id})`, inline: false },
+        { name: 'Changes', value: changes.join('\n').slice(0, 1024), inline: false },
+        ...whoFields(by)
+    );
+    await sendLogEmbed(guild, 'channelUpdate', embed);
 
     await saveAuditLog(
-        newChannel.guild.id,
+        guild.id,
         'CHANNEL_UPDATE',
         null,
-        newChannel.id,
+        id,
         null,
-        newChannel.id,
+        id,
         'Channel updated',
         null,
-        JSON.stringify({
-            name: oldChannel.name,
-            topic: 'topic' in oldChannel ? oldChannel.topic : null,
-            nsfw: 'nsfw' in oldChannel ? oldChannel.nsfw : null,
-            slowmode: 'rateLimitPerUser' in oldChannel ? oldChannel.rateLimitPerUser : null
-        }),
-        JSON.stringify({
-            name: newChannel.name,
-            topic: 'topic' in newChannel ? newChannel.topic : null,
-            nsfw: 'nsfw' in newChannel ? newChannel.nsfw : null,
-            slowmode: 'rateLimitPerUser' in newChannel ? newChannel.rateLimitPerUser : null
-        }),
-        { changes }
+        before,
+        after,
+        { changes },
+        by
     );
 }
 
@@ -1627,118 +1625,131 @@ async function logChannelUpdate(oldChannel, newChannel) {
 
 async function logThreadCreate(thread) {
     if (!thread.guild) return;
+    const { guild, id, name, parentId, ownerId } = thread;
+    const parent = thread.parent?.name;
+    const by = await whoDid(guild, asks.threadCreated(thread));
 
-    logger.info(`[THREAD CREATE] ${thread.name} in #${thread.parent?.name || 'Unknown'}`, {
-        guildId: thread.guild.id,
-        threadId: thread.id,
+    logger.info(`[THREAD CREATE] ${name} in #${parent || 'Unknown'}`, {
+        guildId: guild.id,
+        threadId: id,
         category: 'threadCreate'
     });
 
     const embed = new EmbedBuilder()
         .setColor(0x57F287)
         .setTitle('🧵 Thread Created')
-        .setDescription(`Thread **${thread.name}** was created`)
+        .setDescription(`Thread **${name}** was created`)
         .addFields(
-            { name: 'Thread', value: `${thread.name} (${thread.id})`, inline: false },
-            { name: 'Parent Channel', value: thread.parent ? `${thread.parent.name}` : 'Unknown', inline: true },
-            { name: 'Owner', value: thread.ownerId ? `<@${thread.ownerId}>` : 'Unknown', inline: true }
+            { name: 'Thread', value: `${name} (${id})`, inline: false },
+            { name: 'Parent Channel', value: parent || 'Unknown', inline: true },
+            { name: 'Owner', value: ownerId ? `<@${ownerId}>` : 'Unknown', inline: true },
+            // The owner made it. A bot of ours says for whom.
+            ...(by.id && (by.id !== ownerId || by.forId || by.how) ? whoFields(by) : [])
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
-    await sendLogEmbed(thread.guild, 'threadCreate', embed);
+    await sendLogEmbed(guild, 'threadCreate', embed);
 
     await saveAuditLog(
-        thread.guild.id,
+        guild.id,
         'THREAD_CREATE',
-        thread.ownerId,
-        thread.id,
+        ownerId,
+        id,
         null,
-        thread.parentId,
+        parentId,
         'Thread created',
         null,
         null,
-        thread.name,
-        { parentChannel: thread.parent?.name }
+        name,
+        { parentChannel: parent },
+        by
     );
 }
 
 async function logThreadDelete(thread) {
     if (!thread.guild) return;
+    const { guild, id, name, parentId, ownerId } = thread;
+    const parent = thread.parent?.name ?? goneName(parentId);
+    const by = await whoDid(guild, asks.threadDeleted(thread));
 
-    logger.info(`[THREAD DELETE] ${thread.name} in #${thread.parent?.name || 'Unknown'}`, {
-        guildId: thread.guild.id,
-        threadId: thread.id,
+    logger.info(`[THREAD DELETE] ${name} in #${parent || 'Unknown'}`, {
+        guildId: guild.id,
+        threadId: id,
         category: 'threadDelete'
     });
 
     const embed = new EmbedBuilder()
         .setColor(0xED4245)
         .setTitle('🗑️ Thread Deleted')
-        .setDescription(`Thread **${thread.name}** was deleted`)
+        .setDescription(`Thread **${name}** was deleted`)
         .addFields(
-            { name: 'Thread', value: `${thread.name} (${thread.id})`, inline: false },
-            { name: 'Parent Channel', value: thread.parent ? `${thread.parent.name}` : 'Unknown', inline: true },
-            { name: 'Owner', value: thread.ownerId ? `<@${thread.ownerId}>` : 'Unknown', inline: true }
+            { name: 'Thread', value: `${name} (${id})`, inline: false },
+            { name: 'Parent Channel', value: parent || 'Unknown', inline: true },
+            { name: 'Owner', value: ownerId ? `<@${ownerId}>` : 'Unknown', inline: true },
+            ...whoFields(by, { label: 'Deleted by' })
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
-    await sendLogEmbed(thread.guild, 'threadDelete', embed);
+    await sendLogEmbed(guild, 'threadDelete', embed);
 
     await saveAuditLog(
-        thread.guild.id,
+        guild.id,
         'THREAD_DELETE',
-        thread.ownerId,
-        thread.id,
+        ownerId,
+        id,
         null,
-        thread.parentId,
+        parentId,
         'Thread deleted',
         null,
-        thread.name,
+        name,
         null,
-        { parentChannel: thread.parent?.name }
+        { parentChannel: parent },
+        by
     );
 }
 
 async function logThreadUpdate(oldThread, newThread) {
     if (!newThread.guild) return;
 
-    const changes = [];
-    if (oldThread.name !== newThread.name) changes.push(`name: ${oldThread.name} → ${newThread.name}`);
-    if (oldThread.archived !== newThread.archived) changes.push(`archived: ${oldThread.archived} → ${newThread.archived}`);
-    if (oldThread.locked !== newThread.locked) changes.push(`locked: ${oldThread.locked} → ${newThread.locked}`);
-
+    const { lines: changes, keys } = threadChanges(oldThread, newThread);
     if (changes.length === 0) return;
+    const { guild, id, name, parentId, ownerId } = newThread;
+    const state = (thread) => JSON.stringify({ name: thread.name, archived: thread.archived, locked: thread.locked });
+    const [before, after] = [state(oldThread), state(newThread)];
+    const by = await whoDid(guild, asks.threadChanged(newThread, keys));
 
-    logger.info(`[THREAD UPDATE] ${newThread.name}: ${changes.join(', ')}`, {
-        guildId: newThread.guild.id,
-        threadId: newThread.id,
+    logger.info(`[THREAD UPDATE] ${name}: ${changes.join(', ')}`, {
+        guildId: guild.id,
+        threadId: id,
         category: 'threadUpdate'
     });
 
     const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setTitle('📝 Thread Updated')
-        .setDescription(`Thread **${newThread.name}** was updated`)
+        .setDescription(`Thread **${name}** was updated`)
         .addFields(
-            { name: 'Thread', value: `${newThread.name} (${newThread.id})`, inline: false },
-            { name: 'Changes', value: changes.join('\n'), inline: false }
+            { name: 'Thread', value: `${name} (${id})`, inline: false },
+            { name: 'Changes', value: changes.join('\n'), inline: false },
+            ...whoFields(by)
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
-    await sendLogEmbed(newThread.guild, 'threadUpdate', embed);
+    await sendLogEmbed(guild, 'threadUpdate', embed);
 
     await saveAuditLog(
-        newThread.guild.id,
+        guild.id,
         'THREAD_UPDATE',
-        newThread.ownerId,
-        newThread.id,
+        ownerId,
+        id,
         null,
-        newThread.parentId,
+        parentId,
         'Thread updated',
         null,
-        JSON.stringify({ name: oldThread.name, archived: oldThread.archived, locked: oldThread.locked }),
-        JSON.stringify({ name: newThread.name, archived: newThread.archived, locked: newThread.locked }),
-        { changes }
+        before,
+        after,
+        { changes },
+        by
     );
 }
 
@@ -1747,13 +1758,12 @@ async function logThreadUpdate(oldThread, newThread) {
 // ===========================
 
 async function logGuildUpdate(oldGuild, newGuild) {
-    const changes = [];
-    if (oldGuild.name !== newGuild.name) changes.push(`name: ${oldGuild.name} → ${newGuild.name}`);
-    if (oldGuild.iconURL() !== newGuild.iconURL()) changes.push(`icon changed`);
-    if (oldGuild.verificationLevel !== newGuild.verificationLevel) changes.push(`verification: ${oldGuild.verificationLevel} → ${newGuild.verificationLevel}`);
-    if (oldGuild.explicitContentFilter !== newGuild.explicitContentFilter) changes.push(`content filter changed`);
-
+    const { lines: changes, keys } = serverChanges(oldGuild, newGuild);
     if (changes.length === 0) return;
+    const state = (guild) => JSON.stringify({ name: guild.name, verification: guild.verificationLevel, contentFilter: guild.explicitContentFilter });
+    const [before, after] = [state(oldGuild), state(newGuild)];
+    const icon = newGuild.iconURL({ dynamic: true });
+    const by = await whoDid(newGuild, asks.serverChanged(newGuild, keys));
 
     logger.info(`[GUILD UPDATE] ${newGuild.name}: ${changes.join(', ')}`, {
         guildId: newGuild.id,
@@ -1766,13 +1776,12 @@ async function logGuildUpdate(oldGuild, newGuild) {
         .setDescription(`Server settings were updated`)
         .addFields(
             { name: 'Server', value: `${newGuild.name} (${newGuild.id})`, inline: false },
-            { name: 'Changes', value: changes.join('\n'), inline: false }
+            { name: 'Changes', value: changes.join('\n'), inline: false },
+            ...whoFields(by)
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
-    if (newGuild.iconURL()) {
-        embed.setThumbnail(newGuild.iconURL({ dynamic: true }));
-    }
+    if (icon) embed.setThumbnail(icon);
 
     await sendLogEmbed(newGuild, 'guildUpdate', embed);
 
@@ -1785,9 +1794,10 @@ async function logGuildUpdate(oldGuild, newGuild) {
         null,
         'Server updated',
         null,
-        JSON.stringify({ name: oldGuild.name, verification: oldGuild.verificationLevel }),
-        JSON.stringify({ name: newGuild.name, verification: newGuild.verificationLevel }),
-        { changes }
+        before,
+        after,
+        { changes },
+        by
     );
 }
 
@@ -1804,6 +1814,7 @@ async function logGuildBanAdd(ban, { entry = undefined, classification = null } 
             ? entry
             : (await ban.guild.fetchAuditLogs({ type: 22, limit: 1 })).entries.first();
         const moderator = banLog?.executor;
+        const by = banLog ? await whoDid(ban.guild, asks.banned(ban), { entry: banLog }) : null;
 
         // Get reason from audit log first (most reliable), fallback to ban object
         const reason = banLog?.reason || ban.reason || 'No reason provided';
@@ -1821,7 +1832,7 @@ async function logGuildBanAdd(ban, { entry = undefined, classification = null } 
             .setDescription(`${ban.user.tag} was banned from the server`)
             .addFields(
                 { name: 'User', value: `${ban.user.tag} (${ban.user.id})`, inline: true },
-                { name: 'Moderator', value: moderator ? `${moderator.tag} (${moderator.id})` : 'Unknown', inline: true },
+                { name: 'Moderator', value: whoNamed(by), inline: true },
                 { name: 'Reason', value: reason, inline: false }
             )
             .setThumbnail(ban.user.displayAvatarURL({ dynamic: true }))
@@ -1843,9 +1854,10 @@ async function logGuildBanAdd(ban, { entry = undefined, classification = null } 
             {
                 username: ban.user.tag,
                 moderator: moderator?.tag,
-                ...(moderator ? { moderatorBot: !!moderator.bot } : {}),
+                ...(moderator || by?.id ? { moderatorBot: moderator ? !!moderator.bot : by.bot } : {}),
                 ...(classification ? { source: classification.source, protection: classification.context || null } : {}),
-            }
+            },
+            by
         );
     } catch (error) {
         logger.error(`[BAN] Failed to log ban: ${error.message}`);
@@ -1856,9 +1868,9 @@ async function logGuildBanRemove(ban) {
     if (!ban.guild) return;
 
     try {
-        const auditLogs = await ban.guild.fetchAuditLogs({ type: 23, limit: 1 });
-        const unbanLog = auditLogs.entries.first();
-        const moderator = unbanLog?.executor;
+        // The entry of this very member: the newest unban of the server can be somebody else's.
+        const by = await whoDid(ban.guild, asks.unbanned(ban));
+        const moderator = by.entry?.executor;
 
         logger.info(`[UNBAN] ${ban.user.tag} unbanned by ${moderator?.tag || 'Unknown'}`, {
             guildId: ban.guild.id,
@@ -1873,10 +1885,11 @@ async function logGuildBanRemove(ban) {
             .setDescription(`${ban.user.tag} was unbanned`)
             .addFields(
                 { name: 'User', value: `${ban.user.tag} (${ban.user.id})`, inline: true },
-                { name: 'Moderator', value: moderator ? `${moderator.tag} (${moderator.id})` : 'Unknown', inline: true }
+                { name: 'Moderator', value: whoNamed(by), inline: true },
+                ...(by.reason ? [{ name: 'Reason', value: by.reason.slice(0, 1024), inline: false }] : [])
             )
             .setThumbnail(ban.user.displayAvatarURL({ dynamic: true }))
-            .setTimestamp();
+            .setTimestamp(by.at);
 
         await sendLogEmbed(ban.guild, 'unban', embed);
 
@@ -1891,23 +1904,28 @@ async function logGuildBanRemove(ban) {
             null,
             null,
             null,
-            { username: ban.user.tag, moderator: moderator?.tag }
+            { username: ban.user.tag, moderator: moderator?.tag },
+            by
         );
     } catch (error) {
         logger.error(`[UNBAN] Failed to log unban: ${error.message}`);
     }
 }
 
-async function logGuildMemberRemove(member) {
+/**
+ * @param opts.kick  the audit-log entry of the kick where Discord had to be asked for it (events/guildMemberRemove.js, which
+ *                   waits for it before this runs). One that came by itself is taken here, once: somebody who is kicked,
+ *                   comes back and leaves was kicked once.
+ */
+async function logGuildMemberRemove(member, { kick = null } = {}) {
     if (!member.guild) return;
 
     try {
-        const auditLogs = await member.guild.fetchAuditLogs({ type: 20, limit: 1 });
-        const kickLog = auditLogs.entries.first();
+        const seen = await whoDid(member.guild, asks.kicked(member), { waitMs: 0 });
+        const by = kick && !seen.id ? await whoDid(member.guild, asks.kicked(member), { entry: kick }) : seen;
+        const kickLog = by.entry || (by.id ? { executor: null, reason: by.reason } : null);
 
-        const isKick = kickLog && kickLog.target && 'id' in kickLog.target && kickLog.target.id === member.id && (Date.now() - kickLog.createdTimestamp) < 5000;
-
-        if (isKick) {
+        if (kickLog) {
             const moderator = kickLog.executor;
             logger.info(`[KICK] ${member.user.tag} kicked by ${moderator?.tag || 'Unknown'}. Reason: ${kickLog.reason || 'None'}`, {
                 guildId: member.guild.id,
@@ -1922,7 +1940,7 @@ async function logGuildMemberRemove(member) {
                 .setDescription(`${member.user.tag} was kicked from the server`)
                 .addFields(
                     { name: 'User', value: `${member.user.tag} (${member.id})`, inline: true },
-                    { name: 'Moderator', value: moderator ? `${moderator.tag} (${moderator.id})` : 'Unknown', inline: true },
+                    { name: 'Moderator', value: whoNamed(by), inline: true },
                     { name: 'Reason', value: kickLog.reason || 'No reason provided', inline: false }
                 )
                 .setThumbnail(member.user.displayAvatarURL({ dynamic: true }))
@@ -1941,7 +1959,8 @@ async function logGuildMemberRemove(member) {
                 kickLog.reason,
                 null,
                 null,
-                { username: member.user.tag, moderator: moderator?.tag }
+                { username: member.user.tag, moderator: moderator?.tag },
+                by
             );
         } else {
             logger.info(`[LEAVE] ${member.user.tag} left the server`, {
@@ -1988,6 +2007,7 @@ async function logGuildMemberRemove(member) {
 
 async function logRoleCreate(role) {
     if (!role.guild) return;
+    const by = await whoDid(role.guild, asks.roleCreated(role));
 
     logger.info(`[ROLE CREATE] ${role.name}`, {
         guildId: role.guild.id,
@@ -2002,9 +2022,10 @@ async function logRoleCreate(role) {
         .addFields(
             { name: 'Role', value: `${role.name} (${role.id})`, inline: false },
             { name: 'Color', value: role.hexColor || 'Default', inline: true },
-            { name: 'Position', value: `${role.position}`, inline: true }
+            { name: 'Position', value: `${role.position}`, inline: true },
+            ...whoFields(by)
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
     await sendLogEmbed(role.guild, 'roleCreate', embed);
 
@@ -2019,12 +2040,15 @@ async function logRoleCreate(role) {
         null,
         null,
         role.name,
-        { color: role.hexColor, permissions: role.permissions.bitfield.toString() }
+        { color: role.hexColor, permissions: role.permissions.bitfield.toString() },
+        by
     );
 }
 
-async function logRoleDelete(role) {
+/** @param opts.entry  the audit-log entry, from events/guildRoleDelete.js, which waited for it and asked Discord */
+async function logRoleDelete(role, { entry = null } = {}) {
     if (!role.guild) return;
+    const by = await whoDid(role.guild, asks.roleDeleted(role), { entry, waitMs: 0 });
 
     logger.info(`[ROLE DELETE] ${role.name}`, {
         guildId: role.guild.id,
@@ -2038,9 +2062,10 @@ async function logRoleDelete(role) {
         .setDescription(`Role **${role.name}** was deleted`)
         .addFields(
             { name: 'Role', value: `${role.name} (${role.id})`, inline: false },
-            { name: 'Color', value: role.hexColor || 'Default', inline: true }
+            { name: 'Color', value: role.hexColor || 'Default', inline: true },
+            ...whoFields(by)
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
     await sendLogEmbed(role.guild, 'roleDelete', embed);
 
@@ -2055,52 +2080,55 @@ async function logRoleDelete(role) {
         null,
         role.name,
         null,
-        { color: role.hexColor }
+        { color: role.hexColor },
+        by
     );
 }
 
 async function logRoleUpdate(oldRole, newRole) {
     if (!newRole.guild) return;
 
-    const changes = [];
-    if (oldRole.name !== newRole.name) changes.push(`name: ${oldRole.name} → ${newRole.name}`);
-    if (oldRole.hexColor !== newRole.hexColor) changes.push(`color: ${oldRole.hexColor} → ${newRole.hexColor}`);
-    if (oldRole.permissions.bitfield !== newRole.permissions.bitfield) changes.push(`permissions changed`);
-    // Skip position-only changes — too noisy (reordering roles fires for every role in the hierarchy)
-    // if (oldRole.position !== newRole.position) changes.push(`position: ${oldRole.position} → ${newRole.position}`);
-
+    // Skip position-only changes — too noisy (reordering roles fires for every role in the hierarchy). Who reordered
+    // them is one line of its own (roleReorder, events/guildAuditLogEntryCreate.js).
+    const { lines: changes, keys } = roleChanges(oldRole, newRole);
     if (changes.length === 0) return;
+    const { guild, id, name } = newRole;
+    const state = (role) => JSON.stringify({ name: role.name, color: role.hexColor, position: role.position });
+    const [before, after] = [state(oldRole), state(newRole)];
+    const by = await whoDid(guild, asks.roleChanged(newRole, keys));
 
-    logger.info(`[ROLE UPDATE] ${newRole.name}: ${changes.join(', ')}`, {
-        guildId: newRole.guild.id,
-        roleId: newRole.id,
+    logger.info(`[ROLE UPDATE] ${name}: ${changes.join(', ')}`, {
+        guildId: guild.id,
+        roleId: id,
         category: 'roleUpdate'
     });
 
     const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setTitle('🎨 Role Updated')
-        .setDescription(`Role **${newRole.name}** was updated`)
+        .setDescription(`Role **${name}** was updated`)
         .addFields(
-            { name: 'Role', value: `${newRole.name} (${newRole.id})`, inline: false },
-            { name: 'Changes', value: changes.join('\n'), inline: false }
+            { name: 'Role', value: `${name} (${id})`, inline: false },
+            { name: 'Changes', value: changes.join('\n').slice(0, 1024), inline: false },
+            ...whoFields(by)
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
-    await sendLogEmbed(newRole.guild, 'roleUpdate', embed);
+    await sendLogEmbed(guild, 'roleUpdate', embed);
 
     await saveAuditLog(
-        newRole.guild.id,
+        guild.id,
         'ROLE_UPDATE',
         null,
-        newRole.id,
+        id,
         null,
         null,
         'Role updated',
         null,
-        JSON.stringify({ name: oldRole.name, color: oldRole.hexColor, position: oldRole.position }),
-        JSON.stringify({ name: newRole.name, color: newRole.hexColor, position: newRole.position }),
-        { changes }
+        before,
+        after,
+        { changes },
+        by
     );
 }
 
@@ -2124,6 +2152,7 @@ async function logEmojiCreate(emoji) {
         category: 'emojiCreate'
     });
 
+    const by = await whoDid(emoji.guild, asks.thing(emoji.guild, 'emoji', 'Create', emoji.id, { name: emoji.name }));
     const embed = new EmbedBuilder()
         .setColor(0x57F287)
         .setTitle('😀 Emoji Added')
@@ -2134,7 +2163,8 @@ async function logEmojiCreate(emoji) {
             { name: 'Animated', value: emoji.animated ? 'Yes' : 'No', inline: true }
         )
         .setThumbnail(emoji.url)
-        .setTimestamp();
+        .setTimestamp(by.at);
+    embed.addFields(whoFields(by));
 
     await sendLogEmbed(emoji.guild, 'emojiCreate', embed);
 
@@ -2149,7 +2179,8 @@ async function logEmojiCreate(emoji) {
         null,
         null,
         emoji.name || 'unknown',
-        { animated: emoji.animated }
+        { animated: emoji.animated },
+        by
     );
 }
 
@@ -2162,6 +2193,7 @@ async function logEmojiDelete(emoji) {
         category: 'emojiDelete'
     });
 
+    const by = await whoDid(emoji.guild, asks.thing(emoji.guild, 'emoji', 'Delete', emoji.id));
     const embed = new EmbedBuilder()
         .setColor(0xED4245)
         .setTitle('😢 Emoji Removed')
@@ -2172,7 +2204,8 @@ async function logEmojiDelete(emoji) {
             { name: 'Animated', value: emoji.animated ? 'Yes' : 'No', inline: true }
         )
         .setThumbnail(emoji.url)
-        .setTimestamp();
+        .setTimestamp(by.at);
+    embed.addFields(whoFields(by));
 
     await sendLogEmbed(emoji.guild, 'emojiDelete', embed);
 
@@ -2187,7 +2220,8 @@ async function logEmojiDelete(emoji) {
         null,
         emoji.name || 'unknown',
         null,
-        { animated: emoji.animated }
+        { animated: emoji.animated },
+        by
     );
 }
 
@@ -2202,6 +2236,7 @@ async function logEmojiUpdate(oldEmoji, newEmoji) {
         category: 'emojiUpdate'
     });
 
+    const by = await whoDid(newEmoji.guild, asks.thing(newEmoji.guild, 'emoji', 'Update', newEmoji.id));
     const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setTitle('😎 Emoji Updated')
@@ -2212,7 +2247,8 @@ async function logEmojiUpdate(oldEmoji, newEmoji) {
             { name: 'ID', value: newEmoji.id, inline: true }
         )
         .setThumbnail(newEmoji.url)
-        .setTimestamp();
+        .setTimestamp(by.at);
+    embed.addFields(whoFields(by));
 
     await sendLogEmbed(newEmoji.guild, 'emojiUpdate', embed);
 
@@ -2227,7 +2263,8 @@ async function logEmojiUpdate(oldEmoji, newEmoji) {
         null,
         oldEmoji.name || 'unknown',
         newEmoji.name || 'unknown',
-        {}
+        {},
+        by
     );
 }
 
@@ -2244,6 +2281,7 @@ async function logStickerCreate(sticker) {
         category: 'stickerCreate'
     });
 
+    const by = await whoDid(sticker.guild, asks.thing(sticker.guild, 'sticker', 'Create', sticker.id, { name: sticker.name, personId: sticker.user?.id }));
     const embed = new EmbedBuilder()
         .setColor(0x57F287)
         .setTitle('🏷️ Sticker Added')
@@ -2254,7 +2292,8 @@ async function logStickerCreate(sticker) {
             { name: 'Description', value: sticker.description || 'No description', inline: false }
         )
         .setThumbnail(sticker.url)
-        .setTimestamp();
+        .setTimestamp(by.at);
+    embed.addFields(whoFields(by));
 
     await sendLogEmbed(sticker.guild, 'stickerCreate', embed);
 
@@ -2269,7 +2308,8 @@ async function logStickerCreate(sticker) {
         null,
         null,
         sticker.name,
-        { description: sticker.description }
+        { description: sticker.description },
+        by
     );
 }
 
@@ -2282,6 +2322,7 @@ async function logStickerDelete(sticker) {
         category: 'stickerDelete'
     });
 
+    const by = await whoDid(sticker.guild, asks.thing(sticker.guild, 'sticker', 'Delete', sticker.id));
     const embed = new EmbedBuilder()
         .setColor(0xED4245)
         .setTitle('🗑️ Sticker Removed')
@@ -2291,7 +2332,8 @@ async function logStickerDelete(sticker) {
             { name: 'ID', value: sticker.id, inline: true }
         )
         .setThumbnail(sticker.url)
-        .setTimestamp();
+        .setTimestamp(by.at);
+    embed.addFields(whoFields(by));
 
     await sendLogEmbed(sticker.guild, 'stickerDelete', embed);
 
@@ -2306,7 +2348,8 @@ async function logStickerDelete(sticker) {
         null,
         sticker.name,
         null,
-        {}
+        {},
+        by
     );
 }
 
@@ -2314,8 +2357,8 @@ async function logStickerUpdate(oldSticker, newSticker) {
     if (!newSticker.guild) return;
 
     const changes = [];
-    if (oldSticker.name !== newSticker.name) changes.push(`name: ${oldSticker.name} → ${newSticker.name}`);
-    if (oldSticker.description !== newSticker.description) changes.push(`description changed`);
+    if (oldSticker.name !== newSticker.name) changes.push(`**Name:** ${oldSticker.name} → ${newSticker.name}`);
+    if (oldSticker.description !== newSticker.description) changes.push(`**Description:** ${oldSticker.description || '(none)'} → ${newSticker.description || '(none)'}`);
 
     if (changes.length === 0) return;
 
@@ -2325,6 +2368,7 @@ async function logStickerUpdate(oldSticker, newSticker) {
         category: 'stickerUpdate'
     });
 
+    const by = await whoDid(newSticker.guild, asks.thing(newSticker.guild, 'sticker', 'Update', newSticker.id));
     const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setTitle('✨ Sticker Updated')
@@ -2334,7 +2378,8 @@ async function logStickerUpdate(oldSticker, newSticker) {
             { name: 'Changes', value: changes.join('\n'), inline: false }
         )
         .setThumbnail(newSticker.url)
-        .setTimestamp();
+        .setTimestamp(by.at);
+    embed.addFields(whoFields(by));
 
     await sendLogEmbed(newSticker.guild, 'stickerUpdate', embed);
 
@@ -2349,7 +2394,8 @@ async function logStickerUpdate(oldSticker, newSticker) {
         null,
         JSON.stringify({ name: oldSticker.name, description: oldSticker.description }),
         JSON.stringify({ name: newSticker.name, description: newSticker.description }),
-        { changes }
+        { changes },
+        by
     );
 }
 
@@ -2362,6 +2408,7 @@ async function logInviteCreate(invite) {
 
     const inviter = invite.inviter;
     const channel = invite.channel;
+    const by = await whoDid(invite.guild, asks.inviteCreated(invite));
 
     logger.info(`[INVITE CREATE] ${invite.code} by ${inviter?.tag || 'Unknown'}`, {
         guildId: invite.guild.id,
@@ -2382,13 +2429,14 @@ async function logInviteCreate(invite) {
         .setDescription(`New invite link was created`)
         .addFields(
             { name: 'Code', value: `\`${invite.code}\``, inline: true },
-            { name: 'Created By', value: inviter ? `${inviter.tag} (${inviter.id})` : 'Unknown', inline: true },
+            // The inviter, and for one of our own bots also for whom.
+            { name: 'Created By', value: by.bot || !inviter ? whoNamed(by) : `${inviter.tag} (${inviter.id})`, inline: true },
             { name: 'Channel', value: channel ? `${channel.name}` : 'Unknown', inline: true },
             { name: 'Max Uses', value: `${maxUses}`, inline: true },
             { name: 'Expires', value: expiresIn, inline: true },
             { name: 'Temporary', value: invite.temporary ? 'Yes' : 'No', inline: true }
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
     if (inviter) {
         embed.setThumbnail(inviter.displayAvatarURL({ dynamic: true }));
@@ -2407,12 +2455,15 @@ async function logInviteCreate(invite) {
         null,
         null,
         invite.code,
-        { maxUses: invite.maxUses, maxAge: invite.maxAge, temporary: invite.temporary }
+        { maxUses: invite.maxUses, maxAge: invite.maxAge, temporary: invite.temporary },
+        by
     );
 }
 
 async function logInviteDelete(invite) {
     if (!invite.guild) return;
+    // An invite that ran out or was used up has no entry: nobody deleted it.
+    const by = await whoDid(invite.guild, asks.inviteDeleted(invite));
 
     logger.info(`[INVITE DELETE] ${invite.code}`, {
         guildId: invite.guild.id,
@@ -2423,13 +2474,14 @@ async function logInviteDelete(invite) {
     const embed = new EmbedBuilder()
         .setColor(0xED4245)
         .setTitle('🗑️ Invite Deleted')
-        .setDescription(`Invite link was deleted or expired`)
+        .setDescription(by.id ? 'Invite link was deleted' : 'Invite link was deleted or expired')
         .addFields(
             { name: 'Code', value: `\`${invite.code}\``, inline: true },
-            { name: 'Channel', value: invite.channel ? `${invite.channel.name}` : 'Unknown', inline: true },
-            { name: 'Uses', value: `${invite.uses || 0}`, inline: true }
+            { name: 'Channel', value: invite.channel?.name ?? goneName(invite.channelId) ?? 'Unknown', inline: true },
+            { name: 'Uses', value: `${invite.uses || 0}`, inline: true },
+            ...whoFields(by, { label: 'Deleted by' })
         )
-        .setTimestamp();
+        .setTimestamp(by.at);
 
     await sendLogEmbed(invite.guild, 'inviteDelete', embed);
 
@@ -2444,7 +2496,8 @@ async function logInviteDelete(invite) {
         null,
         invite.code,
         null,
-        { uses: invite.uses }
+        { uses: invite.uses },
+        by
     );
 }
 
@@ -2455,7 +2508,7 @@ async function logInviteDelete(invite) {
 async function logWebhookUpdate(channel) {
     if (!channel.guild) return;
 
-    logger.info(`[WEBHOOK UPDATE] Webhooks modified in #${channel.name}`, {
+    logger.info(`[WEBHOOK UPDATE] Webhooks modified in ${channelTag(channel)}`, {
         guildId: channel.guild.id,
         channelId: channel.id,
         category: 'webhookUpdate'
@@ -2466,7 +2519,7 @@ async function logWebhookUpdate(channel) {
         .setTitle('🔗 Webhook Modified')
         .setDescription(`Webhooks were modified in ${channel}`)
         .addFields(
-            { name: 'Channel', value: `${channel.name} (${channel.id})`, inline: false }
+            { name: 'Channel', value: `${channelName(channel)} (${channel.id})`, inline: false }
         )
         .setTimestamp();
 
@@ -2483,7 +2536,7 @@ async function logWebhookUpdate(channel) {
         null,
         null,
         null,
-        { channelName: channel.name }
+        { channelName: channelName(channel) }
     );
 }
 
@@ -2525,6 +2578,7 @@ export {
     editLogEmbed,
     resolveLogTarget,
     isLogSubjectIgnored,
+    isRoomNoise,
     invalidateLogActionColors,
     saveAuditLog,
     logAutomodAction,

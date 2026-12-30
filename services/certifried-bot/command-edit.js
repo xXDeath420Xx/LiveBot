@@ -5,14 +5,16 @@
  *
  *   commandChannelsForProfile(db, profileId) → [{ id, platform, channelId, name }]   tokes_channels rows of the profile's Twitch/Kick
  *   profileForChannelRow(db, channelRowId) → stream bot profile id or null
- *   listCustomCommands(db, channelRowId) → [{ id, name, response, cooldown, modOnly, enabled, options, uses }]
- *   addCustomCommand(db, channelRowId, { name, response, cooldown?, modOnly?, options?, enabled? }, ctx) → { ok, error?, id? }
- *   editCustomCommand(db, channelRowId, name, { response?, cooldown?, modOnly?, options? }, ctx) → { ok, error? }
+ *   listCustomCommands(db, channelRowId) → [{ id, name, response, cooldown, modOnly, broadcasterOnly, enabled, options, uses, importedFrom? }]
+ *   addCustomCommand(db, channelRowId, { name, response, cooldown?, modOnly?, broadcasterOnly?, options?, enabled? }, ctx) → { ok, error?, id? }
+ *   editCustomCommand(db, channelRowId, name, { response?, cooldown?, modOnly?, broadcasterOnly?, options? }, ctx) → { ok, error? }
  *   deleteCustomCommand(db, channelRowId, name, ctx) → { ok, error? }
  *   setCustomCommandEnabled(db, channelRowId, name, on, ctx) → { ok, error? }
+ *   saveBuiltin(db, channelRowId, key, columns)                               a built-in command's row on a channel (every page saves it here)
  *   setBuiltinOptions(db, channelRowId, key, options, ctx) → { ok, error? }    #45 options on a built-in command
  *   sweepExpired(db, now) → { off, deleted }                                  commands past their end date
- *   ctx = { profileId?, actor? } (actor: { kind, id, name }; when absent the request's actor from the AsyncLocalStorage is used)
+ *   ctx = { profileId?, actor?, moderator? } (actor: { kind, id, name }; when absent the request's actor from the AsyncLocalStorage
+ *         is used; moderator: a moderator typed it in chat, who may not change a command that is only for the streamer)
  *
  * Chat side (#44): parseChatEdit(word, args) and runChatEdit(...) — !addcmd, !editcmd, !delcmd, !cmd on|off. Off until the streamer
  * switches it on (tokes_channels.features_enabled.chat_cmd_edit: 'off' | 'mods' | 'broadcaster'); mods only once on.
@@ -21,6 +23,7 @@
 import { validateCommandName, validateCommandResponse, validateCooldown } from '../../utils/input-validation.js';
 import { cleanOptions, parseOptions, optionsText, describeOptions } from './command-options.js';
 import { invalidateChannelCache } from './command-registry.js';
+import { onByDefault } from './command-state.js';
 import { recordActivity } from '../../core/stream-bot/activity/log.js';
 
 export const EDIT_WORDS = Object.freeze(['addcmd', 'editcmd', 'delcmd', 'cmd']);
@@ -46,16 +49,17 @@ export async function profileForChannelRow(db, channelRowId) {
     } catch { return null; }
 }
 
-const view = (r) => ({ id: Number(r.id), name: r.command_name, response: r.response, cooldown: Number(r.cooldown ?? 5), modOnly: Number(r.mod_only) === 1,
-    enabled: Number(r.is_enabled) === 1, options: parseOptions(r.cmd_options), uses: Number(r.use_count || 0) });
+const view = (r) => ({ id: Number(r.id), name: r.command_name, response: r.response, cooldown: Number(r.cooldown ?? 5), modOnly: Number(r.mod_only) === 1, broadcasterOnly: Number(r.broadcaster_only) === 1,
+    enabled: Number(r.is_enabled) === 1, options: parseOptions(r.cmd_options), uses: Number(r.use_count || 0),
+    importedFrom: /^Imported from (.+)$/.exec(String(r.created_by || ''))?.[1] || null });
 
 export async function listCustomCommands(db, channelRowId) {
-    const [rows] = await db.query('SELECT id, command_name, response, cooldown, mod_only, is_enabled, use_count, cmd_options FROM tokes_custom_commands WHERE channel_id = ? ORDER BY command_name', [Number(channelRowId)]);
+    const [rows] = await db.query('SELECT id, command_name, response, cooldown, mod_only, broadcaster_only, is_enabled, use_count, cmd_options, created_by FROM tokes_custom_commands WHERE channel_id = ? ORDER BY command_name', [Number(channelRowId)]);
     return rows.map(view);
 }
 
 async function rowByName(db, channelRowId, name) {
-    const [rows] = await db.query('SELECT id, command_name, response, cooldown, mod_only, is_enabled, use_count, cmd_options FROM tokes_custom_commands WHERE channel_id = ? AND command_name = ?', [Number(channelRowId), name]);
+    const [rows] = await db.query('SELECT id, command_name, response, cooldown, mod_only, broadcaster_only, is_enabled, use_count, cmd_options FROM tokes_custom_commands WHERE channel_id = ? AND command_name = ?', [Number(channelRowId), name]);
     return rows[0] || null;
 }
 
@@ -63,7 +67,9 @@ async function logIt(db, channelRowId, ctx, action, target, before, after) {
     const profileId = ctx?.profileId || await profileForChannelRow(db, channelRowId);
     if (profileId) await recordActivity({ profileId, actor: ctx?.actor || null, area: 'commands', action, target: `!${target}`, before, after });
 }
-const snap = (v) => (v ? { response: v.response, cooldown: v.cooldown, modOnly: v.modOnly, enabled: v.enabled, options: describeOptions(v.options) || 'none' } : undefined);
+/** From chat, a moderator cannot open up, change or remove a command that is the streamer's alone. */
+const notTheirs = (row, ctx) => (ctx?.moderator && Number(row.broadcaster_only) === 1 ? { ok: false, error: `!${row.command_name} is only for the streamer, so only the streamer can change it.` } : null);
+const snap = (v) => (v ? { response: v.response, cooldown: v.cooldown, modOnly: v.modOnly, broadcasterOnly: v.broadcasterOnly, enabled: v.enabled, options: describeOptions(v.options) || 'none' } : undefined);
 
 function checkOptions(input) {
     if (input === undefined) return { ok: true, keep: true };
@@ -72,7 +78,7 @@ function checkOptions(input) {
     return v.ok ? { ok: true, value: v.value } : { ok: false, error: v.errors[0] };
 }
 
-export async function addCustomCommand(db, channelRowId, { name, response, cooldown, modOnly = false, options, enabled = true } = {}, ctx = {}) {
+export async function addCustomCommand(db, channelRowId, { name, response, cooldown, modOnly = false, broadcasterOnly = false, options, enabled = true } = {}, ctx = {}) {
     try {
         const n = validateCommandName(nameOf(name));
         if (!n.valid) return { ok: false, error: n.error };
@@ -89,10 +95,10 @@ export async function addCustomCommand(db, channelRowId, { name, response, coold
         if (Number(count?.n || 0) >= MAX_PER_CHANNEL) return { ok: false, error: `A channel can have ${MAX_PER_CHANNEL} commands.` };
         if (await rowByName(db, channelRowId, n.value)) return { ok: false, error: `!${n.value} already exists.` };
         const by = ctx?.actor?.name || ctx?.actor?.kind || 'owner';
-        const [res] = await db.query(`INSERT INTO tokes_custom_commands (channel_id, command_name, response, cooldown, mod_only, is_enabled, created_by, cmd_options)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [Number(channelRowId), n.value, r.value, cd.value, modOnly ? 1 : 0, enabled ? 1 : 0, String(by).slice(0, 64), o.keep ? null : optionsText(o.value)]);
+        const [res] = await db.query(`INSERT INTO tokes_custom_commands (channel_id, command_name, response, cooldown, mod_only, is_enabled, created_by, cmd_options, broadcaster_only)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [Number(channelRowId), n.value, r.value, cd.value, modOnly ? 1 : 0, enabled ? 1 : 0, String(by).slice(0, 64), o.keep ? null : optionsText(o.value), broadcasterOnly ? 1 : 0]);
         invalidateChannelCache(Number(channelRowId));
-        await logIt(db, channelRowId, ctx, 'add', n.value, undefined, snap({ response: r.value, cooldown: cd.value, modOnly: !!modOnly, enabled: !!enabled, options: o.value ? parseOptions(o.value) : null }));
+        await logIt(db, channelRowId, ctx, 'add', n.value, undefined, snap({ response: r.value, cooldown: cd.value, modOnly: !!modOnly, broadcasterOnly: !!broadcasterOnly, enabled: !!enabled, options: o.value ? parseOptions(o.value) : null }));
         return { ok: true, id: Number(res.insertId), name: n.value };
     } catch (err) {
         if (err?.code === 'ER_DUP_ENTRY') return { ok: false, error: 'That command already exists.' };
@@ -104,6 +110,8 @@ export async function editCustomCommand(db, channelRowId, name, patch = {}, ctx 
     try {
         const row = await rowByName(db, channelRowId, nameOf(name));
         if (!row) return { ok: false, error: `There is no !${nameOf(name)} here.` };
+        const refused = notTheirs(row, ctx);
+        if (refused) return refused;
         const before = view(row);
         const sets = []; const params = [];
         if (patch.response !== undefined) {
@@ -117,6 +125,7 @@ export async function editCustomCommand(db, channelRowId, name, patch = {}, ctx 
             sets.push('cooldown = ?'); params.push(cd.value);
         }
         if (patch.modOnly !== undefined) { sets.push('mod_only = ?'); params.push(patch.modOnly ? 1 : 0); }
+        if (patch.broadcasterOnly !== undefined) { sets.push('broadcaster_only = ?'); params.push(patch.broadcasterOnly ? 1 : 0); }
         if (patch.enabled !== undefined) { sets.push('is_enabled = ?'); params.push(patch.enabled ? 1 : 0); }
         if (patch.options !== undefined) {
             // A chat edit passes only the options it names: merge them over what is saved.
@@ -140,6 +149,8 @@ export async function deleteCustomCommand(db, channelRowId, name, ctx = {}) {
     try {
         const row = await rowByName(db, channelRowId, nameOf(name));
         if (!row) return { ok: false, error: `There is no !${nameOf(name)} here.` };
+        const refused = notTheirs(row, ctx);
+        if (refused) return refused;
         await db.query('DELETE FROM tokes_custom_commands WHERE id = ?', [row.id]);
         invalidateChannelCache(Number(channelRowId));
         await logIt(db, channelRowId, ctx, 'delete', row.command_name, snap(view(row)), undefined);
@@ -153,6 +164,8 @@ export async function setCustomCommandEnabled(db, channelRowId, name, on, ctx = 
     try {
         const row = await rowByName(db, channelRowId, nameOf(name));
         if (!row) return { ok: false, error: `There is no !${nameOf(name)} here.` };
+        const refused = notTheirs(row, ctx);
+        if (refused) return refused;
         await db.query('UPDATE tokes_custom_commands SET is_enabled = ? WHERE id = ?', [on ? 1 : 0, row.id]);
         invalidateChannelCache(Number(channelRowId));
         await logIt(db, channelRowId, ctx, on ? 'on' : 'off', row.command_name, { enabled: Number(row.is_enabled) === 1 }, { enabled: !!on });
@@ -160,6 +173,21 @@ export async function setCustomCommandEnabled(db, channelRowId, name, on, ctx = 
     } catch {
         return { ok: false, error: 'The command could not be changed. Try again.' };
     }
+}
+
+const BUILTIN_COLUMNS = Object.freeze(['custom_name', 'is_enabled', 'custom_aliases', 'custom_response', 'cooldown_override', 'mod_only', 'broadcaster_only', 'cmd_options']);
+/**
+ * Save something about a built-in command on a channel: only the columns given change. The first save makes the channel's row, and
+ * what was not chosen in it stays not chosen (command-state.js): on or off as without a row, and nobody new may use the command.
+ */
+export async function saveBuiltin(db, channelRowId, key, columns) {
+    const given = Object.fromEntries(BUILTIN_COLUMNS.filter((c) => columns[c] !== undefined).map((c) => [c, columns[c]]));
+    if (!Object.keys(given).length) return;
+    const row = { is_enabled: onByDefault(key) ? 1 : 0, mod_only: null, broadcaster_only: null, ...given };
+    const cols = BUILTIN_COLUMNS.filter((c) => c in row);
+    await db.query(`INSERT INTO tokes_channel_commands (channel_id, command_key, ${cols.join(', ')}) VALUES (?, ?, ${cols.map(() => '?').join(', ')})
+        ON DUPLICATE KEY UPDATE ${Object.keys(given).map((c) => `${c} = VALUES(${c})`).join(', ')}`, [Number(channelRowId), key, ...cols.map((c) => row[c])]);
+    invalidateChannelCache(Number(channelRowId));
 }
 
 /** #45 options on a built-in command (a tokes_channel_commands override row). */
@@ -171,9 +199,7 @@ export async function setBuiltinOptions(db, channelRowId, key, options, ctx = {}
         const o = checkOptions(options);
         if (!o.ok) return o;
         const [[cur]] = await db.query('SELECT cmd_options FROM tokes_channel_commands WHERE channel_id = ? AND command_key = ?', [Number(channelRowId), k]);
-        await db.query(`INSERT INTO tokes_channel_commands (channel_id, command_key, cmd_options) VALUES (?, ?, ?)
-            ON DUPLICATE KEY UPDATE cmd_options = VALUES(cmd_options)`, [Number(channelRowId), k, optionsText(o.value)]);
-        invalidateChannelCache(Number(channelRowId));
+        await saveBuiltin(db, channelRowId, k, { cmd_options: optionsText(o.value) });
         await logIt(db, channelRowId, ctx, 'edit', k, { options: describeOptions(parseOptions(cur?.cmd_options)) || 'none' }, { options: describeOptions(o.value ? parseOptions(o.value) : null) || 'none' });
         return { ok: true };
     } catch {
@@ -184,7 +210,7 @@ export async function setBuiltinOptions(db, channelRowId, key, options, ctx = {}
 /** Commands past their end date: switched off, or deleted when asked. Logged as CertiFried's own change. */
 export async function sweepExpired(db, now = Date.now()) {
     const out = { off: 0, deleted: 0 };
-    const [rows] = await db.query("SELECT id, channel_id, command_name, response, cooldown, mod_only, is_enabled, use_count, cmd_options FROM tokes_custom_commands WHERE cmd_options LIKE '%expiresAt%' LIMIT 2000");
+    const [rows] = await db.query("SELECT id, channel_id, command_name, response, cooldown, mod_only, broadcaster_only, is_enabled, use_count, cmd_options FROM tokes_custom_commands WHERE cmd_options LIKE '%expiresAt%' LIMIT 2000");
     for (const r of rows) {
         const o = parseOptions(r.cmd_options);
         if (!o.expiresAt || Date.parse(o.expiresAt) > now) continue;
@@ -197,6 +223,15 @@ export async function sweepExpired(db, now = Date.now()) {
             await logIt(db, r.channel_id, ctx, 'off', r.command_name, { enabled: true }, { enabled: false });
             out.off += 1;
         }
+    }
+    // A built-in command past its end date goes off; there is nothing to delete.
+    const [builtins] = await db.query("SELECT channel_id, command_key, cmd_options FROM tokes_channel_commands WHERE is_enabled = 1 AND cmd_options LIKE '%expiresAt%' LIMIT 2000");
+    for (const r of builtins) {
+        const o = parseOptions(r.cmd_options);
+        if (!o.expiresAt || Date.parse(o.expiresAt) > now) continue;
+        await saveBuiltin(db, r.channel_id, r.command_key, { is_enabled: 0, cmd_options: optionsText(cleanOptions({ ...o, expiresAt: null }, { now }).value) });
+        await logIt(db, r.channel_id, { actor: { kind: 'system', name: 'End date reached' } }, 'off', r.command_key, { enabled: true }, { enabled: false });
+        out.off += 1;
     }
     return out;
 }
@@ -218,7 +253,8 @@ export function parseFlags(words) {
         } else if (k === 'role' || k === 'for') {
             if (['mod', 'mods', 'moderator', 'moderators'].includes(v)) flags.modOnly = true;
             else if (['everyone', 'all', 'anyone'].includes(v)) flags.modOnly = false;
-            else return { error: 'role= is mods or everyone.' };
+            else if (['me', 'streamer', 'broadcaster'].includes(v)) flags.broadcasterOnly = true;
+            else return { error: 'role= is mods, me (only the streamer) or everyone.' };
         } else if (k === 'reply') {
             const map = { plain: 'plain', normal: 'plain', reply: 'reply', thread: 'reply', mention: 'mention', at: 'mention', whisper: 'whisper' };
             if (!map[v]) return { error: 'reply= is plain, reply, mention or whisper.' };
@@ -296,13 +332,14 @@ export async function runChatEdit(word, args, ctx) {
     const e = parseChatEdit(w, args);
     if (!e) return null;
     if (e.error) return `@${ctx.username} ${e.error}`;
-    const actx = { profileId: ctx.profileId || null, actor: { kind: 'chat', id: `${ctx.platform}:${ctx.userId}`, name: ctx.username } };
+    const actx = { profileId: ctx.profileId || null, actor: { kind: 'chat', id: `${ctx.platform}:${ctx.userId}`, name: ctx.username }, moderator: !ctx.isBroadcaster };
     const db = ctx.db;
     let r;
-    if (e.op === 'add') r = await addCustomCommand(db, ctx.channelRowId, { name: e.name, response: e.response, cooldown: e.cooldown, modOnly: !!e.modOnly, options: e.options }, actx);
+    if (e.op === 'add') r = await addCustomCommand(db, ctx.channelRowId, { name: e.name, response: e.response, cooldown: e.cooldown, modOnly: !!e.modOnly, broadcasterOnly: !!e.broadcasterOnly, options: e.options }, actx);
     else if (e.op === 'edit') {
         const patch = {};
-        for (const k of ['response', 'cooldown', 'modOnly', 'options']) if (e[k] !== undefined) patch[k] = e[k];
+        for (const k of ['response', 'cooldown', 'options']) if (e[k] !== undefined) patch[k] = e[k];
+        if (e.modOnly !== undefined || e.broadcasterOnly) Object.assign(patch, { modOnly: !!e.modOnly && !e.broadcasterOnly, broadcasterOnly: !!e.broadcasterOnly });
         r = await editCustomCommand(db, ctx.channelRowId, e.name, patch, actx);
     } else if (e.op === 'delete') r = await deleteCustomCommand(db, ctx.channelRowId, e.name, actx);
     else r = await setCustomCommandEnabled(db, ctx.channelRowId, e.name, e.op === 'on', actx);
@@ -313,4 +350,4 @@ export async function runChatEdit(word, args, ctx) {
 }
 
 export default { commandChannelsForProfile, profileForChannelRow, listCustomCommands, addCustomCommand, editCustomCommand, deleteCustomCommand, setCustomCommandEnabled,
-    setBuiltinOptions, sweepExpired, parseChatEdit, parseFlags, runChatEdit, chatEditAllowed, EDIT_WORDS, CHAT_EDIT_MODES };
+    saveBuiltin, setBuiltinOptions, sweepExpired, parseChatEdit, parseFlags, runChatEdit, chatEditAllowed, EDIT_WORDS, CHAT_EDIT_MODES };

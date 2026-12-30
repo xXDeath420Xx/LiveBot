@@ -73,7 +73,7 @@ function styleChar(ch, alphabet) {
     if (cp >= a && cp <= a + 25) return String.fromCodePoint(low + (cp - a));
     // Most alphabets have no digits — italic and script included. Leaving the
     // digit plain is what a human doing this by hand does, and it matches the
-    // server name this was written for ("member39" keeps a plain 2).
+    // server name this was written for ("brasslark2k" keeps a plain 2).
     if (dig && ch >= '0' && ch <= '9') return String.fromCodePoint(dig + (+ch));
     return ch;
 }

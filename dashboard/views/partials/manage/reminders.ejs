@@ -3,7 +3,7 @@
   (POST delete-reminder) and create (modal, POST create-reminder; the page script adds remind_at).
   A reminder can repeat (reminders.recurring_interval seconds, recurring_count sends in all, -1 =
   until deleted); core/reminder-manager.js moves it to its next time after each send.
-  Built on the settings-row kit (cf-settings.css); field names and ids are unchanged.
+  Built on the settings-row kit (cf-settings.css); field names and ids are unchanged. The bump reminder is _bump-reminder.ejs.
 %>
 <%
 // A reminder row exists until its last send, so every row the server loader passes is still to come.
@@ -29,15 +29,6 @@ const rmWeek = activeReminders.filter(r => {
     return d <= new Date(rmNow.getTime() + 7 * 24 * 60 * 60 * 1000) && d >= rmNow;
 }).length;
 const rmRoles = typeof roles !== 'undefined' && roles ? roles : [];
-// Names for the preview's mentions; written into the page as JSON with '<' escaped.
-const rmNames = {
-    channels: Object.fromEntries((channels || []).map(c => [c.id, c.name])),
-    roles: Object.fromEntries(rmRoles.map(r => [r.id, { name: r.name, color: r.hexColor || (typeof r.color === 'number' && r.color ? '#' + r.color.toString(16).padStart(6, '0') : null) }])),
-};
-const rmFmt = (v) => {
-    const d = new Date(v);
-    return isNaN(d) ? '' : d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC';
-};
 %>
 <style>
     .rm-message { color: var(--cf-text); font-weight: 500; overflow-wrap: anywhere; max-width: 32rem; }
@@ -55,7 +46,7 @@ const rmFmt = (v) => {
         <div>
             <div class="page-section-title">
                 <i class="fas fa-bell"></i>
-                <span>Reminders</span>
+                <h1><%= locals.pageTitle || 'Reminders' %></h1>
             </div>
             <div class="page-section-subtitle">
                 Channel reminders only. Reminders members get by direct message stay private.
@@ -106,14 +97,14 @@ const rmFmt = (v) => {
                         %>
                         <tr class="rm-row">
                             <td data-label="Message"><div class="rm-message"><%= reminder.message %></div></td>
-                            <td data-label="When"><span class="rm-when"><%= rmFmt(reminder.remind_at) %></span></td>
+                            <td data-label="When"><span class="rm-when"><%- cfTime(reminder.remind_at, { weekday: true }) %></span></td>
                             <td data-label="Repeats"><%= rmRepeatLabel(reminder) %></td>
                             <td data-label="Channel">
                                 <% if (channel) { %><span class="rm-channel">#<%= channel.name %></span><% } else { %><span class="cf-pill is-bad">Channel deleted</span><% } %>
                             </td>
                             <td data-label="Created by"><%- include('_user-cell', { cfUser: null, cfUserId: reminder.user_id, cfUserName: null, cfUserSize: 'sm' }) %></td>
                             <td class="cf-cell-end rm-actions">
-                                <form action="/manage/<%= guild.id %>/delete-reminder" method="POST" onsubmit="return confirm('Delete this reminder?')">
+                                <form action="/manage/<%= guild.id %>/delete-reminder" method="POST" data-ask="Delete this reminder?" data-ask-go="Delete it">
                                     <input type="hidden" name="reminderId" value="<%= reminder.id %>">
                                     <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                                 </form>
@@ -135,6 +126,8 @@ const rmFmt = (v) => {
             <% } %>
         </div>
     </section>
+
+<%- include('_bump-reminder', { rmRoles }) %>
 </div>
 
 <div class="modal fade rm-modal" id="add-reminder-modal" tabindex="-1" aria-labelledby="rm-modal-title">
@@ -205,12 +198,7 @@ const rmFmt = (v) => {
                                 </select>
                             </div>
                         </div>
-                        <div class="cf-row">
-                            <div class="cf-row-text"><span class="cf-row-label" id="cfk-rm-preview-title">Preview</span></div>
-                            <div class="cf-row-control">
-                                <div id="cfk-rm-preview" aria-labelledby="cfk-rm-preview-title" aria-live="polite"></div>
-                            </div>
-                        </div>
+                        <%- include('../kit/_post-preview', { pp: { feature: 'reminder', form: '#reminder-form', open: true, scripts: false } }) %>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -223,29 +211,9 @@ const rmFmt = (v) => {
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
-<script type="application/json" id="cfk-rm-names"><%- (JSON.stringify(rmNames) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+<script src="/js/post-preview.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
-    let rmNames = {};
-    try { rmNames = JSON.parse(document.getElementById('cfk-rm-names').textContent || '{}'); } catch (e) { rmNames = {}; }
-    const messageInput = document.getElementById('f-reminders-message');
-    const previewBox = document.getElementById('cfk-rm-preview');
-    // What core/reminder-manager.js posts: a mention of whoever set it, and an embed.
-    function renderPreview() {
-        if (!previewBox || !window.cfDiscordPreview) return;
-        window.cfDiscordPreview.render(previewBox, {
-            content: '@you',
-            embeds: messageInput.value.trim() ? [{
-                color: '#5865f2', title: '\u{1F514} Reminder!', description: messageInput.value,
-                footer: { text: 'Set ' + new Date().toLocaleString() }, timestamp: true,
-            }] : [],
-            names: rmNames,
-            emptyText: 'Write the message to see the reminder.',
-        });
-    }
-    if (messageInput) messageInput.addEventListener('input', renderPreview);
-    renderPreview();
-
     const search = document.getElementById('cfk-rm-search');
     if (search) {
         search.addEventListener('input', () => {

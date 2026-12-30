@@ -8,8 +8,8 @@
  * and lives at `core/orientation-manager.js`.
  *
  * All routes gated by `apiCheckGuildAdmin` at the parent router. Requires the
- * guild to have the COMMUNITY feature — Discord returns a 400 otherwise, which
- * we forward as a 409 with a clear message.
+ * guild to have the COMMUNITY feature: without it the answer is 409 with
+ * needs: 'community', which the page turns into a note on how to switch it on.
  */
 import express from 'express';
 import { PermissionFlagsBits } from 'discord.js';
@@ -37,7 +37,7 @@ function serialiseWelcomeScreen(ws, guild) {
 function requireManageGuild(req, res) {
     const me = req.guildObject?.members?.me;
     if (!me?.permissions?.has(PermissionFlagsBits.ManageGuild)) {
-        res.status(403).json({ error: 'The bot is missing Manage Server; welcome screen cannot be read or changed.' });
+        res.status(403).json({ error: 'The bot cannot read or change the welcome screen: its role needs Manage Server. Switch that on in Server Settings, Roles.' });
         return false;
     }
     return true;
@@ -48,7 +48,7 @@ router.get('/', async (req, res) => {
     try {
         if (!requireManageGuild(req, res)) return;
         if (!req.guildObject.features?.includes('COMMUNITY')) {
-            return res.status(409).json({ error: 'Welcome Screen requires the Community feature; enable Community in Server Settings first.' });
+            return res.status(409).json({ needs: 'community', error: 'Discord has a welcome screen only in Community servers. Switch Community on in Server Settings first.' });
         }
         const ws = await req.guildObject.fetchWelcomeScreen();
         res.json({ welcomeScreen: serialiseWelcomeScreen(ws, req.guildObject) });
@@ -72,7 +72,7 @@ router.patch('/', async (req, res) => {
     try {
         if (!requireManageGuild(req, res)) return;
         if (!req.guildObject.features?.includes('COMMUNITY')) {
-            return res.status(409).json({ error: 'Welcome Screen requires the Community feature.' });
+            return res.status(409).json({ needs: 'community', error: 'Discord has a welcome screen only in Community servers. Switch Community on in Server Settings first.' });
         }
 
         const patch = {};

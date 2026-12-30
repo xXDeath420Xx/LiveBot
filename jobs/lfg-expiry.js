@@ -6,7 +6,7 @@
  * 'expired' and the message shows Closed with its buttons switched off. The deadline lives in the
  * database, so a restart just means the next sweep catches up.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { markLfgMessageClosed } from '../commands/games/arcade-lfg-handler.js';
@@ -46,7 +46,7 @@ export async function closeExpiredLfgPosts(limit = 50) {
 
 export function startLfgExpiry() {
     if (task) return task;
-    task = cron.schedule('*/5 * * * *', () => { void closeExpiredLfgPosts(); });
+    task = cron.schedule('*/5 * * * *', () => closeExpiredLfgPosts(), { name: 'lfg-expiry' });
     logger.info('[LFG] Auto-close sweep started (every 5 minutes)');
     return task;
 }

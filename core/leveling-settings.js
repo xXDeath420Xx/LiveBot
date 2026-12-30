@@ -40,7 +40,8 @@ const clampNum = (v, min, max, dflt) => {
     return Number.isFinite(n) ? Math.round(Math.min(max, Math.max(min, n)) * 100) / 100 : dflt;
 };
 const asArray = (v) => (Array.isArray(v) ? v : (v === undefined || v === null || v === '' ? [] : [v]));
-const on = (v) => v === true || v === 1 || v === '1' || v === 'on' || v === 'true';
+/** Is this box of the form ticked? */
+export const on = (v) => v === true || v === 1 || v === '1' || v === 'on' || v === 'true';
 
 /** A JSON column (string, already-parsed array, or NULL) as an array. */
 export function parseJsonList(value) {
@@ -256,6 +257,38 @@ export async function recurveMembers(guildId, fromCurve, toCurve) {
     return changed;
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * The scheduled reset (jobs/leveling-monthly-reset.js) counts its days from level_config.last_reset_at. True when a save has to
+ * start that count today, so that no save ever wipes everybody the same night: the switch goes on, or the days are changed to
+ * fewer than have passed already.
+ */
+export function resetCountStartsNow(before, { enabled, days }, now = Date.now()) {
+    if (!enabled) return false;
+    if (!on(before?.monthly_reset_enabled) || !before.last_reset_at) return true;
+    return Number(before.reset_interval_days) !== days && now - new Date(before.last_reset_at).getTime() >= days * DAY_MS;
+}
+
+/** Call before saving the scheduled reset's settings. A server without a row yet gets its date from the job's first night. */
+export async function startResetCount(guildId, { enabled, days }) {
+    const [[before]] = await pool.execute(
+        'SELECT monthly_reset_enabled, reset_interval_days, last_reset_at FROM level_config WHERE guild_id = ?', [guildId]);
+    if (before && resetCountStartsNow(before, { enabled, days })) {
+        await pool.execute('UPDATE level_config SET last_reset_at = NOW() WHERE guild_id = ?', [guildId]);
+    }
+}
+
+/** When the scheduled reset comes next (ms), or null while it is off: the job's first run, 00:05 UTC, after that many days. */
+export function nextScheduledReset(config, now = Date.now()) {
+    if (!on(config?.monthly_reset_enabled)) return null;
+    const from = config.last_reset_at ? new Date(config.last_reset_at).getTime() : now;
+    const due = Math.max(now, from + Number(config.reset_interval_days) * DAY_MS);
+    const run = new Date(due);
+    run.setUTCHours(0, 5, 0, 0);
+    return run.getTime() >= due ? run.getTime() : run.getTime() + DAY_MS;
+}
+
 /**
  * Save the Leveling page form. Fields from before this change are saved exactly as before; the
  * fields added with it are only touched when the form says it carries them (leveling_form_v2), so a
@@ -292,6 +325,7 @@ export async function saveLevelingForm(guildId, body = {}, guild = guildFor(guil
         reset_interval_days: resetIntervalDays,
         reset_exempt_staff: on(body.reset_exempt_staff) ? 1 : 0,
     };
+    await startResetCount(guildId, { enabled: base.monthly_reset_enabled === 1, days: resetIntervalDays });
     await pool.execute(
         `INSERT INTO level_config
             (guild_id, enabled, xp_per_message, xp_cooldown_seconds, level_up_channel_id,

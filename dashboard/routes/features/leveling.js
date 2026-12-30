@@ -2,7 +2,7 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
-import { XP_COOLDOWN_MIN, XP_COOLDOWN_MAX, BOOST_MIN, BOOST_MAX } from '../../../core/leveling-settings.js';
+import { XP_COOLDOWN_MIN, XP_COOLDOWN_MAX, BOOST_MIN, BOOST_MAX, startResetCount } from '../../../core/leveling-settings.js';
 
 const router = express.Router();
 
@@ -163,6 +163,13 @@ router.patch('/:guildId/leveling', ensureAuth, ensureGuildPerms, async (req, res
       if (reset_exempt_staff !== undefined) {
         updates.push('reset_exempt_staff = ?');
         values.push(reset_exempt_staff ? 1 : 0);
+      }
+
+      if (monthly_reset_enabled !== undefined || reset_interval_days !== undefined) {
+        await startResetCount(req.guildId, {
+          enabled: monthly_reset_enabled !== undefined ? !!monthly_reset_enabled : !!Number(existing[0].monthly_reset_enabled),
+          days: Number(reset_interval_days ?? existing[0].reset_interval_days)
+        });
       }
 
       if (updates.length > 0) {

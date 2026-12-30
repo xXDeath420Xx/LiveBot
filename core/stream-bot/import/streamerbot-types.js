@@ -114,4 +114,13 @@ export const SB_SUBACTION_NAMES = Object.freeze({
 
 export const sbSubActionName = (code) => SB_SUBACTION_NAMES[code] || `type ${code}`;
 
-export default { SB_SUBACTION_NAMES, sbSubActionName };
+/** The same name for people: 'ToastNotification' → 'Toast notification', 'ObsGetStatus' → 'OBS get status'. */
+export function sbStepLabel(code) {
+    const name = SB_SUBACTION_NAMES[code];
+    if (!name) return `step type ${code}`;
+    const words = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/^VTube Studio/, 'VTubeStudio').split(' ');
+    const first = { Obs: 'OBS', Slobs: 'Streamlabs Desktop', VTubeStudio: 'VTube Studio' }[words[0]] || words[0];
+    return [first, ...words.slice(1).map((w) => w.toLowerCase())].join(' ');
+}
+
+export default { SB_SUBACTION_NAMES, sbSubActionName, sbStepLabel };

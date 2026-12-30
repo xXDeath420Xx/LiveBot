@@ -26,17 +26,22 @@
  *     so the bot's own 60-second sync of tokes_channels (TwitchBot.syncChannels) makes the join (and the leave below) take
  *     effect from any process. Never throws: errors are logged and { ok: false } returned.
  *
+ *   Kick has one sign-in for both (dashboard/routes/auth-tokes-bot.js): started on Stream bot > Connections it makes the row with
+ *     NEW_KICK_FEATURES, chat commands and Kick Defender off. addedByStreamBot(row): such a row while Kick Defender is off, so
+ *     nothing but the stream bot uses it.
+ *
  *   pauseProvisionedChatChannel(db, { platform, channelId }, { bot, log }) → { paused }
- *     When the channel is unlinked from the stream bot (dashboard/routes/stream-bot.js): a row made above is switched off
- *     (is_enabled = 0) and the bot leaves; the row, its commands, switches and stats, and the tokenless user and connection stay,
- *     so linking the channel again brings them back. A row on a sign-in with a token is not touched.
+ *     When the channel is unlinked from the stream bot (dashboard/routes/stream-bot.js): a row the stream bot made is switched off
+ *     (is_enabled = 0) and the bot leaves; the row, its commands, switches and stats, and its user and connection stay,
+ *     so linking the channel again brings them back. A row on another sign-in with a token is not touched.
+ *   resumeChatChannel(db, { platform, channelId })   linked again: back on (Kick; for Twitch see reEnable above)
  *
  *   removeProvisionedChatChannel(db, { platform, channelId }, { bot, log }) → { deleted }
- *     The delete, for the stream bot /privacy delete (core/stream-bot/privacy.js) only; only the rows made above, never a sign-in
- *     with a token. See its comment.
+ *     The delete, for the stream bot /privacy delete (core/stream-bot/privacy.js) only; only the rows the stream bot made, never
+ *     another sign-in with a token. See its comment.
  *
- * Tested in tests/twitch-chat-channel.test.js, tests/twitch-chat-channel-privacy.test.js (throwaway MariaDB) and
- * tests/twitch-chat-channel-source.test.js.
+ * Tested in tests/twitch-chat-channel.test.js, tests/twitch-chat-channel-privacy.test.js (throwaway MariaDB),
+ * tests/twitch-chat-channel-source.test.js and tests/kick-sign-in.test.js.
  */
 import realPool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
@@ -44,6 +49,15 @@ import logger from '../../utils/logger.js';
 const LOG = '[ChatChannels]';
 /** features_enabled for a channel the stream bot adds: the emote-only filter off (it defaults to on when the key is absent). */
 export const NEW_TWITCH_FEATURES = Object.freeze({ emote_filter: false });
+/** Who made the row; everything in features_enabled is off until switched on. */
+export const NEW_KICK_FEATURES = Object.freeze({ added_by: 'stream_bot' });
+
+export function addedByStreamBot(row) {
+    if (row?.platform !== 'kick' || Number(row.defender_enabled) === 1) return false;
+    let f = row.features_enabled;
+    try { if (typeof f === 'string') f = JSON.parse(f); } catch { return false; }
+    return f?.added_by === NEW_KICK_FEATURES.added_by;
+}
 
 export async function ensureChatChannel(db, { platform, ownerId, connectionId, channelId, channelName, defenderEnabled = 0, featuresEnabled = null }) {
     const [[existing]] = await db.execute(
@@ -163,18 +177,27 @@ function leave(bot, platform, name, log) {
 }
 
 /**
- * Unlinked from the stream bot: switch the row made for this channel off and leave its chat. Only a row whose connection is the
- * tokenless one for this very channel; the row and everything under it (commands, switches, stats), the connection and the user
- * stay, so ensureTwitchChatChannel switches it back on when the channel is linked again. Throws on a database error.
+ * The row the stream bot made for this very channel, or null: its connection is the tokenless one, or it came from the Kick
+ * sign-in on Connections (addedByStreamBot).
+ */
+async function provisionedRow(db, { platform, channelId }) {
+    const [rows] = await db.query(`SELECT c.id, c.platform, c.channel_name, c.defender_enabled, c.features_enabled, pc.id AS conn_id, pc.user_id, pc.access_token = '' AS tokenless
+        FROM tokes_channels c JOIN tokes_platform_connections pc ON pc.id = c.connection_id
+        WHERE c.platform = ? AND c.channel_id = ? AND pc.platform = c.platform AND pc.platform_id = c.channel_id`,
+    [String(platform), String(channelId)]);
+    const row = rows?.[0];
+    return row && (Number(row.tokenless) === 1 || addedByStreamBot(row)) ? row : null;
+}
+
+/**
+ * Unlinked from the stream bot: switch the row made for this channel off and leave its chat. The row and everything under it
+ * (commands, switches, stats), the connection and the user stay, so ensureTwitchChatChannel (Twitch) or resumeChatChannel (Kick)
+ * switches it back on when the channel is linked again. Throws on a database error.
  *
  *   pauseProvisionedChatChannel(db, { platform, channelId }, { bot, log }) → { paused }
  */
 export async function pauseProvisionedChatChannel(db, { platform, channelId }, { bot, log = logger } = {}) {
-    const [rows] = await db.query(`SELECT c.id, c.channel_name, c.is_enabled FROM tokes_channels c
-        JOIN tokes_platform_connections pc ON pc.id = c.connection_id
-        WHERE c.platform = ? AND c.channel_id = ? AND pc.platform = c.platform AND pc.platform_id = c.channel_id AND pc.access_token = ''`,
-    [String(platform), String(channelId)]);
-    const row = rows?.[0];
+    const row = await provisionedRow(db, { platform, channelId });
     if (!row) return { paused: false };
     await db.query('UPDATE tokes_channels SET is_enabled = 0 WHERE id = ?', [row.id]);
     log.info?.(`${LOG} chat bot channel switched off (unlinked from the stream bot; commands kept)`, { channelRow: Number(row.id) });
@@ -182,11 +205,15 @@ export async function pauseProvisionedChatChannel(db, { platform, channelId }, {
     return { paused: true };
 }
 
+/** Linked again after an unlink that switched its row off (it was on the profile's list of unlinked channels). */
+export async function resumeChatChannel(db, { platform, channelId }) {
+    await db.query('UPDATE tokes_channels SET is_enabled = 1 WHERE platform = ? AND channel_id = ? AND is_enabled = 0', [String(platform), String(channelId)]);
+}
+
 /**
- * Delete what ensureTwitchChatChannel made, for the stream bot /privacy delete (the profile is going).
- * Only a row made for it is removed: its connection is the tokenless one for this very channel (platform_id = channel id,
- * access_token ''). The connection goes when no other channel row uses it, the user when no connection and no channel of theirs
- * is left. A row on a sign-in with a token (the streamer's own chat bot sign-in, every Kick channel) is never touched, and
+ * Delete the row the stream bot made for a channel (provisionedRow), for the stream bot /privacy delete (the profile is going).
+ * The connection goes when no other channel row uses it, the user when no connection and no channel of theirs is left. A row on
+ * another sign-in with a token (the streamer's own chat bot sign-in, a channel with Kick Defender on) is never touched, and
  * neither are its connection or user. The chat bot leaves the channel (not awaited). Uses db.query only.
  *
  *   removeProvisionedChatChannel(db, { platform, channelId }, { bot, log }) → { deleted: { table: n } }   throws on a database error
@@ -194,15 +221,11 @@ export async function pauseProvisionedChatChannel(db, { platform, channelId }, {
 export async function removeProvisionedChatChannel(db, { platform, channelId }, { bot, log = logger } = {}) {
     const deleted = {};
     const count = (t, r) => { const k = Number(r?.affectedRows || 0); if (k) deleted[t] = (deleted[t] || 0) + k; };
-    const [rows] = await db.query(`SELECT c.id, c.channel_name, pc.id AS conn_id, pc.user_id FROM tokes_channels c
-        JOIN tokes_platform_connections pc ON pc.id = c.connection_id
-        WHERE c.platform = ? AND c.channel_id = ? AND pc.platform = c.platform AND pc.platform_id = c.channel_id AND pc.access_token = ''`,
-    [String(platform), String(channelId)]);
-    const row = rows?.[0];
+    const row = await provisionedRow(db, { platform, channelId });
     if (!row) return { deleted };
     count('tokes_channels', (await db.query('DELETE FROM tokes_channels WHERE id = ?', [row.id]))[0]);
     const [[used]] = await db.query('SELECT COUNT(*) AS n FROM tokes_channels WHERE connection_id = ? OR bot_connection_id = ?', [row.conn_id, row.conn_id]);
-    if (!Number(used?.n)) count('tokes_platform_connections', (await db.query("DELETE FROM tokes_platform_connections WHERE id = ? AND access_token = ''", [row.conn_id]))[0]);
+    if (!Number(used?.n)) count('tokes_platform_connections', (await db.query(`DELETE FROM tokes_platform_connections WHERE id = ?${Number(row.tokenless) === 1 ? " AND access_token = ''" : ''}`, [row.conn_id]))[0]);
     const [[left]] = await db.query(`SELECT (SELECT COUNT(*) FROM tokes_platform_connections WHERE user_id = ?)
         + (SELECT COUNT(*) FROM tokes_channels WHERE owner_id = ?) AS n`, [row.user_id, row.user_id]);
     if (!Number(left?.n)) count('tokes_users', (await db.query("DELETE FROM tokes_users WHERE id = ? AND role = 'user'", [row.user_id]))[0]);
@@ -211,4 +234,4 @@ export async function removeProvisionedChatChannel(db, { platform, channelId }, 
     return { deleted };
 }
 
-export default { ensureChatChannel, ensureTwitchChatChannel, pauseProvisionedChatChannel, removeProvisionedChatChannel, NEW_TWITCH_FEATURES };
+export default { ensureChatChannel, ensureTwitchChatChannel, addedByStreamBot, pauseProvisionedChatChannel, resumeChatChannel, removeProvisionedChatChannel, NEW_TWITCH_FEATURES, NEW_KICK_FEATURES };

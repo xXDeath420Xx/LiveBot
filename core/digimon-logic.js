@@ -100,7 +100,7 @@ export const STARTERS = [
     { key: 'guilmon',    name: 'Guilmon',    also: null,       line: ['Jyarimon', 'Gigimon', 'Guilmon'] },
     { key: 'terriermon', name: 'Terriermon', also: null,       line: ['Zerimon', 'Gummymon', 'Terriermon'] },
     { key: 'renamon',    name: 'Renamon',    also: null,       line: ['Relemon', 'Pokomon', 'Renamon'] },
-    // Added 2026-11-05 from Member72's list. Her Gekkomon and Chiropmon (Ghost Game) are not in the data or on
+    // Added 2026-11-05 from Maple's list. Her Gekkomon and Chiropmon (Ghost Game) are not in the data or on
     // digi-api.com, so they have no egg yet.
     { key: 'hawkmon',    name: 'Hawkmon',    also: null,       line: ['Pururumon', 'Poromon', 'Hawkmon'] },
     { key: 'gammamon',   name: 'Gammamon',   also: null,       line: ['Curimon', 'Gurimon', 'Gammamon'] },
@@ -627,4 +627,19 @@ export function findOwnDigimon(rows, raw) {
         if (hit) return hit;
     }
     return null;
+}
+
+/**
+ * Sharing out meat when several hearts are filled at once: always the hungriest next (ties in team order), until
+ * everyone is full or the meat is gone. Returns the partners that eat, in the order given, with how much each gets.
+ */
+export function feedPlan(partners, meat) {
+    const plan = partners.map((partner) => ({ partner, meat: 0 }));
+    for (let left = Math.max(0, Math.floor(Number(meat) || 0)); left > 0; left--) {
+        const hungriest = plan.filter((p) => p.partner.hunger + p.meat < HEARTS_MAX)
+            .reduce((a, b) => (a && a.partner.hunger + a.meat <= b.partner.hunger + b.meat ? a : b), null);
+        if (!hungriest) break;
+        hungriest.meat++;
+    }
+    return plan.filter((p) => p.meat > 0);
 }

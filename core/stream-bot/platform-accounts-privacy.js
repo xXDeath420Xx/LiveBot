@@ -10,9 +10,11 @@
  *
  * Export: the sign-ins without tokens, and those destinations without the RTMP address, stream key or config.
  * Delete: each token is revoked at the platform first (best effort: Twitch's /oauth2/revoke takes an access token and
- * the client id; Kick's /oauth/revoke takes either token with a hint), then the destinations and the rows go.
+ * the client id; Kick's /oauth/revoke takes either token and ends both), then the destinations and the rows go.
  * Destinations the member typed in by hand (no account_id) and their stream keys are not touched here.
  */
+
+import { kickRevokeRequest } from './kick-api.js';
 
 const missing = (err) => err?.code === 'ER_NO_SUCH_TABLE';
 export const SIGN_IN_PLATFORMS = Object.freeze(['twitch', 'kick']);
@@ -50,9 +52,9 @@ export async function platformAccountsExport(db, ownerId, { platforms = SIGN_IN_
 /** Best effort: tell the platform to drop the tokens. Never throws; our copy is deleted either way. */
 export async function revokePlatformTokens(platform, { accessToken = null, refreshToken = null } = {}, { fetchImpl = (...a) => globalThis.fetch(...a), clientIds = {}, clientSecrets = {} } = {}) {
     const calls = [];
-    const post = async (url, body) => {
+    const post = async (url, body, headers = {}) => {
         try {
-            const res = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, ...(body ? { body } : {}), signal: AbortSignal.timeout(8000) });
+            const res = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers }, body, signal: AbortSignal.timeout(8000) });
             calls.push(res?.ok !== false);
             return res;
         } catch { calls.push(false); return null; }
@@ -72,13 +74,13 @@ export async function revokePlatformTokens(platform, { accessToken = null, refre
             if (fresh) await post(REVOKE_URLS.twitch, new URLSearchParams({ client_id: clientId, token: fresh }));
         }
     } else if (platform === 'kick') {
-        for (const [token, hint] of [[refreshToken, 'refresh_token'], [accessToken, 'access_token']]) {
-            if (!token) continue;
-            const u = new URL(REVOKE_URLS.kick);
-            u.searchParams.set('token', token);
-            u.searchParams.set('token_hint_type', hint);
-            await post(u.toString(), null);
-        }
+        // The app these sign-ins come from (dashboard/services/platforms/kick.js).
+        const clientId = clientIds.kick ?? process.env.KICK_CLIENT_ID;
+        const clientSecret = clientSecrets.kick ?? process.env.KICK_CLIENT_SECRET;
+        const token = refreshToken || accessToken;
+        if (!clientId || !clientSecret || !token) return calls;
+        const [url, { headers, body }] = kickRevokeRequest({ clientId, clientSecret, token, hint: refreshToken ? 'refresh_token' : 'access_token' });
+        await post(url, body, headers);
     }
     return calls;
 }

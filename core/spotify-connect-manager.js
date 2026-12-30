@@ -5,9 +5,10 @@
  *   - REST API on 127.0.0.1:<port>  (play/pause/resume/status)
  *   - raw s16le 44.1k stereo PCM written to its FIFO when playing
  *
- * The owner account is registered at boot. Per-user accounts (Spoticord model) get
- * registered later when users link their own. One session = one concurrent stream,
- * so a session is "acquired" by a guild while it plays and released when it stops.
+ * Everybody plays from their own account and nobody else's (owner's decision, 2026-12-29): the bot owner's is registered
+ * at boot, a linked member's (Spoticord model) is started on demand. Without one, /music play finds the song on YouTube.
+ * One session = one concurrent stream, so a session is "acquired" by a guild (or a stream) while it plays and released
+ * when it stops.
  *
  * See memory: project_spotify_direct_librespot.
  */
@@ -22,9 +23,10 @@ import pool from '../utils/db.js';
 import encryption from '../utils/encryption.js';
 import logger from '../utils/logger.js';
 
-const GLR_BIN = '/home/death/go-librespot/bin/go-librespot';
-const ACCOUNTS_DIR = '/home/death/go-librespot/accounts';
-const USER_IDLE_MS = 5 * 60 * 1000; // tear down an idle user instance after 5 min
+// The three can be set for tests (tests/spotify-linked-account.test.js), which never touch the real folder.
+const GLR_BIN = process.env.SPOTIFY_GLR_BIN || '/home/death/go-librespot/bin/go-librespot';
+const ACCOUNTS_DIR = process.env.SPOTIFY_ACCOUNTS_DIR || '/home/death/go-librespot/accounts';
+const USER_IDLE_MS = Number(process.env.SPOTIFY_USER_IDLE_MS) || 5 * 60 * 1000; // tear down an idle user instance after 5 min
 // How long streamTrack waits for real audio on the FIFO before giving up on the Spotify route.
 // Generous enough for a slow track load, short enough that a failed play falls back promptly.
 const STREAM_START_TIMEOUT_MS = Number(process.env.SPOTIFY_STREAM_START_TIMEOUT_MS) || 5000;
@@ -109,8 +111,10 @@ function openFifoReader(fifo) {
 // same time, so there getSessionForUser() answers null and a worker's queues play Spotify tracks through the matched
 // source (the same fallback as "account busy"). Linking (/spotify link) still works there: it only stores credentials.
 const IN_WORKER = String(process.env.CF_PROCESS_ROLE || '') === 'worker';
+/** Can Spotify itself play in the servers of this process? Not in those with their own bot; /music play works there. */
+export const SPOTIFY_PLAYS_HERE = !IN_WORKER;
 
-// Owner account (the shared fallback). Lives under PM2 as "spotify-owner".
+// The owner's account: for the owner's own requests and stream, never a fallback for others. Under PM2 as "spotify-owner".
 if (!IN_WORKER) registerSession('owner', 3678, '/home/death/go-librespot/accounts/owner/audio.pipe');
 
 function req(session, method, path, body) {
@@ -141,52 +145,40 @@ export async function isAlive(session) {
   try { const r = await req(session, 'GET', '/status'); return r.code === 200; } catch { return false; }
 }
 
-/** Pick a session for a user: their own linked account (later) → owner if free → null. */
-export function pickSession(/* userId */) {
-  const owner = sessions.get('owner');
-  return owner || null;
-}
-
 /**
- * Acquire a session for a guild. Opts:
- *   owner=true       — this is the bot owner; PREEMPT a non-owner holder (priority on
- *                      their own account, in any server).
- *   takeover=true    — (2026-12-02) a streamer's own stream music: PREEMPT ANY holder, the owner's Discord playback
- *                      included, and hold the session as owner-held so nothing preempts it back while it plays.
- *   stopHolder=fn    — how to stop THIS guild's playback; stored so a later owner
- *                      preemption can cleanly bump us. Called as stopHolder({ preempted: true,
- *                      by, from }) once the session already belongs to the new holder `by`, so a
- *                      stop function must not pause or release a session it no longer holds.
- * Returns false when the session is taken and we can't preempt (non-owner, or it's
- * the owner already streaming elsewhere — one stream per account, even for the owner).
+ * Acquire a session for a guild. One stream per account: false while it plays somewhere else. Opts:
+ *   takeover=true    — (2026-12-02) a streamer's own stream music: it comes first on their account, so whoever holds the
+ *                      session is bumped (their own Discord playback) and gets false until the stream lets go of it.
+ *   stopHolder=fn    — how to stop THIS holder's playback, for when a stream takes over. Called as
+ *                      stopHolder({ preempted: true, by, from }) once the session already belongs to the new
+ *                      holder `by`, so a stop function must not pause or release a session it no longer holds.
  */
-export function acquire(session, guildId, opts = {}) {
-  const { owner = false, takeover = false, stopHolder = null } = opts;
+export function acquire(session, guildId, { takeover = false, stopHolder = null } = {}) {
   if (session.busyGuildId && session.busyGuildId !== guildId) {
-    if (takeover || (owner && !session.ownerHeld)) {
-      logger.info(`[SpotifyConnect] ${takeover ? 'stream taking over' : 'owner preempting'} ${session.id} from guild ${session.busyGuildId}`);
-      try { session.activeStream?.kill('SIGKILL'); } catch {} // free the FIFO immediately
-      session.activeStream = null;
-      // H-760: take the BUMPED holder's stop function now. It used to be read in the microtask, after the line
-      // below had replaced it with the new holder's, so the owner's own playback was stopped instead of theirs.
-      const bumpedStop = session.stopHolder;
-      const info = { preempted: true, by: guildId, from: session.busyGuildId };
-      Promise.resolve().then(() => bumpedStop?.(info)).catch(() => {}); // stop their queue
-    } else {
-      return false;
-    }
+    if (!takeover) return false;
+    logger.info(`[SpotifyConnect] stream taking over ${session.id} from ${session.busyGuildId}`);
+    try { session.activeStream?.kill('SIGKILL'); } catch {} // free the FIFO immediately
+    session.activeStream = null;
+    // H-760: take the BUMPED holder's stop function now. It used to be read in the microtask, after the line
+    // below had replaced it with the new holder's, so the new playback was stopped instead of theirs.
+    const bumpedStop = session.stopHolder;
+    const info = { preempted: true, by: guildId, from: session.busyGuildId };
+    Promise.resolve().then(() => bumpedStop?.(info)).catch(() => {}); // stop their queue
   }
   session.busyGuildId = guildId;
-  session.ownerHeld = owner || takeover;
   session.stopHolder = stopHolder;
   return true;
 }
 export function release(session, guildId) {
   if (!guildId || session.busyGuildId === guildId) {
-    session.busyGuildId = null; session.ownerHeld = false; session.stopHolder = null;
+    session.busyGuildId = null; session.stopHolder = null;
   }
 }
 export function isFree(session) { return !session.busyGuildId; }
+/** Does a stream hold it (core/stream-bot/music/spotify-direct.js), and not a Discord server? */
+export const heldByStream = (session) => String(session?.busyGuildId || '').startsWith('stream:');
+/** What a server is told when a stream takes the account that was playing there. */
+export const TAKEN_BY_STREAM = 'The Spotify account that was playing here is now playing on its owner\'s stream, which comes first. `/music play` works here meanwhile: it plays the songs from YouTube.';
 
 /**
  * Open a 48kHz/stereo/16-bit raw PCM stream from a session's FIFO, ready for
@@ -250,7 +242,7 @@ export async function streamTrack(session, uri, { positionMs = 0 } = {}) {
   fs.closeSync(readFd); // ffmpeg holds its own copy
   ff.stderr.on('data', () => {});
   ff.on('error', e => logger.error(`[SpotifyConnect] streamTrack ffmpeg error: ${e.message}`));
-  session.activeStream = ff; // so an owner preemption can free the FIFO instantly
+  session.activeStream = ff; // so a stream taking over can free the FIFO instantly
   ff.on('exit', () => { if (session.activeStream === ff) session.activeStream = null; });
 
   let started = false, ended = false, failFast = null;
@@ -354,7 +346,7 @@ export function releaseGuild(guildId) {
   for (const s of sessions.values()) {
     if (s.busyGuildId === guildId) {
       pause(s).catch(() => {});
-      s.busyGuildId = null; s.ownerHeld = false; s.stopHolder = null; s.activeStream = null;
+      s.busyGuildId = null; s.stopHolder = null; s.activeStream = null;
       markUsed(s.id);
     }
   }
@@ -364,6 +356,8 @@ export function releaseGuild(guildId) {
 // Each linked user gets their own go-librespot instance, spawned on demand from the
 // credentials stored (encrypted) in spotify_links, on its own port + FIFO. Idle
 // instances are reaped; the owner instance is permanent (PM2) and never reaped.
+// go-librespot reads its credentials from state.json. That plain copy is there while an instance
+// runs and goes when it stops, on /spotify unlink and on /privacy delete (dropSignIn).
 
 const userProcs = new Map();    // userId -> { proc, idleTimer }
 const pendingLinks = new Map(); // userId -> { proc, apiPort, dir } during /spotify link
@@ -396,6 +390,11 @@ function writeConfig(dir, port, fifo) {
     `server:\n  enabled: true\n  address: 127.0.0.1\n  port: ${port}\n`);
 }
 
+function dropSignIn(id) {
+  try { fs.rmSync(path.join(ACCOUNTS_DIR, id, 'state.json'), { force: true }); }
+  catch (e) { logger.error(`[SpotifyConnect] could not remove the sign-in file of ${id}: ${e.message}`); }
+}
+
 function markUsed(id) {
   const u = userProcs.get(id);
   if (!u) return;
@@ -403,14 +402,15 @@ function markUsed(id) {
   u.idleTimer = setTimeout(() => teardownUser(id), USER_IDLE_MS);
 }
 
-function teardownUser(userId) {
-  const id = `u_${userId}`;
+/** Stop a member's instance. `id` is the session's: u_<user id>. */
+function teardownUser(id) {
   const s = sessions.get(id);
   if (s?.busyGuildId) return markUsed(id); // still playing — defer
   const u = userProcs.get(id);
   if (u) { clearTimeout(u.idleTimer); try { u.proc.kill('SIGKILL'); } catch {} userProcs.delete(id); }
   if (s) closeEventSocket(s);
   sessions.delete(id);
+  dropSignIn(id);
   logger.info(`[SpotifyConnect] reaped idle user instance ${id}`);
 }
 
@@ -430,43 +430,43 @@ async function spawnUserSession(userId, credentialsJson) {
   proc.stdout.on('data', () => {});
   proc.stderr.on('data', () => {});
   proc.on('exit', () => {
+    if (userProcs.get(id)?.proc !== proc) return;   // stopped by teardownUser; a newer one may be running
     const s = sessions.get(id);
     if (s) closeEventSocket(s);
     sessions.delete(id); userProcs.delete(id);
+    dropSignIn(id);
   });
 
   const session = registerSession(id, port, fifo);
-  userProcs.set(id, { proc, idleTimer: setTimeout(() => teardownUser(userId), USER_IDLE_MS) });
+  userProcs.set(id, { proc, idleTimer: setTimeout(() => teardownUser(id), USER_IDLE_MS) });
 
   for (let i = 0; i < 24; i++) { await sleep(500); if (await isAlive(session)) { logger.info(`[SpotifyConnect] user session ${id} ready on :${port}`); return session; } }
   logger.error(`[SpotifyConnect] user session ${id} never became ready`);
-  teardownUser(userId);
+  teardownUser(id);
   return null;
 }
 
 /**
- * Account selection:
- *   - the bot OWNER always gets the owner account (reserved + priority everywhere);
- *   - a linked user gets their OWN account (spawned on demand);
- *   - everyone else falls back to the owner account (shared), which the owner can preempt.
+ * The account this person plays from: the owner's for the owner, a linked member's own (started on demand), or null.
+ * There is no fallback: null means not linked, or their account did not start. The caller then lets the song come from
+ * YouTube (/music) or says what to do (/spotify).
  */
 export async function getSessionForUser(userId) {
   if (IN_WORKER) return null;
+  if (!userId) return null;   // songs nobody asked for (autoplay's are the bot's own)
   if (isOwnerUser(userId)) return sessions.get('owner') || null;
-  if (userId) {
+  try {
+    // The link first: an account somebody has unlinked is not used again, even while it is still running.
+    const [rows] = await pool.execute('SELECT credentials FROM spotify_links WHERE user_id = ?', [userId]);
+    if (!rows?.length) return null;
     const id = `u_${userId}`;
     const existing = sessions.get(id);
     if (existing && await isAlive(existing)) { markUsed(id); return existing; }
-    try {
-      const [rows] = await pool.execute('SELECT credentials FROM spotify_links WHERE user_id = ?', [userId]);
-      if (rows?.length) {
-        const creds = encryption.decrypt(JSON.parse(rows[0].credentials));
-        const s = await spawnUserSession(userId, creds);
-        if (s) { pool.execute('UPDATE spotify_links SET last_used_at = NOW() WHERE user_id = ?', [userId]).catch(() => {}); return s; }
-      }
-    } catch (e) { logger.error(`[SpotifyConnect] getSessionForUser(${userId}) failed: ${e.message}`); }
-  }
-  return sessions.get('owner') || null;
+    const creds = encryption.decrypt(JSON.parse(rows[0].credentials));
+    const s = await spawnUserSession(userId, creds);
+    if (s) { pool.execute('UPDATE spotify_links SET last_used_at = NOW() WHERE user_id = ?', [userId]).catch(() => {}); return s; }
+  } catch (e) { logger.error(`[SpotifyConnect] getSessionForUser(${userId}) failed: ${e.message}`); }
+  return null;
 }
 
 export async function isLinked(userId) {
@@ -534,11 +534,12 @@ export async function finishLink(userId, redirectUrl) {
 
   try { p.proc.kill('SIGKILL'); } catch {}
   pendingLinks.delete(userId);
+  dropSignIn(`u_${userId}`);
   return { username };
 }
 
 export async function unlink(userId) {
-  teardownUser(userId);
+  teardownUser(`u_${userId}`);   // at once when idle, else after the song
   const p = pendingLinks.get(userId);
   if (p) { try { p.proc.kill('SIGKILL'); } catch {} pendingLinks.delete(userId); }
   await pool.execute('DELETE FROM spotify_links WHERE user_id = ?', [userId]).catch(() => {});

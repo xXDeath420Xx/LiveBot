@@ -125,8 +125,8 @@ export async function attachControl(box) {
             const ch = (await box.io.channelsFor(profile.id).catch(() => [])).find((c) => c.platform === 'youtube');
             if (!ch) return { status: 'skipped', detail: 'no linked YouTube channel' };
             const broadcastId = youtubeBroadcastId(yt.service, profile.id, ch.platform_user_id);
-            const a = yt.quota.allow('liveBroadcasts.update');
-            if (!a.ok) return { status: 'skipped', detail: 'today\'s YouTube allowance is too low for this (50 units)' };
+            const a = yt.quota.allow('liveBroadcasts.update', profile.id);
+            if (!a.ok) return { status: 'skipped', detail: a.says };
             let tok;
             try { tok = await yt.auth.token({ ownerId: profile.ownerDiscordId, channelId: ch.platform_user_id }, { write: true }); } catch (err) { return { status: 'failed', detail: String(err?.message || 'YouTube sign-in failed').slice(0, 200) }; }
             const base = 'https://www.googleapis.com/youtube/v3/liveBroadcasts';
@@ -136,7 +136,8 @@ export async function attachControl(box) {
             const lr = await fetch(`${base}?part=id,snippet&${listQ}`, { headers });
             const b = lr.ok ? (await lr.json())?.items?.[0] : null;
             if (!b) return { status: 'skipped', detail: 'no YouTube broadcast is live or scheduled to change' };
-            yt.quota.spend('liveBroadcasts.update', profile.id);
+            const paid = yt.quota.spend('liveBroadcasts.update', profile.id);
+            if (!paid.ok) return { status: 'skipped', detail: paid.says };
             const snippet = { title, description: description ?? b.snippet?.description ?? '', scheduledStartTime: b.snippet?.scheduledStartTime };
             const ur = await fetch(`${base}?part=snippet`, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.id, snippet }) });
             if (!ur.ok) return { status: 'failed', detail: `YouTube refused the change (HTTP ${ur.status})` };

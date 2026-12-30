@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <%- include('partials/cards-page-css') %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <style>
@@ -21,7 +21,7 @@
         .status-line.err { color: var(--cf-danger); }
     </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Edit ' + (card.card_name || 'card') + ' · CertiFried' }) %>
+<%- include('partials/site-head', { title: 'Edit ' + (card.card_name || 'card') }) %>
 </head>
 <body>
     <% const cardLink = card.slug || card.share_token; %>
@@ -177,8 +177,8 @@
         }
     });
 
-    function deleteCard() {
-        if (!confirm('Delete this card and all its messages? This cannot be undone.')) return;
+    async function deleteCard() {
+        if (!await CFDialog.ask('Delete this card and all its messages?', 'Delete the card', 'They cannot be brought back.')) return;
         fetch('/card/' + encodeURIComponent(slug), { method: 'DELETE' })
             .then(r => r.json())
             .then(data => {

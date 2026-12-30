@@ -18,9 +18,9 @@ import { summarizeEmbeds, serializeEmbedSummary, renderEmbedSummary, parseEmbedS
 import { cleanupStaleAnnouncementsByAge } from './fixtures/delete-attribution/core/stream-manager.js';
 import { COLUMNS, DUPLICATE_INDEXES, RETENTION_NOTE, up as migrate488 } from '../migrations/488_message_logs_delete_attribution.js';
 
-const BOT_ID = '1000000000008961488';
+const BOT_ID = '1440571406256439309';
 const CHANNEL = '1442000000000000001';
-const MSG = '1000000000093702391';
+const MSG = '1573551150832025812';
 // A token-shaped string whose first part is base64(BOT_ID); the rest is filler, not a real token.
 const FAKE_TOKEN = `${Buffer.from(BOT_ID).toString('base64').replace(/=+$/, '')}.AAAAAA.${'x'.repeat(27)}`;
 
@@ -42,8 +42,8 @@ function fakeRedis() {
 
 test('parseDeleteRequest: single, bulk and webhook message deletes; nothing else', () => {
     assert.deepEqual(parseDeleteRequest('DELETE', `/channels/${CHANNEL}/messages/${MSG}`), { kind: 'single', channelId: CHANNEL, messageIds: [MSG] });
-    assert.deepEqual(parseDeleteRequest('POST', `/channels/${CHANNEL}/messages/bulk-delete`, { messages: [MSG, '1000000000009291761', 'junk'] }),
-        { kind: 'bulk', channelId: CHANNEL, messageIds: [MSG, '1000000000009291761'] });
+    assert.deepEqual(parseDeleteRequest('POST', `/channels/${CHANNEL}/messages/bulk-delete`, { messages: [MSG, '1573551150832025813', 'junk'] }),
+        { kind: 'bulk', channelId: CHANNEL, messageIds: [MSG, '1573551150832025813'] });
     const wh = parseDeleteRequest('DELETE', `/webhooks/${BOT_ID}/sekrit-token-value/messages/${MSG}`);
     assert.equal(wh.kind, 'webhook');
     assert.equal(wh.webhookId, BOT_ID);
@@ -125,8 +125,8 @@ test('REST hook: a delete through the real @discordjs/rest records bot, feature 
     assert.ok(!JSON.stringify(rec).includes(FAKE_TOKEN.split('.')[2]), 'no token material in the record');
 
     // A bulk delete records every id; other requests pass through untouched and record nothing.
-    await rest.resolveRequest({ method: 'POST', fullRoute: `/channels/${CHANNEL}/messages/bulk-delete`, body: { messages: ['1000000000014203177', '1000000000018833389'] } });
-    assert.equal((await reader.lookupMany(['1000000000014203177', '1000000000018833389'])).size, 2);
+    await rest.resolveRequest({ method: 'POST', fullRoute: `/channels/${CHANNEL}/messages/bulk-delete`, body: { messages: ['1573551150832025822', '1573551150832025823'] } });
+    assert.equal((await reader.lookupMany(['1573551150832025822', '1573551150832025823'])).size, 2);
     const before = redis.data.size;
     await rest.resolveRequest({ method: 'POST', fullRoute: `/channels/${CHANNEL}/messages`, body: { content: 'hi' } });
     assert.equal(redis.data.size, before);
@@ -224,30 +224,30 @@ test('audit matcher: bulk deletes match a fresh MessageBulkDelete entry for the 
 test('embed summary: a go-live embed keeps title, url, description, fields, author, footer and image', () => {
     const msg = {
         embeds: [{ data: {
-            title: 'Kuma is live!', url: 'https://twitch.tv/kuma', description: 'Playing Elden Ring',
-            author: { name: 'member33' }, footer: { text: 'Twitch' }, image: { url: 'https://cdn.example/preview.jpg' },
+            title: 'Bryn is live!', url: 'https://twitch.tv/bryn', description: 'Playing Elden Ring',
+            author: { name: 'Bearmeadow' }, footer: { text: 'Twitch' }, image: { url: 'https://cdn.example/preview.jpg' },
             fields: [{ name: 'Game', value: 'Elden Ring' }, { name: 'Viewers', value: '42' }],
         } }],
         components: [],
     };
     const s = summarizeEmbeds(msg);
     assert.equal(s.length, 1);
-    assert.equal(s[0].title, 'Kuma is live!');
+    assert.equal(s[0].title, 'Bryn is live!');
     assert.equal(s[0].fields.length, 2);
     const text = renderEmbedSummary(serializeEmbedSummary(s));
-    for (const part of ['**Kuma is live!** (https://twitch.tv/kuma)', 'Playing Elden Ring', '• Game: Elden Ring', '_Twitch_', 'Image: https://cdn.example/preview.jpg', '*member33*']) {
+    for (const part of ['**Bryn is live!** (https://twitch.tv/bryn)', 'Playing Elden Ring', '• Game: Elden Ring', '_Twitch_', 'Image: https://cdn.example/preview.jpg', '*Bearmeadow*']) {
         assert.ok(text.includes(part), `${part} in ${text}`);
     }
 });
 
 test('embed summary: Components V2 text and media are kept; empty messages give null', () => {
     const msg = { embeds: [], components: [{ type: 17, components: [
-        { type: 10, content: '## Kuma is live' },
+        { type: 10, content: '## Bryn is live' },
         { type: 9, components: [{ type: 10, content: 'Elden Ring' }], accessory: { type: 11, media: { url: 'https://cdn.example/thumb.png' } } },
     ] }] };
     const s = summarizeEmbeds(msg);
     assert.equal(s[0].kind, 'components');
-    assert.equal(s[0].description, '## Kuma is live\nElden Ring');
+    assert.equal(s[0].description, '## Bryn is live\nElden Ring');
     assert.equal(s[0].image, 'https://cdn.example/thumb.png');
     assert.equal(summarizeEmbeds({ embeds: [], components: [] }), null);
     assert.equal(serializeEmbedSummary(null), null);
@@ -297,8 +297,8 @@ test('whyNotStored: a specific reason, never "sent before bot restart"', () => {
 });
 
 test('describeDeleter: our bot with the feature, a moderator, the author, unknown with the reason', () => {
-    assert.equal(describeDeleter({ source: 'bot', byTag: 'member33 Utility', label: 'stale go-live cleanup', file: 'core/stream-manager.js' }),
-        'member33 Utility (stale go-live cleanup — stream-manager)');
+    assert.equal(describeDeleter({ source: 'bot', byTag: 'Bearmeadow Utility', label: 'stale go-live cleanup', file: 'core/stream-manager.js' }),
+        'Bearmeadow Utility (stale go-live cleanup — stream-manager)');
     assert.equal(describeDeleter({ source: 'moderator', byTag: 'mod', byId: MOD, reason: 'spam' }), `mod (${MOD})\nReason: spam`);
     assert.match(describeDeleter({ source: 'moderator', byTag: 'mod', byId: MOD, uncertain: true }), /most likely/);
     assert.equal(describeDeleter({ source: 'author' }), 'The author (self-delete)');
@@ -346,7 +346,7 @@ test('migration 488: adds the columns, drops only covered duplicate indexes, dis
 
 // ---------------------------------------------------------------- interaction replies (@original)
 
-const INTERACTION_ID = '1000000000001034265';
+const INTERACTION_ID = '1573551150832025943';
 // Shaped like an interaction token: base64("interaction:<id>:<secret>"). Not a real token.
 const FAKE_ITOKEN = Buffer.from(`interaction:${INTERACTION_ID}:${'s'.repeat(40)}`).toString('base64url');
 
@@ -405,13 +405,13 @@ test('REST hook: deleteReply() (@original) is recorded by message id with the bo
     assert.ok(![...redis.data.values()].some((v) => v.includes(FAKE_ITOKEN) || v.includes(interactionTokenInfo(FAKE_ITOKEN).tokenKey)), 'neither the token nor its key is shared');
 
     // A reply nobody saw yet: kept under the interaction id for the delete log to find from interactionMetadata.
-    const other = Buffer.from(`interaction:1000000000018202710:${'t'.repeat(40)}`).toString('base64url');
+    const other = Buffer.from(`interaction:1573551150832027054:${'t'.repeat(40)}`).toString('base64url');
     await proto.resolveRequest({ method: 'DELETE', fullRoute: `/webhooks/${BOT_ID}/${other}/messages/@original`, auth: false });
-    assert.equal((await store.lookup('i:1000000000018202710')).b, BOT_ID);
+    assert.equal((await store.lookup('i:1573551150832027054')).b, BOT_ID);
 
     // The process-wide index is fed by saveMessage for every interaction reply.
-    noteInteractionMessage({ id: '1000000000087637164', channelId: CHANNEL, interactionMetadata: { id: '1000000000024719015' } });
-    assert.deepEqual(replyIndex.resolve({ interactionId: '1000000000024719015' }), { messageId: '1000000000087637164', channelId: CHANNEL });
+    noteInteractionMessage({ id: '1573551150832028165', channelId: CHANNEL, interactionMetadata: { id: '1573551150832029276' } });
+    assert.deepEqual(replyIndex.resolve({ interactionId: '1573551150832029276' }), { messageId: '1573551150832028165', channelId: CHANNEL });
 });
 
 // ---------------------------------------------------------------- delete-log noise
@@ -427,12 +427,12 @@ test(`self-cleanup: a bot's own reply it deleted within ${SELF_CLEANUP_WINDOW_MS
     assert.equal(q({ isBot: false, authorId: '1' }), false, 'a member message: always logged');
     assert.equal(q({ attribution: { source: 'moderator', byId: '9' } }), false, 'a person deleted it: logged');
     assert.equal(q({ attribution: { source: 'unknown' } }), false);
-    assert.equal(q({ attribution: { ...own, byId: '1000000000048035269' } }), false, 'another of our bots deleted it: logged');
+    assert.equal(q({ attribution: { ...own, byId: '1440571406256439927' } }), false, 'another of our bots deleted it: logged');
     assert.equal(q({ attribution: { source: 'bot', byId: BOT_ID, file: 'core/stream-manager.js', label: 'go-live ended' } }), false, 'go-live cleanup: always logged');
     assert.equal(q({ attribution: { source: 'bot', byId: BOT_ID, file: 'utils/announcer.js', label: 'announcer' } }), false, 'announcements: always logged');
     assert.equal(q({ content: null, embedText: '**someone is LIVE on Twitch!**' }), false, 'a go-live post: always logged');
     assert.equal(q({ attribution: { source: 'author' } }), true, 'another bot (audit log: no moderator) removing its own reply');
-    assert.equal(q({ webhookId: '1000000000030207701', attribution: { source: 'author' } }), false, 'a channel webhook post: logged');
+    assert.equal(q({ webhookId: '1440571406256439816', attribution: { source: 'author' } }), false, 'a channel webhook post: logged');
     assert.equal(q({ webhookId: BOT_ID }), true, 'an interaction reply (webhook id = the application = the bot)');
     assert.equal(q({ sentAt: null }), false);
     assert.equal(isAnnouncementDeletion({ file: 'jobs/cross-network-scheduler.js' }), true);

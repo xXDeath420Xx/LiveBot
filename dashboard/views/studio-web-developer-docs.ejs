@@ -4,7 +4,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Developer API reference · CertiFried', description: 'Read your CertiFried stream events and run your automations from your own tools.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Developer API reference', description: 'Read your CertiFried stream events and run your automations from your own tools.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-dev.css">
@@ -31,6 +31,7 @@
             <tr><td><code>GET /commands</code></td><td><code>commands:read</code></td><td>Your Twitch and Kick channel commands.</td></tr>
             <tr><td><code>GET /variables</code>, <code>GET /variables/:name</code></td><td><code>variables:read</code></td><td>Your channel values (the ones <code>{sdb:get:name}</code> reads).</td></tr>
             <tr><td><code>PUT /variables/:name</code> <code>{"value":"12"}</code></td><td><code>variables:write</code></td><td>Change a channel value (500 characters at most).</td></tr>
+            <tr><td><code>GET /automations</code></td><td><code>automations:run</code></td><td>Your automations: the number (<code>id</code>), name and whether each is on.</td></tr>
             <tr><td><code>POST /automations/:id/run</code> <code>{"args":{"name":"value"}}</code></td><td><code>automations:run</code></td><td>Run one of your switched-on automations; the args fill <code>{args.name}</code>.</td></tr>
             <tr><td><code>POST /chat</code> <code>{"platform":"twitch","text":"hi"}</code></td><td><code>chat:send</code></td><td>Send a line to your Twitch or Kick chat. YouTube is not offered: each line there uses your YouTube quota.</td></tr>
         </tbody></table></div></section>

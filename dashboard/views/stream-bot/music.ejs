@@ -7,7 +7,6 @@
 %>
 <%- include('_head', { pageTitle: 'Music', active: 'music' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _status = { pending: 'Waiting for approval', queued: 'In the queue', playing: 'Playing', played: 'Played', skipped: 'Skipped', removed: 'Removed', denied: 'Denied', failed: "Couldn't play" };
   const _approval = { none: 'No: requests go straight into the queue', explicit: 'Explicit songs', explicit_or_unknown: 'Explicit songs and songs whose rating is not known (YouTube, SoundCloud, other links)', all: 'Every request' };
   const _roles = [['broadcaster', 'You'], ['moderator', 'Moderators'], ['vip', 'VIPs'], ['subscriber', 'Subscribers']];
@@ -113,7 +112,7 @@
     <div class="cf-rows">
         <div class="cf-row">
             <div class="cf-row-text"><label class="cf-row-label" for="sbm-overlay-url">Browser source URL</label><p class="cf-row-desc">Turn on "Control audio via OBS" for the source, then set its tracks in Advanced Audio Properties. Studio does both for you.</p></div>
-            <div class="cf-row-control"><input type="text" id="sbm-overlay-url" readonly value="<%= overlayUrl %>"> <button type="button" class="btn btn-secondary btn-sm" id="sbm-copy">Copy</button> <button type="button" class="btn btn-secondary btn-sm" id="sbm-rotate">New link</button></div>
+            <div class="cf-row-control"><input type="password" id="sbm-overlay-url" readonly value="<%= overlayUrl %>" data-secret> <button type="button" class="btn btn-secondary btn-sm" id="sbm-copy">Copy</button> <button type="button" class="btn btn-secondary btn-sm" id="sbm-rotate">New link</button></div>
         </div>
     </div>
 </section>
@@ -141,7 +140,7 @@
 
 <section class="cf-section" aria-labelledby="sbm-sp-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbm-sp-title">Spotify</h2>
-        <p class="cf-section-desc" id="sbm-sp-line"><% if (_sp && _sp.linked) { %><% if (!_sp.enabled) { %>Spotify linked. Spotify requests play from the YouTube Music match until you turn on "Play Spotify requests with my Spotify" under Settings.<% } else if (_sp.suspended) { %>Spotify linked, resting until <time datetime="<%= _sp.suspended.until %>"><%= _when(_sp.suspended.until) %></time>: <%= _sp.suspended.why %><% } else { %>Spotify linked: plays real Spotify audio.<% } %><% } else { %>Spotify is not linked. Songs from Spotify links play from the YouTube Music match.<% } %></p></div></header>
+        <p class="cf-section-desc" id="sbm-sp-line"><% if (_sp && _sp.linked) { %><% if (!_sp.enabled) { %>Spotify linked. Spotify requests play from the YouTube Music match until you turn on "Play Spotify requests with my Spotify" under Settings.<% } else if (_sp.suspended) { %>Spotify linked, resting until <%- cfTime(_sp.suspended.until) %>: <%= _sp.suspended.why %><% } else { %>Spotify linked: plays real Spotify audio.<% } %><% } else { %>Spotify is not linked. Songs from Spotify links play from the YouTube Music match.<% } %></p></div></header>
     <div class="cf-rows">
         <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Pick up where you left off</p>
             <p class="cf-row-desc" id="sbm-spweb-line"><% if (_spw && _spw.linked) { %>Connected<% if (_spw.displayName) { %> as <%= _spw.displayName %><% } %>. When nothing is requested and no playlist is playing, the music continues after the song you last played on Spotify, in the same playlist or album. Mods can jump to it with !spotifyContinue.<% } else if (_spw && _spw.status === 'revoked') { %><%= _spw.lastError || 'Spotify stopped accepting the connection.' %><% } else if (_spw && _spw.configured === false) { %>Not available on this server yet.<% } else { %>Connect Spotify so the music can continue from the playlist or album you last played there. CertiFried only reads what you played and your playlists; it never controls your Spotify app.<% } %></p></div>
@@ -261,6 +260,10 @@
                 <div class="cf-list" data-items-for="<%= p.id %>" hidden></div></div>
                 <div class="cf-list-actions"><button type="button" class="btn btn-secondary btn-sm" data-play-playlist="<%= p.id %>" data-name="<%= p.name %>"<%= p.items ? '' : ' disabled' %>>Play</button> <button type="button" class="btn btn-secondary btn-sm" data-show-items="<%= p.id %>">Songs</button><% if (p.kind !== 'liked') { %> <button type="button" class="btn btn-secondary btn-sm" data-delete-playlist="<%= p.id %>" data-name="<%= p.name %>">Delete</button><% } %></div></div>
         <% }) %></div><% } %>
+        <form id="sbm-newlist-form" novalidate><div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="sbm-newlist-name">New playlist</label><p class="cf-row-desc">It starts empty. Moderators fill it with <code>!addSong</code>, and you can pick it under "Save the songs I add to" in the settings.</p></div>
+            <div class="cf-row-control cf-input-group"><input type="text" id="sbm-newlist-name" maxlength="100" autocomplete="off" placeholder="Its name"><button type="submit" class="btn btn-secondary btn-sm">Make it</button></div>
+        </div></form>
         <form id="sbm-import-form" novalidate>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-import-url">Import a playlist</label><p class="cf-row-desc">A public Spotify playlist or album, YouTube playlist or SoundCloud set. Up to 2000 songs.</p></div>
                 <div class="cf-row-control"><input type="url" id="sbm-import-url" maxlength="600" autocomplete="off"></div></div>
@@ -273,12 +276,13 @@
 
 <section class="cf-section" aria-labelledby="sbm-hist-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbm-hist-title">Request history</h2>
-        <p class="cf-section-desc">The last 50 requests. Kept for a year; !topSongs and !myTopSongs count from it.</p></div></header>
+        <p class="cf-section-desc">Newest first. Kept for a year; !topSongs and !myTopSongs count from it.</p></div></header>
     <div class="cf-rows">
         <% if (!history.length) { %><div class="cf-state cf-state--compact"><p class="cf-state-title">No requests yet.</p></div><% } else { %>
-        <div class="cf-table-wrap"><table class="cf-table"><thead><tr><th scope="col">Song</th><th scope="col">Requested by</th><th scope="col">What happened</th><th scope="col">When</th></tr></thead><tbody>
-        <% history.forEach((h) => { %><tr><td class="sb-wrap"><%= h.title %><% if (h.artist) { %> · <%= h.artist %><% } %></td><td><%= h.viewer %></td><td><%= _status[h.status] || h.status %><% if (h.reason && ['failed', 'skipped'].includes(h.status)) { %> (<%= h.reason %>)<% } %></td><td><time datetime="<%= h.createdAt %>"><%= _when(h.createdAt) %></time></td></tr><% }) %>
-        </tbody></table></div><% } %>
+        <div class="cf-table-wrap"><table class="cf-table"><thead><tr><th scope="col">Song</th><th scope="col">Requested by</th><th scope="col">What happened</th><th scope="col">When</th></tr></thead><tbody id="sbm-hist-rows" data-labels="<%= JSON.stringify(_status) %>">
+        <% history.forEach((h) => { %><tr><td class="sb-wrap"><%= h.title %><% if (h.artist) { %> · <%= h.artist %><% } %></td><td><%= h.viewer %></td><td><%= _status[h.status] || h.status %><% if (h.reason && ['failed', 'skipped'].includes(h.status)) { %> (<%= h.reason %>)<% } %></td><td><%- cfTime(h.createdAt) %></td></tr><% }) %>
+        </tbody></table></div>
+        <% if (history.length >= 50) { %><div class="cf-section-foot"><span class="cf-status-line" id="sbm-hist-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-secondary btn-sm" id="sbm-hist-older" data-before="<%= history[history.length - 1].id %>">Show older</button></div><% } %><% } %>
     </div>
 </section>
 

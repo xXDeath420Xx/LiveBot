@@ -1,9 +1,11 @@
 /**
- * `/admin channel-access` — the slash-command half of the whitelist-to-role tool.
+ * `/utilities channel-access` — the slash-command half of the whitelist-to-role tool.
  * All the logic lives in core/channel-access-manager.js; this file is presentation only.
  */
 import { EmbedBuilder, ChannelType } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { refuseReward } from '../../core/reward-roles.js';
+import { channelTag } from '../../core/hidden-channels.js';
 import {
     MIN_WHITELIST,
     readWhitelist,
@@ -48,7 +50,7 @@ export async function handleScan(interaction) {
             .setTitle(`${found.length} channel${found.length === 1 ? '' : 's'} with per-user whitelists`)
             .setDescription(lines.join('\n'))
             .setFooter({ text: convertible
-                ? `${convertible} worth converting — /admin channel-access convert channel: role:`
+                ? `${convertible} worth converting — /utilities channel-access convert channel: role:`
                 : 'Nothing over the minimum; these are small enough to fix by hand.' });
         if (found.length > 25) embed.addFields({ name: 'Truncated', value: `${found.length - 25} more not shown.` });
 
@@ -66,6 +68,8 @@ export async function handleConvert(interaction) {
         const role = interaction.options.getRole('role');
         const dryRun = interaction.options.getBoolean('dry-run') ?? false;
         const watch = interaction.options.getBoolean('watch') ?? false;
+        const no = await refuseReward(interaction.guild, interaction.user.id, role.id);   // everybody on the channel's list gets it
+        if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
 
         const result = await convertWhitelistToRole({
             channel,
@@ -122,6 +126,8 @@ export async function handleWatch(interaction) {
         if (role.managed || role.id === interaction.guildId) {
             return interaction.editReply({ content: 'That role can\'t be assigned by a bot. Pick a normal role.' });
         }
+        const no = await refuseReward(interaction.guild, interaction.user.id, role.id);
+        if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
 
         await setWatch({
             guildId: interaction.guildId,
@@ -137,7 +143,7 @@ export async function handleWatch(interaction) {
             .setDescription(`Any new per-user grant on **#${channel.name}** now becomes <@&${role.id}> instead — `
                 + 'the member gets the role, the overwrite gets removed.')
             .setFooter({ text: pending
-                ? `${pending} per-user grant(s) already there — run /admin channel-access convert to fold those in.`
+                ? `${pending} per-user grant(s) already there — run /utilities channel-access convert to fold those in.`
                 : 'No per-user grants currently on the channel.' });
         return interaction.editReply({ embeds: [embed] });
     } catch (error) {
@@ -151,11 +157,11 @@ export async function handleWatchList(interaction) {
     try {
         const watches = await listWatches(interaction.guildId);
         if (!watches.length) {
-            return interaction.editReply({ content: 'No channels are being watched. `/admin channel-access watch` sets one up.' });
+            return interaction.editReply({ content: 'No channels are being watched. `/utilities channel-access watch` sets one up.' });
         }
         const lines = watches.map(w => {
             const channel = interaction.guild.channels.cache.get(w.channel_id);
-            const name = channel ? `#${channel.name}` : `\`${w.channel_id}\` (deleted)`;
+            const name = channelTag(channel, `\`${w.channel_id}\` (deleted)`);
             const state = w.enabled ? '' : ' _(disabled)_';
             const converted = w.converted_users ? ` — ${w.converted_users} auto-converted` : '';
             return `**${name}** → <@&${w.role_id}>${state}${converted}`;

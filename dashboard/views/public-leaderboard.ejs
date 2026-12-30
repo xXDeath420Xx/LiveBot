@@ -6,9 +6,11 @@
     const _users = (typeof users !== 'undefined' && Array.isArray(users)) ? users : [];
     const _pg = (typeof pagination !== 'undefined' && pagination) ? pagination : null;
     const _err = (typeof error !== 'undefined' && error) ? error : null;
-    const _title = _guild ? _guild.name + ' leaderboard · CertiFried' : 'Leaderboard not found · CertiFried';
+    // This week and this month (core/level-periods.js); all time without a period.
+    const _period = locals.period || null, _byXp = locals.measure !== 'messages';
+    const _title = _guild ? _guild.name + ' leaderboard' : 'Leaderboard not found';
 %>
-<%- include('partials/site-head', { title: _title, description: _guild ? 'Level and XP leaderboard for the ' + _guild.name + ' Discord server.' : 'Server level leaderboard.', path: _guild ? '/lb/' + _guild.id : null, noindex: !_guild }) %>
+<%- include('partials/site-head', { title: _title, description: _guild ? 'Level and XP leaderboard for the ' + _guild.name + ' Discord server.' : 'Server level leaderboard.', path: _guild ? '/lb/' + _guild.id : null, noindex: !_guild, discordCard: locals.discordCard }) %>
     <style>
         .lb-guild { display: flex; align-items: center; gap: var(--cf-4); }
         .lb-guild h1 { margin: 0; }
@@ -31,13 +33,18 @@
         .lb-bar { width: 120px; height: 6px; margin-left: auto; border-radius: 999px; background: var(--cf-surface-3); overflow: hidden; }
         .lb-bar span { display: block; height: 100%; background: var(--cf-accent); }
         .lb-sub { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .lb-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: var(--cf-3); }
+        .lb-tabs a { min-height: 40px; padding: 0 14px; display: inline-flex; align-items: center; border-radius: var(--cf-radius); font-size: var(--cf-text-sm); text-decoration: none; color: var(--cf-text-2); border: 1px solid var(--cf-border); background: var(--cf-surface); }
+        .lb-tabs a:hover { color: var(--cf-text); border-color: var(--cf-border-strong); }
+        .lb-tabs [aria-current="page"] { color: var(--cf-on-accent); background: var(--cf-accent); border-color: var(--cf-accent); font-weight: 600; }
+        .lb-note { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
         .lb-pager { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; margin-top: var(--cf-5); }
         .lb-pager a, .lb-pager span { min-width: 40px; height: 40px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--cf-radius); font-size: var(--cf-text-sm); text-decoration: none; color: var(--cf-text-2); border: 1px solid var(--cf-border); background: var(--cf-surface); }
         .lb-pager a:hover { color: var(--cf-text); border-color: var(--cf-border-strong); }
         .lb-pager [aria-current="page"] { color: var(--cf-on-accent); background: var(--cf-accent); border-color: var(--cf-accent); font-weight: 600; }
         .lb-pager .gap { border: 0; background: none; min-width: 0; padding: 0 4px; }
         .lb-count { margin-top: var(--cf-3); text-align: center; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
-        @media (max-width: 640px) { .lb .hide-sm { display: none; } .lb-name { max-width: 16ch; } .lb td, .lb th { padding-left: 10px; padding-right: 10px; } }
+        @media (max-width: 640px) { .lb .hide-sm { display: none; } .lb-name { max-width: 16ch; } .lb td, .lb th { padding-left: 8px; padding-right: 8px; } .lb .lb-rank-col { width: 44px; } }
     </style>
 </head>
 <body class="cfs-body">
@@ -60,8 +67,16 @@
                 </div>
             </div>
 
+            <% if (!_err && locals.periods) { %>
+            <nav class="lb-tabs" aria-label="Period">
+                <% [['', 'All time'], ...Object.entries(periods)].forEach(function ([key, label]) { %><a href="/lb/<%= _guild.id %><%= key ? '?period=' + key : '' %>"<% if (key === (_period || '')) { %> aria-current="page"<% } %>><%= label %></a><% }) %>
+            </nav>
+            <% if (locals.note) { %><p class="lb-note"><%= note %><% if (_byXp) { %> Voice XP counts here, although it does not raise the level.<% } %></p><% } %>
+            <% } %>
             <% if (_err) { %>
                 <div class="cfs-rows"><div class="cfs-empty"><p><%= _err %></p></div></div>
+            <% } else if (!_users.length && _period) { %>
+                <div class="cfs-rows"><div class="cfs-empty"><h2>Nobody is on this board yet</h2><p>Members earn XP by chatting and by being in a voice channel.</p></div></div>
             <% } else if (!_users.length) { %>
                 <div class="cfs-rows"><div class="cfs-empty"><h2>No one is ranked yet</h2><p>Members earn XP by chatting in the server.</p></div></div>
             <% } else { %>
@@ -72,8 +87,13 @@
                                 <th scope="col" class="lb-rank-col">Rank</th>
                                 <th scope="col">Member</th>
                                 <th scope="col" class="num">Level</th>
+                                <% if (_period) { %>
+                                <% if (_byXp) { %><th scope="col" class="num hide-sm">From voice</th><% } %>
+                                <th scope="col" class="num"><%= _byXp ? 'XP' : 'Messages' %></th>
+                                <% } else { %>
                                 <th scope="col" class="num hide-sm">Progress to next level</th>
                                 <th scope="col" class="num">Total XP</th>
+                                <% } %>
                             </tr>
                         </thead>
                         <tbody>
@@ -90,18 +110,23 @@
                                     </div>
                                 </td>
                                 <td class="num"><%= u.level %></td>
+                                <% if (_period) { %>
+                                <% if (_byXp) { %><td class="num hide-sm"><%= u.voice ? Number(u.voice).toLocaleString('en-US') : '' %></td><% } %>
+                                <td class="num"><%= Number(u.points).toLocaleString('en-US') %></td>
+                                <% } else { %>
                                 <td class="num hide-sm">
                                     <div class="lb-bar" role="img" aria-label="<%= u.xpProgress %>% of the way to level <%= u.level + 1 %>"><span style="width: <%= Math.max(0, Math.min(100, Number(u.xpProgress) || 0)) %>%"></span></div>
                                     <div class="lb-sub"><%= Number(u.xp).toLocaleString('en-US') %> / <%= Number(u.xpForNext).toLocaleString('en-US') %></div>
                                 </td>
                                 <td class="num"><%= Number(u.totalXP).toLocaleString('en-US') %></td>
+                                <% } %>
                             </tr>
                             <% }) %>
                         </tbody>
                     </table>
                 </div>
 
-                <% if (_pg && _pg.totalPages > 1) { const base = '/lb/' + _guild.id + '?page='; %>
+                <% if (_pg && _pg.totalPages > 1) { const base = '/lb/' + _guild.id + '?' + (_period ? 'period=' + _period + '&' : '') + 'page='; %>
                 <nav class="lb-pager" aria-label="Pages">
                     <% if (_pg.page > 1) { %><a href="<%= base + (_pg.page - 1) %>" rel="prev">Previous</a><% } %>
                     <% for (let p = 1; p <= _pg.totalPages; p++) { %>

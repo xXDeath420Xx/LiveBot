@@ -1,6 +1,9 @@
 import { EmbedBuilder } from 'discord.js';
 import axios from 'axios';
 import { themeColor } from '../../core/guild-theme.js';
+import { resolveZone } from '../../core/timezone-manager.js';
+import { zonedTimeToUtc } from '../../core/scheduled-announcements-manager.js';
+import { getLocalDateParts } from '../../utils/guild-timezone.js';
 
 function getUnitConversions(type) {
     const conversions = {
@@ -128,34 +131,6 @@ function getValidDigits(base) {
     return `0-9, A-${String.fromCharCode(65 + base - 11)}`;
 }
 
-function getTimezones() {
-    return {
-        'UTC': 0, 'GMT': 0,
-        'America/New_York': -300, 'America/Chicago': -360,
-        'America/Denver': -420, 'America/Los_Angeles': -480,
-        'America/Anchorage': -540, 'America/Honolulu': -600,
-        'America/Toronto': -300, 'America/Mexico_City': -360,
-        'America/Sao_Paulo': -180, 'America/Argentina/Buenos_Aires': -180,
-        'Europe/London': 0, 'Europe/Paris': 60,
-        'Europe/Berlin': 60, 'Europe/Rome': 60,
-        'Europe/Madrid': 60, 'Europe/Athens': 120,
-        'Europe/Moscow': 180,
-        'Africa/Cairo': 120, 'Africa/Johannesburg': 120,
-        'Asia/Dubai': 240, 'Asia/Karachi': 300,
-        'Asia/Kolkata': 330, 'Asia/Bangkok': 420,
-        'Asia/Singapore': 480, 'Asia/Hong_Kong': 480,
-        'Asia/Shanghai': 480, 'Asia/Tokyo': 540,
-        'Asia/Seoul': 540,
-        'Australia/Sydney': 660, 'Australia/Melbourne': 660,
-        'Australia/Perth': 480,
-        'Pacific/Auckland': 780, 'Pacific/Fiji': 720
-    };
-}
-
-function getCommonTimezones() {
-    return '\u2022 America/New_York (EST)\n\u2022 America/Los_Angeles (PST)\n\u2022 Europe/London (GMT)\n\u2022 Europe/Paris (CET)\n\u2022 Asia/Tokyo (JST)\n\u2022 Australia/Sydney (AEDT)';
-}
-
 export async function handleUnitConversion(interaction) {
     const type = interaction.options.getString('type');
     const value = interaction.options.getNumber('value');
@@ -240,82 +215,46 @@ export async function handleCurrencyConversion(interaction) {
     }
 }
 
+/** Minutes a zone is ahead of UTC at that moment, summer time included. */
+function offsetMinutes(at, zone) {
+    const p = getLocalDateParts(at, zone);
+    return Math.round((Date.UTC(p.year, p.month, p.day, p.hour, p.minute) - Math.floor(at.getTime() / 60_000) * 60_000) / 60_000);
+}
+
+/** The zones are those of /timezone (core/timezone-manager.js), so abbreviations work and summer time counts. */
 export async function handleTimezoneConversion(interaction) {
-    const timeStr = interaction.options.getString('time');
-    const fromTz = interaction.options.getString('from');
-    const toTz = interaction.options.getString('to');
-
-    if (!/^\d{1,2}:\d{2}$/.test(timeStr)) {
+    const typed = interaction.options.getString('time');
+    const names = [interaction.options.getString('from'), interaction.options.getString('to')];
+    const time = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(typed.trim());
+    if (!time) {
+        return interaction.reply({ content: '\u274c Write the time as HH:MM on the 24-hour clock, for example 09:30 or 23:00.', ephemeral: true });
+    }
+    const [from, to] = names.map((n) => resolveZone(n) ?? resolveZone(n.trim().replace(/^America\/(?=Honolulu$)/i, 'Pacific/')));
+    const unknown = from ? (to ? null : names[1]) : names[0];
+    if (unknown) {
         return interaction.reply({
-            content: '\u274c Invalid time format. Please use HH:MM (24-hour format).\n\n**Examples:** 09:30, 14:45, 23:00',
-            ephemeral: true
+            content: `\u274c No time zone is called "${unknown.slice(0, 60)}". Use a name such as Europe/Berlin or America/New_York, or a short form such as CET, EST or JST.`,
+            ephemeral: true, allowedMentions: { parse: [] },
         });
     }
 
-    const [hours, minutes] = timeStr.split(':').map(Number);
-
-    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
-        return interaction.reply({
-            content: '\u274c Invalid time. Hours must be 0-23, minutes must be 0-59.',
-            ephemeral: true
-        });
-    }
-
-    const timezones = getTimezones();
-    const fromOffset = timezones[fromTz];
-    const toOffset = timezones[toTz];
-
-    if (fromOffset === undefined) {
-        return interaction.reply({
-            content: `\u274c Unknown timezone: ${fromTz}\n\n**Common timezones:**\n${getCommonTimezones()}`,
-            ephemeral: true
-        });
-    }
-
-    if (toOffset === undefined) {
-        return interaction.reply({
-            content: `\u274c Unknown timezone: ${toTz}\n\n**Common timezones:**\n${getCommonTimezones()}`,
-            ephemeral: true
-        });
-    }
-
-    const totalMinutes = hours * 60 + minutes;
-    const utcMinutes = totalMinutes - fromOffset;
-    const targetMinutes = utcMinutes + toOffset;
-
-    let targetHours = Math.floor(targetMinutes / 60);
-    let targetMins = targetMinutes % 60;
-    let dayOffset = 0;
-
-    if (targetHours >= 24) {
-        dayOffset = Math.floor(targetHours / 24);
-        targetHours = targetHours % 24;
-    } else if (targetHours < 0) {
-        dayOffset = Math.floor(targetHours / 24);
-        targetHours = ((targetHours % 24) + 24) % 24;
-    }
-
-    if (targetMins < 0) {
-        targetMins += 60;
-        targetHours -= 1;
-        if (targetHours < 0) {
-            targetHours += 24;
-            dayOffset -= 1;
-        }
-    }
-
-    const dayText = dayOffset > 0 ? ` (+${dayOffset} day${dayOffset > 1 ? 's' : ''})` :
-                    dayOffset < 0 ? ` (${dayOffset} day${dayOffset < -1 ? 's' : ''})` : '';
+    // That time today, where it was said.
+    const today = getLocalDateParts(new Date(), from);
+    const at = zonedTimeToUtc(today.year, today.month, today.day, Number(time[1]), Number(time[2]), from);
+    const there = getLocalDateParts(at, to);
+    const days = Math.round((Date.UTC(there.year, there.month, there.day) - Date.UTC(today.year, today.month, today.day)) / 86_400_000);
+    const ahead = (offsetMinutes(at, to) - offsetMinutes(at, from)) / 60;
+    const clock = (h, m) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'accent'))
         .setTitle('\ud83c\udf0d Timezone Conversion')
         .addFields(
-            { name: `\u23f0 ${fromTz}`, value: `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`, inline: true },
-            { name: `\ud83d\udd50 ${toTz}`, value: `${String(targetHours).padStart(2, '0')}:${String(targetMins).padStart(2, '0')}${dayText}`, inline: true },
-            { name: '\ud83d\udcca Time Difference', value: `${Math.abs(toOffset - fromOffset) / 60} hours`, inline: false }
+            { name: `\u23f0 ${from}`, value: clock(Number(time[1]), Number(time[2])), inline: true },
+            { name: `\ud83d\udd50 ${to}`, value: `${clock(there.hour, there.minute)}${days ? ` (${days > 0 ? 'the next day' : 'the day before'})` : ''}`, inline: true },
+            { name: '\ud83d\udcca Time Difference', value: ahead ? `${Math.abs(ahead)} ${Math.abs(ahead) === 1 ? 'hour' : 'hours'} ${ahead > 0 ? 'ahead' : 'behind'}` : 'None', inline: false }
         )
-        .setFooter({ text: 'Timezone conversions do not account for DST changes' })
+        .setFooter({ text: 'For today, summer time included' })
         .setTimestamp();
 
     return interaction.reply({ embeds: [embed] });

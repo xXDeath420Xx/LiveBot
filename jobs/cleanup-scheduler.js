@@ -94,13 +94,8 @@ class CleanupScheduler {
       //   message_activity - this table does not exist.
       //   command_usage - did not exist then; since migration 433 it does, and it is owned by
       //     data_retention_policy (400 days, jobs/retention-sweeper.js). Do not add a rule here.
-
-      // Clean up orphaned live announcements (older than 24 hours)
-      totalCleaned += await this.cleanupTable(
-        'live_announcements',
-        'created_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)',
-        'orphaned live announcements'
-      );
+      //   live_announcements - owned by core/stream-manager.js, which ends a post when the stream is over. Until
+      //     2026-12-29 rows older than a day were dropped here, and the posts of people still live went with them.
 
       // Clean up old auto-meme history (keep last 500 per guild)
       totalCleaned += await this.cleanupMemeHistory();

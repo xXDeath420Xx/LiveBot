@@ -175,7 +175,7 @@ export async function attachAiChat(box, o = {}) {
         const own = [];
         // A separate own bot account is one of the helper's names and never a chatter; the channel's own account linked as the bot
         // (replies post as the streamer) is neither: the streamer's lines and @mentions of the streamer stay what they were.
-        try { const v = await box.basics?.bots?.view?.(profile.id); for (const p of ['twitch', 'kick']) if (v?.[p]?.login && !v[p].self && !v[p].refused) own.push(String(v[p].login).toLowerCase()); } catch { /* none */ }
+        try { const v = await box.basics?.bots?.view?.(profile.id); for (const p of ['twitch', 'kick']) if (v?.[p]?.login && !v[p].self) own.push(String(v[p].login).toLowerCase()); } catch { /* none */ }
         const persona = String(cfg.name || '').toLowerCase();
         const list = [...new Set([persona.replace(/\s+/g, ''), persona.split(/\s+/)[0], ...cfg.extraNames, ...envBots, ...own].filter((n) => n && n.length >= 2))];
         names.set(profile.id, { at: now(), list, bots: new Set([...envBots, ...own]) });
@@ -216,7 +216,7 @@ export async function attachAiChat(box, o = {}) {
     async function liveNow(profile, ev) {
         try { const i = await box.io.streamInfo?.(profile.id, ev); return i ? !!i.live : true; } catch { return true; }
     }
-    const ytQuotaOk = () => { try { return !box.youtube?.quota || box.youtube.quota.level() === 'normal'; } catch { return false; } };
+    const ytQuotaOk = (pid) => { try { const q = box.youtube?.quota; return !q || (q.level() === 'normal' && q.allow?.('liveChatMessages.insert', pid)?.ok !== false); } catch { return false; } };
 
     // ── replies (gap #4) ──
     /**
@@ -235,7 +235,7 @@ export async function attachAiChat(box, o = {}) {
             if (st.off) return skip('a moderator switched the AI off');
             if (st.paused) return skip('the AI is paused');
             if (platform === 'youtube' && !ytAllowed) return skip('AI replies are not available on YouTube on this server');
-            if (platform === 'youtube' && !ytQuotaOk()) return skip('YouTube quota is not at its normal level', 'limited');
+            if (platform === 'youtube' && !ytQuotaOk(profile.id)) return skip('today\'s YouTube allowance is low, or your share of it is used up', 'limited');
         }
         if (source === 'chat') {
             if (!cfg.platforms[platform]) return skip(`AI replies are off for ${platform}`);
@@ -339,7 +339,7 @@ export async function attachAiChat(box, o = {}) {
             if (platform === 'kick' && seconds) seconds = Math.max(60, Math.ceil(seconds / 60) * 60);
             if (platform === 'youtube' && seconds) seconds = Math.min(86_400, seconds);
         }
-        const mod = box.moderation?.modFor?.(profile);
+        const mod = box.moderation?.modFor?.(profile, { protection: true });
         const line = { platform, channelId: pub.channelId, messageId: pub.metadata?.messageId || null, user, text: pub.message };
         const done = [];
         let error = null;

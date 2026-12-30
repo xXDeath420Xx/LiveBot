@@ -39,8 +39,8 @@
     <div class="cf-chips sov-grid" id="sovGrid"></div>
     <div class="sov-cols">
         <div class="sov-box"><h4>Threats stopped (30 days)</h4><div class="sov-big" id="sovThreatTotal">–</div><div id="sovThreats"></div></div>
-        <div class="sov-box"><h4>Bans (30 days)</h4><div class="sov-muted" id="sovBanTotals"></div><svg class="sov-chart" id="sovChart" viewBox="0 0 300 90" preserveAspectRatio="none" role="img" aria-label="Bans per day for the last 30 days"></svg>
-            <div class="sov-legend"><span>Automatic</span><span class="is-manual">By people</span></div></div>
+        <div class="sov-box"><h4>Bans (30 days)</h4><div class="sov-muted" id="sovBanTotals"></div><div id="sovBanChart" hidden><svg class="sov-chart" id="sovChart" viewBox="0 0 300 90" preserveAspectRatio="none" role="img" aria-label="Bans per day for the last 30 days"></svg>
+            <div class="sov-legend"><span>Automatic</span><span class="is-manual">By people</span></div></div></div>
         <div class="sov-box"><h4>Top rules and filters (30 days)</h4><div id="sovRules"></div></div>
         <div class="sov-box"><h4>Recent automatic bans</h4><div id="sovBans"></div>
             <a class="sov-link" href="/manage/<%= guild.id %>?page=moderation#banLogSection">Full ban log</a></div>
@@ -121,7 +121,9 @@
         document.dispatchEvent(new CustomEvent('cf:protections', { detail: d.protections }));
         $('sovThreatTotal').textContent = d.threats.total;
         $('sovThreats').replaceChildren(...(d.threats.byProtection.length ? d.threats.byProtection.slice(0, 8).map(t => row(t.label, t.n)) : [empty('Nothing stopped in 30 days.')]));
-        $('sovBanTotals').textContent = d.bans30d.automated + ' automatic · ' + d.bans30d.manual + ' by people or other bots';
+        const banned = d.banChart.some(x => x.total);
+        $('sovBanTotals').textContent = banned ? d.bans30d.automated + ' automatic · ' + d.bans30d.manual + ' by people or other bots' : 'Nobody was banned in 30 days.';
+        $('sovBanChart').hidden = !banned;
         chart(d.banChart);
         $('sovRules').replaceChildren(...(d.topRules.length ? d.topRules.map(r => row(r.label, r.n)) : [empty('No rule fired in 30 days.')]));
         $('sovBans').replaceChildren(...(d.recentBans.length ? d.recentBans.slice(0, 6).map(b => el('div', { className: 'sov-row' },

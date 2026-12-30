@@ -29,7 +29,7 @@ const clock = { t: Date.parse('2026-11-19T17:00:00Z') };
 const now = () => clock.t;
 
 /**
- * The manager's REAL acquire / release (core/spotify-connect-manager.js) on in-memory sessions: an owner preemption kills
+ * The manager's REAL acquire / release (core/spotify-connect-manager.js) on in-memory sessions: a takeover kills
  * the holder's streamTrack ffmpeg (session.activeStream), moves the session and then calls the BUMPED holder's
  * stopHolder in a microtask (H-760). Everything that would reach go-librespot is faked.
  */
@@ -41,7 +41,7 @@ function fakeManager({ owner = 'owner-1', linked = ['linked-2'], brokenLinked = 
         isLinked: async (id) => linked.includes(id) || brokenLinked.includes(id),
         getSessionForUser: async (id) => (id === owner ? sessions.owner : linked.includes(id) ? sessions[`u_${id}`] : sessions.owner),
         acquire(session, guildId, opts = {}) {
-            m.calls.push(['acquire', session.id, guildId, !!opts.owner]);
+            m.calls.push(['acquire', session.id, guildId]);
             return realAcquire(session, guildId, opts);
         },
         release(session, guildId) { m.calls.push(['release', session.id, guildId]); return realRelease(session, guildId); },
@@ -89,7 +89,7 @@ test("a linked streamer whose own instance did not start is never given the shar
 test('2026-12-02: the stream comes first on its own account: it takes the session from Discord, and Discord cannot take it back', async () => {
     const m = fakeManager();
     let stopped = 0;
-    m.acquire(m.sessions.owner, 'guild-9', { owner: true, stopHolder: () => { stopped++; } });
+    m.acquire(m.sessions.owner, 'guild-9', { stopHolder: () => { stopped++; } });
     const d = createSpotifyDirect({ manager: m, encode: fakeEncoder().encode, now });
     const r = await d.open({ profileId: 1, discordUserId: 'owner-1', item: item() });
     assert.equal(r.ok, true, "even the owner's own Discord playback gives way");
@@ -97,7 +97,7 @@ test('2026-12-02: the stream comes first on its own account: it takes the sessio
     await tick();
     assert.equal(stopped, 1, 'the Discord holder was stopped once');
     assert.ok(names(m).includes('streamTrack'));
-    assert.equal(m.acquire(m.sessions.owner, 'guild-owner', { owner: true }), false, 'nothing in Discord takes it back while the stream plays');
+    assert.equal(m.acquire(m.sessions.owner, 'guild-owner'), false, 'nothing in Discord takes it back while the stream plays');
     assert.equal(m.sessions.owner.busyGuildId, 'stream:1');
     await r.live.close();
     assert.equal(m.sessions.owner.busyGuildId, null, 'released at the end of the song');
@@ -159,7 +159,7 @@ test('a takeover by another holder ends the stream song and rests Spotify-direct
     const m = fakeManager();
     const d = createSpotifyDirect({ manager: m, encode: fakeEncoder().encode, now });
     const r = await d.open({ profileId: 4, discordUserId: 'owner-1', item: item() });
-    assert.equal(m.acquire(m.sessions.owner, 'guild-owner', { owner: true }), false, '2026-12-02: the owner in Discord no longer can');
+    assert.equal(m.acquire(m.sessions.owner, 'guild-owner'), false, '2026-12-02: the owner in Discord no longer can');
     assert.equal(m.acquire(m.sessions.owner, 'guild-owner', { takeover: true }), true, 'only another takeover can');
     const done = await r.live.done;
     assert.equal(done.preempted, true, 'seen from the session holder: our audio ended because the owner took it');
@@ -286,7 +286,7 @@ test('in the player: a Spotify request plays live (playback spotify, context str
         await music.service.player.skip(profile.id, 'test');
         await settle();
         let bumped = 0;
-        m.acquire(m.sessions.owner, 'guild-9', { owner: true, stopHolder: () => { bumped++; } });
+        m.acquire(m.sessions.owner, 'guild-9', { stopHolder: () => { bumped++; } });
         await music.service.submit(profile, { input: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC', viewer: { platform: 'dashboard' }, roles: ['broadcaster'], via: 'dashboard' });
         await settle();
         const play2 = page.sent.filter((x) => x[0] === 'play').at(-1)[1];
@@ -294,7 +294,7 @@ test('in the player: a Spotify request plays live (playback spotify, context str
         assert.deepEqual(resolved, [], 'no YouTube Music match needed');
         assert.equal(bumped, 1, 'the Discord holder was stopped');
         assert.equal(m.sessions.owner.busyGuildId, `stream:${profile.id}`);
-        assert.equal(m.acquire(m.sessions.owner, 'guild-owner', { owner: true }), false, 'Discord cannot take it back while the stream plays');
+        assert.equal(m.acquire(m.sessions.owner, 'guild-owner'), false, 'Discord cannot take it back while the stream plays');
         const st = await music.service.spotifyStatus(profile);
         assert.equal(st.linked, true);
         music.service.close();

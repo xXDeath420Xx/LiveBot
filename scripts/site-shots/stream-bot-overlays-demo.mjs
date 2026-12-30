@@ -121,8 +121,8 @@ export async function overlayDemo({ root, youtube = false }) {
                 ['poll', { chat: { kind: 'chat', id: 'cp1', title: 'Which boss next?', options: [{ title: 'The Lantern Witch', votes: 12 }, { title: 'Old Maple', votes: 4 }], endsAt: soon(60), status: 'active', winner: null, voters: 16 } }]];
             case 'labels': return [hello(o, { values: { latest_follower: { name: 'Wren', detail: '' }, latest_sub: { name: fan, detail: '' }, latest_tip: { name: 'Hazel', detail: '5.00 USD' }, top_cheer: null } }),
                 ['labels', { values: { latest_follower: { name: 'Wren', detail: '' }, latest_sub: { name: fan, detail: '' }, latest_tip: { name: 'Hazel', detail: '5.00 USD' }, top_cheer: { name: fan, detail: '1,000 Bits' } } }]];
-            case 'viewers': return [hello(o, { counts: { live: true, total: 128, platforms: { twitch: { live: true, viewers: 96 }, kick: { live: true, viewers: 32 } } } }),
-                ['viewers', { counts: { live: true, total: 131, platforms: { twitch: { live: true, viewers: 99 }, kick: { live: true, viewers: 32 } } } }]];
+            case 'viewers': return [hello(o, { counts: { live: true, platforms: { twitch: { live: true, viewers: 96 }, kick: { live: true, viewers: 32 } } } }),
+                ['viewers', { counts: { live: true, platforms: { twitch: { live: true, viewers: 99 }, kick: { live: true, viewers: 32 } } } }]];
             case 'heartrate': {
                 const history = Array.from({ length: 60 }, (_, i) => 92 + Math.round(i * 0.5));
                 return [hello(o, { heart: { bpm: 118, at: new Date().toISOString(), live: true, source: 'studio', min: 84, max: 131, avg: 104, count: 900, battery: 70, history } }),

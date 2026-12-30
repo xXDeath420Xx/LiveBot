@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: title + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<%- include('partials/site-head', { title: title, noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <style>
         /* Follows the site theme (cf-ui.css tokens from partials/site-head; Dark by default). */
         :root { --bg: var(--cf-bg); --card: var(--cf-surface); --line: var(--cf-border); --text: var(--cf-text); --muted: var(--cf-text-3); --good: var(--cf-success); --warn: var(--cf-warning); }

@@ -9,17 +9,17 @@
  * subscriptions (it would credit the poster with whatever channel they shared).
  *
  * Until H-885 (2026-12-18) staff links were moved to the tier channel with the tier ping. Tracked staff then got two
- * posts per stream, and links to other people's shows went out as "<staff> is now LIVE" with a ping
- * (Member76 #admin-live: member41 sharing JustJerseyyy / DDsCircus / FENTANYLPHIL streams).
+ * posts per stream, and links to other people's shows went out as "<staff> is now LIVE" with a ping.
  *
- * Config (per guild):
+ * Config (per guild), set on the Self-promo page under "Links staff post themselves" (dashboard/routes/api/features/staff-links.js):
  *   staff_live_forward(guild_id, enabled, watch_channel_ids JSON)
- *   staff_live_forward_roles(guild_id, role_id, live_channel_id, ping_role_id, priority)
- * Having one of the tier roles is what makes a member "staff" here.
+ *   staff_live_forward_roles(guild_id, role_id)   having one of these roles is what makes a member "staff" here. Its other columns (the
+ *                                                channel and ping of a tier) are from before H-885 and are not read any more.
  */
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { linkedUserSql } from './streamer-links.js';
 import { resolveYouTubeVideoChannelId } from '../utils/platforms/youtube-resolve.js';
 import { channelUcFor } from '../utils/platforms/youtube.js';
 
@@ -31,6 +31,27 @@ const NOTICE_MS = 15_000;
 const CACHE = new Map(); // guildId -> { enabled, watch:Set, roles:[...], ts }
 const TTL = 60_000;
 
+const channelList = (row) => { try { return JSON.parse(row?.watch_channel_ids || '[]').map(String); } catch { return []; } };
+
+/** The settings as the Self-promo page shows them. */
+export async function staffLinkSettings(guildId) {
+  const [[row]] = await pool.execute('SELECT enabled, watch_channel_ids FROM staff_live_forward WHERE guild_id = ?', [guildId]);
+  const [roles] = await pool.execute('SELECT role_id FROM staff_live_forward_roles WHERE guild_id = ?', [guildId]);
+  return { on: Number(row?.enabled) === 1, channels: channelList(row), roles: roles.map((r) => String(r.role_id)) };
+}
+
+/** Save them. The channels and roles stay when it is switched off, so it can be switched on again as it was. */
+export async function saveStaffLinkSettings(guildId, { on, channels, roles }) {
+  await pool.execute(
+    'INSERT INTO staff_live_forward (guild_id, enabled, watch_channel_ids) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), watch_channel_ids = VALUES(watch_channel_ids)',
+    [guildId, on ? 1 : 0, JSON.stringify(channels)]);
+  const [before] = await pool.execute('SELECT role_id FROM staff_live_forward_roles WHERE guild_id = ?', [guildId]);
+  const had = before.map((r) => String(r.role_id));
+  for (const id of had.filter((x) => !roles.includes(x))) await pool.execute('DELETE FROM staff_live_forward_roles WHERE guild_id = ? AND role_id = ?', [guildId, id]);
+  for (const id of roles.filter((x) => !had.includes(x))) await pool.execute("INSERT INTO staff_live_forward_roles (guild_id, role_id, live_channel_id) VALUES (?, ?, '')", [guildId, id]);
+  invalidateStaffForwardCache(guildId);
+}
+
 async function loadConfig(guildId) {
   const hit = CACHE.get(guildId);
   if (hit && Date.now() - hit.ts < TTL) return hit;
@@ -39,12 +60,8 @@ async function loadConfig(guildId) {
     const [rows] = await pool.execute('SELECT enabled, watch_channel_ids FROM staff_live_forward WHERE guild_id=?', [guildId]);
     if (rows.length) {
       cfg.enabled = !!rows[0].enabled;
-      let ch = [];
-      try { ch = JSON.parse(rows[0].watch_channel_ids || '[]'); } catch { ch = []; }
-      cfg.watch = new Set(ch.map(String));
-      const [rr] = await pool.execute(
-        'SELECT role_id, live_channel_id, ping_role_id, priority FROM staff_live_forward_roles WHERE guild_id=? ORDER BY priority DESC',
-        [guildId]);
+      cfg.watch = new Set(channelList(rows[0]));
+      const [rr] = await pool.execute('SELECT role_id FROM staff_live_forward_roles WHERE guild_id=?', [guildId]);
       cfg.roles = rr;
     }
   } catch (e) {
@@ -114,7 +131,7 @@ async function trackedStreamsOf(userId, guildId) {
   const [rows] = await pool.execute(
     `SELECT st.platform, st.username, st.platform_user_id, s.announcement_channel_id
        FROM subscriptions s JOIN streamers st ON st.streamer_id = s.streamer_id
-      WHERE s.guild_id = ? AND st.discord_user_id = ? AND (s.paused IS NULL OR s.paused = 0)`,
+      WHERE s.guild_id = ? AND ${await linkedUserSql('s', 'st')} = ? AND (s.paused IS NULL OR s.paused = 0)`,
     [guildId, userId]);
   return rows;
 }

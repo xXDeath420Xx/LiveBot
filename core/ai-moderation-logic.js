@@ -257,7 +257,7 @@ const GENERAL_RE = {
         /\b(?:this\s+is|i'?m)\s+(?:mrbeast|elon|pewdiepie|ninja|xqc|kai\s*cenat)\b/i],
 };
 // Links that never count as "a link was posted": chat media and the big platforms.
-const SAFE_LINK_RE = /(?:https?:\/\/)?(?:www\.|m\.|clips\.|open\.|i\.|media\.|cdn\.)?(?:tenor\.com|giphy\.com|youtube\.com|youtu\.be|twitch\.tv|kick\.com|discord\.com\/channels|discordapp\.(?:com|net)\/attachments|cdn\.discordapp\.com|media\.discordapp\.net|imgur\.com|spotify\.com|reddit\.com|x\.com|twitter\.com|tiktok\.com|instagram\.com|wikipedia\.org|github\.com|steampowered\.com|steamcommunity\.com)\S*/gi;
+const SAFE_LINK_RE = /(?:https?:\/\/)?(?:www\.|m\.|clips\.|open\.|i\.|media\.|cdn\.)?(?:tenor\.com|giphy\.com|klipy\.com|youtube\.com|youtu\.be|twitch\.tv|kick\.com|discord\.com\/channels|discordapp\.(?:com|net)\/attachments|cdn\.discordapp\.com|media\.discordapp\.net|imgur\.com|spotify\.com|reddit\.com|x\.com|twitter\.com|tiktok\.com|instagram\.com|wikipedia\.org|github\.com|steampowered\.com|steamcommunity\.com)\S*/gi;
 const EXECUTABLE_RE =/\b[\w-]+\.(?:exe|scr|bat|cmd|msi|apk|jar|vbs|ps1|lnk)\b/i;
 const URL_PRESENT_RE = /(?:https?:\/\/|www\.|\b[a-z0-9-]+\.(?:com|net|org|gg|io|co|me|app|xyz|top|ru|info|live|site|online|gift|link|shop)\b)/i;
 

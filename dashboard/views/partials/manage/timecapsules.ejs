@@ -1,6 +1,6 @@
 <%#
-  Time capsules: the capsules members seal with /notes timecapsule create (time_capsules). The counts and
-  both lists load from GET /manage/:guildId/timecapsules; DELETE /manage/:guildId/timecapsules/:id
+  Time capsules: sealed here ("New capsule", POST /manage/:guildId/timecapsules) or by typing /notes timecapsule create
+  (time_capsules). The counts and both lists load from GET /manage/:guildId/timecapsules; DELETE /manage/:guildId/timecapsules/:id
   removes a capsule that has not been posted yet (dashboard/routes/features/content-management.js).
   jobs/time-capsule-scheduler.js posts each one in its channel, checking hourly. Built on the
   settings-row kit (cf-settings.css); every list row is built with createElement/textContent.
@@ -21,7 +21,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-hourglass-half"></i>
-                <span>Time capsules</span>
+                <h1><%= locals.pageTitle || 'Time capsules' %></h1>
             </div>
             <div class="page-section-subtitle">What members have sealed in this server, and when each one opens.</div>
         </div>
@@ -37,9 +37,10 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="tc-upcoming-title">Waiting to open <span class="tc-count" id="cfk-tc-upcoming-count"></span></h2>
-                <p class="cf-section-desc">Members seal one with <code>/notes timecapsule create</code>. It is posted in the channel it was made in when its date arrives (checked every hour). Delete one to stop it being posted.</p>
+                <p class="cf-section-desc">Each is posted in its channel when its time comes; the bot looks once an hour. Members can seal one by typing <code>/notes timecapsule create</code> as a message. Delete one to stop it being posted.</p>
             </div>
             <div class="cf-section-actions">
+                <button type="button" class="btn btn-primary" data-new="cfk-tc">New capsule</button>
                 <label class="cf-search" id="cfk-tc-search-head" hidden>
                     <i class="fas fa-search" aria-hidden="true"></i>
                     <input type="search" class="form-control" id="cfk-tc-search" placeholder="Search capsules" aria-label="Search capsules" autocomplete="off">
@@ -68,6 +69,13 @@
     </section>
 </div>
 
+<%- include('../kit/_create-modal', { id: 'cfk-tc', title: 'New time capsule', desc: 'Nothing is posted before it opens. Until then only people who can open this page can read it.', submit: 'Seal it', fields: [
+    { name: 'message', label: 'Message', kind: 'area', max: 4000, required: true, placeholder: 'What do you think this server will look like when you read this?' },
+    { name: 'channel_id', label: 'Channel', kind: 'select', required: true, items: { items: channels.filter(c => c.type === 0 || c.type === 5), kind: 'text', prefix: '#', empty: 'Choose a channel' } },
+    { name: 'date', label: 'Opens on', kind: 'date', required: true, value: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10) },
+    { name: 'time', label: 'At', kind: 'time', required: true, value: '12:00', desc: 'In the server\'s own time zone (General settings).' },
+] }) %>
+<script src="/js/cf-create.js"></script>
 <script>
 (function () {
     var page = document.getElementById('cfk-tc-page');
@@ -112,7 +120,7 @@
         title.append(tcEl('span', null, who),
             tcEl('span', isRevealed ? 'cf-pill is-ok' : 'cf-pill is-warn', isRevealed ? 'Opened' : 'Sealed'));
         var meta = tcEl('p', 'cf-list-meta');
-        meta.append(tcEl('span', null, capsule.channel_name ? '#' + capsule.channel_name : 'Channel deleted'),
+        meta.append(tcEl('span', null, capsule.channel_name ? '#' + capsule.channel_name : isRevealed ? 'Channel deleted' : 'Its channel was deleted, so it cannot be posted'),
             tcEl('span', null, 'Sealed ' + when(capsule.created_at)),
             tcEl('span', null, (isRevealed ? 'Opened ' : 'Opens ') + when(isRevealed && capsule.revealed_at ? capsule.revealed_at : capsule.reveal_date)));
         if (!isRevealed) meta.append(tcEl('span', 'capsule-countdown', formatCountdown(capsule.reveal_date)));
@@ -153,13 +161,13 @@
 
         upcomingEl.replaceChildren.apply(upcomingEl, shown.length ? shown.map(function (c) { return tcItem(c, false); })
             : [upcoming.length ? tcState('empty', 'No capsules match', 'Try other words.')
-                : tcState('empty', 'No sealed capsules', 'Members create one with /notes timecapsule create.')]);
+                : tcState('empty', 'No sealed capsules', 'Press New capsule to seal a message for your server, to be read months from now.')]);
         revealedEl.replaceChildren.apply(revealedEl, revealed.length ? revealed.map(function (c) { return tcItem(c, true); })
             : [tcState('empty', 'Nothing opened yet', 'Capsules show here once they have been posted.')]);
     }
 
     async function remove(capsule, btn) {
-        if (!confirm('Delete this capsule? It will not be posted, and this cannot be undone.')) return;
+        if (!await CFDialog.ask('Delete this capsule?', 'Delete it', 'It is not posted then, and it cannot be brought back.')) return;
         btn.disabled = true;
         try {
             var res = await fetch(base + '/' + encodeURIComponent(capsule.id), { method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' } });
@@ -167,10 +175,10 @@
             if (!res.ok) throw new Error(data.error || ('Request failed (' + res.status + ')'));
             capsules = capsules.filter(function (c) { return c.id !== capsule.id; });
             render();
-            if (window.showToast) window.showToast('Capsule deleted', 'success');
+            CFDialog.say('Capsule deleted', 'success');
         } catch (err) {
             btn.disabled = false;
-            if (window.showToast) window.showToast(err.message, 'error'); else alert(err.message);
+            CFDialog.say(err.message, 'error');
         }
     }
 
@@ -189,7 +197,7 @@
     }
 
     document.getElementById('cfk-tc-search').addEventListener('input', render);
-    loadTimeCapsules();
+    CFCreate({ id: 'cfk-tc', api: base, load: loadTimeCapsules });
 
     // Refresh the countdowns every minute.
     setInterval(function () {

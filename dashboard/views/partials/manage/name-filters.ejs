@@ -4,7 +4,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-id-badge"></i>
-                <span>Name filters</span>
+                <h1><%= locals.pageTitle || 'Name filters' %></h1>
             </div>
             <div class="page-section-subtitle">Usernames, display names and nicknames, checked on join and on every rename.</div>
         </div>
@@ -61,7 +61,7 @@
                     <label class="cf-row-label" for="nfFlagRole">Role for the flag action</label>
                     <p class="cf-row-desc">Given by filters set to Flag, and taken off again when the member changes to a clean name. It must sit below the bot's highest role.</p>
                 </div>
-                <div class="cf-row-control"><select id="nfFlagRole" class="form-select"></select></div>
+                <div class="cf-row-control"><select data-gives="everybody" data-kept-out="names" id="nfFlagRole" class="form-select"></select></div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text">
@@ -478,7 +478,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const icon = (cls) => el('i', { class: cls, 'aria-hidden': 'true' });
@@ -560,16 +560,16 @@
     if (loading || !state) return;
     const on = e.target.checked;
     if (on === state.settings.enabled) return;
-    if (on && !confirm('Switch name checks on? From now on every join and every rename is checked against the filters, and their actions are carried out.')) {
+    if (on && !await CFDialog.ask('Switch name checks on?', 'Switch them on', 'From now on every join and every rename is checked against the filters, and their actions are carried out.')) {
       loading = true; e.target.checked = false; e.target.dispatchEvent(new Event('change')); loading = false; return;
     }
     const out = await act(() => post('/settings', { enabled: on }), on ? 'Name checks switched on.' : 'Name checks switched off.', false);
     if (out) { state.settings.enabled = on; renderStats(); }
     else { loading = true; e.target.checked = !on; e.target.dispatchEvent(new Event('change')); loading = false; }
   });
-  $('nfSaveSettings').addEventListener('click', () => {
+  $('nfSaveSettings').addEventListener('click', async () => {
     const enabling = $('nfEnabled').checked && !state.settings.enabled;
-    if (enabling && !confirm('Switch name checks on? From now on every join and every rename is checked against the filters, and their actions are carried out.')) return;
+    if (enabling && !await CFDialog.ask('Switch name checks on?', 'Switch them on', 'From now on every join and every rename is checked against the filters, and their actions are carried out.')) return;
     act(() => post('/settings', { enabled: $('nfEnabled').checked, fuzzy: $('nfFuzzy').checked, collapse: $('nfCollapse').checked,
       dm: $('nfDm').checked, flagRoleId: $('nfFlagRole').value || null, timeoutMinutes: Number($('nfTimeout').value) }), 'Settings saved.');
   });
@@ -636,7 +636,7 @@
       return;
     }
     const ids = withAct ? previewed.hits.map(h => h.id) : [];
-    if (withAct && action !== 'log' && !confirm(`${ACTION_LABEL[action]} ${ids.length} member(s) now? Each is re-checked first; staff and exempt members are left alone.`)) return;
+    if (withAct && action !== 'log' && !await CFDialog.ask(`${ACTION_LABEL[action]} ${ids.length === 1 ? 'one member' : `${ids.length} members`} now?`, 'Save and act', { text: 'Each is checked again first. Staff and exempt members are left alone.', danger: true })) return;
     const out = await act(() => post('/filters', { ...previewed.body, action, note: $('nfNote').value.trim() || null, actOn: ids }), (o) => {
       if (!o.acted) return `Saved as filter #${o.id}.`;
       const a = o.acted;
@@ -685,9 +685,9 @@
           act(() => post(`/filters/${f.id}/restore`), `Filter #${f.id} restored.`) }, 'Restore'));
       } else {
         buttons.append(el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => startEdit(f) }, 'Edit'));
-        buttons.append(el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => {
-          const extra = f.origin === 'manual' ? '' : ' It is remembered, so the next update will not bring it back (you can restore it).';
-          if (!confirm(`Remove filter #${f.id}?${extra}`)) return;
+        buttons.append(el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: async () => {
+          const extra = f.origin === 'manual' ? '' : 'It is remembered, so the next update does not bring it back. You can restore it.';
+          if (!await CFDialog.ask(`Remove filter #${f.id}?`, 'Remove the filter', extra)) return;
           act(() => req(api(`/filters/${f.id}`), { method: 'DELETE' }), `Filter #${f.id} removed.`);
         } }, 'Remove'));
       }
@@ -772,9 +772,9 @@
     actionSelect($('nfGenAction'), g.action, { permHint: true });
     $('nfGenEnabled').disabled = $('nfGenAction').disabled = $('nfGenSave').disabled = !can();
   }
-  $('nfGenSave').addEventListener('click', () => {
+  $('nfGenSave').addEventListener('click', async () => {
     const action = $('nfGenAction').value;
-    if ($('nfGenEnabled').checked && action !== 'log' && !confirm(`${ACTION_LABEL[action]} every joining account with a generated-looking username? Log only is the safer start.`)) return;
+    if ($('nfGenEnabled').checked && action !== 'log' && !await CFDialog.ask(`${ACTION_LABEL[action]} every joining account with a generated-looking username?`, 'Save it', { text: 'Log only is the safer start.', danger: true })) return;
     act(() => post('/settings', { generated: { enabled: $('nfGenEnabled').checked, action } }), 'Generated-username check saved.');
   });
 
@@ -793,12 +793,12 @@
             el('span', { class: 'cf-pill' + (p.applied ? ' is-ok' : ''), text: p.applied ? `Applied, ${p.active} active${p.removed ? `, ${p.removed} removed` : ''}` : 'Not applied' })),
           el('p', { class: 'nf-pack-desc', text: p.description }), list),
         el('div', { class: 'nf-pack-actions' }, sel,
-          el('button', { type: 'button', class: 'btn btn-sm btn-primary', disabled: !can(), onclick: () => {
-            if (sel.value !== 'log' && !confirm(`Apply "${p.title}" with action "${ACTION_LABEL[sel.value]}"? Preview who it hits first with a cleanse in review mode if unsure.`)) return;
+          el('button', { type: 'button', class: 'btn btn-sm btn-primary', disabled: !can(), onclick: async () => {
+            if (sel.value !== 'log' && !await CFDialog.ask(`Apply "${p.title}" with the action "${ACTION_LABEL[sel.value]}"?`, 'Apply it', 'If you are not sure whom it hits, run a cleanse in review mode first.')) return;
             act(() => post(`/templates/${p.id}`, { action: sel.value }), (o) => `${p.title}: ${o.count} filter(s) active.`);
           } }, p.applied ? 'Update' : 'Apply'),
-          p.applied ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => {
-            if (!confirm(`Remove "${p.title}" and all its filters?`)) return;
+          p.applied ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: async () => {
+            if (!await CFDialog.ask(`Remove "${p.title}" and all its filters?`, 'Remove them', { keep: 'Keep them' })) return;
             act(() => req(api(`/templates/${p.id}`), { method: 'DELETE' }), `${p.title} removed.`);
           } }, 'Remove') : null));
     }));
@@ -822,8 +822,8 @@
         el('span', { class: 'nf-grow' }, u.displayName || u.username || f.autoUserId, ' ', el('span', { class: 'nf-muted', text: 'name ' }), code(f.pattern)),
         el('span', { class: 'nf-muted', text: f.removed ? 'Removed by staff' : `${f.hits} hit(s)` }),
         f.removed ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => act(() => post(`/filters/${f.id}/restore`), 'Restored.') }, 'Restore')
-          : el('button', { type: 'button', class: 'btn btn-sm btn-secondary', title: 'Remove (remembered)', disabled: !can(), onclick: () => {
-            if (!confirm('Remove this Auto-Pilot filter? It will not be recreated.')) return;
+          : el('button', { type: 'button', class: 'btn btn-sm btn-secondary', title: 'Remove (remembered)', disabled: !can(), onclick: async () => {
+            if (!await CFDialog.ask('Remove this Auto-Pilot filter?', 'Remove the filter', 'It is not made again.')) return;
             act(() => req(api(`/filters/${f.id}`), { method: 'DELETE' }), 'Removed; Auto-Pilot will leave this name alone.');
           } }, 'Remove'));
     }) : [stateBox(a.enabled ? 'No protected names yet' : 'Auto-Pilot is off', a.enabled ? 'Press Sync now.' : null, 'empty', true)]));
@@ -860,8 +860,8 @@
     } catch (err) { $('nfCleanseState').textContent = err.message; }
   }
   $('nfCleanseReview').addEventListener('click', () => act(() => post('/cleanse', { mode: 'review' }), 'Cleanse started. Matches will appear in the review queue.', false).then(() => cleanseState()));
-  $('nfCleanseForce').addEventListener('click', () => {
-    if (!confirm('Force cleanse: every member whose name matches is acted on NOW with that filter\'s action (ban, kick, timeout or flag). Log-only matches go to the queue. Continue?')) return;
+  $('nfCleanseForce').addEventListener('click', async () => {
+    if (!await CFDialog.ask('Act on every match now?', 'Start the force cleanse', { text: 'Every member whose name matches gets the action of that filter (ban, kick, timeout or flag). Log-only matches go to the queue.', danger: true })) return;
     act(() => post('/cleanse', { mode: 'force' }), 'Force cleanse started.', false).then(() => cleanseState());
   });
 
@@ -939,7 +939,7 @@
   }
   async function decide(ids, decision) {
     const word = { ban: 'Ban', kick: 'Kick', safe: 'Mark safe', skip: 'Skip' }[decision];
-    if ((decision === 'ban' || decision === 'kick') && !confirm(`${word} ${ids.length} member(s)? Each is re-checked first; staff and exempt members are left alone.`)) return;
+    if ((decision === 'ban' || decision === 'kick') && !await CFDialog.ask(`${word} ${ids.length === 1 ? 'this member' : `${ids.length} members`}?`, `${word} them`, 'Each is checked again first. Staff and exempt members are left alone.')) return;
     const out = await act(() => post('/reviews/decide', { userIds: ids, decision }), (o) =>
       `${word}: ${o.done} done${o.skipped ? `, ${o.skipped} skipped` : ''}${o.failed.length ? `, ${o.failed.length} failed (${o.failed.map(f => f.problem).slice(0, 2).join('; ')})` : ''}.`, false);
     if (out) { loadReviews(); loadHits(); }
@@ -996,7 +996,7 @@
     } catch (err) { showError(err.message); }
   });
   $('nfImportApply').addEventListener('click', async () => {
-    if (!confirm(`Import ${$('nfImportPlan').querySelector('summary')?.textContent || 'filter(s)'}? Duplicates and rejected entries are left out.`)) return;
+    if (!await CFDialog.ask(`Import ${$('nfImportPlan').querySelector('summary')?.textContent || 'the filters'}?`, 'Import them', 'Duplicates and rejected entries are left out.')) return;
     const out = await act(() => importReq(true), (o) => `Imported ${o.added} filter(s).`);
     if (out) { renderImportPlan(out); $('nfImportApply').hidden = true; }
   });

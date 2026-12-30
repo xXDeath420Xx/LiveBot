@@ -32,6 +32,7 @@ import {
     buildSnapshot, rowFromSnapshot, rowSignature, snapshotFromRow, planRestore, restoreNotice,
     isSpotifyTrack, DEFAULT_MAX_AGE_MS,
 } from './music-queue-snapshot.js';
+import { peopleIn } from './voice-people.js';
 
 /** Identifies the process that wrote a row, so a restore only ever picks up rows from before the restart. */
 export const INSTANCE_ID = `${process.pid}-${Date.now()}`.slice(0, 40);
@@ -363,8 +364,7 @@ async function restoreGuild(guildId, entry) {
     const guild = client.guilds.cache.get(guildId);
     const channel = entry.snap.voiceChannelId ? guild.channels.cache.get(entry.snap.voiceChannelId) : null;
     if (!channel?.isVoiceBased?.()) return dropPending(guildId, 'the voice channel no longer exists');
-    const humans = channel.members?.filter(m => !m.user?.bot)?.size ?? 0;
-    if (!humans) return dropPending(guildId, `nobody is in #${channel.name} any more`);
+    if (!peopleIn(guild, channel.id).length) return dropPending(guildId, `nobody is in #${channel.name} any more`);
     const me = guild.members.me;
     const perms = me ? channel.permissionsFor(me) : null;
     if (!perms?.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak)) {

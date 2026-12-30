@@ -1,4 +1,4 @@
-<%# Stream bot tabs. Locals: active ('overview'|'events'|'automations'|'runs'|'connections'|'devices'|'sounds'|'overlays'). %>
+<%# Under the page's heading: its step-by-step guides, then the stream bot tabs. Locals: active ('overview'|'events'|'automations'|'runs'|'connections'|'devices'|'sounds'|'overlays'). %>
 <%
   const _sbAct = typeof active !== 'undefined' ? active : '';
   const _sbTabs = [
@@ -20,8 +20,11 @@
       ['highlights', '/stream/bot/highlights', 'Highlights'],
   ];
 %>
+<%- include('../partials/channel-guides') %>
+<% if (!locals.newLayout) { %>
 <nav class="sb-tabs" aria-label="Stream bot">
     <% _sbTabs.forEach(([k, href, label]) => { %><a href="<%= href %>"<% if (k === _sbAct) { %> aria-current="page"<% } %>><%= label %></a><% }) %>
     <a class="sb-tabs-end" href="/studio/web/live">Studio Web</a>
-    <a href="/stream">Multicast</a>
+    <a href="/stream">Restream</a>
 </nav>
+<% } %>

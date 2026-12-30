@@ -16,7 +16,7 @@
  * month's row in gemini_paid_spend (migration 502). At or above the cap the paid keys are skipped until the month
  * rolls over, and the request fails with the free key's own quota error, exactly as if there were no paid key.
  * The first process to see the cap reached in a month logs "[GeminiBudget] cap reached" (Loki alert
- * GeminiPaidCapReached) and posts system.aiBudgetReached through logFeatureEvent in the #server-alerts guild.
+ * GeminiPaidCapReached) and posts system.aiBudgetReached in the owner's log (core/owner-log.js).
  * The month-to-date spend is in the "[PerfMetrics] minute" line as gemini_paid_usd (Grafana: "Logs: Gemini keys
  * and paid budget").
  *
@@ -194,23 +194,15 @@ export function dbSpendStore() {
     };
 }
 
-/** Default "cap reached" notice: one feature-log post in the guild that holds #server-alerts. */
+/** Default "cap reached" notice: a line in the owner's log. */
 async function notifyCapReachedDefault({ month, spendUsd, capUsd }) {
-    try {
-        const client = global.botManager?.getDefaultClient?.();
-        const channelId = process.env.SERVER_ALERTS_CHANNEL_ID || '1000000000067364785';
-        const guild = client?.channels?.cache?.get(channelId)?.guild;
-        if (!guild) return;
-        const { logFeatureEvent } = await import('../core/feature-log.js');
-        void logFeatureEvent(() => guild, 'system.aiBudgetReached', () => ({
-            title: 'Gemini paid budget reached',
-            description: `The paid Google AI key has spent its monthly budget. Until ${month} ends (UTC), Gemini runs on the free key only, and requests fail when that key is out of quota.`,
-            fields: [['Month (UTC)', month], ['Spent (estimate)', `$${spendUsd.toFixed(2)}`], ['Cap', `$${capUsd.toFixed(2)}`]],
-            footer: 'GEMINI_PAID_MONTHLY_CAP_USD · utils/gemini-client.js',
-        }));
-    } catch (e) {
-        logger.debug(`[GeminiBudget] cap notice not posted: ${e.message}`);
-    }
+    const { ownerLog } = await import('../core/owner-log.js');
+    await ownerLog('system.aiBudgetReached', () => ({
+        title: 'Gemini paid budget reached',
+        description: `The paid Google AI key has spent its monthly budget. Until ${month} ends (UTC), Gemini runs on the free key only, and requests fail when that key is out of quota.`,
+        fields: [['Month (UTC)', month], ['Spent (estimate)', `$${spendUsd.toFixed(2)}`], ['Cap', `$${capUsd.toFixed(2)}`]],
+        footer: 'GEMINI_PAID_MONTHLY_CAP_USD · utils/gemini-client.js',
+    }));
 }
 
 /**

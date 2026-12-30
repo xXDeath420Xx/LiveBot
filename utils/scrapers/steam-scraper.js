@@ -206,9 +206,6 @@ export default class SteamScraper extends FreeGamesScraper {
     // Get original price
     const originalPrice = game.price_overview?.initial / 100 || 0;
 
-    // Check if it's a free weekend or permanently free
-    const isFreeToKeep = game.is_free;
-
     return {
       external_id: `steam_${game.steam_appid}`,
       title: game.name,
@@ -226,7 +223,7 @@ export default class SteamScraper extends FreeGamesScraper {
       thumbnail_url: game.header_image || null,
       org_price_usd: originalPrice,
       until_date: null, // Steam doesn't provide end dates in API
-      is_free_to_keep: isFreeToKeep,
+      is_free_to_keep: true, // 100% off (fetchGameDetails): claimed once, kept
       is_dlc: game.type === 'dlc',
       rating_score: null
     };

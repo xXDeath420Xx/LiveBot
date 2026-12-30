@@ -4,7 +4,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-secret"></i>
-                <span>Avatar protection</span>
+                <h1><%= locals.pageTitle || 'Avatar protection' %></h1>
             </div>
             <div class="page-section-subtitle">Avatars and server avatars, checked on join and on every change.</div>
         </div>
@@ -72,7 +72,7 @@
                     <label class="cf-row-label" for="apFlagRole">Role for the flag action</label>
                     <p class="cf-row-desc">Taken off again when they change to an avatar that does not match. It must sit below the bot's highest role.</p>
                 </div>
-                <div class="cf-row-control"><select id="apFlagRole" class="form-select"></select></div>
+                <div class="cf-row-control"><select data-gives="everybody" data-kept-out="avatars" id="apFlagRole" class="form-select"></select></div>
             </div>
             <div class="cf-row cf-row--sub">
                 <div class="cf-row-text">
@@ -498,7 +498,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const icon = (cls) => el('i', { class: cls, 'aria-hidden': 'true' });
@@ -599,18 +599,18 @@
     if (loading || !state) return;
     const on = e.target.checked;
     if (on === state.settings.enabled) return;
-    if (on && !confirm(`Switch avatar checks on? From now on every join and every avatar change is checked. Near-exact matches: ${ACTION_LABEL[state.settings.action]}.`)) {
+    if (on && !await CFDialog.ask('Switch avatar checks on?', 'Switch them on', `From now on every join and every avatar change is checked. Near-exact matches: ${ACTION_LABEL[state.settings.action]}.`)) {
       loading = true; e.target.checked = false; e.target.dispatchEvent(new Event('change')); loading = false; return;
     }
     const out = await act(() => post('/settings', { enabled: on }), on ? 'Avatar checks switched on.' : 'Avatar checks switched off.', false);
     if (out) { state.settings.enabled = on; renderStats(); paintApBadge(); }
     else { loading = true; e.target.checked = !on; e.target.dispatchEvent(new Event('change')); loading = false; }
   });
-  $('apSaveSettings').addEventListener('click', () => {
+  $('apSaveSettings').addEventListener('click', async () => {
     const enabling = $('apEnabled').checked && !state.settings.enabled;
     const action = $('apAction').value;
-    if (enabling && !confirm(`Switch avatar checks on? From now on every join and every avatar change is checked. Near-exact matches: ${ACTION_LABEL[action]}.`)) return;
-    if (action !== 'log' && action !== state.settings.action && !confirm(`${ACTION_LABEL[action]} members whose avatar scores ${Number($('apAuto').value).toFixed(2)} or more? Log only (review queue) is the safer start.`)) return;
+    if (enabling && !await CFDialog.ask('Switch avatar checks on?', 'Switch them on', `From now on every join and every avatar change is checked. Near-exact matches: ${ACTION_LABEL[action]}.`)) return;
+    if (action !== 'log' && action !== state.settings.action && !await CFDialog.ask(`${ACTION_LABEL[action]} members whose avatar scores ${Number($('apAuto').value).toFixed(2)} or more?`, 'Save it', { text: 'Log only (the review queue) is the safer start.', danger: true })) return;
     act(() => post('/settings', { enabled: $('apEnabled').checked, dm: $('apDm').checked, autoThreshold: Number($('apAuto').value),
       reviewThreshold: Number($('apReview').value), action, flagRoleId: $('apFlagRole').value || null, timeoutMinutes: Number($('apTimeout').value) }), 'Settings saved.');
   });
@@ -629,8 +629,8 @@
       const u = i.protectedUserId ? state.users[i.protectedUserId] : null;
       const btn = i.removed
         ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => act(() => post(`/images/${i.id}/restore`), `Image #${i.id} restored.`) }, 'Restore')
-        : el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => {
-          if (!confirm(`Stop protecting image #${i.id}?${i.source === 'autopilot' ? ' Auto-Pilot will remember and not add it again.' : ''}`)) return;
+        : el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: async () => {
+          if (!await CFDialog.ask(`Stop protecting image #${i.id}?`, 'Stop protecting it', i.source === 'autopilot' ? 'Auto-Pilot remembers that and does not add it again.' : '')) return;
           act(() => req(api(`/images/${i.id}`), { method: 'DELETE' }), `Image #${i.id} removed.`);
         } }, 'Remove');
       return el('div', { class: 'ap-item' + (i.removed ? ' ap-off' : '') },
@@ -666,10 +666,10 @@
   }
   $('apFindBtn').addEventListener('click', () => findMembers($('apFind').value.trim(), $('apFindResults'), protectRow));
   $('apFind').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('apFindBtn').click(); } });
-  $('apRoleAdd').addEventListener('click', () => {
+  $('apRoleAdd').addEventListener('click', async () => {
     const roleId = $('apRolePick').value; if (!roleId) { notice('Pick a role first.'); return; }
     const role = state.guildRoles.find(r => r.id === roleId);
-    if (!confirm(`Protect the avatars of everyone with ${role ? role.name : 'this role'}${role && role.members ? ` (${role.members})` : ''}?`)) return;
+    if (!await CFDialog.ask(`Protect the avatars of everyone with ${role ? role.name : 'this role'}${role && role.members ? ` (${role.members})` : ''}?`, 'Protect them')) return;
     act(() => post('/protected', { source: 'role', roleId, scope: $('apRoleScope').value }), addedText).then(loadReviewsSoon);
   });
   $('apIconAdd').addEventListener('click', () => act(() => post('/protected', { source: 'server_icon' }), addedText).then(loadReviewsSoon));
@@ -691,15 +691,15 @@
     $('apScamList').replaceChildren(...state.scam.map(e => el('div', { class: 'ap-item' },
       e.builtin ? el('span', { class: 'ap-thumb ' + (e.key === 'black' ? 'ap-swatch-black' : 'ap-swatch-clear') }) : img(e.thumb),
       el('span', { class: 'ap-grow' }, e.label, ' ', el('span', { class: 'ap-muted', text: e.builtin ? 'Built in' : e.central ? 'Central list' : `${e.sourceLabel || 'This server'}${e.hits ? `, ${e.hits} hit(s)` : ''}` })),
-      !e.builtin && !e.central ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => {
-        if (!confirm('Remove this scam avatar from the list?')) return;
+      !e.builtin && !e.central ? el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: async () => {
+        if (!await CFDialog.ask('Remove this scam avatar from the list?', 'Remove it')) return;
         act(() => req(api(`/images/${e.id}`), { method: 'DELETE' }), 'Removed.');
       } }, 'Remove') : null)));
   }
-  $('apScamSave').addEventListener('click', () => {
+  $('apScamSave').addEventListener('click', async () => {
     const action = $('apScamAction').value;
     if ($('apScamEnabled').checked && action !== 'log' && action !== state.settings.scam.action
-      && !confirm(`${ACTION_LABEL[action]} everyone using one of these exact avatars? Some real people use a plain black avatar; log only (review queue) is the safer start.`)) return;
+      && !await CFDialog.ask(`${ACTION_LABEL[action]} everyone who uses one of these exact avatars?`, 'Save it', { text: 'Some real people use a plain black avatar. Log only (the review queue) is the safer start.', danger: true })) return;
     act(() => post('/settings', { scam: { enabled: $('apScamEnabled').checked, action } }), 'Scam-avatar check saved.');
   });
 
@@ -794,8 +794,8 @@
   }
   function loadReviewsSoon() { clearTimeout(poll); poll = setTimeout(cleanseState, 1500); }
   $('apCleanseReview').addEventListener('click', () => act(() => post('/cleanse', { mode: 'review' }), 'Scan started. Matches will appear in the review queue.', false).then(() => cleanseState()));
-  $('apCleanseForce').addEventListener('click', () => {
-    if (!confirm('Force cleanse: every member whose avatar scores at or above the act threshold, and every exact scam avatar, is acted on NOW with your actions. Review-band and log-only matches go to the queue. Continue?')) return;
+  $('apCleanseForce').addEventListener('click', async () => {
+    if (!await CFDialog.ask('Act on every match now?', 'Start the force cleanse', { text: 'Every member whose avatar scores at or above the act threshold, and every exact scam avatar, is acted on with your actions. Review-band and log-only matches go to the queue.', danger: true })) return;
     act(() => post('/cleanse', { mode: 'force' }), 'Force cleanse started.', false).then(() => cleanseState());
   });
 
@@ -869,7 +869,7 @@
   }
   async function decide(ids, decision) {
     const word = { ban: 'Ban', kick: 'Kick', safe: 'Not a match', skip: 'Skip' }[decision];
-    if ((decision === 'ban' || decision === 'kick') && !confirm(`${word} ${ids.length} member(s)? Each is re-checked first (still here, same avatar); staff and exempt members are left alone.`)) return;
+    if ((decision === 'ban' || decision === 'kick') && !await CFDialog.ask(`${word} ${ids.length === 1 ? 'this member' : `${ids.length} members`}?`, `${word} them`, 'Each is checked again first (still here, same avatar). Staff and exempt members are left alone.')) return;
     const out = await act(() => post('/reviews/decide', { userIds: ids, decision }), (o) =>
       `${word}: ${o.done} done${o.skipped ? `, ${o.skipped} skipped` : ''}${o.failed.length ? `, ${o.failed.length} failed (${o.failed.map(f => f.problem).slice(0, 2).join('; ')})` : ''}.`
       + (decision === 'safe' ? ' Those avatars will not be flagged against those images again.' : ''), false);
@@ -927,7 +927,7 @@
     } catch (err) { showError(err.message); }
   });
   $('apImportApply').addEventListener('click', async () => {
-    if (!confirm(`Import ${$('apImportPlan').querySelector('summary')?.textContent || 'entries'}? Duplicates and rejected entries are left out.`)) return;
+    if (!await CFDialog.ask(`Import ${$('apImportPlan').querySelector('summary')?.textContent || 'the entries'}?`, 'Import them', 'Duplicates and rejected entries are left out.')) return;
     const out = await act(() => importReq(true), (o) => `Imported ${o.added} entries.`);
     if (out) { renderImportPlan(out); $('apImportApply').hidden = true; }
   });

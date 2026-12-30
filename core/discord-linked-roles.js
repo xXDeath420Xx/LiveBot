@@ -2,7 +2,7 @@
  * Discord Linked Roles — Twitch-sourced connection metadata.
  *
  * Discord's native "Connections" surface lets server admins create roles with
- * requirements like "subscribed to this creator's Twitch" or "Twitch partner".
+ * requirements like "Twitch partner" or "moderator on a Twitch channel".
  * Our app has to:
  *   1. Register a METADATA SCHEMA (one time per app). Defines which fields we
  *      publish and their types.
@@ -20,16 +20,15 @@
 import axios from 'axios';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { getTwitchUser } from '../utils/platforms/twitch-api.js';
 
 const LOG = '[LinkedRoles]';
 const DISCORD_API = 'https://discord.com/api/v10';
 
-// Discord caps at 5 metadata fields per application. Prioritised: subscriber + tier +
-// partner + vip + mod. Dropped: is_affiliate (less useful than Partner for role gating).
+// Discord takes 5 fields per application at most. Only facts we really know: who is subscribed, and at which tier, is
+// stored nowhere (the role sync reads VIPs and moderators), so a role that asked for it could never be earned.
 const SCHEMA = [
-    { key: 'is_subscriber', name: 'Twitch Subscriber',    description: 'Currently subscribed to a tracked creator',  type: 7 }, // 7 = BOOLEAN_EQUAL
-    { key: 'follower_tier', name: 'Twitch Follower Tier', description: 'Highest sub tier (0=none, 1-3=Tier 1/2/3)',  type: 2 }, // 2 = INTEGER_GREATER_THAN_OR_EQUAL
-    { key: 'is_partner',    name: 'Twitch Partner',       description: 'Twitch Partner',                               type: 7 },
+    { key: 'is_partner',    name: 'Twitch Partner',       description: 'Twitch Partner',                               type: 7 }, // 7 = BOOLEAN_EQUAL
     { key: 'is_vip',        name: 'Twitch VIP',           description: 'Has VIP status on a tracked creator channel', type: 7 },
     { key: 'is_mod',        name: 'Twitch Moderator',     description: 'Moderator on a tracked creator channel',      type: 7 },
 ];
@@ -68,7 +67,7 @@ export async function registerSchema() {
  * flow (follow-up; stored in user_linked_role_tokens table).
  *
  * @param {string} userAccessToken - the user's Discord OAuth bearer token
- * @param {object} values - { is_subscriber, follower_tier, is_affiliate, ... }
+ * @param {object} values - { platform_username, is_partner, is_vip, is_mod }
  */
 export async function pushMetadata(userAccessToken, values) {
     const id = appId();
@@ -99,30 +98,29 @@ export async function pushMetadata(userAccessToken, values) {
 
 /**
  * Derive metadata values for a Discord user from our Twitch data.
- * Returns null if the user hasn't verified a Twitch identity.
+ * Returns null if the user has not linked a Twitch account (/link/twitch), or when Twitch does not answer: a value left
+ * out would take the member's role away, so what Discord has stays until the next daily push.
  */
-export async function deriveMetadata(discordUserId) {
+export async function deriveMetadata(discordUserId, { twitchUser = getTwitchUser } = {}) {
     const [[identity]] = await pool.execute(
         'SELECT twitch_user_id, twitch_username FROM twitch_oauth_accounts WHERE discord_user_id = ?',
         [String(discordUserId)]);
     if (!identity) return null;
     const twitchId = String(identity.twitch_user_id);
+    const user = await twitchUser(twitchId).catch(() => null);
+    if (!user) return null;
 
-    // Partner/affiliate flags live on the Helix user — we may not have them cached locally.
-    // Subscriber / VIP / mod status is readable from twitch_role_sync_members where it exists.
-    // The table has is_sub / is_vip / is_mod and no tier column. The aliases avoid reserved words:
-    // MOD is reserved in MariaDB, so `AS mod` was a syntax error that the old silent catch hid.
+    // VIP / mod status is readable from twitch_role_sync_members where it exists.
+    // The aliases avoid reserved words: MOD is reserved in MariaDB, so `AS mod` was a syntax error that the old silent catch hid.
     const [[sub]]  = await pool.execute(
-        `SELECT MAX(is_sub) AS sub_flag, MAX(is_vip) AS vip_flag, MAX(is_mod) AS mod_flag
+        `SELECT MAX(is_vip) AS vip_flag, MAX(is_mod) AS mod_flag
            FROM twitch_role_sync_members WHERE twitch_user_id = ?`, [twitchId]).catch((err) => {
         logger.warn(`${LOG} role lookup failed: ${err.message}`);
         return [[{}]];
     });
     return {
-        platform_username: identity.twitch_username,
-        is_subscriber:  !!Number(sub?.sub_flag || 0),
-        follower_tier:  0,      // no sub tier is stored locally (twitch_role_sync_members has no tier column)
-        is_partner:     false,  // enrich via Helix GET /users 'broadcaster_type' when we add that call
+        platform_username: user.login || identity.twitch_username,
+        is_partner:     user.broadcaster_type === 'partner',
         is_vip:         !!Number(sub?.vip_flag || 0),
         is_mod:         !!Number(sub?.mod_flag || 0),
     };

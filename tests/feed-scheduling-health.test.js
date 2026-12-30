@@ -69,23 +69,23 @@ test('the poller runs due sources, spaces them by their interval and backs off a
 
 test('X sources: one per account across servers, last post from the cursor id, live from a matching stream', () => {
     const src = groupXSources([
-        { id: 1, twitter_username: '@member48', last_tweet_id: '2123588637648662648' },
-        { id: 2, twitter_username: 'member48', last_tweet_id: null },
-        { id: 3, twitter_username: 'member51', last_tweet_id: '2124090884949970990' },
-    ], new Set(['member51']));
+        { id: 1, twitter_username: '@Hazelwren', last_tweet_id: '2123588637648662648' },
+        { id: 2, twitter_username: 'hazelwren', last_tweet_id: null },
+        { id: 3, twitter_username: 'pine_quill', last_tweet_id: '2124090884949970990' },
+    ], new Set(['pine_quill']));
     assert.equal(src.length, 2);
-    const w = src.find(s => s.username === 'member48');
+    const w = src.find(s => s.username === 'hazelwren');
     assert.equal(w.feeds.length, 2);
     assert.ok(w.lastPostAt > Date.parse('2026-11-01'));
-    assert.equal(src.find(s => s.username === 'member51').live, true);
+    assert.equal(src.find(s => s.username === 'pine_quill').live, true);
     assert.equal(X_INTERVALS.min, 30_000);
 });
 
 test('feed health: down after enough failures and time, once; recovered after a good check', () => {
     _reset();
     const t0 = Date.parse('2026-11-21T12:00:00Z');
-    reportOk('twitter:member48', { platform: 'twitter', label: 'X @member48' }, t0);
-    for (let i = 1; i <= 3; i++) reportFail('twitter:member48', new Error('FxTwitter 404'), {}, t0 + i * 60_000);
+    reportOk('twitter:hazelwren', { platform: 'twitter', label: 'X @hazelwren' }, t0);
+    for (let i = 1; i <= 3; i++) reportFail('twitter:hazelwren', new Error('FxTwitter 404'), {}, t0 + i * 60_000);
     let s = snapshot();
     assert.deepEqual(evaluate(s, t0 + 5 * 60_000), [], 'not down yet: only 5 minutes since the last good check');
     const downs = evaluate(s, t0 + 25 * 60_000);
@@ -93,7 +93,7 @@ test('feed health: down after enough failures and time, once; recovered after a 
     assert.equal(downs[0].type, 'down');
     assert.deepEqual(evaluate(s, t0 + 26 * 60_000), [], 'reported once per outage');
     // recovery: the module state is what evaluate sees after a good check
-    reportOk('twitter:member48', {}, t0 + 27 * 60_000);
+    reportOk('twitter:hazelwren', {}, t0 + 27 * 60_000);
     s = snapshot().map(x => ({ ...x, down: true, downSince: t0 + 25 * 60_000 }));
     const rec = evaluate(s, t0 + 27 * 60_000);
     assert.equal(rec[0].type, 'recovered');

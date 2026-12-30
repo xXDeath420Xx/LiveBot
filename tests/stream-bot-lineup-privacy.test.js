@@ -120,12 +120,12 @@ test('streamer /privacy delete: the line-up panel message is deleted in Discord 
     const deletes = [];
     const fakeBot = {
         user: { id: '444444444444444444' },
-        channels: {
+        guilds: { cache: new Map([['111111111111111111', { id: '111111111111111111', channels: {   // looked up in its own server
             fetch: async (id) => ({
                 id,
                 messages: { delete: async (mid) => { deletes.push({ channelId: id, messageId: mid, profileStillThere: !!(await store.getProfile(P.id)), rowStillThere: !!(await panels.get(P.id)) }); } },
             }),
-        },
+        } }]]) },
     };
     const panelClients = { byBotUserId: (id) => (id === '444444444444444444' ? fakeBot : null), forGuild: () => null };
     const p = await priv({ panelClients });
@@ -138,7 +138,7 @@ test('streamer /privacy delete: the line-up panel message is deleted in Discord 
     // The bot is gone or Discord refuses: the delete still finishes (best effort), and the row still goes.
     const Q = await store.ensureProfile('lp-owner-panel2', 'Panel Owner 2');
     await panels.upsert(Q.id, { guildId: '111111111111111111', channelId: '222222222222222222', messageId: '555555555555555555', botUserId: '444444444444444444', status: 'ok' });
-    const failing = { byBotUserId: () => ({ channels: { fetch: async () => { throw Object.assign(new Error('Missing Access'), { code: 50001 }); } } }), forGuild: () => null };
+    const failing = { byBotUserId: () => ({ guilds: { cache: new Map([['111111111111111111', { channels: { fetch: async () => { throw Object.assign(new Error('Missing Access'), { code: 50001 }); } } }]]) } }), forGuild: () => null };
     const out2 = await (await priv({ panelClients: failing })).deleteFor('lp-owner-panel2');
     assert.equal(out2.deleted[`${T.prefix}lineup_panels`], 1);
     assert.ok(!(await store.getProfile(Q.id)));

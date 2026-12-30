@@ -4,6 +4,7 @@
  */
 
 import logger from '../utils/logger.js';
+import { isIgnoredChannel, protectionHold } from '../core/protection-exempt.js';
 
 // Channel name keywords that should be image-only
 const IMAGE_ONLY_KEYWORDS = [
@@ -56,6 +57,10 @@ export default {
                 );
             if (isStaff) return;
         }
+
+        // The protection ignore list, the allowlist and the global pause (core/protection-exempt.js logs the skip).
+        if (await isIgnoredChannel(message.channel)) return;
+        if (await protectionHold(member ?? { guild: message.guild, id: message.author.id, user: message.author }, 'delete', 'Picture-only channel')) return;
 
         // Delete the message
         try {

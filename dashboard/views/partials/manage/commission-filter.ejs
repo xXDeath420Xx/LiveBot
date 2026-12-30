@@ -27,7 +27,6 @@
    const softRemoved = cfg ? (cfg.soft_sell_deleted_count || 0) : 0;
    const textChannels = (locals.channels || []).filter(c => c.type === 0 || c.type === 5);
    const chName = id => { const c = (locals.channels || []).find(x => String(x.id) === String(id)); return c ? c.name : id; };
-   const when = d => { try { return new Date(d).toISOString().slice(0, 16).replace('T', ' '); } catch (e) { return ''; } };
    const trim = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : (t || '(no text)'); };
    const dmOn = !cfg || !!cfg.dm_user;
 %>
@@ -57,7 +56,7 @@
 <div class="page-section" id="commissionFilterPage" data-guild-id="<%= guild.id %>">
   <div class="page-section-header">
     <div>
-      <div class="page-section-title"><i class="fas fa-broom"></i> <span>Commission and sales filter</span></div>
+      <div class="page-section-title"><i class="fas fa-broom"></i> <h1><%= locals.pageTitle || 'Commission and sales filter' %></h1></div>
       <div class="page-section-subtitle">Checks regular members only: admins and moderators always post freely.</div>
     </div>
   </div>
@@ -103,6 +102,7 @@
             </select>
           </div>
         </div>
+        <%- include('../kit/_test-alert', { test: 'commission', name: 'commission filter', field: 'f-commission-filter-log_channel_id' }) %>
         <div class="cf-row cf-row--switch">
           <div class="cf-row-text">
             <span class="cf-row-label" id="cmf-dm-label">DM the poster</span>
@@ -237,7 +237,7 @@
               <span class="cf-pill is-warn"><%= p.score != null ? 'Score ' + p.score : 'Suspicious' %></span>
               <%- include('_user-cell', { cfUser: null, cfUserId: p.user_id, cfUserName: null, cfUserSize: 'sm' }) %>
               <% if (p.channel_id) { %><span>in #<%= chName(p.channel_id) %></span><% } %>
-              <span class="cmf-time"><%= when(p.created_at) %> UTC</span>
+              <span class="cmf-time"><%- cfTime(p.created_at) %></span>
             </div>
             <p class="cmf-quote"><%= trim(p.content, 400) %></p>
             <% const ps = (p.signals || '').split(',').filter(Boolean); if (ps.length) { %>
@@ -245,7 +245,7 @@
             <% } %>
           </div>
           <div class="cf-list-actions">
-            <form method="POST" action="/manage/<%= guild.id %>/commission-filter/review" onsubmit="return confirm('Delete this message from Discord? This cannot be undone.');">
+            <form method="POST" action="/manage/<%= guild.id %>/commission-filter/review" data-ask="Delete this message from Discord?" data-ask-go="Delete it" data-ask-text="It cannot be brought back.">
               <input type="hidden" name="decision_id" value="<%= p.id %>">
               <input type="hidden" name="decision" value="confirm">
               <button class="btn btn-sm btn-danger" type="submit">Delete it</button>
@@ -292,7 +292,7 @@
               <span class="cf-pill <%= r.via === 'soft-sell' ? 'is-warn' : '' %>">#<%= r.id %> · <%= r.via %></span>
               <%- include('_user-cell', { cfUser: null, cfUserId: r.user_id, cfUserName: null, cfUserSize: 'sm' }) %>
               <% if (r.channel_id) { %><span>in #<%= chName(r.channel_id) %></span><% } %>
-              <span class="cmf-time"><%= when(r.created_at) %> UTC</span>
+              <span class="cmf-time"><%- cfTime(r.created_at) %></span>
               <% if (restored) { %><span class="cf-pill is-ok">Restored</span><% } %>
             </div>
             <p class="cmf-quote"><%= trim(r.content, 400) %></p>
@@ -345,7 +345,7 @@
           <div class="cf-list-main">
             <span class="cmf-title"><%= label %></span>
             <span class="cmf-ex-value"><%= x.value %></span>
-            <div class="cf-list-meta"><span class="cmf-time"><%= when(x.created_at) %> UTC</span><% if (x.note) { %><span><%= x.note %></span><% } %></div>
+            <div class="cf-list-meta"><span class="cmf-time"><%- cfTime(x.created_at) %></span><% if (x.note) { %><span><%= x.note %></span><% } %></div>
           </div>
           <form class="cf-list-actions" method="POST" action="/manage/<%= guild.id %>/commission-filter/unexempt">
             <input type="hidden" name="exemption_id" value="<%= x.id %>">

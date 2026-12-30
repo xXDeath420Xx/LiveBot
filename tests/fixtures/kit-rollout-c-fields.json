@@ -314,6 +314,13 @@
         "rm-modal-title"
       ],
       "names": [
+        "bump_channel_id",
+        "bump_enabled",
+        "bump_message",
+        "bump_quiet_from",
+        "bump_quiet_to",
+        "bump_role_id",
+        "bump_wait",
         "channel_id",
         "message",
         "reminderId",
@@ -330,6 +337,7 @@
         "data-user-size"
       ],
       "actions": [
+        "/manage/222222222222222222/bump-reminder",
         "/manage/222222222222222222/create-reminder",
         "/manage/222222222222222222/delete-reminder"
       ],
@@ -345,7 +353,12 @@
         "stat-upcoming",
         "upcoming-capsules"
       ],
-      "names": [],
+      "names": [
+        "channel_id",
+        "date",
+        "message",
+        "time"
+      ],
       "data": [],
       "actions": [],
       "handlers": [],
@@ -353,11 +366,9 @@
     },
     "weather": {
       "ids": [
-        "f-weather-checkinterval",
         "weatherEnabled"
       ],
       "names": [
-        "checkInterval",
         "enabled"
       ],
       "data": [],
@@ -365,33 +376,6 @@
         "/manage/222222222222222222/weather/config"
       ],
       "handlers": [],
-      "hooks": []
-    },
-    "automemes": {
-      "ids": [
-        "automeme-config-form",
-        "automeme-enabled",
-        "automeme-stats-container",
-        "interval-value",
-        "meme-channel",
-        "post-interval",
-        "status-icon",
-        "status-value",
-        "subreddit-count",
-        "subreddits"
-      ],
-      "names": [
-        "channel_id",
-        "enabled",
-        "post_interval_hours",
-        "subreddits"
-      ],
-      "data": [],
-      "actions": [],
-      "handlers": [
-        "addSubreddit",
-        "saveAutoMemeConfig"
-      ],
       "hooks": []
     },
     "sticky": {
@@ -529,43 +513,57 @@
         "autoroleRole-desc",
         "autorolesEnabled",
         "autorolesEnabled-desc",
-        "tempChannelCategory",
-        "tempChannelCreator",
-        "tempChannelName",
-        "tempChannelName-desc",
-        "tempChannelsEnabled",
-        "tempChannelsEnabled-desc",
+        "tempChannelButtons",
+        "tempChannelButtons-desc",
         "ut-pub-title",
         "ut-roles-existing-head",
         "ut-roles-title",
         "ut-temp-title"
       ],
       "names": [
+        "allow_admins",
         "bot_roles",
         "category_id",
+        "channel_id",
         "channel_scope",
         "creator_channel_id",
+        "default_user_limit",
         "delay_minutes",
-        "enabled",
-        "enabled_sent",
         "ignore_roles",
         "is_enabled",
         "knock_enabled",
         "knock_sent",
         "knock_speak",
+        "label",
+        "max_age",
+        "max_uses",
         "naming_template",
         "original_creator_channel_id",
+        "place_ids",
         "require_roles",
-        "roles_to_assign"
+        "required_role_id",
+        "role_id",
+        "role_ids",
+        "roles_to_assign",
+        "room_buttons",
+        "scope",
+        "user_ids"
       ],
       "data": [
         "data-kind"
       ],
       "actions": [
+        "/manage/222222222222222222/temp-channels/buttons",
+        "/manage/222222222222222222/temp-channels/remove",
+        "/manage/222222222222222222/temp-channels/save",
         "/manage/222222222222222222/update-autopublisher",
         "/manage/222222222222222222/update-autoroles",
         "/manage/222222222222222222/update-knock",
-        "/manage/222222222222222222/update-tempchannels"
+        "/manage/222222222222222222/voice-locks/add",
+        "/manage/222222222222222222/voice-locks/edit",
+        "/manage/222222222222222222/voice-locks/remove",
+        "/manage/222222222222222222/voice-roles/remove",
+        "/manage/222222222222222222/voice-roles/save"
       ],
       "handlers": [],
       "hooks": []
@@ -870,12 +868,16 @@
     }
   },
   "_changes": [
+    "2026-12-29 (reminders): the Bump reminder form (bump_* fields, POST bump-reminder)",
+    "2026-12-29 (tickets): opening hours and Ask to close in the panel dialog, Ask the member first in the ticket details (cfk- ids only)",
     "2026-11-18 UI pass follow-up: utilities autoroles gained bot_roles, delay_minutes, ignore_roles, require_roles (options the autoroles API already honoured); tickets: the old details modal and table (11 ids) were replaced by the cfk-tk-* viewer on /api/guilds/:id/tickets (gap wave 1).",
     "2026-11-18 kit-drift review: utilities gained the autoroles option ids (#autoroleBotRoles, #autoroleDelay, #autoroleIgnore, #autoroleRequire) and the member backfill controls (#arBackfillStart, #arBackfillStop, #arBackfill-status, #arBackfill-label; /api/guilds/:id/autoroles backfill); tickets lost the old details modal's inline handlers (assignTicketFromModal, closeTicketDetailsModal, closeTicketFromModal, submitTicketNote, transferTicketFromModal) with the modal itself (replaced by the cfk-tk-* viewer).",
     "2026-11-19 custom-command storage (H-648): custom-commands gained the Storage reference card (#ccxStorage, #ccxStorageTitle) listing the {db:...}/{sdb:...} tokens.",
     "2026-11-19 dashboard accuracy pass: tickets Default panel gained the Log channel select (#ticketLogChannel, field log_channel_id): the column /support ticket setup sets and closed-ticket logs fall back to; POST update-tickets now writes only the columns sent (dashboard/services/ticket-config-save.js).",
     "2026-11-19 final-a (H-681): utilities temporary voice channels gained an on/off switch (#tempChannelsEnabled, field enabled, with #tempChannelsEnabled-desc) and the hidden enabled_sent marker; POST update-tempchannels turns them off when the switch is unticked (core/temp-channel-config.js, the same state /admin temp-channel disable changes).",
     "2026-11-19 final-b (H-714): tickets gained the alert channel: the Default panel form posts alert_channel_id (#ticketAlertChannel, #ticketAlertChannel-desc; ticket_config.alert_channel_id, migration 452) and the panel dialog has #alert_channel_id (ticket_panels.alert_channel_id), so the New Ticket Opened post can be turned on.",
-    "2026-12-20 voice knock: utilities gained the Knock to join section (#cfk-knock-title, #cfk-knock-enabled, #cfk-knock-speak with -desc ids): form POST update-knock with knock_sent, knock_enabled, knock_speak (voice_knock_config, migration 547, core/voice-knock-config.js)."
+    "2026-12-20 voice knock: utilities gained the Knock to join section (#cfk-knock-title, #cfk-knock-enabled, #cfk-knock-speak with -desc ids): form POST update-knock with knock_sent, knock_enabled, knock_speak (voice_knock_config, migration 547, core/voice-knock-config.js).",
+    "2026-12-29 (APP-41): utilities temporary voice channels gained the switch \"Buttons in the room's chat\" (#tempChannelButtons with -desc, fields room_buttons and room_buttons_sent), saved as feature utilities, room_buttons (core/voice-room-panel.js).",
+    "2026-12-29 (APP-37): utilities temporary voice channels became a list. The single form (#tempChannelsEnabled, #tempChannelCreator, #tempChannelCategory, #tempChannelName; enabled, enabled_sent; POST update-tempchannels) gave way to one form per creator channel and one to add another (#cfk-temp-<channel>-*, #cfk-temp-new-*; also required_role_id and default_user_limit): POST temp-channels/save and remove. The buttons switch has a form of its own, POST temp-channels/buttons."
   ]
 }

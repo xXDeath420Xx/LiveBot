@@ -8,7 +8,6 @@
 <link rel="stylesheet" href="/css/stream-bot-devices.css">
 <%
   const hw = hardware;
-  const _ago = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _caps = (c) => [c.color ? 'Colour' : null, c.white ? `White ${c.white.min}-${c.white.max} K` : null, c.brightness ? 'Brightness' : null, (c.scenes || []).length ? `${c.scenes.length} scene${c.scenes.length === 1 ? '' : 's'}` : null, (c.effects || []).length ? `${c.effects.length} effect${c.effects.length === 1 ? '' : 's'}` : null].filter(Boolean);
   const _vmType = { basic: 'Voicemeeter', banana: 'Voicemeeter Banana', potato: 'Voicemeeter Potato' };
   const _cloudHelp = { govee: 'Govee Home app: Profile, Settings (gear), Apply for API key. Govee emails the key.', lifx: 'cloud.lifx.com, Settings, Personal access tokens, Generate new token.' };
@@ -36,7 +35,7 @@
             </div>
             <% }) %>
         </div>
-        <% if (!hw.studio.live && hw.studio.reportedAt) { %><p class="cf-muted">Last reported <time datetime="<%= hw.studio.reportedAt %>"><%= _ago(hw.studio.reportedAt) %></time>. Studio is offline, so tests will not reach these lights.</p><% } %>
+        <% if (!hw.studio.live && hw.studio.reportedAt) { %><p class="cf-muted">Last reported <%- cfTime(hw.studio.reportedAt) %>. Studio is offline, so tests will not reach these lights.</p><% } %>
         <% } %>
 
         <h3 class="sb-subhead">Cloud</h3>
@@ -46,7 +45,7 @@
                 <div class="cf-list-main">
                     <p class="cf-list-title"><%= c.label %> cloud <% if (c.connected) { %><span class="cf-pill <%= st[0] %>"><%= st[1] %></span><% } else { %><span class="cf-pill">Not connected</span><% } %></p>
                     <% if (c.connected) { %>
-                    <p class="cf-list-meta"><span>Key ending <code><%= c.keyHint %></code></span><span><%= c.devices.length %> light<%= c.devices.length === 1 ? '' : 's' %></span><% if (c.checkedAt) { %><span>Checked <time datetime="<%= c.checkedAt %>"><%= _ago(c.checkedAt) %></time></span><% } %></p>
+                    <p class="cf-list-meta"><span>Key ending <code><%= c.keyHint %></code></span><span><%= c.devices.length %> light<%= c.devices.length === 1 ? '' : 's' %></span><% if (c.checkedAt) { %><span>Checked <%- cfTime(c.checkedAt) %></span><% } %></p>
                     <% if (c.lastError) { %><p class="cf-list-meta"><span><%= c.lastError %></span></p><% } %>
                     <% if (c.devices.length) { %><ul class="cf-chips" aria-label="<%= c.label %> lights"><% c.devices.slice(0, 40).forEach((d) => { %><li class="cf-chip"><span><%= d.name %></span><button type="button" class="sb-chip-btn" data-light-test="<%= d.id %>" data-name="<%= d.name %>" aria-label="Test <%= d.name %>">Test</button></li><% }) %></ul><% } %>
                     <% } else { %><p class="cf-list-meta"><span><%= _cloudHelp[c.provider] %></span></p><% } %>

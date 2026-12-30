@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { sweepAllGuilds } from '../core/statrole-manager.js';
 
@@ -25,7 +25,7 @@ async function run(client) {
 
 export function startStatRoleScheduler(client) {
     if (task) return;
-    task = cron.schedule('*/15 * * * *', () => run(client));
+    task = cron.schedule('*/15 * * * *', () => run(client), { name: 'stat-roles' });
     setTimeout(() => run(client), 2 * 60_000); // after boot, once guild caches are warm
     logger.info('[StatRoles] Scheduler started (every 15 min)');
 }

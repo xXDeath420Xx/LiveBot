@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { enableAutomodSpamQuery, enableAutomodSpam } from '../core/automod-spam-config.js';
 import { defaultsFor, FEATURE_SPECS } from '../core/feature-config-spec.js';
-import { isJsonObjectText } from '../dashboard/routes/api/features/feature-config.js';
 import { moveOrientationMessage, describeOrientationMove } from '../core/orientation-manager.js';
 import { violationNotice } from '../core/channel-post-rules.js';
 import { banAbsentIds } from '../core/mass-moderation.js';
@@ -10,7 +9,6 @@ import { banAbsentIds } from '../core/mass-moderation.js';
 /*
  * Accuracy pass over the Moderation & AutoMod and Verification & joining pages (2026-11-19):
  *   - the setup wizard and takeover switch the Spam limits on with the page's defaults, not the table's
- *   - JSON fields (AutoMod heat) refuse text the runtime would ignore
  *   - Orientation: saving a new guide channel moves the guide message
  *   - Channel post rules: the member's notice only says removed when the post was deleted
  *   - Mass actions: user IDs of people who left are banned by ID, as the page says
@@ -26,18 +24,6 @@ test('Spam limits are switched on with the page defaults, and an existing row ke
     await enableAutomodSpam('1', { execute: async (s, p) => { calls.push([s, p]); return [[]]; } });
     assert.equal(calls.length, 1);
     assert.deepEqual(FEATURE_SPECS['automod-spam'].commands, []);
-});
-
-test('AutoMod heat JSON fields: defaults are valid JSON and plain text is refused', () => {
-    const heat = FEATURE_SPECS['automod-heat'].fields;
-    for (const key of ['heat_values', 'action_thresholds']) {
-        const f = heat.find((x) => x.key === key);
-        assert.equal(f.json, true, key);
-        assert.ok(isJsonObjectText(f.default), key);
-    }
-    assert.equal(isJsonObjectText('warn 25'), false);
-    assert.equal(isJsonObjectText('25'), false);
-    assert.equal(isJsonObjectText('[{"type":"warn","threshold":25}]'), true);
 });
 
 function fakeClient(channels) {

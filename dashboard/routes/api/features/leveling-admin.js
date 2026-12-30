@@ -11,11 +11,22 @@
  *   GET  /xp-event             the running (or next) XP event and the recent ones
  *   POST /xp-event             { name, multiplier, minutes } — start one now, like /level xp-event start
  *   POST /xp-event/stop        end it, like /level xp-event stop
+ *   GET  /give-rewards         how far "Give to everyone who qualifies" is, or how the last run of today ended
+ *   POST /give-rewards         start it: the reward roles for everybody already past their level
+ *   POST /import/preview       levels from another bot (core/level-import.js): multipart, `list` = the data as a file part,
+ *                              numbers, keep, replace. Answers what would change
+ *   POST /import               the same, and saves it
+ *   GET  /reset                how far "Reset all levels" is, or how the last reset of today ended
+ *   POST /reset                { confirm: 'RESET' } — everybody back to level 0 now, as the scheduled reset does it
  *   POST /test-message         { target: 'dm'|channelId, message } — a sample level-up embed
+ *
+ * Reads come straight from the database. Changes run in the process of the server's own bot: the dashboard holds a stand-in
+ * for its leveling manager whose methods are calls to that process (core/bot-bridge, MANAGER_METHODS.levelingManager).
  *
  * Gated by apiCheckGuildAdmin at the parent router (req.guildObject is the guild).
  */
 import express from 'express';
+import multer from 'multer';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { resolveMany } from '../../../../core/user-display.js';
@@ -24,6 +35,11 @@ import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
 import { MAX_TOTAL_XP, MAX_LEVEL } from '../../../../core/leveling-manager.js';
 import { EmbedBuilder } from 'discord.js';
 import { renderLevelUpMessage, DEFAULT_LEVEL_UP_MESSAGE, MESSAGE_MAX } from '../../../../core/leveling-settings.js';
+import { normalizeCurve, totalXp, xpForLevel, XP_CURVE_LABELS } from '../../../../core/xp-curve.js';
+import { importLevels, mee6BoardUrl, PROBLEMS, KEEP } from '../../../../core/level-import.js';
+import { levelResetStatus } from '../../../../jobs/leveling-monthly-reset.js';
+import { refuseLevel, refuseLevelList } from '../../../../core/given-roles.js';
+import { rewardRunStatus } from '../../../../core/level-reward-run.js';
 import { themeColor } from '../../../../core/guild-theme.js';
 
 const router = express.Router({ mergeParams: true });
@@ -39,14 +55,20 @@ function managerFor(guild) {
 
 function needGuild(req, res) {
     const guild = req.guildObject;
-    if (!guild) { res.status(503).json({ error: 'The bot is not connected to this server right now.' }); return null; }
+    if (!guild) res.status(503).json({ error: 'The bot is not connected to this server right now.' });
+    return guild || null;
+}
+
+function needManager(req, res) {
+    const guild = needGuild(req, res);
+    if (!guild) return null;
     const lm = managerFor(guild);
     if (!lm) { res.status(503).json({ error: 'Leveling is not running right now. Try again in a minute.' }); return null; }
     return { guild, lm };
 }
 
 /** Rows for ids, in the order given, with the user's name bits and their level/XP. */
-async function rowsFor(guild, lm, ids) {
+async function rowsFor(guild, ids) {
     if (!ids.length) return [];
     const [rows] = await pool.query(
         'SELECT user_id, level, xp FROM user_levels WHERE guild_id = ? AND user_id IN (?)',
@@ -54,7 +76,8 @@ async function rowsFor(guild, lm, ids) {
     );
     const byId = new Map(rows.map((r) => [String(r.user_id), r]));
     const users = resolveMany(guild, ids);
-    const curve = await lm.curveFor(guild.id);
+    const [[config]] = await pool.query('SELECT xp_curve FROM level_config WHERE guild_id = ?', [guild.id]);
+    const curve = normalizeCurve(config?.xp_curve);
     return ids.map((id) => {
         const r = byId.get(id);
         const level = r ? Number(r.level) || 0 : 0;
@@ -63,17 +86,16 @@ async function rowsFor(guild, lm, ids) {
             user: users[id] || { id },
             level,
             xp,
-            totalXP: lm.getTotalXP(level, xp, curve),
-            xpForNextLevel: lm.getXPForLevel(level + 1, curve),
+            totalXP: totalXp(level, xp, curve),
+            xpForNextLevel: xpForLevel(level + 1, curve),
             hasRow: !!r,
         };
     });
 }
 
 router.get('/members', async (req, res) => {
-    const ctx = needGuild(req, res);
-    if (!ctx) return;
-    const { guild, lm } = ctx;
+    const guild = needGuild(req, res);
+    if (!guild) return;
     try {
         const q = String(req.query.q || '').trim().replace(/^<@!?(\d+)>$/, '$1').slice(0, 100);
         let ids;
@@ -93,7 +115,7 @@ router.get('/members', async (req, res) => {
             const found = await guild.members.search({ query: q.slice(0, 32), limit: 10 }).catch(() => null);
             ids = found ? [...found.values()].filter((m) => !m.user.bot).map((m) => m.id) : [];
         }
-        res.json({ members: await rowsFor(guild, lm, ids), top: !q });
+        res.json({ members: await rowsFor(guild, ids), top: !q });
     } catch (err) {
         logger.error(`[API leveling-admin] member search failed: ${err.message}`, { guildId: guild.id });
         res.status(500).json({ error: 'Search failed' });
@@ -101,14 +123,13 @@ router.get('/members', async (req, res) => {
 });
 
 router.get('/members/:userId', async (req, res) => {
-    const ctx = needGuild(req, res);
-    if (!ctx) return;
-    const { guild, lm } = ctx;
+    const guild = needGuild(req, res);
+    if (!guild) return;
     const userId = String(req.params.userId);
     if (!SNOWFLAKE.test(userId)) return res.status(400).json({ error: 'That is not a Discord user ID.' });
     try {
         await guild.members.fetch(userId).catch(() => null);
-        const [row] = await rowsFor(guild, lm, [userId]);
+        const [row] = await rowsFor(guild, [userId]);
         res.json({ member: row });
     } catch (err) {
         logger.error(`[API leveling-admin] member read failed: ${err.message}`, { guildId: guild.id });
@@ -117,7 +138,7 @@ router.get('/members/:userId', async (req, res) => {
 });
 
 router.post('/members/:userId', async (req, res) => {
-    const ctx = needGuild(req, res);
+    const ctx = needManager(req, res);
     if (!ctx) return;
     const { guild, lm } = ctx;
     const userId = String(req.params.userId);
@@ -142,7 +163,9 @@ router.post('/members/:userId', async (req, res) => {
             if (!row) return res.status(404).json({ error: 'That user is not in this server and has no XP here.' });
         }
 
-        const result = await lm.adjustMemberXP(guild, userId, { action, amount });
+        const no = await refuseLevel({ guild, guildId: guild.id, userId: req.user.id }, userId, { action, amount });
+        if (no) return res.status(403).json({ error: no });
+        const result = await lm.adjustMemberXP(guild.id, userId, { action, amount });
         const { before, after, roles } = result;
         const change = action === 'set' ? `Set to ${amount.toLocaleString('en-US')} XP`
             : action === 'add' ? `+${amount.toLocaleString('en-US')} XP`
@@ -169,8 +192,8 @@ router.post('/members/:userId', async (req, res) => {
         }));
         logger.info(`[API leveling-admin] ${req.user?.username} (${req.user?.id}) ${change} for ${userId} in ${guild.id}`);
 
-        const [row] = await rowsFor(guild, lm, [userId]);
-        const roleOut = (list) => list.map((r) => ({ id: r.id, name: r.name }));
+        const [row] = await rowsFor(guild, [userId]);
+        const roleOut = (list) => list.map((r) => ({ id: r.id, name: guild.roles.cache.get(r.id)?.name || 'a role' }));
         res.json({
             member: row, before, after, change,
             roles: { added: roleOut(roles.added), removed: roleOut(roles.removed), skipped: roles.skipped.length },
@@ -188,7 +211,7 @@ const eventOut = (e) => (e ? {
 } : null);
 
 router.get('/xp-event', async (req, res) => {
-    const ctx = needGuild(req, res);
+    const ctx = needManager(req, res);
     if (!ctx) return;
     const { guild, lm } = ctx;
     try {
@@ -201,7 +224,7 @@ router.get('/xp-event', async (req, res) => {
 });
 
 router.post('/xp-event', async (req, res) => {
-    const ctx = needGuild(req, res);
+    const ctx = needManager(req, res);
     if (!ctx) return;
     const { guild, lm } = ctx;
     const multiplier = Math.round(Number(req.body?.multiplier) * 100) / 100;
@@ -228,7 +251,7 @@ router.post('/xp-event', async (req, res) => {
 });
 
 router.post('/xp-event/stop', async (req, res) => {
-    const ctx = needGuild(req, res);
+    const ctx = needManager(req, res);
     if (!ctx) return;
     const { guild, lm } = ctx;
     try {
@@ -241,6 +264,108 @@ router.post('/xp-event/stop', async (req, res) => {
     } catch (err) {
         logger.error(`[API leveling-admin] xp-event stop failed: ${err.message}`, { guildId: guild.id });
         res.status(500).json({ error: 'Could not end the XP event' });
+    }
+});
+
+router.get('/give-rewards', async (req, res) => {
+    const guild = needGuild(req, res);
+    if (!guild) return;
+    try {
+        res.json({ run: await rewardRunStatus(guild.id) });
+    } catch (err) {
+        logger.error(`[API leveling-admin] reward run status failed: ${err.message}`, { guildId: guild.id });
+        res.status(500).json({ error: 'Could not read the progress.' });
+    }
+});
+
+router.post('/give-rewards', async (req, res) => {
+    const ctx = needManager(req, res);
+    if (!ctx) return;
+    const { guild, lm } = ctx;
+    try {
+        const { started, error } = await lm.giveEarnedRewards(guild.id, req.user?.id ?? null);
+        if (!started) return res.status(409).json({ error });
+        await saveAuditLog(guild.id, 'XP_REWARDS_GIVEN', null, null, req.user?.id, null, 'xp_rewards_given', 'Started on the dashboard', null, null, { source: 'dashboard' });
+        logger.info(`[API leveling-admin] ${req.user?.username} (${req.user?.id}) gives the level rewards to everyone who qualifies in ${guild.id}`);
+        res.json({ started: true });
+    } catch (err) {
+        logger.error(`[API leveling-admin] reward run failed to start: ${err.message}`, { guildId: guild.id });
+        res.status(500).json({ error: 'It could not be started. Try again in a moment.' });
+    }
+});
+
+// The list is a file part: a board of a thousand members is larger than a JSON body may be here.
+const listUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } }).single('list');
+const takeList = (req, res, next) => listUpload(req, res, (err) => (err
+    ? res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'That list is over 10 MB. Bring it over in two halves.' : 'The list did not arrive. Try again.' }) : next()));
+
+const importRoute = (save) => async (req, res) => {
+    const guild = needGuild(req, res);
+    if (!guild) return;
+    const keep = KEEP.includes(req.body?.keep) ? req.body.keep : 'level';
+    try {
+        const out = await importLevels(guild, req.file?.buffer.toString('utf8') ?? '', { numbers: req.body?.numbers === 'xp' ? 'xp' : 'level', keep, replace: req.body?.replace === '1', save,
+            refuse: (rows) => refuseLevelList({ guild, guildId: guild.id, userId: req.user.id }, rows) });
+        if (out.refused) return res.status(403).json({ error: out.refused });
+        if (out.problem) return res.status(422).json({ error: PROBLEMS[out.problem] });
+        const count = (change) => out.rows.filter((r) => r.change === change).length;
+        const up = count('up'), down = count('down');
+        const [[reward]] = await pool.execute('SELECT MIN(level) AS level FROM level_role_rewards WHERE guild_id = ?', [guild.id]);
+        const rewarded = reward?.level ? out.rows.filter((r) => r.change !== 'same' && r.after.level >= Number(reward.level)).length : 0;
+        if (save) {
+            const changed = `${up.toLocaleString('en-US')} ${up === 1 ? 'member' : 'members'} raised${down ? `, ${down.toLocaleString('en-US')} lowered` : ''}`;
+            const curve = keep === 'both' ? XP_CURVE_LABELS.mee6 : null;
+            res.locals.changeSummary = `Brought levels over from another bot: ${changed}${curve ? `, level curve now ${curve}` : ''}`;
+            await saveAuditLog(guild.id, 'XP_IMPORTED', null, null, req.user?.id, null, 'xp_imported', 'Levels from another bot, on the dashboard', null, null, { source: 'dashboard', up, down });
+            void logFeatureEvent(() => guild, 'xp.adjusted', () => ({
+                title: 'Levels brought over from another bot',
+                fields: [['Members', changed], ...(curve ? [['Level curve', curve]] : []), ['Admin', `${userLabel(req.user?.id)} on the dashboard`]],
+            }));
+            logger.info(`[API leveling-admin] ${req.user?.username} (${req.user?.id}) brought levels over in ${guild.id}: ${up} up, ${down} down`);
+        }
+        const users = resolveMany(guild, out.rows.map((r) => r.id));
+        res.json({
+            saved: out.saved, listed: out.listed, up, down, same: count('same'), gone: out.gone, others: out.others, rewarded,
+            unknown: out.unknown, unread: out.unread.map((u) => u.at), nextPage: out.nextPage === null ? null : { number: out.nextPage + 1, url: mee6BoardUrl(guild.id, out.nextPage) },
+            rows: out.rows.map((r) => ({ user: users[r.id] ?? { id: r.id }, before: r.before.level, after: r.after.level, total: r.after.total, change: r.change })),
+        });
+    } catch (err) {
+        logger.error(`[API leveling-admin] level import failed: ${err.message}`, { guildId: guild.id });
+        res.status(500).json({ error: save ? 'The levels could not all be saved. Show the changes again to see what is left.' : 'The list could not be compared. Try again in a minute.' });
+    }
+};
+router.post('/import/preview', takeList, importRoute(false));
+router.post('/import', takeList, importRoute(true));
+
+router.get('/reset', async (req, res) => {
+    const guild = needGuild(req, res);
+    if (!guild) return;
+    try {
+        res.json({ reset: await levelResetStatus(guild.id) });
+    } catch (err) {
+        logger.error(`[API leveling-admin] reset status failed: ${err.message}`, { guildId: guild.id });
+        res.status(500).json({ error: 'Could not read the progress.' });
+    }
+});
+
+router.post('/reset', async (req, res) => {
+    const ctx = needManager(req, res);
+    if (!ctx) return;
+    const { guild, lm } = ctx;
+    if (req.body?.confirm !== 'RESET') return res.status(400).json({ error: 'Type RESET to confirm.' });
+    try {
+        const { started } = await lm.resetServer(guild.id);
+        if (!started) return res.status(409).json({ error: 'A reset of this server is running already.' });
+        await saveAuditLog(guild.id, 'XP_RESET_ALL', null, null, req.user?.id, null, 'xp_reset_all', 'Reset on the dashboard', null, null, { source: 'dashboard' });
+        void logFeatureEvent(() => guild, 'xp.reset', () => ({
+            title: 'Levels reset',
+            fields: [['Members', 'Everybody'], ['Admin', `${userLabel(req.user?.id)} on the dashboard`]],
+        }));
+        logger.info(`[API leveling-admin] ${req.user?.username} (${req.user?.id}) reset all levels in ${guild.id}`);
+        res.json({ started: true });
+    } catch (err) {
+        logger.error(`[API leveling-admin] reset failed to start: ${err.message}`, { guildId: guild.id });
+        res.status(500).json({ error: 'The reset could not be started.' });
     }
 });
 

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Terms of Service · CertiFried', description: 'Terms of Service for the CertiFried Discord bot, dashboard, stream bot, song requests and CertiFried Studio.', path: '/terms' }) %>
+<%- include('partials/site-head', { title: 'Terms of Service', description: 'Terms of Service for the CertiFried Discord bot, dashboard, stream bot, song requests and CertiFried Studio.', path: '/terms' }) %>
     <style>
         /* Legal text: the old cards become plain sections; one notice style. */
         .legal .notice-box, .legal .highlight-box {
@@ -25,7 +25,7 @@
     <main id="main-content" tabindex="-1" class="cfs-main">
         <div class="cfs-pagehead">
             <h1>Terms of Service</h1>
-            <p class="cfs-meta">Last updated November 20, 2026</p>
+            <p class="cfs-meta">Last updated December 29, 2026</p>
         </div>
         <div class="cfs-doc">
             <nav class="cfs-toc" aria-label="On this page">
@@ -64,22 +64,23 @@
 
             <div class="legal-section">
                 <h2 id="acceptance-of-terms">1. Acceptance of Terms</h2>
-                <p>By inviting CertiFried MultiTool to your Discord server, accessing our dashboard, using the stream bot, installing CertiFried Studio, or using any of our services, you agree to be bound by these Terms of Service, our <a href="/eula">End User License Agreement</a>, and our <a href="/privacy">Privacy Policy</a>. If you do not agree to these terms, please do not use our services.</p>
+                <p>By inviting our Discord bot, CertiFried Utility, to your server, accessing our dashboard, using the stream bot, installing CertiFried Studio, or using any of our services, you agree to be bound by these Terms of Service, our <a href="/eula">End User License Agreement</a>, and our <a href="/privacy">Privacy Policy</a>. If you do not agree to these terms, please do not use our services.</p>
                 <p>These terms apply to all users of the bot, including but not limited to server administrators, moderators, and regular users who interact with the bot's features, and to streamers who use the stream bot and CertiFried Studio.</p>
+                <p>In these terms &ldquo;CertiFried MultiTool&rdquo; and &ldquo;CertiFried&rdquo; mean the whole service: this website and its dashboard, the Discord bot (its name in Discord is CertiFried Utility; a server can also run it under a name of its own), the stream bot and CertiFried Studio.</p>
             </div>
 
             <div class="legal-section">
                 <h2 id="description-of-service">2. Description of Service</h2>
-                <p>CertiFried MultiTool is a Discord bot with the following features:</p>
+                <p>CertiFried MultiTool is this website and its dashboard, with the Discord bot CertiFried Utility, a stream bot and the CertiFried Studio programs for Windows. Together they offer:</p>
                 <ul>
-                    <li>Multi-platform go-live streaming notifications (Twitch, Kick, YouTube, Rumble, TikTok)</li>
+                    <li>Multi-platform go-live streaming notifications (Twitch, Kick, YouTube, TikTok)</li>
                     <li>Social media feed notifications (YouTube, Twitter/X, Bluesky, TikTok videos and RSS)</li>
-                    <li>Greenhouse Tycoon, a plant-growing game played on the website, in a Twitch panel extension and through Discord commands</li>
+                    <li>Greenhouse Tycoon, a plant-growing game played on the website, through Discord commands and in a Twitch panel</li>
                     <li>Music playback with AI DJ and text-to-speech functionality</li>
                     <li>Server moderation, security, anti-raid, anti-nuke, and phishing detection tools</li>
                     <li>Economy systems with currency, shop, pets, gambling, and trading</li>
                     <li>Dungeons &amp; Dragons 5e RPG (<code>/rpg</code>) with characters, combat, dungeons, party play, and PvP</li>
-                    <li>Word games (Last Letter, One Word Story, Coordle, WordSeek), Cards Against Humanity, trivia, hangman, counting, arcade, and OwO integration</li>
+                    <li>Word games (Last Letter, One Word Story, Coordle, WordSeek), Cards Against Humanity, trivia, hangman, counting, arcade games, and Critters (an animal-collecting game)</li>
                     <li>Leveling, XP tracking, and rank card customization</li>
                     <li>Custom forms, ticket systems, and support workflows</li>
                     <li>Stream Team signups &mdash; apply to a creator&rsquo;s stream team via private application tickets</li>
@@ -95,8 +96,8 @@
                     <li>Guided <code>/setup</code> onboarding wizard for configuring features</li>
                     <li>Custom bot instances (self-service or managed)</li>
                     <li>Web dashboard at certifriedmultitool.com for server management</li>
-                    <li>A stream bot for your own Twitch and Kick channels: automations on follows, subs, cheers, raids, channel points, polls and tips; chat commands and timers; stream management; song requests</li>
-                    <li><a href="/studio">CertiFried Studio</a>, a free Windows app that carries out stream bot actions on your PC (OBS control, sounds, hotkeys, voice commands, OBS docks)</li>
+                    <li>A stream bot for your own Twitch, Kick and YouTube channels: automations on follows, subs, cheers, raids, channel points, polls and tips; chat commands and timers; stream management; song requests</li>
+                    <li><a href="/studio">CertiFried Studio</a>, free Windows software that carries out stream bot actions on your PC (OBS control, sounds, hotkeys, voice commands, OBS docks). There are two programs: one runs next to the OBS you already use, the other, the Studio App, has OBS built in</li>
                     <li>And many additional features</li>
                 </ul>
                 <p>We reserve the right to modify, suspend, or discontinue any aspect of our services at any time without prior notice.</p>
@@ -106,7 +107,7 @@
                 <h2 id="administrator-dashboard-access-transparency-disc">Administrator Dashboard Access &mdash; Transparency Disclosure</h2>
                 <p>In the interest of complete honesty and transparency, we want you to know exactly who has elevated access to the CertiFried Dashboard and what that access entails.</p>
                 <h3>Authorized Administrators</h3>
-                <p>The following individuals have super-administrator access to the CertiFried MultiTool dashboard, which allows them to view guild settings, bot configurations, and server setup details for <strong>any server</strong> that has the bot installed:</p>
+                <p>The following individuals have super-administrator access to the CertiFried MultiTool dashboard, which allows them to view guild settings, bot configurations, server setup details and the content listed below for <strong>any server</strong> that has the bot installed:</p>
                 <ul>
                     <li><strong>xXDeath420Xx</strong> (Discord ID: 365905620060340224) &mdash; Lead Developer &amp; Bot Owner</li>
                     <li><strong>Orsokuma (Bear)</strong> (Discord ID: 685127470625980501) &mdash; Co-Administrator &amp; Support Lead</li>
@@ -120,16 +121,18 @@
                     <li>Moderation, security, and logging configurations</li>
                     <li>Economy, leveling, and game system settings</li>
                     <li>Birthday card and community feature configurations</li>
+                    <li>What that server&rsquo;s own admins can read on its dashboard: stored copies of messages with their edits (from every channel the bot can read), tickets and their transcripts, Modmail conversations, form answers, join applications and moderation records</li>
                 </ul>
                 <h3>What This Access Does NOT Include</h3>
                 <ul>
-                    <li>Reading private messages or DM content</li>
+                    <li>Reading direct messages between members. Discord does not give those to a bot; what you send to a server&rsquo;s staff through Modmail is in the list above</li>
                     <li>Accessing channels the bot does not have permission to see</li>
                     <li>Viewing Discord authentication tokens or OAuth credentials of any user</li>
                     <li>Modifying or managing your server without your knowledge</li>
                 </ul>
                 <h3>Our Commitment</h3>
-                <p>This access exists <strong>solely for the purpose of providing bot support</strong> &mdash; diagnosing issues, verifying configurations, and assisting server administrators with setup. We will <strong>never</strong> log in to, manage, or make changes to any user's guild without their <strong>express consent and knowledge</strong>. If support requires us to view or modify your settings, we will always ask for your permission first.</p>
+                <p>This access exists <strong>solely for the purpose of providing bot support</strong> &mdash; diagnosing issues, verifying configurations, and assisting server administrators with setup. We will <strong>never</strong> make changes to any user's guild without their <strong>express consent and knowledge</strong>. If support requires a change to your settings, we will always ask for your permission first.</p>
+                <p>When one of the two opens stored messages, a ticket or a Modmail conversation of a server they do not run themselves, or changes something there, it is noted in that server&rsquo;s own log, if the server has <strong>Dashboard changes</strong> switched on under Logging. The <a href="/privacy#administrator-access-disclosure">Privacy Policy</a> says the same in more detail.</p>
                 <p>By inviting CertiFried MultiTool to your Discord server, you acknowledge and agree to this access. If you have concerns or wish to discuss this policy, contact us through our Discord support server or at <a href="mailto:support@certifriedmultitool.com">support@certifriedmultitool.com</a>.</p>
             </div>
 
@@ -176,7 +179,7 @@
                     <li><strong>One save.</strong> Twitch, Kick and Discord sign-ins can be linked to one save. Saves are never merged, and a Replant resets progress by your choice.</li>
                     <li><strong>Fair play.</strong> Do not use bots, scripts, multiple accounts or bugs to gain an advantage. We may correct balances, remove items, reset progress or exclude players who do.</li>
                     <li><strong>Seasons.</strong> Seasons, quests, challenges, prices and rewards may change, end early or be rebalanced. Season rewards are paid in game currency and badges only.</li>
-                    <li><strong>Twitch panel.</strong> Use of the panel on Twitch is also subject to Twitch&rsquo;s Terms of Service. Sharing your Twitch ID with the panel is optional and can be revoked in Twitch&rsquo;s settings.</li>
+                    <li><strong>Twitch panel</strong>. Use of the panel on Twitch is also subject to Twitch&rsquo;s Terms of Service. Sharing your Twitch ID with the panel is optional and can be revoked in Twitch&rsquo;s settings.</li>
                 </ul>
             </div>
 
@@ -193,11 +196,11 @@
                 <ul>
                     <li>You are responsible for having the rights to the music, sounds, images and videos you play or show on stream, including song requests from your viewers, sound alerts and uploaded media. Copyright claims, takedowns, strikes and platform penalties are between you, the rights holder and the platform.</li>
                     <li>VOD protection is best effort. CertiFried Studio keeps song requests off your Twitch VOD track, but Twitch clips, Kick VODs, other platforms you stream to, local recordings and anything else on your VOD track can still contain the music. We do not promise that any song will avoid a claim.</li>
-                    <li>If you choose to play song requests with your own Spotify account, note that Spotify&rsquo;s terms do not allow broadcasting its audio. That choice and its consequences are yours.</li>
+                    <li>If you link your own Spotify account, CertiFried plays from it only music you ask for in Discord and, if you turn that on, your stream&rsquo;s song requests. Spotify&rsquo;s terms allow personal, non-commercial use, and do not allow broadcasting its content or making it available to the public. That choice and its consequences are yours.</li>
                 </ul>
                 <h3>CertiFried Studio</h3>
                 <ul>
-                    <li>Studio is published unsigned, with SHA-256 checksums on the <a href="/downloads/studio">download page</a>. Download it only from certifriedmultitool.com and check the checksum if you are unsure. The <a href="/eula#certifried-studio">EULA</a> covers the builds in more detail.</li>
+                    <li>Both Windows programs, CertiFried Studio and the CertiFried Studio App (OBS built in), are published unsigned, with SHA-256 checksums on the <a href="/downloads/studio">download page</a>. Take them only from there: CertiFried Studio&rsquo;s files are on certifriedmultitool.com, the Studio App&rsquo;s files and updates on its GitHub releases page. Check the checksum if you are unsure. The <a href="/eula#certifried-studio">EULA</a> covers the builds in more detail.</li>
                     <li>Studio changes your OBS only as described on <a href="/studio/how-it-works#changes-to-obs">How it works</a>, and backs up OBS files before it edits them. You remain responsible for your PC, your OBS setup and your stream.</li>
                 </ul>
             </div>
@@ -310,6 +313,8 @@
                     <li><strong>November 19, 2026:</strong> Added the stream bot, CertiFried Studio and song requests (your responsibility for automations, music and copyright, best-effort VOD protection, money tracked and never processed); acceptable-use rules for automations; the rules no longer forbid what the AGPL allows for the code; third-party services named; copyright complaints; age requirements. The liability cap and the Disputes section are unchanged.</li>
                     <li><strong>November 20, 2026:</strong> The stream bot works with YouTube too: linking a YouTube channel means agreeing to the YouTube Terms of Service.</li>
                     <li><strong>November 19, 2026 (later the same day):</strong> Named the governing law (Washington State, USA, and US federal law) and the courts for disputes, and said plainly that mandatory consumer and data protection rights where you live (for example in the UK or EU) still apply. Copyright complaints now list what a notice needs and how removal and replies work, and say that no US Copyright Office agent is registered. Age requirements re-checked against Twitch&rsquo;s and Kick&rsquo;s current terms.</li>
+                    <li><strong>December 29, 2026:</strong> In Discord, a linked Spotify account plays only what its owner asks for, and nobody plays from somebody else&rsquo;s. Said what Spotify&rsquo;s terms allow.</li>
+                    <li><strong>December 29, 2026:</strong> Corrected the <a href="#administrator-dashboard-access-transparency-disc">Transparency Disclosure</a>: the two administrators can read stored messages, tickets and Modmail on a server&rsquo;s dashboard. The earlier text said their access does not include private messages. Named the CertiFried Studio App, the second Windows program, whose files and updates come from GitHub. Said what the names mean: CertiFried MultiTool is the website and the whole service, CertiFried Utility the bot in Discord. The <a href="#description-of-service">list of features</a> now names YouTube for the stream bot, and Critters instead of the OwO game it replaced.</li>
                 </ul>
             </div>
 

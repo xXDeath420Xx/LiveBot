@@ -831,3 +831,12 @@ test('runCommand: no shell, exit codes, timeouts kill the process group', async 
     const missing = await runCommand('/nonexistent/bin', []);
     assert.notEqual(missing.code, 0);
 });
+
+test('a fix that waits for the next combined deploy says so, and never names an older deploy as its own', async () => {
+    const sha = NEW.slice(0, 7);
+    const w = world({ over: { 'deploy\\.sh land ': () => ({ code: 0, stdout: '', stderr: `land: round 1: main ${sha}, 3 commit(s) since ${TAG}\nland: ${sha} is queued: live from 10:41 UTC, in one restart with whatever else is ready (cron train). Urgent: scripts/deploy.sh land ${sha} --now\n` }) } });
+    assert.equal(await applyNext(w.deps), 'shipped');
+    assert.deepEqual(w.sent.map((m) => m.text), ['Shipped #7: tested, and live from 10:41 UTC with the next deploy.']);
+    assert.match(w.rows[0].result, /queued, live from 10:41 UTC/);
+    assert.ok(!w.rows[0].result.includes(TAG));
+});

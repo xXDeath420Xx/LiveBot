@@ -50,7 +50,7 @@
     .icon-btn svg { width: 18px; height: 18px; }
 </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Card packs · Cards Against Humanity · CertiFried', description: 'Cards Against Humanity on CertiFried: play in the browser or in Discord, with community card packs and your own decks.' }) %>
+<%- include('partials/site-head', { title: 'Card packs · Cards Against Humanity', description: 'Cards Against Humanity on CertiFried: play in the browser or in Discord, with community card packs and your own decks.' }) %>
 </head>
 <body>
 <%- include('components/cah-shell-nav', { user, page: 'packs' }) %>
@@ -83,8 +83,9 @@
 
     <% if (!packs.length) { %>
         <div class="empty">No packs match. Try a shorter search or include NSFW and other languages.</div>
+        <% if (locals.hiddenNsfw) { %><div class="result-meta"><%= hiddenNsfw.toLocaleString() %> matching packs are marked NSFW. Tick Include NSFW to see them.</div><% } %>
     <% } else { %>
-    <div class="result-meta"><%= firstShown.toLocaleString() %>–<%= (firstShown + packs.length - 1).toLocaleString() %> of <%= total.toLocaleString() %> packs</div>
+    <div class="result-meta"><%= firstShown.toLocaleString() %>–<%= (firstShown + packs.length - 1).toLocaleString() %> of <%= total.toLocaleString() %> packs<% if (locals.hiddenNsfw) { %>. <%= hiddenNsfw.toLocaleString() %> more are marked NSFW: tick Include NSFW to see them<% } %></div>
 
     <div class="pack-grid">
         <% packs.forEach(d => { %>

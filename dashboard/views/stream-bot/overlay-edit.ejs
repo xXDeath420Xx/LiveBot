@@ -2,8 +2,8 @@
   GET /stream/bot/overlays/:id (dashboard/routes/stream-bot-overlays.js). Locals: overlay (overlayView), config (complete settings),
   state, url (the browser-source address, or null), form (lists), media, sounds, voices, editData (page JSON), previewSrc (tests only).
   A scene screen (type scene) has its own sections: title and lines, artwork (background, frame picture, see-through window),
-  glows and weather. The widgets (train, tipjar, credits, emotewall, poll, labels, viewers, heartrate) have a Test button that sends invented
-  frames; the Poll widget starts and ends chat polls, the Tip jar can be emptied, and Stream labels list their text addresses.
+  glows and weather. Everything that shows events or values has a Test button that sends invented
+  ones (the list _widget below); the Poll widget starts and ends chat polls, the Tip jar can be emptied, and Stream labels list their text addresses.
   Every setting carries data-cfg="<path>"; /js/stream-bot-overlays.js reads them into the config it saves (PUT), runs Test,
   goal, copy and new-address buttons, and scales the live preview. Nothing here builds markup from viewer text.
   Studio Web hub (2026-11-22): hub ('alerts' | 'layout' | null) shows the hub's navigation instead of the stream bot tabs
@@ -14,7 +14,7 @@
 <%- include('_head', { pageTitle: overlay.name, active: 'overlays', sbPage: 'overlay-edit' }) %>
 <link rel="stylesheet" href="/css/stream-bot-overlays.css">
 <% const _hub = typeof hub === 'string' ? hub : null; %>
-<% if (_hub) { %><link rel="stylesheet" href="/css/studio-web.css"><%- include('../partials/studio-web-shell-open', { current: _hub }) %><% } %>
+<% if (_hub && !locals.newLayout) { %><link rel="stylesheet" href="/css/studio-web.css"><%- include('../partials/studio-web-shell-open', { current: _hub }) %><% } %>
 <%
   const _e = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const _opts = (list, value) => list.map((o) => `<option value="${_e(o.value)}"${String(o.value) === String(value) ? ' selected' : ''}>${_e(o.label)}</option>`).join('');
@@ -43,7 +43,7 @@
     <div class="cf-rows">
         <div class="cf-row">
             <div class="cf-row-text"><label class="cf-row-label" for="sbo-url">Address</label><p class="cf-row-desc">Width 1920, height 1080.<% if (overlay.type === 'alerts' || overlay.type === 'canvas') { %> Tick Control audio via OBS for its sounds.<% } %></p></div>
-            <div class="cf-row-control"><input type="text" id="sbo-url" readonly value="<%= url || '' %>"> <button type="button" class="btn btn-secondary btn-sm" id="sbo-copy">Copy</button> <button type="button" class="btn btn-secondary btn-sm" id="sbo-rotate">New address</button></div>
+            <div class="cf-row-control"><input type="password" id="sbo-url" readonly value="<%= url || '' %>" data-secret> <button type="button" class="btn btn-secondary btn-sm" id="sbo-copy">Copy</button> <button type="button" class="btn btn-secondary btn-sm" id="sbo-rotate">New address</button></div>
         </div>
     </div>
 </section>
@@ -74,14 +74,15 @@
 </section>
 <% } %>
 
-<% if (t === 'goal') { %>
+<% if (t === 'goal') { const _kind = form.goalKinds.find((k) => k.value === c.metric) || form.goalKinds[0]; %>
 <section class="cf-section" aria-labelledby="sbo-goal-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-goal-title">Progress</h2>
-        <p class="cf-section-desc"><%= c.metric === 'manual' ? 'Set it here or with the Change a goal action.' : 'Counted from your events as they arrive; correct it here at any time. Test events do not count.' %></p></div>
-        <div class="cf-section-actions"><span class="cf-status-line" id="sbo-goal-status" role="status" aria-live="polite"></span></div></header>
-    <div class="cf-rows">
+        <p class="cf-section-desc" id="sbo-goal-note"><%= _kind.note %></p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbo-goal-status" role="status" aria-live="polite"></span> <button type="button" class="btn btn-secondary btn-sm" id="sbo-goal-again"<%= _kind.reads ? '' : ' hidden' %>>Read again</button></div></header>
+    <div class="cf-rows" id="sbo-goal-parts"<%= _kind.reads ? '' : ' hidden' %>></div>
+    <div class="cf-rows" id="sbo-goal-count"<%= _kind.reads ? ' hidden' : '' %>>
         <div class="cf-row">
-            <div class="cf-row-text"><label class="cf-row-label" for="sbo-goal-value">Progress now</label><p class="cf-row-desc">Goal: <%= c.target %>.</p></div>
+            <div class="cf-row-text"><label class="cf-row-label" for="sbo-goal-value">Progress now</label><p class="cf-row-desc">Goal: <%= c.target %>.<span id="sbo-goal-youtube"><%= state.youtube ? ` On YouTube: ${state.youtube}.` : '' %></span></p></div>
             <div class="cf-row-control"><input type="number" id="sbo-goal-value" min="0" step="any" value="<%= Number(state.current) || 0 %>"> <button type="button" class="btn btn-secondary btn-sm" id="sbo-goal-set">Set</button> <button type="button" class="btn btn-secondary btn-sm" id="sbo-goal-reset">Start again at 0</button></div>
         </div>
     </div>
@@ -89,11 +90,12 @@
 <% } %>
 
 <% const _widget = ['train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'front', 'events', 'chat', 'leaderboard', 'widget',
-    'clips', 'vods', 'emoterain', 'gif', 'weather', 'steam', 'topwords', 'socials'].includes(t) || t === 'boss'; %>
+    'clips', 'vods', 'emoterain', 'gif', 'weather', 'steam', 'topwords', 'socials', 'counter', 'nowplaying', 'canvas', 'sponsors'].includes(t) || t === 'boss';
+   const _sample = { counter: 'the number 13 for 10 seconds', nowplaying: 'an invented song for 10 seconds', canvas: 'a line of text for 8 seconds', sponsors: 'two invented sponsors for 10 seconds' }[t] || 'invented viewers'; %>
 <% if (_widget) { %>
 <section class="cf-section" aria-labelledby="sbo-wtest-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-wtest-title">Test</h2>
-        <p class="cf-section-desc">Shows invented viewers on this overlay wherever it is open (OBS and the preview). Nothing is stored or counted.</p></div>
+        <p class="cf-section-desc">Shows <%= _sample %> on this overlay wherever it is open (OBS and the preview). Nothing is stored or counted.</p></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sbo-test-status" role="status" aria-live="polite"></span> <button type="button" class="btn btn-secondary btn-sm" data-test-widget>Send a test</button></div></header>
 </section>
 <% } %>
@@ -117,7 +119,7 @@
 <% if (t === 'tipjar') { %>
 <section class="cf-section" aria-labelledby="sbo-jar-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-jar-title">In the jar</h2>
-        <p class="cf-section-desc">Now <%= Number(state.total) || 0 %> of <%= c.target %>. Test tips do not count.<%= c.resetOnLive ? ' It empties by itself when your stream goes live.' : '' %></p></div>
+        <p class="cf-section-desc">Now <%= Number(state.total) || 0 %> of <%= c.target %>.<%= state.youtube ? ` From YouTube, beside it: ${state.youtube}.` : '' %> Test tips do not count.<%= c.resetOnLive ? ' It empties by itself when your stream goes live.' : '' %></p></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sbo-jar-status" role="status" aria-live="polite"></span> <button type="button" class="btn btn-secondary btn-sm" id="sbo-jar-reset">Empty the jar</button></div></header>
 </section>
 <% } %>
@@ -130,8 +132,8 @@
         <% form.labelKeys.forEach((k) => { %>
         <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label"><%= k.label %></p></div>
             <div class="cf-row-control sb-fields">
-                <div class="sb-field is-wide"><label for="sbo-lb-<%= k.value %>">Browser source</label><input type="text" id="sbo-lb-<%= k.value %>" readonly value="<%= url ? url + '?label=' + k.value : '' %>"></div>
-                <div class="sb-field is-wide"><label for="sbo-lt-<%= k.value %>">Plain text</label><input type="text" id="sbo-lt-<%= k.value %>" readonly value="<%= url ? url + '/text/' + k.value : '' %>"></div>
+                <div class="sb-field is-wide"><label for="sbo-lb-<%= k.value %>">Browser source</label><input type="password" id="sbo-lb-<%= k.value %>" aria-label="Browser source: <%= k.label %>" readonly value="<%= url ? url + '?label=' + k.value : '' %>" data-secret></div>
+                <div class="sb-field is-wide"><label for="sbo-lt-<%= k.value %>">Plain text</label><input type="password" id="sbo-lt-<%= k.value %>" aria-label="Plain text: <%= k.label %>" readonly value="<%= url ? url + '/text/' + k.value : '' %>" data-secret></div>
             </div></div>
         <% }) %>
     </div>
@@ -155,8 +157,8 @@
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-title">Title</label></div>
             <div class="cf-row-control"><input type="text" id="sbo-title" data-cfg="title" maxlength="80" value="<%= c.title %>"></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-metric">Counts</label></div>
-            <div class="cf-row-control"><select id="sbo-metric" data-cfg="metric"><%- _opts(form.goalMetrics, c.metric) %></select></div></div>
-        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-target">Goal</label></div>
+            <div class="cf-row-control"><select id="sbo-metric" data-cfg="metric"><% [...new Set(form.goalKinds.map((k) => k.group))].forEach((g) => { %><optgroup label="<%= g %>"><% form.goalKinds.filter((k) => k.group === g).forEach((k) => { %><option value="<%= k.value %>" data-reads="<%= k.reads %>" data-note="<%= k.note %>"<%= k.value === c.metric ? ' selected' : '' %>><%= k.label %></option><% }) %></optgroup><% }) %></select></div></div>
+        <div class="cf-row" id="sbo-target-row"<%= form.goalKinds.find((k) => k.value === c.metric)?.reads === 'goal' ? ' hidden' : '' %>><div class="cf-row-text"><label class="cf-row-label" for="sbo-target">Goal</label></div>
             <div class="cf-row-control"><input type="number" id="sbo-target" data-cfg="target" min="1" step="any" value="<%= c.target %>"></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-nums">Show the numbers</label></div>
             <div class="cf-row-control"><input type="checkbox" id="sbo-nums" data-cfg="showNumbers"<%= _on(c.showNumbers) %>></div></div>
@@ -178,6 +180,8 @@
             <div class="cf-row-control"><input type="checkbox" id="sbo-badges" data-cfg="showBadges"<%= _on(c.showBadges) %>></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-3p">7TV, BTTV and FFZ emotes</label><p class="cf-row-desc">Your Twitch channel's emotes and the global ones, shown as pictures. CertiFried fetches them; OBS loads nothing from those sites.</p></div>
             <div class="cf-row-control"><input type="checkbox" id="sbo-3p" data-cfg="thirdParty"<%= _on(c.thirdParty !== false) %>></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-gifs">GIFs from Twitch chat</label><p class="cf-row-desc">Shows the GIFs viewers send. Off, a GIF is its description in words. OBS loads them straight from GIPHY, as Twitch asks.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-gifs" data-cfg="gifs"<%= _on(c.gifs) %>></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-pmark">Platform mark</label><p class="cf-row-desc">A small Twitch, Kick or YouTube sign before each name.</p></div>
             <div class="cf-row-control"><input type="checkbox" id="sbo-pmark" data-cfg="showPlatform"<%= _on(c.showPlatform) %>></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-hidecmd">Hide commands</label><p class="cf-row-desc">Lines that start with !.</p></div>
@@ -226,7 +230,7 @@
             <div class="cf-row-control"><input type="number" id="sbo-jar-target" data-cfg="target" min="1" step="any" value="<%= c.target %>"></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-jar-sym">Money sign</label></div>
             <div class="cf-row-control"><input type="text" id="sbo-jar-sym" data-cfg="symbol" maxlength="4" value="<%= c.symbol %>"></div></div>
-        <fieldset class="cf-row"><div class="cf-row-text"><legend class="cf-row-label">Fills from</legend></div>
+        <fieldset class="cf-row"><div class="cf-row-text"><legend class="cf-row-label">Fills from</legend><% if (form.youtubeBeside) { %><p class="cf-row-desc"><%= form.youtubeBeside %></p><% } %></div>
             <div class="cf-row-control sb-checks"><% form.jarSources.forEach((s) => { %><label class="sb-check"><input type="checkbox" data-cfg="sources" data-multi value="<%= s.value %>"<%= _on(c.sources.includes(s.value)) %>> <%= s.label %></label><% }) %></div></fieldset>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-jar-bits">Bits for one unit</label><p class="cf-row-desc">100 Bits are about one dollar.</p></div>
             <div class="cf-row-control"><input type="number" id="sbo-jar-bits" data-cfg="bitsPerUnit" min="1" max="100000" value="<%= c.bitsPerUnit %>"></div></div>
@@ -292,8 +296,8 @@
         <% if (t === 'viewers') { %>
         <fieldset class="cf-row"><div class="cf-row-text"><legend class="cf-row-label">Count</legend></div>
             <div class="cf-row-control sb-checks"><label class="sb-check"><input type="checkbox" data-cfg="platforms" data-multi value="twitch"<%= _on(c.platforms.includes('twitch')) %>> Twitch</label><label class="sb-check"><input type="checkbox" data-cfg="platforms" data-multi value="kick"<%= _on(c.platforms.includes('kick')) %>> Kick</label><label class="sb-check"<%= form.youtube ? '' : ' hidden' %>><input type="checkbox" data-cfg="platforms" data-multi value="youtube"<%= _on(c.platforms.includes('youtube')) %>> YouTube</label></div></fieldset>
-        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-vw-mode">Show</label><p class="cf-row-desc">Updated every 30 seconds.</p></div>
-            <div class="cf-row-control"><select id="sbo-vw-mode" data-cfg="mode"><%- _opts([{ value: 'total', label: 'One number, added up' }, { value: 'each', label: 'Each platform with its sign' }], c.mode) %></select></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-vw-mode">Show</label><p class="cf-row-desc">Updated every 30 seconds. <%= form.youtubeBeside %></p></div>
+            <div class="cf-row-control"><select id="sbo-vw-mode" data-cfg="mode"><%- _opts([{ value: 'total', label: form.youtubeBeside ? 'The others added up, YouTube beside them' : 'One number, added up' }, { value: 'each', label: 'Each platform with its sign' }], c.mode) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-vw-label">Label</label><p class="cf-row-desc">Before the added-up number. Empty shows the number only.</p></div>
             <div class="cf-row-control"><input type="text" id="sbo-vw-label" data-cfg="label" maxlength="40" value="<%= c.label %>"></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-vw-hide">Hide while offline</label></div>
@@ -682,6 +686,14 @@
 </div>
 </form>
 
+<% if (t === 'watch') { %>
+<section class="cf-section" aria-labelledby="sbw-ex-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbw-ex-title">Saved pictures</h2>
+        <p class="cf-section-desc">What it learned each moment from. A picture that does not show the moment makes it guess wrong, so remove it. It compares with ordinary play, saved once a minute.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbw-ex-status" role="status" aria-live="polite"></span></div></header>
+    <div class="cf-rows" id="sbw-examples"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading.</p></div></div>
+</section>
+<% } %>
 <% if (t === 'boss') { %>
 <section class="cf-section" aria-labelledby="sbo-boss-title" data-sbx-overlay="<%= overlay.id %>">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-boss-title">The boss now</h2>
@@ -722,5 +734,5 @@
 <% if (t === 'layout') { %><script src="/js/stream-bot-layout-editor.js" defer></script><% } %>
 <% if (t === 'weather') { %><script src="/js/stream-bot-overlay-media-edit.js" defer></script><% } %>
 <% if (t === 'watch') { %><script src="/js/stream-bot-overlay-watch-edit.js" defer></script><% } %>
-<% if (_hub) { %><%- include('../partials/studio-web-shell-close') %><% } %>
+<% if (_hub && !locals.newLayout) { %><%- include('../partials/studio-web-shell-close') %><% } %>
 <%- include('_foot') %>

@@ -8,6 +8,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { getConfig, setConfig, humanAge, latestApplication } from '../../../core/join-gate.js';
+import { refuseReward } from '../../../core/reward-roles.js';
 import { addReset, backfillGuild, countJoins, joinHistory } from '../../../core/join-history.js';
 import { normaliseAction } from '../../../utils/join-history-logic.js';
 import alt from '../../../core/alt-detection.js';
@@ -324,6 +325,8 @@ export async function execute(interaction) {
       if (role.managed || role.id === guildId) {
         return interaction.reply({ content: 'That role cannot be handed out — pick an ordinary role.', ...EPHEMERAL });
       }
+      const no = await refuseReward(interaction.guild, interaction.user.id, role.id, { noStaff: true, keptOut: true });
+      if (no) return interaction.reply({ content: no, allowedMentions: { parse: [] }, ...EPHEMERAL });
       patch.spammer_role_id = role.id;
     }
     if (silent !== null) patch.spammer_silent = silent ? 1 : 0;

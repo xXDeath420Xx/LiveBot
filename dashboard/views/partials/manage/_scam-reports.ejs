@@ -1,0 +1,76 @@
+<%# What members reported with /engage report scammer and vendor, and the server's watchlist (GET, POST, DELETE /api/guilds/:id/scam-reports,
+    core/scam-reports.js). Part of Trading; the same as /engage report review and list, and the only place to take somebody off. %>
+<%- include('_list-kit') %>
+<section class="cf-section" aria-labelledby="cfk-scamrep-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-scamrep-title">Reports about members and sellers</h2>
+            <p class="cf-section-desc">Sent by your members with <code>/engage report scammer</code> and <code>/engage report vendor</code>. Nothing here leaves your server, and nobody sees a report about themselves.</p>
+        </div>
+        <div class="cf-section-actions" id="cfk-scamrep-head"></div>
+    </header>
+    <div class="cf-rows" id="cfk-scamrep-rows"></div>
+</section>
+<section class="cf-section" aria-labelledby="cfk-watch-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-watch-title">Watchlist</h2>
+            <p class="cf-section-desc">Members read the reason when they check somebody with <code>/engage report check</code>, and get a warning on that person's trade reputation.</p>
+        </div>
+        <div class="cf-section-actions" id="cfk-watch-head"></div>
+    </header>
+    <div class="cf-rows" id="cfk-watch-rows"></div>
+</section>
+<script>
+(function () {
+    const { el, when, button, call, state, person, item, line, run } = window.cfKit;
+    const $ = (id) => document.getElementById(id);
+    const guildId = '<%= guild.id %>';
+    const api = '/api/guilds/' + guildId + '/scam-reports';
+    const decided = line(), watched = line();
+    $('cfk-scamrep-head').append(decided);
+    $('cfk-watch-head').append(watched);
+    const nameOf = (u) => (u ? u.displayName || u.username || u.id : 'somebody');
+    const subject = (x) => (x.person ? nameOf(x.person) : x.seller);
+    const title = (x) => (x.person ? person(x.person) : x.seller);
+
+    /** The rows of one report. Putting somebody on the watchlist asks first, in the row: what members will read. */
+    function reportRow(r) {
+        const reason = el('textarea', { className: 'form-control', rows: 3, maxLength: 1024, 'aria-label': 'What members read about ' + subject(r), value: r.text.slice(0, 1024) });
+        const ask = el('div', { className: 'cf-row cf-row--stack', hidden: true },
+            el('p', { className: 'cf-row-desc' }, 'This is what members read when they check ' + subject(r) + '. It starts with the words of the report: leave out what says who sent it.'),
+            reason,
+            el('div', { className: 'cf-list-actions' },
+                button('Put on the watchlist', (e) => run(e.currentTarget, decided, () => call(api + '/' + r.id, 'POST', { decision: 'confirmed', reason: reason.value }), load), { className: 'btn btn-primary btn-sm' }),
+                button('Cancel', () => { ask.hidden = true; })));
+        const decide = (label, decision, sure) => button(label, async (e) => { const b = e.currentTarget; if (!sure || await CFDialog.ask(sure, 'Dismiss the report')) run(b, decided, () => call(api + '/' + r.id, 'POST', { decision }), load); }, { 'aria-label': label + ': report ' + r.id });
+        const more = [r.website ? 'Website: ' + r.website : null, r.evidence.length ? 'Evidence: ' + r.evidence.join(', ') : null, r.lost ? 'Lost: ' + r.lost : null].filter(Boolean);
+        return [item([title(r), r.handledBy ? el('span', { className: 'cf-pill is-info' }, nameOf(r.handledBy) + ' is looking into it') : null], {
+            meta: ['Report ' + r.id, r.type, 'by ' + nameOf(r.by), when(r.at)].filter(Boolean).join(', '),
+            body: [r.text, ...more.flatMap((t) => [el('br'), t])],
+            actions: [button('Confirm', () => { ask.hidden = !ask.hidden; if (!ask.hidden) reason.focus(); }, { 'aria-label': 'Confirm report ' + r.id }),
+                r.handledBy ? null : decide('Look into it', 'investigating'), decide('Dismiss', 'dismissed', 'Dismiss report ' + r.id + ' about ' + subject(r) + '?')].filter(Boolean),
+        }), ask];
+    }
+
+    const watchRow = (w) => item(title(w), {
+        meta: [w.reports === 1 ? '1 confirmed report' : w.reports + ' confirmed reports', w.by ? 'added by ' + nameOf(w.by) : null, when(w.at), w.website].filter(Boolean).join(', '),
+        body: w.reason,
+        actions: [w.person ? el('a', { className: 'btn btn-secondary btn-sm', href: '/manage/' + guildId + '?page=global-ban&report=' + w.person.id, 'aria-label': 'Report ' + subject(w) + ' to the shared ban list' }, 'Report to the shared ban list') : null,
+            button('Take off', async (e) => { const b = e.currentTarget; if (await CFDialog.ask('Take ' + subject(w) + ' off the watchlist?', 'Take off the watchlist', { keep: 'Keep it there', danger: true })) run(b, watched, () => call(api + '/watchlist/' + w.id, 'DELETE'), load); }, { 'aria-label': 'Take ' + subject(w) + ' off the watchlist' })].filter(Boolean),
+    });
+
+    async function load() {
+        let d;
+        try { d = await call(api + '/'); } catch (err) {
+            for (const id of ['cfk-scamrep-rows', 'cfk-watch-rows']) $(id).replaceChildren(state('error', 'This could not be loaded', err.message));
+            return;
+        }
+        const only = (n, one, many) => state('empty', n === 0 ? 'None' : n === 1 ? '1 ' + one : n + ' ' + many, n ? 'Only moderators can see them. ' + d.why : null);
+        $('cfk-scamrep-rows').replaceChildren(...(!d.canDecide ? [only(d.open, 'open report', 'open reports')] : d.reports.length ? d.reports.flatMap(reportRow) : [state('empty', 'No open reports')]));
+        $('cfk-watch-rows').replaceChildren(...(!d.canDecide ? [only(d.onList, 'entry', 'entries')] : d.watchlist.length ? d.watchlist.map(watchRow) : [state('empty', 'Nobody is on the watchlist')]));
+    }
+    for (const id of ['cfk-scamrep-rows', 'cfk-watch-rows']) $(id).replaceChildren(state('loading', 'Loading'));
+    load();
+})();
+</script>

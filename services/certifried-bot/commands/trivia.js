@@ -13,6 +13,8 @@ const TRIVIA_COOLDOWN = 60000; // 1 minute between trivia
 // Track active trivia per channel
 const triviaTimers = new Map();
 const triviaCooldowns = new Map();
+// Who has had their guess at the open question: channel id -> Set of viewer ids
+const triviaGuesses = new Map();
 
 /**
  * Shuffle array
@@ -53,6 +55,12 @@ export async function triviaCommand(ctx) {
             reply(`Trivia cooldown! Try again in ${remaining}s`);
             return;
         }
+
+        // A question from before a restart has no timer left and would block the next one for good
+        await pool.execute(
+            `DELETE FROM tokes_trivia_active WHERE channel_id = ? AND expires_at <= ?`,
+            [channel.id, new Date()]
+        );
 
         // Check for existing active trivia
         const [existing] = await pool.execute(
@@ -125,6 +133,7 @@ export async function triviaCommand(ctx) {
 
         triviaTimers.set(channel.id, timerId);
         triviaCooldowns.set(channel.id, Date.now());
+        triviaGuesses.set(channel.id, new Set());
 
         // Build response
         let response = `TRIVIA (${question.difficulty || 'medium'}): ${question.question} | `;
@@ -132,7 +141,7 @@ export async function triviaCommand(ctx) {
             .filter(([_, text]) => text)
             .map(([letter, text]) => `${letter}) ${text}`)
             .join(' | ');
-        response += ` | 30 seconds to answer!`;
+        response += ` | 30 seconds, one guess each!`;
 
         reply(response);
 
@@ -146,6 +155,8 @@ export async function triviaCommand(ctx) {
  * Expire trivia (time ran out)
  */
 async function expireTrivia(channelId, correctLetter, correctAnswer, reply) {
+    triviaTimers.delete(channelId);
+    triviaGuesses.delete(channelId);
     try {
         const [rows] = await pool.execute(
             `SELECT * FROM tokes_trivia_active WHERE channel_id = ?`,
@@ -187,45 +198,45 @@ export async function answerCommand(ctx) {
         const trivia = rows[0];
         const userAnswer = commandName.toUpperCase();
         const correctAnswer = trivia.answer_key;
+        if (new Date(trivia.expires_at) <= new Date()) return;
 
-        // Clear the timer
-        const timerId = triviaTimers.get(channel.id);
-        if (timerId) {
-            clearTimeout(timerId);
-            triviaTimers.delete(channel.id);
+        // One guess each: the question stays open for the others until somebody knows or the time is up.
+        const guesses = triviaGuesses.get(channel.id) || new Set();
+        if (guesses.has(userId)) return;
+        guesses.add(userId);
+        triviaGuesses.set(channel.id, guesses);
+
+        if (userAnswer !== correctAnswer) {
+            reply(`${username}, it is not ${userAnswer}.`);
+            return;
         }
 
-        // Delete active trivia
-        await pool.execute(
+        // Correct! Two right answers can arrive together: whoever takes the question away gets the points.
+        const [taken] = await pool.execute(
             `DELETE FROM tokes_trivia_active WHERE channel_id = ?`,
             [channel.id]
         );
+        if (!taken.affectedRows) return;
+        clearTimeout(triviaTimers.get(channel.id));
+        triviaTimers.delete(channel.id);
+        triviaGuesses.delete(channel.id);
 
-        // Check answer
-        if (userAnswer === correctAnswer) {
-            // Correct!
-            const xpReward = trivia.reward_xp || 50;
+        const xpReward = trivia.reward_xp || 50;
 
-            // Update profile XP
-            await pool.execute(
-                `UPDATE tokes_profiles SET xp = xp + ? WHERE id = ?`,
-                [xpReward, profile.id]
-            );
+        // Update profile XP
+        await pool.execute(
+            `UPDATE tokes_profiles SET xp = xp + ? WHERE id = ?`,
+            [xpReward, profile.id]
+        );
 
-            // Update channel stats
-            await pool.execute(
-                `UPDATE tokes_channel_stats SET trivia_wins = trivia_wins + 1 WHERE id = ?`,
-                [channelStats.id]
-            );
+        // Update channel stats
+        await pool.execute(
+            `UPDATE tokes_channel_stats SET trivia_wins = trivia_wins + 1 WHERE id = ?`,
+            [channelStats.id]
+        );
 
-            const answerText = trivia[`option_${correctAnswer.toLowerCase()}`];
-            reply(`${username} got it! The answer was ${correctAnswer}) ${answerText}. +${xpReward} XP!`);
-
-        } else {
-            // Wrong answer
-            const answerText = trivia[`option_${correctAnswer.toLowerCase()}`];
-            reply(`${username} wrong! The answer was ${correctAnswer}) ${answerText}`);
-        }
+        const answerText = trivia[`option_${correctAnswer.toLowerCase()}`];
+        reply(`${username} got it! The answer was ${correctAnswer}) ${answerText}. +${xpReward} XP!`);
 
     } catch (error) {
         logger.error('[AnswerCommand] Error', { error: error.message });

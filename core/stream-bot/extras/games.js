@@ -7,6 +7,10 @@
  *     onChat(profileId, ev)                 bingo guesses, vote-kick targets seen, chat earning of currencies
  *     settingsOf(pid) / saveSettings(pid, v) the profile settings key `extras` (settings.js)
  *     status(pid)                           { auction, bingo } for the More games page
+ *     openAuction(profile, { item, seconds }, by) / closeAuction(profile) / startBingo(profile, { prize }) / stopBingo(profile)
+ *                                           the same from the dashboard, said in Twitch and Kick chat → { ok, text } | { ok: false, error }
+ *     balances(pid, rows)                   a viewer's own-currency balances, one per account and currency that is on
+ *     setBalance(pid, row, key, { from, to })   the streamer changes one: by the difference, so what is earned meanwhile stays
  *     changeCurrency(pid, ev|viewer, key, delta, opts)  the "Give or take a currency" step and the condition
  *
  * Points move only through the viewer service's changePoints() (rank-ups, history), currencies through currency-store.js.
@@ -14,7 +18,9 @@
  * Only Twitch and Kick viewers take part (YouTube viewers earn nothing: YouTube API rule).
  * Tested in tests/stream-bot-wave3.test.js.
  */
-import { extrasWithDefaults } from './settings.js';
+import { extrasWithDefaults, LIMITS } from './settings.js';
+import { extraDrafts } from './seed.js';
+import { madeList } from '../ready-made.js';
 import { formatPoints } from '../viewers/settings.js';
 import { replyInEventChat } from '../music/register.js';
 import { economyHooks, liveEscrow } from '../economy/hooks.js';
@@ -82,22 +88,35 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
         occurredAt: new Date(now()), dedupeKey: null, internal: true }).catch?.(() => {});
 
     // ── auction ──
-    async function openAuction(profile, s, ev, rest) {
-        const pid = profile.id;
-        if (!isMod(ev)) return { reply: null, detail: 'only moderators open an auction' };
-        if (auctions.has(pid)) return { reply: `An auction for ${auctions.get(pid).item} is already open.` };
-        let words = String(rest || '').trim().split(/\s+/).filter(Boolean);
-        let secs = s.auction.durationSec;
-        if (words.length && /^\d{2,4}$/.test(words[0])) { secs = Math.min(1800, Math.max(15, Number(words[0]))); words = words.slice(1); }
-        const item = words.join(' ').slice(0, 100);
-        if (!item) return { reply: 'Use it like this: !auction open 120 Pick the next game' };
-        const cur = await pointName(pid);
-        const a = { item, bids: new Map(), platforms: new Set([ev.platform]), endsAt: now() + secs * 1000, by: ev.user?.name || 'a moderator', timer: null };
-        a.timer = later(secs * 1000, () => closeAuction(profile, 'time'));
-        auctions.set(pid, a);
-        return { reply: `Auction open for ${item}: bid with !bid and a number of ${cur} (at least ${formatPoints(s.auction.minBid)}). It closes in ${secs} seconds.` };
+    /** The bid command as this channel has it: { command, enabled }, or null when there is none. */
+    async function bidCommand(pid) {
+        try { const [c] = madeList(extraDrafts().filter((d) => d.actions[0].command === 'bid'), await store.listAutomations(pid)); return c.id ? c : null; } catch { return null; }
     }
-    async function closeAuction(profile, why = 'closed') {
+    async function beginAuction(profile, s, { item: what, seconds, by, platforms }) {
+        const pid = profile.id;
+        if (auctions.has(pid)) return { ok: false, error: `An auction for ${auctions.get(pid).item} is already open.` };
+        const item = String(what || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+        if (!item) return { ok: false, error: 'Say what the auction is for.' };
+        const n = Math.round(Number(seconds));
+        const secs = seconds == null || seconds === '' || !Number.isFinite(n) ? s.auction.durationSec : Math.min(LIMITS.auctionSec[1], Math.max(LIMITS.auctionSec[0], n));
+        const cur = await pointName(pid);
+        const word = (await bidCommand(pid))?.command.split(', ')[0] || '!bid';
+        const a = { item, bids: new Map(), platforms: new Set(platforms), endsAt: now() + secs * 1000, by, timer: null };
+        a.timer = later(secs * 1000, () => closeAuction(profile, { aloud: true }));
+        auctions.set(pid, a);
+        return { ok: true, text: `Auction open for ${item}: bid with ${word} and a number of ${cur} (at least ${formatPoints(s.auction.minBid)}). It closes in ${secs} seconds.` };
+    }
+    async function openAuction(profile, s, ev, rest) {
+        if (!isMod(ev)) return { reply: null, detail: 'only moderators open an auction' };
+        let words = String(rest || '').trim().split(/\s+/).filter(Boolean);
+        let seconds = null;
+        if (words.length && /^\d{2,4}$/.test(words[0])) { seconds = words[0]; words = words.slice(1); }
+        if (!words.length && !auctions.has(profile.id)) return { reply: 'Use it like this: !auction open 120 Pick the next game' };
+        const r = await beginAuction(profile, s, { item: words.join(' '), seconds, by: ev.user?.name || 'a moderator', platforms: [ev.platform] });
+        return { reply: r.text || r.error };
+    }
+    /** `aloud`: say the result in chat (the time ran out, or the dashboard closed it); a command answers with it instead. */
+    async function closeAuction(profile, { aloud = false } = {}) {
         const pid = profile.id;
         const a = auctions.get(pid);
         if (!a) return { reply: 'No auction is open.' };
@@ -112,11 +131,11 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
             if (!r.ok) continue;
             await fireEvent(pid, b.ev, 'bid.won', { user: b.ev.user, amount: b.amount, currency: cur, message: a.item, metadata: { item: a.item, bid: b.amount, bids: a.bids.size } });
             const text = `${b.name} won ${a.item} for ${formatPoints(b.amount)} ${cur}.`;
-            if (why === 'time') await announce(pid, a.platforms, text);
+            if (aloud) await announce(pid, a.platforms, text);
             return { reply: text };
         }
         const text = sorted.length ? `The auction for ${a.item} closed, but no bidder still had enough ${cur}.` : `The auction for ${a.item} closed with no bids.`;
-        if (why === 'time') await announce(pid, a.platforms, text);
+        if (aloud) await announce(pid, a.platforms, text);
         return { reply: text };
     }
     async function bid(profile, s, ev, args) {
@@ -156,14 +175,18 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
 
     // ── emote bingo ──
     async function startBingo(profile, s, ev, rest) {
-        const pid = profile.id;
         if (!isMod(ev)) return { reply: null, detail: 'only moderators start bingo' };
-        if (bingos.has(pid)) return { reply: 'Emote bingo is already running: send the right emote to win.' };
-        const prizeIn = whole(String(rest || '').trim().split(/\s+/)[0]);
-        const prize = prizeIn != null ? Math.min(1_000_000, prizeIn) : s.bingo.prize;
+        const r = await beginBingo(profile, s, { prize: String(rest || '').trim().split(/\s+/)[0], platforms: [ev.platform] });
+        return { reply: r.text || r.error };
+    }
+    async function beginBingo(profile, s, { prize: want, platforms }) {
+        const pid = profile.id;
+        if (bingos.has(pid)) return { ok: false, error: 'Emote bingo is already running: send the right emote to win.' };
+        const prizeIn = whole(want);
+        const prize = prizeIn != null ? Math.min(LIMITS.prize[1], prizeIn) : s.bingo.prize;
         const choices = s.bingo.emotes;
         const word = choices[Math.floor(rng() * choices.length)];
-        const b = { word, choices, prize, platforms: new Set([ev.platform]), endsAt: now() + s.bingo.durationSec * 1000, timer: null };
+        const b = { word, choices, prize, platforms: new Set(platforms), endsAt: now() + s.bingo.durationSec * 1000, timer: null };
         b.timer = later(s.bingo.durationSec * 1000, async () => {
             if (bingos.get(pid) !== b) return;
             bingos.delete(pid);
@@ -171,10 +194,13 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
         });
         bingos.set(pid, b);
         const cur = await pointName(pid);
-        return { reply: `Emote bingo! One of these is the winner: ${choices.join(' ')}. Send just that emote to win${prize ? ` ${formatPoints(prize)} ${cur}` : ''}.` };
+        return { ok: true, text: `Emote bingo! One of these is the winner: ${choices.join(' ')}. Send just that emote to win${prize ? ` ${formatPoints(prize)} ${cur}` : ''}.` };
     }
-    async function stopBingo(profile, ev) {
+    function stopBingo(profile, ev) {
         if (!isMod(ev)) return { reply: null, detail: 'only moderators stop bingo' };
+        return endBingo(profile);
+    }
+    function endBingo(profile) {
         const b = bingos.get(profile.id);
         if (!b) return { reply: 'Emote bingo is not running.' };
         bingos.delete(profile.id);
@@ -230,6 +256,24 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
     async function changeCurrency(pid, viewerId, key, delta, opts = {}) {
         if (!cstore || !(await cstore.available())) return { ok: false, error: 'extra currencies start after the next CertiFried update' };
         return cstore.change(pid, viewerId, key, delta, opts);
+    }
+    /** YouTube viewers hold no points or currencies (YouTube API rule), so their account has no line. */
+    async function balances(pid, rows) {
+        const list = (await settingsOf(pid)).currencies.filter((c) => c.enabled);
+        if (!list.length || !cstore || !(await cstore.available())) return [];
+        const out = [];
+        for (const row of rows.filter((r) => GAME_PLATFORMS.includes(r.platform))) {
+            const have = new Map((await cstore.forViewer(pid, row.id)).map((b) => [b.currency, b.balance]));
+            for (const c of list) out.push({ viewerId: row.id, platform: row.platform, key: c.key, name: c.name, balance: have.get(c.key) || 0 });
+        }
+        return out;
+    }
+    async function setBalance(pid, row, key, { from, to } = {}) {
+        const c = (await settingsOf(pid)).currencies.find((x) => x.key === key && x.enabled);
+        if (!c || !GAME_PLATFORMS.includes(row?.platform)) return { ok: false, error: 'That currency is not there any more.' };
+        const [a, b] = [whole(from), whole(to)];
+        if (a == null || b == null) return { ok: false, error: 'Enter a whole number of 0 or more.' };
+        return changeCurrency(pid, row.id, key, b - a);
     }
     async function currencyCommand(profile, s, key, ev, args) {
         const pid = profile.id;
@@ -340,7 +384,33 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
                 bingo: b ? { choices: b.choices, prize: b.prize, endsAt: new Date(b.endsAt).toISOString() } : null,
             };
         },
-        closeAuction: (profile) => closeAuction(profile),
+        balances, setBalance,
+        async openAuction(profile, { item, seconds } = {}, by = 'the streamer') {
+            const s = await settingsOf(profile.id);
+            if (!s.auction.enabled) return { ok: false, error: 'Auctions are off. Switch them on above and save first.' };
+            if (!(await bidCommand(profile.id))?.enabled) return { ok: false, error: 'Nobody could bid: the !bid command is not switched on. Add it and switch it on under Chat commands below.' };
+            const r = await beginAuction(profile, s, { item, seconds, by, platforms: GAME_PLATFORMS });
+            if (r.ok) await announce(profile.id, new Set(GAME_PLATFORMS), r.text);
+            return r;
+        },
+        async closeAuction(profile) {
+            if (!auctions.has(profile.id)) return { ok: false, error: 'No auction is open any more.' };
+            return { ok: true, text: (await closeAuction(profile, { aloud: true })).reply };
+        },
+        async startBingo(profile, { prize } = {}) {
+            const s = await settingsOf(profile.id);
+            if (!s.bingo.enabled) return { ok: false, error: 'Emote bingo is off. Switch it on above and save first.' };
+            const r = await beginBingo(profile, s, { prize, platforms: GAME_PLATFORMS });
+            if (r.ok) await announce(profile.id, new Set(GAME_PLATFORMS), r.text);
+            return r;
+        },
+        async stopBingo(profile) {
+            const b = bingos.get(profile.id);
+            if (!b) return { ok: false, error: 'Emote bingo is not running any more.' };
+            const text = endBingo(profile).reply;
+            await announce(profile.id, b.platforms, text);
+            return { ok: true, text };
+        },
         _state: { auctions, bingos, votes, recent },
     };
 }

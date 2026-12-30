@@ -1,0 +1,51 @@
+<%# Short forms for moderation reasons (GET, PUT, DELETE /api/guilds/:id/mod-reasons, core/moderation-aliases.js). Part of Moderation; the same as
+    /modreason, which is not in every server's menu. %>
+<%- include('_list-kit') %>
+<section class="cf-section" aria-labelledby="cfk-reason-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-reason-title">Short reasons</h2>
+            <p class="cf-section-desc">Type a short form as the whole reason of a warning, timeout, kick or ban, and the full text is saved and sent instead. It works in every command that takes a reason and on a member's page here.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-list" id="cfk-reason-rows"></div>
+        <form id="cfk-reason-form" data-no-ajax="true">
+            <div class="cf-row cf-row--stack"><div class="cf-fields">
+                <div class="cf-field"><label for="cfk-reason-alias">Short form</label>
+                    <input class="form-control" type="text" id="cfk-reason-alias" maxlength="32" placeholder="For example: spoil" autocomplete="off">
+                    <span class="cf-field-hint">Letters, numbers, dot, dash and underscore.</span></div>
+                <div class="cf-field"><label for="cfk-reason-text">Full reason</label>
+                    <textarea class="form-control" id="cfk-reason-text" rows="2" maxlength="900" placeholder="For example: Spoilers outside #spoilers (rule 4)"></textarea></div>
+            </div></div>
+            <div class="cf-section-foot" id="cfk-reason-save-rows"><button type="submit" class="btn btn-secondary">Save short reason</button></div>
+        </form>
+    </div>
+</section>
+<script>
+(function () {
+    const { button, call, state, item, line, run, when } = window.cfKit;
+    const $ = (id) => document.getElementById(id);
+    const api = '/api/guilds/<%= guild.id %>/mod-reasons';
+    const status = line();
+    $('cfk-reason-save-rows').prepend(status);
+
+    async function load() {
+        let d;
+        try { d = await call(api + '/'); } catch (err) { $('cfk-reason-rows').replaceChildren(state('error', 'The short reasons could not be loaded', err.message)); return; }
+        $('cfk-reason-rows').replaceChildren(...(d.reasons.length ? d.reasons.map((r) => item(r.alias, {
+            body: r.reason, meta: r.uses ? 'Used ' + r.uses + (r.uses === 1 ? ' time' : ' times') + (r.last ? ', last ' + when(r.last) : '') : 'Not used yet',
+            actions: [button('Edit', () => { $('cfk-reason-alias').value = r.alias; $('cfk-reason-text').value = r.reason; $('cfk-reason-text').focus(); }, { 'aria-label': 'Edit ' + r.alias }),
+                button('Remove', (e) => run(e.currentTarget, status, () => call(api + '/' + encodeURIComponent(r.alias), 'DELETE'), load), { 'aria-label': 'Remove ' + r.alias })],
+        })) : [state('empty', 'No short reasons yet')]));
+    }
+
+    $('cfk-reason-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        run(e.currentTarget.querySelector('button[type="submit"]'), status, () => call(api + '/', 'PUT', { alias: $('cfk-reason-alias').value, reason: $('cfk-reason-text').value }),
+            () => { $('cfk-reason-alias').value = ''; $('cfk-reason-text').value = ''; return load(); });
+    });
+    $('cfk-reason-rows').replaceChildren(state('loading', 'Loading the short reasons'));
+    load();
+})();
+</script>

@@ -680,14 +680,20 @@
         "ageGateEnabled-desc",
         "an-action",
         "an-action-desc",
+        "an-create-action",
+        "an-create-action-desc",
         "an-lockdown",
         "an-lockdown-desc",
+        "an-max_channel_creates",
+        "an-max_channel_creates-desc",
         "an-max_channel_deletes",
         "an-max_channel_deletes-desc",
         "an-max_kick_bans",
         "an-max_kick_bans-desc",
         "an-max_message_deletes",
         "an-max_message_deletes-desc",
+        "an-max_role_creates",
+        "an-max_role_creates-desc",
         "an-max_role_deletes",
         "an-max_role_deletes-desc",
         "an-max_webhook_creates",
@@ -773,6 +779,7 @@
         "alert_channel_id",
         "applyUnderDays",
         "blockDefaultAvatar",
+        "create_action",
         "dmReportChannelId",
         "dmReportEnabled",
         "drift_dm_owner",
@@ -782,9 +789,11 @@
         "kickUnderHours",
         "lockdown_on_trigger",
         "logChannelId",
+        "max_channel_creates",
         "max_channel_deletes",
         "max_kick_bans",
         "max_message_deletes",
+        "max_role_creates",
         "max_role_deletes",
         "max_webhook_creates",
         "networkBlacklistAction",
@@ -821,6 +830,7 @@
         "ageGateAction",
         "ageGateEnabled",
         "an-action",
+        "an-create-action",
         "an-lockdown",
         "an-owner",
         "antiNukeEnabled",
@@ -873,7 +883,7 @@
         "f-advanced-protection-alert_channel_id-3",
         "f-advanced-protection-cross_channel_threshold",
         "f-advanced-protection-cross_channel_timeframe_minutes",
-        "f-advanced-protection-deviation_multiplier",
+        "f-advanced-protection-decisive_channel_count",
         "f-advanced-protection-exempt_channels",
         "f-advanced-protection-join_threshold",
         "f-advanced-protection-join_timeframe_seconds",
@@ -882,6 +892,7 @@
         "f-advanced-protection-message_burst_window_ms",
         "f-advanced-protection-min_response_time_ms",
         "f-advanced-protection-mute_duration_minutes",
+        "f-advanced-protection-near_duplicate_matching",
         "f-advanced-protection-new_account_age_hours",
         "f-advanced-protection-new_account_multiplier_24h",
         "f-advanced-protection-new_account_multiplier_7d",
@@ -952,10 +963,11 @@
         "alert_channel_id",
         "cross_channel_threshold",
         "cross_channel_timeframe_minutes",
-        "deviation_multiplier",
+        "decisive_channel_count",
         "enabled",
         "exempt_channels",
         "exempt_channels_sent",
+        "exempt_roles",
         "join_threshold",
         "join_timeframe_seconds",
         "log_channel_id",
@@ -963,12 +975,17 @@
         "message_burst_window_ms",
         "min_response_time_ms",
         "mute_duration_minutes",
+        "near_duplicate_matching",
+        "near_duplicate_sent",
         "new_account_age_hours",
         "new_account_multiplier_24h",
         "new_account_multiplier_7d",
         "new_account_ratio",
         "pattern_threshold",
         "purge_messages",
+        "selfbot_mute_minutes",
+        "selfbot_purge",
+        "selfbot_shown",
         "target_id",
         "target_type",
         "use_whitelist"
@@ -993,7 +1010,7 @@
         "f-advanced-protection-alert_channel_id",
         "f-advanced-protection-cross_channel_threshold",
         "f-advanced-protection-cross_channel_timeframe_minutes",
-        "f-advanced-protection-deviation_multiplier",
+        "f-advanced-protection-decisive_channel_count",
         "f-advanced-protection-exempt_channels",
         "f-advanced-protection-join_threshold",
         "f-advanced-protection-join_timeframe_seconds",
@@ -1002,6 +1019,7 @@
         "f-advanced-protection-message_burst_window_ms",
         "f-advanced-protection-min_response_time_ms",
         "f-advanced-protection-mute_duration_minutes",
+        "f-advanced-protection-near_duplicate_matching",
         "f-advanced-protection-new_account_age_hours",
         "f-advanced-protection-new_account_multiplier_24h",
         "f-advanced-protection-new_account_multiplier_7d",
@@ -1093,6 +1111,7 @@
         "alert_channel_id",
         "auto_aggregate",
         "check_on_message",
+        "exempt_roles",
         "gb_mode",
         "globalban_enabled"
       ],
@@ -1447,7 +1466,9 @@
         "mtStats",
         "mtUrl",
         "mtUrlBtn",
-        "mtUrlResult"
+        "mtUrlResult",
+        "mtWordsBadge",
+        "mtWordsEnabled"
       ],
       "names": [],
       "data": [
@@ -1473,7 +1494,8 @@
         "mtOcrType",
         "mtQrEnabled",
         "mtQrStrict",
-        "mtSelectAll"
+        "mtSelectAll",
+        "mtWordsEnabled"
       ]
     },
     "phishing": {
@@ -1497,6 +1519,8 @@
         "phish-detect-title",
         "phish-evidence-title",
         "phishing-config-form",
+        "phishing_dm_user",
+        "phishing_dm_user-desc",
         "phishing_enabled",
         "phishing_enabled-desc",
         "phishing_scan_images",
@@ -1528,6 +1552,7 @@
         "phish-allow-title",
         "phish-detect-title",
         "phish-evidence-title",
+        "phishing_dm_user",
         "phishing_enabled",
         "phishing_scan_images"
       ]
@@ -1550,6 +1575,7 @@
         "kind",
         "monetisation_action",
         "review_channel_id",
+        "rickroll",
         "unknown_action"
       ],
       "data": [
@@ -1645,8 +1671,6 @@
     },
     "mass": {
       "ids": [
-        "f-mass-channelid",
-        "f-mass-csvfile",
         "f-mass-deletemessagedays",
         "f-mass-reason",
         "f-mass-reason-2",
@@ -1658,8 +1682,6 @@
         "f-mass-userids-4"
       ],
       "names": [
-        "channelId",
-        "csvfile",
         "deleteMessageDays",
         "reason",
         "roleId",
@@ -1667,15 +1689,12 @@
       ],
       "data": [],
       "forms": [
-        "POST /manage/222222222222222222/import-team",
         "POST /manage/222222222222222222/mass-assign-role",
         "POST /manage/222222222222222222/mass-ban",
         "POST /manage/222222222222222222/mass-kick",
         "POST /manage/222222222222222222/mass-remove-role"
       ],
       "search": [
-        "f-mass-channelid",
-        "f-mass-csvfile",
         "f-mass-deletemessagedays",
         "f-mass-reason",
         "f-mass-roleid",
@@ -1773,7 +1792,9 @@
         "data-pane",
         "data-tab"
       ],
-      "forms": [],
+      "forms": [
+        "GET "
+      ],
       "search": []
     },
     "reaction-roles": {
@@ -1969,7 +1990,9 @@
       "data": [
         "data-guild-id"
       ],
-      "forms": [],
+      "forms": [
+        "GET "
+      ],
       "search": []
     }
   },

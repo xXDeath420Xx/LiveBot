@@ -1,4 +1,4 @@
-<%- include('_head', { pageTitle: 'Features', csrfToken, kickUser: user, kickTab: 'features', isManager: typeof isManager !== 'undefined' && isManager, isAdmin: typeof isAdmin !== 'undefined' && isAdmin }) %>
+<%- include('_head', { pageTitle: user ? 'Features' : null, csrfToken, kickUser: user, kickTab: 'features', isManager: typeof isManager !== 'undefined' && isManager, isAdmin: typeof isAdmin !== 'undefined' && isAdmin }) %>
 <%
   var groups = [
     { title: 'Protection', desc: 'On as soon as you connect your channel.', items: [
@@ -13,8 +13,8 @@
       { name: 'Network managers', text: 'Trusted people who help look after the shared banlist.' }
     ] },
     { title: 'Chat', desc: 'Nothing here runs until you set it up. Commands have one switch per channel.', items: [
-      { name: 'Your own commands', text: 'Commands that reply with your text, with {{username}}, {{lifetime_tokes}} and other variables.' },
-      { name: 'Auto-responders', text: 'Reply automatically when a message contains a phrase, is exactly it, starts with it or has it as a whole word. Each has its own cooldown.' },
+      { name: 'Your own commands', text: 'Commands that reply with your text, with {{username}} and other variables.' },
+      { name: 'Keyword replies', text: 'Reply automatically when a message contains a phrase, is exactly it, starts with it or has it as a whole word. Each has its own cooldown.' },
       { name: 'Timers', text: 'Post messages on a schedule while the defender is on: socials, rules or commands.' },
       { name: 'Per-command control', text: 'Turn any built-in command on or off and set its cooldown, aliases and whether only mods can use it.' },
       { name: 'Follow and sub thank-yous', text: 'Thank new followers and subscribers in chat, and welcome first-time chatters.' },
@@ -24,14 +24,14 @@
       { name: 'Tokes, streaks and sessions', text: '!lit tokes and XP, !spark daily streaks, !sesh smoke circles, !trivia, leaderboards and levels.' },
       { name: 'Strain library', text: '!strain lookups and !lineage genetics.' }
     ] }
-  ];
+  ].filter(function (g) { return user || g.title !== 'Games'; });   // off until a channel switches them on: not for every visitor
 %>
 
   <div class="pagehead">
     <div>
       <div class="kick-eyebrow">Kick Defender</div>
       <h1>What it does for your Kick channel</h1>
-      <p class="sub">Protection is on as soon as you connect. Everything else is opt-in.</p>
+      <p class="sub">A ban list shared by every connected channel, and scam links taken out of chat. Free. Protection is on as soon as you connect; everything else is opt-in.</p>
     </div>
   </div>
 
@@ -39,9 +39,10 @@
     <div class="cf-notice is-accent">
       <div class="cf-notice-body">
         <span class="cf-notice-title">Get started</span>
-        <p>1. Connect your Kick channel and approve the permissions. 2. Your channel is added and the defender turns on. 3. Change anything from <a href="/kick">your channels</a>.</p>
+        <p>1. <%= user ? 'Connect your Kick channel' : 'Sign in with Kick' %> and approve the permissions. 2. Your channel is added and the defender turns on. 3. Change anything, or switch it off, <% if (user) { %>from <a href="/kick">your channels</a><% } else { %>on the page that opens then<% } %>.</p>
+        <p>Kick asks you to allow this, for the defender and for the stream bot, which uses the same sign-in: <%= permissions.map(function (p) { return p.charAt(0).toLowerCase() + p.slice(1); }).join('; ') %>. <a href="/docs/guides/kick-defender">How to set it up</a></p>
       </div>
-      <a class="btn btn-primary btn-sm" href="<%= reauthHref %>">Connect your Kick channel</a>
+      <a class="btn btn-primary btn-sm" href="<%= reauthHref %>"><%= user ? 'Connect your Kick channel' : 'Sign in with Kick' %></a>
     </div>
   <% } else { %>
     <div class="cf-notice is-ok">

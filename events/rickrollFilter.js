@@ -1,23 +1,16 @@
 /**
- * Rickroll Filter
+ * Rickroll filter
  *
- * Auto-deletes Rick Astley "Never Gonna Give You Up" links (rickrolls) in
- * specific guilds. Scoped to Team member37 only. Matches ONLY the known NGGYU
- * YouTube video IDs across every URL form (watch?v=, youtu.be/, /embed/,
- * /shorts/, /v/, /live/) — so no other link is ever affected.
- *
- * Loaded per-client by loadEvents() (index.js), which bot-manager also runs for
- * every custom bot — so this runs on the Team member37 custom bot that actually
- * serves the guild.
+ * Deletes links to Rick Astley's "Never Gonna Give You Up" in servers that switched "Remove rickrolls" on (the Link filter
+ * page, link_policy_config.rickroll_enabled; it works with the link filter itself on or off). Matches only the known video ids
+ * across every form of a YouTube link (watch?v=, youtu.be/, /embed/, /shorts/, /v/, /live/), so no other link is affected.
+ * The settings are only read when a message has one of those videos.
  */
 import logger from '../utils/logger.js';
 import { displayNameFor } from '../utils/display-name.js';
-import { isIgnoredChannel } from '../core/protection-exempt.js';
-
-// Guilds where the rickroll filter is active.
-const RICKROLL_GUILDS = new Set([
-  '1000000000055205509', // Team member37
-]);
+import { effectiveContent } from '../utils/message-effective-content.js';
+import { removesRickrolls } from '../core/link-filter.js';
+import { isIgnoredChannel, protectionHold } from '../core/protection-exempt.js';
 
 // Known Rick Astley "Never Gonna Give You Up" / rickroll YouTube video IDs.
 // Add IDs here to catch additional reuploads.
@@ -37,6 +30,7 @@ const YT_ID_PATTERNS = [
 ];
 
 function findRickrollId(content) {
+  if (!content || !/youtu/i.test(content)) return null; // fast path: no regex on normal messages
   for (const re of YT_ID_PATTERNS) {
     re.lastIndex = 0;
     let m;
@@ -49,26 +43,31 @@ function findRickrollId(content) {
 
 export default {
   name: 'messageCreate',
-  async execute(message) {
-    if (message.author?.bot || !message.guild || message.system) return;
-    if (!RICKROLL_GUILDS.has(message.guild.id)) return;
+  /**
+   * New messages; events/messageUpdate.js calls it for edited ones.
+   * @param {{ before?: string }} [opts]  before: an edited message's text before the edit; a link that was there already stays
+   * @returns {Promise<boolean>} true when the message was removed
+   */
+  async execute(message, { before = '' } = {}) {
+    if (message.author?.bot || !message.guild || message.system) return false;
 
-    const content = message.content;
-    if (!content || !/youtu/i.test(content)) return; // fast path — skip regex on normal messages
-
-    const id = findRickrollId(content);
-    if (!id) return;
+    const id = findRickrollId(effectiveContent(message));
+    if (!id || findRickrollId(before) || !await removesRickrolls(message.guild.id)) return false;
     // Channels and categories on the protection ignore list (core/protection-exempt.js).
-    if (await isIgnoredChannel(message.channel)) return;
+    if (await isIgnoredChannel(message.channel)) return false;
+    // Unified allowlist / global pause (core/protection-exempt.js logs the skip).
+    if (await protectionHold(message.member ?? { guild: message.guild, id: message.author.id, user: message.author }, 'delete', 'Rickroll filter')) return false;
 
     try {
       await message.delete();
-      logger.info(`[RickrollFilter] Deleted rickroll (${id}) from ${message.author.tag} in guild ${message.guild.id} #${message.channel.id}`);
-      const who = displayNameFor(message.member || message.author, message.guild);
-      const notice = await message.channel.send(`🚫 Nice try, ${who} — no rickrolls here.`).catch(() => null);
-      if (notice) setTimeout(() => notice.delete().catch(() => {}), 6000);
     } catch (err) {
       logger.warn(`[RickrollFilter] Failed to delete rickroll in guild ${message.guild.id}: ${err.message}`);
+      return false;
     }
+    logger.info(`[RickrollFilter] Deleted rickroll (${id}) from ${message.author.tag} in guild ${message.guild.id} #${message.channel.id}`);
+    const who = displayNameFor(message.member || message.author, message.guild);
+    const notice = await message.channel.send({ content: `🚫 Nice try, ${who} — no rickrolls here.`, allowedMentions: { parse: [] } }).catch(() => null);
+    if (notice) setTimeout(() => notice.delete().catch(() => {}), 6000).unref?.();
+    return true;
   },
 };

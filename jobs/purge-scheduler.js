@@ -1,6 +1,7 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 let scheduledTask = null;
 let client = null;
@@ -43,14 +44,14 @@ export function guildLocalTime(tz, now = new Date()) {
 /**
  * Execute a channel purge — bulk delete messages
  */
-async function executePurge(guildId, channelId) {
+export async function executePurge(guildId, channelId) {
     const botClient = global.botManager
         ? (global.botManager.getClientForGuild(guildId) || global.botManager.getDefaultClient())
         : client;
 
     if (!botClient) return 0;
 
-    const channel = await botClient.channels.fetch(channelId).catch(() => null);
+    const channel = await channelIn(botClient, guildId, channelId);
     if (!channel || !channel.isTextBased()) return 0;
 
     let totalDeleted = 0;
@@ -100,10 +101,34 @@ async function executePurge(guildId, channelId) {
     return totalDeleted;
 }
 
+const LOOK_BACK_MIN = 15;
+let checkedUntil = null;   // the last minute a check answered for
+
+/**
+ * The minutes this check answers for: its own, and those before it that got none, because a purge took longer than a
+ * minute, the process was busy, or the bot was restarted (then the last 15). A purge at 04:00 is not lost with them.
+ */
+export function minutesToCheck(at, until) {
+    const count = Math.min(LOOK_BACK_MIN, until ? Math.max(1, Math.round((at - until) / 60_000)) : LOOK_BACK_MIN);
+    return Array.from({ length: count }, (_, i) => new Date(at.getTime() - (count - 1 - i) * 60_000));
+}
+
+/** Has this daily purge's time come in one of these minutes, and not been used yet? */
+export function dailyPurgeDue(config, minutes) {
+    const time = minutes.find((m) => guildLocalTime(config.timezone, m) === config.purge_time);
+    if (!time) return false;
+    // Once a day. The day summer time begins has 23 hours, the day it ends has some minutes twice. One that was only made after that minute waits for tomorrow.
+    if (config.last_purge_at) return time - new Date(config.last_purge_at) >= 20 * 3600000;
+    return !config.created_at || time.getTime() + 60_000 > new Date(config.created_at).getTime();
+}
+
 /**
  * Main purge check — runs every minute
  */
-async function checkPurges() {
+async function checkPurges(at = new Date()) {
+    // A bot that is not online yet cannot delete anything: the first check after that looks back.
+    if (global.botManager?.isStarting?.()) return;
+    const minutes = minutesToCheck(at, checkedUntil);
     try {
         // Fetch purge configs and resolve timezone separately to avoid collation issues
         const [rawConfigs] = await pool.execute('SELECT * FROM scheduled_purges WHERE enabled = 1');
@@ -120,6 +145,7 @@ async function checkPurges() {
             } catch {}
             configs.push({ ...cfg, timezone });
         }
+        checkedUntil = at;
 
         if (!configs.length) return;
 
@@ -136,17 +162,8 @@ async function checkPurges() {
                         shouldPurge = elapsed >= config.interval_hours * 3600000;
                     }
                 } else {
-                    // Time-of-day mode: check if current local time matches purge_time
-                    const localTime = guildLocalTime(config.timezone);
-                    if (localTime === config.purge_time) {
-                        // Prevent double-fire: must be >23 hours since last purge
-                        if (!config.last_purge_at) {
-                            shouldPurge = true;
-                        } else {
-                            const elapsed = Date.now() - new Date(config.last_purge_at).getTime();
-                            shouldPurge = elapsed >= 23 * 3600000;
-                        }
-                    }
+                    // Time-of-day mode: has the server's local time reached purge_time?
+                    shouldPurge = dailyPurgeDue(config, minutes);
                 }
 
                 if (shouldPurge) {
@@ -183,7 +200,7 @@ export function startPurgeScheduler(botClient) {
         return;
     }
 
-    scheduledTask = cron.schedule('* * * * *', checkPurges);
+    scheduledTask = cron.schedule('* * * * *', checkPurges, { name: 'scheduled-purges' });
     scheduledTask.start();
     logger.info('[PurgeScheduler] Started (checks every minute)');
 }

@@ -1,0 +1,100 @@
+/* /player/:guildId (views/music-player.ejs) and the list of players on the start page (partials/_music-players.ejs). Site tokens only. */
+.mp-page .mp-two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 var(--cf-6); align-items: start; }
+.mp-page .mp-two > div > .cf-section:first-child { margin-top: 0; }
+@media (max-width: 60rem) {
+    .mp-page .mp-two { grid-template-columns: minmax(0, 1fr); }
+    .mp-side { margin-top: var(--cf-8); }
+}
+
+/* now playing */
+.mp-now { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--cf-4) var(--cf-5); align-items: center; padding: var(--cf-5); }
+.mp-cover { width: 112px; height: 112px; border-radius: var(--cf-radius); object-fit: cover; background: var(--cf-surface-3); }
+.mp-cover[hidden] + .mp-now-text { grid-column: 1 / -1; }
+.mp-now-text { min-width: 0; }
+.mp-now-name { margin: 0; font-size: var(--cf-text-lg); font-weight: 600; line-height: 1.3; color: var(--cf-text); overflow-wrap: anywhere; }
+.mp-now-name a, .mp-name a { color: inherit; text-decoration: none; }
+.mp-now-name a:hover, .mp-name a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.mp-now-by { margin: 2px 0 var(--cf-3); font-size: var(--cf-text-sm); color: var(--cf-text-2); overflow-wrap: anywhere; }
+.mp-line { height: 6px; border-radius: 3px; background: var(--cf-surface-3); overflow: hidden; }
+.mp-line-fill { height: 100%; width: 0; border-radius: inherit; background: var(--cf-accent); }
+.mp-time { margin: 6px 0 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
+
+.mp-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cf-3) var(--cf-5); padding: var(--cf-4) var(--cf-5); }
+.mp-buttons { display: flex; flex-wrap: wrap; gap: var(--cf-2); }
+.mp-field { display: grid; gap: 4px; min-width: 9rem; }
+.mp-field > label { font-size: var(--cf-text-xs); font-weight: 500; color: var(--cf-text-2); }
+.mp-volume { flex: 1 1 8.5rem; }
+.mp-volume .cf-range { min-height: 34px; }
+.mp-why { margin: 0; padding: var(--cf-3) var(--cf-5); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+/* What was done, or why not: in view wherever on the page the button was. */
+.mp-page > .cf-status-line { display: flex; min-height: 2.4rem; margin: calc(-1 * var(--cf-4)) 0 var(--cf-2); padding: var(--cf-2) var(--cf-4); border: 1px solid transparent; border-radius: var(--cf-radius); font-size: var(--cf-text-sm); color: var(--cf-text); }
+.mp-page > .cf-status-line:not(:empty) { position: sticky; top: calc(var(--cf-header-h, 56px) + var(--cf-2)); z-index: 5; background: var(--cf-surface-2); border-color: var(--cf-border-strong); cursor: pointer; }
+.mp-page > .cf-status-line.is-bad { color: var(--cf-danger-ink, var(--cf-danger)); }
+
+/* lyrics: the line that is sung stands out, in the middle of the box */
+.mp-lyrics { position: relative; max-height: 20rem; overflow-y: auto; padding: var(--cf-5); scroll-behavior: smooth; overscroll-behavior: contain; }
+.mp-lyrics:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: -2px; }
+.mp-lyrics p { margin: 0; overflow-wrap: anywhere; }
+.mp-verse { padding: 3px 0; font-size: var(--cf-text-lg); line-height: 1.45; color: var(--cf-text-3); }
+.mp-verse.is-now { color: var(--cf-text); font-weight: 600; }
+.mp-still { white-space: pre-line; font-size: var(--cf-text-md); line-height: 1.6; color: var(--cf-text); }
+.mp-note { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+.mp-lyrics p + .mp-note { margin-top: var(--cf-4); }
+@media (prefers-reduced-motion: reduce) { .mp-lyrics { scroll-behavior: auto; } }
+
+/* songs: the queue, results, a playlist, played before */
+.mp-songs { list-style: none; margin: 0; padding: 0; }
+.mp-song { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--cf-2) var(--cf-3); padding: 10px var(--cf-5); }
+.mp-song + .mp-song { border-top: 1px solid var(--cf-border); }
+.mp-song[draggable="true"] { cursor: grab; }
+.mp-song.is-dragged { opacity: 0.45; }
+.mp-song.is-target { box-shadow: inset 0 2px 0 var(--cf-accent); }
+.mp-song.is-target-end { box-shadow: inset 0 -2px 0 var(--cf-accent); }
+.mp-lead { min-width: 2ch; font-size: var(--cf-text-xs); color: var(--cf-text-3); text-align: right; font-variant-numeric: tabular-nums; }
+.mp-name { min-width: 0; font-size: var(--cf-text-sm); font-weight: 500; line-height: 1.35; color: var(--cf-text); overflow-wrap: anywhere; }
+.mp-name small { display: block; font-size: var(--cf-text-xs); font-weight: 400; color: var(--cf-text-3); }
+.mp-long { font-size: var(--cf-text-xs); color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
+.mp-acts { display: flex; gap: 6px; }
+.mp-acts .btn { min-width: 32px; justify-content: center; }
+.mp-side .mp-song { grid-template-columns: minmax(0, 1fr) auto; }
+.mp-side .mp-song .mp-lead, .mp-side .mp-song .mp-long { display: none; }
+.mp-main .mp-song .mp-in { display: none; }
+
+.mp-add { display: grid; gap: var(--cf-2); padding: var(--cf-4) var(--cf-5); }
+.mp-add .cf-row-desc { margin: 0; }
+.mp-add .cf-status-line:empty, #mp-save-error:empty { min-height: 0; margin: calc(-1 * var(--cf-2)) 0 0; }
+.mp-lists .cf-expand + .cf-expand { border-top: 1px solid var(--cf-border); }
+.mp-lists .cf-expand > summary > span:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.mp-count { flex: none; font-size: var(--cf-text-xs); font-weight: 400; color: var(--cf-text-3); }
+.mp-lists .cf-expand-body { display: grid; gap: var(--cf-3); }
+.mp-side .mp-lists .mp-song { padding-left: 0; padding-right: 0; }
+.mp-pick { display: grid; gap: var(--cf-2); }
+.mp-pick .btn { justify-content: space-between; white-space: normal; text-align: left; }
+
+@media (max-width: 640px) {
+    .mp-now { padding: var(--cf-4); gap: var(--cf-3) var(--cf-4); }
+    .mp-cover { width: 76px; height: 76px; }
+    .mp-controls, .mp-add, .mp-why, .mp-lyrics { padding-left: var(--cf-4); padding-right: var(--cf-4); }
+    .mp-controls > .mp-buttons, .mp-field { flex: 1 1 100%; }
+    .mp-buttons > .btn { flex: 1 1 auto; justify-content: center; }
+    .mp-field > select { min-height: 44px; }
+    .mp-main .mp-song { grid-template-columns: auto minmax(0, 1fr) auto; padding: 10px var(--cf-4); }
+    .mp-main .mp-song .mp-long { display: none; }
+    .mp-main .mp-song .mp-in { display: inline; }
+    .mp-main .mp-song--many .mp-acts { grid-column: 2 / -1; justify-content: flex-end; }
+    .mp-song .mp-acts .btn { min-width: 44px; }
+    .mp-side .mp-song { padding: 10px var(--cf-4); }
+}
+
+/* the web players a person can open, on the page a sign-in ends on (partials/_music-players.ejs) */
+.mp-players { margin: var(--cf-8) 0; }
+.mp-players > h2 { margin: 0; font-size: var(--cf-text-lg); font-weight: 600; color: var(--cf-text); }
+.mp-players > p { margin: 2px 0 var(--cf-3); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+.mp-players > ul { display: flex; flex-wrap: wrap; gap: var(--cf-2); list-style: none; margin: 0; padding: 0; }
+.mp-players a { display: inline-flex; align-items: center; gap: var(--cf-2); min-height: 44px; padding: 6px var(--cf-4); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); font-size: var(--cf-text-sm); font-weight: 500; text-decoration: none; overflow-wrap: anywhere; }
+.mp-players a:hover { background: var(--cf-surface-2); }
+.mp-players a:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+.mp-players img { width: 28px; height: 28px; border-radius: 8px; }
+/* Pause and Resume take the width of the longer word, so the buttons beside it stay where they are. */
+.btn[data-longer] { display: inline-grid; gap: 0; justify-items: center; align-content: center; }
+.btn[data-longer]::after { content: attr(data-longer); content: attr(data-longer) / ""; height: 0; overflow: hidden; visibility: hidden; }

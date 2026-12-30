@@ -1,7 +1,7 @@
 <%#
   GET /stream/bot/automations/new and /stream/bot/automations/:id. Locals: automation (store row or null),
   editorData { automation, catalog, automations [{ id, name }], guilds [{ id, name }], guildChannels { guildId: [{ id, name }] },
-  linkedPlatforms[], atLimit, max }. The form is built by /js/stream-bot.js (editor) from #sb-data; saving goes to
+  linkedPlatforms[], atLimit, max, hookHidden (an editor: the address of a webhook trigger is not shown) }. The form is built by /js/stream-bot.js (editor) from #sb-data; saving goes to
   POST /stream/bot/api/automations or PUT /stream/bot/api/automations/:id, Test to .../:id/test.
 %>
 <%- include('_head', { pageTitle: automation ? automation.name : 'New automation', active: 'automations', sbPage: 'editor' }) %>
@@ -88,12 +88,18 @@
 
 <section class="cf-section" id="sb-test" aria-labelledby="sb-test-title"<% if (!automation) { %> hidden<% } %>>
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-test-title">Test</h2>
-        <p class="cf-section-desc">Runs the saved automation once with a made-up event for its trigger, marked as a test. Save first to test your latest changes. Cooldowns and rate limits are shown but do not stop a test.</p></div></header>
+        <p class="cf-section-desc">Runs the saved automation once with a made-up event for its trigger, marked as a test. Save first to test your latest changes. Fill in a field below to try a certain case, such as a bigger amount. Cooldowns and rate limits are shown but do not stop a test.</p></div></header>
     <div class="cf-rows">
         <div class="cf-row cf-row--switch">
             <div class="cf-row-text"><label class="cf-row-label" for="sb-dry">Dry run</label><p class="cf-row-desc" id="sb-dry-desc">Show what each action would do without sending anything.</p></div>
             <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sb-dry" aria-describedby="sb-dry-desc" checked></div>
         </div>
+        <% [['amount', 'Amount', 'number'], ['message', 'Message', 'text'], ['reward', 'Reward', 'text'], ['role', 'The viewer is', 'select']].forEach(([key, label, kind]) => { %>
+        <div class="cf-row" id="sb-test-<%= key %>-row" hidden>
+            <div class="cf-row-text"><label class="cf-row-label" for="sb-test-<%= key %>"><%= label %></label><p class="cf-row-desc" id="sb-test-<%= key %>-desc"></p></div>
+            <div class="cf-row-control"><% if (kind === 'select') { %><select id="sb-test-<%= key %>" aria-describedby="sb-test-<%= key %>-desc"></select><% } else { %><input type="<%= kind %>" id="sb-test-<%= key %>" aria-describedby="sb-test-<%= key %>-desc" autocomplete="off"<%- kind === 'number' ? ' step="any" inputmode="decimal"' : ' maxlength="' + (key === 'reward' ? 100 : 500) + '"' %>><% } %></div>
+        </div>
+        <% }) %>
         <div class="cf-section-foot">
             <span class="cf-status-line" id="sb-test-status" role="status" aria-live="polite"></span>
             <button type="button" class="btn btn-secondary btn-sm" id="sb-test-run">Test</button>

@@ -6,7 +6,6 @@
 <%- include('_head', { pageTitle: 'Overlays', active: 'overlays', sbPage: 'overlays' }) %>
 <link rel="stylesheet" href="/css/stream-bot-overlays.css">
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 %>
 <div class="cf-page-head">
@@ -25,7 +24,7 @@
 
 <section class="cf-section" aria-labelledby="sbo-list-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-list-title">Your overlays</h2>
-        <p class="cf-section-desc"><%= overlays.length %> of <%= form.limits.overlays %>. Open one to change how it looks, preview it and send test alerts.</p></div></header>
+        <p class="cf-section-desc">Open one to change how it looks, preview it and send a test. Copy makes the same one again with its own address.</p></div></header>
     <div class="cf-rows">
         <% if (!overlays.length) { %>
         <div class="cf-state cf-state--compact"><p class="cf-state-title">No overlays yet.</p><p class="cf-state-desc">Add an alert box below to start.</p></div>
@@ -38,11 +37,12 @@
                     <p class="cf-list-meta">
                         <span><%= o.typeLabel %></span>
                         <span><%= o.summary %></span>
-                        <span><%= o.online ? 'Open in OBS now' : (o.lastSeenAt ? 'Last open ' + _when(o.lastSeenAt) : 'Not opened yet') %></span>
+                        <span><% if (o.online) { %>Open in OBS now<% } else if (o.lastSeenAt) { %>Last open <%- cfTime(o.lastSeenAt) %><% } else { %>Not opened yet<% } %></span>
                     </p>
                 </div>
                 <div class="cf-list-actions">
                     <a class="btn btn-secondary btn-sm" href="/stream/bot/overlays/<%= o.id %>">Edit</a>
+                    <button type="button" class="btn btn-secondary btn-sm" data-copy-overlay="<%= o.id %>" aria-label="Copy: <%= o.name %>">Copy</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-delete-overlay="<%= o.id %>" data-name="<%= o.name %>">Delete</button>
                 </div>
             </div>
@@ -54,7 +54,7 @@
 
 <section class="cf-section" aria-labelledby="sbo-add-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-add-title">Add an overlay</h2>
-        <p class="cf-section-desc">You can have several of each kind, for example a second alert box for another scene.</p></div></header>
+        <p class="cf-section-desc">You can have several of each kind. For a second alert box in another scene, use Copy above to keep its settings.</p></div></header>
     <form id="sbo-add-form" class="cf-rows" novalidate>
         <fieldset class="cf-row cf-row--stack">
             <div class="cf-row-text"><legend class="cf-row-label">Kind</legend></div>
@@ -88,7 +88,7 @@
 
 <section class="cf-section" aria-labelledby="sbo-media-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-media-title">Images and videos</h2>
-        <p class="cf-section-desc">For alerts and the Show an image or video action. <%= media.length %> of <%= mediaLimits.count %>, <%= _size(usedBytes || 0) %> of <%= Math.round(mediaLimits.totalBytes / 1048576) %> MB used. Sounds come from the <a href="/stream/bot/sounds">Sounds</a> tab.</p></div>
+        <p class="cf-section-desc">For alerts and the Show an image or video action. <%= media.length %> file<%= media.length === 1 ? '' : 's' %>, <%= _size(usedBytes || 0) %> of <%= Math.round(mediaLimits.totalBytes / 1048576) %> MB used. Sounds come from the <a href="/stream/bot/sounds">Sounds</a> tab.</p></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sbo-media-status" role="status" aria-live="polite"></span></div></header>
     <div class="cf-rows">
         <% if (!media.length) { %>

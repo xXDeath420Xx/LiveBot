@@ -7,14 +7,14 @@ import { teamChannelMap, isTeamChannel } from '../utils/team-channel-guard.js';
 import { customBotNameForGuild } from '../utils/custom-bot-check.js';
 
 const rows = [
-    { guild_id: '1000000000055205509', announcement_channel_id: '1000000000045824148', members_announcement_channel_id: null, subscribers_announcement_channel_id: null },
+    { guild_id: '1000000000000200160', announcement_channel_id: '1485258135307288701', members_announcement_channel_id: null, subscribers_announcement_channel_id: null },
     { guild_id: 'g2', announcement_channel_id: 'c1', members_announcement_channel_id: 'c2', subscribers_announcement_channel_id: 'c3' },
 ];
 
 test('a server default channel that is its team channel is refused', () => {
     const map = teamChannelMap(rows);
-    assert.equal(isTeamChannel(map, '1000000000055205509', '1000000000045824148'), true);
-    assert.equal(isTeamChannel(map, 1000000000055205509n.toString(), '1000000000045824148'), true);
+    assert.equal(isTeamChannel(map, '1000000000000200160', '1485258135307288701'), true);
+    assert.equal(isTeamChannel(map, 1000000000000200160n.toString(), '1485258135307288701'), true);
 });
 
 test('members and subscribers team channels count too', () => {
@@ -24,7 +24,7 @@ test('members and subscribers team channels count too', () => {
 
 test('other channels, other servers and missing values are allowed', () => {
     const map = teamChannelMap(rows);
-    assert.equal(isTeamChannel(map, '1000000000055205509', '999'), false);
+    assert.equal(isTeamChannel(map, '1000000000000200160', '999'), false);
     assert.equal(isTeamChannel(map, 'g3', 'c1'), false, 'c1 belongs to g2, not g3');
     assert.equal(isTeamChannel(map, 'g2', null), false);
     assert.equal(isTeamChannel(map, null, 'c1'), false);
@@ -45,7 +45,7 @@ test('both cross-pollinate paths check the team channel before subscribing', () 
 
 test('customBotNameForGuild names the serving bot, null when none or on error', async () => {
     const db = (rowsOut) => ({ execute: async (sql, params) => { assert.match(sql, /guild_bot_mapping/); assert.deepEqual(params, ['g1']); return [rowsOut]; } });
-    assert.equal(await customBotNameForGuild('g1', { db: db([{ bot_name: 'The member46' }]) }), 'The member46');
+    assert.equal(await customBotNameForGuild('g1', { db: db([{ bot_name: 'The Otisator' }]) }), 'The Otisator');
     assert.equal(await customBotNameForGuild('g1', { db: db([]) }), null);
     assert.equal(await customBotNameForGuild('g1', { db: { execute: async () => { throw new Error('down'); } } }), null);
     assert.equal(await customBotNameForGuild(null, { db: db([]) }), null);

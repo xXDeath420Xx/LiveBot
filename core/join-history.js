@@ -12,6 +12,7 @@ import { MessageType } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { newJoins, countFrom, TOLERANCE_MS } from '../utils/join-history-logic.js';
+import { jobBoard } from './job-progress.js';
 
 /** Note an arrival. Idempotent: two bots in one server, or a replayed event, write one row. */
 export async function recordJoin(member) {
@@ -58,11 +59,11 @@ export async function joinHistory(guildId, userId, limit = 25) {
     return { joins: rows, total: Number(total.n) || 0 };
 }
 
-const backfilling = new Set();
+const counts = jobBoard('join-history');
 
-/** Is a backfill running for this server right now (dashboard shows "counting…")? */
-export function isBackfilling(guildId) {
-    return backfilling.has(guildId);
+/** Is a backfill running for this server right now, in whichever process (dashboard shows "counting…")? */
+export async function isBackfilling(guildId) {
+    return !!(await counts.status(guildId))?.running;
 }
 
 /**
@@ -76,8 +77,8 @@ export function isBackfilling(guildId) {
  */
 export async function backfillGuild(guild, { maxPages = 2000 } = {}) {
     const guildId = guild.id;
-    if (backfilling.has(guildId)) return { alreadyRunning: true };
-    backfilling.add(guildId);
+    const job = await counts.start(guildId);
+    if (!job) return { alreadyRunning: true };
     try {
         const found = new Map(); // userId -> [{ at, source }]
         const add = (userId, at, source) => {
@@ -148,7 +149,7 @@ export async function backfillGuild(guild, { maxPages = 2000 } = {}) {
             + `audit ${audit.length}, invites ${invites.length})${problem ? ` — ${problem}` : ''}`);
         return summary;
     } finally {
-        backfilling.delete(guildId);
+        await counts.finish(guildId, job);
     }
 }
 

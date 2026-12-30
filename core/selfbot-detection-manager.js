@@ -6,7 +6,10 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionF
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { themeColor } from './guild-theme.js';
 import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
+import { alertChannel } from './protection-alert.js';
 import { whyCannot, reportManualAction } from './manual-action.js';
+import { actorIn, refuseAction } from './staff-rights.js';
+import { whyNotRemove } from './alert-removal.js';
 
 /**
  * Timeout length for the 'mute' action when selfbot_detection_config.mute_duration_minutes is
@@ -418,9 +421,7 @@ class SelfbotDetectionManager {
      * Send alert with action buttons
      */
     async sendAlert(guild, config, user, detections, confidence, detectionId, results) {
-        if (!config.alert_channel_id) return;
-
-        const channel = await guild.channels.fetch(config.alert_channel_id).catch(() => null);
+        const channel = await alertChannel(guild, config.alert_channel_id);
         if (!channel) return;
 
         const detectionDescriptions = {
@@ -511,12 +512,10 @@ class SelfbotDetectionManager {
      * Handle button interactions
      */
     async handleButtonInteraction(interaction) {
-        const parts = interaction.customId.split('_');
-        const action = parts[1];
-        const userId = parts[2];
-        const detectionId = parts[3];
+        const [, action, userId, detectionId] = interaction.customId.split('_');
 
-        // Check permissions
+        // Kick and Ban need the right to kick or ban; the rest is fine with Timeout Members.
+        if (action === 'kick' || action === 'ban') return this.removeFromAlert(interaction, action, userId, detectionId);
         if (!interaction.member.permissions.has('ModerateMembers')) {
             return interaction.reply({
                 content: 'You need the Moderate Members permission to use these controls.',
@@ -525,14 +524,6 @@ class SelfbotDetectionManager {
         }
 
         switch (action) {
-            case 'kick':
-                await this.handleKickAction(interaction, userId, detectionId);
-                break;
-
-            case 'ban':
-                await this.handleBanAction(interaction, userId, detectionId);
-                break;
-
             case 'false':
                 await this.handleFalsePositive(interaction, userId, detectionId);
                 break;
@@ -544,80 +535,65 @@ class SelfbotDetectionManager {
     }
 
     /**
-     * Handle kick action from button
+     * One decision per alert: { undo } for the press that gets it, { said } for everybody else. Two moderators can press within the
+     * same second, and a card can be older than what was decided on it. The decision stands behind what the detection did by itself.
      */
-    async handleKickAction(interaction, userId, detectionId) {
-        await interaction.deferReply({ ephemeral: true });
+    async claimAlert(guildId, userId, detectionId, decision) {
+        const which = 'WHERE id = ? AND guild_id = ? AND user_id = ?';
+        const ids = [/^\d+$/.test(detectionId ?? '') ? detectionId : 0, guildId, userId];
+        const [[row]] = await pool.execute(`SELECT action_taken FROM selfbot_detections ${which}`, ids);
+        if (!row) return { said: 'This alert is no longer valid.' };
+        const before = row.action_taken ?? 'alert';
+        const after = `${before}, then ${decision}`.slice(0, 50);
+        const swap = async (from, to) => (await pool.execute(`UPDATE selfbot_detections SET action_taken = ? ${which} AND COALESCE(action_taken, 'alert') = ?`, [to, ...ids, from]))[0].affectedRows === 1;
+        if (before.includes(', then ') || !(await swap(before, after))) return { said: 'Already done: this alert has been decided.' };
+        return { undo: () => swap(after, before) };
+    }
 
-        try {
-            const member = await interaction.guild.members.fetch(userId).catch(() => null);
-            if (!member) {
-                return interaction.editReply('User not found in this server.');
-            }
-
-            if (!member.kickable) {
-                return interaction.editReply('Unable to kick this user.');
-            }
-
-            await member.kick(`Self-bot detection escalation by ${interaction.user.tag}`);
-
-            // Update embed
-            const message = interaction.message;
-            const embed = EmbedBuilder.from(message.embeds[0])
-                .setColor(themeColor(interaction.guildId, 'danger'))
-                .addFields({ name: 'Escalated', value: `Kicked by ${interaction.user.tag}` });
-
-            await message.edit({ embeds: [embed], components: [] });
-            await interaction.editReply(`Successfully kicked <@${userId}>.`);
-
-        } catch (error) {
-            logger.error('[SelfbotDetection] Error kicking user', { error: error.message });
-            await interaction.editReply('Failed to kick user.');
-        }
+    /** What was decided, on the card; its buttons go. */
+    async closeCard(interaction, field, change = (embed) => embed) {
+        const { message } = interaction;
+        const embed = change(EmbedBuilder.from(message.embeds[0] ?? {})).addFields(field);
+        await message.edit({ embeds: [embed], components: [] }).catch(err => logger.warn('[SelfbotDetection] Could not update an alert', { error: err.message }));
     }
 
     /**
-     * Handle ban action from button
+     * Kick or Ban under an alert: only what the person who presses could do in Discord too, and nobody the server has marked
+     * (core/alert-removal.js).
      */
-    async handleBanAction(interaction, userId, detectionId) {
+    async removeFromAlert(interaction, action, userId, detectionId) {
         await interaction.deferReply({ ephemeral: true });
+        const { guild, user } = interaction;
+        const done = action === 'ban' ? 'banned' : 'kicked';
 
+        const actor = await actorIn(guild, user.id, { member: interaction.member, permissions: interaction.memberPermissions });
+        const refused = refuseAction(actor, action);
+        if (refused) return interaction.editReply(refused);
+        const member = await guild.members.fetch(userId).catch(() => null);
+        if (!member && action === 'kick') return interaction.editReply('They are not in this server any more.');
+        const why = await whyNotRemove(actor, action, member ?? { id: userId, guild });
+        if (why) return interaction.editReply(why.text);
+
+        const claim = await this.claimAlert(guild.id, userId, detectionId, `${done} by staff`);
+        if (claim.said) return interaction.editReply(claim.said);
+        const reason = `Self-bot detection escalation by ${user.tag}`;
         try {
-            if (isProtectedFromBanCommands(userId)) {
-                return interaction.editReply('This user is the bot owner / developer and cannot be banned through this bot.');
-            }
-
-            const member = await interaction.guild.members.fetch(userId).catch(() => null);
-            if (!member) {
-                // User may have left, try to ban by ID
-                await interaction.guild.bans.create(userId, {
-                    reason: `Self-bot detection escalation by ${interaction.user.tag}`,
-                    deleteMessageSeconds: BAN_DELETE_SECONDS
-                });
+            if (action === 'kick') {
+                await member.kick(reason);
             } else {
-                if (!member.bannable) {
-                    return interaction.editReply('Unable to ban this user.');
-                }
-                await member.ban({
-                    reason: `Self-bot detection escalation by ${interaction.user.tag}`,
-                    deleteMessageSeconds: BAN_DELETE_SECONDS
-                });
+                // By id, so that somebody who has left cannot come back either.
+                await guild.bans.create(userId, { reason, deleteMessageSeconds: BAN_DELETE_SECONDS });
+                purgeAfterBanInBackground(guild, userId);   // H-879: the rest of the last 14 days
             }
-            purgeAfterBanInBackground(interaction.guild, userId);   // H-879: the rest of the last 14 days
-
-            // Update embed
-            const message = interaction.message;
-            const embed = EmbedBuilder.from(message.embeds[0])
-                .setColor(0x8b0000)
-                .addFields({ name: 'Escalated', value: `Banned by ${interaction.user.tag}` });
-
-            await message.edit({ embeds: [embed], components: [] });
-            await interaction.editReply(`Successfully banned <@${userId}>.`);
-
         } catch (error) {
-            logger.error('[SelfbotDetection] Error banning user', { error: error.message });
-            await interaction.editReply('Failed to ban user.');
+            await claim.undo();
+            logger.error(`[SelfbotDetection] Could not ${action} from an alert`, { error: error.message, guildId: guild.id });
+            return interaction.editReply(`Discord refused to ${action} them: ${error.message}`);
         }
+
+        await this.closeCard(interaction, { name: 'Escalated', value: `${action === 'ban' ? 'Banned' : 'Kicked'} by ${user.tag}` },
+            (embed) => embed.setColor(action === 'ban' ? 0x8b0000 : themeColor(guild.id, 'danger')));
+        await interaction.editReply(`Successfully ${done} <@${userId}>.`);
     }
 
     /**
@@ -625,32 +601,27 @@ class SelfbotDetectionManager {
      */
     async handleFalsePositive(interaction, userId, detectionId) {
         await interaction.deferReply({ ephemeral: true });
+        const { guild, user } = interaction;
+        const claim = await this.claimAlert(guild.id, userId, detectionId, 'marked as a mistake');
+        if (claim.said) return interaction.editReply(claim.said);
 
         try {
             // Remove timeout if present
-            const member = await interaction.guild.members.fetch(userId).catch(() => null);
+            const member = await guild.members.fetch(userId).catch(() => null);
             if (member?.communicationDisabledUntil) {
-                await member.timeout(null, `False positive - cleared by ${interaction.user.tag}`);
+                await member.timeout(null, `False positive - cleared by ${user.tag}`);
             }
-
-            // Clear behavior tracking
-            const key = `${interaction.guild.id}_${userId}`;
-            this.userBehavior.delete(key);
-
-            // Update embed
-            const message = interaction.message;
-            const embed = EmbedBuilder.from(message.embeds[0])
-                .setColor(0xffff00)
-                .setTitle('⚠️ SELF-BOT DETECTION - FALSE POSITIVE')
-                .addFields({ name: 'Resolution', value: `Marked as false positive by ${interaction.user.tag}` });
-
-            await message.edit({ embeds: [embed], components: [] });
-            await interaction.editReply('Marked as false positive. User unmuted and tracking cleared.');
-
         } catch (error) {
+            await claim.undo();
             logger.error('[SelfbotDetection] Error handling false positive', { error: error.message });
-            await interaction.editReply('Error processing false positive.');
+            return interaction.editReply(`Discord refused to lift the timeout: ${error.message}`);
         }
+
+        // Clear behavior tracking
+        this.userBehavior.delete(`${guild.id}_${userId}`);
+        await this.closeCard(interaction, { name: 'Resolution', value: `Marked as false positive by ${user.tag}` },
+            (embed) => embed.setColor(0xffff00).setTitle('⚠️ SELF-BOT DETECTION - FALSE POSITIVE'));
+        await interaction.editReply('Marked as false positive. User unmuted and tracking cleared.');
     }
 
     /**

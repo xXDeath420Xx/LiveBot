@@ -18,12 +18,12 @@ import { streamBotPages } from '../scripts/site-shots/stream-bot-demo.mjs';
 
 /*
  * H-787: Stream bot > Connections shows the Kick CHANNEL BOT sign-in (tokes_platform_connections via
- * /tokes-bot/auth/kick), which the stream bot's Kick actions use, separately from the identity-only "Sign in with
- * Kick" that links the channel; and the actions fail in the same plain words with the sign-in link.
+ * /tokes-bot/auth/kick), which the stream bot's Kick actions use; and the actions fail in the same plain words with
+ * the sign-in link. Linking the channel with it: tests/kick-sign-in.test.js.
  *
  *   scopes    one list: /tokes-bot/auth/kick asks for exactly KICK_CHANNEL_BOT_SCOPES; every scope has plain words
  *   status    not signed in, needs re-linking, missing permissions ("Change title and category: needs permission"),
- *             Kick Defender off, all good
+ *             all good; canTalk: the bot can post in the channel's chat
  *   returnTo  /stream/bot/connections is allowed back; anything off-site or elsewhere falls back to /kick
  *   actions   title/category/delete (kick-api.js), chat and timers (sendChannelMessage) refuse with the same words
  *   page      the row and its button render in Dark, Light and Sand; the run page links the sign-in
@@ -38,7 +38,7 @@ test.after(async () => { await pool.end().catch(() => {}); });
 
 test('scopes: the sign-in route asks for exactly the shared list, and each scope has plain words', () => {
     const src = read('dashboard/routes/auth-tokes-bot.js');
-    assert.match(src, /import \{ KICK_CHANNEL_BOT_SCOPES \} from '\.\.\/\.\.\/core\/stream-bot\/kick-scopes\.js'/);
+    assert.match(src, /import \{ KICK_CHANNEL_BOT_SCOPES, .*\} from '\.\.\/\.\.\/core\/stream-bot\/kick-scopes\.js'/);
     assert.match(src, /const KICK_SCOPES = KICK_CHANNEL_BOT_SCOPES\.join\(' '\);/);
     assert.equal((src.match(/const KICK_SCOPES\b/g) || []).length, 1, 'one definition');
     assert.ok(KICK_CHANNEL_BOT_SCOPES.includes('channel:write'), 'title and category');
@@ -48,25 +48,26 @@ test('scopes: the sign-in route asks for exactly the shared list, and each scope
     assert.equal(missingKickScopes('').length, KICK_CHANNEL_BOT_SCOPES.length);
 });
 
-test('status: none, relink, unknown, missing, ok, and Kick Defender off', () => {
+test('status: none, relink, unknown, missing, ok, and whether the bot can talk', () => {
     const none = kickBotStatus(null);
     assert.deepEqual([none.state, none.actionLabel, none.signInHref], ['none', 'Sign in to Kick', '/tokes-bot/auth/kick?returnTo=/stream/bot/connections']);
     assert.equal(kickBotStatus({ hasToken: false, scopes: ALL }).state, 'none', 'a row with no token is not a sign-in');
 
-    const relink = kickBotStatus({ hasToken: true, needsRelink: true, defenderEnabled: true, scopes: ALL });
+    const relink = kickBotStatus({ hasToken: true, needsRelink: true, scopes: ALL });
     assert.deepEqual([relink.state, relink.tone, relink.actionLabel], ['relink', 'is-bad', 'Sign in to Kick']);
     assert.match(relink.label, /sign in again/);
 
-    const unknown = kickBotStatus({ hasToken: true, defenderEnabled: true, scopes: null });
+    const unknown = kickBotStatus({ hasToken: true, scopes: null });
     assert.deepEqual([unknown.state, unknown.missing.length, unknown.actionLabel], ['unknown', 0, 'Sign in to Kick']);
 
-    const missing = kickBotStatus({ hasToken: true, defenderEnabled: true, scopes: WITHOUT_WRITE });
+    const missing = kickBotStatus({ hasToken: true, scopes: WITHOUT_WRITE });
     assert.deepEqual([missing.state, missing.label, missing.actionLabel], ['missing', 'Signed in; 1 permission missing', 'Grant missing permissions']);
     assert.deepEqual(missing.missing.map((m) => [m.scope, m.text]), [['channel:write', 'Change title and category: needs permission']]);
 
-    const ok = kickBotStatus({ hasToken: true, defenderEnabled: true, scopes: ALL.split(' ') });
-    assert.deepEqual([ok.state, ok.tone, ok.actionLabel, ok.defenderOff], ['ok', 'is-ok', null, false]);
-    assert.equal(kickBotStatus({ hasToken: true, defenderEnabled: false, scopes: ALL }).defenderOff, true);
+    const ok = kickBotStatus({ hasToken: true, scopes: ALL.split(' ') });
+    assert.deepEqual([ok.state, ok.tone, ok.actionLabel, ok.canTalk], ['ok', 'is-ok', null, true]);
+    assert.deepEqual([none, relink, unknown, missing, kickBotStatus({ hasToken: true, scopes: 'user:read' })].map((s) => s.canTalk), [false, false, true, true, false],
+        'not signed in, refused by Kick, not said, without title changes, without chat');
 });
 
 test('returnTo: Connections comes back; off-site, look-alike and traversal paths fall back to /kick', () => {
@@ -84,10 +85,11 @@ test('returnTo: Connections comes back; off-site, look-alike and traversal paths
 test('returnTo: sign-in errors that come back to Connections have fixed text there', () => {
     const src = read('dashboard/routes/auth-tokes-bot.js');
     const kick = src.slice(src.indexOf("router.get('/tokes-bot/auth/kick/callback'"), src.indexOf('// LOGOUT & UTILITIES'));
-    assert.match(kick, /const errorBase = sanitizeReturnTo\(req\.session\?\.tokesReturnTo\)\.startsWith\('\/stream\/bot\/connections'\)/);
+    assert.match(kick, /const errorBase = fromConnections\(sanitizeReturnTo\(req\.session\?\.tokesReturnTo\)\) \? KICK_BOT_RETURN_PATH : '\/kick';/);
     const codes = [...kick.matchAll(/\$\{errorBase\}\?error=([a-z_]+)/g)].map((m) => m[1]);
     assert.ok(codes.length >= 6, `${codes.length} codes read`);
-    for (const c of codes) assert.ok(connectionNotice({ error: c }), `message for ${c}`);
+    for (const c of [...codes, 'channel_taken']) assert.ok(connectionNotice({ error: c }), `message for ${c}`);
+    assert.match(connectionNotice({ ok: 'kick_ready' }).text, /linked and the bot can talk there\. It does only what you switch on/);
 });
 
 test('actions: kick-api refuses with the plain words and the sign-in link, and a 401 says to sign in again', async () => {

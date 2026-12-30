@@ -318,6 +318,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         const overlay = { keyEnc: encryption ? JSON.stringify(encryption.encrypt(key)) : null, keyHash: keyHash(key), createdAt: new Date(now()).toISOString() };
         if (raw.overlay?.keyHash) keyCache.delete(raw.overlay.keyHash);
         await store.setSettingsKey(profileId, 'music', { ...withDefaults(raw), overlay });
+        player.closeOverlays(profileId);
         return key;
     }
     async function profileForKey(key) {

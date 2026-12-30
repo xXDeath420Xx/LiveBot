@@ -12,7 +12,7 @@ const at = (daysAgo) => snowflakeAt(NOW - daysAgo * DAY);
 test('snowflakes round-trip to the millisecond range they name', () => {
     const ms = NOW - 3 * DAY;
     assert.ok(Math.abs(snowflakeMs(snowflakeAt(ms)) - ms) < 1);
-    assert.equal(snowflakeMs('1000000000098102183') > Date.UTC(2026, 11, 16), true);
+    assert.equal(snowflakeMs('1582755234826944534') > Date.UTC(2026, 11, 16), true);
 });
 
 test('the window starts where the ban stopped and ends inside the bulk-delete limit', () => {
@@ -54,20 +54,21 @@ function fakeChannel(id, history = []) {
 }
 
 test('logged messages are deleted by id: bulk for several, single for one; unlogged channels are read', async () => {
-    const chA = fakeChannel('a'), chB = fakeChannel('b');
+    const [a, b, gap] = ['400000000000000001', '400000000000000002', '400000000000000003'];
+    const chA = fakeChannel(a), chB = fakeChannel(b);
     const mine = { id: at(9), createdTimestamp: NOW - 9 * DAY, author: { id: 'u1' } };
     const theirs = { id: at(9.5), createdTimestamp: NOW - 9.5 * DAY, author: { id: 'u2' } };
     const tooNew = { id: at(3), createdTimestamp: NOW - 3 * DAY, author: { id: 'u1' } };
-    const chGap = fakeChannel('gap', [mine, theirs, tooNew]);
-    const channels = new Map([['a', chA], ['b', chB], ['gap', chGap]]);
-    const guild = { id: 'g1', channels: { cache: { get: (id) => channels.get(id) } } };
+    const chGap = fakeChannel(gap, [mine, theirs, tooNew]);
+    const channels = new Map([[a, chA], [b, chB], [gap, chGap]]);
+    const guild = { id: 'g1', channels: { fetch: async (id) => channels.get(id) ?? null } };
     const db = {
         async execute(sql) {
             if (/FROM message_logs/.test(sql)) return [[
-                { channel_id: 'a', message_id: at(8) }, { channel_id: 'a', message_id: at(12) }, { channel_id: 'b', message_id: at(10) },
-                { channel_id: 'a', message_id: at(1) },
+                { channel_id: a, message_id: at(8) }, { channel_id: a, message_id: at(12) }, { channel_id: b, message_id: at(10) },
+                { channel_id: a, message_id: at(1) },
             ]];
-            if (/FROM message_stats/.test(sql)) return [[{ channel_id: 'a' }, { channel_id: 'gap' }]];
+            if (/FROM message_stats/.test(sql)) return [[{ channel_id: a }, { channel_id: gap }]];
             throw new Error('unexpected ' + sql);
         },
     };

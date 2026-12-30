@@ -56,9 +56,10 @@ export async function attachChannelBasics(box) {
 
     const twitch = box.control?.twitch || null;
     const autoAds = twitch ? createAutoAds({ db: pool, store, helix: box.helix, twitch, io: box.io, streamInfo: box.streamInfo, prefix, logger }) : null;
-    const shoutouts = createAutoShoutouts({ store, io: box.io, helix: box.helix, logger });
-    const isLive = async (pid, channelId) => !!(await box.streamInfo.get({ profileId: pid, platform: 'twitch', channelId }).catch(() => null))?.live;
-    const firstWave = twitch ? createFirstWave({ store, twitch, io: box.io, isLive, logger }) : null;
+    /** null when the platform could not be asked. */
+    const isLive = async (pid, platform, channelId) => { const i = await box.streamInfo.get({ profileId: pid, platform, channelId }).catch(() => null); return i ? !!i.live : null; };
+    const shoutouts = createAutoShoutouts({ store, io: box.io, helix: box.helix, isLive, logger });
+    const firstWave = twitch ? createFirstWave({ store, twitch, io: box.io, isLive: (pid, channelId) => isLive(pid, 'twitch', channelId), logger }) : null;
     const social = createSocialChat({ db: pool, io: box.io, streamInfo: box.streamInfo, prefix, logger });
     setSocialChat(social);
 

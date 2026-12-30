@@ -4,6 +4,7 @@ import * as tokeHandlers from './cannabis-toke-handler.js';
 import { handleClockPost, handleClockStop, handleClockView } from './cannabis-clock-handler.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getCannabisSettings, getCannabisDayClock } from '../../core/cannabis-settings.js';
+import { refusedHere } from '../../core/adult-channels.js';
 
 export default {
     // Cannabis content is not eligible for the App Directory, which requires apps to be
@@ -73,12 +74,12 @@ export default {
                 .addSubcommand(sub =>
                     sub.setName('leaderboard').setDescription('View the server toke leaderboard'))
                 .addSubcommand(sub =>
-                    sub.setName('global').setDescription('View global toke statistics'))
+                    sub.setName('global').setDescription('Totals of all servers together, without names'))
                 .addSubcommand(sub =>
                     sub.setName('achievements').setDescription('View toke achievements')
                         .addUserOption(opt => opt.setName('user').setDescription('User to view achievements for').setRequired(false)))
                 .addSubcommand(sub =>
-                    sub.setName('globalcheers').setDescription('View global cheers statistics')))
+                    sub.setName('globalcheers').setDescription('Cheers of all servers together, and the top of this server')))
 
         // ===== THOUGHTS GROUP =====
         .addSubcommandGroup(group =>
@@ -180,7 +181,7 @@ export default {
                     switch (subcommand) {
                         case 'personal': await tokeHandlers.handleTokeStats(interaction, guildId); break;
                         case 'leaderboard': await tokeHandlers.handleTokeLeaderboard(interaction, guildId); break;
-                        case 'global': await tokeHandlers.handleTokeGlobalStats(interaction); break;
+                        case 'global': await tokeHandlers.handleTokeGlobalStats(interaction, guildId); break;
                         case 'achievements': await tokeHandlers.handleTokeAchievements(interaction, guildId); break;
                         case 'globalcheers': await handleGlobalCheers(interaction, guildId); break;
                     }
@@ -448,6 +449,7 @@ async function handleStrains(interaction) {
             });
 
             collector.on('collect', async i => {
+                if (await refusedHere(i)) return;
                 if (i.customId === 'strains_prev') {
                     currentPage = Math.max(0, currentPage - 1);
                 } else if (i.customId === 'strains_next') {
@@ -713,14 +715,16 @@ async function handleCheers(interaction, guildId, userId) {
     }
 }
 
+// Totals of every server, names only from this one: who uses cannabis is not shown outside the server it was noted in.
 async function handleGlobalCheers(interaction, guildId) {
     try {
         const [globalStats] = await pool.execute(
             `SELECT SUM(count) as total_tokes, COUNT(DISTINCT guild_id) as server_count, COUNT(DISTINCT user_id) as unique_users FROM tokes`
         );
 
-        const [globalLeaderboard] = await pool.execute(
-            `SELECT user_id, SUM(count) as total_count FROM tokes GROUP BY user_id ORDER BY total_count DESC LIMIT 10`
+        const [serverLeaderboard] = await pool.execute(
+            `SELECT user_id, SUM(count) as total_count FROM tokes WHERE guild_id = ? GROUP BY user_id ORDER BY total_count DESC LIMIT 10`,
+            [guildId]
         );
 
         const [serverStats] = await pool.execute(
@@ -740,9 +744,9 @@ async function handleGlobalCheers(interaction, guildId) {
         const uniqueUsers = globalStats[0]?.unique_users || 0;
         const serverTokes = serverStats[0]?.server_tokes || 0;
 
-        let leaderboard = 'No tokes recorded yet!';
-        if (globalLeaderboard && globalLeaderboard.length > 0) {
-            leaderboard = globalLeaderboard.map((r, i) => {
+        let leaderboard = 'No tokes recorded in this server yet.';
+        if (serverLeaderboard && serverLeaderboard.length > 0) {
+            leaderboard = serverLeaderboard.map((r, i) => {
                 const medal = i === 0 ? '\ud83e\udd47' : i === 1 ? '\ud83e\udd48' : i === 2 ? '\ud83e\udd49' : `${i + 1}.`;
                 return `${medal} <@${r.user_id}>: **${r.total_count.toLocaleString()} tokes**`;
             }).join('\n');
@@ -751,7 +755,7 @@ async function handleGlobalCheers(interaction, guildId) {
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'success'))
             .setTitle('\ud83c\udf0d Global Cheers Statistics')
-            .setDescription(leaderboard)
+            .setDescription(`**Top of this server**\n${leaderboard}`)
             .addFields(
                 { name: '\ud83d\udd25 Total Tokes', value: `**${totalTokes.toLocaleString()}**`, inline: true },
                 { name: '\ud83d\udc65 Unique Tokers', value: `**${uniqueUsers.toLocaleString()}**`, inline: true },
@@ -759,7 +763,7 @@ async function handleGlobalCheers(interaction, guildId) {
                 { name: '\ud83d\udcca Servers with Tokes', value: `**${serversWithTokes.toLocaleString()}**`, inline: true },
                 { name: '\ud83c\udfe0 This Server', value: `**${serverTokes.toLocaleString()} tokes**`, inline: true }
             )
-            .setFooter({ text: 'Global statistics across all CertiFried bot instances' })
+            .setFooter({ text: 'Totals count every server. Names are shown only in the server they belong to.' })
             .setTimestamp();
 
         await interaction.reply({ embeds: [embed] });
@@ -823,7 +827,7 @@ async function handleTrivia(interaction, guildId) {
         }
 
         const [questions] = await pool.execute(
-            `SELECT * FROM trivia_questions ORDER BY RAND() LIMIT 1`
+            `SELECT * FROM trivia_questions WHERE guild_id IS NULL ORDER BY RAND() LIMIT 1`
         );
 
         if (!questions || questions.length === 0) {
@@ -895,7 +899,7 @@ async function handleTriviaAnswer(interaction, guildId, userId) {
 
             await interaction.reply(`\u2705 Correct! <@${userId}> got it right! \ud83c\udf89`);
         } else {
-            await interaction.reply(`\u274c Wrong! The correct answer was **${correctAnswer}**.`);
+            await interaction.reply({ content: `\u274c It is not **${answer}**. The question is still open.`, allowedMentions: { parse: [] } });
         }
     } catch (err) {
         console.error('Error answering trivia:', err);
@@ -954,7 +958,7 @@ async function handleTriviaTop(interaction, guildId) {
 /*
  * ── CannaFriend command-structure parity ─────────────────────────────────────
  *
- * In member30's Shit Cunts, members type `/cheers`, `/puff`, `/pass`, `/join`, `/smokecircle`,
+ * In one server members type `/cheers`, `/puff`, `/pass`, `/join`, `/smokecircle`,
  * `/endcircle` and `/dailyjoint` — CannaFriend registers all seven at TOP LEVEL. Ours live three
  * levels down (`/cannabis circle puff`). Same feature, different muscle memory, and nobody is going
  * to learn a three-level command to take a hit.

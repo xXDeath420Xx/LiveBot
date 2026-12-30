@@ -7,7 +7,7 @@
 //   • coins go into a community COMPOSTER, which makes the tree grow faster for everyone.
 //
 // Those are the whole loop: watering alone is a chore, and the encounters are the reason to be
-// watching the channel. member30's server is losing a 193ft tree to start fresh with ours, so ours
+// watching the channel. One server is losing a 193ft tree to start fresh with ours, so ours
 // had better be the better tree.
 //
 // The race is the point of the mechanic, so it has to be a REAL race: `caught_by` is claimed with a

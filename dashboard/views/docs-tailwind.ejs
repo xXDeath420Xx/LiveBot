@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Documentation | CertiFried', description: 'How to add CertiFried to a Discord server, set it up, and use its moderation, protection, stream alert, level, music, game and creator features.', path: '/docs' }) %>
+<%- include('partials/site-head', { title: 'Documentation', description: 'How to add CertiFried to a Discord server, set it up, and use its moderation, protection, stream alert, level, music, game and creator features.', path: '/docs' }) %>
 <%
   // Guides (dashboard/content/guides, set on app.locals.siteGuides by server.js). Without them the page
   // still renders, with no guide links and no screenshots.
@@ -86,8 +86,8 @@
                         <h3>Add the bot to your server</h3>
                         <p>You need the Manage Server permission on the server. The standard invite asks only for the permissions the current features use; the Administrator invite is there if you prefer to manage one permission.</p>
                         <div class="docs-btns">
-                            <% const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null); const _invite = _cid ? 'https://discord.com/oauth2/authorize?client_id=' + _cid + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite'; %><a class="btn btn-primary" href="<%= _invite %>">Add to Discord</a>
-                            <% if (locals.clientId) { %><a class="btn btn-secondary" href="https://discord.com/oauth2/authorize?client_id=<%= encodeURIComponent(locals.clientId) %>&amp;permissions=8&amp;scope=bot+applications.commands" rel="noopener">Add with Administrator</a><% } %>
+                            <% const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null); const _invite = (_cid && locals.botInvite) ? locals.botInvite(_cid) : '/invite'; %><a class="btn btn-primary" href="<%= _invite %>">Add to Discord</a>
+                            <a class="btn btn-secondary" href="<%= (locals.clientId && locals.botInvite) ? locals.botInvite(locals.clientId, { admin: true }) : '/invite?admin=1' %>" rel="noopener">Add with Administrator</a>
                         </div>
                     </li>
                     <li>
@@ -96,8 +96,8 @@
                     </li>
                     <li>
                         <h3>Open the dashboard</h3>
-                        <p>Log in with Discord and pick your server. Every setting has a page on the dashboard, with a short explanation at the top, and the overview has a setup checklist that links to each step.</p>
-                        <div class="docs-btns"><a class="btn btn-secondary" href="/dashboard">Open the dashboard</a><% if (_guide('getting-started')) { %><a class="btn btn-secondary" href="/docs/guides/getting-started">Read the getting started guide</a><% } %></div>
+                        <p>Log in with Discord and pick your server on Home. Every setting has a page on the dashboard, with a short explanation at the top, and the overview has a setup checklist that links to each step.</p>
+                        <div class="docs-btns"><a class="btn btn-secondary" href="/home">Open the dashboard</a><% if (_guide('getting-started')) { %><a class="btn btn-secondary" href="/docs/guides/getting-started">Read the getting started guide</a><% } %></div>
                     </li>
                 </ol>
 
@@ -122,6 +122,10 @@
                         <h3>Moderation and protection</h3>
                         <p>Moderation commands with a case history, ban requests from moderators who cannot ban (in servers that have <code>/ban</code>), escalation rules for repeat offences, automod rules, raid detection and lockdown, pausing member DMs and invites during a raid, anti-nuke limits for staff actions, a join gate, scam and phishing link removal backed by a shared list of known scam domains, name and avatar filters, a cross-server ban list servers can opt into, verification, and logs of what happens in the server, which <code>/manage logs-setup</code> can lay out in private channels for you.</p>
                         <ul class="docs-cmds" aria-label="Commands">
+                            <li><a href="/commands#warn"><code>/warn</code></a></li>
+                            <li><a href="/commands#timeout"><code>/timeout</code></a></li>
+                            <li><a href="/commands#kick"><code>/kick</code></a></li>
+                            <li><a href="/commands#history"><code>/history</code></a></li>
                             <li><a href="/commands#admin"><code>/admin mod</code></a></li>
                             <li><a href="/commands#protection"><code>/protection</code></a></li>
                             <li><a href="/commands#lockdown"><code>/lockdown</code></a></li>
@@ -139,7 +143,7 @@
                 <div class="docs-area<%= _f ? ' has-fig' : '' %>" id="streams">
                     <div>
                         <h3>Stream alerts and feeds</h3>
-                        <p>Go-live posts for Twitch, YouTube, Kick, TikTok and Rumble streamers, with optional live roles. New-post feeds for X (Twitter), YouTube uploads, Bluesky and RSS (blogs, podcasts), and patch notes for 75+ games. Event schedules with a public page, and Twitch schedules posted as an image. For Twitch channels you connect, the dashboard adds stream analytics and moderation tools. A personal stream bot runs your own automations on Twitch and Kick events: chat replies, Discord posts, counters and webhooks.</p>
+                        <p>Go-live posts for Twitch, YouTube, Kick and TikTok streamers, with optional live roles. New-post feeds for X (Twitter), YouTube uploads, Bluesky and RSS (blogs, podcasts), and patch notes for 75+ games. Event schedules with a public page, and Twitch schedules posted as an image. For Twitch channels you connect, the dashboard adds stream analytics and moderation tools. A personal stream bot runs your own automations on Twitch, Kick and YouTube events: chat replies, Discord posts, counters and webhooks.</p>
                         <p><span class="cfs-badge cfs-badge--off">Not available</span> Reddit feeds and Auto memes: Reddit no longer lets bots read subreddits.</p>
                         <ul class="docs-cmds" aria-label="Commands">
                             <li><a href="/commands#socials"><code>/socials streamer</code></a></li>
@@ -148,7 +152,7 @@
                             <li><a href="/commands#stream"><code>/stream</code></a></li>
                             <li><a href="/commands#schedule"><code>/schedule</code></a></li>
                         </ul>
-                        <% const _gs = _guideLinks(['go-live-alerts', 'social-feeds', 'schedules', 'stream-bot']); if (_gs.length) { %><p class="docs-guides-line">Guides: <%- _gs.map((g) => `<a href="/docs/guides/${g.slug}">${_e(g.title)}</a>`).join(', ') %></p><% } %>
+                        <% const _gs = _guideLinks(['go-live-alerts', 'social-feeds', 'schedules', 'stream-bot', 'restream']); if (_gs.length) { %><p class="docs-guides-line">Guides: <%- _gs.map((g) => `<a href="/docs/guides/${g.slug}">${_e(g.title)}</a>`).join(', ') %></p><% } %>
                     </div>
                     <% if (_f) { %><figure class="docs-fig"><img src="<%= _f.src %>" alt="<%= _f.alt %>" width="<%= _f.width %>" height="<%= _f.height %>" loading="lazy" decoding="async"></figure><% } %>
                 </div>
@@ -227,10 +231,11 @@
                             <li><a href="/greenhouse">Greenhouse Tycoon</a>: grow and breed plants, with seasons and weekly challenges; play with Discord, Twitch or Kick.</li>
                             <li><a href="/cards">Group greeting cards</a>: a card many people can sign, with messages, images, GIFs and short voice messages. No account needed; a card can be connected to a Discord server later.</li>
                             <li><a href="/cah">Cards Against Humanity</a> in the browser, sharing decks and settings with the Discord version.</li>
+                            <li><a href="/stream">Restream</a>: stream once from OBS to Twitch, YouTube, Kick and other places at the same time.</li>
                             <li><a href="/schedule">Event schedules</a> for marathons and stream schedules made with <code>/schedule</code>.</li>
                             <li><a href="/stream-team">Stream team applications</a>.</li>
-                            <li><a href="/sprites">Fortnite sprite tracker</a>.</li>
                             <li><a href="/scams">Scam link lookup</a>: check a domain against the list the bot uses.</li>
+                            <li><a href="/docs/open-data">Open data about scams</a>: what we block, as plain data, and whose lists we use.</li>
                         </ul>
                     </div>
                 </div>

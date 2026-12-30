@@ -50,7 +50,7 @@ test('worker routing: index.js startWorker runs only the session-bound loops, ne
     for (const fn of ['initReminderScheduler', 'startPollScheduler', 'startGiveawayScheduler', 'startStatDisplayScheduler', 'startGamePatchScheduler', 'initMusicSystem(local[0], { worker: true })', 'startVoiceCampReconciler', 'startGuildShortcuts', 'startSpawnEngine', 'rehydrateWordGames', 'retryBlockedDeployments', 'buildIndex']) {
         assert.ok(w.includes(fn), `worker starts ${fn}`);
     }
-    for (const fn of ['startTwitchScheduleScheduler', 'startFreeGamesScheduler', 'startSteamWatchScheduler', 'startAutoMemeScheduler', 'startPokerMemeScheduler', 'startTikTokVideoChecker', 'startSocialFeedScheduler', 'startStreamCheckScheduler', 'placeholder']) {
+    for (const fn of ['startTwitchScheduleScheduler', 'startFreeGamesScheduler', 'startSteamWatchScheduler', 'startAutoMemeScheduler', 'startTikTokVideoChecker', 'startSocialFeedScheduler', 'startStreamCheckScheduler', 'placeholder']) {
         assert.ok(!w.includes(fn), `worker must not start ${fn} (it runs once, in the bot process)`);
     }
     assert.match(src, /attachRemoteBridges\(workerEndpointSpec\(\), 'bot-process', \{ keepMembers: true \}\)/);
@@ -231,21 +231,24 @@ test('moving a bot between processes: startup waits for a lease the other side s
 test('CF_BOT_WORKER_BOTS=rollout:N moves the bots of the first N rollout steps', async () => {
     const { inRollout, assignedWorker: aw } = await import('../core/bot-workers.js');
     const { ROLLOUT } = await import('../core/bot-loop-routing.js');
-    const s1 = ROLLOUT[0].bots[0], s2 = ROLLOUT[1].bots[0], vinny = '1000000000054488200', quiet = '1000000000060334631';
-    assert.equal(inRollout(s1, 1), true);
-    assert.equal(inRollout(s2, 1), false);
-    assert.equal(inRollout(s2, 2), true);
-    assert.equal(inRollout(quiet, 2), false);
-    assert.equal(inRollout(quiet, 3), true);
-    assert.equal(inRollout(vinny, 3), false, 'the owner\'s busiest bots wait for step 4');
-    assert.equal(inRollout(vinny, 4), true);
-    assert.equal(inRollout(s1, 0), false);
-    assert.notEqual(aw(s1, { CF_BOT_WORKERS: '2', CF_BOT_WORKER_BOTS: 'rollout:1' }), null);
-    assert.equal(aw(s2, { CF_BOT_WORKERS: '2', CF_BOT_WORKER_BOTS: 'rollout:1' }), null);
-    assert.equal(aw(s1, { CF_BOT_WORKERS: '2', CF_BOT_WORKER_BOTS: 'rollout:1' }), 0, 'step 1 bots hash to worker 0');
-    for (const id of ROLLOUT[1].bots) assert.equal(aw(id, { CF_BOT_WORKERS: '2', CF_BOT_WORKER_BOTS: 'rollout:2' }), 1, 'step 2 bots hash to worker 1');
+    const s1 = '100000000000000011', s2 = '100000000000000012', busy = '100000000000000013', quiet = '100000000000000014';
+    const steps = [{ step: 1, bots: [s1] }, { step: 2, bots: [s2] }, { step: 3, allExcept: [busy] }, { step: 4, all: true }];
+    assert.equal(inRollout(s1, 1, steps), true);
+    assert.equal(inRollout(s2, 1, steps), false);
+    assert.equal(inRollout(s2, 2, steps), true);
+    assert.equal(inRollout(quiet, 2, steps), false);
+    assert.equal(inRollout(quiet, 3, steps), true);
+    assert.equal(inRollout(busy, 3, steps), false, 'the owner\'s busiest bots wait for step 4');
+    assert.equal(inRollout(busy, 4, steps), true);
+    assert.equal(inRollout(s1, 0, steps), false);
+    assert.deepEqual(ROLLOUT.map((s) => s.step), [1, 2, 3, 4]);
+    // Which bots they are stands in config/private, which a public copy does not have: there steps 1 and 2 move nobody.
+    for (const [i, step] of [0, 1].entries()) for (const id of ROLLOUT[step].bots) {
+        assert.equal(aw(id, { CF_BOT_WORKERS: '2', CF_BOT_WORKER_BOTS: `rollout:${step + 1}` }), i, `step ${step + 1} bots hash to worker ${i}`);
+        if (step) assert.equal(aw(id, { CF_BOT_WORKERS: '2', CF_BOT_WORKER_BOTS: 'rollout:1' }), null);
+    }
 });
 
 test('/api/health reports custom bots per worker (workerBots), for the rollout watch', () => {
-    assert.match(read('dashboard/server.js'), /workerBots: \(\(\) => \{ const o = \{\}; for \(const c of botManager\?\.remoteClients\?\.values\?\.\(\) \|\| \[\]\)/);
+    assert.match(read('dashboard/routes/health.js'), /workerBots: \(\(\) => \{ const o = \{\}; for \(const c of botManager\?\.remoteClients\?\.values\?\.\(\) \|\| \[\]\)/);
 });

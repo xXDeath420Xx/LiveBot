@@ -24,6 +24,7 @@
         document.querySelectorAll('input[name="period"]').forEach(function (b) { b.checked = (s.periods || []).indexOf(b.value) >= 0; });
         document.querySelectorAll('input[name="kind"]').forEach(function (b) { b.checked = (s.kinds || []).indexOf(b.value) >= 0; });
         $('xb-twitch').hidden = !!d.twitchLinked;
+        if (d.release && d.release.parts) $('xb-when').textContent = 'What you switch on here shows the next time somebody opens the panel. You can also switch it on in the extension\'s settings on Twitch.';
         var box = $('xb-preview');
         var kind = (s.kinds || ['points'])[0];
         if (!d.preview || !d.preview.length) { SW.state(box, 'Nobody to list yet', 'Viewers appear once loyalty tracking has seen them on Twitch or Kick.'); return; }

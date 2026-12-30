@@ -17,7 +17,11 @@ export async function handleWouldYouRather(interaction) {
     { optionA: 'Be able to read minds', optionB: 'Be able to see the future' },
     { optionA: 'Have a personal chef', optionB: 'Have a personal chauffeur' },
     { optionA: 'Fight 100 duck-sized horses', optionB: 'Fight 1 horse-sized duck' },
-    { optionA: 'Always have to say everything on your mind', optionB: 'Never speak again' }
+    { optionA: 'Always have to say everything on your mind', optionB: 'Never speak again' },
+    { optionA: 'Know how you die', optionB: 'Know when you die' },
+    { optionA: 'Be famous now', optionB: 'Be remembered after your death' },
+    { optionA: 'Lose all your memories', optionB: 'Never be able to make new ones' },
+    { optionA: 'Have no internet', optionB: 'Have no phone' }
   ];
   const question = questions[Math.floor(Math.random() * questions.length)];
   const embed = new EmbedBuilder()
@@ -63,7 +67,7 @@ export async function handleRiddle(interaction) {
 export async function handleTruthOrDare(interaction) {
   const choice = interaction.options.getString('choice');
   const truths = ['What is your biggest fear?', 'What is the most embarrassing thing you\'ve ever done?', 'Have you ever told a lie that got you into trouble?', 'What is your worst habit?', 'What is something you\'re glad your parents don\'t know about you?', 'What is the most childish thing you still do?', 'What is your biggest insecurity?', 'Have you ever cheated on a test?', 'What is the worst gift you\'ve ever received?', 'What is your most embarrassing nickname?', 'What is the weirdest dream you\'ve ever had?', 'Who was your first crush?', 'What is something you do when nobody is watching?', 'What is the longest you\'ve gone without showering?', 'What is your guilty pleasure?'];
-  const dares = ['Do 20 pushups right now', 'Post an embarrassing photo of yourself', 'Speak in an accent for the next 10 minutes', 'Send a silly message to a random contact', 'Do your best impression of someone in this server', 'Change your profile picture to something embarrassing for 24 hours', 'Share your most recent photo', 'Sing your favorite song out loud', 'Do a dance and record it', 'Talk in the third person for the next hour', 'Write a poem about the person to your left', 'Let someone else write your status for 24 hours', 'Do 30 jumping jacks', 'Speak without closing your mouth for 2 minutes', 'Act like your favorite animal for 1 minute'];
+  const dares = ['Do 20 pushups right now', 'Tell the story of your day using only emoji', 'Speak in an accent for the next 10 minutes', 'Send a silly message to a random contact', 'Do your best impression of someone in this server', 'Change your profile picture to something embarrassing for 24 hours', 'Describe your favourite food without naming it until somebody guesses it', 'Sing your favorite song out loud', 'Do a little dance before you type anything else', 'Talk in the third person for the next hour', 'Write a poem about the person to your left', 'Let someone else write your status for 24 hours', 'Do 30 jumping jacks', 'Speak without closing your mouth for 2 minutes', 'Act like your favorite animal for 1 minute'];
   const result = choice === 'truth' ? truths[Math.floor(Math.random() * truths.length)] : dares[Math.floor(Math.random() * dares.length)];
   const embed = new EmbedBuilder()
     .setColor(choice === 'truth' ? '#2196F3' : '#FF5722').setTitle(choice === 'truth' ? '🤐 Truth' : '🎭 Dare').setDescription(result)
@@ -79,27 +83,11 @@ export async function handleNeverHaveIEver(interaction) {
   return interaction.reply({ embeds: [embed] });
 }
 
-export async function handleTrivia(interaction) {
-  const difficulty = interaction.options.getString('difficulty') || 'medium';
-  const triviaQuestions = {
-    easy: [{ question: 'What is the capital of France?', answer: 'Paris', options: ['London', 'Paris', 'Berlin', 'Madrid'] }, { question: 'How many continents are there?', answer: '7', options: ['5', '6', '7', '8'] }, { question: 'What is the largest planet in our solar system?', answer: 'Jupiter', options: ['Mars', 'Saturn', 'Jupiter', 'Neptune'] }],
-    medium: [{ question: 'What year did World War II end?', answer: '1945', options: ['1943', '1944', '1945', '1946'] }, { question: 'What is the smallest country in the world?', answer: 'Vatican City', options: ['Monaco', 'Vatican City', 'San Marino', 'Liechtenstein'] }, { question: 'Who painted the Mona Lisa?', answer: 'Leonardo da Vinci', options: ['Michelangelo', 'Leonardo da Vinci', 'Raphael', 'Donatello'] }],
-    hard: [{ question: 'What is the only metal that is liquid at room temperature?', answer: 'Mercury', options: ['Mercury', 'Gallium', 'Cesium', 'Francium'] }, { question: 'In what year was the first iPhone released?', answer: '2007', options: ['2005', '2006', '2007', '2008'] }, { question: 'What is the rarest blood type?', answer: 'AB negative', options: ['O negative', 'AB negative', 'B negative', 'A negative'] }]
-  };
-  const questions = triviaQuestions[difficulty] || triviaQuestions.medium;
-  const trivia = questions[Math.floor(Math.random() * questions.length)];
-  const embed = new EmbedBuilder()
-    .setColor('#FFC107').setTitle(`🧠 Trivia (${capitalizeFirst(difficulty)})`).setDescription(trivia.question)
-    .addFields({ name: '📋 Options', value: trivia.options.map((opt, i) => `${String.fromCharCode(65 + i)}. ${opt}`).join('\n') }, { name: '✅ Answer', value: `||${trivia.answer}||` })
-    .setFooter({ text: 'Click the spoiler to reveal the answer!' }).setTimestamp();
-  return interaction.reply({ embeds: [embed] });
-}
-
 export async function handleAnagram(interaction) {
   const words = [
     { word: 'LISTEN', anagram: 'SILENT', hint: 'Opposite of loud' },
     { word: 'EARTH', anagram: 'HEART', hint: 'Body organ' },
-    { word: 'DESPERATION', anagram: 'A ROPE ENDS IT', hint: 'Extreme measure' },
+    { word: 'THE EYES', anagram: 'THEY SEE', hint: 'What a pair of them does' },
     { word: 'THE MORSE CODE', anagram: 'HERE COME DOTS', hint: 'Communication system' },
     { word: 'ASTRONOMER', anagram: 'MOON STARER', hint: 'Someone who studies space' },
     { word: 'DORMITORY', anagram: 'DIRTY ROOM', hint: 'Messy sleeping place' },

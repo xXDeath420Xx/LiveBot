@@ -4,7 +4,7 @@ import {
     newJoins, countFrom, overLimit, normaliseAction, ordinal, TOLERANCE_MS, REJOIN_ACTIONS,
 } from '../utils/join-history-logic.js';
 
-const T = Date.UTC(2026, 3, 17, 3, 52, 26); // member59's first join, 2026-04-17 03:52:26Z
+const T = Date.UTC(2026, 3, 17, 3, 52, 26); // quill1984's first join, 2026-04-17 03:52:26Z
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
 

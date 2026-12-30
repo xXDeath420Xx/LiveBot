@@ -185,7 +185,7 @@ export async function discordScenes({ discord, image, page, ctx, demo }) {
         messages: [
             bot(B, { content: `⭐ **5** <#${channel.general.id}>`, embeds: [{ color: '#FFD700', author: { name: M.pip.username, iconUrl: ctx.av('pip') }, description: 'I finally finished the treehouse build. It has a working lift.', fields: [{ name: 'Source', value: `[Jump to message](https://example.invalid/) in <#${channel.general.id}>` }], timestamp: true }] }),
             bot(B, { time: 'Today at 7:46 PM', embeds: [{ color: '#FFA500', title: 'Suggestion #12', description: 'A weekly screenshot contest channel', fields: [
-                { name: 'Submitted By', value: `<@${M.wren.id}>`, inline: true }, { name: 'Status', value: 'Pending', inline: true }, { name: 'Date', value: '11/15/2026', inline: true }], footer: 'Suggestion ID: 12' }],
+                { name: 'Submitted By', value: `<@${M.wren.id}>`, inline: true }, { name: 'Status', value: 'Pending', inline: true }], timestamp: true }],
                 buttons: [{ label: '14', style: 'success' }, { label: '2', style: 'danger' }], buttonEmoji: ['👍', '👎'] }),
             bot(B, { time: 'Today at 12:00 AM', content: `<@${M.wren.id}>`, embeds: [{ color: '#FF69B4', title: 'Happy Birthday Wren Alder!', thumbnail: ctx.av('wren'), description: `Join us in wishing <@${M.wren.id}> a very happy birthday!`, footer: `${guild.name} • Birthday Celebration`, timestamp: true }] }),
         ],

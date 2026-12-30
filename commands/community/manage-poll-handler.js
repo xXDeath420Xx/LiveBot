@@ -127,7 +127,7 @@ export async function handleEnd(interaction) {
     const messageId = interaction.options.getString('message-id');
 
     try {
-        const poll = await mgr.getActivePoll(messageId);
+        const poll = await mgr.getActivePoll(messageId, interaction.guild.id);
 
         if (!poll) {
             return await interaction.editReply('❌ No active poll found with that message ID.');
@@ -140,7 +140,7 @@ export async function handleEnd(interaction) {
             return await interaction.editReply('❌ You can only end polls that you created.');
         }
 
-        const success = await mgr.endPoll(poll.id, 'Ended by moderator', interaction.user);
+        const success = await mgr.endPoll(poll.id, interaction.guild.id, 'Ended by moderator', interaction.user);
 
         if (success) {
             await interaction.editReply('✅ Poll ended successfully!');
@@ -179,15 +179,11 @@ export async function handleResults(interaction) {
             return await interaction.editReply('🔒 This poll hides its results until it ends. The creator or a server admin can run `/manage poll peek` with the same message ID for an ephemeral preview.');
         }
 
-        const options = JSON.parse(poll.options);
-        const votes = poll.votes ? JSON.parse(poll.votes) : {};
-        const voteCounts = mgr.calculateVoteCounts(options.length, votes);
-        const totalVotes = Object.keys(votes).length;
-
+        const { text, totalVotes } = mgr.resultsText(poll);
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
             .setTitle('📊 Poll Results')
-            .setDescription(`**${poll.question}**\n\n${mgr.formatPollOptions(options, voteCounts, totalVotes)}`)
+            .setDescription(`**${poll.question}**\n\n${text}`.slice(0, 4096))
             .addFields(
                 { name: 'Total Votes', value: totalVotes.toString(), inline: true },
                 { name: 'Status', value: poll.status === 'active' ? '🟢 Active' : '🔴 Ended', inline: true }
@@ -261,26 +257,11 @@ export async function handlePeek(interaction) {
             return await interaction.editReply('🔒 Only the poll creator or a server admin can peek at hidden results.');
         }
 
-        const options = JSON.parse(poll.options);
-        const writeIns = poll.write_in_answers ? JSON.parse(poll.write_in_answers) : [];
-        const votes = poll.votes ? JSON.parse(poll.votes) : {};
-        const voteCounts = mgr.calculateVoteCounts(options.length + writeIns.length, votes);
-        const totalVotes = Object.keys(votes).length;
-
-        let description = mgr.formatPollOptions(options, voteCounts, totalVotes);
-        if (writeIns.length) {
-            const lines = writeIns.map((w, i) => {
-                const count = voteCounts[options.length + i] || 0;
-                const percentage = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
-                return `🔹 **${w.answer}**\n${mgr.createProgressBar(percentage)} ${percentage}% (${count} ${count === 1 ? 'vote' : 'votes'})`;
-            });
-            description += '\n\n**✍️ Write-In Answers:**\n\n' + lines.join('\n\n');
-        }
-
+        const { text, totalVotes } = mgr.resultsText(poll);
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
             .setTitle('🔒 Hidden poll peek')
-            .setDescription(`**${poll.question}**\n\n${description}`.slice(0, 4096))
+            .setDescription(`**${poll.question}**\n\n${text}`.slice(0, 4096))
             .addFields(
                 { name: 'Total Votes', value: totalVotes.toString(), inline: true },
                 { name: 'Status', value: '🟢 Active (results hidden to viewers)', inline: true }

@@ -127,7 +127,7 @@ async function postDailyTip(guild) {
             value: tip.category.charAt(0).toUpperCase() + tip.category.slice(1),
             inline: true
         })
-        .setFooter({ text: 'Use /growtip to get a random tip anytime!' })
+        .setFooter({ text: 'Use /grow tools tip to get a random tip anytime.' })
         .setTimestamp();
 
     await tipChannel.send({ embeds: [embed] });

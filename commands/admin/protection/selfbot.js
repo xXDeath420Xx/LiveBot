@@ -1,6 +1,7 @@
 import { EmbedBuilder, ChannelType } from 'discord.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
+import { saveSelfbotSettings, selfbotExemptRoles } from '../../../core/selfbot-settings.js';
 import { themeColor } from '../../../core/guild-theme.js';
 
 export async function execute(interaction) {
@@ -44,14 +45,10 @@ export async function execute(interaction) {
 }
 
 async function handleEnable(interaction, guildId) {
-    await pool.execute(
-        `INSERT INTO selfbot_detection_config (guild_id, enabled) VALUES (?, TRUE)
-         ON DUPLICATE KEY UPDATE enabled = TRUE`,
-        [guildId]
-    );
+    await saveSelfbotSettings(guildId, { enabled: true });
 
     await interaction.reply({
-        content: '🤖 **Self-Bot Detection Enabled**\n\nThe server now monitors for automated user behavior.\n\n**Detection Signals:**\n• Inhuman response times (<50ms)\n• Message bursts (20+ messages/second)\n• Regular message intervals\n• API-like behavior patterns\n\nUse `/protection selfbot config` to customize settings.',
+        content: '🤖 **Self-Bot Detection Enabled**\n\nThe server now monitors for automated user behavior.\n\n**Detection Signals:**\n• Inhuman response times (<50ms)\n• Message bursts (20+ messages/second)\n• Regular message intervals\n• API-like behavior patterns\n\nUse `/utilities selfbot config` to customize settings.',
         ephemeral: true
     });
 
@@ -59,10 +56,7 @@ async function handleEnable(interaction, guildId) {
 }
 
 async function handleDisable(interaction, guildId) {
-    await pool.execute(
-        `UPDATE selfbot_detection_config SET enabled = FALSE WHERE guild_id = ?`,
-        [guildId]
-    );
+    await saveSelfbotSettings(guildId, { enabled: false });
 
     await interaction.reply({
         content: '⚠️ **Self-Bot Detection Disabled**\n\nThe server is no longer monitoring for automated behavior.',
@@ -82,62 +76,17 @@ async function handleConfig(interaction, guildId) {
     const muteDuration = interaction.options.getInteger('mute_duration');
     const purgeMessages = interaction.options.getBoolean('purge_messages');
 
-    // Initialize config if not exists
-    await pool.execute(
-        `INSERT IGNORE INTO selfbot_detection_config (guild_id) VALUES (?)`,
-        [guildId]
-    );
-
-    // Build update query
-    const updates = [];
-    const values = [];
-
-    if (minResponseTime !== null) {
-        updates.push('min_response_time_ms = ?');
-        values.push(minResponseTime);
-    }
-    if (burstThreshold !== null) {
-        updates.push('message_burst_threshold = ?');
-        values.push(burstThreshold);
-    }
-    if (burstWindow !== null) {
-        updates.push('message_burst_window_ms = ?');
-        values.push(burstWindow);
-    }
-    if (patternThreshold !== null) {
-        updates.push('pattern_threshold = ?');
-        values.push(patternThreshold);
-    }
-    if (action !== null) {
-        updates.push('action = ?');
-        values.push(action);
-    }
-    if (alertChannel !== null) {
-        updates.push('alert_channel_id = ?');
-        values.push(alertChannel.id);
-    }
-    if (muteDuration !== null) {
-        updates.push('mute_duration_minutes = ?');
-        values.push(muteDuration);
-    }
-    if (purgeMessages !== null) {
-        updates.push('purge_messages = ?');
-        values.push(purgeMessages);
-    }
-
-    if (updates.length === 0) {
+    const chosen = Object.fromEntries(Object.entries({
+        min_response_time_ms: minResponseTime, message_burst_threshold: burstThreshold, message_burst_window_ms: burstWindow, pattern_threshold: patternThreshold,
+        action, alert_channel_id: alertChannel?.id ?? null, mute_duration_minutes: muteDuration, purge_messages: purgeMessages,
+    }).filter(([, value]) => value !== null));
+    if (!Object.keys(chosen).length) {
         return await interaction.reply({
             content: 'Please specify at least one setting to configure!',
             ephemeral: true
         });
     }
-
-    values.push(guildId);
-
-    await pool.execute(
-        `UPDATE selfbot_detection_config SET ${updates.join(', ')} WHERE guild_id = ?`,
-        values
-    );
+    await saveSelfbotSettings(guildId, chosen);
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'success'))
@@ -155,7 +104,7 @@ async function handleConfig(interaction, guildId) {
 
     await interaction.reply({ embeds: [embed], ephemeral: true });
 
-    logger.info('[SelfbotDetection] Config updated', { guildId, updates });
+    logger.info('[SelfbotDetection] Config updated', { guildId, changed: Object.keys(chosen) });
 }
 
 async function handleStatus(interaction, guildId) {
@@ -166,7 +115,7 @@ async function handleStatus(interaction, guildId) {
 
     if (rows.length === 0 || !rows[0].enabled) {
         return await interaction.reply({
-            content: '⚠️ Self-Bot Detection is currently **disabled**.\n\nUse `/protection selfbot enable` to enable.',
+            content: '⚠️ Self-Bot Detection is currently **disabled**.\n\nUse `/utilities selfbot enable` to enable.',
             ephemeral: true
         });
     }
@@ -202,7 +151,7 @@ async function handleStatus(interaction, guildId) {
             { name: 'Exempt Roles', value: `${exemptRoles}`, inline: true },
             { name: 'Detections (7d)', value: `${detections[0].count}`, inline: true }
         )
-        .setFooter({ text: 'Use /protection selfbot config to modify settings' })
+        .setFooter({ text: 'Use /utilities selfbot config to modify settings' })
         .setTimestamp();
 
     await interaction.reply({ embeds: [embed], ephemeral: true });
@@ -212,16 +161,7 @@ async function handleExempt(interaction, guildId) {
     const action = interaction.options.getString('action');
     const role = interaction.options.getRole('role');
 
-    // Get current config
-    const [rows] = await pool.execute(
-        `SELECT exempt_roles FROM selfbot_detection_config WHERE guild_id = ?`,
-        [guildId]
-    );
-
-    let exemptRoles = [];
-    if (rows.length > 0 && rows[0].exempt_roles) {
-        exemptRoles = JSON.parse(rows[0].exempt_roles);
-    }
+    const exemptRoles = await selfbotExemptRoles(guildId);
 
     if (action === 'list') {
         if (exemptRoles.length === 0) {
@@ -258,11 +198,7 @@ async function handleExempt(interaction, guildId) {
 
         exemptRoles.push(role.id);
 
-        await pool.execute(
-            `INSERT INTO selfbot_detection_config (guild_id, exempt_roles) VALUES (?, ?)
-             ON DUPLICATE KEY UPDATE exempt_roles = ?`,
-            [guildId, JSON.stringify(exemptRoles), JSON.stringify(exemptRoles)]
-        );
+        await saveSelfbotSettings(guildId, { exempt_roles: exemptRoles });
 
         await interaction.reply({
             content: `✅ Added ${role} to exempt roles.\n\nUsers with this role will not trigger self-bot detection.`,
@@ -280,10 +216,7 @@ async function handleExempt(interaction, guildId) {
 
         exemptRoles.splice(index, 1);
 
-        await pool.execute(
-            `UPDATE selfbot_detection_config SET exempt_roles = ? WHERE guild_id = ?`,
-            [JSON.stringify(exemptRoles), guildId]
-        );
+        await saveSelfbotSettings(guildId, { exempt_roles: exemptRoles });
 
         await interaction.reply({
             content: `✅ Removed ${role} from exempt roles.`,

@@ -10,10 +10,14 @@
     const cfYes = Object.values(C.certifried.cells).filter((c) => c.v === 'y').length;
     const cfPart = Object.values(C.certifried.cells).filter((c) => c.v === 'partial').length;
     const checkedText = C.checkedText;
+    const dayText = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const botDay = (b) => b.checked ? dayText(b.checked) : checkedText;   // a bot read again later carries its own day
+    const again = bots.filter((b) => b.checked);
+    const lastAgain = again.map((b) => b.checked).sort().pop();
     const botNames = bots.map((b) => b.name);
 %>
-<%- include('partials/site-head', { title: 'Compare Discord bots · CertiFried', description: 'CertiFried compared with ' + bots.length + ' Discord bots, including ' + botNames.slice(0, 8).join(', ') + ' and more: ' + rowCount + ' features, pricing, limits and what each bot does best.', path: '/compare' }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'Compare Discord bots', description: 'CertiFried compared with ' + bots.length + ' Discord bots, including ' + botNames.slice(0, 8).join(', ') + ' and more: ' + rowCount + ' features, pricing, limits and what each bot does best.', path: '/compare' }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <style>
         /* Section hues: the same colours and icons as the dashboard's sections (cf-manage.css). */
         [data-hue="moderation"] { --sec: #fb923c; } [data-hue="protection"] { --sec: #f87171; } [data-hue="logging"] { --sec: #94a3b8; }
@@ -145,6 +149,7 @@
         .cmp .cmp-count .us { color: var(--cf-text); font-weight: 600; }
         .cmp-cf-notes { display: flex; flex-direction: column; gap: 4px; margin: 10px 2px 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
         .cmp-cf-notes p { margin: 0; display: flex; gap: 8px; align-items: baseline; }
+        .cmp-cf-notes .m { flex: none; }
 
         /* Marks */
         .m { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; cursor: help; vertical-align: middle; }
@@ -227,6 +232,11 @@
         .cmp-bot .cmp-wide { grid-column: 1 / -1; }
         .cmp-bot-text { margin: 0; font-size: var(--cf-text-sm); line-height: 1.5; color: var(--cf-text-2); }
 
+        .cmp-bot .cmp-said { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+        .cmp-bot .cmp-said li { margin: 0; }
+        .cmp-said strong { color: var(--cf-text); font-weight: 600; }
+        .cmp-said a { color: var(--cf-text-3); font-size: var(--cf-text-xs); overflow-wrap: anywhere; }
+
         .cmp-method { padding: var(--cf-6); border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); }
         .cmp-method p { margin: 0 0 var(--cf-3); font-size: var(--cf-text-sm); line-height: 1.65; color: var(--cf-text-2); max-width: 80ch; }
         .cmp-method p:last-child { margin-bottom: 0; }
@@ -251,6 +261,9 @@
             .cmp .cmp-count > *, .cmp tbody tr.cmp-count:hover > td { background: transparent; }
             .cmp .cmp-count td { justify-content: space-between; padding: 2px 4px; font-weight: 600; color: var(--cf-text); }
             .cmp .cmp-count td::after { order: -1; font-weight: 400; color: var(--cf-text-3); }
+            .cmp-tools tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .cmp-tools .cmp-count td { white-space: normal; }
+            .cmp-tools .cmp-count td::after { flex: none; }
             .cmp-head { flex-wrap: wrap; }
             .cmp-head-text { flex-basis: calc(100% - 60px); }
             .cmp-head .cmp-score { margin-left: 54px; }
@@ -304,14 +317,19 @@
     const fmtPrice = (t) => t.price ? t.price + (t.period ? ' / ' + t.period : '') : 'price not published';
     const pct = (n) => (n / rowCount * 100).toFixed(1) + '%';
     const ranked = bots.map((b) => ({ b, t: tally(b) })).sort((a, z) => (z.t.y + z.t.l + z.t.p) - (a.t.y + a.t.l + a.t.p) || (z.t.y - a.t.y));
-    const invite = locals.clientId ? 'https://discord.com/oauth2/authorize?client_id=' + locals.clientId + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite';
+    // The table of tools for streamers (content/compare/stream-tools.js): marks as above, but a tick only says that it is there.
+    const ST = C.streamTools;
+    const TOOL_LABEL = { y: 'Yes', l: 'Free, with limits', p: 'Paid plan only', n: 'No', '?': 'Not said on the pages we read', partial: 'Partly' };
+    const toolMark = (v, note) => '<span class="m ' + MARK[v].cls + '" role="img" aria-label="' + esc(TOOL_LABEL[v] + (note ? ': ' + note : '')) + '">' + MARK[v].sym + '</span>';
+    const shortUrl = (u) => u.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const invite = (locals.clientId && locals.botInvite) ? locals.botInvite(locals.clientId) : '/invite';
 %>
     <main id="main-content" tabindex="-1" class="cfs-main cmp-main">
         <div class="cmp-hero">
             <div>
                 <span class="cfs-eyebrow">Bot comparison</span>
                 <h1>CertiFried next to <%= bots.length %> other Discord bots, <em>feature by feature</em></h1>
-                <p class="cfs-lede">Prices, free-tier limits and <%= rowCount %> features, checked against the bots most servers already run. Every CertiFried feature is free for every server.</p>
+                <p class="cfs-lede">Prices, free-tier limits and <%= rowCount %> features, checked against the bots most servers already run. Every CertiFried feature is free for every server. For streamers there is <a href="#stream-tools">a table of stream tools</a>.</p>
                 <div class="cmp-hero-actions">
                     <a class="btn btn-primary btn-lg" href="<%= invite %>" rel="noopener"><i class="fa-brands fa-discord" aria-hidden="true"></i> Add CertiFried to Discord</a>
                     <label class="cmp-jump"><span class="visually-hidden">Jump to a bot</span>
@@ -319,7 +337,7 @@
                         <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
                     </label>
                 </div>
-                <p class="cmp-checked"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Checked <%= checkedText %> from each bot's site, docs and dashboard.</p>
+                <p class="cmp-checked"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Checked <%= checkedText %> from each bot's site, docs and dashboard<% if (again.length) { %>, and <%= again.length %> of them again since (last on <%= dayText(lastAgain) %>)<% } %>.</p>
             </div>
             <div class="cmp-kpis">
                 <div class="cmp-kpi" data-hue="setup"><span class="cmp-tile"><i class="fa-solid fa-robot" aria-hidden="true"></i></span><div><b><%= bots.length %></b><span>bots compared</span></div></div>
@@ -354,6 +372,7 @@
                 <h2>Features</h2>
                 <ol>
                     <% cats.forEach(function (c) { const a = area(c.id); %><li><a href="#<%= c.id %>" data-hue="<%= a[0] %>"><span class="cmp-tile cmp-tile--sm"><i class="fa-solid <%= a[1] %>" aria-hidden="true"></i></span><%= c.title %></a></li><% }) %>
+                    <li><a href="#stream-tools" data-hue="streams"><span class="cmp-tile cmp-tile--sm"><i class="fa-solid fa-video" aria-hidden="true"></i></span>Stream tools</a></li>
                 </ol>
                 <h2>More</h2>
                 <ol>
@@ -371,7 +390,7 @@
                     </div>
                     <div class="cmp-prices">
                         <article class="cmp-pc is-us">
-                            <header><span class="cmp-pc-name"><img src="/images/CertiFried.png" alt="" width="18" height="18">CertiFried</span><span class="cfs-badge">All-in-one</span></header>
+                            <header><span class="cmp-pc-name"><img src="/images/logo-112.png" alt="" width="18" height="18">CertiFried</span><span class="cfs-badge">All-in-one</span></header>
                             <div class="cmp-pc-price"><b>$0</b><span>for every feature</span></div>
                             <p class="cmp-pc-free is-yes"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>No paid tier, no limits that a payment lifts</p>
                             <div class="cmp-pc-foot"><span class="cmp-bar" role="img" aria-label="<%= cfYes %> of <%= rowCount %> features"><span class="b-y" style="width: <%= pct(cfYes + cfPart) %>"></span></span><span><%= cfYes %> of <%= rowCount %> features</span></div>
@@ -386,7 +405,7 @@
                         </article>
                         <% }) %>
                     </div>
-                    <p class="cmp-fine"><span class="cmp-swipe">Swipe for more bots. </span>Prices as each bot showed them on <%= checkedText %>, several during Black Friday sales. Each bot's card further down has the conditions.</p>
+                    <p class="cmp-fine"><span class="cmp-swipe">Swipe for more bots. </span>Prices as each bot showed them when we looked, several during sales. Each bot's card further down has the day and the conditions.</p>
                 </section>
 
                 <h2 class="cmp-group-title" id="features-h">Features</h2>
@@ -418,20 +437,20 @@
                     <div class="cmp-head" data-hue="<%= a[0] %>">
                         <span class="cmp-tile"><i class="fa-solid <%= a[1] %>" aria-hidden="true"></i></span>
                         <div class="cmp-head-text"><h3 id="<%= cat.id %>-h"><%= cat.title %></h3><p><%= a[2] %></p></div>
-                        <span class="cmp-score"><img src="/images/CertiFried.png" alt="" width="14" height="14"> <%= cfFree %> of <%= cat.rows.length %> free</span>
+                        <span class="cmp-score"><img src="/images/logo-112.png" alt="" width="14" height="14"> <%= cfFree %> of <%= cat.rows.length %> free</span>
                     </div>
                     <div class="cmp-wrap">
                         <table class="cmp">
                             <thead><tr>
                                 <th scope="col">Feature</th>
-                                <th scope="col" class="us"><span><img src="/images/CertiFried.png" alt="" width="14" height="14">CertiFried</span></th>
+                                <th scope="col" class="us"><span><img src="/images/logo-112.png" alt="" width="14" height="14">CertiFried</span></th>
                                 <% bots.forEach(function (b) { %><th scope="col" data-bot="<%= b.id %>" data-absent="<%= absent(b, cat) ? 1 : 0 %>"><a href="#bot-<%= b.id %>"><%= b.name %></a></th><% }) %>
                             </tr></thead>
                             <tbody>
                                 <% cat.rows.forEach(function (r) { const cf = C.certifried.cells[r[0]]; %>
                                 <tr>
                                     <th scope="row"><%= r[1] %></th>
-                                    <td class="us" data-name="CertiFried"><%- mark(cf.v, cf.v === 'y' ? '' : cf.note) %></td>
+                                    <td class="us" data-name="CertiFried"><%- mark(cf.v, cf.note) %></td>
                                     <% bots.forEach(function (b) { %><td data-bot="<%= b.id %>" data-absent="<%= absent(b, cat) ? 1 : 0 %>" data-name="<%= b.name %>"><%- mark(b.cells[r[0]], b.notes[r[0]]) %></td><% }) %>
                                 </tr>
                                 <% }) %>
@@ -448,6 +467,64 @@
                     <% } %>
                 </section>
                 <% }) %>
+
+                <section class="cmp-section" id="stream-tools" aria-labelledby="stream-tools-h">
+                    <div class="cmp-head" data-hue="streams">
+                        <span class="cmp-tile"><i class="fa-solid fa-video" aria-hidden="true"></i></span>
+                        <div class="cmp-head-text"><h2 id="stream-tools-h">Stream tools</h2><p>The stream bot and CertiFried Studio next to <%= ST.tools.length %> other tools for streamers. What it says about them is from their own pages, read on <%= dayText(ST.read) %>.</p></div>
+                    </div>
+                    <div class="cmp-legend">
+                        <span><span class="m m-y" aria-hidden="true">&#10003;</span> Yes</span>
+                        <span><span class="m m-part" aria-hidden="true">&#9680;</span> Partly</span>
+                        <span><span class="m m-l" aria-hidden="true">&#10003;</span> Free with limits</span>
+                        <span><span class="m m-p" aria-hidden="true">$</span> Paid plan only</span>
+                        <span><span class="m m-n" aria-hidden="true">&mdash;</span> No</span>
+                        <span><span class="m m-q" aria-hidden="true">?</span> Not said on the pages we read</span>
+                    </div>
+                    <div class="cmp-wrap">
+                        <table class="cmp cmp-tools">
+                            <thead><tr>
+                                <th scope="col">Feature</th>
+                                <th scope="col" class="us"><span><img src="/images/logo-112.png" alt="" width="14" height="14">CertiFried</span></th>
+                                <% ST.tools.forEach(function (t) { %><th scope="col"><a href="#tool-<%= t.id %>"><%= t.name %></a></th><% }) %>
+                            </tr></thead>
+                            <tbody>
+                                <% ST.rows.forEach(function (r) { const cf = ST.certifried.cells[r[0]]; %>
+                                <tr>
+                                    <th scope="row"><%= r[1] %></th>
+                                    <td class="us" data-name="CertiFried"><%- toolMark(cf[0], cf[1]) %></td>
+                                    <% ST.tools.forEach(function (t) { const c = t.cells[r[0]]; %><td data-name="<%= t.name %>"><%- toolMark(c[0], c[1]) %></td><% }) %>
+                                </tr>
+                                <% }) %>
+                                <tr class="cmp-count">
+                                    <th scope="row">Price</th>
+                                    <td class="us" data-name="CertiFried"><%= ST.certifried.price[0] %></td>
+                                    <% ST.tools.forEach(function (t) { %><td data-name="<%= t.name %>"><% if (t.price) { %><%= t.price[0] %><% } else { %><%- toolMark('?') %><% } %></td><% }) %>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="cmp-cf-notes"><% ST.rows.filter((r) => ST.certifried.cells[r[0]][0] !== 'y').forEach(function (r) { %><p><span class="m m-part" aria-hidden="true">&#9680;</span><span><strong>CertiFried on <%= r[1] %>:</strong> <%= ST.certifried.cells[r[0]][1] %></span></p><% }) %></div>
+                    <div class="cmp-bots" style="margin-top: var(--cf-5)">
+                        <% ST.tools.forEach(function (t) { const said = ST.rows.filter((r) => t.cells[r[0]][1]); const silent = ST.rows.filter((r) => !t.cells[r[0]][1]).map((r) => r[1]); %>
+                        <details class="cmp-bot" id="tool-<%= t.id %>">
+                            <summary>
+                                <h3 class="cmp-bot-name"><%= t.name %></h3>
+                                <span class="cmp-bot-price"><%= t.price ? t.price[0] : 'Price not said' %><i class="fa-solid fa-chevron-down cmp-bot-chev" aria-hidden="true"></i></span>
+                                <span class="cmp-bot-sub"><span><%= t.what %></span></span>
+                            </summary>
+                            <div class="cmp-bot-body">
+                                <p class="cmp-bot-meta"><a href="<%= t.url %>" rel="noopener nofollow" target="_blank"><%= shortUrl(t.url) %></a> · read on <%= dayText(ST.read) %></p>
+                                <ul class="cmp-said">
+                                    <% said.forEach(function (r) { const c = t.cells[r[0]]; %><li><strong><%= r[1] %>:</strong> <%= c[1] %> <a href="<%= c[2] %>" rel="noopener nofollow" target="_blank"><%= shortUrl(c[2]) %></a></li><% }) %>
+                                    <% if (t.price) { %><li><strong>Price:</strong> <%= t.price[1] %> <a href="<%= t.price[2] %>" rel="noopener nofollow" target="_blank"><%= shortUrl(t.price[2]) %></a></li><% } %>
+                                </ul>
+                                <% if (silent.length || !t.price) { %><p class="cmp-bot-text">Not said on the pages we read: <%= silent.concat(t.price ? [] : ['Price']).join(', ') %>.</p><% } %>
+                            </div>
+                        </details>
+                        <% }) %>
+                    </div>
+                </section>
 
                 <section class="cmp-section" id="more-certifried" aria-labelledby="more-certifried-h">
                     <div class="cmp-head" data-hue="accent">
@@ -477,7 +554,7 @@
                                 </span>
                             </summary>
                             <div class="cmp-bot-body">
-                                <p class="cmp-bot-meta"><%= b.reach ? b.reach + ' · ' : '' %><a href="<%= b.url %>" rel="noopener nofollow" target="_blank"><%= b.url.replace(/^https?:\/\//, '').replace(/\/$/, '') %></a> · <%= t.y %> free, <%= t.l %> free with limits, <%= t.p %> paid only</p>
+                                <p class="cmp-bot-meta"><%= b.reach ? b.reach + ' · ' : '' %><a href="<%= b.url %>" rel="noopener nofollow" target="_blank"><%= b.url.replace(/^https?:\/\//, '').replace(/\/$/, '') %></a> · <%= t.y %> free, <%= t.l %> free with limits, <%= t.p %> paid only · checked <%= botDay(b) %></p>
                                 <p><%= b.summary %></p>
                                 <div class="cmp-bot-cols">
                                     <div><h4><i class="fa-solid fa-tag" aria-hidden="true"></i>Price</h4><% if (b.pricing.tiers.length) { %><ul><% b.pricing.tiers.forEach(function (x) { %><li><%= x.name %>: <%= fmtPrice(x) %><%= x.note ? ' (' + x.note + ')' : '' %></li><% }) %></ul><% } %><p class="cmp-bot-meta"><%= b.pricing.tiers.length ? '' : 'Paid prices not published. ' %><%= b.pricing.free ? 'Free tier available.' : 'No free tier.' %><%= b.pricing.note ? ' ' + b.pricing.note.charAt(0).toUpperCase() + b.pricing.note.slice(1) + (/[.)]$/.test(b.pricing.note) ? '' : '.') : '' %></p></div>
@@ -500,7 +577,9 @@
                     </div>
                     <div class="cmp-method">
                         <p>Each bot was checked on <%= checkedText %>: its homepage, pricing page and documentation, and, where we could sign in with Discord, its dashboard on a server that already had the bot. A feature only gets a mark when we saw it; when the pages didn't say, the cell shows a question mark rather than a guess. Free-tier limits are the ones the bot published at the time.</p>
-                        <p>CertiFried was checked against its own source code on the same day: a feature counts only if it is wired in and any server can use it.<%= cfPart ? ' The rows marked "partly" say what is missing.' : '' %></p>
+                        <% if (again.length) { %><p>Since then we read the public pages of <%= again.map((b) => b.name).join(', ').replace(/, ([^,]*)$/, ' and $1') %> again and corrected their rows. The day is on each bot's card. Some sites could not be read by a program; their rows are still from the first check.</p><% } %>
+                        <p>CertiFried was checked against its own source code on <%= dayText(C.certifried.checked) %>: a feature counts only if it is wired in and any server can use it.<%= cfPart ? ' The rows marked "partly" say what is missing.' : '' %></p>
+                        <p>The <a href="#stream-tools">stream tools</a> are different: we read only their websites and documentation, on <%= dayText(ST.read) %>, and did not sign in. Every mark has the page it rests on. A question mark means that those pages do not say it, not that the tool cannot do it.</p>
                         <p>Bots change their features and prices often, and some of the prices above were sale prices. Spotted a mistake or an out-of-date price? <a href="/discord" rel="noopener">Tell us in the support server</a> and we'll fix it.</p>
                     </div>
                 </section>
@@ -550,7 +629,7 @@
     // Bot cards: open the one a link points at; "Jump to a bot"; "Open all".
     function openFromHash() {
         var id = decodeURIComponent(location.hash.slice(1));
-        if (id.indexOf('bot-') !== 0) return;
+        if (id.indexOf('bot-') !== 0 && id.indexOf('tool-') !== 0) return;
         var d = document.getElementById(id);
         if (d && d.tagName === 'DETAILS') { d.open = true; d.scrollIntoView({ block: 'start' }); }
     }
@@ -559,7 +638,7 @@
     var jump = document.getElementById('cmp-jump');
     if (jump) jump.addEventListener('change', function () { if (jump.value) { location.hash = jump.value; jump.value = ''; } });
     var all = document.getElementById('cmp-expand');
-    var cards = Array.prototype.slice.call(document.querySelectorAll('details.cmp-bot'));
+    var cards = Array.prototype.slice.call(document.querySelectorAll('#bots details.cmp-bot'));
     if (all && cards.length) {
         all.hidden = false;
         var sync = function () { all.textContent = cards.every(function (d) { return d.open; }) ? 'Close all' : 'Open all'; };

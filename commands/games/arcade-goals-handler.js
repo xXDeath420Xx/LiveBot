@@ -2,8 +2,10 @@ import { EmbedBuilder, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getSettings, updateSettings } from '../../core/bgames-settings.js';
+import { refusePostBy, refuseSettingsBy } from '../../core/staff-rights.js';
 import * as goals from '../../core/community-goals-manager.js';
 import { GOAL_TYPES, progressBar } from '../../core/community-goal-logic.js';
+import { refuseSwitchOn } from '../../core/given-roles.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 
@@ -34,12 +36,8 @@ export async function handleCreate(interaction) {
         || (s.announce_channel_id ? interaction.guild.channels.cache.get(s.announce_channel_id) : null)
         || interaction.channel;
     const role = o.getRole('role');
-    if (role && (!role.editable || role.managed)) {
-        return interaction.editReply({ content: `❌ I can't give ${role} — it is above my highest role, managed by an integration, or I lack **Manage Roles**.` });
-    }
-    if (role && (role.permissions.has(PermissionFlagsBits.Administrator) || role.permissions.has(PermissionFlagsBits.ManageGuild))) {
-        return interaction.editReply({ content: '❌ For safety, a goal reward role cannot have Administrator or Manage Server.' });
-    }
+    const no = channel.id !== s.announce_channel_id && await refusePostBy(interaction, channel);
+    if (no) return interaction.editReply({ content: no });
     try {
         const res = await goals.createGoal({
             guild: interaction.guild,
@@ -52,7 +50,7 @@ export async function handleCreate(interaction) {
             channel,
             reward: { coins: o.getInteger('coins') || 0, xp: o.getInteger('xp') || 0, role_id: role?.id || null },
         });
-        if (!res.ok) return interaction.editReply({ content: `❌ ${res.error}` });
+        if (!res.ok) return interaction.editReply({ content: `❌ ${res.error}`, allowedMentions: { parse: [] } });
         return interaction.editReply({
             content: `✅ Goal #${res.goal.id} is live${res.goal.message_id ? ` in ${channel}` : ''}. Progress updates every few minutes.`,
         });
@@ -108,7 +106,7 @@ export async function handleAdd(interaction) {
             interaction.guild,
             interaction.options.getInteger('goal'),
             interaction.options.getInteger('amount'),
-            interaction.options.getBoolean('set') ? 'set' : 'add');
+            interaction.options.getBoolean('set') ? 'set' : 'add', interaction.user.id);
         if (!res.ok) return interaction.editReply({ content: `❌ ${res.error}` });
         const g = res.goal;
         return interaction.editReply({
@@ -148,12 +146,15 @@ export async function handleConfig(interaction) {
     const ms = o.getBoolean('milestones');
     if (ms !== null) patch.milestone_announcements = ms;
     try {
+        const no = await refuseSettingsBy(interaction, await getSettings('communitygoals', interaction.guildId), patch, { on: 'enabled', channel: 'announce_channel_id', role: 'ping_role_id' })
+            || (patch.enabled && await refuseSwitchOn({ guild: interaction.guild, guildId: interaction.guildId, userId: interaction.user.id }, 'communitygoals'));   // the rewards of running goals count again
+        if (no) return interaction.editReply({ content: `❌ Nothing saved: ${no}`, allowedMentions: { parse: [] } });
         const s = Object.keys(patch).length
             ? await updateSettings('communitygoals', interaction.guildId, patch, interaction.user.id)
             : await getSettings('communitygoals', interaction.guildId);
         return interaction.editReply({
             content: `⚙️ **Community goal settings${Object.keys(patch).length ? ' saved' : ''}**\n`
-                + `Enabled: **${s.enabled ? 'yes' : 'no'}** · Default channel: ${s.announce_channel_id ? `<#${s.announce_channel_id}>` : '_where /create is run_'}`
+                + `Enabled: **${s.enabled ? 'yes' : 'no'}** · Default channel: ${s.announce_channel_id ? `<#${s.announce_channel_id}>` : '_the channel the goal is created in_'}`
                 + ` · Ping: ${s.ping_role_id ? `<@&${s.ping_role_id}>` : 'none'} · Milestone posts: **${s.milestone_announcements ? 'on' : 'off'}**`,
             allowedMentions: { parse: [] },
         });

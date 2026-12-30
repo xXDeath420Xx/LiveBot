@@ -11,12 +11,15 @@
  *   arcane_linear  100(n-1) + 75         Arcane's "Linear" curve at multiplier 1: level 0 -> 1 costs
  *                                        75, then each level costs 100 more. Servers that move from
  *                                        Arcane keep the same level for the same XP.
+ *   mee6           5(n-1)^2 + 50(n-1) + 100   MEE6's curve (its public documentation, levels_xp.md), which is ours one
+ *                                        level earlier. Servers that move from MEE6 keep the same level for the same XP.
  */
-export const XP_CURVES = ['default', 'arcane_linear'];
+export const XP_CURVES = ['default', 'arcane_linear', 'mee6'];
 
 export const XP_CURVE_LABELS = {
     default: 'CertiFried (gets steeper each level)',
     arcane_linear: 'Linear (100 more XP each level, like Arcane)',
+    mee6: 'MEE6 (the same XP gives the same level as there)',
 };
 
 export function normalizeCurve(curve) {
@@ -27,6 +30,7 @@ export function normalizeCurve(curve) {
 export function xpForLevel(level, curve = 'default') {
     const n = Math.max(0, Math.floor(Number(level) || 0));
     if (normalizeCurve(curve) === 'arcane_linear') return Math.max(1, 100 * (n - 1) + 75);
+    if (curve === 'mee6') return xpForLevel(Math.max(0, n - 1));
     return 5 * n * n + 50 * n + 100;
 }
 

@@ -20,7 +20,7 @@ export async function handleRest(interaction, subcommand, characterManager) {
     const userId = interaction.user.id;
 
     // Get active character
-    const character = await characterManager.getActiveCharacter(userId);
+    const character = await characterManager.getActiveCharacter(userId, interaction.guild.id);
     if (!character) {
         await interaction.reply({
             content: '❌ You don\'t have an active character. Use `/rpg character create` first!',

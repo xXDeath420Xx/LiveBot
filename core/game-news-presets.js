@@ -209,6 +209,33 @@ export function presetColor(key) {
   return getPreset(key)?.color ?? null;
 }
 
+/**
+ * Build the provider_config for a create/update.
+ * Preset-backed watchers take the catalogue's config verbatim so a corrected feed URL in the
+ * catalogue reaches every guild; only the keyword filters stay per-watcher.
+ */
+export function buildConfig({ preset_key, provider, url, appid, username, feeds, include, exclude, max_items }) {
+    const keywords = {};
+    if (Array.isArray(include) && include.length) keywords.include = include.map(String);
+    if (Array.isArray(exclude) && exclude.length) keywords.exclude = exclude.map(String);
+
+    const preset = getPreset(preset_key);
+    if (preset) return { ...preset.config, ...keywords };
+
+    const cfg = { ...keywords };
+    if (max_items) cfg.maxItems = Math.min(Math.max(parseInt(max_items, 10) || 10, 1), 25);
+
+    if (provider === 'rss') {
+        cfg.url = String(url || '').trim();
+    } else if (provider === 'steam-news') {
+        cfg.appid = parseInt(appid, 10);
+        if (Array.isArray(feeds) && feeds.length) cfg.feeds = feeds.map(String);
+    } else if (provider === 'twitter-rss') {
+        cfg.username = String(username || '').replace(/^@/, '').trim();
+    }
+    return cfg;
+}
+
 /** Presets grouped by platform, for the dashboard's picker. */
 export function presetsByPlatform() {
   const out = new Map();

@@ -17,6 +17,7 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed } from './log-manager.js';
 import { themeColor } from './guild-theme.js';
 import { getGuardSettings } from './security-guard-settings.js';
+import { everyone, holdersOf } from './all-members.js';
 
 export const ADMINISTRATOR = 1n << 3n;
 const AUDIT_MEMBER_ROLE_UPDATE = 25;
@@ -106,12 +107,14 @@ async function onRoleUpdate(entry, guild) {
     if (!(await highRiskOn(guild.id))) return false;
     const roleId = entry.targetId || entry.target?.id;
     const role = roleId ? guild.roles.cache.get(roleId) : null;
+    const { members, complete } = role ? await everyone(guild, { timeMs: 10_000, freshMs: 10 * 60_000 }) : { complete: true };
+    const holders = role ? holdersOf(members, role.id).length : 0;
     const embed = priorityEmbed(guild, {
         title: 'Role given Administrator',
         description: `${role ? `<@&${role.id}>` : `Role ${roleId}`} was edited to include **Administrator**. Everyone with it can now do anything in the server.`,
         fields: [
             ['Role', role ? `${role.name} (${role.id})` : roleId],
-            ['Members with it', role ? String(role.members?.size ?? 'unknown') : null],
+            ['Members with it', role ? `${complete ? '' : 'at least '}${holders}` : null],
             ['Edited by', who(entry.executor)],
             ['Reason', entry.reason || null, false],
         ],

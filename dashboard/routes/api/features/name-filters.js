@@ -19,6 +19,9 @@ import multer from 'multer';
 import { PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
 import { liveConfigAccess } from '../../../../core/protection-exempt.js';
+import { refuseGiven } from '../../../services/given-roles.js';
+import { userBits } from '../../../../core/user-display.js';
+import { resolvePeople } from '../../../../core/user-resolve.js';
 import nf from '../../../../core/name-filters.js';
 import {
     NAME_ACTIONS, NAME_FILTER_TYPES, FIELD_LABEL, MAX_MANUAL_FILTERS, MAX_NAME_FILTERS,
@@ -79,37 +82,10 @@ const fail = (res, where, err) => {
     res.status(500).json({ error: `Could not ${where}. Try again in a moment.` });
 };
 
-/**
- * Why the bot cannot use a role as the flag role (managed by an integration, or at/above the bot's highest
- * role), or null. A role already saved may be re-saved unchanged, so saving other settings never fails on it.
- */
-async function flagRoleRefusal(guild, roleId) {
-    const role = guild.roles.cache.get(roleId);
-    const top = guild.members.me?.roles?.highest?.position;
-    if (!role || !(role.managed || (typeof top === 'number' && role.position >= top))) return null;
-    const saved = await nf.getSettings(guild.id).then(s => s.flagRoleId).catch(() => null);
-    if (String(saved || '') === roleId) return null;
-    return role.managed
-        ? 'That role is managed by an integration, so the bot cannot give it.'
-        : 'That role is not below the bot\'s highest role, so the bot cannot give it. Move the bot\'s role higher, or pick another role.';
-}
-
 const roleRow = (guild, id) => {
     const r = guild.roles.cache.get(id);
     return r ? { id, name: r.name, color: r.hexColor === '#000000' ? null : r.hexColor, deleted: false } : { id, name: null, color: null, deleted: true };
 };
-
-async function userBits(guild, id) {
-    const member = guild.members.cache.get(id) || await guild.members.fetch(id).catch(() => null);
-    const user = member?.user || guild.client.users.cache.get(id) || null;
-    return {
-        id,
-        username: user?.username ?? null,
-        displayName: member?.displayName ?? user?.globalName ?? user?.username ?? null,
-        avatar: user?.displayAvatarURL?.({ size: 64 }) ?? null,
-        inServer: !!member,
-    };
-}
 
 // ── overview / settings ─────────────────────────────────────────────────────
 
@@ -119,7 +95,7 @@ router.get('/', async (req, res) => {
         const [ov, filters, templates, actor] = await Promise.all([
             nf.overview(guild), nf.listFilters(guild.id), nf.listTemplates(guild.id), actorFor(req)]);
         const autoUsers = [...new Set(filters.filter(f => f.autoUserId).map(f => f.autoUserId))];
-        const autoNames = Object.fromEntries(await Promise.all(autoUsers.map(async id => [id, await userBits(guild, id)])));
+        const { users: autoNames } = await resolvePeople(guild, guild.client, autoUsers);
         const me = guild.members.me;
         res.json({
             actor,
@@ -151,12 +127,7 @@ router.post('/settings', async (req, res) => {
     const b = req.body || {};
     const patch = {};
     for (const k of ['enabled', 'fuzzy', 'collapse', 'dm']) if (typeof b[k] === 'boolean') patch[k] = b[k];
-    if (b.flagRoleId !== undefined) {
-        if (b.flagRoleId && !req.guildObject.roles.cache.has(String(b.flagRoleId))) return res.status(400).json({ error: 'That role is not in this server.' });
-        const refusal = b.flagRoleId ? await flagRoleRefusal(req.guildObject, String(b.flagRoleId)) : null;
-        if (refusal) return res.status(400).json({ error: refusal });
-        patch.flagRoleId = b.flagRoleId ? String(b.flagRoleId) : null;
-    }
+    if (b.flagRoleId !== undefined) patch.flagRoleId = b.flagRoleId ? String(b.flagRoleId) : null;
     if (b.timeoutMinutes !== undefined) {
         const n = Number(b.timeoutMinutes);
         if (!Number.isFinite(n) || n < 1 || n > 40320) return res.status(400).json({ error: 'Timeout must be 1 to 40320 minutes (28 days).' });
@@ -176,6 +147,8 @@ router.post('/settings', async (req, res) => {
         if (Array.isArray(a.roles)) patch.autopilot.roles = ids(a.roles).filter(id => req.guildObject.roles.cache.has(id));
     }
     try {
+        const no = await refuseGiven(req, 'flag role for names', { flag: patch.flagRoleId }, { on: patch.enabled });
+        if (no) return res.status(400).json({ error: no });
         const settings = await nf.saveSettings(req.guildObject, patch, req.user.id);
         logger.info(`[API name-filters] ${req.user.username} saved settings in ${req.guildObject.id}`);
         res.json({ ok: true, settings });
@@ -297,7 +270,7 @@ router.post('/test', async (req, res) => {
             if (!SNOWFLAKE.test(String(userId))) return res.status(400).json({ error: 'Bad user id.' });
             const member = await guild.members.fetch(String(userId)).catch(() => null);
             if (!member) return res.status(404).json({ error: 'They are not in this server.' });
-            return res.json({ member: await userBits(guild, member.id), ...(await nf.testNames(guild, { member })) });
+            return res.json({ member: userBits(guild, member.id), ...(await nf.testNames(guild, { member })) });
         }
         const t = String(text ?? '').trim();
         if (!t) return res.status(400).json({ error: 'Type a name to test.' });
@@ -369,15 +342,15 @@ router.post('/autopilot/sync', async (req, res) => {
 
 // ── cleanse & review ────────────────────────────────────────────────────────
 
-router.get('/cleanse', (req, res) => {
-    res.json(nf.cleanseStatus(req.guildObject.id));
+router.get('/cleanse', async (req, res) => {
+    res.json(await nf.cleanseStatus(req.guildObject.id));
 });
 
 router.post('/cleanse', async (req, res) => {
     const mode = req.body?.mode === 'force' ? 'force' : 'review';
     // Force mode can carry out any filter's action, so it needs every permission those can need.
     if (!(await writer(req, res, mode === 'force' ? ['ban', 'kick', 'timeout', 'flag'] : []))) return;
-    const out = nf.startCleanse(req.guildObject, { mode }, req.user.id);
+    const out = await nf.startCleanse(req.guildObject, { mode }, req.user.id);
     if (!out.ok) return res.status(409).json({ error: out.error });
     logger.info(`[API name-filters] ${req.user.username} started a ${mode} cleanse in ${req.guildObject.id}`);
     res.json({ ok: true });

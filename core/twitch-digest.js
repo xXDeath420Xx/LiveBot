@@ -6,6 +6,7 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { EmbedBuilder } from 'discord.js';
+import { resolveFeedTarget } from './feed-target.js';
 
 const LOG = '[TwitchDigest]';
 
@@ -106,8 +107,8 @@ export async function sendDigest(cfg) {
     // Send to channel if configured, else DM the configured user
     try {
         if (cfg.alert_channel_id) {
-            const ch = await client.channels.fetch(cfg.alert_channel_id).catch(() => null);
-            if (ch?.isTextBased?.()) { await ch.send({ embeds: [embed] }); return true; }
+            const { channel: ch } = await resolveFeedTarget(client, cfg.alert_channel_id, { guildId: cfg.guild_id });
+            if (ch) { await ch.send({ embeds: [embed] }); return true; }
         }
         if (cfg.weekly_digest_dm_user_id) {
             const user = await client.users.fetch(cfg.weekly_digest_dm_user_id).catch(() => null);

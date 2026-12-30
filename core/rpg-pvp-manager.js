@@ -3,12 +3,13 @@
  * Handles player vs player dueling with ELO rankings
  */
 
-import { pool } from '../utils/db.js';
+import { pool, transaction } from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { RPGDiceEngine } from './rpg-dice-engine.js';
 import { resolveDuel as autoResolveDuel, resolveAttack } from './rpg-auto-combat.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
 import { awardAchievement } from './achievement-hooks.js';
+import { onlyOnce } from './only-once.js';
 
 // ELO constants
 const ELO_K_FACTOR = 32; // Standard K-factor
@@ -97,14 +98,14 @@ class RPGPvPManager {
     /**
      * Accept a match challenge
      * @param {number} matchId - Match ID
-     * @param {string} defenderId - Defender user ID
-     * @param {number} defenderCharacterId - Defender character
+     * @param {string} defenderUserId - Defender user ID
+     * @param {string} guildId - The server the command is used in; a match of another server is not found
      * @returns {object} Updated match
      */
-    static async acceptMatch(matchId, defenderUserId) {
+    static async acceptMatch(matchId, defenderUserId, guildId) {
         const [matches] = await pool.execute(
-            'SELECT * FROM dnd_pvp_matches WHERE match_id = ? AND status = ?',
-            [matchId, 'pending']
+            'SELECT * FROM dnd_pvp_matches WHERE match_id = ? AND status = ? AND guild_id = ?',
+            [matchId, 'pending', String(guildId)]
         );
 
         if (matches.length === 0) {
@@ -117,12 +118,30 @@ class RPGPvPManager {
             throw new Error('This challenge was not issued to you');
         }
 
-        await pool.execute(
+        // The challenge may be days old: both must be there, and both must have the gold they bet
+        const [both] = await pool.execute(
+            'SELECT character_id, character_name, gold FROM dnd_characters WHERE character_id IN (?, ?)',
+            [match.challenger_id, match.defender_id]
+        );
+        if (both.length < 2) {
+            throw new Error('One of the two characters no longer exists');
+        }
+        const short = both.find((c) => c.gold < match.wager_gold);
+        if (short) {
+            throw new Error(short.character_id === match.defender_id
+                ? `You need ${match.wager_gold} gold for this bet and have ${short.gold}`
+                : `${short.character_name} no longer has the ${match.wager_gold} gold for this bet`);
+        }
+
+        const [started] = await pool.execute(
             `UPDATE dnd_pvp_matches
              SET status = 'active', started_at = NOW()
-             WHERE match_id = ?`,
+             WHERE match_id = ? AND status = 'pending'`,
             [matchId]
         );
+        if (!started.affectedRows) {
+            throw new Error('Match not found or already started');
+        }
 
         return {
             match_id: matchId,
@@ -133,23 +152,27 @@ class RPGPvPManager {
     }
 
     /**
-     * Decline a match
+     * Decline a match. Only the two it is about can: the challenged person, or the challenger who takes it back.
      * @param {number} matchId - Match ID
      * @param {string} userId - User declining
+     * @param {string} guildId - The server the command is used in; a match of another server is not found
      */
-    static async declineMatch(matchId, userId) {
+    static async declineMatch(matchId, userId, guildId) {
         const [matches] = await pool.execute(
-            'SELECT * FROM dnd_pvp_matches WHERE match_id = ? AND status = ?',
-            [matchId, 'pending']
+            'SELECT * FROM dnd_pvp_matches WHERE match_id = ? AND status = ? AND guild_id = ?',
+            [matchId, 'pending', String(guildId)]
         );
 
         if (matches.length === 0) {
             throw new Error('Match not found');
         }
+        if (![matches[0].defender_user_id, matches[0].challenger_user_id].includes(userId)) {
+            throw new Error('This challenge is between two other people');
+        }
 
         await pool.execute(
-            'UPDATE dnd_pvp_matches SET status = ? WHERE match_id = ?',
-            ['declined', matchId]
+            "UPDATE dnd_pvp_matches SET status = 'declined' WHERE match_id = ? AND status = 'pending'",
+            [matchId]
         );
     }
 
@@ -205,25 +228,25 @@ class RPGPvPManager {
             const eloChanges = await this._calculateEloChange(winnerCharacterId, loserCharacterId, match.guild_id);
             winnerEloChange = eloChanges.winner;
             loserEloChange = eloChanges.loser;
+        }
 
+        // Update match. Whoever changes the row pays it out: a second click on the last blow changes nothing
+        const [ended] = await pool.execute(
+            `UPDATE dnd_pvp_matches
+             SET status = 'completed', winner_id = ?, elo_change = ?, ended_at = NOW()
+             WHERE match_id = ? AND status = 'active'`,
+            [winnerCharacterId, winnerEloChange, matchId]
+        );
+        if (!ended.affectedRows) {
+            throw new Error('Match not found or not active');
+        }
+
+        if (isRanked) {
             await this._updateElo(winnerCharacterId, match.guild_id, winnerEloChange, true);
             await this._updateElo(loserCharacterId, match.guild_id, loserEloChange, false);
         }
 
-        // Handle wager transfer
-        if (match.wager_gold && match.wager_gold > 0) {
-            await pool.execute('UPDATE dnd_characters SET gold = gold + ? WHERE character_id = ?', [match.wager_gold, winnerCharacterId]);
-            RPGLeaderboardManager.trackStat(winnerCharacterId, 'gold_earned', match.wager_gold);
-            await pool.execute('UPDATE dnd_characters SET gold = GREATEST(0, gold - ?) WHERE character_id = ?', [match.wager_gold, loserCharacterId]);
-        }
-
-        // Update match
-        await pool.execute(
-            `UPDATE dnd_pvp_matches
-             SET status = 'completed', winner_id = ?, elo_change = ?, ended_at = NOW()
-             WHERE match_id = ?`,
-            [winnerCharacterId, winnerEloChange, matchId]
-        );
+        const goldWon = await this._payWager(match.wager_gold, winnerCharacterId, loserCharacterId);
 
         logger.info('[PvP] Match ended', { matchId, winner: winnerCharacterId, method });
 
@@ -238,11 +261,41 @@ class RPGPvPManager {
             winner_character_id: winnerCharacterId,
             loser_character_id: loserCharacterId,
             method,
+            wager_gold: match.wager_gold || 0,
+            gold_won: goldWon,
             elo_changes: {
                 winner: winnerEloChange,
                 loser: loserEloChange
             }
         };
+    }
+
+    /**
+     * The loser pays the bet, or what is left of it, and the winner gets exactly that.
+     * @private
+     * @returns {Promise<number>} the gold that changed hands
+     */
+    static async _payWager(wager, winnerCharacterId, loserCharacterId) {
+        if (!(wager > 0)) return 0;
+        const paid = await transaction(async (conn) => {
+            const [rows] = await conn.execute('SELECT gold FROM dnd_characters WHERE character_id = ? FOR UPDATE', [loserCharacterId]);
+            const amount = Math.max(0, Math.min(wager, Number(rows[0]?.gold) || 0));
+            if (amount > 0) {
+                await conn.execute('UPDATE dnd_characters SET gold = gold - ? WHERE character_id = ?', [amount, loserCharacterId]);
+                await conn.execute('UPDATE dnd_characters SET gold = gold + ? WHERE character_id = ?', [amount, winnerCharacterId]);
+            }
+            return amount;
+        });
+        if (paid > 0) RPGLeaderboardManager.trackStat(winnerCharacterId, 'gold_earned', paid);
+        return paid;
+    }
+
+    /** "50 gold to the winner", for the boards; null when nothing was bet. */
+    static wagerText(result) {
+        if (!(result?.wager_gold > 0)) return null;
+        return result.gold_won === result.wager_gold
+            ? `💰 ${result.gold_won} gold to the winner`
+            : `💰 ${result.gold_won} gold to the winner. The bet was ${result.wager_gold}, but the loser had no more.`;
     }
 
     /**
@@ -698,7 +751,14 @@ class RPGPvPManager {
      * @param {object} characterManager
      * @returns {Promise<object>} { ended, state, winner? , result? }
      */
-    static async applyAction(matchId, actorCharacterId, action, characterManager) {
+    static applyAction(matchId, actorCharacterId, action, characterManager) {
+        // One move at a time: a second press would still find the turn as it was before the first, and strike twice.
+        return onlyOnce(`rpg-duel:${matchId}`, () => this._applyAction(matchId, actorCharacterId, action, characterManager),
+            () => { throw new Error('It is not your turn'); });
+    }
+
+    /** @private */
+    static async _applyAction(matchId, actorCharacterId, action, characterManager) {
         if (!['attack', 'defend'].includes(action)) {
             throw new Error('Invalid action — must be attack or defend');
         }

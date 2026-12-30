@@ -1,8 +1,7 @@
 // SINGLE SOURCE OF TRUTH for the in-Discord "About CertiFried" info embed.
 //
 // Every script that posts or refreshes the embed imports buildAboutEmbed() from here
-// (create-about-certifried.mjs, update-about-certifried.mjs, kitsune-authoritative-
-// structure.mjs). Do NOT inline a second copy — divergent copies are exactly why the
+// (create-about-certifried.mjs, update-about-certifried.mjs and one-off scripts). Do NOT inline a second copy — divergent copies are exactly why the
 // embed kept going stale/incomplete. Update the feature list HERE and re-run
 // `node scripts/update-about-certifried.mjs --apply` to push it to every live embed.
 

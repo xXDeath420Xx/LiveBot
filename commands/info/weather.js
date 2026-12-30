@@ -49,10 +49,10 @@ export default {
         // ── Plant Care Group ──
         .addSubcommandGroup(group =>
             group.setName('plant')
-                .setDescription('Plant identification and care information')
+                .setDescription('House plants: care, tips, and which one fits a description')
                 .addSubcommand(sub =>
                     sub.setName('identify')
-                        .setDescription('Identify a plant from description')
+                        .setDescription('See which common house plant fits a description best')
                         .addStringOption(opt => opt.setName('description').setDescription('Describe the plant (leaves, flowers, size, etc.)').setRequired(true)))
                 .addSubcommand(sub =>
                     sub.setName('care')
@@ -94,6 +94,28 @@ export default {
     }
 };
 
+/** The weather somewhere right now. Also for /my weather. */
+export function currentEmbed(weather, color) {
+    const embed = new EmbedBuilder()
+        .setColor(color)
+        .setTitle(`Weather for ${weather.locationName}`)
+        .addFields(
+            { name: 'Condition', value: weather.condition, inline: true },
+            { name: 'Temperature', value: `${weather.tempF}°F / ${weather.tempC}°C`, inline: true },
+            { name: 'Feels Like', value: `${weather.feelsLikeF}°F / ${weather.feelsLikeC}°C`, inline: true },
+            { name: 'Wind Speed', value: `${weather.windSpeed} mph`, inline: true },
+            { name: 'Humidity', value: `${weather.humidity}%`, inline: true },
+            { name: 'Observation Time', value: `<t:${weather.observationTime}:f>`, inline: true }
+        )
+        .setFooter({ text: weather.iconUrl ? 'Weather data from wttr.in' : 'Weather data from Open-Meteo' })
+        .setTimestamp();
+
+    if (weather.iconUrl) {
+        embed.setThumbnail(weather.iconUrl);
+    }
+    return embed;
+}
+
 // ── Weather Check Handler (inlined from original weather.js) ──
 async function handleWeatherCheck(interaction, subcommand) {
     const weatherManager = interaction.client.weatherManager;
@@ -107,27 +129,7 @@ async function handleWeatherCheck(interaction, subcommand) {
         await interaction.deferReply();
 
         const weather = await weatherManager.getCurrentWeather(location);
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(`Weather for ${weather.locationName}`)
-            .addFields(
-                { name: 'Condition', value: weather.condition, inline: true },
-                { name: 'Temperature', value: `${weather.tempF}°F / ${weather.tempC}°C`, inline: true },
-                { name: 'Feels Like', value: `${weather.feelsLikeF}°F / ${weather.feelsLikeC}°C`, inline: true },
-                { name: 'Wind Speed', value: `${weather.windSpeed} mph`, inline: true },
-                { name: 'Humidity', value: `${weather.humidity}%`, inline: true },
-                { name: 'Observation Time', value: `<t:${weather.observationTime}:f>`, inline: true }
-            )
-            .setFooter({ text: weather.iconUrl ? 'Weather data from wttr.in' : 'Weather data from Open-Meteo' })
-            .setTimestamp();
-
-        if (weather.iconUrl) {
-            embed.setThumbnail(weather.iconUrl);
-        }
-
-        return interaction.editReply({ embeds: [embed] });
-
+        return interaction.editReply({ embeds: [currentEmbed(weather, themeColor(interaction.guildId, 'primary'))] });
     } else if (subcommand === 'setlocation') {
         const zipcode = interaction.options.getString('zipcode', true);
         await interaction.deferReply({ ephemeral: true });

@@ -15,9 +15,9 @@ import { sharedPartners, titleMentions, collabPartners, collabValues } from './l
 const NAMES = ['collab.names', 'collab.links', 'collab.channels', 'collab.count', 'collab.text'];
 export const COLLAB_VARS = Object.freeze([
     { token: '{collab.text}', description: 'Who you are playing with, as a sentence with each name and their Twitch link (Shared Chat and the @names in your title), or that you are in no collab' },
-    { token: '{collab.names}', description: 'The names of who you are playing with ("member36 and member48"); empty when nobody' },
+    { token: '{collab.names}', description: 'The names of who you are playing with ("Fern_Ishikawa and Hazelwren"); empty when nobody' },
     { token: '{collab.links}', description: 'Their Twitch links (https://twitch.tv/name …)' },
-    { token: '{collab.channels}', description: 'Each name with their Twitch link ("member36: https://twitch.tv/member36 and member48: https://twitch.tv/member48")' },
+    { token: '{collab.channels}', description: 'Each name with their Twitch link ("Fern_Ishikawa: https://twitch.tv/fern_ishikawa and Hazelwren: https://twitch.tv/hazelwren")' },
     { token: '{collab.count}', description: 'How many people you are playing with' },
 ]);
 const SHARED_TYPES = ['shared_chat.begin', 'shared_chat.update', 'shared_chat.end'];

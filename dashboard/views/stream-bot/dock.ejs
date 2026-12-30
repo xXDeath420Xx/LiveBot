@@ -2,7 +2,7 @@
   OBS docks (dashboard/routes/stream-bot-dock.js). Locals: theme ('dark' | 'light' | 'sand'), page ('activity' |
   'controls' | 'chat' | 'denied' | 'error'), title, data. No site header or footer: this runs inside an OBS dock.
   /js/stream-bot-dock.js reads the key from the address, opens the live feed and wires the Run buttons.
-  data.chat (chat page): { enabled, platforms[], mod: { delete, ban, connected }, reconnect }; enabled only when the dock key has
+  data.chat (chat page): { enabled, platforms[], youtubeUse (live-tools.js), mod: { delete, ban, connected }, reconnect }; enabled only when the dock key has
   the 'chat' capability. data.channel (controls page): { enabled, channels: [{ platform, label, title, category }] }; enabled
   only with the 'channel' capability. Both are switched on per key on the Devices page.
 %>
@@ -13,7 +13,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <meta name="referrer" content="no-referrer">
-    <title><%= title %> · CertiFried</title>
+    <%- include('../partials/site-title', { title }) %>
     <link rel="stylesheet" href="/css/cf-ui.css">
     <link rel="stylesheet" href="/css/stream-bot-dock.css">
 </head>
@@ -89,13 +89,14 @@
         <div class="dock-send-row">
             <% if (_chat.platforms.length > 1) { %>
             <select class="dock-input dock-select" id="dock-send-platform" aria-label="Send to">
-                <% _chat.platforms.forEach((p) => { %><option value="<%= p %>"><%= p === 'kick' ? 'Kick' : 'Twitch' %></option><% }) %>
+                <% _chat.platforms.forEach((p) => { %><option value="<%= p %>"><%= ({ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' })[p] %></option><% }) %>
             </select>
             <% } else { %><input type="hidden" id="dock-send-platform" value="<%= _chat.platforms[0] %>"><% } %>
             <input class="dock-input" id="dock-send-text" type="text" maxlength="500" autocomplete="off" placeholder="Message">
             <button type="submit" class="dock-btn">Send</button>
         </div>
         <% } %>
+        <% if (_chat.youtubeUse && _chat.youtubeUse.note) { %><p class="dock-meta">YouTube: <%= _chat.youtubeUse.note %></p><% } %>
         <% if (_chat.mod && _chat.platforms.indexOf('twitch') !== -1 && (!_chat.mod.delete || !_chat.mod.ban)) { %><p class="dock-meta"><%= _chat.reconnect %></p><% } %>
         <p class="dock-status" id="dock-send-status" role="status" aria-live="polite"></p>
     </form>

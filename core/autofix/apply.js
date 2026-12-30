@@ -69,6 +69,7 @@ const RESULT_MAX = 8000;
 const BRANCH_RE = /^autofix-\d{8}-\d{1,6}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const TAG_RE = /\bprod-\d{8}-\d{6}\b/g;
+const QUEUED_RE = /land: [0-9a-f]{7,40} is queued: live from (\d\d:\d\d) UTC/;   // scripts/deploy.sh land, while deploys are batched
 const PROGRESS_RE = /^shipping pid (\d+) step ([a-z-]+)(?: pushed ([0-9a-f]{40}))?$/;
 
 export const worktreeOf = (id, scratch = SCRATCH) => `${scratch}/autofix-${id}`;
@@ -479,8 +480,11 @@ async function ship(row, d) {
             const last = tail(l, 1).slice(0, 200).replace(/[.\s]+$/, '') || `deploy.sh exited ${l.timedOut ? 'on a timeout' : `with ${l.code}`}`;
             throw new StepError('land', `pushed to main as ${head.slice(0, 7)} but landing stopped: ${last}. ${LAND_HINT}`, tail(l));
         }
-        const tag = `${l.stdout ?? ''}\n${l.stderr ?? ''}`.match(TAG_RE)?.at(-1) ?? 'production';
-        outcome = { status: 'shipped', result: `shipped as ${head} (${tag})`, text: `Shipped #${id} (${tag}).` };
+        const out = `${l.stdout ?? ''}\n${l.stderr ?? ''}`;
+        const queued = out.match(QUEUED_RE)?.[1];   // tested, waiting to go live in one restart with other deploys
+        const tag = out.match(TAG_RE)?.at(-1) ?? 'production';
+        outcome = queued ? { status: 'shipped', result: `shipped as ${head} (queued, live from ${queued} UTC)`, text: `Shipped #${id}: tested, and live from ${queued} UTC with the next deploy.` }
+            : { status: 'shipped', result: `shipped as ${head} (${tag})`, text: `Shipped #${id} (${tag}).` };
     } catch (e) {
         const known = e instanceof StepError;
         const step = known ? e.step : st.step;

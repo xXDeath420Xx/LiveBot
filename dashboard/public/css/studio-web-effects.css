@@ -3,7 +3,7 @@
  * (views/stream-bot-public-effects.ejs). Theme tokens only (Dark, Light and Sand come from cf-settings.css).
  */
 .swb-links { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
-.fx-controls { flex-wrap: wrap; gap: var(--cf-2); }
+.sw-page .cf-section > .fx-controls { margin: 0 0 var(--cf-3); }   /* above the queue, not below it */
 .fx-form { border-top: 1px solid var(--cf-border); padding-top: var(--cf-3); }
 .fx-form[hidden] { display: none; }
 .fx-form-title { margin: 0 var(--cf-4) var(--cf-2); font-size: var(--cf-text-md, 1rem); color: var(--cf-text-1, var(--cf-text)); }

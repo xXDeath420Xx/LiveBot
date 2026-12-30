@@ -6,11 +6,14 @@
  * is coarse enough that an hour-after-scheduled first post is fine, and avoids the complexity
  * of per-guild cron entries.
  *
+ * The monthly round-up of the followed streamers (core/stream-roundup.js) is looked at in the same hourly run.
+ *
  * Imported + started from index.js alongside the other schedulers.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { runRecapCycle } from '../core/weekly-recap-manager.js';
+import { runRoundupCycle } from '../core/stream-roundup.js';
 
 let task = null;
 let running = false;
@@ -22,8 +25,10 @@ export function startWeeklyRecapScheduler() {
         running = true;
         try { await runRecapCycle(); }
         catch (e) { logger.error('[Weekly Recap] cycle error', { err: e.message }); }
+        try { await runRoundupCycle(); }
+        catch (e) { logger.error('[StreamRoundup] cycle error', { err: e.message }); }
         finally { running = false; }
-    });
+    }, { name: 'weekly-recap' });
     logger.info('[Weekly Recap] Started (hourly check at :05)');
 }
 

@@ -12,6 +12,8 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { ZONES, snapshot } from '../utils/fourtwenty.js';
 import { keepRowsWithFeatureOn } from './opt-in-features.js';
+import { channelIn, fetchChannelIn } from '../utils/guild-channel.js';
+import { mayPostHere } from './adult-channels.js';
 
 const SITE = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
 const GREEN = 0x7dfc4f;
@@ -124,7 +126,7 @@ export async function removePanel(guildId, channelId, client) {
     if (!rows.length) return false;
 
     const poster = clientFor(rows[0]) || client;
-    const channel = await poster.channels.fetch(channelId).catch(() => null);
+    const channel = await channelIn(poster, guildId, channelId);
     await channel?.messages.delete(rows[0].message_id).catch(() => {});
     await pool.execute('DELETE FROM fourtwenty_panels WHERE id = ?', [rows[0].id]);
     lastSig.delete(rows[0].id);
@@ -155,7 +157,9 @@ export async function refreshAll() {
 
             payload ??= buildPanel(snap);
             try {
-                const channel = await client.channels.fetch(row.channel_id);
+                const channel = await fetchChannelIn(client, row.guild_id, row.channel_id);
+                if (!channel) continue; // the bot has not heard of its servers yet
+                if (!mayPostHere(channel)) continue; // left as it is until the channel is marked 18+, then it goes on
                 await channel.messages.edit(row.message_id, payload);
                 lastSig.set(row.id, sig);
             } catch (err) {

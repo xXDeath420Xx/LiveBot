@@ -1,8 +1,10 @@
 import { EmbedBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { STAFF_INTRO, mayIntroduce } from '../buttons/staff_intro.js';
 
 export async function handleStaffIntroSubmit(interaction) {
     try {
+        if (!mayIntroduce(interaction.member)) return void await interaction.reply({ content: 'Only staff members can submit introductions.', ephemeral: true });
         await interaction.deferReply({ ephemeral: true });
 
         const name = interaction.fields.getTextInputValue('staff_name');
@@ -19,7 +21,7 @@ export async function handleStaffIntroSubmit(interaction) {
             .setColor(highestRole.color || 0x5865F2)
             .addFields(
                 { name: 'Role', value: role, inline: true },
-                { name: 'With YourMafia Since', value: tenure, inline: true },
+                { name: `With ${STAFF_INTRO.name} Since`, value: tenure, inline: true },
                 { name: 'What I Do', value: duties, inline: false }
             )
             .setThumbnail(interaction.user.displayAvatarURL({ size: 256 }))
@@ -29,7 +31,7 @@ export async function handleStaffIntroSubmit(interaction) {
             embed.addFields({ name: 'Fun Fact', value: funFact, inline: false });
         }
 
-        embed.setFooter({ text: `${highestRole.name} • YourMafia Staff` });
+        embed.setFooter({ text: `${highestRole.name} • ${STAFF_INTRO.name} Staff` });
 
         await interaction.channel.send({ embeds: [embed] });
         await interaction.editReply({ content: 'Your introduction has been posted!' });

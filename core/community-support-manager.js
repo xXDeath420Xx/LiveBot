@@ -4,6 +4,7 @@ import pool from '../utils/db.js';
 import { isSnowflake } from './streamer-departure.js';
 import { getStreamEndDefaults } from './stream-end-defaults.js';
 import { findBlockedStreamer } from './streamer-blocklist.js';
+import { linkedUserSql, linkInServer, signedInAccounts } from './streamer-links.js';
 
 // In-memory config cache per guild
 const configCache = new Map();
@@ -292,43 +293,40 @@ export async function checkAffiliateStatus(guildId, twitchUsername) {
 
 /**
  * Try to resolve a Discord user to their Twitch username and ID.
- * Checks: streamers (this guild, then any guild), community_twitch_links
- * @returns {{ username: string, twitchId: string|null }|null}
+ * Checks: the streamers this server follows, the account they signed in to, community_twitch_links
+ * @returns {{ username: string, twitchId: string|null, linkSource?: string }|null}  linkSource: how a
+ *   community_twitch_links row came about
  */
-export async function resolveTwitchUsername(guildId, discordUserId) {
-    // Check verified sources FIRST (streamers table has confirmed Discord↔Twitch links)
-    // These are more reliable than the auto-resolved cache
-
-    // Check streamers table (verified via streamer subscriptions)
+/** `lookOnly`: a link that is too old counts as none and stays where it is, for a preview of the summary. */
+export async function resolveTwitchUsername(guildId, discordUserId, { lookOnly = false } = {}) {
+    // What this server itself says about its streamers comes first (core/streamer-links.js), then a
+    // sign-in of their own, which counts everywhere. A link made in another server does not.
     const [streamers] = await pool.execute(
         `SELECT s.username, s.platform_user_id FROM streamers s
          JOIN subscriptions sub ON s.streamer_id = sub.streamer_id
-         WHERE sub.guild_id = ? AND s.discord_user_id = ? AND s.platform = 'twitch'
+         WHERE sub.guild_id = ? AND ${await linkedUserSql()} = ? AND s.platform = 'twitch'
          LIMIT 1`,
         [guildId, discordUserId]
     );
     if (streamers.length > 0) return { username: streamers[0].username, twitchId: streamers[0].platform_user_id || null };
 
-    // A streamer linked to this Discord user in any guild (streamers.discord_user_id holds the
-    // verified links; the streamer_discord_links table was never written)
-    const [discordLinks] = await pool.execute(
-        `SELECT username, platform_user_id FROM streamers
-         WHERE discord_user_id = ? AND platform = 'twitch'
-         LIMIT 1`,
-        [discordUserId]
-    );
-    if (discordLinks.length > 0) return { username: discordLinks[0].username, twitchId: discordLinks[0].platform_user_id || null };
+    const signedIn = [...(await signedInAccounts()).values()].find(a => a.platform === 'twitch' && a.userId === String(discordUserId));
+    if (signedIn) {
+        const [[known]] = await pool.execute("SELECT username FROM streamers WHERE platform = 'twitch' AND platform_user_id = ? LIMIT 1", [signedIn.accountId]);
+        if (known) return { username: known.username, twitchId: signedIn.accountId };
+    }
 
     // Fall back to auto-resolved cache (less reliable, expires after 7 days)
     const [links] = await pool.execute(
-        'SELECT twitch_username, twitch_user_id, last_checked FROM community_twitch_links WHERE guild_id = ? AND discord_user_id = ?',
+        'SELECT twitch_username, twitch_user_id, link_source, last_checked FROM community_twitch_links WHERE guild_id = ? AND discord_user_id = ?',
         [guildId, discordUserId]
     );
     if (links.length > 0) {
         const age = Date.now() - new Date(links[0].last_checked).getTime();
         if (age < 7 * 24 * 60 * 60 * 1000) {
-            return { username: links[0].twitch_username, twitchId: links[0].twitch_user_id || null };
+            return { username: links[0].twitch_username, twitchId: links[0].twitch_user_id || null, linkSource: links[0].link_source };
         }
+        if (lookOnly) return null;
         // Stale — delete so it gets re-resolved via findBestTwitchMatch
         await pool.execute(
             'DELETE FROM community_twitch_links WHERE guild_id = ? AND discord_user_id = ?',
@@ -373,6 +371,19 @@ export async function recordEntry(guildId, userId, entryType, targetUsername, is
 
     logger.info(`[CommunitySupport] Recorded ${entryType}: ${userId} -> ${targetUsername} (${isAffiliate ? 'affiliate' : 'non-affiliate'}, ${points}pts)`);
     return points;
+}
+
+/**
+ * A streamer is an affiliate after all, or is not: their raids so far get the points this server gives for that.
+ * Returns how many entries changed.
+ */
+export async function repointRaids(guildId, username, isAffiliate, { db = pool } = {}) {
+    const [[config]] = await db.execute('SELECT raid_affiliate_points, raid_non_affiliate_points FROM community_support_config WHERE guild_id = ?', [guildId]);
+    if (!config) return 0;
+    const [r] = await db.execute(
+        "UPDATE community_support_entries SET points_awarded = ? WHERE guild_id = ? AND LOWER(target_username) = ? AND entry_type = 'raid' AND target_is_affiliate = ?",
+        [isAffiliate ? config.raid_affiliate_points : config.raid_non_affiliate_points, guildId, String(username).toLowerCase(), isAffiliate ? 0 : 1]);
+    return r.affectedRows;
 }
 
 /**
@@ -474,20 +485,26 @@ export async function performMonthlyRotation(guildId, client) {
         }
 
         let streamerId = null;
+        let made = null;
 
         // If we have a Twitch username, ensure they're in the streaming system
         if (twitchUsername && config.shoutout_channel_id) {
-            streamerId = await ensureStreamerSubscription(
-                guildId, entry.user_id, twitchUsername, config.shoutout_channel_id
-            );
+            ({ streamerId, made } = await ensureStreamerSubscription(
+                guildId, entry.user_id, twitchUsername, config.shoutout_channel_id, resolved.linkSource
+            ));
         }
 
-        await pool.execute(
+        const [round] = await pool.execute(
             `INSERT INTO community_support_shoutouts
              (guild_id, user_id, twitch_username, total_points, rank_position, month_key, active_until, streamer_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             [guildId, entry.user_id, twitchUsername, entry.total_points, i + 1, monthKey, activeUntilStr, streamerId]
         );
+        // The alert this round made, so that this one and no other ends with it (cleanupExpiredShoutouts).
+        if (made) {
+            await pool.execute('UPDATE community_support_shoutouts SET made_subscription_id = ? WHERE id = ?', [made, round.insertId])
+                .catch(e => logger.warn(`[CommunitySupport] The alert of rank ${i + 1} will not end by itself: ${e.message}`, { guildId }));
+        }
 
         shoutoutEntries.push({
             userId: entry.user_id,
@@ -503,12 +520,14 @@ export async function performMonthlyRotation(guildId, client) {
 
 /**
  * Ensure a user is subscribed as a streamer in the shoutout channel
+ * @returns {Promise<{ streamerId: number|null, made: number|null }>} made: the subscription this call created, null when there was one
  */
-async function ensureStreamerSubscription(guildId, discordUserId, twitchUsername, channelId) {
+async function ensureStreamerSubscription(guildId, discordUserId, twitchUsername, channelId, linkSource = null) {
+    let made = null;
     try {
         const { getTwitchUser } = await import('../utils/platforms/twitch-api.js');
         const twitchUser = await getTwitchUser(twitchUsername);
-        if (!twitchUser) return null;
+        if (!twitchUser) return { streamerId: null, made };
 
         // Check if streamer already exists
         const [existing] = await pool.execute(
@@ -518,7 +537,7 @@ async function ensureStreamerSubscription(guildId, discordUserId, twitchUsername
 
         /*
          * A Discord USERNAME reaching this column is not hypothetical — two rows carried the literal
-         * string 'member44', which made every membership check on them fail with 400/50035 forever.
+         * string 'riverstone242', which made every membership check on them fail with 400/50035 forever.
          * Coerced to NULL rather than thrown, so the subscription is still created; it is simply
          * unlinked, and honestly so, instead of carrying an id that can never resolve.
          */
@@ -530,18 +549,17 @@ async function ensureStreamerSubscription(guildId, discordUserId, twitchUsername
         let streamerId;
         if (existing.length > 0) {
             streamerId = existing[0].streamer_id;
-            // Update discord_user_id and profile image if not already set
+            // Update the profile image if not already set
             await pool.execute(
-                `UPDATE streamers SET discord_user_id = COALESCE(NULLIF(discord_user_id, ''), ?),
-                 profile_image_url = COALESCE(profile_image_url, ?)
+                `UPDATE streamers SET profile_image_url = COALESCE(profile_image_url, ?)
                  WHERE streamer_id = ?`,
-                [linkedDiscordId, twitchUser.profile_image_url || null, streamerId]
+                [twitchUser.profile_image_url || null, streamerId]
             );
         } else {
             const [result] = await pool.execute(
-                `INSERT INTO streamers (platform, platform_user_id, username, discord_user_id, profile_image_url)
-                 VALUES ('twitch', ?, ?, ?, ?)`,
-                [twitchUser.id, twitchUser.login, linkedDiscordId, twitchUser.profile_image_url || null]
+                `INSERT INTO streamers (platform, platform_user_id, username, profile_image_url)
+                 VALUES ('twitch', ?, ?, ?)`,
+                [twitchUser.id, twitchUser.login, twitchUser.profile_image_url || null]
             );
             streamerId = result.insertId;
         }
@@ -554,69 +572,78 @@ async function ensureStreamerSubscription(guildId, discordUserId, twitchUsername
 
         if (existingSub.length === 0) {
             const streamEnd = await getStreamEndDefaults(guildId);
-            await pool.execute(
+            const [inserted] = await pool.execute(
                 // 'external': a community-support shoutout promotes a streamer the members raid
                 // and support. Their own server membership is not what the tracking rests on.
                 `INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, delete_on_end, edit_on_end, tracking_origin)
                  VALUES (?, ?, ?, ?, ?, 'external')`,
                 [guildId, streamerId, channelId, streamEnd.delete_on_end, streamEnd.edit_on_end]
             );
+            made = inserted.insertId || null;
             logger.info(`[CommunitySupport] Added streamer subscription: ${twitchUsername} -> channel ${channelId}`);
         }
+        // Whose stream it is, for this server only (core/streamer-links.js).
+        if (linkedDiscordId) {
+            const source = linkSource === 'presence' ? 'seen' : linkSource === 'admin' || linkSource === 'confirmed' ? 'staff' : 'name';
+            await linkInServer({ guildId, streamerId, userId: linkedDiscordId, source });
+        }
 
-        return streamerId;
+        return { streamerId, made };
     } catch (error) {
         logger.warn(`[CommunitySupport] Failed to ensure streamer subscription for ${twitchUsername}:`, {
             error: error.message
         });
-        return null;
+        return { streamerId: null, made };
     }
 }
 
 /**
- * Remove expired shoutout subscriptions (called monthly)
+ * The streamers whose alert the old clean-up took (see cleanupExpiredShoutouts) and nobody has added again. The page says that they can come
+ * back and stay; nobody gets a message. The rows keep no trace of who had added them. Until 1 April 2027, then the line has said it long enough.
+ */
+export async function supportersToAddAgain(guildId, now = Date.now()) {
+    if (now >= Date.parse('2027-04-01')) return [];
+    const [rows] = await pool.execute(
+        `SELECT DISTINCT s.username FROM community_support_shoutouts cs JOIN streamers s ON s.streamer_id = cs.streamer_id
+           LEFT JOIN subscriptions sub ON sub.guild_id = cs.guild_id AND sub.streamer_id = cs.streamer_id
+          WHERE cs.guild_id = ? AND cs.active_until < '2026-12-29' AND sub.subscription_id IS NULL ORDER BY s.username`, [String(guildId)]);
+    return rows.map((r) => r.username);
+}
+
+/**
+ * End the alerts of rounds that are over (called before every rotation, also at each start). Only the alert a round made itself,
+ * and only once: until 2026-12-29 every alert of anybody who had ever been a top supporter was deleted at each start, also those
+ * staff had set up. A permanent alert stays.
  */
 export async function cleanupExpiredShoutouts(guildId) {
     const today = new Date().toISOString().slice(0, 10);
 
-    const [expired] = await pool.execute(
-        `SELECT streamer_id FROM community_support_shoutouts
-         WHERE guild_id = ? AND active_until < ? AND streamer_id IS NOT NULL`,
-        [guildId, today]
-    );
-
-    for (const entry of expired) {
-        // Only remove if they're not in the current rotation
-        const [current] = await pool.execute(
-            `SELECT id FROM community_support_shoutouts
-             WHERE guild_id = ? AND streamer_id = ? AND active_until >= ?`,
-            [guildId, entry.streamer_id, today]
+    let expired;
+    try {
+        [expired] = await pool.execute(
+            `SELECT id, streamer_id, made_subscription_id FROM community_support_shoutouts
+             WHERE guild_id = ? AND active_until < ? AND made_subscription_id IS NOT NULL`,
+            [guildId, today]
         );
+    } catch (error) {
+        if (error.code === 'ER_BAD_FIELD_ERROR') return; // before migration 631 nobody knows which alerts a round made
+        throw error;
+    }
 
-        if (current.length === 0) {
-            // Never remove permanent subscriptions (owner/family/close friends)
-            const [permCheck] = await pool.execute(
-                'SELECT permanent FROM subscriptions WHERE guild_id = ? AND streamer_id = ? AND permanent = 1',
-                [guildId, entry.streamer_id]
-            );
-            if (permCheck.length > 0) {
-                logger.info(`[CommunitySupport] Skipping permanent subscription: streamer ${entry.streamer_id}`);
-                continue;
-            }
-
-            await pool.execute(
-                'DELETE FROM subscriptions WHERE guild_id = ? AND streamer_id = ?',
-                [guildId, entry.streamer_id]
-            );
-            logger.info(`[CommunitySupport] Removed expired shoutout subscription: streamer ${entry.streamer_id}`);
-        }
+    for (const round of expired) {
+        const [removed] = await pool.execute(
+            'DELETE FROM subscriptions WHERE subscription_id = ? AND guild_id = ? AND permanent = 0',
+            [round.made_subscription_id, guildId]
+        );
+        await pool.execute('UPDATE community_support_shoutouts SET made_subscription_id = NULL WHERE id = ?', [round.id]);
+        if (removed.affectedRows) logger.info(`[CommunitySupport] Removed expired shoutout subscription: streamer ${round.streamer_id}`, { guildId });
     }
 }
 
 export default {
     getConfig, invalidateConfig, extractTwitchUsernames,
     checkAffiliateStatus, resolveTwitchUsername, recordEntry,
-    getLeaderboard, getUserStats, performMonthlyRotation, cleanupExpiredShoutouts,
+    getLeaderboard, getUserStats, performMonthlyRotation, supportersToAddAgain, cleanupExpiredShoutouts,
     generateCandidateUsernames, findBestTwitchMatch
 };
 

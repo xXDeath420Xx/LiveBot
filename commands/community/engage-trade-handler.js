@@ -10,7 +10,9 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { pingsIn } from '../../core/ping-rules.js';
 import { resolveStaffAlertChannel } from './engage-report-handler.js';
+import { onWatchlist } from '../../core/scam-reports.js';
 
 /*
  * trade_escrow, as used here (the trade is created by the "seller", with the partner as "buyer"):
@@ -52,6 +54,20 @@ function clip(text, max) {
 }
 
 // ── Internal helpers ──
+
+/**
+ * One of the two calls the trade off. Only an open one: a completed trade stays completed, and a disputed one is with staff, so neither
+ * side can take it away from them.
+ * @returns {Promise<string|null>} why not, or null
+ */
+async function callOff(tradeId) {
+    const [r] = await pool.execute(
+        `UPDATE trade_escrow SET status = 'cancelled' WHERE id = ? AND status IN (${OPEN_STATUSES.map(() => '?').join(', ')})`, [tradeId, ...OPEN_STATUSES]);
+    if (r.affectedRows) return null;
+    const [[trade]] = await pool.execute('SELECT status FROM trade_escrow WHERE id = ?', [tradeId]);
+    return trade?.status === 'disputed' ? 'This trade is disputed. Staff decide how it ends.'
+        : trade?.status === 'completed' ? 'Completed trades cannot be cancelled.' : 'This trade is cancelled already.';
+}
 
 function createButtonCollector(interaction, tradeId) {
     const collector = interaction.channel?.createMessageComponentCollector({
@@ -160,14 +176,8 @@ async function handleButtonCancel(interaction, tradeId) {
         return interaction.reply({ content: 'You are not part of this trade.', ephemeral: true });
     }
 
-    if (trade.status === 'completed') {
-        return interaction.reply({ content: 'Completed trades cannot be cancelled.', ephemeral: true });
-    }
-
-    await pool.execute(
-        'UPDATE trade_escrow SET status = "cancelled" WHERE id = ?',
-        [tradeId]
-    );
+    const no = await callOff(tradeId);
+    if (no) return interaction.reply({ content: no, ephemeral: true });
 
     const cancelEmbed = new EmbedBuilder()
         .setColor('#95A5A6')
@@ -328,14 +338,8 @@ export async function handleCancel(interaction) {
         return interaction.reply({ content: 'You are not part of this trade.', ephemeral: true });
     }
 
-    if (trade.status === 'completed') {
-        return interaction.reply({ content: 'Completed trades cannot be cancelled.', ephemeral: true });
-    }
-
-    await pool.execute(
-        'UPDATE trade_escrow SET status = "cancelled" WHERE id = ?',
-        [tradeId]
-    );
+    const no = await callOff(tradeId);
+    if (no) return interaction.reply({ content: no, ephemeral: true });
 
     await interaction.reply({
         content: ` Trade #${tradeId} has been cancelled.`,
@@ -397,6 +401,7 @@ export async function handleDispute(interaction) {
         if (channel) {
             await channel.send({
                 content: '@here Trade dispute requires attention!',
+                allowedMentions: pingsIn('@here'),
                 embeds: [embed.setFooter({ text: `Resolve with /engage trade resolve trade_id:${tradeId}` })]
             });
         }
@@ -695,12 +700,9 @@ export async function handleReputation(interaction) {
         [user.id]
     );
 
-    const [watchlist] = await pool.execute(
-        `SELECT * FROM scammer_watchlist WHERE user_id = ? AND entity_type = 'user' ORDER BY created_at DESC`,
-        [user.id]
-    );
-
-    const isScammer = watchlist.length > 0;
+    // The watchlist of this server: whom the staff of another one noted is not a scammer here.
+    const noted = await onWatchlist(interaction.guild.id, { userId: user.id });
+    const isScammer = !!noted;
     const avgRating = reviews[0].avg_rating ? parseFloat(reviews[0].avg_rating).toFixed(1) : 'N/A';
     const completionRate = stats[0].total > 0 ? ((stats[0].completed / stats[0].total) * 100).toFixed(0) : 'N/A';
 
@@ -736,7 +738,7 @@ export async function handleReputation(interaction) {
     if (isScammer) {
         embed.addFields({
             name: ' WARNING',
-            value: clip(`This user is on the scammer watchlist!\n**Reason:** ${watchlist[0].reason || 'No reason recorded'}`, 1024),
+            value: clip(`This user is on the scammer watchlist of this server.\n**Reason:** ${noted.reason || 'No reason recorded'}`, 1024),
             inline: false
         });
     }

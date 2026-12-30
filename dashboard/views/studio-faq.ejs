@@ -1,11 +1,11 @@
 <%#
   GET /studio/faq (dashboard/routes/legal-pages.js). Locals: user, facts (STUDIO_FACTS).
-  Answers checked against desktop/studio/src (local-key.js, config.js, obs-config.js, vod-safe.js) and design §5, §8.3.
+  Answers checked against desktop/studio/src (local-key.js, config.js, obs-config.js, vod-safe.js, pc-voice.js, pc-run.js) and design §5, §8.3.
 %>
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'CertiFried Studio questions · CertiFried', description: 'Answers about CertiFried Studio: the SmartScreen warning, antivirus alerts, saved passwords, the OBS port and password, Kick VODs and music in clips.', path: '/studio/faq' }) %>
+<%- include('partials/site-head', { title: 'CertiFried Studio questions', description: 'Answers about CertiFried Studio: the SmartScreen warning, antivirus alerts, saved passwords, the OBS port and password, Kick VODs and music in clips.', path: '/studio/faq' }) %>
     <link rel="stylesheet" href="/css/cf-studio-pages.css">
 </head>
 <body class="cfs-body">
@@ -22,6 +22,13 @@
         <section class="cfs-section" aria-labelledby="faq-install-h">
             <h2 id="faq-install-h">Installing</h2>
             <div class="sp-faq">
+                <details id="two-programs">
+                    <summary>CertiFried Studio or the Studio App: which one do I need?</summary>
+                    <div class="sp-answer">
+                        <p>Either: both do the same for your stream bot. CertiFried Studio is a small program next to the OBS you already use. The CertiFried Studio App has OBS built in, so you have one program instead of two. They use the same pairing, and only one of them runs at a time on a PC. The <a href="/downloads/studio">download page</a> has both.</p>
+                        <p>The Studio App's files and updates come from GitHub, those of CertiFried Studio from our site. <a href="/studio/privacy#studio-app">Studio privacy</a> lists what else is different.</p>
+                    </div>
+                </details>
                 <details id="smartscreen">
                     <summary>Why does Windows say "Windows protected your PC"?</summary>
                     <div class="sp-answer">
@@ -32,8 +39,8 @@
                 <details id="checksum">
                     <summary>How do I check that the file is really yours?</summary>
                     <div class="sp-answer">
-                        <p>Open PowerShell in the folder with the download and run <code>Get-FileHash .\CertiFried-Studio-Setup-x.y.z.exe</code> (with the real file name). The Hash it prints must match the SHA-256 shown on the download page exactly. If it does not, delete the file and download it again from certifriedmultitool.com only.</p>
-                        <p>Updates installed by Studio itself are checked against the SHA-512 hash in the update feed before they are installed.</p>
+                        <p>Open PowerShell in the folder with the download and run <code>Get-FileHash .\CertiFried-Studio-Setup-x.y.z.exe</code> (with the real file name). The Hash it prints must match the SHA-256 shown on the download page exactly. If it does not, delete the file and download it again from the <a href="/downloads/studio">download page</a> only (its links for the Studio App go to our releases on GitHub).</p>
+                        <p>Updates are checked before they are installed too: CertiFried Studio compares them with the SHA-512 hash in our update feed, the Studio App with the published SHA-256.</p>
                     </div>
                 </details>
                 <details id="antivirus">
@@ -84,6 +91,25 @@
             </div>
         </section>
 
+        <section class="cfs-section" aria-labelledby="faq-voice-h">
+            <h2 id="faq-voice-h">Your PC by voice</h2>
+            <div class="sp-faq">
+                <details id="pc-voice-others">
+                    <summary>Can somebody else's voice control my PC?</summary>
+                    <div class="sp-answer">
+                        <p>Studio cannot tell voices apart: anything your microphone picks up counts, a person next to you and text to speech from your speakers included. That is why control of the PC is off until you turn it on, needs the lead word ("computer") first, and is paused while OBS is streaming. Closing things and moving or copying files also wait for "confirm" within 6 seconds. Nothing is ever deleted.</p>
+                        <p>If you keep it on while streaming, set <strong>Listen</strong> in Studio's Voice tab to <strong>Only while I hold a key</strong>, or keep text to speech out of your microphone.</p>
+                    </div>
+                </details>
+                <details id="pc-voice-search">
+                    <summary>Where do my words go when I open a website by voice?</summary>
+                    <div class="sp-answer">
+                        <p>Nowhere, for a site Studio knows, an address you say in full or a nickname you saved. Any other name is looked up as an address, and if that finds nothing, your browser searches for it with DuckDuckGo or Google. CertiFried never gets it. <a href="/studio/privacy#voice-web">Studio privacy</a> lists the steps and what you can turn off.</p>
+                    </div>
+                </details>
+            </div>
+        </section>
+
         <section class="cfs-section" aria-labelledby="faq-music-h">
             <h2 id="faq-music-h">Music and copyright</h2>
             <div class="sp-faq">
@@ -126,7 +152,7 @@
                 <details id="remove">
                     <summary>How do I remove Studio and my data?</summary>
                     <div class="sp-answer">
-                        <p>Revoke the PC on the dashboard's Devices page, uninstall Studio from Windows Settings, and delete <code><%= _f.dataDir %></code>. To delete what the server keeps, use <code>/privacy delete</code> with the CertiFried bot. <a href="/studio/privacy#unpair">Studio privacy</a> has the details.</p>
+                        <p>Revoke the PC on the dashboard's Devices page, uninstall Studio from Windows Settings, and delete <code><%= _f.dataDir %></code> (the Studio App's uninstaller asks whether to remove its settings, <code><%= _f.appDataDir %></code>). To delete what the server keeps, use <code>/privacy delete</code> with the CertiFried bot. <a href="/studio/privacy#unpair">Studio privacy</a> has the details.</p>
                     </div>
                 </details>
             </div>

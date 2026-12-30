@@ -6,8 +6,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: ('Owner console') + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'Owner console', noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/super-admin-console.css">
 </head>
@@ -24,6 +24,8 @@
             <p class="cf-page-sub">The whole network: servers, custom bots, global bans and owner tools.</p>
         </div>
     </div>
+
+    <div class="cf-notice is-warn" id="sa-attention" role="status" hidden><div class="cf-notice-body"><p class="cf-notice-title">Needs attention</p><div id="sa-attention-lines"></div><a href="/super-admin/voice#vc-helpers">Helpers on your PC</a></div></div>
 
     <dl class="cf-kpis" aria-label="Network at a glance">
         <div class="cf-kpi"><dt>Servers</dt><dd class="cf-kpi-value" id="total-guilds">–</dd></div>
@@ -206,14 +208,14 @@
                 <div id="gb-tab-entries">
                     <div class="sa-filters">
                         <input type="text" class="input sa-grow" id="gb-entries-search" aria-label="Search bans" placeholder="Search by User ID or username..." oninput="loadGBEntries()">
-                        <select class="input sa-auto" id="gb-entries-severity" onchange="loadGBEntries()">
+                        <select class="input sa-auto" id="gb-entries-severity" aria-label="Severity" onchange="loadGBEntries()">
                             <option value="">All Severities</option>
                             <option value="critical">Critical</option>
                             <option value="high">High</option>
                             <option value="medium">Medium</option>
                             <option value="low">Low</option>
                         </select>
-                        <select class="input sa-auto" id="gb-entries-category" onchange="loadGBEntries()">
+                        <select class="input sa-auto" id="gb-entries-category" aria-label="Category" onchange="loadGBEntries()">
                             <option value="">All Categories</option>
                             <option value="phishing">Phishing</option>
                             <option value="scam">Scam</option>
@@ -225,7 +227,7 @@
                             <option value="impersonation">Impersonation</option>
                             <option value="other">Other</option>
                         </select>
-                        <select class="input sa-auto" id="gb-entries-perpage" onchange="gbEntriesLimit = +this.value; gbEntriesPage = 1; loadGBEntries()">
+                        <select class="input sa-auto" id="gb-entries-perpage" aria-label="Entries on a page" onchange="gbEntriesLimit = +this.value; gbEntriesPage = 1; loadGBEntries()">
                             <option value="20" selected>20 / page</option>
                             <option value="50">50 / page</option>
                             <option value="100">100 / page</option>
@@ -237,13 +239,13 @@
                             <thead>
                                 <tr>
                                     <th style="width:1.5rem;"></th>
-                                    <th class="gb-sortable" data-sort="username" onclick="toggleGBSort('username')">User <i class="fas fa-sort gb-sort-icon" id="gb-sort-username"></i></th>
-                                    <th class="gb-sortable" data-sort="severity" onclick="toggleGBSort('severity')">Sev <i class="fas fa-sort gb-sort-icon" id="gb-sort-severity"></i></th>
-                                    <th class="gb-sortable" data-sort="category" onclick="toggleGBSort('category')">Category <i class="fas fa-sort gb-sort-icon" id="gb-sort-category"></i></th>
-                                    <th class="gb-sortable" data-sort="reason" onclick="toggleGBSort('reason')" style="max-width:200px;">Reason <i class="fas fa-sort gb-sort-icon" id="gb-sort-reason"></i></th>
-                                    <th class="gb-sortable" data-sort="reporter_name" onclick="toggleGBSort('reporter_name')">Reporter <i class="fas fa-sort gb-sort-icon" id="gb-sort-reporter_name"></i></th>
+                                    <th class="gb-sortable" data-sort="username" aria-sort="none" onclick="toggleGBSort('username')"><button type="button" class="gb-sort-btn">User <i class="fas fa-sort gb-sort-icon" id="gb-sort-username" aria-hidden="true"></i></button></th>
+                                    <th class="gb-sortable" data-sort="severity" aria-sort="none" onclick="toggleGBSort('severity')"><button type="button" class="gb-sort-btn">Sev <i class="fas fa-sort gb-sort-icon" id="gb-sort-severity" aria-hidden="true"></i></button></th>
+                                    <th class="gb-sortable" data-sort="category" aria-sort="none" onclick="toggleGBSort('category')"><button type="button" class="gb-sort-btn">Category <i class="fas fa-sort gb-sort-icon" id="gb-sort-category" aria-hidden="true"></i></button></th>
+                                    <th class="gb-sortable" data-sort="reason" aria-sort="none" onclick="toggleGBSort('reason')" style="max-width:200px;"><button type="button" class="gb-sort-btn">Reason <i class="fas fa-sort gb-sort-icon" id="gb-sort-reason" aria-hidden="true"></i></button></th>
+                                    <th class="gb-sortable" data-sort="reporter_name" aria-sort="none" onclick="toggleGBSort('reporter_name')"><button type="button" class="gb-sort-btn">Reporter <i class="fas fa-sort gb-sort-icon" id="gb-sort-reporter_name" aria-hidden="true"></i></button></th>
                                     <th>Ev.</th>
-                                    <th class="gb-sortable" data-sort="created_at" onclick="toggleGBSort('created_at')">Date <i class="fas fa-sort-down gb-sort-icon gb-sort-active" id="gb-sort-created_at"></i></th>
+                                    <th class="gb-sortable" data-sort="created_at" aria-sort="descending" onclick="toggleGBSort('created_at')"><button type="button" class="gb-sort-btn">Date <i class="fas fa-sort-down gb-sort-icon gb-sort-active" id="gb-sort-created_at" aria-hidden="true"></i></button></th>
                                     <th style="text-align: right;">Actions</th>
                                 </tr>
                             </thead>
@@ -258,7 +260,7 @@
                 <!-- Reports Tab -->
                 <div id="gb-tab-reports" style="display: none;">
                     <div class="sa-filters">
-                        <select class="input sa-auto" id="gb-reports-status" onchange="loadGBReports()">
+                        <select class="input sa-auto" id="gb-reports-status" aria-label="Status of the reports" onchange="loadGBReports()">
                             <option value="pending">Pending</option>
                             <option value="">All Statuses</option>
                             <option value="approved">Approved</option>
@@ -290,7 +292,7 @@
                 <!-- Appeals Tab -->
                 <div id="gb-tab-appeals" style="display: none;">
                     <div class="sa-filters">
-                        <select class="input sa-auto" id="gb-appeals-status" onchange="loadGBAppeals()">
+                        <select class="input sa-auto" id="gb-appeals-status" aria-label="Status of the appeals" onchange="loadGBAppeals()">
                             <option value="pending">Pending</option>
                             <option value="">All Statuses</option>
                             <option value="under_review">Under Review</option>
@@ -596,10 +598,10 @@
 
             <!-- Step 1: File Upload -->
             <div id="csv-step-upload">
-                <div style="border: 2px dashed var(--border-color); border-radius: 12px; padding: 2rem; text-align: center; cursor: pointer; transition: border-color 0.2s;" id="csv-drop-zone" onclick="document.getElementById('csv-file-input').click()">
+                <div style="border: 2px dashed var(--border-color); border-radius: 12px; padding: 2rem; text-align: center; cursor: pointer; transition: border-color 0.2s;" id="csv-drop-zone" role="button" tabindex="0" aria-label="Choose a CSV file" onclick="document.getElementById('csv-file-input').click()" onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); this.click(); }">
                     <i class="fas fa-cloud-upload-alt" style="font-size: 2rem; color: var(--accent-purple); margin-bottom: 0.75rem;"></i>
                     <p style="color: var(--text-secondary); font-size: 0.9rem;">Click to select or drag & drop a CSV file</p>
-                    <input type="file" id="csv-file-input" accept=".csv,.txt" style="display: none;" onchange="handleCSVFile(this.files[0])">
+                    <input type="file" id="csv-file-input" accept=".csv,.txt" style="display: none;" aria-label="CSV file" onclick="event.stopPropagation()" onchange="handleCSVFile(this.files[0])">
                 </div>
             </div>
 
@@ -739,7 +741,7 @@
             const guildId = input.value.trim();
             if (!/^\d{17,20}$/.test(guildId)) return saToast('Enter a server ID (17-20 digits).', 'bad');
             const known = allGuilds.concat(allBotOnlyGuilds).find(g => g.id === guildId);
-            if (!confirm('Make every CertiFried bot leave ' + (known ? known.name : 'server ' + guildId) + '? Inviting it back is the only undo.')) return;
+            if (!await CFDialog.ask('Make every CertiFried bot leave ' + (known ? known.name : 'server ' + guildId) + '?', 'Leave the server', { text: 'Inviting them again is the only way back.', keep: 'Stay in it', danger: true })) return;
             const btn = document.getElementById('leave-guild-btn');
             btn.disabled = true;
             try {
@@ -805,7 +807,7 @@
         (kids || []).forEach(c => { if (c != null) el.append(c); });
         return el;
     }
-    function saToast(text, tone) { if (window.cfSite) window.cfSite.toast(text, tone); else alert(text); }
+    function saToast(text, tone) { CFDialog.say(text, tone === 'bad' ? 'error' : tone === 'ok' ? 'success' : undefined); }
     async function saApi(url, opts) {
         const r = await fetch(url, Object.assign({ headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' } }, opts || {}));
         let d = {};
@@ -1464,6 +1466,14 @@
                 document.getElementById('custom-bots').textContent = Number(d2.bots.total_bots || 0).toLocaleString();
                 document.getElementById('bot-creators').textContent = Number(d2.creators.total_creators || 0).toLocaleString();
             }
+            // The lines are the weekly health report's too (core/pc-helpers-logic.js).
+            const attention = d2.attention || [];
+            document.getElementById('sa-attention').hidden = !attention.length;
+            document.getElementById('sa-attention-lines').replaceChildren(...attention.map(({ before, since, after }) => {
+                const line = document.createElement('p');
+                line.textContent = before + new Date(since).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + after;
+                return line;
+            }));
         } catch(e) { console.warn('[owner console] stats', e); }
     }
 
@@ -1526,6 +1536,7 @@
         document.querySelectorAll('.gb-sort-icon').forEach(icon => {
             icon.className = 'fas fa-sort gb-sort-icon';
         });
+        document.querySelectorAll('.gb-sortable').forEach(th => th.setAttribute('aria-sort', th.dataset.sort !== col ? 'none' : gbSortDir === 'asc' ? 'ascending' : 'descending'));
         const activeIcon = document.getElementById('gb-sort-' + col);
         if (activeIcon) {
             activeIcon.className = 'fas fa-sort-' + (gbSortDir === 'asc' ? 'up' : 'down') + ' gb-sort-icon gb-sort-active';
@@ -1588,7 +1599,10 @@
         if (!detail) return;
         const isOpen = detail.style.display !== 'none';
         detail.style.display = isOpen ? 'none' : 'table-row';
-        if (chevron) chevron.classList.toggle('open', !isOpen);
+        if (chevron) {
+            chevron.classList.toggle('open', !isOpen);
+            chevron.parentElement.setAttribute('aria-expanded', String(!isOpen));
+        }
     }
 
     async function loadGBStats() {
@@ -1723,7 +1737,7 @@
                     + (updatedAgo ? '<div style="white-space:nowrap;font-size:0.65rem;color:var(--text-muted);margin-top:1px;" title="Last updated"><i class="fas fa-pen" style="font-size:0.5rem;margin-right:2px;"></i>' + updatedAgo + '</div>' : '');
 
                 const summaryRow = '<tr class="gb-row-clickable" onclick="toggleGBDetail(' + e.id + ', this)">'
-                + '<td style="width:1.5rem;text-align:center;"><i class="fas fa-chevron-right gb-chevron" id="gb-chev-' + e.id + '"></i></td>'
+                + '<td style="width:1.5rem;text-align:center;"><button type="button" class="gb-sort-btn" aria-expanded="false" aria-label="Details"><i class="fas fa-chevron-right gb-chevron" id="gb-chev-' + e.id + '" aria-hidden="true"></i></button></td>'
                 + '<td>'
                 +   '<div style="font-size:0.8rem;font-weight:500;color:var(--text-primary);white-space:nowrap;">' + (safeUsername || '<span style="color:var(--text-muted)">Unknown</span>') + '</div>'
                 +   '<div class="cf-mono cf-muted sa-uid">' + escapeHtml(e.user_id) + '</div>'
@@ -1911,8 +1925,8 @@
             evidence: document.getElementById('gb-entry-evidence').value.trim() || '[]'
         };
 
-        if (!body.user_id) return alert('User ID is required');
-        if (!body.reason) return alert('Reason is required');
+        if (!body.user_id) return CFDialog.say('User ID is required', 'error');
+        if (!body.reason) return CFDialog.say('Reason is required', 'error');
 
         try {
             const url = isEdit ? `/api/super-admin/global-ban/entries/${id}` : '/api/super-admin/global-ban/entries';
@@ -1927,9 +1941,9 @@
                 loadGBEntries();
                 loadGBStats();
             } else {
-                alert(d.error || 'Failed to save entry');
+                CFDialog.say(d.error || 'Failed to save entry', 'error');
             }
-        } catch (e) { alert('Error saving entry'); }
+        } catch (e) { CFDialog.say('Error saving entry', 'error'); }
     }
 
     async function editGBEntry(id) {
@@ -1942,11 +1956,11 @@
                 // Fallback: open modal with just the ID
                 openGBEntryModal({ id, user_id: '', severity: 'medium', category: 'other', reason: '', evidence: '' });
             }
-        } catch (e) { alert('Error fetching entry details'); }
+        } catch (e) { CFDialog.say('Error fetching entry details', 'error'); }
     }
 
     async function deleteGBEntry(id) {
-        if (!confirm('Delete this global ban entry? This cannot be undone.')) return;
+        if (!await CFDialog.ask('Delete this global ban entry?', 'Delete the entry', 'It cannot be brought back.')) return;
         try {
             const r = await fetch(`/api/super-admin/global-ban/entries/${id}`, { method: 'DELETE' });
             const d = await r.json();
@@ -1954,14 +1968,14 @@
                 loadGBEntries();
                 loadGBStats();
             } else {
-                alert(d.error || 'Failed to delete entry');
+                CFDialog.say(d.error || 'Failed to delete entry', 'error');
             }
-        } catch (e) { alert('Error deleting entry'); }
+        } catch (e) { CFDialog.say('Error deleting entry', 'error'); }
     }
 
     async function reviewGBReport(id, status) {
         const action = status === 'approved' ? 'approve' : 'deny';
-        if (!confirm(`${action.charAt(0).toUpperCase() + action.slice(1)} this report?`)) return;
+        if (!await CFDialog.ask(action === 'approve' ? 'Approve this report?' : 'Deny this report?', action === 'approve' ? 'Approve it' : 'Deny it')) return;
         try {
             const r = await fetch(`/api/super-admin/global-ban/reports/${id}`, {
                 method: 'PUT',
@@ -1974,9 +1988,9 @@
                 loadGBStats();
                 loadGBEntries();
             } else {
-                alert(d.error || 'Failed to update report');
+                CFDialog.say(d.error || 'Failed to update report', 'error');
             }
-        } catch (e) { alert('Error reviewing report'); }
+        } catch (e) { CFDialog.say('Error reviewing report', 'error'); }
     }
 
     function openAppealReview(id, reason, userId) {
@@ -1990,7 +2004,7 @@
     async function reviewGBAppeal(approved) {
         const id = document.getElementById('gb-appeal-id').value;
         const response = document.getElementById('gb-appeal-response').value.trim();
-        if (!response) return alert('Please provide a response');
+        if (!response) return CFDialog.say('Please provide a response', 'error');
 
         try {
             const r = await fetch(`/api/super-admin/global-ban/appeals/${id}`, {
@@ -2005,9 +2019,9 @@
                 loadGBStats();
                 if (approved) loadGBEntries();
             } else {
-                alert(d.error || 'Failed to review appeal');
+                CFDialog.say(d.error || 'Failed to review appeal', 'error');
             }
-        } catch (e) { alert('Error reviewing appeal'); }
+        } catch (e) { CFDialog.say('Error reviewing appeal', 'error'); }
     }
 
     // ── CSV Import ──
@@ -2021,7 +2035,7 @@
             complete: function(results) {
                 csvParsedData = results.data;
                 if (csvParsedData.length === 0) {
-                    alert('CSV file is empty or has no valid rows');
+                    CFDialog.say('CSV file is empty or has no valid rows', 'error');
                     return;
                 }
                 const headers = results.meta.fields || [];
@@ -2048,7 +2062,7 @@
                 updateCSVPreview();
             },
             error: function(err) {
-                alert('Failed to parse CSV: ' + err.message);
+                CFDialog.say('Failed to parse CSV: ' + err.message, 'error');
             }
         });
     }
@@ -2089,7 +2103,7 @@
             reason: document.getElementById('csv-col-reason').value,
             evidence: document.getElementById('csv-col-evidence').value
         };
-        if (!cols.user_id) { alert('Please select a User ID column'); return; }
+        if (!cols.user_id) { CFDialog.say('Please select a User ID column', 'error'); return; }
         const defSev = document.getElementById('csv-default-severity').value;
         const defCat = document.getElementById('csv-default-category').value;
 
@@ -2127,12 +2141,12 @@
                 loadGBEntries();
                 loadGBStats();
             } else {
-                alert(d.error || 'Import failed');
+                CFDialog.say(d.error || 'Import failed', 'error');
                 btn.disabled = false;
                 btn.innerHTML = '<i class="fas fa-upload"></i> Import';
             }
         } catch (e) {
-            alert('Error importing CSV');
+            CFDialog.say('Error importing CSV', 'error');
             btn.disabled = false;
             btn.innerHTML = '<i class="fas fa-upload"></i> Import';
         }
@@ -2161,7 +2175,7 @@
     }
 
     </script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="/vendor/papaparse-5.4.1/papaparse.min.js"></script>
 <%- include('partials/site-footer') %>
 <script src="/js/csrf.js"></script>
 </body>

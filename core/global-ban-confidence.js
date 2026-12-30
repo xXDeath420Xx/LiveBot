@@ -17,7 +17,8 @@
  * Anti-poisoning, all here so the tests cover it: one server (or one owner) can never push anyone past
  * 50 alone; a server that bans dozens of people in minutes is a "burst" whose signals count a quarter;
  * new or tiny servers count less; bans our global-ban enforcement itself made are not signals at all
- * (they would feed back into themselves); unknown bots count less than people.
+ * (they would feed back into themselves); unknown bots count less than people. Votes on a report are counted
+ * with the same caution (countVotes).
  *
  * Curated entries (a voted report, a system import) keep the confidence their severity implies
  * (critical 100, high 90, medium 75, low 60) unless the signals say more.
@@ -80,7 +81,7 @@ const GROUP_CAP = [0, 50, 80, 100];
 export function contextFromLabel(label) {
     const s = String(label ?? '').toLowerCase();
     if (!s) return null;
-    if (s.includes('global ban')) return 'global_ban';
+    if (s.includes('global ban') || s.includes('shared blacklist')) return 'global_ban';
     if (s.includes('spammer')) return 'spammer';
     if (s.includes('scam-image') || s.includes('scam image')) return 'scam_image';
     if (s.includes('name filter')) return 'name';
@@ -178,6 +179,34 @@ export function guildTrust({ createdAt = null, memberCount = null, now = Date.no
     if (members != null && members < 10) t = Math.min(t, 0.25);
     else if (members != null && members < 50) t = Math.min(t, 0.5);
     return t;
+}
+
+const createdAt = (id) => (/^\d{17,20}$/.test(String(id ?? '')) ? Number((BigInt(id) >> 22n) + 1420070400000n) : null);
+
+/**
+ * The votes on a report, counted with the caution automatic signals get, so that a few new accounts or servers made for it cannot
+ * put somebody on the list or clear them. A vote counts as much as its server is trusted (guildTrust; a server we know nothing
+ * about counts like a tiny one), and the vote of a new account counts less by the same steps of age. The servers of one owner are
+ * one voice: together they never reach the approvals a report needs, so at least two independent servers have to agree.
+ * @param {Array<{ voter_id: string, voter_guild_id: string, vote: 'approve'|'deny', owner_id?: string|null, member_count?: number|null }>} votes
+ * @returns {{ approved: boolean, denied: boolean, approvals: number, refusals: number, less: boolean }}
+ *   approvals, refusals: how many there are; less: one of them counted for less than a whole vote
+ */
+export function countVotes(votes, { needed = 3, now = Date.now() } = {}) {
+    const groups = { approve: new Map(), deny: new Map() };
+    const heads = { approve: 0, deny: 0 };
+    let less = false;
+    for (const v of votes || []) {
+        const server = v.member_count == null ? 0.25 : guildTrust({ createdAt: createdAt(v.voter_guild_id), memberCount: v.member_count, now });
+        const weight = Math.min(server, guildTrust({ createdAt: createdAt(v.voter_id), now }));
+        const key = v.owner_id ? `o:${v.owner_id}` : `g:${v.voter_guild_id}`;
+        const group = groups[v.vote].get(key) || { sum: 0, server: 0 };
+        groups[v.vote].set(key, { sum: group.sum + weight, server: Math.max(group.server, server) });
+        heads[v.vote]++;
+        if (weight < 1) less = true;
+    }
+    const total = (vote, most) => [...groups[vote].values()].reduce((sum, g) => sum + Math.min(g.sum, most * g.server), 0);
+    return { approved: total('approve', needed - 1) >= needed, denied: total('deny', needed) >= needed, approvals: heads.approve, refusals: heads.deny, less };
 }
 
 /** Is this ban part of a mass-ban burst (more than BURST_LIMIT in BURST_WINDOW_MS from one server)? */

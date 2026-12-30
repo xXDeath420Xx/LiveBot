@@ -126,7 +126,7 @@ test('round trip: export → import into another channel; same things, all switc
     assert.equal(pv.signature, 'valid');
     assert.equal(pv.counts.conflicts, 0);
     const post = pv.items.find((i) => i.name === 'Post to Discord');
-    assert.match(post.problem, /cannot be added/, 'a Discord step without its server cannot be checked here');
+    assert.deepEqual([post.problem, post.discord], [null, true], 'a Discord step needs a server and channel chosen here');
     const r = await svcB.apply(b.profile, {});
     assert.equal(r.ok, true);
     assert.equal(b.s.automations.length, 3);

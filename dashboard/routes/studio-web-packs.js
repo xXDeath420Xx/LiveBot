@@ -10,12 +10,15 @@
  *   POST   /stream/bot/api/packs/preview        the pack file as the raw body (application/octet-stream, 4 MB at most); a password in
  *                                               the X-Pack-Password header → the preview (conflicts, problems, signature check)
  *   DELETE /stream/bot/api/packs/preview        start over
- *   POST   /stream/bot/api/packs/apply          { choices: { '<kind>:<ref>': 'skip' | 'rename' | 'replace' } } → what was added
+ *   POST   /stream/bot/api/packs/apply          { choices: { '<kind>:<ref>': 'skip' | 'rename' | 'replace' }, discord? } → what was added
+ *   GET    /stream/bot/api/packs/ready          our own ready-made sets with what is inside (views/partials/stream-ready-sets.ejs)
+ *   POST   /stream/bot/api/packs/ready          { key, discord? } → adds one: what was added
+ *   discord: { guildId, channelId } for steps that post in Discord; only a server the streamer manages and a channel CertiFried can post in
  *
  * Session on every API route (401 JSON without one); CSRF on writes through the site's middleware and /js/csrf.js. The profile is
  * always the signed-in user's own (never read from a request). Rate limits per user: reads 60 a minute, exports 10, previews 20,
  * imports 10. Literal paths only; no router.use. Everything a pack adds is switched off; rewards are only saved, never created on
- * Twitch or Kick from here. Tested in tests/wave-h-packs.test.js.
+ * Twitch or Kick from here. Tested in tests/wave-h-packs.test.js and tests/stream-bot-ready-sets.test.js.
  */
 import express from 'express';
 import rateLimit from 'express-rate-limit';
@@ -24,6 +27,7 @@ import { getStreamBot } from '../../core/stream-bot/index.js';
 import { createPackService, CHOICES } from '../../core/stream-bot/packs/service.js';
 import { createPackSources } from '../../core/stream-bot/packs/sources.js';
 import { PACK_MAX_BYTES } from '../../core/stream-bot/packs/format.js';
+import { postableGuilds, postableChannels } from '../services/stream-bot-view.js';
 
 const LOG = '[StudioWebPacks]';
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
@@ -41,7 +45,16 @@ function needApi(req, res, next) {
 export const packFileName = (name) => `${String(name || 'pack').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'pack'}.certifried-pack.json`;
 const ids = (v) => (Array.isArray(v) ? v : []).map(String).filter((x) => /^[a-z0-9:_-]{1,80}$/i.test(x)).slice(0, 200);
 
-export function createPacksRouter({ getSb = getStreamBot, makeService = null, limits = {} } = {}) {
+/** The Discord channel in a request: null when none was sent, false when the streamer may not post there. */
+const discordOf = (req) => {
+    const guildId = String(req.body?.discord?.guildId || '');
+    const channelId = String(req.body?.discord?.channelId || '');
+    if (!guildId && !channelId) return null;
+    return postableGuilds(req.user).some((g) => g.id === guildId) && postableChannels(guildId).some((c) => c.id === channelId) && { guildId, channelId };
+};
+const NOT_THERE = Object.freeze({ ok: false, error: 'discord', message: 'You do not manage that server, or CertiFried cannot post in that channel. Choose another one.' });
+
+export function createPacksRouter({ getSb = getStreamBot, makeService = null, limits = {}, discordTarget = discordOf } = {}) {
     const router = express.Router();
     const lim = { read: 60, export: 10, preview: 20, apply: 10, ...limits };
     const userKey = (req) => `u:${String(req.user?.id || 'anon')}`;
@@ -58,7 +71,7 @@ export function createPacksRouter({ getSb = getStreamBot, makeService = null, li
             const sb = await getSb();
             if (!svc) {
                 const { default: pool } = makeService ? { default: null } : await import('../../utils/db.js');
-                svc = makeService ? makeService(sb) : createPackService({ sources: createPackSources({ sb, db: pool, prefix: sb.store.prefix || 'stream_bot_' }) });
+                svc = makeService ? makeService(sb) : createPackService({ sources: createPackSources({ sb, db: pool, prefix: sb.store.prefix || 'stream_bot_' }), render: sb.render });
             }
             const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
             await fn(req, res, { sb, svc, profile });
@@ -117,10 +130,26 @@ export function createPacksRouter({ getSb = getStreamBot, makeService = null, li
     router.post('/stream/bot/api/packs/apply', needApi, applyLimiter, express.json({ limit: '64kb' }), route(async (req, res, { sb, svc: s, profile }) => {
         const choices = {};
         for (const [k, v] of Object.entries(req.body?.choices || {}).slice(0, 500)) if (/^[a-z]+:[A-Za-z0-9_-]{1,40}$/.test(k) && CHOICES.includes(v)) choices[k] = v;
-        const r = await s.apply(profile, choices);
+        const discord = discordTarget(req);
+        if (discord === false) return res.status(403).json(NOT_THERE);
+        const r = await s.apply(profile, choices, { discord });
         if (!r.ok) return res.status(409).json({ ok: false, error: r.code, message: r.message });
         sb.ingest?.invalidate?.(profile.id);
         logger.info(`${LOG} imported`, { profileId: profile.id, counts: r.counts });
+        return res.json(r);
+    }));
+
+    router.get('/stream/bot/api/packs/ready', needApi, readLimiter, route(async (req, res, { svc: s }) => {
+        res.json({ ok: true, sets: await s.readySets() });
+    }));
+
+    router.post('/stream/bot/api/packs/ready', needApi, applyLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb, svc: s, profile }) => {
+        const discord = discordTarget(req);
+        if (discord === false) return res.status(403).json(NOT_THERE);
+        const r = await s.addReady(profile, String(req.body?.key || ''), { discord });
+        if (!r.ok) return res.status(400).json({ ok: false, error: r.code, message: r.message });
+        sb.ingest?.invalidate?.(profile.id);
+        logger.info(`${LOG} ready-made set added`, { profileId: profile.id, set: req.body.key, counts: r.counts });
         return res.json(r);
     }));
 

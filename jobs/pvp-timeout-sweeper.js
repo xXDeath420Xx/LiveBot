@@ -3,7 +3,7 @@
 // the case where BOTH players walk away, so a match can't sit `active` forever.
 // Every few minutes it forfeits the player currently on the clock for any match
 // idle past the timeout — the opponent wins and ELO/wager settle via endMatch.
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import RPGPvPManager from '../core/rpg-pvp-manager.js';
 import logger from '../utils/logger.js';
 
@@ -22,7 +22,7 @@ export function startPvpTimeoutSweeper() {
         } catch (err) {
             logger.warn('[pvp-sweeper] sweep failed', { error: err.message });
         }
-    });
+    }, { name: 'pvp-timeouts' });
     logger.info('[Core] PvP timeout sweeper initialized');
     return task;
 }

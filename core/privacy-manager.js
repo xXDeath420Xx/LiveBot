@@ -9,14 +9,16 @@
  *
  * Game data (phase 5 of the game rewrite, register H-631): export and delete also cover the member's Greenhouse
  * Tycoon save (gh_* tables; the save linked to their Discord sign-in, with the Twitch and Kick sign-ins linked to
- * it) and, while the old game's tables still exist, their CertiFried Tycoon rows (cfx_*), through
- * services/cfx/privacy. Neither has a Discord-id column, so the table discovery below does not see them.
+ * it), through services/cfx/privacy. They have no Discord-id column, so the table discovery below does not see them.
+ * (The tables of the closed game, cfx_*, were dropped on 2026-11-19; services/cfx/privacy skips what is not there.)
  *
  * Stream bot (core/stream-bot, register of the 2026-11-19 design): export and delete also cover the member's stream
  * bot profile (stream_bot_* tables, keyed by owner_discord_id, which the discovery below does not see), their own
  * Twitch, Kick and YouTube sign-ins in stream_platform_accounts with the multicast destinations made from them (H-820;
  * tokens revoked at the platform first) and, as a
  * viewer, events and {db:} values tied to their linked Twitch / Kick accounts, through core/stream-bot/privacy.js.
+ *
+ * The closed sprite tracker (core/sprites-closed.js), until its data is deleted: the tracker account the member linked.
  *
  * Every action is recorded in privacy_actions_log (export / delete / view / update) and every
  * opt-in/out in user_consents (consent_type 'message_logging' | 'leaderboards').
@@ -26,25 +28,31 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { getPrivacySettings, setPrivacySettings } from './privacy-settings.js';
+import { choicesOf } from './go-live-pings.js';
 import { purgeUserEvidenceCache } from './evidence-capture.js';
 import { purgeCachedMessagesForUser } from '../utils/message-cache.js';
+import { memberFiles, removeFiles } from './privacy-files.js';
 import {
     USER_ID_COLUMNS, classifyTable, redactRow, DELETE_PLAN, ANONYMISE_PLAN, KEPT_CATEGORIES, plannedTables,
     fitExportToBudget, EXPORT_EXTRA, MODULE_TABLES,
 } from './privacy-tables.js';
+import { CHILD_TABLES, childrenOf, deleteChildrenSql } from './child-tables.js';
 import { platformExport, platformDelete } from './platform-account-privacy.js';
 import { createPersonPrivacy } from '../services/cfx/privacy/index.js';
 import { createStreamBotPrivacy } from './stream-bot/privacy.js';
 import { createStore as createStreamBotStore } from './stream-bot/store.js';
+import { UPLOAD_LIMIT } from './upload-limit.js';
+import { forgetRejoinRoles } from './backup-guards.js';
 import { followsExport, followsDelete, COLLECTED_ON as FOLLOWS_COLLECTED_ON } from './twitch-follows-archive.js';
+import { exportTrackerAccounts, deleteTrackerAccounts } from './sprites-closed.js';
 
 export const EXPORT_COOLDOWN_SECONDS = 24 * 60 * 60;
 export const DELETE_COOLDOWN_SECONDS = 60 * 60;
 const EXPORT_ROWS_PER_TABLE = 1000;
-const EXPORT_MAX_BYTES = Math.floor(7.5 * 1024 * 1024); // under Discord's 10 MB attachment limit
+const EXPORT_MAX_BYTES = Math.floor(UPLOAD_LIMIT * 0.75); // well under what Discord takes: the parts are measured before they are put together
 const SAFE_IDENTIFIER = /^[A-Za-z0-9_]+$/;
 
-// Greenhouse Tycoon (and the old game) privacy, created on first use; tests point it at throwaway tables.
+// Greenhouse Tycoon privacy, created on first use; tests point it at throwaway tables.
 let gamePrivacyInstance = null;
 function gamePrivacy() {
     if (!gamePrivacyInstance) gamePrivacyInstance = createPersonPrivacy({ db: pool, rowLimit: EXPORT_ROWS_PER_TABLE });
@@ -75,14 +83,17 @@ export const OPT_TARGETS = Object.freeze({
 
 // ─── Audit trail ───────────────────────────────────────────────────────────────────────────
 
+/** @returns {Promise<boolean>} whether it was written down */
 export async function recordPrivacyAction(userId, actionType, details = {}) {
     try {
         await pool.execute(
             'INSERT INTO privacy_actions_log (user_id, action_type, details) VALUES (?, ?, ?)',
             [userId, actionType, JSON.stringify(details)]
         );
+        return true;
     } catch (error) {
         logger.error('[Privacy] Failed to record privacy action', { userId, actionType, error: error.message });
+        return false;
     }
 }
 
@@ -147,12 +158,13 @@ export async function setOptOut(userId, what, optOut) {
 
 export async function getStatus(userId) {
     const settings = await getPrivacySettings(userId);
-    const [lastExport, lastDelete] = await Promise.all([
+    const [lastExport, lastDelete, goLive] = await Promise.all([
         secondsSinceLast(userId, 'export'),
         secondsSinceLast(userId, 'delete'),
+        choicesOf(userId),      // the streamers they asked to be told about (core/go-live-pings.js)
     ]);
     await recordPrivacyAction(userId, 'view', { what: 'status' });
-    return { settings, lastExport, lastDelete };
+    return { settings, lastExport, lastDelete, goLive };
 }
 
 // ─── Export ────────────────────────────────────────────────────────────────────────────────
@@ -249,8 +261,7 @@ async function buildExportNow(userId) {
         }
         if (g.accountId || g.oldGamePlayers) {
             games = {
-                note: 'Greenhouse Tycoon tables start with gh_. Its save covers every sign-in linked to it. '
-                    + 'Tables starting with cfx_ are the old CertiFried Tycoon game, kept until it is removed.',
+                note: 'Greenhouse Tycoon tables start with gh_. Its save covers every sign-in linked to it.',
                 greenhouse_account_id: g.accountId,
                 greenhouse_sign_ins: g.signIns,
                 old_game_players: g.oldGamePlayers,
@@ -312,6 +323,15 @@ async function buildExportNow(userId) {
         logger.warn('[Privacy] Export skipped the Twitch / Kick account data', { error: error.message });
     }
 
+    // The closed sprite tracker: the linked account's name, collection and activity, without the Epic sign-in.
+    try {
+        const rows = await exportTrackerAccounts(userId);
+        if (rows.length) sections.sprite_tracker = { total: rows.length, truncated: false, rows };
+    } catch (error) {
+        errors.push('sprite_tracker');
+        logger.warn('[Privacy] Export skipped the sprite tracker', { error: error.message });
+    }
+
     const settings = await getPrivacySettings(userId).catch(() => null);
     const serialise = (value) => JSON.stringify(value, null, 1);
     const { truncated } = fitExportToBudget(sections, EXPORT_MAX_BYTES - 64 * 1024, serialise);
@@ -367,15 +387,26 @@ async function existingColumns(tables) {
  * @returns {Promise<{ deleted: Record<string, number>, anonymised: Record<string, number>, failed: string[], rows: number }>}
  */
 export async function deleteUserData(userId) {
-    const columns = await existingColumns(plannedTables());
+    const columns = await existingColumns([...new Set([...plannedTables(), ...Object.keys(CHILD_TABLES)])]);
     const deleted = {};
     const anonymised = {};
+    const failed = [];
 
     // Cached image copies first: their rows disappear with message_logs (ON DELETE CASCADE).
     try {
         await purgeUserEvidenceCache(userId);
     } catch (error) {
         logger.error('[Privacy] Evidence cache purge failed during delete', { userId, error: error.message });
+    }
+    // Which files belong to rows that go now (proxy pictures, showcase uploads); removed once the rows are gone.
+    const files = await memberFiles(pool, userId);
+
+    // The summaries of calls they spoke in: who that was is known only until their phrases are gone.
+    try {
+        await (await import('./voice-summary.js')).forgetSummaries(pool, userId);
+    } catch (error) {
+        failed.push('voice_summaries');
+        logger.error('[Privacy] Voice summaries were not dropped during delete', { userId, error: error.message });
     }
 
     const runStep = async (step) => {
@@ -385,6 +416,12 @@ export async function deleteUserData(userId) {
                 n = await purgeCachedMessagesForUser(userId);
             } else {
                 const extra = step.where ? ` AND ${step.where}` : '';
+                // What only belongs to these rows goes first (a character's inventory): core/child-tables.js.
+                for (const child of childrenOf(step.table)) {
+                    if (!columns.has(`${child}.${CHILD_TABLES[child][0]}`)) continue;
+                    const [r] = await pool.execute(deleteChildrenSql(child, step.column), [userId]);
+                    if (r.affectedRows) deleted[child] = (deleted[child] || 0) + r.affectedRows;
+                }
                 const [result] = await pool.execute(`DELETE FROM \`${step.table}\` WHERE \`${step.column}\` = ?${extra}`, [userId]);
                 n = result.affectedRows;
             }
@@ -397,8 +434,16 @@ export async function deleteUserData(userId) {
         }
     };
 
-    const failed = [];
     const retry = [];
+
+    // The closed sprite tracker, before the plan below deletes the link that says which account it is.
+    try {
+        for (const [table, n] of Object.entries(await deleteTrackerAccounts(userId))) deleted[table] = (deleted[table] || 0) + n;
+    } catch (error) {
+        failed.push('sprite_tracker');
+        logger.error('[Privacy] Sprite tracker delete failed', { userId, error: error.message });
+    }
+
     for (const step of DELETE_PLAN) {
         if (!columns.has(`${step.table}.${step.column}`)) continue;   // not in this database
         const outcome = await runStep(step);
@@ -412,6 +457,11 @@ export async function deleteUserData(userId) {
             if (outcome === 'fk') logger.error('[Privacy] Delete blocked by a foreign key', { userId, table: step.table });
         }
     }
+
+    const removedFiles = await removeFiles({
+        pictures: failed.includes('proxy_members') ? [] : files.pictures, showcase: failed.includes('showcase_items') ? [] : files.showcase,
+    });
+    if (removedFiles) deleted.uploaded_files = removedFiles;
 
     for (const step of ANONYMISE_PLAN) {
         if (!step.set.every(c => columns.has(`${step.table}.${c}`))) continue;
@@ -427,8 +477,16 @@ export async function deleteUserData(userId) {
         }
     }
 
-    // Greenhouse Tycoon: the save linked to this Discord sign-in, with every sign-in on it, in one transaction;
-    // then the old game's rows while its tables exist (services/cfx/privacy).
+    try {
+        const n = await forgetRejoinRoles(pool, userId);
+        if (n) deleted.guild_settings = n;
+    } catch (error) {
+        failed.push('guild_settings');
+        logger.error('[Privacy] The roles kept for a rejoin were not deleted', { userId, error: error.message });
+    }
+
+    // Greenhouse Tycoon: the save linked to this Discord sign-in, with every sign-in on it, in one transaction
+    // (services/cfx/privacy).
     try {
         const g = await gamePrivacy().deleteFor({ platform: 'discord', platformUserId: userId });
         for (const [table, n] of Object.entries(g.deleted)) deleted[table] = (deleted[table] || 0) + n;
@@ -449,6 +507,14 @@ export async function deleteUserData(userId) {
     } catch (error) {
         failed.push('own_voice');
         logger.error('[Privacy] Own-voice delete failed', { userId, error: error.message });
+    }
+
+    // Spotify: the link's row went with the tables above. This also stops their account and removes its sign-in file.
+    try {
+        await (await import('./spotify-connect-manager.js')).unlink(userId);
+    } catch (error) {
+        failed.push('spotify_sign_in');
+        logger.error('[Privacy] Spotify sign-in delete failed', { userId, error: error.message });
     }
 
     // H-820: the stream bot delete ends with the member's Twitch and Kick sign-ins (stream_platform_accounts), so the
@@ -486,7 +552,9 @@ export async function deleteUserData(userId) {
     }
 
     const rows = Object.values(deleted).reduce((s, n) => s + n, 0) + Object.values(anonymised).reduce((s, n) => s + n, 0);
-    await recordPrivacyAction(userId, 'delete', { deleted, anonymised, failed, rows });
+    // The record keeps a server backup from bringing the member back (core/backup-guards.js), so without it the deletion
+    // is not finished: the member is told to run it again.
+    if (!await recordPrivacyAction(userId, 'delete', { deleted, anonymised, failed, rows })) failed.push('privacy_actions_log');
     logger.info('[Privacy] Data deleted on request', { userId, rows, failedTables: failed.length });
     return { deleted, anonymised, failed, rows };
 }

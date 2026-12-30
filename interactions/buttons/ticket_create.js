@@ -4,7 +4,8 @@ import {
     ButtonBuilder,
     ButtonStyle,
     PermissionsBitField,
-    OverwriteType
+    OverwriteType,
+    ChannelType
 } from 'discord.js';
 import pool from '../../utils/db.js';
 import { nextTicketNumber } from '../../core/ticket-number.js';
@@ -18,7 +19,12 @@ import { themeColor } from '../../core/guild-theme.js';
 import { buildFormModal, MODAL_FIELD_LIMIT } from '../../core/form-questions.js';
 import { loadForm, openSession, renderStep } from '../../core/form-flow.js';
 import { answerEmbeds } from '../../core/ticket-answers.js';
+import { giveBack, messagesOf } from '../../core/long-text.js';
+import { closedNotice } from '../../core/ticket-hours.js';
+import { postLimit, postUploads } from '../../core/form-files.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
+import { pingsIn } from '../../core/ping-rules.js';
+import { onlyOnce } from '../../core/only-once.js';
 
 const UNKNOWN_CHANNEL = 10003;
 
@@ -129,6 +135,13 @@ export async function handleTicketCreate(interaction) {
             return;
         }
 
+        // Outside the panel's opening hours (after the check above: whoever has an open ticket can write there).
+        const closed = panel && Number(panel.is_active) === 1 ? await closedNotice(panel) : null;
+        if (closed?.refuse) {
+            await interaction.reply({ content: closed.text, ephemeral: true, allowedMentions: { parse: [] } });
+            return;
+        }
+
         if (panel) {
             // If this panel has an attached form, open it as a modal — and thread the
             // panelId into the modal customId so the ticket uses THIS panel's config
@@ -141,14 +154,10 @@ export async function handleTicketCreate(interaction) {
                 const loaded = await loadForm(guildId, panelFormId);
                 if (loaded && loaded.questions.length > MODAL_FIELD_LIMIT) {
                     const session = await openSession(guildId, panelFormId, userId, panel.panel_id);
-                    await interaction.reply({ ...renderStep({ ...loaded, session, guildId }), ephemeral: true });
+                    await interaction.reply({ ...renderStep({ ...loaded, session, guild: interaction.guild }), ephemeral: true });
                     return;
                 }
-                const [questions] = await pool.execute(
-                    `SELECT * FROM ticket_form_questions WHERE form_id = ?
-                      ORDER BY question_order ASC, question_id ASC LIMIT ${MODAL_FIELD_LIMIT}`,
-                    [panelFormId]
-                );
+                const questions = loaded?.questions ?? [];
                 if (questions.length > 0) {
                     await interaction.showModal(
                         buildFormModal(questions, `ticket_form_submit_${panelFormId}_${panelId}`, 'Application'));
@@ -158,12 +167,7 @@ export async function handleTicketCreate(interaction) {
         } else if (customId.startsWith('ticket_create_form_')) {
             const formId = customId.split('_')[3];
 
-            // Get form questions
-            const [questions] = await pool.execute(
-                `SELECT * FROM ticket_form_questions WHERE form_id = ?
-                  ORDER BY question_order ASC, question_id ASC LIMIT ${MODAL_FIELD_LIMIT}`,
-                [formId]
-            );
+            const questions = (await loadForm(guildId, formId))?.questions.slice(0, MODAL_FIELD_LIMIT) ?? [];
 
             if (questions.length === 0) {
                 // No questions, create ticket directly
@@ -188,14 +192,35 @@ export async function handleTicketCreate(interaction) {
     }
 }
 
+/** The category a new ticket goes into, or null when it cannot go there: deleted, or full (Discord allows 50 channels in one). */
+export function openCategory(guild, categoryId) {
+    const category = categoryId ? guild.channels.cache.get(String(categoryId)) : null;
+    return category?.type === ChannelType.GuildCategory && category.children.cache.size < 50 ? category.id : null;
+}
+
 /**
  * Create a ticket channel
  * @param {Interaction} interaction
  * @param {string|null} formResponses - JSON string of form responses
  * @param {number|null} formId - Form ID if using a form
  * @param {number|null} panelId - Panel ID for panel-specific settings
+ * @param {Array<{ question: string, files: object[] }>} uploads - files sent with the form (core/form-files.js), posted in the ticket
  */
-export async function createTicket(interaction, formResponses = null, formId = null, panelId = null) {
+export async function createTicket(interaction, formResponses = null, formId = null, panelId = null, uploads = []) {
+    // A channel takes a moment to make: a second press in that time would still find no open ticket.
+    return onlyOnce(`ticket:${interaction.guild.id}:${interaction.user.id}`, () => openTicket(interaction, formResponses, formId, panelId, uploads),
+        () => sayNo(interaction, formResponses, 'Your ticket is being opened already.'));
+}
+
+/** Why no ticket opened. The form is gone by now, so the answers go back to whoever wrote them. */
+function sayNo(interaction, formResponses, sentence) {
+    const payload = giveBack(sentence, formResponses ? JSON.parse(formResponses) : null);
+    return interaction.deferred || interaction.replied ? interaction.editReply(payload) : interaction.reply({ ...payload, ephemeral: true });
+}
+
+async function openTicket(interaction, formResponses, formId, panelId, uploads) {
+    const refuse = (sentence) => sayNo(interaction, formResponses, sentence);
+    let channel = null;
     try {
         const guildId = interaction.guild.id;
         const userId = interaction.user.id;
@@ -221,25 +246,19 @@ export async function createTicket(interaction, formResponses = null, formId = n
             );
 
             if (configs.length === 0) {
-                await interaction.reply({
-                    content: 'The ticket system has not been configured on this server yet.',
-                    ephemeral: true
-                });
+                await refuse('The ticket system has not been configured on this server yet.');
                 return;
             }
 
             config = configs[0];
+            config.category_id = config.ticket_category_id;
         }
 
-        // A form's modal opens before the ticket does: check the open-ticket limit again on submit.
-        if (formResponses) {
-            const blocked = await openTicketLimitMessage(interaction.guild, userId, config.panel_id ? config : null);
-            if (blocked) {
-                const payload = { content: blocked, ephemeral: true };
-                if (interaction.deferred || interaction.replied) await interaction.editReply(payload);
-                else await interaction.reply(payload);
-                return;
-            }
+        // Checked at the button too, but a form sits open in between, and another press may have opened one just now.
+        const blocked = await openTicketLimitMessage(interaction.guild, userId, config.panel_id ? config : null);
+        if (blocked) {
+            await refuse(blocked);
+            return;
         }
 
         // Defer reply if not already deferred
@@ -269,10 +288,10 @@ export async function createTicket(interaction, formResponses = null, formId = n
             extraViewerId: config.extra_viewer_id || null,
         });
 
-        const channel = await interaction.guild.channels.create({
+        channel = await interaction.guild.channels.create({
             name: channelName,
             type: 0, // Text channel
-            parent: config.category_id,
+            parent: openCategory(interaction.guild, config.category_id),
             permissionOverwrites: permissionOverwrites
         });
 
@@ -286,15 +305,17 @@ export async function createTicket(interaction, formResponses = null, formId = n
         // Count the opener's first messages towards "Waiting on staff" straight away (core/ticket-activity.js).
         rememberTicketChannel(channel.id, ticketId, userId);
 
-        // Create welcome embed
+        // Create welcome embed. Outside opening hours it says when the team is back; a form that was opened before the
+        // panel closed still gets its ticket.
+        const closed = config.panel_id ? await closedNotice({ ...config, closed_action: 'open' }) : null;
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
             .setTitle(`Ticket #${ticketNumber}`)
-            .setDescription(`Welcome ${interaction.user}! A support staff member will be with you shortly.\n\nPlease describe your issue in detail.`)
+            .setDescription(`Welcome ${interaction.user}! ${closed ? closed.text : 'A support staff member will be with you shortly.'}\n\nPlease describe your issue in detail.`)
             .setTimestamp();
 
-        // Form answers, every one in full: one field per question, continuing into more embeds when they do not
-        // fit (core/ticket-answers.js). One "Form Responses" field made Discord refuse the message past 1024.
+        // Form answers, every one in full: one field per question, going on in more embeds and more messages when they do not fit
+        // (core/long-text.js).
         let embeds = [embed];
         if (formResponses) {
             const responses = JSON.parse(formResponses);
@@ -320,6 +341,10 @@ export async function createTicket(interaction, formResponses = null, formId = n
             );
         }
 
+        if (flagOn(config.ask_close_button)) {
+            row.addComponents(new ButtonBuilder().setCustomId(ticketButtonId('ask', ticketId)).setLabel('Ask to close').setStyle(ButtonStyle.Secondary));
+        }
+
         // Build content with optional support role / extra-viewer ping
         let messageContent = `${interaction.user}`;
         if (staffRoleIds.length) {
@@ -328,11 +353,14 @@ export async function createTicket(interaction, formResponses = null, formId = n
             messageContent += ` - <@${config.extra_viewer_id}>`;
         }
 
+        const [firstEmbeds, ...more] = messagesOf(embeds);
         await channel.send({
             content: messageContent,
-            embeds,
-            components: [row]
+            embeds: firstEmbeds,
+            components: [row],
+            allowedMentions: pingsIn(messageContent)
         });
+        for (const part of more) await channel.send({ embeds: part, allowedMentions: { parse: [] } });
 
         // Reply to user
         const replyMessage = interaction.replied || interaction.deferred
@@ -340,6 +368,13 @@ export async function createTicket(interaction, formResponses = null, formId = n
             : await interaction.reply({ content: `Your ticket has been created: ${channel}`, ephemeral: true });
 
         logger.info(`Ticket #${ticketNumber} (id ${ticketId}) created by ${interaction.user.tag}`, { guildId, category: 'tickets' });
+
+        if (uploads.length) {
+            const { failed } = await postUploads(channel, uploads, { limit: postLimit(interaction.guild) });
+            if (failed.length) {
+                await channel.send({ content: `Could not be copied into the ticket: ${failed.join(', ')}`.slice(0, 1800) + `\n${interaction.user}, please send it here again.`, allowedMentions: { parse: [], users: [userId] } }).catch(() => {});
+            }
+        }
 
         void logFeatureEvent(() => (interaction.guild), 'tickets.opened', () => ({
             title: '🎫 Ticket Opened',
@@ -356,13 +391,8 @@ export async function createTicket(interaction, formResponses = null, formId = n
 
     } catch (error) {
         logger.error('[Create Ticket Error]', error);
-        const errorMsg = { content: 'An error occurred while creating your ticket.', ephemeral: true };
-
-        if (interaction.deferred || interaction.replied) {
-            await interaction.editReply(errorMsg).catch(() => {});
-        } else {
-            await interaction.reply(errorMsg).catch(() => {});
-        }
+        await refuse(channel && formResponses ? `Your ticket ${channel} is open, but the bot could not post all of your answers in it. Please send them there yourself.`
+            : 'An error occurred while creating your ticket.').catch(() => {});
     }
 }
 

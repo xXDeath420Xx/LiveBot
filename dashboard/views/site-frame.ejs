@@ -1,10 +1,9 @@
 <%#
-  The shared site frame for pages whose route builds the page body as a string (the Sprite Tracker,
-  the scam lookup, holiday countdowns and other small public pages). Rendered by
+  The shared site frame for pages whose route builds the page body as a string (the scam lookup, holiday countdowns and other small public pages). Rendered by
   dashboard/services/site-frame.js (renderFramed / sendFramed); never rendered by name from a route.
 
   Locals (besides the usual res.locals: uiTheme, uiDensity, uiStyle, userPrefs, siteUser):
-    title        full <title> text, "<Page> · CertiFried"            (required)
+    title        the page's own name; the site's is added (core/names.js)   (required)
     description  meta description and og:description
     path         canonical path, e.g. '/scams'
     noindex      true: <meta name="robots" content="noindex">
@@ -23,7 +22,12 @@
 </head>
 <body class="cfs-body<%= locals.bodyClass ? ' ' + locals.bodyClass : '' %>">
 <%- include('partials/site-header', { active: locals.active || '', user: null, hideUser: !!locals.hideUser, returnTo: locals.returnTo || locals.sitePath || null }) %>
-<%- locals.bodyHtml || '' %>
+<%
+    // A page whose body shows no main heading still says its name to a screen reader: the title, first thing in <main>.
+    const body = locals.bodyHtml || '';
+    const main = /<h1[\s>]/.test(body) ? null : /<main\b[^>]*>/.exec(body);
+    const at = main ? main.index + main[0].length : 0;
+%><%- body.slice(0, at) %><% if (main) { %><h1 class="visually-hidden"><%= String(locals.title || '').split(' · ')[0] %></h1><% } %><%- body.slice(at) %>
 <%- include('partials/site-footer') %>
 <%- locals.scriptsHtml || '' %>
 </body>

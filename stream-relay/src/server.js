@@ -9,10 +9,11 @@ const { validateStreamKey } = require('./keys');
 
 const registry = new StatusRegistry();
 
-const makeMultistreamer = (onState) => new Multistreamer({
+const makeMultistreamer = (onState, refresh) => new Multistreamer({
   retryLimit: config.destRetryLimit,
   retryBaseMs: config.destRetryBaseMs,
-  onState
+  onState,
+  refresh
 });
 
 const relay = createRelay({ db, registry, makeMultistreamer });

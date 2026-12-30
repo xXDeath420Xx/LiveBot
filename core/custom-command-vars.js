@@ -14,6 +14,7 @@
  *   {plural:{arg1}|life|lives}                        the first word when the number is 1 or -1, else the second (2026-12-10)
  *   {api:https://…}  {api.json:https://…|path.to.field}
  *   {evilinsult} {evilinsult:de}                      an Evil Insult line (core/evil-insults.js), served locally
+ *   {count}                                           how often the command was used (opts.useCount: Discord custom commands)
  *
  * Commands pasted from StreamElements and Nightbot work unchanged, because their spellings are read
  * as aliases of the above:
@@ -111,11 +112,12 @@ export const TEMPLATE_VARIABLES = Object.freeze([
     { group: 'API calls', token: '{api.json:https://…|field}', insert: '{api.json:https://|}', description: 'Fetches JSON and inserts one field; use dots and [0] for nested fields', example: '{api.json:https://api.kanye.rest|quote}' },
     { group: 'Insults', token: '{evilinsult}', description: "A random crude insult from Evil Insult's open database (English), filtered like /insult. Includes sexual jokes", example: '{touser}, {evilinsult}' },
     { group: 'Insults', token: '{evilinsult:de}', insert: '{evilinsult:}', description: `The same in another language: ${EVIL_INSULT_LANGUAGES.slice(1, 9).map(l => l.code).join(', ')} and more`, example: '{evilinsult:es}' },
+    { group: 'Storage', token: '{count}', description: 'How often this command has been used, this time included', example: '128' },
     { group: 'Storage', token: '{db:get:key}', insert: '{db:get:}', description: 'The value saved under that key for whoever ran the command; empty if none', example: 'Your quote: {db:get:quote}' },
     { group: 'Storage', token: '{db:set:key:value}', insert: '{db:set::}', description: 'Saves a value for whoever ran the command and shows nothing. The value can use other variables', example: '{db:set:quote:{args}}Saved!' },
-    { group: 'Storage', token: '{db:incr:key}', insert: '{db:incr:}', description: 'Adds 1 to a saved number and shows the new total. {db:incr:key:5} adds 5 (any whole number from -1000 to 1000)', example: '!cookie → {sender} has {db:incr:cookies} cookies' },
+    { group: 'Storage', token: '{db:incr:key}', insert: '{db:incr:}', description: 'Adds 1 to a saved number and shows the new total. {db:incr:key:5} adds 5 (any whole number from -1000 to 1000)', example: '!cookie → {sender} has {db:incr:cookies} {plural:{db:get:cookies}|cookie|cookies}' },
     { group: 'Storage', token: '{db:del:key}', insert: '{db:del:}', description: 'Deletes a saved value and shows nothing', example: '{db:del:quote}Quote cleared.' },
-    { group: 'Storage', token: '{sdb:incr:key}', insert: '{sdb:incr:}', description: 'Server-wide storage: every db: token also works as sdb: ({sdb:get:key}, {sdb:set:key:value}, …), with one value shared by the whole server', example: '{sdb:incr:deaths} deaths so far' },
+    { group: 'Storage', token: '{sdb:incr:key}', insert: '{sdb:incr:}', description: 'Server-wide storage: every db: token also works as sdb: ({sdb:get:key}, {sdb:set:key:value}, …), with one value shared by the whole server', example: 'Deaths so far: {sdb:incr:deaths}' },
 ]);
 
 /** StreamElements / Nightbot spellings, for the "API calls" help and validation. */
@@ -128,6 +130,7 @@ export const ALIAS_VARIABLES = Object.freeze([
     { token: '${1} / $(1)', from: 'Both', same: '{arg1}' },
     { token: '${1:} / $(query)', from: 'Both', same: '{args}' },
     { token: '${queryescape ${1:}} / $(querystring)', from: 'Both', same: '{query}' },
+    { token: '${count} / $(count)', from: 'Both', same: '{count}' },
 ]);
 
 const SIMPLE_VARS = new Set([
@@ -135,10 +138,31 @@ const SIMPLE_VARS = new Set([
     'channel.name', 'channel.mention', 'channel.id', 'server.name', 'server.id', 'args', 'query',
 ]);
 const UNSUPPORTED = new Map([
-    ['count', '{count} (a use counter) is not available yet'],
+    ['count', '{count} (a use counter) works only in Discord custom commands; {sdb:incr:name} counts up here'],
 ]);
+/** The use counter, where the caller keeps one (opts.useCount). */
+const COUNT_NODE = Object.freeze({ t: 'var', name: 'count' });
 const TOKENISH = /^[a-z][a-z0-9_.]*(?::[\s\S]*)?$/i;
 const JSON_PATH = /^[\w$.\[\]-]{0,200}$/;
+
+/**
+ * For every opening bracket of a text the index of the one that closes it (nesting counted), -1 when none does. One pass for the whole
+ * text: looking for each bracket on its own takes minutes on a long text of brackets nobody closes.
+ */
+export function bracketPairs(text, oc, cc) {
+    const at = new Int32Array(text.length).fill(-1);
+    const open = [];
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] === oc) open.push(i);
+        else if (text[i] === cc && open.length) at[open.pop()] = i;
+    }
+    return at;
+}
+/** (open, oc, cc) → the index of its closing bracket or -1, for one text; each kind of bracket is read once, when it is first asked for. */
+function closers(text) {
+    const pairs = {};
+    return (open, oc, cc) => (pairs[oc] ||= bracketPairs(text, oc, cc))[open];
+}
 
 /** Index of the bracket closing the one at `open`, counting nesting; -1 when unbalanced. */
 function matchClose(text, open, oc, cc) {
@@ -153,12 +177,13 @@ function matchClose(text, open, oc, cc) {
 /** Split on `sep` where it is not inside {…}, ${…} or $(…). */
 function splitTop(text, sep) {
     const parts = [];
+    const closing = closers(text);
     let start = 0;
     for (let i = 0; i < text.length; i++) {
         const ch = text[i];
         // Skip over a balanced token so a | inside it does not split; an unbalanced ( or { (":(") is just text.
-        const end = ch === '{' ? matchClose(text, i, '{', '}')
-            : (ch === '$' && text[i + 1] === '(') ? matchClose(text, i + 1, '(', ')') : -1;
+        const end = ch === '{' ? closing(i, '{', '}')
+            : (ch === '$' && text[i + 1] === '(') ? closing(i + 1, '(', ')') : -1;
         if (end > 0) { i = end; continue; }
         if (ch === sep) { parts.push(text.slice(start, i)); start = i + 1; }
     }
@@ -246,6 +271,7 @@ function dbToken(body, state, ctx) {
 function ourToken(body, state, ctx) {
     const lower = body.toLowerCase();
     if (SIMPLE_VARS.has(lower)) return { t: 'var', name: lower };
+    if (lower === 'count' && state.useCount) return COUNT_NODE;
     // Callers may add plain variables of their own (the stream bot's {amount}, {event.type}, …), read from vars.values.
     if (state.extraVars && state.extraVars.has(lower)) return { t: 'var', name: lower };
     if (/^(?:s?db|tdb):/.test(lower)) return dbToken(body, state, ctx);
@@ -302,7 +328,7 @@ function seToken(body, state, ctx) {
     m = b.match(/^(?:queryescape|pathescape)\s+([\s\S]+)$/i);
     if (m) return { t: 'enc', body: parse(m[1], state, ctx) };
     if (/^customapi\./i.test(b)) return apiNode(b.slice(10), false, null, state, ctx);
-    if (lower === 'count') { ctx.warn(UNSUPPORTED.get('count').replace('{count}', '${count}')); return null; }
+    if (lower === 'count') { if (state.useCount) return COUNT_NODE; ctx.warn(UNSUPPORTED.get('count').replace('{count}', '${count}')); return null; }
     if (/^[a-z][\w.]*(?:\s[\s\S]*)?$/i.test(b) && b.length <= 60) ctx.warn(`Unsupported StreamElements variable \${${b}}`);
     return null;
 }
@@ -320,7 +346,7 @@ function nbToken(body, state, ctx) {
     if (m) return { t: 'arg', n: Number(m[1]), rest: false };
     const api = b.match(/^(?:urlfetch|customapi)\s+(?:json\s+)?(\S[\s\S]*)$/i);
     if (api) return apiNode(api[1], false, null, state, ctx);
-    if (lower === 'count') { ctx.warn(UNSUPPORTED.get('count').replace('{count}', '$(count)')); return null; }
+    if (lower === 'count') { if (state.useCount) return COUNT_NODE; ctx.warn(UNSUPPORTED.get('count').replace('{count}', '$(count)')); return null; }
     if (/^[a-z][\w.]*(?:\s[\s\S]*)?$/i.test(b) && b.length <= 60) ctx.warn(`Unsupported Nightbot variable $(${b})`);
     return null;
 }
@@ -338,15 +364,16 @@ export function parse(text, state = {}, ctx = { warn() {} }) {
     const flush = () => { if (buf) { nodes.push({ t: 'text', v: buf }); buf = ''; } };
     if (depth > 6) return [{ t: 'text', v: src }];
     const inner = { ...state, depth };
+    const closing = closers(src);
     for (let i = 0; i < src.length;) {
         const ch = src[i];
         let node = null, end = -1;
         if (ch === '$' && (src[i + 1] === '{' || src[i + 1] === '(')) {
             const [oc, cc] = src[i + 1] === '{' ? ['{', '}'] : ['(', ')'];
-            end = matchClose(src, i + 1, oc, cc);
+            end = closing(i + 1, oc, cc);
             if (end > 0) node = (oc === '{' ? seToken : nbToken)(src.slice(i + 2, end), inner, ctx);
         } else if (ch === '{') {
-            end = matchClose(src, i, '{', '}');
+            end = closing(i, '{', '}');
             if (end > 0) node = ourToken(src.slice(i + 1, end), inner, ctx);
         }
         if (node) {
@@ -383,8 +410,10 @@ function dbNodes(nodes, out = []) {
     return out;
 }
 
-/** Parser state from the caller's options: { extraVars?, targetDb? } ({tdb:} is read only when targetDb is true). */
-const parseState = (opts = {}) => ({ ...(opts.extraVars ? { extraVars: opts.extraVars } : {}), ...(opts.targetDb ? { targetDb: true } : {}) });
+/** Parser state from the caller's options: { extraVars?, targetDb?, useCount? } ({tdb:} and {count} are read only when switched on). */
+const parseState = (opts = {}) => ({
+    ...(opts.extraVars ? { extraVars: opts.extraVars } : {}), ...(opts.targetDb ? { targetDb: true } : {}), ...(opts.useCount ? { useCount: true } : {}),
+});
 
 /** Check a template before saving: unknown tokens, bad API URLs, too many API calls or storage operations. */
 export function validateTemplate(text, opts = {}) {
@@ -408,8 +437,10 @@ const isOne = (text) => { const t = String(text).trim().replace(/,/g, ''); retur
  * Evaluate nodes synchronously.
  * @param {object} vars  { values: {name: string}, args: string[], rng, results: Map<node,string> }
  */
+/** `enc`: what happens to every value, never to the template's own text: true URL-encodes it, a function gets it and gives back another. */
 function evaluate(nodes, vars, enc = false) {
-    const encode = (s) => (enc ? encodeURIComponent(s) : s);
+    const own = typeof enc === 'function' ? enc : null;
+    const encode = own || ((s) => (enc ? encodeURIComponent(s) : s));
     let out = '';
     for (const n of nodes) {
         switch (n.t) {
@@ -418,7 +449,7 @@ function evaluate(nodes, vars, enc = false) {
                 const v = n.name === 'args' ? vars.args.join(' ')
                     : n.name === 'query' ? encodeURIComponent(vars.args.join(' '))
                         : String(vars.values[n.name] ?? '');
-                out += n.name === 'query' ? v : encode(v);
+                out += n.name === 'query' && !own ? v : encode(v);
                 break;
             }
             case 'arg': out += encode(n.rest ? vars.args.slice(n.n - 1).join(' ') : (vars.args[n.n - 1] ?? '')); break;
@@ -429,10 +460,10 @@ function evaluate(nodes, vars, enc = false) {
                 break;
             }
             case 'choice': out += evaluate(n.options[Math.floor(vars.rng() * n.options.length)], vars, enc); break;
-            case 'enc': out += encodeURIComponent(evaluate(n.body, vars, false)); break;
+            case 'enc': { const v = encodeURIComponent(evaluate(n.body, vars, false)); out += own ? own(v) : v; break; }
             case 'math': { const r = evaluateMath(evaluate(n.body, vars, false)); out += encode(r.ok ? r.text : ''); break; }
             case 'plural': out += evaluate(isOne(evaluate(n.count, vars, false)) ? n.one : n.many, vars, enc); break;
-            case 'api': out += vars.results.get(n) ?? API_ERROR_TEXT; break;
+            case 'api': out += encode(vars.results.get(n) ?? API_ERROR_TEXT); break;
             case 'db': out += encode(vars.dbResults?.get(n) ?? ''); break;
             default: break;
         }
@@ -649,8 +680,9 @@ async function runDbOpAs(node, vars, storage, owner, key, maxKeys, info) {
  * @param {object} vars     { values, args, rng }
  * @param {object} api      { guildId, commandKey, deps } — omit to render API tokens as API_ERROR_TEXT
  * @param {object} storage  { store, guildId, userId, target?() → owner | null, onError? } — omit and storage tokens render empty
- * @param {object} opts     { extraVars: Set<string>, targetDb: bool } — extra plain variable names (lower case), values from
- *                          vars.values; targetDb reads {tdb:} (stream bot automations)
+ * @param {object} opts     { extraVars: Set<string>, targetDb: bool, useCount: bool } — extra plain variable names (lower case),
+ *                          values from vars.values; targetDb reads {tdb:} (stream bot automations); useCount reads {count}
+ *                          encodeUrl: every value is URL-encoded; clean(value) → value: the caller's own rule for every value
  * @returns {Promise<{ text: string, calls: Array<{url, ok, error?, cached?, local?}>, storage: Array<{op, scope, key, ok, error?}> }>}
  */
 export async function renderTemplate(template, vars, api = null, storage = null, opts = {}) {
@@ -674,7 +706,7 @@ export async function renderTemplate(template, vars, api = null, storage = null,
         full.dbResults.set(node, out);
         ops.push(op);
     }
-    let text = evaluate(nodes, full);
+    let text = evaluate(nodes, full, opts.clean || !!opts.encodeUrl);
     if (text.length > MESSAGE_MAX) text = text.slice(0, MESSAGE_MAX - 1) + EVERYTHING;
     return { text, calls, storage: ops };
 }

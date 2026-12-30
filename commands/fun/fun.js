@@ -9,6 +9,7 @@ import * as animalsHandler from './fun-animals-handler.js';
 import * as astrologyHandler from './fun-astrology-handler.js';
 import * as confessHandler from './fun-confess-handler.js';
 import * as creativeHandler from './fun-creative-handler.js';
+import { MEME_CHOICES } from '../../core/meme-image.js';
 import * as partygamesHandler from './fun-partygames-handler.js';
 import * as quotesHandler from './fun-quotes-handler.js';
 import * as randomHandler from './fun-random-handler.js';
@@ -18,6 +19,9 @@ import { LANGUAGES as EVIL_INSULT_LANGUAGES } from '../../core/evil-insults.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getConfig } from '../../core/feature-config.js';
 import { withAchievement } from '../../core/achievement-hooks.js';
+import { fetchJoke } from '../../core/joke-source.js';
+import { FACT_CATEGORIES, tellFact } from '../../core/fact-sources.js';
+import { isAgeRestricted } from '../../core/nsfw-logic.js';
 
 function isOn(v) {
   return v === true || v === 1 || v === '1';
@@ -26,9 +30,8 @@ function isOn(v) {
 /*
  * Fun & Party Games page settings that apply to the whole command.
  *
- * "Disabled sections": the subcommand groups, plus `jokes` for /fun joke and /fun dadjoke. The flat
- * subcommands that repeat something a section already has count as that section, so turning a
- * section off cannot be side-stepped through its flat twin.
+ * "Disabled sections": the subcommand groups, plus `jokes` for /fun joke and /fun dadjoke. The other flat
+ * subcommands belong to the section they are like.
  */
 export const FUN_SECTIONS = ['games', 'animals', 'astrology', 'creative', 'partygames', 'quotes', 'random', 'icebreakers', 'jokes'];
 const FLAT_SECTION = {
@@ -86,9 +89,6 @@ export default {
           .addUserOption(opt => opt.setName('user').setDescription('User to trade with').setRequired(true))
           .addIntegerOption(opt => opt.setName('cardid').setDescription('Your card ID to trade').setRequired(true).setMinValue(1))
           .addIntegerOption(opt => opt.setName('want').setDescription('Their card ID you want in return (leave empty to gift)').setRequired(false).setMinValue(1)))
-        .addSubcommand(sub => sub.setName('trivia').setDescription('Quick trivia question')
-          .addStringOption(opt => opt.setName('category').setDescription('Trivia category').setRequired(false)
-            .addChoices({ name: 'General Knowledge', value: 'general' }, { name: 'Science', value: 'science' }, { name: 'History', value: 'history' }, { name: 'Geography', value: 'geography' }, { name: 'Pop Culture', value: 'popculture' })))
     )
 
     // ── NEW: animals group (from animals.js) ──
@@ -124,14 +124,8 @@ export default {
 
     // ── NEW: creative group (from creative.js) ──
     .addSubcommandGroup(group =>
-      group.setName('creative').setDescription('Creative tools for memes, stories, and art')
-        .addSubcommand(sub => sub.setName('meme').setDescription('Generate a meme with popular templates')
-          .addStringOption(opt => opt.setName('template').setDescription('Meme template').setRequired(true)
-            .addChoices({ name: 'Drake', value: 'drake' }, { name: 'Distracted Boyfriend', value: 'boyfriend' }, { name: 'Two Buttons', value: 'buttons' }, { name: 'Expanding Brain', value: 'brain' }, { name: 'Change My Mind', value: 'changemymind' }, { name: 'Is This A Pigeon?', value: 'pigeon' }, { name: 'Woman Yelling at Cat', value: 'woman_cat' }, { name: 'Bernie Sanders', value: 'bernie' }, { name: 'Success Kid', value: 'success' }, { name: 'One Does Not Simply', value: 'mordor' }))
-          .addStringOption(opt => opt.setName('text1').setDescription('First text line').setRequired(true))
-          .addStringOption(opt => opt.setName('text2').setDescription('Second text line').setRequired(false))
-          .addStringOption(opt => opt.setName('text3').setDescription('Third text line').setRequired(false)))
-        .addSubcommand(sub => sub.setName('story').setDescription('Generate a creative story from a prompt')
+      group.setName('creative').setDescription('Creative tools for stories and art')
+        .addSubcommand(sub => sub.setName('story').setDescription('Turn an idea into a story starter with writing tips')
           .addStringOption(opt => opt.setName('prompt').setDescription('Story prompt or theme').setRequired(true))
           .addStringOption(opt => opt.setName('genre').setDescription('Story genre').setRequired(false)
             .addChoices({ name: 'Fantasy', value: 'fantasy' }, { name: 'Sci-Fi', value: 'scifi' }, { name: 'Horror', value: 'horror' }, { name: 'Romance', value: 'romance' }, { name: 'Mystery', value: 'mystery' }, { name: 'Comedy', value: 'comedy' })))
@@ -146,7 +140,6 @@ export default {
     // ── NEW: partygames group (from games.js) ──
     .addSubcommandGroup(group =>
       group.setName('partygames').setDescription('Fun text-based party games and puzzles')
-        .addSubcommand(sub => sub.setName('wouldyourather').setDescription('Would You Rather game'))
         .addSubcommand(sub => sub.setName('riddleme').setDescription('Solve a riddle')
           .addStringOption(opt => opt.setName('difficulty').setDescription('Riddle difficulty').setRequired(false)
             .addChoices({ name: 'Easy', value: 'easy' }, { name: 'Medium', value: 'medium' }, { name: 'Hard', value: 'hard' })))
@@ -154,9 +147,6 @@ export default {
           .addStringOption(opt => opt.setName('choice').setDescription('Truth or Dare?').setRequired(true)
             .addChoices({ name: 'Truth', value: 'truth' }, { name: 'Dare', value: 'dare' })))
         .addSubcommand(sub => sub.setName('neverhaveiever').setDescription('Get a "Never Have I Ever" statement'))
-        .addSubcommand(sub => sub.setName('trivia').setDescription('Quick trivia question')
-          .addStringOption(opt => opt.setName('difficulty').setDescription('Question difficulty').setRequired(false)
-            .addChoices({ name: 'Easy', value: 'easy' }, { name: 'Medium', value: 'medium' }, { name: 'Hard', value: 'hard' })))
         .addSubcommand(sub => sub.setName('anagram').setDescription('Solve an anagram puzzle'))
         .addSubcommand(sub => sub.setName('mathchallenge').setDescription('Quick math challenge')
           .addStringOption(opt => opt.setName('difficulty').setDescription('Math difficulty').setRequired(false)
@@ -197,9 +187,6 @@ export default {
         .addSubcommand(sub => sub.setName('letter').setDescription('Random letter(s)')
           .addIntegerOption(opt => opt.setName('count').setDescription('Number of letters (default: 1)').setRequired(false).setMinValue(1).setMaxValue(20))
           .addBooleanOption(opt => opt.setName('uppercase').setDescription('Use uppercase (default: true)').setRequired(false)))
-        .addSubcommand(sub => sub.setName('fact').setDescription('Random interesting fact')
-          .addStringOption(opt => opt.setName('category').setDescription('Fact category').setRequired(false)
-            .addChoices({ name: 'Random Number', value: 'number' }, { name: 'Random Date', value: 'date' }, { name: 'Random Year', value: 'year' })))
         .addSubcommand(sub => sub.setName('activity').setDescription('Get a random activity suggestion')
           .addStringOption(opt => opt.setName('type').setDescription('Activity type').setRequired(false)
             .addChoices({ name: 'Any', value: 'any' }, { name: 'Education', value: 'education' }, { name: 'Recreational', value: 'recreational' }, { name: 'Social', value: 'social' }, { name: 'DIY', value: 'diy' }, { name: 'Charity', value: 'charity' }, { name: 'Cooking', value: 'cooking' }, { name: 'Relaxation', value: 'relaxation' })))
@@ -223,20 +210,21 @@ export default {
 
     // ── Existing flat subcommands ──
     .addSubcommand(sub => sub.setName('joke').setDescription('Get a random joke')
-      .addStringOption(opt => opt.setName('category').setDescription('Joke category').setRequired(false)
+      .addStringOption(opt => opt.setName('category').setDescription('Joke category (Dark only in age-restricted channels; elsewhere only jokes safe for everyone)').setRequired(false)
         .addChoices({ name: 'Any', value: 'Any' }, { name: 'Programming', value: 'Programming' }, { name: 'Miscellaneous', value: 'Misc' }, { name: 'Dark', value: 'Dark' }, { name: 'Pun', value: 'Pun' })))
     .addSubcommand(sub => sub.setName('dadjoke').setDescription('Get a random dad joke'))
     .addSubcommand(sub => sub.setName('meme').setDescription('Get a random meme from Reddit')
       .addStringOption(opt => opt.setName('subreddit').setDescription('Subreddit to pull from').setRequired(false)
         .addChoices({ name: 'Random', value: 'random' }, { name: 'Memes', value: 'memes' }, { name: 'Dank Memes', value: 'dankmemes' }, { name: 'Wholesome Memes', value: 'wholesomememes' }, { name: 'Gaming Memes', value: 'gaming' }, { name: 'Anime Memes', value: 'animemes' })))
-    .addSubcommand(sub => sub.setName('creatememe').setDescription('Create a custom meme with Imgflip')
+    .addSubcommand(sub => sub.setName('creatememe').setDescription('Make a meme picture with your own text')
       .addStringOption(opt => opt.setName('template').setDescription('Meme template').setRequired(true)
-        .addChoices({ name: 'Drake', value: '181913649' }, { name: 'Distracted Boyfriend', value: '112126428' }, { name: 'Two Buttons', value: '87743020' }, { name: 'Expanding Brain', value: '93895088' }, { name: 'Change My Mind', value: '129242436' }, { name: 'Is This A Pigeon', value: '100777631' }, { name: 'Bernie Sanders', value: '222403160' }, { name: 'Success Kid', value: '61544' }))
+        .addChoices(...MEME_CHOICES))
       .addStringOption(opt => opt.setName('top_text').setDescription('Top text for the meme').setRequired(true))
-      .addStringOption(opt => opt.setName('bottom_text').setDescription('Bottom text for the meme').setRequired(true)))
+      .addStringOption(opt => opt.setName('bottom_text').setDescription('Bottom text for the meme').setRequired(false))
+      .addStringOption(opt => opt.setName('last_text').setDescription('A third text, for templates with more than two places').setRequired(false)))
     .addSubcommand(sub => sub.setName('fact').setDescription('Get a random fact')
       .addStringOption(opt => opt.setName('category').setDescription('Fact category').setRequired(false)
-        .addChoices({ name: 'Random', value: 'random' }, { name: 'Science', value: 'science' }, { name: 'History', value: 'history' }, { name: 'Animals', value: 'animals' })))
+        .addChoices(...Object.entries(FACT_CATEGORIES).map(([value, name]) => ({ name, value })))))
     .addSubcommand(sub => sub.setName('wouldyourather').setDescription('Get a would you rather question'))
     .addSubcommand(sub => sub.setName('8ball').setDescription('Ask the magic 8-ball a question')
       .addStringOption(opt => opt.setName('question').setDescription('Your yes/no question').setRequired(true)))
@@ -272,7 +260,6 @@ export default {
           case 'cardpull': return await entertainmentCommand.handleCardPull(interaction);
           case 'collection': return await entertainmentCommand.handleCollection(interaction);
           case 'trade': return await entertainmentCommand.handleTrade(interaction);
-          case 'trivia': return await entertainmentCommand.handleTrivia(interaction);
         }
       }
 
@@ -295,7 +282,6 @@ export default {
 
       if (group === 'creative') {
         switch (subcommand) {
-          case 'meme': return withAchievement(interaction, 'meme_lord', await creativeHandler.handleMeme(interaction));
           case 'story': return await creativeHandler.handleStory(interaction);
           case 'prompt': return await creativeHandler.handlePrompt(interaction);
           case 'color': return await creativeHandler.handleColor(interaction);
@@ -304,11 +290,9 @@ export default {
 
       if (group === 'partygames') {
         switch (subcommand) {
-          case 'wouldyourather': return await partygamesHandler.handleWouldYouRather(interaction);
           case 'riddleme': return await partygamesHandler.handleRiddle(interaction);
           case 'truthordare': return await partygamesHandler.handleTruthOrDare(interaction);
           case 'neverhaveiever': return await partygamesHandler.handleNeverHaveIEver(interaction);
-          case 'trivia': return await partygamesHandler.handleTrivia(interaction);
           case 'anagram': return await partygamesHandler.handleAnagram(interaction);
           case 'mathchallenge': return await partygamesHandler.handleMathChallenge(interaction);
         }
@@ -333,7 +317,6 @@ export default {
           case 'dice': return await randomHandler.handleDice(interaction);
           case 'percent': return await randomHandler.handlePercent(interaction);
           case 'letter': return await randomHandler.handleLetter(interaction);
-          case 'fact': return await randomHandler.handleFact(interaction);
           case 'activity': return await randomHandler.handleActivity(interaction);
           case 'yes-no': return await randomHandler.handleYesNo(interaction);
         }
@@ -360,7 +343,7 @@ export default {
         return await insultHandler.handleInsult(interaction);
       }
 
-      // Would You Rather — same game as /fun partygames wouldyourather (it replies itself, no defer)
+      // Would You Rather replies itself, no defer
       if (subcommand === 'wouldyourather') {
         return await partygamesHandler.handleWouldYouRather(interaction);
       }
@@ -370,8 +353,9 @@ export default {
 
       if (subcommand === 'joke') {
         const category = interaction.options.getString('category') || 'Any';
-        const response = await axios.get(`https://v2.jokeapi.dev/joke/${category}`, { timeout: 10000 });
-        const joke = response.data;
+        const anyJoke = isAgeRestricted(interaction.channel);
+        if (category === 'Dark' && !anyJoke) return interaction.editReply({ content: 'Dark jokes are only told in age-restricted channels. Choose another category here.' });
+        const joke = await fetchJoke(category, { safe: !anyJoke });
         const embed = new EmbedBuilder().setColor(themeColor(interaction.guildId, 'warning')).setTitle('😂 Random Joke').setFooter({ text: `Category: ${joke.category}` }).setTimestamp();
         if (joke.type === 'single') embed.setDescription(joke.joke);
         else embed.addFields({ name: 'Setup', value: joke.setup }, { name: 'Delivery', value: joke.delivery });
@@ -399,25 +383,14 @@ export default {
         return withAchievement(interaction, 'meme_lord', await interaction.editReply({ embeds: [embed] }));
 
       } else if (subcommand === 'creatememe') {
-        const templateId = interaction.options.getString('template');
-        const topText = interaction.options.getString('top_text');
-        const bottomText = interaction.options.getString('bottom_text');
-        const response = await axios.post('https://api.imgflip.com/caption_image', new URLSearchParams({ template_id: templateId, text0: topText, text1: bottomText, username: 'imgflip_hubot', password: 'imgflip_hubot' }), { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 10000 });
-        if (!response.data.success) return interaction.editReply({ content: '❌ Failed to create meme. Please try again.' });
-        const embed = new EmbedBuilder().setColor('#00D9FF').setTitle('🎨 Your Custom Meme').setImage(response.data.data.url).setFooter({ text: 'Created with Imgflip' }).setTimestamp();
-        return withAchievement(interaction, 'meme_lord', await interaction.editReply({ embeds: [embed] }));
+        const lines = ['top_text', 'bottom_text', 'last_text'].map(name => interaction.options.getString(name) || '');
+        while (lines.length > 1 && !lines.at(-1)) lines.pop();
+        const sent = await creativeHandler.sendMeme(interaction, interaction.options.getString('template'), lines);
+        return sent && withAchievement(interaction, 'meme_lord', sent);
 
       } else if (subcommand === 'fact') {
         const category = interaction.options.getString('category') || 'random';
-        const facts = {
-          science: ['A day on Venus is longer than a year on Venus.', 'Bananas are berries, but strawberries aren\'t.', 'Honey never spoils. Archaeologists have found 3000-year-old honey that was still edible.', 'The Eiffel Tower can be 15 cm taller during the summer due to thermal expansion.', 'A teaspoon of neutron star would weigh 6 billion tons.'],
-          history: ['Cleopatra lived closer in time to the Moon landing than to the construction of the Great Pyramid.', 'Oxford University is older than the Aztec Empire.', 'Nintendo was founded in 1889, originally selling handmade playing cards.', 'The shortest war in history was between Britain and Zanzibar. Zanzibar surrendered after 38 minutes.'],
-          animals: ['Octopuses have three hearts and blue blood.', 'A group of flamingos is called a "flamboyance".', 'Sea otters hold hands when they sleep to keep from drifting apart.', 'Cows have best friends and get stressed when separated.', 'A shrimp\'s heart is in its head.']
-        };
-        let factText;
-        if (category === 'random') { const allFacts = [...facts.science, ...facts.history, ...facts.animals]; factText = allFacts[Math.floor(Math.random() * allFacts.length)]; }
-        else factText = facts[category][Math.floor(Math.random() * facts[category].length)];
-        const embed = new EmbedBuilder().setColor('#4169E1').setTitle('💡 Random Fact').setDescription(factText).setFooter({ text: `Category: ${category.charAt(0).toUpperCase() + category.slice(1)}` }).setTimestamp();
+        const embed = new EmbedBuilder().setColor('#4169E1').setTitle('💡 Random Fact').setDescription((await tellFact(category)).slice(0, 4096)).setFooter({ text: `Category: ${FACT_CATEGORIES[category]}` }).setTimestamp();
         return interaction.editReply({ embeds: [embed] });
 
       } else if (subcommand === '8ball') {

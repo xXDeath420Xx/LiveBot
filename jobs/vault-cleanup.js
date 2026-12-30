@@ -15,7 +15,7 @@
  * even in the seconds before the sweeper reaches it. This job reclaims the disk; it is not the
  * thing standing between an expired file and the person asking for it.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { sweep, ensureStorage, ensureOwnerMember } from '../core/vault-manager.js';
 
@@ -40,8 +40,8 @@ export function startVaultCleanup() {
   // a member regardless, so this is about the list telling the truth, not about access.
   ensureOwnerMember().catch(err => logger.error(`[Vault] owner row check: ${err.message}`));
 
-  fastTask = cron.schedule('* * * * *', () => run(false));
-  deepTask = cron.schedule('23 * * * *', () => run(true));
+  fastTask = cron.schedule('* * * * *', () => run(false), { name: 'vault-expiry' });
+  deepTask = cron.schedule('23 * * * *', () => run(true), { name: 'vault-sweep' });
   logger.info('[Vault] cleanup scheduler started (expiry every minute, deep sweep hourly)');
   return fastTask;
 }

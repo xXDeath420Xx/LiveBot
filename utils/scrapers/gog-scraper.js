@@ -116,7 +116,7 @@ export default class GOGScraper extends FreeGamesScraper {
       thumbnail_url: thumbnail,
       org_price_usd: originalPrice,
       until_date: null, // GOG doesn't always provide end dates
-      is_free_to_keep: originalPrice === 0, // If base price is 0, it's free-to-play
+      is_free_to_keep: true, // Only games at 100% off get here (fetchOnSaleGames): claimed once, kept
       is_dlc: product.productType === 'dlc',
       rating_score: null
     };

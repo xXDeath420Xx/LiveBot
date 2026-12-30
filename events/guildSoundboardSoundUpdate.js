@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 
 export default {
     name: Events.GuildSoundboardSoundUpdate,
@@ -27,19 +28,21 @@ export default {
                 category: 'soundboard'
             });
 
+            const by = await whoDid(guild, asks.thing(guild, 'sound', 'Update', newSound.soundId));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(guild?.id, 'primary'))
                 .setTitle('🔊 Soundboard Sound Updated')
                 .setDescription(`Soundboard sound modified: **${newSound.name}**`)
                 .addFields(
                     { name: 'Sound', value: newSound.name, inline: true },
-                    { name: 'Changes', value: changes.join('\n'), inline: false }
+                    { name: 'Changes', value: changes.join('\n'), inline: false },
+                    ...whoFields(by)
                 )
-                .setTimestamp();
+                .setTimestamp(by.at);
 
             await sendLogEmbed(guild, 'soundboardSoundUpdate', embed);
 
-            await saveAuditLog(guild.id, 'SOUNDBOARD_SOUND_UPDATE', null, newSound.soundId, null, null, 'Soundboard sound updated', null, oldSound?.name, newSound.name, { changes });
+            await saveAuditLog(guild.id, 'SOUNDBOARD_SOUND_UPDATE', null, newSound.soundId, null, null, 'Soundboard sound updated', null, oldSound?.name, newSound.name, { changes }, by);
         } catch (error) {
             logger.error('[Soundboard] Error logging sound update:', { error: error.message });
         }

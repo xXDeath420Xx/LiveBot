@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import ScheduledAnnouncementsManager from '../core/scheduled-announcements-manager.js';
 
@@ -41,7 +41,7 @@ export function startAnnouncementScheduler(client) {
         stack: error.stack
       });
     }
-  });
+  }, { name: 'scheduled-messages' });
 
   logger.info(`[AnnouncementScheduler] Announcement scheduler started for ${announcementsManagers.size} bots (runs every minute, multi-bot support enabled)`);
 }

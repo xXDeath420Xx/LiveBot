@@ -3,11 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { memberHasHandAddedSubscription, HAND_ADDED_SUBSCRIPTION_SQL } from '../utils/hand-added-subscription.js';
+import { memberHasHandAddedSubscription, handAddedSubscriptionSql } from '../utils/hand-added-subscription.js';
 
 const fakeDb = (rows) => {
     const calls = [];
-    return { calls, execute: async (sql, params) => { calls.push({ sql, params }); return [rows]; } };
+    return { calls, linked: 'the_link', execute: async (sql, params) => { calls.push({ sql, params }); return [rows]; } };
 };
 
 test('a member with a hand-added subscription in the server is reported, by server and Discord id', async () => {
@@ -26,8 +26,8 @@ test('no hand-added subscription, no server or no Discord link: nothing to prote
 });
 
 test('only setups made by hand count: not automatic ones, team ones or removed ones', () => {
-    const sql = HAND_ADDED_SUBSCRIPTION_SQL.replace(/\s+/g, ' ');
-    assert.match(sql, /sub\.guild_id = \? AND s\.discord_user_id = \?/);
+    const sql = handAddedSubscriptionSql('the_link').replace(/\s+/g, ' ');
+    assert.match(sql, /sub\.guild_id = \? AND the_link = \?/);
     assert.match(sql, /sub\.tracking_origin <> 'member'/, 'subscriptions automatic tracking made itself do not block more of it');
     assert.match(sql, /sub\.team_subscription_id IS NULL/, 'the team sync owns team subscriptions');
     assert.match(sql, /sub\.departed_at IS NULL/, 'a removed subscription announces nothing');

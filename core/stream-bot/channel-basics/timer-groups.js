@@ -2,7 +2,8 @@
  * Wave A: timer groups. A group is a set of the streamer's timers that take turns: every interval the group posts ONE of its
  * timers (in order, or at random), so ten timed messages make one message every 15 minutes instead of ten. The group's own
  * "only while live", "after N chat lines" and "where it posts" replace those of its members while they are in it; a member that
- * is switched off is skipped. Timers in a group no longer fire on their own (timers.js due() leaves out group_id IS NOT NULL).
+ * is switched off is skipped, and one that cannot post passes its turn on. Timers in a group no longer fire on their own (timers.js
+ * due() leaves out group_id IS NOT NULL).
  *
  *   Table stream_bot_timer_groups, and tokes_timers.group_id (migration 503).
  *   cleanGroup(body, ctx)                  → { ok, errors[], value }
@@ -96,6 +97,8 @@ export function createTimerGroupStore({ db, prefix = 'stream_bot_', timersTable 
                 t.only_live, t.min_chat_lines, t.automation_id, t.platforms, t.last_sent_at, t.send_count, t.created_at, t.only_category, t.only_category_op
                 FROM ${TT} t WHERE t.group_id = ? ORDER BY t.id`, [groupId]);
         },
+        /** The next one's turn, without having posted: the group stays due. */
+        async passTurn(id, nextIndex) { await q(`UPDATE ${G} SET next_index = ? WHERE id = ?`, [Number(nextIndex) || 0, id]); },
         async markSent(id, nextIndex) { await q(`UPDATE ${G} SET last_sent_at = NOW(), next_index = ? WHERE id = ?`, [Number(nextIndex) || 0, id]); },
     };
     return store;
@@ -114,12 +117,15 @@ export async function runDueGroups({ pool, fireRow, timerStore = null, logger = 
     for (const g of await gs.due()) {
         try {
             const members = await gs.members(g.id);
-            // A member held back only by its own "only while my category is" (migration 532) does not stall the group:
-            // the next member in turn is tried in the same minute (each at most once).
+            // A member held back only by its own "only while my category is" (migration 532), or one that cannot post at all (its
+            // automation is off, no message), does not stall the group: the next member in turn is tried in the same minute
+            // (each at most once).
             let turn = g;
+            const tried = new Set();
             for (let tries = 0; tries < Math.max(1, members.length); tries++) {
-                const pick = pickMember(members, turn, rng);
+                const pick = pickMember(g.rotation === 'random' ? members.filter((m) => !tried.has(m.id)) : members, turn, rng);
                 if (!pick) break;
+                tried.add(pick.member.id);
                 // The member as the group sees it: the group's profile, where it posts, live gate and chat lines (its category filter stays its own).
                 const row = { ...pick.member, profile_id: g.profile_id, platforms: g.platforms, only_live: g.only_live, min_chat_lines: g.min_chat_lines };
                 const r = await fireRow(row);
@@ -129,7 +135,11 @@ export async function runDueGroups({ pool, fireRow, timerStore = null, logger = 
                     sent++;
                     break;
                 }
-                if (!r?.heldByCategory) break;
+                if (!r?.heldByCategory && !r?.cannotPost) {
+                    // The platform refused the message: the next minute is the next timer's.
+                    if (r?.refused && pick.nextIndex !== Number(g.next_index)) await gs.passTurn(g.id, pick.nextIndex);
+                    break;
+                }
                 turn = { ...turn, next_index: g.rotation === 'random' ? turn.next_index : pick.nextIndex };
             }
         } catch (err) {

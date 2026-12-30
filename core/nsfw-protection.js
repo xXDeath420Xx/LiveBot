@@ -13,20 +13,23 @@
  *                 alert (evidence card: the verdict behind a spoiler + jump link, never the image) | delete
  *                 | delete + timeout, carried out by core/message-threats.js enforce (holds, staff, cards,
  *                 "manual action needed"). Age-restricted channels are skipped.
+ *   Discord's marks   events/messageCreate.js and messageUpdate.js (a mark can arrive later) hand a message whose pictures
+ *                 Discord itself marked as sexual, violent or showing self-harm to markStage: the same cards, actions and
+ *                 queue, no model. Per kind: off | alert | delete | delete + timeout (never a timeout for self-harm).
  *
  * Two-stage: an action needs both models at or above the act threshold on the image and its mirror;
  * anything else at or above the review threshold is borderline and only logged / queued. Every action
  * goes through protectionHold. Everything is off until a server switches it on.
  *
  * Storage (migrations/330_nsfw_cleanup.js), all existing tables:
- *   settings       join_gate_config nsfw_avatar_* (via avatar protection) and phishing_config nsfw_img_*
- *                  (via message threats)
+ *   settings       join_gate_config nsfw_avatar_* (via avatar protection) and phishing_config nsfw_img_* and
+ *                  discord_marks_* (via message threats)
  *   review queue   name_filter_reviews kind 'nsfw_avatar' / 'nsfw_image': status 'pending' (borderline or
  *                  log-only: Ban / Kick / Not NSFW / Skip) or 'actioned' (the bot acted: Overturn — unbans,
  *                  lifts the timeout or the flag, and remembers the picture as safe). Thumbnail-free: an
  *                  avatar row keeps Discord's CDN URL, an image row nothing that shows the picture.
  *   safe pictures  blocked_images kind 'nsfw_safe' (exact_sha = the classifier's imageKey)
- *   outcomes       join_gate_events nsfw_* (avatars), phishing_detections source 'nsfw_image' (chat)
+ *   outcomes       join_gate_events nsfw_* (avatars), phishing_detections source 'nsfw_image' and 'discord_mark' (chat)
  *   metering       server_stats nsfw_* columns, per server per UTC day; the daily cap per surface stops
  *                  scanning (counted as skipped) once reached
  *
@@ -39,18 +42,23 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
-import { protectionHold, isExempt, isPaused } from './protection-exempt.js';
+import { NSFW_AVATAR_SETTINGS, changeText } from './setting-changes.js';
+import { protectionHold, isExempt, isPaused, isIgnoredChannel } from './protection-exempt.js';
+import { isExemptFromPhishing } from '../utils/report-patterns.js';
 import { isStaff } from './spammer-guard.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
 import aiJudge from './ai-judge.js';
 import { avatarTargets, avatarKeyHash } from './avatar-match-logic.js';
 import { imageAttachments, fetchImageBytes } from './message-images.js';
 import classifier from './nsfw-classifier.js';
+import { jobBoard } from './job-progress.js';
 import {
     decide, scoreLine, pct, avatarSettingsFrom, imageSettingsFrom, cleanNsfwPatch, dayKey, emptyMeter, capCheck,
     statsIncrements, overturnPlan, avatarEventAction, nsfwReason, isAgeRestricted, evidenceDetail, REVIEW_KINDS,
     MAX_IMAGES_PER_MESSAGE, AVATAR_ACTIONS, IMAGE_ACTIONS, ALL_STATS_COLUMNS, MODELS, modelHasMinorLabels,
+    MARKS, marksOf, decideMarks, cleanMarksPatch,
 } from './nsfw-logic.js';
+import { saveOnStop } from './shutdown.js';
 
 // avatar-protection imports this module lazily; importing it back lazily keeps the cycle out of module load.
 const avatarProtection = () => import('./avatar-protection.js');
@@ -84,31 +92,39 @@ export async function getImageSettings(guildId) {
     return (await mt.getSettings(guildId)).settings.nsfw;
 }
 
+/** What the server does about pictures Discord marked: { explicit, gore, selfHarm }, each off | alert | delete | timeout. */
+export async function getMarkSettings(guildId) {
+    const mt = await messageThreats();
+    return (await mt.getSettings(guildId)).settings.marks;
+}
+
 /**
- * Save one surface's settings. patch: see cleanNsfwPatch. Avatars write join_gate_config through
- * join-gate's setConfig, chat images phishing_config through message threats (which logs the change).
+ * Save one surface's settings. patch: see cleanNsfwPatch (and cleanMarksPatch for 'marks'). Avatars write join_gate_config
+ * through join-gate's setConfig, chat images and marks phishing_config through message threats (which logs the change).
  */
 export async function saveSettings(guild, surface, patch, by = null) {
-    const current = surface === 'avatar' ? await getAvatarSettings(guild.id) : await getImageSettings(guild.id);
-    const check = cleanNsfwPatch(surface, patch, current);
+    const check = surface === 'marks' ? cleanMarksPatch(patch)
+        : cleanNsfwPatch(surface, patch, surface === 'avatar' ? await getAvatarSettings(guild.id) : await getImageSettings(guild.id));
     if (!check.ok) return check;
     const cols = Object.keys(check.values);
-    if (!cols.length) return { ok: true, changed: [] };
+    if (!cols.length) return { ok: true, changed: [], text: '' };
+    let text;
     if (surface === 'avatar') {
-        const { setConfig, invalidate } = await import('./join-gate.js');
+        const { getConfig, setConfig, invalidate } = await import('./join-gate.js');
+        text = changeText(NSFW_AVATAR_SETTINGS, await getConfig(guild.id), check.values);
         await setConfig(guild.id, check.values);
         invalidate(guild.id);
         logger.info(`[NSFW] avatar settings changed in ${guild.id} by ${by}: ${cols.join(', ')}`);
-        void logFeatureEvent(() => (guild), 'join-gate.avatarSettings', () => ({
-            title: '⚙️ NSFW Avatar Settings Changed',
-            fields: [['Changed', cols.map(c => c.replace(/^nsfw_avatar_/, '').replace(/_/g, ' ')).join(', '), false], ['By', userLabel(by)]],
+        if (text) void logFeatureEvent(() => (guild), 'join-gate.avatarSettings', () => ({
+            title: '⚙️ NSFW Avatar Settings Changed', description: text, fields: [['By', userLabel(by)]],
         }));
     } else {
         const mt = await messageThreats();
         const out = await mt.saveSettings(guild, check.values, by);
         if (!out.ok) return out;
+        text = out.text;
     }
-    return { ok: true, changed: cols };
+    return { ok: true, changed: cols, text };
 }
 
 // ── metering + the daily cap ─────────────────────────────────────────────────
@@ -142,6 +158,7 @@ async function meterFor(guildId) {
     }
     if (!flushTimer) {
         flushTimer = setInterval(() => { flushAll().catch(() => {}); }, FLUSH_MS);
+        saveOnStop('picture check counts', flushAll);
         flushTimer.unref?.();
     }
     return m;
@@ -517,18 +534,16 @@ export async function checkAvatar(member, trigger = 'join', { settings = null, p
 
 // ── member scan (backfill, review-only) ──────────────────────────────────────
 
-const scans = new Map();   // guildId -> { running, by, startedAt, finishedAt, checked, total, found, capped, skipped, error }
+const scans = jobBoard('nsfw-scan');   // { running, by, startedAt, finishedAt, checked, total, found, capped, skipped, error }
 
-export function scanStatus(guildId) {
-    return scans.get(guildId) || { running: false };
+export async function scanStatus(guildId) {
+    return await scans.status(guildId) ?? { running: false };
 }
 
 /** Check every member's avatars in the background. Never acts: findings go to the review queue. */
-export function startScan(guild, actorId = null) {
-    const cur = scans.get(guild.id);
-    if (cur?.running) return { ok: false, error: 'An NSFW avatar scan is already running for this server.' };
-    const job = { running: true, by: actorId, startedAt: Date.now(), checked: 0, total: null, found: 0, capped: false, skipped: 0 };
-    scans.set(guild.id, job);
+export async function startScan(guild, actorId = null) {
+    const job = await scans.start(guild.id, { by: actorId, checked: 0, total: null, found: 0, capped: false, skipped: 0 });
+    if (!job) return { ok: false, error: 'An NSFW avatar scan is already running for this server.' };
     (async () => {
         const s = await getAvatarSettings(guild.id);
         if (!(await classifier.available())) throw new Error('The NSFW model is not installed.');
@@ -557,10 +572,7 @@ export function startScan(guild, actorId = null) {
     })().catch(err => {
         job.error = err.message;
         logger.warn(`[NSFW] avatar scan failed in ${guild.id}: ${err.message}`);
-    }).finally(() => {
-        job.running = false;
-        job.finishedAt = Date.now();
-    });
+    }).finally(() => scans.finish(guild.id, job));
     return { ok: true };
 }
 
@@ -643,6 +655,58 @@ async function enforceImage(message, found, s) {
         }
     }
     return out.removed;
+}
+
+// ── pictures Discord marked ──────────────────────────────────────────────────
+
+const marksDone = new Map();        // message id -> the marks already dealt with. One bot sees both events of a message.
+const MARK_FRESH_MS = 60 * 60_000;  // a mark comes with the message or soon after; Discord also sends updates of old ones (a pin)
+
+/**
+ * A message whose pictures, videos or link previews Discord marked (marksOf(message) is not 0). Never throws.
+ * @returns {Promise<boolean>} true when the message was removed
+ */
+export async function markStage(message) {
+    try {
+        const { guild, author, channel } = message;
+        const all = marksOf(message);
+        if (!all || !guild || !author || author.bot || message.webhookId || Date.now() - message.createdTimestamp > MARK_FRESH_MS) return false;
+        const bits = all & ~(marksDone.get(message.id) ?? 0);
+        if (!bits) return false;
+        marksDone.set(message.id, all);   // before the first wait: the update can arrive while the new message is looked at
+        while (marksDone.size > 2000) marksDone.delete(marksDone.keys().next().value);
+
+        const mt = await messageThreats();
+        const { row, settings } = await mt.getSettings(guild.id);
+        const decided = decideMarks(settings.marks, bits, { all, ageRestricted: isAgeRestricted(channel) });
+        if (!decided || isExemptFromPhishing(channel, row || {}) || await isIgnoredChannel(channel)) return false;
+        const member = message.member ?? await guild.members.fetch(author.id).catch(() => null);
+        const found = decided.kinds.map((k) => MARKS[k].label).join(', ');
+        const care = decided.kinds.includes('selfHarm');
+        const out = await mt.enforce({
+            guild, member, user: author, message, channel, source: 'discord_mark',
+            action: { alert: 'review', delete: 'delete', timeout: 'timeout' }[decided.action], timeoutMinutes: settings.nsfw.timeoutMinutes,
+            reasonKind: 'nsfw', reasonExtra: `marked by Discord: ${found}`, label: `Marked by Discord: ${found}`, content: null,
+            reasons: [
+                `Discord marked a picture, video or link preview in this message: ${found}.`,
+                care ? 'Nobody is punished for this. If they may be hurting themselves, please talk to them in private first.' : null,
+                'Choose what happens to these on the dashboard, under NSFW protection.',
+            ].filter(Boolean),
+            evidence: { discord_marks: decided.kinds }, imageHashes: [], queue: false, sweep: false,
+        });
+        // The review queue asks for a ban or a kick, which is no answer to self-harm.
+        if (!care && !['skipped', 'staff'].includes(out.outcome)) {
+            const acted = ['deleted', 'timeout'].includes(out.outcome);
+            await queueRow(guild.id, author, member, REVIEW_KINDS.image, {
+                status: acted ? 'actioned' : out.outcome === 'failed' ? 'failed' : 'pending', field: 'discord', result: null, detectionId: out.detectionId,
+                action: out.outcome === 'timeout' ? 'timeout' : out.outcome === 'deleted' ? 'delete' : null, detail: `marked by Discord: ${found}; ${out.outcome}`,
+            }).catch((err) => logger.warn(`[NSFW] marked picture not queued: ${err.message}`));
+        }
+        return out.removed;
+    } catch (err) {
+        logger.error(`[NSFW] Discord's mark not handled in ${message?.guild?.id}: ${err.message}`);
+        return false;
+    }
 }
 
 // ── AI third opinion (core/ai-judge.js) ──────────────────────────────────────
@@ -847,11 +911,12 @@ export async function recent(guildId, limit = 60) {
         `SELECT id, user_id, username, action, detail, created_at FROM join_gate_events
           WHERE guild_id = ? AND action LIKE 'nsfw\\_%' ORDER BY id DESC LIMIT ${lim}`, [guildId]).catch(() => [[]]);
     const [images] = await pool.execute(
-        `SELECT id, user_id, channel_id, message_id, action_taken, score, created_at FROM phishing_detections
-          WHERE guild_id = ? AND source = 'nsfw_image' ORDER BY id DESC LIMIT ${lim}`, [guildId]).catch(() => [[]]);
+        `SELECT id, user_id, channel_id, message_id, action_taken, score, source, matched_domain, created_at FROM phishing_detections
+          WHERE guild_id = ? AND source IN ('nsfw_image', 'discord_mark') ORDER BY id DESC LIMIT ${lim}`, [guildId]).catch(() => [[]]);
     return [
         ...avatars.map(r => ({ surface: 'avatar', id: `a${r.id}`, userId: r.user_id, username: r.username, outcome: r.action.replace(/^nsfw_/, ''), detail: r.detail, at: r.created_at })),
-        ...images.map(r => ({ surface: 'image', id: `i${r.id}`, userId: r.user_id, channelId: r.channel_id, messageId: r.message_id, outcome: r.action_taken, score: r.score, at: r.created_at })),
+        ...images.map(r => ({ surface: 'image', id: `i${r.id}`, userId: r.user_id, channelId: r.channel_id, messageId: r.message_id, outcome: r.action_taken, score: r.score,
+            detail: r.source === 'discord_mark' ? r.matched_domain : null, at: r.created_at })),
     ].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, lim);
 }
 
@@ -871,24 +936,24 @@ export async function usage(guildId, days = 14) {
 
 /** Everything the dashboard's NSFW Protection page and `/avatarfilter nsfw status` show. */
 export async function overview(guild) {
-    const [avatar, image, model, counts, use] = await Promise.all([
-        getAvatarSettings(guild.id), getImageSettings(guild.id), classifier.status(), reviewCounts(guild.id), usage(guild.id),
+    const [avatar, image, marks, model, counts, use] = await Promise.all([
+        getAvatarSettings(guild.id), getImageSettings(guild.id), getMarkSettings(guild.id), classifier.status(), reviewCounts(guild.id), usage(guild.id),
     ]);
     return {
-        avatar, image, model, counts, usage: use,
+        avatar, image, marks, model, counts, usage: use,
         cap: {
             avatar: { used: use.today.used.avatar, limit: avatar.dailyCap, ...capCheck(use.today.used.avatar, avatar.dailyCap) },
             image: { used: use.today.used.image, limit: image.dailyCap, ...capCheck(use.today.used.image, image.dailyCap) },
         },
-        scan: scanStatus(guild.id),
+        scan: await scanStatus(guild.id),
         models: [MODELS.screen, MODELS.judge].map(m => ({ id: m.id, name: m.name, licence: m.licence, minorLabels: modelHasMinorLabels(m) })),
-        actions: { avatar: AVATAR_ACTIONS, image: IMAGE_ACTIONS },
+        actions: { avatar: AVATAR_ACTIONS, image: IMAGE_ACTIONS, marks: Object.fromEntries(Object.entries(MARKS).map(([k, m]) => [k, m.actions])) },
     };
 }
 
 export { AVATAR_ACTIONS, IMAGE_ACTIONS };
 
 export default {
-    getAvatarSettings, getImageSettings, saveSettings, checkAvatar, startScan, scanStatus, imageStage, listReviews, reviewCounts,
+    getAvatarSettings, getImageSettings, getMarkSettings, saveSettings, checkAvatar, startScan, scanStatus, imageStage, markStage, listReviews, reviewCounts,
     decideReviews, testImage, recent, usage, overview, listSafe, forgetSafe, flushAll,
 };

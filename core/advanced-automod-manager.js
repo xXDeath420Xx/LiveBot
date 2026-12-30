@@ -7,6 +7,9 @@ import { safeJsonArray } from '../utils/safeJson.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { logAutomodAction } from './log-manager.js';
 import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
+import { isTicketChannel } from './ticket-channels.js';
+import { insertInfraction } from './infraction-cases.js';
+import { checkEscalations } from './escalation-manager.js';
 import { actOrReport } from './manual-action.js';
 import { effectiveContent } from '../utils/message-effective-content.js';
 import {
@@ -261,7 +264,12 @@ class AdvancedAutomodManager {
         });
     }
 
-    async checkMessage(message) {
+    /**
+     * @param {{ before?: string|null }} [opts]  before: the text of an edited message before the edit (null = a new
+     *        message). An edit is never counted towards the spam limits, and a pattern it matched before was dealt
+     *        with then.
+     */
+    async checkMessage(message, { before = null } = {}) {
         if (!message.guild || message.author.bot) return false;
 
         // Skip automod for users with Administrator permission or guild owners
@@ -288,7 +296,7 @@ class AdvancedAutomodManager {
         // deleted the message and timed the member out, and messageCreate uses this
         // return value to stop. Swallowing it let the adaptive spam layer punish the
         // same message a second time.
-        if (await this.checkSpam(message)) return true;
+        if (before === null && await this.checkSpam(message)) return true;
 
         // Check the guild's custom patterns
         if (!content) return false;
@@ -300,7 +308,7 @@ class AdvancedAutomodManager {
             return false;
         }
         for (const pattern of patterns) {
-            if (await this.matchesPattern(message, content, pattern)) {
+            if (await this.matchesPattern(message, content, pattern) && !(before && matchPattern(pattern, before, pattern.compiled).matched)) {
                 await recordPatternHit(guildId, pattern.id);
                 await this.executeAction(message, pattern);
                 return true;
@@ -348,6 +356,9 @@ class AdvancedAutomodManager {
             if (!config) {
                 return false;
             }
+
+            // People paste logs and write a lot in quick succession in a support ticket: that is what it is for.
+            if (await isTicketChannel(message.channel)) return false;
 
             const content = effectiveContent(message);
             const userId = message.author.id;
@@ -547,6 +558,17 @@ class AdvancedAutomodManager {
                 if (!await actOrReport(message.guild, 'kick', ctx, () => message.member.kick(reason))) return;
             }
 
+            // On the member's record, so staff see that it was not the first time. Not type AntiSpam: core/automod.js counts
+            // those to choose the spam rule's timeout, and one burst can trip both.
+            const did = { warn: 'warned', mute: 'timed out', kick: 'kicked' }[config.action];
+            let spamCase = null;
+            if (did) {
+                spamCase = await insertInfraction({
+                    guildId: message.guild.id, userId: message.author.id, moderatorId: message.client.user.id, type: 'AdaptiveSpam',
+                    reason: `Spam limits, ${did}: ${spamType.replace(/_/g, ' ')}${detail ? ` (${detail})` : ''}`, durationMinutes,
+                }).then(({ id }) => id).catch(err => { logger.warn(`[AdvancedAutomodManager] Case not recorded: ${err.message}`, { guildId: message.guild.id }); return null; });
+            }
+
             logger.info(`[AdvancedAutomodManager] Spam action ${config.action} on ${message.author.tag}`, { guildId: message.guild?.id, userId: message.author.id, spamType });
 
             // Surface the action in the guild's log channel. Winston alone left moderators
@@ -555,6 +577,8 @@ class AdvancedAutomodManager {
             await logAutomodAction(message.guild, message.author, actionLabel, reason, {
                 durationMinutes, source: 'Advanced Automod', channel: message.channel
             }).catch(err => logger.warn(`[AdvancedAutomodManager] Failed to post automod log: ${err.message}`));
+
+            if (spamCase) await checkEscalations(message.guild, message.author, { spamCase, kicked: config.action === 'kick' });
         } catch (error) {
             logger.error(`[AdvancedAutomodManager] Spam action error: ${error.message}`, { guildId: message.guild?.id });
         }

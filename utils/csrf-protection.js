@@ -149,10 +149,20 @@ export function getCsrfToken(req) {
     return req.session.csrfToken;
 }
 
+/**
+ * End the page token: a page that was open before this cannot save any more ("Please refresh the page"), the page being answered
+ * gets the new one. For a session that starts to stand for something else (core/stream-bot/activity/editors.js).
+ */
+export function renewCsrfToken(req, res) {
+    delete req.session.csrfToken;
+    res.locals.csrfToken = getCsrfToken(req);
+}
+
 export default {
     csrfProtection,
     csrfToken,
     getCsrfToken,
+    renewCsrfToken,
     pathIsExempt,
     originAllowed,
 };

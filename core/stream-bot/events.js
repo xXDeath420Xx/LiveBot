@@ -26,6 +26,10 @@ const TEXT_MAX = 100;
 const sample = (o) => Object.freeze(o);
 const SAMPLE_USER = { id: '100000001', login: 'maplefan_88', name: 'MapleFan_88', roles: ['subscriber'] };
 
+/** Which reward starts a channel points trigger ("Any reward" when none is chosen). By id: a renamed reward keeps working. */
+export const REWARD_CHOICE = Object.freeze([{ name: 'reward', kind: 'reward', label: 'Which reward', help: 'With "Any reward" every redemption starts this automation, even when a condition then stops it.' }]);
+export const rewardMatches = (cfg, ev) => !cfg.reward?.id || String(ev.metadata?.rewardId || '') === cfg.reward.id;
+
 /**
  * Every event type. `platforms` are where it can come from; `fields` the template variables that carry a value
  * for it; `sample` what the Test button fires.
@@ -44,7 +48,7 @@ export const EVENT_TYPES = [   // not frozen: registerEventType() adds feature t
         sample: sample({ user: SAMPLE_USER, amount: 500, currency: 'bits', message: 'Cheer500 good luck on the boss' }) },
     { type: 'raid', label: 'Raid', group: 'Community', platforms: ['twitch'], fields: ['user', 'viewers'],
         sample: sample({ user: { id: '100000002', login: 'bramblebyte_live', name: 'BrambleByte_Live', roles: [] }, amount: 42, currency: 'viewers', metadata: { viewers: 42 } }) },
-    { type: 'redemption', label: 'Channel points redemption', group: 'Community', platforms: ['twitch'], fields: ['user', 'reward', 'amount', 'message'],
+    { type: 'redemption', label: 'Channel points redemption', group: 'Community', platforms: ['twitch', 'kick'], fields: ['user', 'reward', 'amount', 'message'], config: REWARD_CHOICE, match: rewardMatches,
         sample: sample({ user: SAMPLE_USER, amount: 500, currency: 'points', message: 'Play the sad trombone', metadata: { reward: 'Sound alert', rewardId: 'demo-reward', redemptionId: 'demo-redemption', status: 'unfulfilled' } }) },
     // channel.bits.use (bits:read): every use of Bits, cheers included, the power-ups (message effect, celebration, giant emote) and
     // custom power-ups (metadata kind custom_power_up, powerUpId, powerUpTitle).
@@ -144,6 +148,16 @@ const num = (v) => {
     const n = typeof v === 'number' ? v : Number.parseFloat(v);
     return Number.isFinite(n) ? n : null;
 };
+/**
+ * A Twitch amount { value, decimal_places, currency }: 550 with 2 places is 5.5, 550 yen with 0 places are 550.
+ * Twitch's page called the field decimal_place until 24 November 2026; what it sends is decimal_places.
+ */
+export function twitchMoney(a) {
+    if (!a || typeof a !== 'object') return { value: null, currency: null };
+    const v = num(a.value);
+    const places = Math.max(0, Math.min(4, num(a.decimal_places ?? a.decimal_place) ?? 2));
+    return { value: v == null ? null : v / 10 ** places, currency: str(a.currency, 8) };
+}
 const when = (v) => {
     const d = v ? new Date(v) : new Date();
     return Number.isNaN(d.getTime()) ? new Date() : d;
@@ -285,10 +299,8 @@ export function normaliseTwitch(subType, e, specKey = subType) {
                     metadata: { streak: n, points: num(e.watch_streak.channel_points_awarded) } });
             }
             if (e.notice_type === 'charity_donation' && e.charity_donation) {
-                const a = e.charity_donation.amount || {};
-                const v = num(a.value);
-                const places = Math.max(0, Math.min(4, num(a.decimal_place) ?? 2));
-                return make('twitch', 'charity', { ...base, channelId: bid, user: who, amount: v == null ? null : v / 10 ** places, currency: str(a.currency, 8), dedupeKey: dk,
+                const { value, currency } = twitchMoney(e.charity_donation.amount);
+                return make('twitch', 'charity', { ...base, channelId: bid, user: who, amount: value, currency, dedupeKey: dk,
                     metadata: { charity: str(e.charity_donation.charity_name, 200) } });
             }
             // Other notices (sub upgrades, pay it forward, Bits badges, announcements, cancelled raids) go to the feature converters.

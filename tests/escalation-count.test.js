@@ -8,7 +8,7 @@ import path from 'node:path';
  * Escalation rules (core/escalation-manager.js, register H-658): what counts towards "N infractions within
  * H hours", and the DM the member gets.
  *   - only warnings, timeouts, kicks and bans count; not Unmute / Unban, the ClearInfractions marker, or the
- *     raid / self-bot / spam detector rows
+ *     raid / self-bot / spam detector rows (the spam rows on request: tests/spam-counts.test.js)
  *   - nothing before the member's last ClearInfractions row counts (clearinfractions wipes, then writes it)
  *   - the rows escalation itself records are the punishment, not another offence
  *   - the DM goes through the Moderation page's messages (on/off switch and wording), not its own embed
@@ -33,6 +33,17 @@ test('only warnings, timeouts, kicks and bans count', () => {
         row('Kick', 1),
     ];
     assert.equal(countTowardEscalation(rows, NOW - 24 * HOUR), 3);
+});
+
+test('the Moderation page and the guide say the same', () => {
+    const read = (f) => fs.readFileSync(path.join(import.meta.dirname, '..', f), 'utf8');
+    const page = read('dashboard/views/partials/manage/moderation.ejs');
+    assert.match(page, /What spam protection records counts only if you switch it on below\. What raid and self-bot protection record does not count/);
+    assert.ok(!/from the automatic protections/.test(page));
+    const guide = read('dashboard/content/guides/moderation.js');
+    assert.match(guide, /the records the raid and self-bot detectors keep/);
+    assert.match(guide, /What the spam protections record counts only when you switch on \*\*Spam protection counts too\*\*/);
+    assert.match(page, />Spam protection counts too</);
 });
 
 test('nothing before the last clear counts, and the clear row itself is not an infraction', () => {

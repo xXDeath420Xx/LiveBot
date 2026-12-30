@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 
 export default {
     name: Events.AutoModerationRuleUpdate,
@@ -26,6 +27,7 @@ export default {
                 category: 'automodRule'
             });
 
+            const by = await whoDid(guild, asks.thing(guild, 'automod', 'Update', newRule.id));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(guild?.id, 'primary'))
                 .setTitle('🛡️ AutoMod Rule Updated')
@@ -33,9 +35,10 @@ export default {
                 .addFields(
                     { name: 'Rule Name', value: newRule.name, inline: true },
                     { name: 'Rule ID', value: newRule.id, inline: true },
-                    { name: 'Changes', value: changes.join('\n') || 'Unknown changes', inline: false }
+                    { name: 'Changes', value: changes.join('\n') || 'Unknown changes', inline: false },
+                    ...whoFields(by)
                 )
-                .setTimestamp();
+                .setTimestamp(by.at);
 
             await sendLogEmbed(guild, 'automodRuleUpdate', embed);
 
@@ -50,7 +53,8 @@ export default {
                 null,
                 oldRule?.name,
                 newRule.name,
-                { changes }
+                { changes },
+                by
             );
         } catch (error) {
             logger.error('[AutoMod] Error logging rule update:', { error: error.message });

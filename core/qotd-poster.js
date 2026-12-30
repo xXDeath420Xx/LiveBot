@@ -1,540 +1,265 @@
-import { EmbedBuilder, ChannelType } from 'discord.js';
-
-/* Discord's poll limits, and what they mean for a card that breaks them. */
-const POLL_MAX_QUESTION = 300;
-const POLL_MAX_ANSWER = 55;
-const POLL_MAX_ANSWERS = 10;
-
-/** Options come out of the database as a JSON string, or already parsed. */
-function parseOptions(raw) {
-    if (!raw) return [];
-    try {
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        return Array.isArray(parsed) ? parsed.map((o) => String(o ?? '').trim()).filter(Boolean) : [];
-    } catch {
-        return [];
-    }
-}
-
-/**
- * Turn a card into a native poll, or null when it cannot be one.
+/*
+ * What a Question of the Day channel posts, and posting it (qotd_channels; when is in core/qotd-schedule.js).
  *
- * Returning null rather than throwing is the point: a card with one option, or a
- * question channel, still has a perfectly good question to post as an embed.
+ *   nextQuestion(row, { at })     the question that comes next. Reads only, and gives the same answer to everybody who asks: the schedule,
+ *                                 "Post one now", /qotd post, the preview on the page and the list of the coming days
+ *   questionMessage(row, q)       the message it is posted as: a poll, or an embed
+ *   postQOTD(client, row)         posts it and keeps the books: queue, thread, pin, counts, and the history the no-repeat window reads
+ *   postNow(guild, row, userId)   the same for somebody who pressed a button or typed /qotd post
  */
-function buildPoll(content, options, channelConfig) {
-    if (options.length < 2) return null;
-
-    const answers = options.slice(0, POLL_MAX_ANSWERS)
-        .map((text) => ({ text: text.slice(0, POLL_MAX_ANSWER) }));
-    if (answers.length < 2) return null;
-
-    const hours = Number(channelConfig.poll_duration_hours) || 24;
-    return {
-        question: { text: String(content).slice(0, POLL_MAX_QUESTION) },
-        answers,
-        // Discord accepts 1-768 hours; a daily poll that outlives the next one is
-        // just clutter, so it is clamped to something sane either side.
-        duration: Math.min(768, Math.max(1, hours)),
-        allowMultiselect: !!channelConfig.poll_multiselect,
-    };
-}
-
+import { ChannelType, EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { selectLibraryQuestion } from './qotd-selector.js';
+import { channelIn } from '../utils/guild-channel.js';
+import { whatIsMissing } from './bot-permissions.js';
+import { themeColor } from './guild-theme.js';
+import { CANNOT_SEE, channelTag, isHiddenChannel } from './hidden-channels.js';
+import { pingsIn } from './ping-rules.js';
+import { channelsOf, listOf } from './qotd-channels.js';
+import { POLL, answersOf, cardsOf, deckOf } from './qotd-decks.js';
+import { nextPostAt, whenText } from './qotd-schedule.js';
+import { DEFAULT_WINDOW_DAYS, libraryCoverage, pickIndex, selectLibraryQuestion } from './qotd-selector.js';
+import { actorIn, refusePing, refusePosting } from './staff-rights.js';
+
+export const TITLE = 'Question of the Day';
+/** What the bot may not do in a channel, as sentences: it cannot post there at all, or a post comes out without its thread or pin. */
+export function lacksThere(guild, row, channel) {
+    return {
+        post: whatIsMissing(guild, 'post the question', ['ViewChannel', 'SendMessages', 'EmbedLinks'], channel),
+        rest: [row.thread_enabled && whatIsMissing(guild, 'open a thread for each question', ['CreatePublicThreads'], channel),
+            row.pin_message && whatIsMissing(guild, 'pin the questions', ['PinMessages'], channel)].filter(Boolean),
+    };
+}
+
+// ── which question ────────────────────────────────────────────────────────────
 
 /**
- * Post a QOTD card to a configured channel
- * @param {Client} client - Discord client
- * @param {Object} channelConfig - Channel configuration from qotd_channels table
- * @returns {Promise<Object>} Result object with success status and content
+ * What is left of a deck after these cards were asked (ids, the oldest first): every card is asked once, then it starts over, but not with
+ * the one that was just asked.
  */
-export async function postQOTD(client, channelConfig) {
+export function roundOf(cards, asked) {
+    const ids = new Set(cards.map((c) => c.card_id));
+    const ours = asked.filter((id) => ids.has(id));
+    let used = new Set();
+    for (const id of ours) { if (used.size === ids.size) used = new Set(); used.add(id); }
+    if (used.size < ids.size) return { left: cards.filter((c) => !used.has(c.card_id)), startsOver: false };
+    return { left: cards.length > 1 ? cards.filter((c) => c.card_id !== ours.at(-1)) : cards, startsOver: true };
+}
+
+/**
+ * The deck of a channel: { cards, left }. With the library behind it a card counts as used for the no-repeat days; alone, until all have
+ * been asked. The round of a channel begins after the post qotd_channels.deck_round_from (`newRound`: it begins after this one).
+ */
+async function deckNow(row, after = []) {
+    const deck = row.active_deck_id ? await deckOf(row.guild_id, row.active_deck_id) : null;
+    const cards = deck ? await cardsOf(deck.deck_id) : [];
+    if (!cards.length) return { cards, left: [] };
+    const planned = after.filter((q) => q.card).map((q) => q.card.card_id);
+    if (row.source_mode === 'mixed') {
+        const [seen] = await pool.execute('SELECT DISTINCT card_id FROM qotd_history WHERE guild_id = ? AND card_id IS NOT NULL AND posted_at > DATE_SUB(NOW(), INTERVAL ? DAY)',
+            [row.guild_id, Number(row.repeat_window_days) || DEFAULT_WINDOW_DAYS]);
+        const used = new Set([...planned, ...seen.map((r) => r.card_id)]);
+        return { cards, left: cards.filter((c) => !used.has(c.card_id)) };
+    }
+    const [posted] = await pool.execute('SELECT history_id, card_id FROM qotd_history WHERE channel_id = ? AND card_id IS NOT NULL AND history_id > ? ORDER BY history_id', [row.channel_id, Number(row.deck_round_from) || 0]);
+    const { left, startsOver } = roundOf(cards, [...posted.map((r) => r.card_id), ...planned]);
+    return { cards, left, startsOver, newRound: startsOver && !planned.length ? posted.at(-1)?.history_id ?? null : null };
+}
+
+const ofCard = (card, more) => ({ content: String(card.content), answers: answersOf(card.options), imageUrl: card.image_url ?? null, card, ...more });
+
+/**
+ * What this channel posts next.
+ * @param {object} row  a row of qotd_channels
+ * @param {{ at?: Date, after?: object[] }} [when]  at: when it will be posted (the library changes its topic from day to day).
+ *        after: questions that come before it and are not posted yet
+ * @returns {Promise<{ content: string, answers: string[], imageUrl: string|null, from: 'queue'|'deck'|'library', card?: object, queue?: object, library?: object, tier?: string } | { missing: string }>}
+ */
+export async function nextQuestion(row, { at = new Date(), after = [] } = {}) {
+    // A queued card always wins — someone put it there on purpose.
+    const [queued] = await pool.execute(
+        'SELECT q.queue_id, q.position AS place, c.card_id, c.content, c.options, c.image_url FROM qotd_queue q JOIN qotd_cards c ON c.card_id = q.card_id WHERE q.channel_id = ? ORDER BY q.position', [row.channel_id]);
+    const next = queued.find((q) => !after.some((a) => a.queue?.queue_id === q.queue_id));
+    if (next) return ofCard(next, { from: 'queue', queue: { queue_id: next.queue_id, place: next.place } });
+
+    const source = row.source_mode || 'library';
+    if (source !== 'library') {
+        const { cards, left, newRound } = await deckNow(row, after);
+        if (left.length) return ofCard(row.mode === 'sequential' ? left[0] : left[pickIndex(row, at, left.length)], { from: 'deck', newRound });
+        if (source === 'deck') return { missing: row.active_deck_id ? (cards.length ? 'its deck has no question left' : 'its deck has no questions yet, add some to it') : 'choose a deck, or take the questions from the library' };
+    }
+    const { question, tier } = await selectLibraryQuestion(row, { at, after });
+    if (!question) return { missing: 'the library has no question for it, let it use more topics' };
+    return { content: question.content, answers: answersOf(question.options), imageUrl: null, from: 'library', library: question, tier };
+}
+
+/** The next `count` questions with the time of each, as long as the queue and the settings stay as they are. */
+export async function upcoming(row, count, now = new Date()) {
+    const out = [];
+    let at = now, from = row;
+    while (out.length < count) {
+        const next = nextPostAt(from, at);
+        if (!next) break;
+        const question = await nextQuestion(row, { at: next, after: out.map((o) => o.question) });
+        if (question.missing) break;
+        out.push({ at: next, question });
+        from = { ...from, last_posted_at: next };
+        at = next;
+    }
+    return out;
+}
+
+/** What is left before a question comes back, for what this channel uses: { deck: { left, of }, library: { left, of } }. */
+export async function questionsLeft(row) {
+    const source = row.source_mode || 'library', out = {};
+    if (source !== 'library') { const { cards, left, startsOver } = await deckNow(row); out.deck = { left: startsOver ? cards.length : left.length, of: cards.length }; }
+    if (source !== 'deck') { const c = await libraryCoverage(row); out.library = { left: c.left, of: c.different }; }
+    return out;
+}
+
+// ── the message ───────────────────────────────────────────────────────────────
+
+/** The native poll a question becomes, or null when it is no poll by Discord's limits. A poll message cannot carry an embed. */
+function pollOf(row, { content, answers }) {
+    if (!['poll', 'mixed'].includes(String(row.post_format || '').toLowerCase())) return null;
+    if (answers.length < POLL.fewest || answers.length > POLL.most || content.length > POLL.question || answers.some((a) => a.length > POLL.answer)) return null;
+    return {
+        question: { text: content },
+        answers: answers.map((text) => ({ text })),
+        duration: Math.min(768, Math.max(1, Number(row.poll_duration_hours) || 24)),   // Discord accepts 1 to 768 hours
+        allowMultiselect: !!row.poll_multiselect,
+    };
+}
+
+/** The message a question is posted as. What does not fit into a poll is an embed with the answers listed, so the channel still gets its question. */
+export function questionMessage(row, question) {
+    const content = listOf(row.ping_role_ids).map((id) => `<@&${id}>`).join(' ') || null;
+    const allowedMentions = pingsIn(content);
+    const poll = pollOf(row, question);
+    if (poll) return { content, poll, allowedMentions };
+    const embed = new EmbedBuilder()
+        .setColor(row.embed_color || themeColor(row.guild_id))
+        .setTitle(row.embed_title || TITLE)
+        .setDescription([question.content, ...(question.answers.length ? ['', ...question.answers.map((a) => `- ${a}`)] : [])].join('\n'))
+        .setTimestamp();
+    if (row.embed_description) embed.setFooter({ text: row.embed_description });
+    if (/^https?:\/\/\S+$/i.test(question.imageUrl ?? '')) embed.setImage(question.imageUrl);
+    return { content, embeds: [embed], allowedMentions };
+}
+
+// ── posting ───────────────────────────────────────────────────────────────────
+
+/** "Discussion: 29 December", on the channel's own calendar. */
+function threadName(row) {
+    const day = (timeZone) => new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone });
+    let date;
+    try { date = day(row.timezone || 'UTC'); } catch { date = day('UTC'); }
+    return (row.thread_name || `Discussion: ${date}`).slice(0, 100);
+}
+
+/** Pin the new question in place of the one before. */
+async function pinInstead(client, channel, message, row) {
+    const pinned = await channel.messages.fetchPinned();
+    const before = pinned.find((m) => m.author.id === client.user.id && (m.poll || m.embeds[0]?.title === (row.embed_title || TITLE)));   // a poll carries no embed
+    if (before) await before.unpin();
+    await message.pin();
+}
+
+/**
+ * Post the next question in a channel.
+ * @param {import('discord.js').Client} client  the bot that serves the server
+ * @param {object} row  a row of qotd_channels
+ * @param {{ at?: Date }} [when]  the time it is posted for, when that is not now
+ * @returns {Promise<{ success: true, content: string, from: string, messageId: string, url: string, threadId: string|null } | { success: false, error: string, missing?: true }>}
+ *          missing: nothing went wrong, something is not set up
+ */
+export async function postQOTD(client, row, { at = new Date() } = {}) {
+    const where = { channelId: row?.channel_id, guildId: row?.guild_id };
     try {
-        // Get the channel
-        const channel = await client.channels.fetch(channelConfig.channel_id).catch(() => null);
+        const channel = await channelIn(client, row.guild_id, row.channel_id);
         if (!channel) {
-            logger.debug('[QOTD] Channel not found', { channelId: channelConfig.channel_id });
-            return { success: false, error: 'Channel not found' };
+            logger.debug('[QOTD] Channel not found', where);
+            return { success: false, missing: true, error: 'the channel is gone, or the bot cannot see it' };
+        }
+        const question = await nextQuestion(row, { at });
+        if (question.missing) {
+            logger.debug(`[QOTD] Nothing to post: ${question.missing}`, where);
+            return { success: false, missing: true, error: question.missing };
         }
 
-        const sourceMode = channelConfig.source_mode || 'library';
-
-        // A queued card always wins — someone put it there on purpose.
-        const [[queueEntry]] = await pool.execute(
-            'SELECT * FROM qotd_queue WHERE channel_id = ? ORDER BY position LIMIT 1',
-            [channelConfig.channel_id]
-        );
-
-        let card = null;          // a qotd_cards row (guild deck)
-        let libraryPick = null;   // a qotd_library row
-        let selectionTier = null;
-
-        if (queueEntry) {
-            const [[queuedCard]] = await pool.execute(
-                'SELECT * FROM qotd_cards WHERE card_id = ?',
-                [queueEntry.card_id]
-            );
-            card = queuedCard;
-        } else if (sourceMode === 'library' || sourceMode === 'mixed') {
-            // 'mixed' drains the guild's own deck first, then falls through to the library.
-            if (sourceMode === 'mixed' && channelConfig.active_deck_id) {
-                const [[deckCard]] = await pool.execute(`
-                    SELECT c.* FROM qotd_cards c
-                    WHERE c.deck_id = ? AND c.card_id NOT IN (
-                        SELECT COALESCE(card_id, 0) FROM qotd_history
-                        WHERE guild_id = ?
-                          AND posted_at > DATE_SUB(NOW(), INTERVAL ? DAY)
-                    )
-                    ORDER BY c.position ASC
-                    LIMIT 1
-                `, [channelConfig.active_deck_id, channelConfig.guild_id,
-                    channelConfig.repeat_window_days || 90]);
-                card = deckCard || null;
-            }
-
-            if (!card) {
-                const picked = await selectLibraryQuestion(channelConfig);
-                libraryPick = picked.question;
-                selectionTier = picked.tier;
-                if (libraryPick) {
-                    logger.info('[QOTD] Library selection', {
-                        guildId: channelConfig.guild_id,
-                        channelId: channelConfig.channel_id,
-                        slug: libraryPick.slug,
-                        theme: libraryPick.theme,
-                        tier: picked.tier,
-                        ...picked.stats,
-                    });
-                }
-            }
-        } else {
-            if (!channelConfig.active_deck_id) {
-                logger.warn('[QOTD] No active deck configured', { channelId: channelConfig.channel_id });
-                return { success: false, error: 'No active deck configured' };
-            }
-            if (channelConfig.mode === 'sequential') {
-                const [[nextCard]] = await pool.execute(`
-                    SELECT c.* FROM qotd_cards c
-                    WHERE c.deck_id = ?
-                    ORDER BY c.last_used_at IS NULL DESC, c.last_used_at ASC, c.position ASC
-                    LIMIT 1
-                `, [channelConfig.active_deck_id]);
-                card = nextCard;
-            } else {
-                const [[randomCard]] = await pool.execute(`
-                    SELECT c.* FROM qotd_cards c WHERE c.deck_id = ? ORDER BY RAND() LIMIT 1
-                `, [channelConfig.active_deck_id]);
-                card = randomCard;
-            }
+        const message = await channel.send(questionMessage(row, question));
+        // First of all: whatever goes wrong below, the next check must not post again.
+        await pool.execute('UPDATE qotd_channels SET last_posted_at = NOW() WHERE channel_id = ?', [row.channel_id]);
+        if (question.queue) {
+            await pool.execute('DELETE FROM qotd_queue WHERE queue_id = ?', [question.queue.queue_id]);
+            await pool.execute('UPDATE qotd_queue SET position = position - 1 WHERE channel_id = ? AND position > ? ORDER BY position', [row.channel_id, question.queue.place]);
         }
 
-        const content = card?.content || libraryPick?.content;
-        const rawOptions = card?.options ?? libraryPick?.options ?? null;
-        if (!content) {
-            logger.warn('[QOTD] No question available to post', {
-                channelId: channelConfig.channel_id,
-                sourceMode,
-                deckId: channelConfig.active_deck_id,
-            });
-            return { success: false, error: 'No questions available for this channel' };
-        }
-
-        // Build embed
-        const embed = new EmbedBuilder()
-            .setColor(channelConfig.embed_color || '#5865f2')
-            .setTitle(channelConfig.embed_title || 'Question of the Day')
-            .setDescription(content)
-            .setTimestamp();
-
-        if (channelConfig.embed_description) {
-            embed.setFooter({ text: channelConfig.embed_description });
-        }
-
-        if (card?.image_url) {
-            embed.setImage(card.image_url);
-        }
-
-        // Build message content (pings)
-        let messageContent = null;
-        if (channelConfig.ping_role_ids) {
-            try {
-                const roleIds = JSON.parse(channelConfig.ping_role_ids);
-                messageContent = roleIds.map(id => `<@&${id}>`).join(' ');
-            } catch (e) {
-                logger.warn('[QOTD] Failed to parse ping role IDs', { error: e.message });
-            }
-        }
-
-        /* Poll of the Day.
-         *
-         * Discord's native poll is the point of the format — real voting with live
-         * counts, no reaction wrangling. Its limits are hard: 300 characters for
-         * the prompt, 55 per answer, 2 to 10 answers, and a poll message may NOT
-         * carry an embed. So a poll post drops the embed rather than trying to
-         * have both, and anything that does not fit falls back to the embed so the
-         * channel still gets its question. */
-        const options = parseOptions(card?.options ?? libraryPick?.options);
-        const format = String(channelConfig.post_format || 'question').toLowerCase();
-        const poll = format === 'question' ? null : buildPoll(content, options, channelConfig);
-
-        const message = await channel.send(
-            poll
-                ? { content: messageContent, poll }
-                : { content: messageContent, embeds: [embed] }
-        );
-        if (queueEntry) {
-            await pool.execute('DELETE FROM qotd_queue WHERE queue_id = ?', [queueEntry.queue_id]);
-            await pool.execute(
-                'UPDATE qotd_queue SET position = position - 1 WHERE channel_id = ? AND position > ?',
-                [channelConfig.channel_id, queueEntry.position]
-            );
-        }
-        if (poll) {
-            logger.info('[QOTD] Posted as a poll', {
-                channelId: channelConfig.channel_id, answers: poll.answers.length,
-            });
-        }
-
-        // Create thread if enabled
         let threadId = null;
-        if (channelConfig.thread_enabled && channel.type === ChannelType.GuildText) {
-            try {
-                const threadName = channelConfig.thread_name || `Discussion: ${new Date().toLocaleDateString()}`;
-                const thread = await message.startThread({
-                    name: threadName.substring(0, 100), // Max 100 chars
-                    autoArchiveDuration: 1440 // 24 hours
-                });
-                threadId = thread.id;
-                logger.info('[QOTD] Created thread', { threadId, channelId: channelConfig.channel_id });
-            } catch (e) {
-                logger.warn('[QOTD] Failed to create thread', { error: e.message });
-            }
+        if (row.thread_enabled && [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) {
+            threadId = await message.startThread({ name: threadName(row), autoArchiveDuration: 1440 }).then((t) => t.id)
+                .catch((e) => { logger.warn('[QOTD] Failed to create thread', { ...where, error: e.message }); return null; });
         }
+        if (row.pin_message) await pinInstead(client, channel, message, row).catch((e) => logger.warn('[QOTD] Failed to pin message', { ...where, error: e.message }));
 
-        // Pin message if enabled
-        if (channelConfig.pin_message) {
-            try {
-                // Unpin previous QOTD if it exists
-                const pinnedMessages = await channel.messages.fetchPinned();
-                // A poll carries no embed, so match on either shape.
-                const ownTitle = channelConfig.embed_title || 'Question of the Day';
-                const previousQOTD = pinnedMessages.find(m =>
-                    m.author.id === client.user.id &&
-                    (m.poll || (m.embeds.length > 0 && m.embeds[0].title === ownTitle))
-                );
-
-                if (previousQOTD) {
-                    await previousQOTD.unpin();
-                }
-
-                await message.pin();
-            } catch (e) {
-                logger.warn('[QOTD] Failed to pin message', { error: e.message });
-            }
-        }
-
+        const { card, library } = question;
         if (card) {
-            await pool.execute(
-                'UPDATE qotd_cards SET times_used = times_used + 1, last_used_at = NOW() WHERE card_id = ?',
-                [card.card_id]
-            );
-            if (channelConfig.active_deck_id) {
-                await pool.execute(
-                    'UPDATE qotd_decks SET times_used = times_used + 1 WHERE deck_id = ?',
-                    [channelConfig.active_deck_id]
-                );
-            }
+            await pool.execute('UPDATE qotd_cards SET times_used = times_used + 1, last_used_at = NOW() WHERE card_id = ?', [card.card_id]);
+            if (question.from === 'deck') await pool.execute('UPDATE qotd_decks SET times_used = times_used + 1 WHERE deck_id = ?', [row.active_deck_id]);
+            if (question.newRound && 'deck_round_from' in row) await pool.execute('UPDATE qotd_channels SET deck_round_from = ? WHERE channel_id = ?', [question.newRound, row.channel_id]);
+        } else {
+            await pool.execute('UPDATE qotd_library SET times_used = times_used + 1, last_used_at = NOW() WHERE library_id = ?', [library.library_id]);
         }
-
-        if (libraryPick) {
-            await pool.execute(
-                'UPDATE qotd_library SET times_used = times_used + 1, last_used_at = NOW() WHERE library_id = ?',
-                [libraryPick.library_id]
-            );
-        }
-
-        // Update channel last posted time
+        // History is what the no-repeat window reads. variant_group and theme are copied in rather than joined back later, so the window
+        // survives the library being reworded.
         await pool.execute(
-            'UPDATE qotd_channels SET last_posted_at = NOW() WHERE channel_id = ?',
-            [channelConfig.channel_id]
-        );
-
-        // History is what the no-repeat window reads. variant_group and theme are copied in
-        // rather than joined back later, so the window survives the library being reworded.
-        await pool.execute(
-            `INSERT INTO qotd_history
-                (channel_id, guild_id, card_id, library_id, variant_group, theme, message_id, thread_id)
+            `INSERT INTO qotd_history (channel_id, guild_id, card_id, library_id, variant_group, theme, message_id, thread_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-                channelConfig.channel_id,
-                channelConfig.guild_id,
-                card?.card_id ?? null,
-                libraryPick?.library_id ?? null,
-                libraryPick?.variant_group ?? (card ? `deck-card-${card.card_id}` : null),
-                libraryPick?.theme ?? null,
-                message.id,
-                threadId,
-            ]
-        );
+            [row.channel_id, row.guild_id, card?.card_id ?? null, library?.library_id ?? null, library?.variant_group ?? `deck-card-${card.card_id}`, library?.theme ?? null, message.id, threadId]);
 
-        logger.info('[QOTD] Posted successfully', {
-            channelId: channelConfig.channel_id,
-            source: libraryPick ? `library:${libraryPick.slug}` : `card:${card.card_id}`,
-            tier: selectionTier,
-            messageId: message.id
-        });
-
-        return {
-            success: true,
-            content,
-            messageId: message.id,
-            threadId
-        };
-
+        if (question.tier === 'exhausted') logger.warn('[QOTD] Every question of the library was asked here inside the no-repeat window, the oldest came again', where);
+        logger.info('[QOTD] Posted', { ...where, from: library ? `library:${library.slug} (${question.tier})` : `${question.from}:${card.card_id}`, messageId: message.id });
+        return { success: true, content: question.content, from: question.from, messageId: message.id, url: message.url ?? null, threadId };
     } catch (error) {
-        logger.error('[QOTD] Error posting QOTD', {
-            error: error.message,
-            stack: error.stack,
-            channelId: channelConfig?.channel_id
-        });
-        return { success: false, error: error.message };
+        logger.error('[QOTD] Error posting QOTD', { ...where, error: error.message, stack: error.stack });
+        return { success: false, error: `Discord did not take it: ${error.message}` };
     }
-}
-
-const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-
-/**
- * The wall-clock date, weekday and minute-of-day for `when` in an IANA timezone.
- * The server runs on UTC, so without this a channel set to "12:00 America/New_York"
- * posted at 12:00 UTC (and the timezone column did nothing). Bad names fall back to UTC.
- */
-export function localParts(when, timeZone) {
-    let fmt;
-    try {
-        fmt = new Intl.DateTimeFormat('en-US', {
-            timeZone: timeZone || 'UTC', hourCycle: 'h23',
-            year: 'numeric', month: '2-digit', day: '2-digit',
-            weekday: 'long', hour: '2-digit', minute: '2-digit',
-        });
-    } catch {
-        logger.warn('[QOTD] Unknown timezone, using UTC', { timeZone });
-        return localParts(when, 'UTC');
-    }
-    const p = Object.fromEntries(fmt.formatToParts(when).map((x) => [x.type, x.value]));
-    return {
-        date: `${p.year}-${p.month}-${p.day}`,
-        weekday: p.weekday.toLowerCase(),
-        minute: Number(p.hour) * 60 + Number(p.minute),
-    };
-}
-
-export { DAY_NAMES };
-const DAY_ALIASES = {
-    sun: 'sunday', mon: 'monday', tue: 'tuesday', tues: 'tuesday', wed: 'wednesday', weds: 'wednesday',
-    thu: 'thursday', thur: 'thursday', thurs: 'thursday', fri: 'friday', sat: 'saturday',
-};
-
-/**
- * schedule_days holds names ("monday"), short names ("mon", "thurs") or numbers (0 = Sunday),
- * as a JSON array, an array, or comma/space-separated text. Returns full names in week order.
- */
-export function parseDays(raw) {
-    if (raw === null || raw === undefined || raw === '') return [];
-    let list = raw;
-    if (!Array.isArray(list)) {
-        try { list = JSON.parse(raw); } catch { list = String(raw).split(/[\s,]+/); }
-        if (!Array.isArray(list)) list = [list];
-    }
-    const found = new Set();
-    for (const d of list) {
-        const s = String(d).trim().toLowerCase();
-        if (!s) continue;
-        const bare = s.replace(/s$/, ''); // "mondays", "thurs"
-        const day = /^[0-6]$/.test(s) ? DAY_NAMES[Number(s)]
-            : DAY_NAMES.includes(s) ? s
-            : DAY_NAMES.includes(bare) ? bare
-            : DAY_ALIASES[s] || DAY_ALIASES[bare] || null;
-        if (day) found.add(day);
-    }
-    return DAY_NAMES.filter((d) => found.has(d));
-}
-
-export function isValidTimeZone(tz) {
-    if (!tz || typeof tz !== 'string' || tz.length > 50) return false;
-    try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
-}
-
-/** "9:30", "09:30", "09:30:00" → "09:30:00"; anything else → null. */
-export function normaliseTime(raw) {
-    const m = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(String(raw ?? '').trim());
-    return m ? `${m[1].padStart(2, '0')}:${m[2]}:00` : null;
-}
-
-/** Days as people read them: "Monday", "Monday and Thursday", "Every day". */
-export function describeDays(days) {
-    const list = parseDays(days);
-    if (list.length === 7) return 'Every day';
-    const names = list.map((d) => d[0].toUpperCase() + d.slice(1));
-    return names.length <= 1 ? (names[0] || 'No days set') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
 /**
- * The Question of the Day page's "Enabled" switch (feature-config qotd.enabled). On unless saved
- * off, the spec default. Off: the scheduler posts in none of the server's channels.
+ * Why this person may not have the bot do that, or null (the rules of core/staff-rights.js): who chooses a channel, or has a question asked
+ * now, has to be able to write there; the roles that are pinged with it have to be roles they can ping themselves.
+ * @param {{ channel?: object|null, roles?: string|string[]|null }} what
  */
-export function qotdSwitchOn(cfg) {
-    const v = cfg?.enabled;
-    return !(v === 0 || v === false || v === '0' || v === 'false');
-}
-
-/** Whether scheduled questions may post in this server (qotdSwitchOn on its saved settings). */
-export async function qotdEnabledFor(guildId) {
-    const { getConfig } = await import('./feature-config.js');
-    return qotdSwitchOn(await getConfig('qotd', guildId).catch(() => ({})));
+export async function refuseAsking(guild, userId, { channel = null, roles = null } = {}) {
+    const pinged = listOf(roles).map((id) => guild.roles.cache.get(id)).filter(Boolean);
+    if (!channel && !pinged.length) return null;
+    if (channel && isHiddenChannel(channel)) return CANNOT_SEE;
+    const actor = await actorIn(guild, userId);
+    return (channel && await refusePosting(actor, channel)) || pinged.map((role) => refusePing(actor, role)).find(Boolean) || null;
 }
 
 /**
- * Values a new qotd_channels row starts with, from the server's saved defaults
- * (Dashboard → Question of the Day → Settings). Before 2026-11-08 nothing read them.
+ * Why this person may not add words of theirs to what is asked: to the queue of a channel, or to a deck that channels ask from. Whoever
+ * writes them has to be able to ping the roles those channels ping. Null when they may.
  */
-export async function newChannelDefaults(guildId) {
-    const { getConfig } = await import('./feature-config.js');
-    const cfg = await getConfig('qotd', guildId).catch(() => ({}));
-    let type = cfg.default_schedule_type === 'interval' ? 'custom' : cfg.default_schedule_type;
-    if (!['daily', 'weekly'].includes(type)) type = 'daily'; // an interval needs a length; daily is the safe start
-    const days = parseDays(cfg.default_schedule_days);
-    if (type === 'weekly' && !days.length) days.push('monday');
-    let roles = [];
-    try { roles = JSON.parse(cfg.default_ping_roles || '[]'); } catch { /* ignore */ }
-    return {
-        schedule_type: type,
-        schedule_time: normaliseTime(cfg.default_schedule_time) || '09:00:00',
-        schedule_days: days.length ? JSON.stringify(days) : null,
-        timezone: isValidTimeZone(cfg.default_timezone) ? cfg.default_timezone : 'UTC',
-        mode: cfg.default_mode === 'sequential' ? 'sequential' : 'random',
-        ping_role_ids: Array.isArray(roles) && roles.length ? JSON.stringify(roles.map(String)) : null,
-        embed_color: /^#[0-9a-f]{6}$/i.test(cfg.default_embed_color || '') ? cfg.default_embed_color : '#5865F2',
-        thread_enabled: cfg.default_thread_enabled ? 1 : 0,
-        pin_message: cfg.default_pin_message ? 1 : 0,
-    };
-}
-
-/** Columns a channel's schedule editor may change, from the command or the dashboard. */
-export const EDITABLE = ['schedule_type', 'schedule_days', 'schedule_time', 'timezone', 'custom_interval_minutes',
-    'embed_title', 'ping_role_ids', 'thread_enabled', 'enabled'];
-
-/**
- * Validate a schedule change against the row it applies to and write it.
- * `patch` holds values for any of EDITABLE. Returns { ok, row } or { ok: false, error }.
- * Checks the row as it will be after the change, so switching to weekly without days, or to
- * custom without an interval, is refused rather than saved and left silently idle.
- */
-export async function updateChannelSchedule(guildId, channelId, patch) {
-    const [[row]] = await pool.query('SELECT * FROM qotd_channels WHERE channel_id = ? AND guild_id = ?', [channelId, guildId]);
-    if (!row) return { ok: false, error: 'That channel is not set up for questions on this server.' };
-
-    const next = { ...row };
-    const sets = {};
-    for (const k of EDITABLE) {
-        if (patch[k] === undefined) continue;
-        let v = patch[k];
-        if (k === 'schedule_type' && !['daily', 'weekly', 'custom'].includes(v)) return { ok: false, error: 'Schedule must be daily, weekly or custom.' };
-        if (k === 'schedule_days') { const d = parseDays(v); v = d.length ? JSON.stringify(d) : null; }
-        if (k === 'schedule_time') { v = normaliseTime(v); if (!v) return { ok: false, error: 'Time must be 24-hour HH:MM, e.g. 09:30.' }; }
-        if (k === 'timezone' && !isValidTimeZone(v)) return { ok: false, error: `"${v}" is not a timezone. Use a name like America/Los_Angeles.` };
-        if (k === 'custom_interval_minutes') {
-            if (v === null || v === '') v = null;
-            else {
-                v = Math.trunc(Number(v));
-                if (!(v >= 15 && v <= 10080)) return { ok: false, error: 'Custom interval must be 15 minutes to 7 days.' };
-            }
-        }
-        if (k === 'embed_title') v = v ? String(v).slice(0, 255) : null;
-        if (k === 'ping_role_ids') {
-            let ids = v;
-            if (typeof ids === 'string') { try { ids = JSON.parse(ids); } catch { ids = []; } }
-            v = Array.isArray(ids) && ids.length ? JSON.stringify(ids.map(String)) : null;
-        }
-        if (k === 'thread_enabled' || k === 'enabled') v = v ? 1 : 0;
-        next[k] = v;
-        sets[k] = v;
-    }
-    if (next.schedule_type === 'weekly' && !parseDays(next.schedule_days).length) {
-        return { ok: false, error: 'A weekly schedule needs at least one day.' };
-    }
-    if (next.schedule_type === 'custom' && !next.custom_interval_minutes) {
-        return { ok: false, error: 'A custom schedule needs an interval.' };
-    }
-    const keys = Object.keys(sets);
-    if (keys.length) {
-        await pool.query(
-            `UPDATE qotd_channels SET ${keys.map((k) => `\`${k}\` = ?`).join(', ')} WHERE channel_id = ? AND guild_id = ?`,
-            [...keys.map((k) => sets[k]), channelId, guildId]);
-    }
-    return { ok: true, row: next };
-}
-
-/** Add a channel with the server's defaults, then apply `overrides`. An existing row is kept and just updated. */
-export async function createChannel(guildId, channelId, overrides = {}) {
-    const d = await newChannelDefaults(guildId);
-    const [res] = await pool.query(`
-        INSERT IGNORE INTO qotd_channels (channel_id, guild_id, schedule_type, schedule_time, schedule_days, timezone,
-            mode, ping_role_ids, embed_color, thread_enabled, pin_message, source_mode, enabled)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'library', 1)`,
-        [channelId, guildId, d.schedule_type, d.schedule_time, d.schedule_days, d.timezone,
-            d.mode, d.ping_role_ids, d.embed_color, d.thread_enabled, d.pin_message]);
-    const created = res.affectedRows === 1;
-    const r = await updateChannelSchedule(guildId, channelId, { enabled: true, ...overrides });
-    if (!r.ok && !created) return r; // e.g. the channel id belongs to another server
-    if (!r.ok) {
-        // A brand-new row that the overrides could not be applied to is removed again, so a
-        // bad command never leaves a half-configured channel behind.
-        await pool.query('DELETE FROM qotd_channels WHERE channel_id = ? AND guild_id = ? AND last_posted_at IS NULL', [channelId, guildId]);
-        return r;
-    }
-    return { ok: true, created, row: r.row };
+export async function refuseWords(guild, guildId, userId, { channelId = null, deckId = null }) {
+    const asking = (await channelsOf(guildId)).filter((c) => (channelId ? String(c.channel_id) === String(channelId) : Number(c.active_deck_id) === Number(deckId) && c.source_mode !== 'library'));
+    const roles = asking.flatMap((c) => listOf(c.ping_role_ids));
+    if (!roles.length) return null;
+    return guild ? refuseAsking(guild, userId, { roles }) : 'The bot cannot be reached right now. Try again in a minute.';
 }
 
 /**
- * Check if a QOTD should be posted based on schedule
- *
- * Daily and weekly compare calendar days in the channel's timezone. The old
- * "24 hours since the last post" test let each post land one scheduler tick (5 min)
- * later than the one before, so channels crept later every day.
- * @param {Object} channelConfig - Channel configuration
- * @param {Date} [now] - injectable for tests
- * @returns {boolean} Whether to post
+ * "Post one now" and /qotd post: what the schedule would post next, now. It counts as the question of today.
+ * @returns {Promise<{ ok: true, say: string, content: string, url: string|null } | { ok: false, error: string }>}
  */
-export function shouldPost(channelConfig, now = new Date()) {
-    if (!channelConfig.enabled) return false;
-
-    const lastPosted = channelConfig.last_posted_at ? new Date(channelConfig.last_posted_at) : null;
-
-    if (channelConfig.schedule_type === 'custom') {
-        if (!channelConfig.custom_interval_minutes) return false;
-        if (!lastPosted) return true;
-        const minutesSincePost = Math.floor((now - lastPosted) / (1000 * 60));
-        return minutesSincePost >= channelConfig.custom_interval_minutes;
-    }
-
-    if (channelConfig.schedule_type !== 'daily' && channelConfig.schedule_type !== 'weekly') return false;
-
-    const tz = channelConfig.timezone || 'UTC';
-    const today = localParts(now, tz);
-    const [hours, minutes] = String(channelConfig.schedule_time || '09:00').split(':').map(Number);
-    if (today.minute < hours * 60 + (minutes || 0)) return false;
-
-    if (channelConfig.schedule_type === 'weekly') {
-        const days = parseDays(channelConfig.schedule_days);
-        if (days.length === 0) {
-            logger.warn('[QOTD] Weekly channel has no days set', { channelId: channelConfig.channel_id });
-            return false;
-        }
-        if (!days.includes(today.weekday)) return false;
-    }
-
-    // Once per local calendar day.
-    return !lastPosted || localParts(lastPosted, tz).date !== today.date;
+export async function postNow(guild, row, userId, now = new Date()) {
+    const channel = guild.channels.cache.get(String(row.channel_id));
+    const why = channel ? lacksThere(guild, row, channel).post || await refuseAsking(guild, userId, { channel, roles: row.ping_role_ids }) : 'The channel is gone. Take it off the list.';
+    if (why) return { ok: false, error: why };
+    const r = await postQOTD(guild.client, row, { at: nextPostAt(row, now) ?? now });
+    if (!r.success) return { ok: false, error: `Nothing was posted in ${channelTag(channel)}: ${r.error}.` };
+    const next = nextPostAt({ ...row, last_posted_at: now }, now);
+    return { ok: true, say: `Posted in ${channelTag(channel)}.${next ? ` The next one comes ${whenText(next, row.timezone, now)}.` : ''}`, content: r.content, url: r.url };
 }

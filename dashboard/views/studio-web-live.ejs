@@ -8,7 +8,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: (panel === 'chat' ? 'Chat' : panel === 'activity' ? 'Activity' : 'Activity and chat') + ' · Studio Web · CertiFried', description: 'Your live events, alerts to replay, chat with moderation and this stream at a glance.', noindex: true }) %>
+<%- include('partials/site-head', { title: (panel === 'chat' ? 'Chat' : panel === 'activity' ? 'Activity' : 'Activity and chat') + ' · Studio Web', description: 'Your live events, alerts to replay, chat with moderation and this stream at a glance.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
 </head>
@@ -80,6 +80,7 @@
                 <input type="text" id="swl-say-text" maxlength="500" placeholder="Send a message as yourself" disabled>
                 <button type="submit" class="btn btn-primary btn-sm" id="swl-say-send" disabled>Send</button>
             </form>
+            <p class="sw-tops" id="swl-say-note" hidden></p>
             <p class="cf-status-line" id="swl-chat-status" role="status" aria-live="polite"></p>
         </section>
         <% } %>

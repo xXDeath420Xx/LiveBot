@@ -8,7 +8,7 @@ import {
 
 /*
  * Where feeds post (core/feed-target.js): every feed poster (YouTube, X, Bluesky, Reddit, RSS, Twitch clips,
- * Fortnite) resolves its channel here, so a thread works as a target. 2026-11-20, after member50's feeds were
+ * Fortnite) resolves its channel here, so a thread works as a target. 2026-11-20, after Pinequill's feeds were
  * consolidated into one channel with a thread per platform.
  */
 

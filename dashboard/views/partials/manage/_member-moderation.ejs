@@ -1,0 +1,203 @@
+<%# Moderation on a member's page: Warn, Time out, Kick, Ban, Unban, Add note, and their cases with Edit reason and Remove
+    (/api/guilds/:id/member-moderation/:userId, core/member-actions.js). Used by Roles > Members. Defines
+    window.cfuRenderMemberModeration(container, guildId, userId, { said, reload }) once: `said` is shown first, reload(said) loads the
+    whole member again after a kick, a ban or an unban. A button this person may not use is dimmed and says why when it is pressed.
+    Every action goes through one dialog, which is also the question before it is done. Its labels are written by the script, so that
+    the settings search does not lead into a closed dialog. DOM nodes only: names and reasons are people's own words. %>
+<%- include('_list-kit') %>
+<dialog class="cf-modal-dialog" id="cfk-mm-dialog" aria-labelledby="cfk-mm-title" aria-describedby="cfk-mm-desc">
+    <form id="cfk-mm-form">
+        <header class="cf-modal-head">
+            <div>
+                <h2 class="cf-modal-title" id="cfk-mm-title"></h2>
+                <p class="cf-modal-desc" id="cfk-mm-desc"></p>
+            </div>
+            <button type="button" class="cf-modal-close" id="cfk-mm-x" aria-label="Close"><i class="fas fa-times" aria-hidden="true"></i></button>
+        </header>
+        <div class="cf-modal-body" id="cfk-mm-fields">
+            <div class="mm-field" id="cfk-mm-length-box">
+                <label for="cfk-mm-length" id="cfk-mm-length-label"></label>
+                <select class="form-select" id="cfk-mm-length"></select>
+                <input class="form-control" id="cfk-mm-other" aria-labelledby="cfk-mm-length-label" placeholder="For example 45m, 12h or 10d" maxlength="40" autocomplete="off">
+            </div>
+            <div class="mm-field" id="cfk-mm-delete-box">
+                <label for="cfk-mm-delete" id="cfk-mm-delete-label"></label>
+                <select class="form-select" id="cfk-mm-delete">
+                    <option value="0">None</option>
+                    <option value="3600">From the last hour</option>
+                    <option value="21600">From the last 6 hours</option>
+                    <option value="86400">From the last 24 hours</option>
+                    <option value="259200">From the last 3 days</option>
+                    <option value="604800">From the last 7 days</option>
+                </select>
+            </div>
+            <div class="mm-field" id="cfk-mm-reason-box">
+                <label for="cfk-mm-reason" id="cfk-mm-reason-label"></label>
+                <textarea class="form-control" id="cfk-mm-reason" rows="3" maxlength="900" aria-describedby="cfk-mm-reason-hint"></textarea>
+                <p class="mm-hint" id="cfk-mm-reason-hint"></p>
+            </div>
+        </div>
+        <footer class="cf-modal-foot">
+            <span class="cf-status-line cf-foot-note" id="cfk-mm-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="cfk-mm-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="cfk-mm-go"></button>
+        </footer>
+    </form>
+</dialog>
+<style>
+    .mm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2); }
+    .mm-actions .btn[aria-disabled="true"] { opacity: .5; }
+    .mm-why { margin: 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    .mm-why:empty { display: none; }
+    .mm-case-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--cf-2); font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text); }
+    .mm-case-reason { margin: 4px 0; font-size: var(--cf-text-sm); line-height: 1.5; color: var(--cf-text-2); overflow-wrap: anywhere; white-space: pre-line; }
+    .mm-case-by { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--cf-2); font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    #cfk-mm-form .cf-modal-body { display: flex; flex-direction: column; gap: var(--cf-4); }
+    #cfk-mm-form .mm-field { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+    #cfk-mm-form [hidden] { display: none; }
+    .mm-field label { margin: 0; font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text); }
+    .mm-field .form-select, .mm-field .form-control { width: 100%; margin: 0; }
+    .mm-hint { margin: 0; font-size: var(--cf-text-xs); line-height: 1.45; color: var(--cf-text-3); }
+    #cfk-mm-form { display: contents; }
+    @media (max-width: 640px) { .mm-actions .btn { min-height: 44px; } }
+</style>
+<script>
+(function () {
+    if (window.cfuRenderMemberModeration) return;
+    const $ = (id) => document.getElementById(id);
+    const { el, when, call } = window.cfKit;
+    const state = (...what) => el('div', { className: 'cf-rows' }, window.cfKit.state(...what));
+    const TONE = { Warn: 'is-warn', Mute: 'is-warn', Kick: 'is-bad', Ban: 'is-bad', Unban: 'is-ok', Unmute: 'is-ok', Note: 'is-info' };
+
+    // What each button asks before it does it. NAME is the member. told: whether they get a message (Moderation page).
+    const ASK = {
+        warn: { label: 'Warn', title: 'Warn NAME', text: 'The warning is kept in their history.' },
+        timeout: { label: 'Time out', title: 'Time out NAME', text: 'They can read, but not write, react or talk until it ends.',
+            lengths: [['5m', '5 minutes'], ['10m', '10 minutes'], ['1h', '1 hour'], ['6h', '6 hours'], ['1d', '1 day'], ['3d', '3 days'], ['7d', '7 days'], ['28d', '28 days, the longest Discord allows']], first: '1h' },
+        'end-timeout': { label: 'End timeout', title: 'End the timeout of NAME', text: 'They can write and talk again at once.', optional: true },
+        kick: { label: 'Kick', title: 'Kick NAME?', text: 'They are removed from the server now. They can come back with a new invite.', danger: true, away: true },
+        ban: { label: 'Ban', title: 'Ban NAME?', text: 'They are removed from the server and cannot come back until the ban ends.', danger: true, away: true, deletes: true,
+            lengths: [['permanent', 'For good'], ['1d', '1 day'], ['3d', '3 days'], ['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days']], first: 'permanent' },
+        unban: { label: 'Unban', title: 'Unban NAME', text: 'They can join again with an invite.', optional: true, away: true },
+        note: { label: 'Add note', title: 'Add a note about NAME', text: 'For staff only: it is shown here, in /history and in the mod log. NAME is not told.', field: 'Note', go: 'Save note', quiet: true },
+    };
+
+    let now = null;   // what the open dialog is about: { send, done, ask }
+    const dialog = $('cfk-mm-dialog');
+    $('cfk-mm-length-label').textContent = 'How long';
+    $('cfk-mm-delete-label').textContent = 'Also delete their messages';
+    const close = () => { if (dialog.close) dialog.close(); else dialog.removeAttribute('open'); };
+    const status = (text, kind) => { $('cfk-mm-status').textContent = text; $('cfk-mm-status').className = 'cf-status-line cf-foot-note' + (kind ? ' ' + kind : ''); };
+
+    /** ask: { title, text, go, danger, field, value, optional, hint, lengths, first, deletes, none }; send(fields) does it, done(answer) comes after. */
+    function openDialog(ask, send, done) {
+        now = { send, done, ask };
+        $('cfk-mm-title').textContent = ask.title;
+        $('cfk-mm-desc').textContent = ask.text;
+        $('cfk-mm-length-box').hidden = !ask.lengths;
+        $('cfk-mm-length').replaceChildren(...[...(ask.lengths || []), ...(ask.lengths ? [['other', 'Another length']] : [])]
+            .map(([value, text]) => el('option', { value, textContent: text, selected: value === ask.first })));
+        $('cfk-mm-other').hidden = true; $('cfk-mm-other').value = '';
+        $('cfk-mm-delete-box').hidden = !ask.deletes;
+        $('cfk-mm-delete').value = '0';
+        $('cfk-mm-reason-box').hidden = $('cfk-mm-fields').hidden = !!ask.none;
+        $('cfk-mm-reason-label').textContent = (ask.field || 'Reason') + (ask.optional ? ' (optional)' : '');
+        $('cfk-mm-reason').value = ask.value || '';
+        $('cfk-mm-reason-hint').textContent = ask.hint || '';
+        const go = $('cfk-mm-go');
+        go.textContent = ask.go; go.disabled = false;
+        go.className = 'btn ' + (ask.danger ? 'btn-danger' : 'btn-primary');
+        status('');
+        if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
+        (ask.none ? $('cfk-mm-cancel') : ask.lengths ? $('cfk-mm-length') : $('cfk-mm-reason')).focus();
+    }
+    $('cfk-mm-length').addEventListener('change', () => {
+        const other = $('cfk-mm-length').value === 'other';
+        $('cfk-mm-other').hidden = !other;
+        if (other) $('cfk-mm-other').focus();
+    });
+    $('cfk-mm-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const { ask, send, done } = now;
+        const reason = $('cfk-mm-reason').value.trim();
+        const picked = $('cfk-mm-length').value;
+        const length = picked === 'other' ? $('cfk-mm-other').value.trim() : picked;
+        if (ask.lengths && picked === 'other' && !length) { status('Write how long, for example 12h.', 'is-bad'); $('cfk-mm-other').focus(); return; }
+        if (!reason && !ask.optional && !ask.none) { status(ask.field ? 'Write the note first.' : 'Write a reason first.', 'is-bad'); $('cfk-mm-reason').focus(); return; }
+        $('cfk-mm-go').disabled = true;
+        status('One moment', 'is-busy');
+        try {
+            const answer = await send({ reason, ...(ask.lengths ? { length } : {}), ...(ask.deletes ? { delete_seconds: Number($('cfk-mm-delete').value) } : {}) });
+            close();
+            done(answer.message);
+        } catch (err) {
+            $('cfk-mm-go').disabled = false;
+            status(err.message, 'is-bad');
+        }
+    });
+    dialog.addEventListener('click', (e) => { if (e.target === dialog || e.target.closest('#cfk-mm-x, #cfk-mm-cancel')) close(); });
+
+    window.cfuRenderMemberModeration = async function (container, guildId, userId, { said = '', reload = null, all = false } = {}) {
+        if (!container) return;
+        const api = '/api/guilds/' + guildId + '/member-moderation/' + encodeURIComponent(userId);
+        const again = (message, more = all) => window.cfuRenderMemberModeration(container, guildId, userId, { said: message, reload, all: more });
+        if (!container.firstChild) container.replaceChildren(state('loading', 'Loading the moderation history'));
+        const notice = said ? [el('div', { className: 'cf-notice is-ok', role: 'status', textContent: said })] : [];
+        let d;
+        try { d = await call(api + (all ? '?all=1' : '')); } catch (err) { container.replaceChildren(...notice, state('error', 'The moderation history could not be loaded', err.message)); return; }
+        const named = (text) => text.split('NAME').join(d.user.name);
+
+        // ── the buttons ──
+        const why = el('p', { className: 'mm-why', role: 'status' });
+        const press = (key) => {
+            const a = ASK[key];
+            const blocked = d.can[key];
+            if (blocked) { why.textContent = a.label + ': ' + blocked; return; }
+            const set = d.defaults[key];
+            const hint = a.quiet ? '' : d.told[key] ? 'They get this in a direct message.' : 'They are not told: that message is switched off on the Moderation page.';
+            openDialog({
+                ...a, go: a.go || a.label, title: named(a.title), text: named(a.text), hint,
+                lengths: a.lengths && (set ? [['', 'As set on the Moderation page (' + set + ')'], ...a.lengths] : a.lengths), first: set ? '' : a.first,
+            }, (fields) => call(api + '/' + key, 'POST', fields), (message) => (a.away && reload ? reload(message) : again(message)));
+        };
+        const buttons = Object.keys(ASK).filter((key) => key in d.can).map((key) => el('button', {
+            type: 'button', className: 'btn btn-sm ' + (ASK[key].danger ? 'btn-danger' : 'btn-secondary'), 'aria-disabled': String(!!d.can[key]), onclick: () => press(key),
+        }, ASK[key].label));
+
+        // ── their cases ──
+        const caseRow = (c) => {
+            const ref = c.ref.replace(/^Case/, 'case');
+            const change = (method, ask) => openDialog(ask, (fields) => call(api + '/cases/' + c.id, method, method === 'PUT' ? fields : undefined), (message) => again(message));
+            const actions = c.fixed ? [] : [
+                el('button', { type: 'button', className: 'btn btn-secondary btn-sm', 'aria-label': 'Edit the reason of ' + ref, onclick: () => change('PUT', {
+                    title: 'Edit the reason of ' + ref, text: 'The old one is kept under Recent changes. The member is not told.', value: c.reason, go: 'Save' }) }, 'Edit reason'),
+                el('button', { type: 'button', className: 'btn btn-secondary btn-sm', 'aria-label': 'Remove ' + ref, onclick: () => change('DELETE', {
+                    title: 'Remove ' + ref + '?', go: 'Remove', danger: true, none: true,
+                    text: 'It goes out of the history of ' + d.user.name + ' and no longer counts for escalation rules. What was done stays: a ban or a timeout does not end. It is kept under Recent changes, with your name, and can be put back there.' }) }, 'Remove'),
+            ];
+            return el('div', { className: 'cf-list-item' },
+                el('div', { className: 'cf-list-main' },
+                    el('div', { className: 'mm-case-head' }, c.ref, el('span', { className: 'cf-pill ' + (TONE[c.type] || ''), textContent: c.label + (c.length ? ', ' + c.length : '') })),
+                    el('p', { className: 'mm-case-reason', textContent: c.reason || 'No reason given' }),
+                    el('div', { className: 'mm-case-by' }, when(c.at) + ' by ', window.CFUser ? window.CFUser.cell(c.moderator, { size: 'sm' }) : (c.moderator.displayName || c.moderator.id))),
+                el('div', { className: 'cf-list-actions' }, actions));
+        };
+        const list = d.cases.length ? el('div', { className: 'cf-list' }, d.cases.map(caseRow))
+            : window.cfKit.state('empty', 'No cases', 'Warnings, timeouts, kicks, bans and notes about this person are listed here.');
+
+        const pill = d.banned ? el('span', { className: 'cf-pill is-bad', textContent: 'Banned' })
+            : d.timedOutUntil ? el('span', { className: 'cf-pill is-warn', textContent: 'Timed out until ' + when(d.timedOutUntil) }) : null;
+        container.replaceChildren(el('section', { className: 'cf-section' },
+            el('header', { className: 'cf-section-head' },
+                el('div', {}, el('h2', { className: 'cf-section-title', textContent: 'Moderation' }),
+                    el('p', { className: 'cf-section-desc', textContent: 'Act on ' + d.user.name + ', and see what was done here before. Each action gets a case' + (d.logged ? ' and is posted in the mod log with your name.' : '. This server has no mod log channel yet: choose one on the Moderation page.') })),
+                pill ? el('div', { className: 'cf-section-actions' }, pill) : null),
+            notice,
+            el('div', { className: 'cf-rows' },
+                el('div', { className: 'cf-row cf-row--stack' }, el('div', { className: 'mm-actions' }, buttons), why),
+                list,
+                d.total > d.cases.length ? el('div', { className: 'cf-row cf-row--stack' }, el('div', { className: 'mm-actions' }, el('span', { className: 'mm-why', textContent: 'The newest ' + d.cases.length + ' of ' + d.total + '.' }),
+                    el('button', { type: 'button', className: 'btn btn-secondary btn-sm', onclick: () => again('', true) }, 'Show all'))) : null)));
+    };
+})();
+</script>

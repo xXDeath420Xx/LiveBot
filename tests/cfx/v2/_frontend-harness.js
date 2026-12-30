@@ -60,6 +60,8 @@ export async function startHarness({ rateLimits = false } = {}) {
     dash.use((req, res, next) => { req.user = h.discordUser; next(); });
     dash.use(greenhouseRouter({ dist: web.outDir }));
     dash.use('/panel', express.static(panel.outDir, { index: false }));
+    // The panel asks which parts the channel shows next to the game (dashboard/routes/studio-web-ext-setup.js): none here.
+    dash.get('/stream/bot/api/ext/parts', (req, res) => res.json({ ok: true, board: false, tts: false }));
     // axe-core for the accessibility checks, served from this origin so the page's CSP allows it.
     if (process.env.GH_AXE_PATH && fs.existsSync(process.env.GH_AXE_PATH)) {
         dash.get('/__test/axe.js', (req, res) => res.type('application/javascript').sendFile(path.resolve(process.env.GH_AXE_PATH)));

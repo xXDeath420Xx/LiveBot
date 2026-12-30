@@ -402,7 +402,7 @@ export function createModerationRouter({ getSb = getStreamBot, db = realPool, li
             let found = null;
             if (feats.commands === true) { try { found = await (await import('../../services/certifried-bot/command-registry.js')).getCommand(row.id, name); } catch { found = null; } }
             if (feats.commands !== true) add('Commands', 'off', 'Chat commands are switched off for this channel (Commands page).');
-            else if (found) add('Commands', 'answers', `!${name} is ${found.isCustom ? 'one of your commands' : 'a ready-made command'}${found.modOnly ? ' for moderators' : ''}.`);
+            else if (found) add('Commands', 'answers', `!${name} is ${found.isCustom ? 'one of your commands' : 'a ready-made command'}${found.broadcasterOnly ? ' that only you can use' : found.modOnly ? ' for moderators' : ''}.`);
             else add('Commands', 'no match', `No command is called !${name}.`);
         }
         // 6. Keyword auto-responders (phrase groups included).

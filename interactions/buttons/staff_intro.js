@@ -1,73 +1,27 @@
-import { ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { privateValue } from '../../core/private-values.js';
+import { modalForm } from '../../core/modal-form.js';
 
-const STAFF_ROLE_IDS = [
-    '1000000000080372791', // Trial Mod
-    '1000000000059671884', // Moderator
-    '1000000000010106073', // Admin
-    '1000000000002993586', // Head Admin
-    '1000000000002794583', // Developer
-    '1000000000063454753', // Owner
-];
+/** The staff roles of the server this form is for, and its name; elsewhere nobody may (config/private/values.js). */
+export const STAFF_INTRO = privateValue('staffIntro', { name: 'the team', roles: [] });
+
+export const mayIntroduce = (member) => member.roles.cache.some(r => STAFF_INTRO.roles.includes(r.id));
 
 export async function handleStaffIntroButton(interaction) {
     try {
-        const isStaff = interaction.member.roles.cache.some(r => STAFF_ROLE_IDS.includes(r.id));
-        if (!isStaff) {
+        if (!mayIntroduce(interaction.member)) {
             return await interaction.reply({ content: 'Only staff members can submit introductions.', ephemeral: true });
         }
 
-        const modal = new ModalBuilder()
-            .setCustomId('staff_intro_submit')
-            .setTitle('Staff Introduction');
-
-        const nameInput = new TextInputBuilder()
-            .setCustomId('staff_name')
-            .setLabel('Your Name / In-Game Alias')
-            .setPlaceholder('e.g., CertiFried')
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setMaxLength(50);
-
-        const roleInput = new TextInputBuilder()
-            .setCustomId('staff_role')
-            .setLabel('Your Role on the Team')
-            .setPlaceholder('e.g., Head Admin, Developer, Moderator')
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setMaxLength(100);
-
-        const whatYouDoInput = new TextInputBuilder()
-            .setCustomId('staff_duties')
-            .setLabel('What Do You Do?')
-            .setPlaceholder('e.g., I handle moderation, community events, and...')
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(true)
-            .setMaxLength(500);
-
-        const tenureInput = new TextInputBuilder()
-            .setCustomId('staff_tenure')
-            .setLabel('How Long Have You Been with YourMafia?')
-            .setPlaceholder('e.g., Since day one, 6 months, etc.')
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setMaxLength(100);
-
-        const funFactInput = new TextInputBuilder()
-            .setCustomId('staff_funfact')
-            .setLabel('Fun Fact About You')
-            .setPlaceholder('Something the community might not know...')
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(false)
-            .setMaxLength(300);
-
-        modal.addComponents(
-            new ActionRowBuilder().addComponents(nameInput),
-            new ActionRowBuilder().addComponents(roleInput),
-            new ActionRowBuilder().addComponents(whatYouDoInput),
-            new ActionRowBuilder().addComponents(tenureInput),
-            new ActionRowBuilder().addComponents(funFactInput)
-        );
+        const modal = modalForm('staff_intro_submit', 'Staff Introduction', [
+            { id: 'staff_name', label: 'Your Name / In-Game Alias', placeholder: 'e.g., CertiFried', max: 50 },
+            { id: 'staff_role', label: 'Your Role on the Team', placeholder: 'e.g., Head Admin, Developer, Moderator', max: 100 },
+            { id: 'staff_duties', label: 'What Do You Do?', type: 'paragraph', placeholder: 'e.g., I handle moderation, community events, and...',
+                max: 500 },
+            { id: 'staff_tenure', label: `How Long Have You Been with ${STAFF_INTRO.name}?`, placeholder: 'e.g., Since day one, 6 months, etc.', max: 100 },
+            { id: 'staff_funfact', label: 'Fun Fact About You', type: 'paragraph', required: false,
+                placeholder: 'Something the community might not know...', max: 300 },
+        ]);
 
         await interaction.showModal(modal);
     } catch (error) {

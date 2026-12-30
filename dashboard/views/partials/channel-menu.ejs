@@ -1,0 +1,15 @@
+<%# The menu of your channels (core/site-places.js channelMenu), inside studio-web-shell-open.ejs. The section of the page you are on is open; data-find is the page's old name and place. %>
+<% const _at = (locals.sitePlace || {}).page || null; %>
+<% locals.channelMenu.forEach((s) => {
+     const here = s.pages.some((p) => p.href === _at);
+     if (s.pages.length === 1) { %>
+<a class="sw-nav-one" href="<%= s.pages[0].href %>" data-find="<%= s.pages[0].label %> <%= s.pages[0].was %>"<% if (here) { %> aria-current="page"<% } %>><%= s.label %></a>
+<%   } else { %>
+<details class="sw-nav-sec"<% if (here) { %> open<% } %>>
+    <summary><%= s.label %></summary>
+    <ul class="sw-nav-list">
+        <% s.pages.forEach((p) => { %><li><a href="<%= p.href %>" data-find="<%= p.was %>"<% if (p.href === _at) { %> aria-current="page"<% } %>><%= p.label %></a></li><% }) %>
+    </ul>
+</details>
+<%   }
+   }) %>

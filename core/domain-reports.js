@@ -8,14 +8,16 @@
  *                blocked | resolved | rejected, plus domain and a JSON history (migration 331). /engage report
  *                only ever reads its own report types, so the two never mix.
  *   from         /tools checkurl result buttons (a modal for the reason), the dashboard's Domain Reports page,
- *                and the Message Threats URL checker (which links there). Members and moderators alike.
+ *                and the Message Threats URL checker (which links there). Members and moderators alike. Moderators also
+ *                from "This was wrong" on a phishing alert (core/phishing-notice.js).
  *   review       the bot owner / super-admins only (dashboard Domain Reports page, req.isSuperAdmin). Approving
  *                uses the overrides the phishing pipeline already honours:
  *                  report   → phishing_domains row with source 'manual' (the feeds' sync never prunes it and,
  *                             since migration 331's companion change, never re-labels it)
  *                  dispute  → the global allow list: link_policy_domains guild_id '0' kind 'allow', which
  *                             PhishingDetectionManager hands to core/safe-domains.js on every load; the feed row
- *                             is deleted too. Both take effect in memory at once.
+ *                             is deleted too. Both take effect at once in every process (applyDomainDecision).
+ *                On a site where anybody can publish (telegra.ph, bit.ly) all of this is about the one page.
  *                Every other pending entry for the same domain and kind is decided with it.
  *   outcome      the reporter gets a DM from the bot that serves the server they reported from (once), and the
  *                server log gets a line (automod.domainReport).
@@ -24,7 +26,7 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
-import { safeSource, normalizeHost, setOverrideSafeDomains, overrideSafeDomains } from './safe-domains.js';
+import { safeSource, normalizeHost, listEntry } from './safe-domains.js';
 import {
     KINDS, KIND_LABEL, STATUS_LABEL, validateSubmission, approvalPlan, historyAppend, parseHistory, outcomeMessage, rateAllows,
     PER_GUILD_PER_DAY, MAX_NOTE, hostOf,
@@ -33,13 +35,18 @@ import {
 const pdm = () => import('./phishing-detection-manager.js');
 const userTimes = new Map();   // userId -> [ms] submissions in the last hour
 const TYPES_SQL = `'${KINDS.report}', '${KINDS.dispute}'`;
+/** Where a report came from: [the words in its history, scam_reports.scam_type]. */
+const FROM = Object.freeze({ command: ['/tools checkurl', 'checkurl'], alert: ['a phishing alert', 'alert'], dashboard: ['the dashboard', 'dashboard'] });
 
-/** The phishing-list entry a host falls under (or null), and why it is never flagged (or null). */
-export async function lookup(host) {
+/**
+ * The phishing-list entry a host (or the page in `url`) falls under, and why it is never flagged (or null).
+ * available false: the list cannot be read right now.
+ */
+export async function lookup(host, url = '') {
     const h = normalizeHost(host);
-    let listedAs = null;
-    try { listedAs = h ? (await pdm()).phishingLookup(h) : null; } catch { listedAs = null; }
-    return { host: h, listedAs, safe: h ? safeSource(h) : null };
+    if (!h) return { host: h, listedAs: null, shared: null, safe: null, available: true };
+    const { available, listed, shared } = await (await pdm()).lookupListed(h, url);
+    return { host: h, listedAs: listed, shared, safe: safeSource(h), available };
 }
 
 /**
@@ -50,7 +57,7 @@ export async function lookup(host) {
  * @param {'report'|'dispute'} p.kind
  * @param {string} p.url
  * @param {string} p.reason
- * @param {string} [p.source]  'command' | 'dashboard'
+ * @param {string} [p.source]  'command' | 'alert' | 'dashboard'
  * @returns {Promise<{ ok:true, id:number, host:string } | { ok:false, error:string }>}
  */
 export async function submit({ guild, user, kind, url, reason, source = 'dashboard' }) {
@@ -58,8 +65,8 @@ export async function submit({ guild, user, kind, url, reason, source = 'dashboa
     const rate = rateAllows(userTimes.get(user.id), now);
     if (!rate.ok) return { ok: false, error: 'You have sent several reports in the last hour. Try again later.' };
     const host = hostOf(url);
-    const { listedAs, safe } = await lookup(host);
-    const check = validateSubmission({ kind, url, reason, listedAs, safe });
+    const { listedAs, shared, safe, available } = await lookup(host, url);
+    const check = validateSubmission({ kind, url, reason, listedAs, shared, safe, available });
     if (!check.ok) return check;
     const [[dup]] = await pool.execute(
         `SELECT id FROM scam_reports WHERE report_type = ? AND domain = ? AND reporter_id = ? AND status = 'pending' LIMIT 1`,
@@ -70,11 +77,12 @@ export async function submit({ guild, user, kind, url, reason, source = 'dashboa
         [guild.id]);
     if (Number(day?.n ?? 0) >= PER_GUILD_PER_DAY) return { ok: false, error: 'This server has sent a lot of domain reports today. Try again tomorrow.' };
 
-    const history = historyAppend(null, { by: user.id, action: 'submitted', note: `from ${source === 'command' ? '/tools checkurl' : 'the dashboard'}` });
+    const [where, stored] = FROM[source] ?? FROM.dashboard;
+    const history = historyAppend(null, { by: user.id, action: 'submitted', note: `from ${where}` });
     const [res] = await pool.execute(
         `INSERT INTO scam_reports (guild_id, reporter_id, reported_username, report_type, scam_type, entity_name, website, description, status, domain, history)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-        [guild.id, user.id, user.username ? String(user.username).slice(0, 100) : null, check.kind, source === 'command' ? 'checkurl' : 'dashboard',
+        [guild.id, user.id, user.username ? String(user.username).slice(0, 100) : null, check.kind, stored,
             check.host, check.url, check.reason, check.host, history]);
     rate.times.push(now);
     userTimes.set(user.id, rate.times);
@@ -125,10 +133,7 @@ async function addBlock(domain, by) {
         `INSERT INTO phishing_domains (domain, source, last_seen_at) VALUES (?, 'manual', NOW())
          ON DUPLICATE KEY UPDATE source = 'manual', last_seen_at = NOW()`, [domain]);
     await pool.execute("DELETE FROM link_policy_domains WHERE guild_id = '0' AND domain = ? AND kind = 'allow'", [domain]);
-    setOverrideSafeDomains(overrideSafeDomains().filter(d => d !== domain));
-    const m = await pdm();
-    m.applyDomainDecision(domain, 'block');
-    void m.reloadPhishingList().catch(err => logger.warn(`[DomainReports] reload after block failed: ${err.message}`));
+    (await pdm()).applyDomainDecision(domain, 'block');
     logger.info(`[DomainReports] ${domain} blocked by ${by}`);
 }
 
@@ -137,11 +142,8 @@ async function addAllow(domain, by, note) {
         `INSERT INTO link_policy_domains (guild_id, domain, kind, note, created_by) VALUES ('0', ?, 'allow', ?, ?)
          ON DUPLICATE KEY UPDATE kind = 'allow', note = VALUES(note), created_by = VALUES(created_by)`,
         [domain, String(note || 'approved dispute').slice(0, 255), by]);
-    await pool.execute('DELETE FROM phishing_domains WHERE domain = ?', [domain]);
-    setOverrideSafeDomains([...overrideSafeDomains(), domain]);
-    const m = await pdm();
-    m.applyDomainDecision(domain, 'allow');
-    void m.reloadPhishingList().catch(err => logger.warn(`[DomainReports] reload after allow failed: ${err.message}`));
+    await pool.execute('DELETE FROM phishing_domains WHERE domain IN (?, ?)', [domain, `www.${domain}`]);
+    (await pdm()).applyDomainDecision(domain, 'allow');
     logger.info(`[DomainReports] ${domain} allowed by ${by}`);
 }
 
@@ -159,21 +161,21 @@ export async function overrides() {
 
 /** Take an override off again ('block' | 'allow'). */
 export async function removeOverride(kind, domain, by) {
-    const d = normalizeHost(domain);
+    const d = listEntry(domain);
     if (!d) return { ok: false, error: 'No domain given.' };
     const m = await pdm();
     if (kind === 'block') {
-        const [r] = await pool.execute("DELETE FROM phishing_domains WHERE domain = ? AND source = 'manual'", [d]);
+        // A row stored as www.<domain> is shown as such and blocks <domain> too: take both.
+        const [r] = await pool.execute("DELETE FROM phishing_domains WHERE domain IN (?, ?) AND source = 'manual'", [d, `www.${d}`]);
         if (!r.affectedRows) return { ok: false, error: `${d} is not on the manual block list.` };
-        m.applyDomainDecision(d, 'allow');
+        m.applyDomainDecision(d, 'unblock');
     } else if (kind === 'allow') {
         const [r] = await pool.execute("DELETE FROM link_policy_domains WHERE guild_id = '0' AND domain = ? AND kind = 'allow'", [d]);
         if (!r.affectedRows) return { ok: false, error: `${d} is not on the global allow list.` };
-        setOverrideSafeDomains(overrideSafeDomains().filter(x => x !== d));
+        m.applyDomainDecision(d, 'unallow');
     } else {
         return { ok: false, error: 'Unknown list.' };
     }
-    void m.reloadPhishingList().catch(() => {});
     logger.info(`[DomainReports] ${kind} override for ${d} removed by ${by}`);
     return { ok: true };
 }
@@ -241,15 +243,15 @@ export async function decide(id, decision, { by, note = null } = {}) {
     return { ok: true, status, decided: same.length, notified };
 }
 
-// ── /tools checkurl buttons: the host rides in a short-lived token ───────────
+// ── the report and dispute buttons: the host rides in a short-lived token ────
 
-const checks = new Map();   // token -> { host, userId, at }
+const checks = new Map();   // token -> { host, userId, source, at }
 const CHECK_TTL = 30 * 60_000;
 
-export function rememberCheck(host, userId) {
+export function rememberCheck(host, userId, source = 'command') {
     const token = Math.random().toString(36).slice(2, 10);
     const now = Date.now();
-    checks.set(token, { host, userId, at: now });
+    checks.set(token, { host, userId, source, at: now });
     for (const [k, v] of checks) if (now - v.at > CHECK_TTL) checks.delete(k);
     return token;
 }

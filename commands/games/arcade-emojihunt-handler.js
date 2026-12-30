@@ -2,8 +2,9 @@ import { EmbedBuilder, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getSettings, updateSettings } from '../../core/bgames-settings.js';
+import { refusePostBy, refuseSettingsBy } from '../../core/staff-rights.js';
 import * as hunts from '../../core/emoji-hunt-manager.js';
-import { parseEmoji, formatDuration } from '../../core/emoji-hunt-logic.js';
+import { autoHuntChannels, parseEmoji, formatDuration } from '../../core/emoji-hunt-logic.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 
@@ -35,6 +36,8 @@ export async function handleStart(interaction) {
     await interaction.deferReply(EPHEMERAL);
     if (!(await ensureEnabled(interaction))) return;
     const channel = interaction.options.getChannel('channel');
+    const no = channel && await refusePostBy(interaction, channel);
+    if (no) return interaction.editReply({ content: no });
     try {
         const res = await hunts.startHunt({
             guild: interaction.guild,
@@ -155,18 +158,20 @@ export async function handleConfig(interaction) {
     if (problems.length) return interaction.editReply({ content: `❌ Nothing saved:\n• ${problems.join('\n• ')}` });
 
     try {
+        const no = await refuseSettingsBy(interaction, await getSettings('emojihunt', interaction.guildId), patch, { on: 'enabled', channel: 'announce_channel_id', role: 'ping_role_id' });
+        if (no) return interaction.editReply({ content: `❌ Nothing saved: ${no}` });
         const s = Object.keys(patch).length
             ? await updateSettings('emojihunt', interaction.guildId, patch, interaction.user.id)
             : await getSettings('emojihunt', interaction.guildId);
-        if (patch.auto_enabled && !s.hunt_channels.length) {
-            problems.push('Auto hunts need hunt channels — set `hunt-channels` too.');
+        if (patch.auto_enabled && !autoHuntChannels(s).length) {
+            problems.push('Automatic hunts need a hunt channel or an announcement channel. Set `hunt-channels` or `announce-channel` too.');
         }
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'info'))
             .setTitle(`⚙️ Emoji hunt settings${Object.keys(patch).length ? ' — saved' : ''}`)
             .setDescription([
                 `**Enabled:** ${s.enabled ? 'yes' : 'no'}`,
-                `**Hunt channels:** ${s.hunt_channels.length ? s.hunt_channels.map(id => `<#${id}>`).join(', ') : '_the channel /start is run in_'}`,
+                `**Hunt channels:** ${s.hunt_channels.length ? s.hunt_channels.map(id => `<#${id}>`).join(', ') : '_the channel the hunt is started in_'}`,
                 `**Announcements:** ${s.announce_channel_id ? `<#${s.announce_channel_id}>` : '_same as above_'}`
                     + `${s.ping_role_id ? ` · pings <@&${s.ping_role_id}>` : ''}`,
                 `**Default hunt:** ${s.default_count} × ${s.default_emoji} over ${s.default_duration_minutes} min`,

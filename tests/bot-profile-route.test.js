@@ -174,7 +174,5 @@ test('mounted behind the guild-admin gate, after login, with the page, nav and C
     const skipLine = server.split('\n').find((l) => l.includes('const DASHBOARD_ACTION_SKIP =')) || '';
     assert.match(skipLine, /[(|]bot-profile[|)]/, 'the generic dashboard-action log skips this route (it has its own log entry)');
     assert.match(server, /botServerProfile: botServerProfile,/);
-    for (const shell of ['manage-tailwind.ejs', 'manage-classic.ejs']) {
-        assert.match(fs.readFileSync(path.join(root, 'dashboard/views', shell), 'utf8'), /'appearance': \{ partial: 'appearance', data: \{[^}]*botServerProfile/, shell);
-    }
+    assert.match(fs.readFileSync(path.join(root, 'dashboard/views/manage-tailwind.ejs'), 'utf8'), /'appearance': \{ partial: 'appearance', data: \{[^}]*botServerProfile/);
 });

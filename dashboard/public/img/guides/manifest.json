@@ -1,6 +1,6 @@
 {
  "_about": "Guide screenshots from scripts/site-shots/run.mjs (invented demo server \"Maple Hollow\"; no real data). Regenerate with: node scripts/site-shots/run.mjs",
- "generated": "2026-12-10",
+ "generated": "2026-12-29",
  "images": [
   {
    "id": "getting-started-setup",
@@ -273,6 +273,21 @@
    }
   },
   {
+   "id": "ai-moderation-page",
+   "file": "ai-moderation-page.webp",
+   "alt": "AI moderation, what happens for each category: scams and bad links are deleted with a timeout, spam bots deleted, everything else posts a card for moderators.",
+   "width": 1200,
+   "height": 900,
+   "guides": [
+    "ai-moderation"
+   ],
+   "thumb": {
+    "file": "ai-moderation-page.thumb.webp",
+    "width": 480,
+    "height": 360
+   }
+  },
+  {
    "id": "announcements-page",
    "file": "announcements-page.webp",
    "alt": "The Announce page: an Autumn Fair announcement with a picture, text, small print and a ping for Regulars, and its preview on the right.",
@@ -375,6 +390,21 @@
     "file": "chat-games-counting-page.thumb.webp",
     "width": 480,
     "height": 360
+   }
+  },
+  {
+   "id": "clear-channels-page",
+   "file": "clear-channels-page.webp",
+   "alt": "The Smart purge rules page with two rules: one deletes every message a day after it was posted, the other everything except pictures after an hour, as a dry run.",
+   "width": 1200,
+   "height": 780,
+   "guides": [
+    "clear-channels"
+   ],
+   "thumb": {
+    "file": "clear-channels-page.thumb.webp",
+    "width": 480,
+    "height": 312
    }
   },
   {
@@ -588,6 +618,21 @@
    }
   },
   {
+   "id": "forms-page",
+   "file": "forms-page.webp",
+   "alt": "The Forms page: a staff application with three questions (checkboxes, a dropdown and a paragraph), and below them where to post it.",
+   "width": 1200,
+   "height": 980,
+   "guides": [
+    "forms"
+   ],
+   "thumb": {
+    "file": "forms-page.thumb.webp",
+    "width": 480,
+    "height": 392
+   }
+  },
+  {
    "id": "game-news-free-games",
    "file": "game-news-free-games.webp",
    "alt": "The Free games page: the form for adding a subscription with its preview, and one subscription posting free-to-keep games to #free-games with a Gamers mention.",
@@ -675,6 +720,51 @@
     "file": "global-ban-alert.thumb.webp",
     "width": 480,
     "height": 333
+   }
+  },
+  {
+   "id": "modmail-page",
+   "file": "modmail-page.webp",
+   "alt": "The Modmail settings: switched on, with a category for conversations, the Moderators role, a log channel and anonymous replies.",
+   "width": 1200,
+   "height": 900,
+   "guides": [
+    "modmail"
+   ],
+   "thumb": {
+    "file": "modmail-page.thumb.webp",
+    "width": 480,
+    "height": 360
+   }
+  },
+  {
+   "id": "modmail-panel",
+   "file": "modmail-panel.webp",
+   "alt": "A message in #support titled Contact staff, with the buttons Report a user, Report a scam, Contact staff and Suggestion.",
+   "width": 1200,
+   "height": 692,
+   "guides": [
+    "modmail"
+   ],
+   "thumb": {
+    "file": "modmail-panel.thumb.webp",
+    "width": 480,
+    "height": 277
+   }
+  },
+  {
+   "id": "music-player",
+   "file": "music-player.webp",
+   "alt": "The web player of a server: the song that plays with its picture and progress, buttons to pause, skip and stop, repeat and volume, the queue of four songs with arrows to move them, and on the right the field to add a song and two saved playlists.",
+   "width": 1200,
+   "height": 860,
+   "guides": [
+    "music"
+   ],
+   "thumb": {
+    "file": "music-player.thumb.webp",
+    "width": 480,
+    "height": 344
    }
   },
   {
@@ -798,6 +888,21 @@
    }
   },
   {
+   "id": "restream-page",
+   "file": "restream-page.webp",
+   "alt": "The Restream page while live: the server URL and stream key for OBS, and Twitch, YouTube and Kick destinations that are all getting the stream.",
+   "width": 1200,
+   "height": 1180,
+   "guides": [
+    "restream"
+   ],
+   "thumb": {
+    "file": "restream-page.thumb.webp",
+    "width": 480,
+    "height": 472
+   }
+  },
+  {
    "id": "roles-tools-page",
    "file": "roles-tools-page.webp",
    "alt": "The Stat roles page with three rules: Regulars at 1,000 messages, Night owls at 600 minutes in voice, and Members for accounts 7 days old.",
@@ -888,6 +993,21 @@
    }
   },
   {
+   "id": "server-tune-up-page",
+   "file": "server-tune-up-page.webp",
+   "alt": "Server tune-up with four suggestions, each with its reason and evidence, under Security, Protection and Tidying, and an Apply button.",
+   "width": 1200,
+   "height": 900,
+   "guides": [
+    "server-tune-up"
+   ],
+   "thumb": {
+    "file": "server-tune-up-page.thumb.webp",
+    "width": 480,
+    "height": 360
+   }
+  },
+  {
    "id": "spam-filters-page",
    "file": "spam-filters-page.webp",
    "alt": "The Self-bot detection settings on the Raid lockdown page: switched on, what it looks for, and the response time, burst and strike limits.",
@@ -918,9 +1038,24 @@
    }
   },
   {
+   "id": "spam-limits-page",
+   "file": "spam-limits-page.webp",
+   "alt": "The Spam limits page: at most 5 messages in 10 seconds, 5 mentions, 15 emoji in a row and 10 repeats of a character; more than that is deleted with a timeout.",
+   "width": 1200,
+   "height": 940,
+   "guides": [
+    "spam-limits"
+   ],
+   "thumb": {
+    "file": "spam-limits-page.thumb.webp",
+    "width": 480,
+    "height": 376
+   }
+  },
+  {
    "id": "stream-alert-options-style",
    "file": "stream-alert-options-style.webp",
-   "alt": "Live announcement style: the server default set to the custom card, #new-videos set to Components V2, and one streamer kept on the platform preview.",
+   "alt": "Live announcement style: the server default set to the custom card, and one streamer kept on the platform preview.",
    "width": 1200,
    "height": 760,
    "guides": [
@@ -930,6 +1065,141 @@
     "file": "stream-alert-options-style.thumb.webp",
     "width": 480,
     "height": 304
+   }
+  },
+  {
+   "id": "stream-editors-page",
+   "file": "stream-editors-page.webp",
+   "alt": "Editors and activity: BrambleByte may change commands, timers and giveaways, an invite for Hazel was not used yet, and below is the form for another invite with a tick box for each part.",
+   "width": 1200,
+   "height": 1300,
+   "guides": [
+    "stream-editors"
+   ],
+   "thumb": {
+    "file": "stream-editors-page.thumb.webp",
+    "width": 480,
+    "height": 520
+   }
+  },
+  {
+   "id": "stream-moderation-filters",
+   "file": "stream-moderation-filters.webp",
+   "alt": "The Chat filters page for maplehollow_tv: the rules for links, capital letters and repeats are switched on, each with its own limit, and two phrases are banned.",
+   "width": 1200,
+   "height": 1180,
+   "guides": [
+    "stream-moderation"
+   ],
+   "thumb": {
+    "file": "stream-moderation-filters.thumb.webp",
+    "width": 480,
+    "height": 472
+   }
+  },
+  {
+   "id": "stream-moderation-page",
+   "file": "stream-moderation-page.webp",
+   "alt": "The Moderation page: a ping from a moderator, the button that starts a lockdown, the sweep with Preview and Sweep, a message that AutoMod is holding and an unban request.",
+   "width": 1200,
+   "height": 1500,
+   "guides": [
+    "stream-moderation"
+   ],
+   "thumb": {
+    "file": "stream-moderation-page.thumb.webp",
+    "width": 480,
+    "height": 600
+   }
+  },
+  {
+   "id": "stream-points-store",
+   "file": "stream-points-store.webp",
+   "alt": "The store page: the items Hydrate, Confetti and Pick the next game with their cost in leaves, the stock, the limit per viewer and the automation each one runs.",
+   "width": 1200,
+   "height": 900,
+   "guides": [
+    "stream-points"
+   ],
+   "thumb": {
+    "file": "stream-points-store.thumb.webp",
+    "width": 480,
+    "height": 360
+   }
+  },
+  {
+   "id": "stream-points-games",
+   "file": "stream-points-games.webp",
+   "alt": "The Chat games page: slots switched on, with the smallest and the largest bet, what two and three matching symbols pay, and the list of symbols.",
+   "width": 1200,
+   "height": 1000,
+   "guides": [
+    "stream-points"
+   ],
+   "thumb": {
+    "file": "stream-points-games.thumb.webp",
+    "width": 480,
+    "height": 400
+   }
+  },
+  {
+   "id": "stream-rewards-effects-board",
+   "file": "stream-rewards-effects-board.webp",
+   "alt": "The Effect board: it is open, Lights out is running, a sound and confetti wait with Refund next to them, and below are three effects with their chat word, price and buttons.",
+   "width": 1200,
+   "height": 1100,
+   "guides": [
+    "stream-rewards-effects"
+   ],
+   "thumb": {
+    "file": "stream-rewards-effects-board.thumb.webp",
+    "width": 480,
+    "height": 440
+   }
+  },
+  {
+   "id": "stream-rewards-effects-rewards",
+   "file": "stream-rewards-effects-rewards.webp",
+   "alt": "The Channel point rewards page: Twitch rewards with Switch off, Edit, Delete and Add a rule, a locked reward from another app with Make a CertiFried copy, and a Kick reward.",
+   "width": 1200,
+   "height": 900,
+   "guides": [
+    "stream-rewards-effects"
+   ],
+   "thumb": {
+    "file": "stream-rewards-effects-rewards.thumb.webp",
+    "width": 480,
+    "height": 360
+   }
+  },
+  {
+   "id": "stream-text-to-speech-page",
+   "file": "stream-text-to-speech-page.webp",
+   "alt": "The Text to speech page: Pause, Skip, Mute and the volume, a message from Wren_Reads with Approve and Turn down, and two more messages that wait to be read.",
+   "width": 1200,
+   "height": 1000,
+   "guides": [
+    "stream-text-to-speech"
+   ],
+   "thumb": {
+    "file": "stream-text-to-speech-page.thumb.webp",
+    "width": 480,
+    "height": 400
+   }
+  },
+  {
+   "id": "stream-text-to-speech-sources",
+   "file": "stream-text-to-speech-sources.webp",
+   "alt": "Where messages come from: the switch for text to speech, then the chat command with its price in points, YouTube chat, Bits and tips, each with a switch and a minimum.",
+   "width": 1200,
+   "height": 1000,
+   "guides": [
+    "stream-text-to-speech"
+   ],
+   "thumb": {
+    "file": "stream-text-to-speech-sources.thumb.webp",
+    "width": 480,
+    "height": 400
    }
   },
   {
@@ -1023,6 +1293,36 @@
    }
   },
   {
+   "id": "twitch-analytics-audience",
+   "file": "twitch-analytics-audience.webp",
+   "alt": "Twitch analytics of an invented channel, Audience tab: live time, peak viewers, chat, follows, subs and bits of the last 30 days, records, and the viewer chart.",
+   "width": 1200,
+   "height": 860,
+   "guides": [
+    "twitch-analytics"
+   ],
+   "thumb": {
+    "file": "twitch-analytics-audience.thumb.webp",
+    "width": 480,
+    "height": 344
+   }
+  },
+  {
+   "id": "twitch-analytics-alerts",
+   "file": "twitch-analytics-alerts.webp",
+   "alt": "Alerts and tools tab: alerts posted in #stream-alerts, with hype trains, viewer records, goals, the watch list and the weekly summary ticked.",
+   "width": 1200,
+   "height": 760,
+   "guides": [
+    "twitch-analytics"
+   ],
+   "thumb": {
+    "file": "twitch-analytics-alerts.thumb.webp",
+    "width": 480,
+    "height": 304
+   }
+  },
+  {
    "id": "twitch-tools-auto-track",
    "file": "twitch-tools-auto-track.webp",
    "alt": "Auto-track mappings: one mapping that announces Regulars who go live on Twitch in #stream-alerts with the Live now role, and the form for adding another.",
@@ -1113,18 +1413,93 @@
    }
   },
   {
-   "id": "getting-started-servers",
-   "file": "getting-started-servers.webp",
-   "alt": "The dashboard server picker: Maple Hollow and three other servers, each card opening that server's settings.",
+   "id": "your-account-linked",
+   "file": "your-account-linked.webp",
+   "alt": "The Linked accounts page: Twitch, Steam and Spotify are linked and have an Unlink button, the others say how to link them.",
    "width": 1200,
-   "height": 760,
+   "height": 860,
+   "guides": [
+    "your-account"
+   ],
+   "thumb": {
+    "file": "your-account-linked.thumb.webp",
+    "width": 480,
+    "height": 344
+   }
+  },
+  {
+   "id": "your-account-notifications",
+   "file": "your-account-notifications.webp",
+   "alt": "What to send: mod alerts, something needs fixing, go-live posts and more, and a table that says from which servers they come.",
+   "width": 1200,
+   "height": 860,
+   "guides": [
+    "your-account"
+   ],
+   "thumb": {
+    "file": "your-account-notifications.thumb.webp",
+    "width": 480,
+    "height": 344
+   }
+  },
+  {
+   "id": "your-tools-discord",
+   "file": "your-tools-discord.webp",
+   "alt": "A private chat with CertiFried: first the note that reminders arrive here, then the reminder \"Water the plants\" at the time that was set, with a small line on how to stop it.",
+   "width": 1200,
+   "height": 482,
+   "guides": [
+    "your-tools"
+   ],
+   "thumb": {
+    "file": "your-tools-discord.thumb.webp",
+    "width": 480,
+    "height": 193
+   }
+  },
+  {
+   "id": "your-tools-words",
+   "file": "your-tools-words.webp",
+   "alt": "A private message from CertiFried: Hazel Marsh wrote \"movie night\" in a channel of Maple Hollow, with a button that opens the message and one that stops following the word.",
+   "width": 1200,
+   "height": 422,
+   "guides": [
+    "your-tools"
+   ],
+   "thumb": {
+    "file": "your-tools-words.thumb.webp",
+    "width": 480,
+    "height": 169
+   }
+  },
+  {
+   "id": "your-tools-page",
+   "file": "your-tools-page.webp",
+   "alt": "The Your tools page: a button to add CertiFried to your own account, then your time zone, the language of your translations and your reminders.",
+   "width": 1200,
+   "height": 1180,
+   "guides": [
+    "your-tools"
+   ],
+   "thumb": {
+    "file": "your-tools-page.thumb.webp",
+    "width": 480,
+    "height": 472
+   }
+  },
+  {
+   "id": "getting-started-home",
+   "file": "getting-started-home.webp",
+   "alt": "Home on the dashboard: Maple Hollow and three other servers on the left, a Twitch and a Kick channel and the Studio app on the right, and one thing that needs a look.",
+   "width": 1200,
+   "height": 860,
    "guides": [
     "getting-started"
    ],
    "thumb": {
-    "file": "getting-started-servers.thumb.webp",
+    "file": "getting-started-home.thumb.webp",
     "width": 480,
-    "height": 304
+    "height": 344
    }
   },
   {
@@ -1445,7 +1820,7 @@
   {
    "id": "stream-bot-overview",
    "file": "stream-bot-overview.webp",
-   "alt": "The Stream bot overview: a Twitch and a Kick channel linked with the Twitch one live, today's follows, subs, bits, raids and tips, and the live feed of recent events.",
+   "alt": "The Stream bot overview: a Twitch and a Kick channel linked with the Twitch one live, four of five automations on, 21 events today, and the form that changes the title and category of the stream.",
    "width": 1200,
    "height": 1000,
    "guides": [
@@ -1671,7 +2046,7 @@
   {
    "id": "watch-together-setup",
    "file": "watch-together-setup.webp",
-   "alt": "The Cinema page on the dashboard: Cinema on, How films play set to Watch Together (Discord Activity), and the Library the server watches from.",
+   "alt": "The Cinema page on the dashboard: Cinema switched on, who may start a film, the playback control role, and the Library the server watches from.",
    "width": 1200,
    "height": 1040,
    "guides": [

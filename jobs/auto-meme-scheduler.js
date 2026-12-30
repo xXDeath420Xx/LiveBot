@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import AutoMemeManager from '../core/auto-meme-manager.js';
 
@@ -55,7 +55,7 @@ export function startAutoMemeScheduler(client) {
     }
 
     logger.info('[AutoMemeScheduler] Completed auto-meme check');
-  });
+  }, { name: 'auto-memes' });
 
   logger.info('[AutoMemeScheduler] Scheduler started (runs every hour)');
 

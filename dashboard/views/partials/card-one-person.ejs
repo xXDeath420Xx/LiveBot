@@ -64,11 +64,11 @@
             <div class="opc-message"><%= sig.message %></div>
 
             <% if (sig.video && sig.video.embedUrl) { %>
-                <div class="sig-video" data-embed="<%= sig.video.embedUrl %>" onclick="playVideo(this)" title="Play video">
+                <div class="sig-video" data-embed="<%= sig.video.embedUrl %>" role="button" tabindex="0" aria-label="Play the video<%= sig.signer_username ? ' from ' + sig.signer_username : '' %>" onclick="playVideo(this)" onkeydown="playVideoKey(event, this)" title="Play video">
                     <% if (sig.video.thumbnailUrl || sig.gif_url) { %>
                     <img src="<%= sig.video.thumbnailUrl || sig.gif_url %>" alt="" loading="lazy">
                     <% } %>
-                    <span class="sig-video-play"><i class="fas fa-play"></i></span>
+                    <span class="sig-video-play" aria-hidden="true"><i class="fas fa-play"></i></span>
                 </div>
             <% } else if (sig.gif_url) { %>
                 <img src="<%= sig.gif_url %>" class="opc-gif" alt="" loading="lazy">
@@ -85,7 +85,7 @@
                 <% } %>
                 <div>
                     <div class="opc-signer-name"><%= sig.signer_username || 'Anonymous' %></div>
-                    <div class="opc-signer-date"><%= new Date(sig.created_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) %></div>
+                    <div class="opc-signer-date"><%- cfTime(sig.created_at, { day: true }) %></div>
                 </div>
             </div>
         <% } else { %>

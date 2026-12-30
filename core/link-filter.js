@@ -23,6 +23,7 @@ import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
 import { classifyMessage, extractLinks } from './link-policy.js';
 import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
+import { effectiveContent } from '../utils/message-effective-content.js';
 
 const cache = new Map(); // guildId -> { cfg, domains, at }
 const TTL = 60_000;
@@ -53,6 +54,18 @@ async function getConfig(guildId) {
   return entry;
 }
 
+/** "Remove rickrolls" (events/rickrollFilter.js): a switch of its own, with the link filter on or off. */
+export async function removesRickrolls(guildId) {
+  return !!Number((await getConfig(guildId)).cfg?.rickroll_enabled);
+}
+
+export async function setRickrolls(guildId, on) {
+  await pool.execute(
+    `INSERT INTO link_policy_config (guild_id, enabled, rickroll_enabled) VALUES (?, 0, ?)
+     ON DUPLICATE KEY UPDATE rickroll_enabled = VALUES(rickroll_enabled)`, [guildId, on ? 1 : 0]);
+  invalidate(guildId);
+}
+
 /** This guild's row plus its domain lists — uncached, for the dashboard and slash command. */
 export async function getStats(guildId) {
   try {
@@ -73,6 +86,13 @@ function optionsFor(entry) {
   };
 }
 
+/** Is this site already waiting for a decision here? It is asked about once, however often it is posted meanwhile. */
+async function isWaiting(guildId, domain) {
+  const [rows] = await pool.execute(
+    "SELECT id FROM link_policy_decisions WHERE guild_id = ? AND domain = ? AND decision = 'pending' LIMIT 1", [guildId, domain]);
+  return rows.length > 0;
+}
+
 /** Record the verdict first, post to Discord only if a channel exists. */
 async function record(message, hit, cfg, { deleted, verdict, links }) {
   const attachments = message.attachments?.size
@@ -85,14 +105,14 @@ async function record(message, hit, cfg, { deleted, verdict, links }) {
         all_links, verdict, deleted, decision)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [message.guild.id, message.author.id, message.channel.id, message.id,
-     (message.content || '').slice(0, 4000), attachments,
+     effectiveContent(message).slice(0, 4000), attachments,
      hit.host, hit.domain, hit.category,
      JSON.stringify(links.map(l => ({ h: l.host, c: l.category, v: l.verdict }))),
      verdict, deleted ? 1 : 0, deleted ? 'removed' : 'pending']);
   return res.insertId;
 }
 
-async function postCard(message, hit, cfg, { decisionId, deleted }) {
+export async function postCard(message, hit, cfg, { decisionId, deleted }) {
   const channelId = deleted
     ? (cfg.log_channel_id || cfg.review_channel_id)
     : (cfg.review_channel_id || cfg.log_channel_id);
@@ -102,7 +122,7 @@ async function postCard(message, hit, cfg, { decisionId, deleted }) {
   const embed = new EmbedBuilder()
     .setColor(themeColor(message.guild?.id, deleted ? 'danger' : 'warning'))
     .setTitle(deleted ? '🔗 Blocked link removed' : '🔗 Unrecognised domain — needs a decision')
-    .setDescription((message.content || '').slice(0, 1024) || '*(no text)*')
+    .setDescription(effectiveContent(message).slice(0, 1024) || '*(no text)*')
     .addFields(
       { name: 'Domain', value: `\`${hit.domain}\` (${hit.category})`, inline: true },
       { name: 'User', value: `<@${message.author.id}>`, inline: true },
@@ -124,7 +144,7 @@ async function postCard(message, hit, cfg, { decisionId, deleted }) {
   );
 
   const sent = await ch.send({ embeds: [embed], components: [row] }).catch(() => null);
-  if (sent) {
+  if (sent && decisionId) {
     await pool.execute(
       `UPDATE link_policy_decisions SET ${deleted ? 'log_message_id' : 'review_message_id'} = ? WHERE id = ?`,
       [sent.id, decisionId]).catch(() => {});
@@ -133,10 +153,13 @@ async function postCard(message, hit, cfg, { decisionId, deleted }) {
 }
 
 /**
+ * @param {{ before?: string|null }} [opts]  before: an edited message's text before the edit (null = a new message);
+ *        only sites the edit added are looked at; dry: look only, for a text whose author stays unnamed (core/own-words.js)
  * @returns {Promise<boolean>} true when the message was removed and the caller should stop.
  */
-export async function checkMessage(message) {
-  if (!message.guild || message.author?.bot || !message.member || !message.content) return false;
+export async function checkMessage(message, { before = null, dry = false } = {}) {
+  const text = effectiveContent(message);   // a forwarded message carries its text apart from its own
+  if (!message.guild || message.author?.bot || !message.member || !text) return false;
 
   const entry = await getConfig(message.guild.id);
   const cfg = entry.cfg;
@@ -157,16 +180,17 @@ export async function checkMessage(message) {
   }
 
   // Fast path: nothing that looks like a link.
-  const found = extractLinks(message.content);
+  const found = extractLinks(text);
   if (!found.length) return false;
 
   // Channels and categories on the message protections' ignore list (core/protection-exempt.js).
   if (await isIgnoredChannel(message.channel)) return false;
 
-  const result = classifyMessage(message.content, optionsFor(entry));
+  const result = classifyMessage(text, optionsFor(entry));
   // Invites are someone else's job; drop them before deciding so an invite can never be the
   // reason this filter acts.
-  const links = result.links.filter(l => !INVITE_HOSTS.has(l.domain) && !INVITE_HOSTS.has(l.host));
+  const had = new Set(extractLinks(before).map(l => l.host));
+  const links = result.links.filter(l => !INVITE_HOSTS.has(l.domain) && !INVITE_HOSTS.has(l.host) && !had.has(l.host));
   if (!links.length) return false;
 
   const rank = { allow: 0, review: 1, block: 2 };
@@ -177,7 +201,9 @@ export async function checkMessage(message) {
   // A cautious guild can downgrade outright blocks to a review instead.
   const wantsDelete = worst.verdict === 'block' && (cfg.blocked_action || 'delete') === 'delete';
 
+  if (dry) return wantsDelete;
   if (!wantsDelete) {
+    if (await isWaiting(message.guild.id, worst.domain).catch(() => false)) return false;   // message stays up
     const decisionId = await record(message, worst, cfg, { deleted: false, verdict: worst.verdict, links })
       .catch(err => { logger.error(`[LinkFilter] review NOT recorded for ${message.id}: ${err.message}`, { category: 'automod' }); return null; });
     if (decisionId) {
@@ -217,7 +243,7 @@ export async function checkMessage(message) {
   return true;
 }
 
-export default { checkMessage, invalidate, getStats };
+export default { checkMessage, invalidate, getStats, removesRickrolls, setRickrolls };
 
 // Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
 export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/link-filter.js#invalidate', args); return r; }

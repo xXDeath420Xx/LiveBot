@@ -10,7 +10,7 @@ import { listPrisms, prismCounts, boostFor, prismProgress } from '../../core/cat
 import { progressFor, checkAndAward } from '../../core/catbot/achievements.js';
 import { getPacks, openPack, resolvePackId } from '../../core/catbot/packs.js';
 import { catEmoji } from '../../core/catbot/emoji.js';
-import { CAT_TYPES, MIN_SPAWN_FLOOR, DEFAULT_SPAWN_MIN, DEFAULT_SPAWN_MAX } from '../../core/catbot/constants.js';
+import { CAT_TYPES, MIN_SPAWN_FLOOR, DEFAULT_SPAWN_MIN, DEFAULT_SPAWN_MAX, word } from '../../core/catbot/constants.js';
 import { getWallet, getRichest, getGameStats, getGameProfile } from '../../core/catbot/economy.js';
 import { PERKS, MAX_LEVEL, ACTIVE_SLOTS, getLoadout, buyPerk, setActive, refundPerk, perkCost } from '../../core/catbot/catnip.js';
 import { getBoard, getSeason, seasonReward, advance as advanceQuests, questLine, SEASON_XP_PER_LEVEL, MAX_SEASON_LEVEL } from '../../core/catbot/battlepass.js';
@@ -246,7 +246,7 @@ export default {
       const embed = new EmbedBuilder().setColor(COLOR)
         .setTitle(`${displayNameFor(target, interaction.guild)}'s cats`)
         .setDescription(lines.join('\n'))
-        .setFooter({ text: `${inv.total} cats · ${inv.distinct}/${CAT_TYPES.length} types · ${inv.value.toFixed(2)} value` });
+        .setFooter({ text: `${inv.total} ${word(inv.total, 'cat')} · ${inv.distinct}/${CAT_TYPES.length} types · ${inv.value.toFixed(2)} value` });
       return interaction.reply({ embeds: [embed] });
     }
 
@@ -267,7 +267,7 @@ export default {
       const medal = i => ['🥇', '🥈', '🥉'][i] || `\`${String(i + 1).padStart(2)}\``;
       const body = rows.map((r, i) => {
         const who = `<@${r.userId}>`;
-        if (kind === 'cats') return `${medal(i)} ${who} — **${r.cats}** cats`;
+        if (kind === 'cats') return `${medal(i)} ${who} — **${r.cats}** ${word(r.cats, 'cat')}`;
         if (kind === 'value') return `${medal(i)} ${who} — **${r.value.toFixed(2)}** value`;
         return `${medal(i)} ${who} — **${fmtMs(r.ms)}**`;
       }).join('\n');
@@ -321,7 +321,7 @@ export default {
       const counts = await prismCounts(guildId, interaction.user.id);
       const boost = boostFor(counts);
       const body = all.slice(0, 20).map(p =>
-        `🔮 **${p.name}** — by <@${p.creator_id}> · boosted ${p.catches_boosted} catches`).join('\n');
+        `🔮 **${p.name}** — by <@${p.creator_id}> · boosted ${p.catches_boosted} ${word(p.catches_boosted, 'catch', 'catches')}`).join('\n');
       return interaction.reply({
         embeds: [new EmbedBuilder().setColor(0xB57BE0)
           .setTitle(`🔮 Prisms of ${interaction.guild.name}`)
@@ -419,7 +419,7 @@ export default {
       if (Number(profile.cookies) || Number(profile.fish_caught)) {
         embed.addFields({
           name: 'Odds and ends',
-          value: `🍪 ${Number(profile.cookies).toLocaleString()} cookies · 🎣 ${profile.fish_caught} fish` +
+          value: `🍪 ${Number(profile.cookies).toLocaleString()} ${word(profile.cookies, 'cookie')} · 🎣 ${profile.fish_caught} fish` +
             (profile.best_fish ? ` (best: **${profile.best_fish}**)` : '') +
             (Number(profile.best_pig) ? ` · 🐷 best pot **${profile.best_pig}**` : ''),
         });

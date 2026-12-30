@@ -16,6 +16,8 @@ import { announceSocialPost } from './stream-bot/channel-basics/social-chat.js';
 const SEEN_KEEP = 60;
 // New uploads posted per check at most; anything beyond waits for the next check.
 const MAX_NEW_PER_CHECK = 3;
+// Older than this is not news: when a creator deletes videos, older ones move up into the list of ten and look new.
+const MAX_AGE_MS = 2 * 86_400_000;
 
 const UC_ID = /^UC[A-Za-z0-9_-]{22}$/;
 const REPAIR_PER_RUN = 5;
@@ -150,6 +152,44 @@ const parseSeen = raw => {
   try { const ids = JSON.parse(raw); return Array.isArray(ids) ? ids : null; } catch { return null; }
 };
 
+/** The message for one upload; also what the feeds page shows (core/post-previews/feeds.js). */
+export function uploadPost(feed, video, { channelName, isShort }) {
+  // Opt-in pings: ping_role_id is NULL by default (no ping, just embed). When set, ping that one
+  // role and nothing else, or @everyone when it is the literal 'everyone' (as subscriptions do in
+  // utils/announcer.js). allowed_mentions only ever lets through the ping that was chosen.
+  const pingRoleId = feed.ping_role_id || null;
+  const everyone = pingRoleId === 'everyone';
+  const mention = everyone ? '@everyone' : pingRoleId ? `<@&${pingRoleId}>` : null;
+  const typeWord = isShort ? 'Short' : 'video';
+  const embed = new EmbedBuilder()
+    .setColor(themeColor(feed.guild_id, 'danger'))
+    .setTitle(String(video.title).slice(0, 256))
+    .setURL(video.url)
+    .setAuthor({
+      name: `${channelName} just uploaded a new ${typeWord}!`,
+      iconURL: 'https://i.imgur.com/k2EXDBl.png'
+    })
+    .setImage(video.thumbnail);
+  if (video.description) embed.setDescription(video.description.length > 250 ? `${video.description.substring(0, 250)}...` : video.description);
+  if (video.published) embed.setTimestamp(new Date(video.published));
+
+  let content = mention
+    ? `${mention} a new ${typeWord} from **${channelName}** is out!`
+    : `A new ${typeWord} from **${channelName}** is out!`;
+  let allowedMentions = everyone ? { parse: ['everyone'] } : pingRoleId ? { parse: [], roles: [pingRoleId] } : { parse: [] };
+  // A custom message replaces the default line; the ping (if any) still goes in front.
+  if (feed.custom_message && String(feed.custom_message).trim()) {
+    const built = buildFeedContent({
+      template: feed.custom_message,
+      pingRoleId,
+      vars: { channel: channelName, title: video.title, type: typeWord, url: video.url },
+    });
+    content = built.content;
+    allowedMentions = built.allowedMentions || { parse: [] };
+  }
+  return { content, embeds: [embed], allowedMentions };
+}
+
 /**
  * Process a single YouTube feed
  */
@@ -175,7 +215,8 @@ async function processYouTubeFeed(feed, client, { path = 'poll', detectedAt = Da
 
     const known = new Set(seen);
     // uploads are newest-first; post the oldest new one first so the channel reads in order.
-    const fresh = uploads.filter(u => !known.has(u.id)).slice(0, MAX_NEW_PER_CHECK).reverse();
+    const tooOld = u => detectedAt - Date.parse(u.published) > MAX_AGE_MS; // false for one without a date
+    const fresh = uploads.filter(u => !known.has(u.id) && !tooOld(u)).slice(0, MAX_NEW_PER_CHECK).reverse();
     if (!fresh.length) {
       // Successful fetch but nothing new — still reset failure counter so
       // a temporary blip doesn't trip the circuit breaker.
@@ -204,13 +245,6 @@ async function processYouTubeFeed(feed, client, { path = 'poll', detectedAt = Da
     }
     channelName ||= 'This channel';
 
-    // Opt-in pings: ping_role_id is NULL by default (no ping, just embed). When set, ping that one
-    // role and nothing else, or @everyone when it is the literal 'everyone' (as subscriptions do in
-    // utils/announcer.js). allowed_mentions only ever lets through the ping that was chosen.
-    const pingRoleId = feed.ping_role_id || null;
-    const everyone = pingRoleId === 'everyone';
-    const mention = everyone ? '@everyone' : pingRoleId ? `<@&${pingRoleId}>` : null;
-
     // Type toggles (include_videos / include_shorts / include_live; a missing column counts as on).
     // Uploads are only classified when a toggle is off, so a feed with all three on makes no extra
     // requests and posts exactly as before. Skipped uploads are still remembered as seen below.
@@ -236,40 +270,9 @@ async function processYouTubeFeed(feed, client, { path = 'poll', detectedAt = Da
         const allowed = isShort ? wantShorts : kind?.live ? wantLive : wantVideos;
         if (!allowed) { skipped.push(video.id); await markSkipped(claim.ref, 'type filter'); continue; }
       }
-      const typeWord = isShort ? 'Short' : 'video';
-      const embed = new EmbedBuilder()
-        .setColor(themeColor(guild?.id, 'danger'))
-        .setTitle(String(video.title).slice(0, 256))
-        .setURL(video.url)
-        .setAuthor({
-          name: `${channelName} just uploaded a new ${typeWord}!`,
-          iconURL: 'https://i.imgur.com/k2EXDBl.png'
-        })
-        .setImage(video.thumbnail);
-      if (video.description) embed.setDescription(video.description.length > 250 ? `${video.description.substring(0, 250)}...` : video.description);
-      if (video.published) embed.setTimestamp(new Date(video.published));
-
-      let content = mention
-        ? `${mention} a new ${typeWord} from **${channelName}** is out!`
-        : `A new ${typeWord} from **${channelName}** is out!`;
-      let allowedMentions = everyone ? { parse: ['everyone'] } : pingRoleId ? { parse: [], roles: [pingRoleId] } : { parse: [] };
-      // A custom message replaces the default line; the ping (if any) still goes in front.
-      if (feed.custom_message && String(feed.custom_message).trim()) {
-        const built = buildFeedContent({
-          template: feed.custom_message,
-          pingRoleId,
-          vars: { channel: channelName, title: video.title, type: typeWord, url: video.url },
-        });
-        content = built.content;
-        allowedMentions = built.allowedMentions || { parse: [] };
-      }
       let msg;
       try {
-        msg = await channel.send({
-          content,
-          embeds: [embed],
-          allowedMentions,
-        });
+        msg = await channel.send(uploadPost(feed, video, { channelName, isShort }));
       } catch (sendErr) {
         await releaseClaim(claim.ref);
         failed.add(video.id);

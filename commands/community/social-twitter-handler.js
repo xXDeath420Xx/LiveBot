@@ -1,6 +1,6 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { validateUser, getUserTweets, getUserProfile } from '../../utils/platforms/twitter-api.js';
-import { addTwitterFeed, removeTwitterFeed, getTwitterFeeds, updateTwitterFeed } from '../../core/twitter-feed.js';
+import { getUserTweets, getUserProfile } from '../../utils/platforms/twitter-api.js';
+import { addTwitterFeed, removeTwitterFeed, getTwitterFeeds, updateTwitterFeed, xNameFrom, lookUpXAccount, X_NAME_HELP, xNotFoundNote } from '../../core/twitter-feed.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 
@@ -14,7 +14,8 @@ function formatNumber(num) {
 export async function handleTwitterAdd(interaction) {
     await interaction.deferReply();
 
-    const username = interaction.options.getString('username').replace(/^@/, '').toLowerCase();
+    const username = xNameFrom(interaction.options.getString('username'))?.toLowerCase();
+    if (!username) return interaction.editReply({ content: X_NAME_HELP });
     const channel = interaction.options.getChannel('channel');
     const filterRetweets = interaction.options.getBoolean('filter_retweets') ?? true;
     const filterReplies = interaction.options.getBoolean('filter_replies') ?? true;
@@ -22,14 +23,7 @@ export async function handleTwitterAdd(interaction) {
     const customMessage = interaction.options.getString('custom_message');
 
     try {
-        const validation = await validateUser(username);
-        if (!validation.valid) {
-            return interaction.editReply({
-                content: `Could not find Twitter user **@${username}**. Make sure the username is correct.`,
-                ephemeral: true
-            });
-        }
-
+        const { found } = await lookUpXAccount(username);
         await addTwitterFeed(interaction.guildId, channel.id, username, {
             filterRetweets, filterReplies, mediaOnly, includeImages: true, customMessage
         });
@@ -37,7 +31,7 @@ export async function handleTwitterAdd(interaction) {
         const embed = new EmbedBuilder()
             .setColor('#1DA1F2')
             .setTitle('Twitter Feed Added')
-            .setDescription(`Now tracking **@${username}**`)
+            .setDescription(`Now tracking **@${username}**${found ? '' : `\n${xNotFoundNote(username)}`}`)
             .addFields(
                 { name: 'Channel', value: `<#${channel.id}>`, inline: true },
                 { name: 'Filter Retweets', value: filterRetweets ? 'Yes' : 'No', inline: true },
@@ -56,7 +50,7 @@ export async function handleTwitterAdd(interaction) {
         logger.error('[Twitter] Add error:', error);
         if (error.message.includes('Already tracking')) {
             return interaction.editReply({
-                content: `Already tracking **@${username}** in this server. Use \`/social twitter edit\` to change settings.`
+                content: `Already tracking **@${username}** in this server. Use \`/socials twitter edit\` to change settings.`
             });
         }
         await interaction.editReply({ content: `Failed to add Twitter feed: ${error.message}` });
@@ -94,7 +88,7 @@ export async function handleTwitterList(interaction) {
         const feeds = await getTwitterFeeds(interaction.guildId);
         if (feeds.length === 0) {
             return interaction.editReply({
-                content: 'No Twitter feeds configured for this server. Use `/social twitter add` to start tracking users.'
+                content: 'No Twitter feeds configured for this server. Use `/socials twitter add` to start tracking users.'
             });
         }
 
@@ -230,10 +224,8 @@ export async function handleTwitterLookup(interaction) {
     const username = interaction.options.getString('username').replace(/^@/, '').toLowerCase();
 
     try {
-        const validation = await validateUser(username);
-        if (!validation.valid) {
-            return interaction.editReply({ content: `Could not find Twitter user **@${username}**.` });
-        }
+        const { found } = await lookUpXAccount(username);
+        if (!found) return interaction.editReply({ content: `X did not answer for **@${username}**. Check the spelling, or try again in a minute.` });
 
         const profile = await getUserProfile(username);
         const tweets = await getUserTweets(username, 5);
@@ -268,7 +260,7 @@ export async function handleTwitterLookup(interaction) {
 
         const feeds = await getTwitterFeeds(interaction.guildId);
         const isTracked = feeds.some(f => f.twitter_username.toLowerCase() === username);
-        embed.setFooter({ text: isTracked ? 'This user is being tracked in this server' : 'Use /social twitter add to track this user' });
+        embed.setFooter({ text: isTracked ? 'This user is being tracked in this server' : 'Use /socials twitter add to track this user' });
         embed.setTimestamp();
 
         const row = new ActionRowBuilder().addComponents(

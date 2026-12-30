@@ -21,6 +21,7 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { saveOnStop } from './shutdown.js';
 
 const FLUSH_MS = 60_000;
 const MAX_PENDING = 50_000;     // early flush past this many members
@@ -111,6 +112,7 @@ export async function flushActivity() {
 
 export function startActivityFlush() {
     if (timer) return;
+    saveOnStop('last activity', flushActivity);
     timer = setInterval(() => { flushActivity().catch(() => {}); }, FLUSH_MS);
     timer.unref?.();
 }

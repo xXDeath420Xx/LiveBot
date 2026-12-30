@@ -1,12 +1,11 @@
 <%#
-  Server switcher: the current server's icon and name at the top of the manage sidebar (Cards and
-  Compact) or in the server header (Classic). Opens a list of every server this user manages
+  Server switcher of the old layout: the current server's icon and name at the top of the manage sidebar. Opens a list of
+  every server this user manages
   (GET /api/me/servers, the same list /dashboard shows) with a filter box; choosing one opens the
-  same page (?page=) on that server. Self-contained (markup, style, script) so both manage
-  templates include it. Locals: guild, guildIconUrl, variant ('sidebar' | 'header').
+  same page (?page=) on that server. Self-contained (markup, style, script).
+  Locals: guild, guildIconUrl.
 %>
-<% const _swVariant = (typeof variant !== 'undefined' && variant) || 'sidebar'; %>
-<div class="cf-switcher cf-switcher--<%= _swVariant %>" id="cfSwitcher" data-guild="<%= guild.id %>">
+<div class="cf-switcher cf-switcher--sidebar" id="cfSwitcher" data-guild="<%= guild.id %>">
     <button type="button" class="cf-switcher-btn" id="cfSwitcherBtn" aria-haspopup="true" aria-expanded="false" aria-controls="cfSwitcherPanel">
         <img src="<%= guildIconUrl %>" class="cf-switcher-icon" alt="" width="32" height="32">
         <span class="cf-switcher-text">
@@ -49,7 +48,6 @@
         box-shadow: var(--cf-shadow-pop, 0 8px 24px rgba(0,0,0,.4));
     }
     .cf-switcher-panel[hidden] { display: none; }
-    .cf-switcher--header .cf-switcher-panel { left: auto; right: 0; }
     /* In the sidebar the list fits the column: wider would scroll the sidebar sideways. */
     .cf-switcher--sidebar .cf-switcher-panel { width: 100%; }
     .cf-switcher-search { position: relative; margin-bottom: 6px; }

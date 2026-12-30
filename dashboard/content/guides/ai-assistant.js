@@ -4,6 +4,8 @@
 // memory, persona), events/messageCreate.js (mention handlers first, then the assistant), commands/tools/ai.js (/manage ai),
 // core/command-mounts.js (ai under manage), commands/fun/imagine.js (FLUX.1 Schnell, SDXL, config), commands/tools/tools.js and
 // tools-tts-handler.js (/tools tts speak, play), commands/voice/voice-tools-handler.js (reader, transcribe, privacy, disconnect),
+// core/voice-transcript.js and dashboard/routes/api/features/voice-transcripts.js (transcripts: open, download, post, delete),
+// core/voice-summary.js (the summary: our own model on the owner's PC, up to a day later, where it is posted),
 // core/voice-reader-manager.js (quiet while music plays), docs/command-split-2026-11-18.md (/manage is slash; /tools, /voice, /imagine are text).
 export default {
     slug: 'ai-assistant',
@@ -15,7 +17,7 @@ export default {
         caption: 'A member mentions the bot with a question and the AI assistant replies.',
     },
     before: [
-        'You need **Manage Server**. **AI assistant** and **AI image generation** are on the dashboard under **Custom commands & AI**; **Text to speech**, **Voice chat reader** and **Voice transcription** are under **Music & voice**.',
+        'You need **Manage Server**. **AI assistant** and **AI image generation** are on the dashboard under **Automation**; **Text to speech**, **Voice chat reader** and **Voice transcription** are under **Voice and music**.',
     ],
     steps: [
         {
@@ -49,7 +51,7 @@ export default {
             text: [
                 '`/tools tts speak` (typed as a message) turns text into speech: it attaches an audio file, or plays it in your voice channel with `play:true`. On **Text to speech**, set the **Default voice** (Ryan, a Piper voice, if you leave it blank; Kokoro voices sound more natural and take a moment longer), **Maximum characters**, **Wait between messages (seconds)**, and the channels and roles that may use it.',
                 'The **Voice chat reader** reads messages aloud as they are posted. Turn on **Voice chat reader**; with no **Channels to read**, each voice channel\'s own chat is read into that voice channel. **Follow the author** speaks in the room the author is in, and **Author must be in that voice channel** stops people outside a room from talking into it. It says links as "a link", stops long messages at the end of a sentence (600 characters unless you change it), and stays quiet while music is playing.',
-                'Members pick the voice their messages are read in with `/voice reader my-voice` and how their name is said with `/voice reader my-name`. `/voice reader skip` stops the message being read.',
+                'Members choose the name the bot says for them with `/setnick`, for example `/setnick name:Otto`, or on their Your tools page, and the voice their messages are read in with `/voice reader my-voice`. `/voice reader skip` stops the message being read.',
             ],
             command: '/voice reader enable text_channel:#general',
         },
@@ -57,14 +59,16 @@ export default {
             title: 'Caption a voice channel',
             text: [
                 'Staff start a session with `/voice transcribe start` in the voice channel and end it with `/voice transcribe stop`. Everyone in the channel is told. Members with **Manage Server** can always start one; **Role that may start sessions** lets another role do it.',
-                'On **Voice transcription**, choose the **Live caption channel** and the **Caption style**: as the speaker (their name and avatar, which needs Manage Webhooks) or compact lines from the bot. **Post the transcript when a session ends** posts the whole text. **Speech model** is **Fast** (captions in about a second) or **Accurate** (better with names, a few seconds behind). Transcripts are kept for 30 days unless you change **Keep transcripts for (days)**.',
-                'Speech is turned into text on CertiFried\'s own server. The audio is never recorded or stored, only the text.',
+                'On **Voice transcription**, choose the **Live caption channel** and the **Caption style**: as the speaker (their name and avatar, which needs Manage Webhooks) or compact lines from the bot. **Post the transcript when a session ends** posts the whole text. **Speech model** is **Fast** (captions in about a second) or **Accurate** (better with names, a few seconds behind). Transcripts are kept for 30 days unless you change **Keep transcripts for (days)**. Once a **Transcript channel** is chosen, transcripts go there and nowhere else. When the bot restarts during a session, it posts the transcript so far and starts captions again if they were running and people are still in the channel.',
+                '**Write a short summary** is off until you turn it on. After the call CertiFried\'s own language model writes at most five lines and what was agreed; nothing goes to an outside service. The bot posts it as an answer to the transcript, minutes or sometimes hours later, and not at all when the computer with the model is busy for a day. When transcripts are not posted, the summary is on the page only. A machine wrote it from an automatic transcript, so it may be wrong, and it says so. People in the channel are told when the captions start.',
+                'Under **Transcripts** on the same page, staff can open, download and delete every transcript that is still kept, and post one the bot could not post by itself. You see those of the voice channels you can enter in Discord. Deleting takes away the text, the summary and what the bot posted of them (the live captions in the chat stay), and **Recent changes** says who did it.',
+                'Speech is turned into text on CertiFried\'s own server. The audio is never recorded or stored, only the text. If your server also translates captions, their text goes to Google Translate; the [Translation](/docs/guides/translation) guide has the details.',
             ],
             command: '/voice transcribe start',
         },
     ],
     notes: [
-        'Any member can keep themselves out of transcription and the chat reader in every server with `/voice privacy opt-out`, and come back with `/voice privacy opt-in`.',
+        'Any member can keep themselves out of transcription and the chat reader in every server with `/voice privacy opt-out`, and come back with `/voice privacy opt-in`. What was written down of them before is left out of every transcript from then on, and the summaries of calls they spoke in are removed, except what is already posted in Discord.',
         '`/voice disconnect` makes the bot leave voice, which stops the reader and any transcription.',
         'Members who opted out of message logging are never kept in the assistant\'s memory. Turning memory off with `/manage ai memory` also deletes the stored conversations, and `/manage ai disable` deletes them too.',
         'A server that never saved the Text to speech page has it on, with no length limit and no wait.',

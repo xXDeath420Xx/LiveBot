@@ -7,7 +7,6 @@ export default async function ({ discord, ctx, demo }) {
     const B = () => ctx.av('x').slice(0, -'/__demo/x.png'.length);
     discord('translation-discord', () => ({
         channel: 'general',
-        emojiFont: true, // the flags need a colour emoji font
         ctx: {
             channels: channels.map((c) => ({ id: c.id, name: c.name })),
             roles: roles.map((r) => ({ id: r.id, name: r.name, color: r.hexColor })),

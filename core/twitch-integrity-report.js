@@ -8,6 +8,7 @@ import axios from 'axios';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import ejs from 'ejs';
+import { siteTitle } from './names.js';
 import { getBrowser, closeBrowser } from '../utils/browserManager.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -849,7 +850,7 @@ const INTEGRITY_VIEW = path.join(path.dirname(fileURLToPath(import.meta.url)), '
 /** Render a built report to { pdf, png, baseName }. One browser serves both renders. */
 export async function renderIntegrityFiles(report, { login, guildId, tz = 'UTC' }) {
     const html = await ejs.renderFile(INTEGRITY_VIEW, {
-        report, guildId, login, tz, base: `/manage/${guildId}/twitch-analytics/integrity`, printMode: true });
+        siteTitle, report, guildId, login, tz, base: `/manage/${guildId}/twitch-analytics/integrity`, printMode: true });
     const browser = await getBrowser();
     if (!browser) throw new Error('report renderer unavailable');
     try {

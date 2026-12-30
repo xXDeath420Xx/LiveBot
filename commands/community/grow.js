@@ -102,7 +102,7 @@ export default {
                 .addSubcommand(sub => sub.setName('search').setDescription('Search for a strain')
                     .addStringOption(opt => opt.setName('query').setDescription('Strain name to search').setRequired(true)))
                 .addSubcommand(sub => sub.setName('info').setDescription('Get detailed strain info')
-                    .addIntegerOption(opt => opt.setName('id').setDescription('Strain ID').setRequired(true)))
+                    .addStringOption(opt => opt.setName('strain').setDescription('Its name, or the ID of a strain added in this server').setRequired(true)))
                 .addSubcommand(sub => sub.setName('random').setDescription('Get a random strain suggestion'))
                 .addSubcommand(sub => sub.setName('top').setDescription('View recently added strains')))
         // ===== SEEDBANK SUBCOMMAND GROUP =====

@@ -576,3 +576,18 @@ test('cardFitsStage: same card level, Lv.7 for an Ultimate, anything for stages 
     assert.ok(cardFitsStage(5, 'Armor'));
     assert.ok(cardFitsStage(null, 'Child'));
 });
+
+test('feeding several hearts: the hungriest first, nobody past full, never more meat than there is', async () => {
+    const { feedPlan, HEARTS_MAX } = await import('../core/digimon-logic.js');
+    const p = (id, hunger) => ({ id, hunger });
+    const eats = (partners, meat) => Object.fromEntries(feedPlan(partners, meat).map((x) => [x.partner.id, x.meat]));
+    assert.deepEqual(eats([p('a', 0)], 99), { a: HEARTS_MAX });
+    assert.deepEqual(eats([p('a', HEARTS_MAX - 1)], 1), { a: 1 });
+    assert.deepEqual(eats([p('a', HEARTS_MAX)], 5), {});
+    assert.deepEqual(eats([p('a', 1)], 0), {});
+    assert.deepEqual(eats([p('a', 1)], undefined), {});
+    assert.deepEqual(eats([p('a', 2), p('b', 0), p('c', HEARTS_MAX)], 2), { b: 2 });
+    assert.deepEqual(eats([p('a', 2), p('b', 0)], 3), { a: 1, b: 2 }, 'a tie goes to the first on the team');
+    const all = feedPlan([p('a', 1), p('b', 0), p('c', 3)], 1000);
+    assert.ok(all.every((x) => x.partner.hunger + x.meat === HEARTS_MAX));
+});

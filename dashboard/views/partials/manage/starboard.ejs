@@ -50,7 +50,7 @@ const sbHref = (b) => `/manage/${guild.id}?page=starboard&board=${b}`;
         <div>
             <div class="page-section-title">
                 <i class="fas fa-star"></i>
-                <span>Starboard</span>
+                <h1><%= locals.pageTitle || 'Starboard' %></h1>
             </div>
             <div class="page-section-subtitle">A highlights channel for the messages members react to most. Up to <%= sbMax %> boards.</div>
         </div>
@@ -98,7 +98,7 @@ const sbHref = (b) => `/manage/${guild.id}?page=starboard&board=${b}`;
                                 <div class="sb-actions">
                                     <% if (b.id) { %>
                                     <a class="btn btn-sm btn-secondary" href="<%= sbHref(b.id) %>">Edit</a>
-                                    <form action="/manage/<%= guild.id %>/starboard/delete" method="POST" onsubmit="return confirm('Delete this starboard? Posts it already made stay in the channel.')">
+                                    <form action="/manage/<%= guild.id %>/starboard/delete" method="POST" data-ask="Delete this starboard?" data-ask-go="Delete it" data-ask-text="Posts it already made stay in the channel.">
                                         <input type="hidden" name="board_id" value="<%= b.id %>">
                                         <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                                     </form>
@@ -116,7 +116,7 @@ const sbHref = (b) => `/manage/${guild.id}?page=starboard&board=${b}`;
         </div>
     </section>
 
-    <form action="/manage/<%= guild.id %>/starboard/config" method="POST" id="sb-form">
+    <form action="/manage/<%= guild.id %>/starboard/config" method="POST" id="sb-form" data-own-save>
         <input type="hidden" name="board_id" value="<%= sbIsNew ? '' : (sb.id || '') %>">
         <div id="sb-form-error" class="cf-notice is-bad" role="alert" hidden></div>
         <section class="cf-section" aria-labelledby="sb-settings-title">
@@ -424,6 +424,7 @@ const sbHref = (b) => `/manage/${guild.id}?page=starboard&board=${b}`;
             errorBox.textContent = err.message;
             errorBox.hidden = false;
             errorBox.scrollIntoView({ block: 'nearest' });
+            form.dispatchEvent(new CustomEvent('cf:result', { bubbles: true, detail: { ok: false } }));   // still unsaved (js/cf-unsaved.js)
         }
         btn.disabled = false;
     });

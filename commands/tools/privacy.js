@@ -11,18 +11,22 @@
  */
 
 import {
-    SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder,
+    SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder, escapeMarkdown,
 } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { CHOICES_URL } from '../../core/go-live-pings.js';
 import {
     getStatus, buildExport, setOptOut, secondsSinceLast, KEPT_CATEGORIES, OPT_TARGETS,
     EXPORT_COOLDOWN_SECONDS, DELETE_COOLDOWN_SECONDS,
 } from '../../core/privacy-manager.js';
 
+// The lists core/privacy-settings.js leaderboardOptOutClause is used in (tests/leaderboard-opt-out.test.js).
+const BOARDS = 'level, coin, activity, achievement, loyalty and emoji leaderboards';
+
 const WHAT_CHOICES = [
     { name: 'Message logging — the bot keeps no copies of your messages', value: 'message-logging' },
-    { name: 'Leaderboards — hide me from level, economy and emoji leaderboards', value: 'leaderboards' },
+    { name: `Leaderboards — hide me from ${BOARDS}`, value: 'leaderboards' },
     { name: 'Both', value: 'all' },
 ];
 
@@ -72,7 +76,7 @@ export default {
 
 async function handleStatus(interaction) {
     await interaction.deferReply({ ephemeral: true });
-    const { settings, lastExport, lastDelete } = await getStatus(interaction.user.id);
+    const { settings, lastExport, lastDelete, goLive } = await getStatus(interaction.user.id);
     const msgOff = !!settings.opt_out_message_logging;
     const lbOff = !!settings.opt_out_leaderboards;
 
@@ -90,9 +94,10 @@ async function handleStatus(interaction) {
             {
                 name: `Leaderboards: ${lbOff ? '🚫 hidden' : '✅ shown'}`,
                 value: lbOff
-                    ? 'You are left out of public level, economy and emoji leaderboards. Your progress is still counted.'
-                    : 'You appear on level, economy and emoji leaderboards in servers that use them.',
+                    ? `You are left out of ${BOARDS} and of the weekly recap. Your progress is still counted. Scoreboards of games still show you.`
+                    : `You appear on ${BOARDS} in servers that use them.`,
             },
+            ...(goLive?.length ? [{ name: 'Streamers you are told about', value: goLiveText(goLive) }] : []),
             { name: 'Last export', value: lastExport === null ? 'Never' : relative(lastExport), inline: true },
             { name: 'Last deletion', value: lastDelete === null ? 'Never' : relative(lastDelete), inline: true },
             {
@@ -102,6 +107,21 @@ async function handleStatus(interaction) {
         )
         .setFooter({ text: `Full policy: ${POLICY_URL}` });
     return interaction.editReply({ embeds: [embed] });
+}
+
+/** The streamers they chose with "Tell me next time", as many as fit in a field. */
+export function goLiveText(choices) {
+    const end = `Take one back with the button under the go-live post, or on ${CHOICES_URL}`;
+    const lines = [];
+    let left = 1024 - end.length - 20;
+    for (const c of choices) {
+        const line = `${escapeMarkdown(String(c.name))} (${c.platform}) in ${escapeMarkdown(String(c.guildName))}`;
+        if (line.length + 1 > left) break;
+        lines.push(line);
+        left -= line.length + 1;
+    }
+    if (lines.length < choices.length) lines.push(`and ${choices.length - lines.length} more`);
+    return [...lines, end].join('\n');
 }
 
 async function handleExport(interaction) {
@@ -115,7 +135,9 @@ async function handleExport(interaction) {
         });
     }
 
-    await interaction.editReply({ content: '⏳ Gathering your data… this can take a minute.' });
+    // null: typed as a message with closed DMs (core/message-context-adapter.js). There is nowhere private to send the
+    // file, so stop here and keep today's export for the next try.
+    if ((await interaction.editReply({ content: '⏳ Gathering your data… this can take a minute.' })) === null) return;
     const { buffer, summary } = await buildExport(userId);
     const file = new AttachmentBuilder(buffer, { name: `certifried-data-${userId}.json` });
     const note = [
@@ -157,7 +179,8 @@ async function handleDelete(interaction) {
             '• levels/XP, economy balances and history, achievements, game progress and inventories',
             '• your birthday, timezone, AI-assistant memory, mood/productivity entries and other preferences',
             '• links to Steam, Spotify, Last.fm, Twitch and similar accounts',
-            '• your Greenhouse Tycoon save, including the Twitch and Kick sign-ins linked to it, and anything left from the old CertiFried Tycoon game',
+            '• what the closed sprite tracker kept of you, if you linked it to Discord',
+            '• your Greenhouse Tycoon save, including the Twitch and Kick sign-ins linked to it',
             '• Twitch analytics and Tokes chat bot records about the Twitch and Kick accounts you linked',
             'Songs you requested stay in music history without your name.',
             '',
@@ -196,7 +219,7 @@ async function handleOpt(interaction, optOut) {
         lines.push('Copies of messages that were already deleted and logged by a server are moderation records and expire with that server\'s log retention.');
     }
     if (optOut && targets.includes('leaderboards')) {
-        lines.push('You are hidden from public level, economy and emoji leaderboards. Your progress still counts.');
+        lines.push(`You are hidden from ${BOARDS} and from the weekly recap. Your progress still counts.`);
     }
     if (!optOut && targets.includes('message-logging')) {
         lines.push('Servers\' delete/edit logs can show your recent messages again (kept at most 90 days).');

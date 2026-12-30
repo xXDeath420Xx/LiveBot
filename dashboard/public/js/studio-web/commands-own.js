@@ -10,9 +10,9 @@ document.addEventListener('DOMContentLoaded', function () {
     var data = null; var cur = null;
     var REPLY = { reply: 'as a reply', mention: 'with @mention', whisper: 'in a whisper' };
 
-    function optsText(o) {
-        if (!o) return '';
-        var p = [];
+    function optsText(c) {
+        var o = c.options || {};
+        var p = c.broadcasterOnly ? ['only you'] : c.modOnly ? ['moderators and you'] : [];
         if (o.reply && o.reply !== 'plain') p.push(REPLY[o.reply]);
         if (o.when === 'live') p.push('live only'); else if (o.when === 'offline') p.push('offline only');
         if (o.expiresAt) p.push((o.onExpiry === 'delete' ? 'deleted ' : 'off ') + o.expiresAt.slice(0, 10));
@@ -21,7 +21,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     function channel() { return (data && data.channels || []).find(function (c) { return String(c.id) === $('swo-channel').value; }) || null; }
     function fill(c) {
-        $('swo-name').value = c ? c.name : ''; $('swo-response').value = c ? c.response : ''; $('swo-cooldown').value = c ? c.cooldown : 5; $('swo-mod').checked = !!(c && c.modOnly);
+        $('swo-name').value = c ? c.name : ''; $('swo-response').value = c ? c.response : ''; $('swo-cooldown').value = c ? c.cooldown : 5; $('swo-who').value = c && c.broadcasterOnly ? 'me' : c && c.modOnly ? 'mods' : 'everyone';
         var o = c ? c.options : {};
         $('swo-reply').value = o.reply || 'plain'; $('swo-when').value = o.when || 'any'; $('swo-expires').value = o.expiresAt ? o.expiresAt.slice(0, 10) : '';
         $('swo-on-expiry').value = o.onExpiry || 'off'; $('swo-crowd').value = o.crowd ? o.crowd.count : 0; $('swo-crowd-s').value = o.crowd ? o.crowd.seconds : 60;
@@ -29,15 +29,18 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     function draw() {
         var ch = channel(); var body = $('swo-rows'); body.textContent = ''; $('swo-state').textContent = '';
-        if (!ch) { SW.state($('swo-state'), 'No Twitch or Kick channel with the chat bot yet.', 'Link a channel on Connections first.'); return; }
+        var off = ch ? ch.commands.filter(function (c) { return c.importedFrom && !c.enabled; }).length : 0;
+        $('swo-imported').hidden = !off;
+        $('swo-imported-n').textContent = off === 1 ? '1 imported command is still off. Switch it on below, or together with everything else you imported with the ' : off + ' imported commands are still off. Switch them on below, or all at once with the ';
+        if (!ch) { SW.noBot($('swo-state'), data.kickWaiting); return; }
         $('swo-chat-edit').value = ch.chatEdit;
-        if (!ch.commandsOn) SW.status('swo-status', 'Chat commands are switched off on ' + ch.name + ': switch them on above (Add the starter set) or on the channel page.', 'bad');
+        if (!ch.commandsOn) SW.status('swo-status', 'Chat commands are switched off on ' + ch.name + '. Switch on "Answer chat commands" above for that channel.', 'bad');
         if (!ch.commands.length) SW.state($('swo-state'), 'No commands of your own yet.', 'Write one below, or type !addcmd in chat once chat editing is on.');
         ch.commands.forEach(function (c) {
             var tr = el('tr');
             tr.appendChild(el('td', null, '!' + c.name));
             tr.appendChild(el('td', 'swe-change', c.response));
-            tr.appendChild(el('td', null, optsText(c.options)));
+            tr.appendChild(el('td', null, optsText(c)));
             var on = el('td'); var sw = el('input', 'cf-switch'); sw.type = 'checkbox'; sw.setAttribute('role', 'switch'); sw.checked = c.enabled; sw.setAttribute('aria-label', 'On: !' + c.name);
             sw.addEventListener('change', function () { save(c.name, { enabled: sw.checked }, 'PUT'); }); on.appendChild(sw); tr.appendChild(on);
             var act = el('td', 'sw-inline-tools');
@@ -54,7 +57,8 @@ document.addEventListener('DOMContentLoaded', function () {
             data = r.data;
             var sel = $('swo-channel'); sel.textContent = '';
             data.channels.forEach(function (c) { var o = el('option', null, (c.platform === 'kick' ? 'Kick: ' : 'Twitch: ') + c.name); o.value = String(c.id); sel.appendChild(o); });
-            if (keep) sel.value = keep;
+            var asked = data.channels.find(function (c) { return c.platform + ':' + c.channelId === new URLSearchParams(location.search).get('channel'); });
+            if (keep || asked) sel.value = keep || String(asked.id);
             var v = $('swo-vars'); v.textContent = '';
             data.variables.forEach(function (x) { v.appendChild(el('dt', x.isNew ? 'swh-new' : null, x.token)); v.appendChild(el('dd', null, x.description)); });
             draw();
@@ -68,14 +72,14 @@ document.addEventListener('DOMContentLoaded', function () {
     function save(name, body, method) {
         var ch = channel(); if (!ch) return;
         var url = '/stream/bot/api/commands/' + ch.id + (method === 'PUT' ? '/' + encodeURIComponent(name) : '');
-        SW.call(method, url, body).then(function (r) { SW.status('swo-status', r.ok ? 'Saved.' : SW.errorOf(r, 'Not saved.'), r.ok ? 'ok' : 'bad'); if (r.ok) load(); });
+        SW.call(method, url, body).then(function (r) { SW.status('swo-status', r.ok ? ['Saved.'].concat(r.data.also || []).join(' ') : SW.errorOf(r, 'Not saved.'), r.ok ? 'ok' : 'bad'); if (r.ok) load(); });
     }
     $('swo-form').addEventListener('submit', function (e) {
         e.preventDefault();
         var name = $('swo-name').value.trim().replace(/^!+/, '').toLowerCase();
         var ch = channel();
         var exists = ch && ch.commands.some(function (c) { return c.name === name; });
-        var body = { response: $('swo-response').value, cooldown: Number($('swo-cooldown').value), modOnly: $('swo-mod').checked, options: optionsFromForm() };
+        var body = { response: $('swo-response').value, cooldown: Number($('swo-cooldown').value), modOnly: $('swo-who').value === 'mods', broadcasterOnly: $('swo-who').value === 'me', options: optionsFromForm() };
         if (exists) save(name, body, 'PUT'); else { body.name = name; save(name, body, 'POST'); }
     });
     $('swo-form').addEventListener('reset', function () { setTimeout(function () { fill(null); }, 0); });

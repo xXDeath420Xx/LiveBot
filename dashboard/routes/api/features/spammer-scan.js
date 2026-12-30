@@ -18,6 +18,7 @@ import { PermissionFlagsBits } from 'discord.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { getConfig } from '../../../../core/join-gate.js';
+import { resolvePeople } from '../../../../core/user-resolve.js';
 import { scanGuild, applyScan, allowlist, addAllow, removeAllow } from '../../../../core/spammer-guard.js';
 import { normaliseSpammerAction } from '../../../../core/spammer-flag.js';
 
@@ -125,12 +126,8 @@ router.get('/activity', async (req, res) => {
 router.get('/allowlist', async (req, res) => {
     const rows = await allowlist(req.guildObject.id);
     const guild = req.guildObject;
-    res.json({
-        users: await Promise.all(rows.map(async r => {
-            const user = guild.client.users.cache.get(r.user_id) || await guild.client.users.fetch(r.user_id).catch(() => null);
-            return { id: r.user_id, username: user?.username ?? null, addedBy: r.added_by, addedAt: r.added_at };
-        })),
-    });
+    const { users } = await resolvePeople(guild, guild.client, rows.map(r => r.user_id));
+    res.json({ users: rows.map(r => ({ id: r.user_id, username: users[r.user_id]?.username ?? null, addedBy: r.added_by, addedAt: r.added_at })) });
 });
 
 router.post('/allowlist', async (req, res) => {

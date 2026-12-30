@@ -10,8 +10,6 @@ const tcChannels = (typeof channels !== 'undefined' ? channels : [])
     .map(function(c) { return { id: c.id, name: c.name }; });
 const tcRoles = (typeof roles !== 'undefined' && Array.isArray(roles) ? roles : [])
     .map(function(r) { return { id: String(r.id), name: r.name, mentionable: !!r.mentionable }; });
-let tcBotName = 'Bot', tcBotAvatar = '';
-try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild.members.me.displayAvatarURL({ size: 64 }) || ''; } catch (e) { /* bot member not cached */ }
 %>
 
 <style>
@@ -20,6 +18,7 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
     .tc-row .cf-list-title a:hover { text-decoration: underline; }
     .tc-row .cf-list-title i { color: #9146ff; margin-right: 6px; }
     .tc-edit, .tc-preview { margin-top: var(--cf-2); padding-top: var(--cf-3); border-top: 1px dashed var(--cf-border); }
+    .tc-edit > .cf-pp { margin-top: var(--cf-3); }
     .tc-edit-foot { display: flex; align-items: center; gap: var(--cf-3); margin-top: var(--cf-3); flex-wrap: wrap; }
     .tc-preview { font-size: var(--cf-text-sm); color: var(--cf-text-2); }
     .tc-preview ul { margin: 6px 0 8px; padding-left: 18px; }
@@ -31,7 +30,7 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
         <div>
             <div class="page-section-title">
                 <i class="fab fa-twitch"></i>
-                <span>Twitch clips</span>
+                <h1><%= locals.pageTitle || 'Twitch clips' %></h1>
             </div>
             <div class="page-section-subtitle">Checked every 10 minutes</div>
         </div>
@@ -57,7 +56,7 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="tc-add-title">Add a clip feed</h2>
-                <p class="cf-section-desc">Only clips made after you add the feed are posted, so it is safe to add one right after a batch of uploads.</p>
+                <p class="cf-section-desc">Only clips made after you add the feed are posted, so it is safe to add one right after a batch of uploads. At most five are posted per check, the rest at the next one.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -120,15 +119,7 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
                         </select>
                     </div>
                 </div>
-                <div class="cf-row cf-row--stack">
-                    <div class="cf-row-text">
-                        <span class="cf-row-label">How a clip is posted</span>
-                        <p class="cf-row-desc">With made-up clip details. At most five clips are posted per check, the rest at the next one.</p>
-                    </div>
-                    <div class="cf-row-control">
-                        <div class="cf-mp-frame" data-tc-preview></div>
-                    </div>
-                </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'twitch-clip', fields: { streamer: 'tc-streamer', channel_id: 'tc-channel', creators_filter: 'tc-who', min_views: 'tc-views', ping_role_id: 'tc-ping' }, label: 'How a clip is posted', open: true, scripts: false } }) %>
                 <div class="cf-section-foot">
                     <div class="cf-status-line" id="tc-status" role="status" aria-live="polite"></div>
                     <button type="submit" class="btn btn-primary">Add feed</button>
@@ -138,12 +129,13 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
     </section>
 </div>
 
+<template id="cfk-tc-preview"><%- include('../kit/_post-preview', { pp: { feature: 'twitch-clip', form: '.tc-edit', plain: true, scripts: false } }) %></template>
 <script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
 <script>
 (function() {
     var tcApi = '/api/guilds/<%= guild.id %>/twitch-clips';
     var tcChannels = <%- (JSON.stringify(tcChannels) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
-    var tcBot = <%- (JSON.stringify({ name: tcBotName, avatar: tcBotAvatar }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var tcRoles = <%- (JSON.stringify(tcRoles) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var feedsCache = [];
 
@@ -265,7 +257,9 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
         var msg = el('span', 'tc-hint');
         msg.setAttribute('data-msg', '');
         foot.append(save, msg);
-        edit.append(fields, foot);
+        var post = document.getElementById('cfk-tc-preview').content.firstElementChild.cloneNode(true);
+        post.setAttribute('data-pp-id', f.id);
+        edit.append(fields, post, foot);
         var preview = el('div', 'tc-preview');
         preview.hidden = true;
         main.append(edit, preview);
@@ -297,6 +291,7 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
         var wrap = el('div', 'cf-list');
         feeds.forEach(function(f) { wrap.appendChild(feedRow(f)); });
         list.replaceChildren(wrap);
+        CFPostPreview.start(wrap);
         filter();
     }
     function filter() {
@@ -341,12 +336,12 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
                 var ed = row.querySelector('.tc-edit');
                 ed.hidden = !ed.hidden;
             } else if (act === 'delete') {
-                if (!confirm('Remove this clip feed? It stops posting right away.')) return;
+                if (!await CFDialog.ask('Remove this clip feed?', 'Remove the feed', 'It stops posting right away.')) return;
                 await call('DELETE', tcApi + '/' + id);
                 load();
             } else if (act === 'toggle') {
                 var resume = btn.getAttribute('data-enabled') === '0';
-                if (resume && !confirm('Resume this feed? Clips made while it was paused will not be posted. It counts from now.')) return;
+                if (resume && !await CFDialog.ask('Resume this feed?', 'Resume it', 'Clips made while it was paused are not posted. It counts from now.')) return;
                 btn.disabled = true;
                 await call('PATCH', tcApi + '/' + id, { enabled: resume });
                 load();
@@ -375,7 +370,7 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
             }
         } catch (err) {
             btn.disabled = false;
-            alert(err.message);
+            CFDialog.say(err.message, 'error');
         }
     });
 
@@ -395,34 +390,11 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
             var d = await call('POST', tcApi, body);
             status(d.message + '. Clips made from now on will post.', 'success');
             form.reset();
-            drawPost();
             load();
         } catch (err) {
             status(err.message, 'error');
         }
     });
-
-    // How a clip is posted (jobs/twitch-clip-checker.js): a purple embed with the clip title as a
-    // link, its thumbnail, game, length and views, and who clipped it.
-    function drawPost() {
-        if (!window.CFMsgPreview) return;
-        var who = document.getElementById('tc-who').value;
-        var name = document.getElementById('tc-streamer').value.trim().replace(/^https?:\/\/(www\.)?twitch\.tv\//i, '') || 'pixelpal';
-        var ping = document.getElementById('tc-ping').value;
-        CFMsgPreview.render(document.querySelector('[data-tc-preview]'), {
-            username: tcBot.name, avatarUrl: tcBot.avatar,
-            content: ping ? (ping === 'everyone' ? '@everyone' : '<@&' + ping + '>') : '',
-            embeds: [{
-                color: '#9146FF', title: 'Sample clip title', url: 'https://clips.twitch.tv/',
-                fields: [{ name: 'Playing', value: 'Just Chatting', inline: true }, { name: 'Length', value: '28s', inline: true }, { name: 'Views', value: '42', inline: true }],
-                image: { placeholder: 'Clip thumbnail' },
-                footer: { text: 'Clipped by ' + (who === 'broadcaster_only' ? name : 'a viewer') },
-                timestamp: true
-            }]
-        }, { channels: tcChannels, roles: tcRoles });
-    }
-    ['tc-who', 'tc-streamer', 'tc-ping'].forEach(function(id) { document.getElementById(id).addEventListener('input', drawPost); document.getElementById(id).addEventListener('change', drawPost); });
-    drawPost();
 
     load();
 })();

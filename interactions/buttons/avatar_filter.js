@@ -24,7 +24,7 @@ export async function handleAvatarFilterForce(interaction) {
         return interaction.reply({ content: 'Only the person who ran the command can use these buttons.', ...EPHEMERAL });
     }
     nf.takePending(token);
-    const out = ap.startCleanse(interaction.guild, { mode: 'force' }, interaction.user.id);
+    const out = await ap.startCleanse(interaction.guild, { mode: 'force' }, interaction.user.id);
     return interaction.update({
         content: out.ok ? 'Force cleanse started. The result is posted to the server log and shown on the dashboard\'s Avatar Protection page.' : out.error,
         components: [],

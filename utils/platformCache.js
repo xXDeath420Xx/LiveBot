@@ -76,6 +76,34 @@ class PlatformCache {
   }
 
   /**
+   * The cached answer if there is a fresh one, else undefined. Asks nobody.
+   */
+  peek(platform, method, identifier) {
+    const cached = this.cache.get(this.generateKey(platform, method, identifier));
+    return cached && Date.now() - cached.timestamp < this.ttl ? cached.data : undefined;
+  }
+
+  /**
+   * Keep an answer that came in with others (one question to Twitch covers up to 100 channels).
+   */
+  set(platform, method, identifier, data) {
+    this.store(this.generateKey(platform, method, identifier), data);
+  }
+
+  /** @private */
+  store(key, data) {
+    // Enforce max size before adding new entry
+    if (this.cache.size >= this.maxSize) {
+      this.evictOldest();
+    }
+
+    this.cache.set(key, {
+      data,
+      timestamp: Date.now()
+    });
+  }
+
+  /**
    * Fetch data and cache the result
    * @private
    */
@@ -83,17 +111,7 @@ class PlatformCache {
     try {
       logger.debug(`[PlatformCache] Cache MISS, fetching: ${key}`);
       const data = await fetcher();
-
-      // Enforce max size before adding new entry
-      if (this.cache.size >= this.maxSize) {
-        this.evictOldest();
-      }
-
-      this.cache.set(key, {
-        data,
-        timestamp: Date.now()
-      });
-
+      this.store(key, data);
       return data;
     } catch (error) {
       logger.error(`[PlatformCache] Fetch error for ${key}: ${error.message}`);

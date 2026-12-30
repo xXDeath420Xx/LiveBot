@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'AI replies · Studio Web · CertiFried', description: 'A helper that answers questions in your chat, with your channel facts and safety checks.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'AI replies · Studio Web', description: 'A helper that answers questions in your chat, with your channel facts and safety checks.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-ai.css">
@@ -27,7 +27,7 @@
                     <button type="button" class="btn btn-secondary btn-sm" id="ai-resume">Resume</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="ai-off">Switch off</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="ai-on">Switch on</button></div></div>
-            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Models</p><p class="cf-row-desc">Your own models are asked first, in this order. Gemini only answers when you allow it below and none of them did.</p></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Models</p><p class="cf-row-desc">CertiFried's own models are asked first, in this order. Gemini only answers when you allow it below and none of them did.</p></div>
                 <div class="cf-row-control"><ul class="ai-models" id="ai-models"></ul></div></div>
         </div>
         <div class="cf-section-foot"><span class="cf-status-line" id="ai-state-status" role="status" aria-live="polite"></span></div>

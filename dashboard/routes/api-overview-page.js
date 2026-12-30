@@ -36,9 +36,7 @@ const CATALOG = [
     { group: 'Twitch', path: '/manage/:id/twitch-analytics',            methods: ['GET'],
       auth: 'guild admin (super-admin override)', desc: 'Dedicated full-page analytics for a tracked broadcaster. ?range=24h|7d|30d|90d.' },
 
-    // ─── Discord Native dashboard page ────────────────────────────────────
-    { group: 'Dashboard pages', path: '/manage/:id/discord-native',     methods: ['GET'],
-      auth: 'guild admin', desc: 'Tabbed UI for welcome screen / onboarding / soundboard / events / app emojis.' },
+    // ─── Dashboard pages ──────────────────────────────────────────────────
     { group: 'Dashboard pages', path: '/manage/:id/api-overview',       methods: ['GET'],
       auth: 'super-admin', desc: 'This page.' },
 ];

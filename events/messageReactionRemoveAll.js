@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 
 export default {
     name: Events.MessageReactionRemoveAll,
@@ -19,6 +20,8 @@ export default {
                 category: 'reactions'
             });
 
+            // Discord does not log who cleared reactions; one of our own bots is known.
+            const by = await whoDid(message.guild, asks.reactionsCleared(message.id));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(message.guild?.id, 'danger'))
                 .setTitle('💨 All Reactions Removed')
@@ -26,14 +29,15 @@ export default {
                 .addFields(
                     { name: 'Channel', value: `${message.channel}`, inline: true },
                     { name: 'Message ID', value: message.id, inline: true },
-                    { name: 'Message Link', value: `[Jump to message](${message.url})`, inline: true }
+                    { name: 'Message Link', value: `[Jump to message](${message.url})`, inline: true },
+                    ...whoFields(by)
                 )
                 .setTimestamp();
 
             await sendLogEmbed(message.guild, 'reactionRemoveAll', embed, 'reactionRemoveAll',
                 { channel: message.channel });
 
-            await saveAuditLog(message.guild.id, 'REACTION_REMOVE_ALL', null, message.id, null, message.channel.id, 'All reactions removed', null, null, null, {});
+            await saveAuditLog(message.guild.id, 'REACTION_REMOVE_ALL', null, message.id, null, message.channel.id, 'All reactions removed', null, null, null, {}, by);
         } catch (error) {
             logger.error('[Reactions] Error logging reaction remove all:', { error: error.message });
         }

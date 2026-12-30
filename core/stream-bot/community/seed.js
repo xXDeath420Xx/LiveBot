@@ -4,14 +4,15 @@
  * off; the games, the store and media share are also off in their own settings until the streamer turns them on.
  *
  *   commandDrafts(group) → drafts      group: 'quotes' | 'games' | 'store' | 'media' | 'tts'
- *   seedCommands(store, profileId, group) → { created, ids, existing }   never makes one twice (matched by name)
+ *   seedCommands(store, profileId, group) → { created, ids, existing }   never makes one twice (../ready-made.js)
  *
  * Names: "Quotes: !quote", "Games: !slots", "Store: !redeem", "Media share: !media", "Text to speech: !tts".
  * Chat words avoid the song request commands (!queue, !next): the line-up uses !join, !leave, !lineup and !pos, and the
  * moderator words !rotate, !move and !add.
  */
+import { addMissing } from '../ready-made.js';
+
 export const GROUPS = Object.freeze(['quotes', 'games', 'store', 'media', 'tts']);
-const MAX_AUTOMATIONS = 200;
 const MOD = Object.freeze({ type: 'role', roles: ['broadcaster', 'moderator'], mode: 'any' });
 const MOD_VIP = Object.freeze({ type: 'role', roles: ['broadcaster', 'moderator', 'vip'], mode: 'any' });
 const PLATFORMS = ['twitch', 'kick', 'youtube'];
@@ -69,19 +70,6 @@ function drafts(group) {
 
 export function commandDrafts(group) { return drafts(group); }
 
-export async function seedCommands(store, profileId, group) {
-    const list = drafts(group);
-    if (!list.length) return { created: 0, ids: [], existing: 0 };
-    const existing = new Set((await store.listAutomations(profileId)).map((a) => a.name));
-    let count = existing.size;
-    const ids = [];
-    for (const d of list) {
-        if (existing.has(d.name)) continue;
-        if (count >= MAX_AUTOMATIONS) break;
-        ids.push(await store.createAutomation(profileId, d));
-        count++;
-    }
-    return { created: ids.length, ids, existing: list.length - ids.length };
-}
+export const seedCommands = (store, profileId, group) => addMissing(store, profileId, drafts(group));
 
 export default { commandDrafts, seedCommands, GROUPS };

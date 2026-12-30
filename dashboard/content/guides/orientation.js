@@ -13,7 +13,7 @@ export default {
         caption: 'The guide in Maple Hollow: the features that are on, what is left to set up with the command for each, and the commands everyone can use.',
     },
     before: [
-        'The command needs **Administrator**; the dashboard needs **Manage Server**. On the dashboard the page is under **Verification & joining**, then **Orientation**.',
+        'The command needs **Administrator**; the dashboard needs **Manage Server**. On the dashboard the page is under **Members**, then **Orientation**.',
     ],
     steps: [
         {
@@ -49,7 +49,7 @@ export default {
     ],
     notes: [
         'When the bot joins a server it posts the guide on its own, but only in a channel whose name contains orientation, bot-info, bot-commands, bot-spam, dev-test, admin, moderator-only, mod-chat or commands, and only if it can send messages there. It never picks a general channel. If no channel matches, nothing is posted until you do it.',
-        'The embed colour follows the server\'s embed theme (**Bot & server setup**, then **Embed theme**).',
+        'The embed colour follows the server\'s embed theme (**Settings**, then **Embed theme**).',
         'Each list holds up to 1,024 characters, Discord\'s limit for one embed field. A longer list is cut at a line break and ends with "use `/help` for the rest".',
         'The guide also has a short note inviting streamers to apply to the Against_The_Tide stream team, with a link to the sign-up page.',
     ],

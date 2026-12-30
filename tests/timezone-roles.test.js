@@ -40,7 +40,7 @@ test('the default list covers every continent group and the zones this guild\'s 
     const areas = new Set(DEFAULT_ZONES.map(z => z.zone.split('/')[0]));
     for (const a of ['America', 'Europe', 'Africa', 'Asia', 'Australia', 'Pacific']) assert.ok(areas.has(a), a);
     assert.ok(DEFAULT_ZONES.some(z => z.zone === 'Asia/Dubai'), 'Middle East');
-    // 2026-11-23 aggregate for guild 1000000000008308203: 1 member on America/Los_Angeles; server zone America/Chicago.
+    // 2026-11-23 aggregate for guild 1000000000000200010: 1 member on America/Los_Angeles; server zone America/Chicago.
     for (const saved of ['America/Los_Angeles', 'America/Chicago']) assert.ok(matchPresetZone(saved, DEFAULT_ZONES), saved);
 });
 
@@ -173,7 +173,7 @@ test('roles that exist by name are reused; new ones are neutral, unhoisted, unme
     const othersBefore = order().map(r => r.name);
     const store = fakeStore();
     const io = fakeIo(store);
-    const res = await applyTimezonePreset({ guild, channelId: '300000000000000001', store, panelIo: io, now: WINTER, botClient: {} });
+    const res = await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, channelId: '300000000000000001', store, panelIo: io, now: WINTER, botClient: {} });
     assert.equal(res.ok, true);
     assert.deepEqual(res.reused.map(r => r.name).sort(), ['Pacific Time (US/Canada)', 'india']);
     assert.equal(created.length, DEFAULT_ZONES.length - 2);
@@ -200,9 +200,9 @@ test('applying twice creates nothing new and posts no second message', async () 
     const { guild, created } = fakeGuild();
     const store = fakeStore();
     const io = fakeIo(store);
-    const first = await applyTimezonePreset({ guild, channelId: '300000000000000001', store, panelIo: io, now: WINTER, botClient: {} });
+    const first = await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, channelId: '300000000000000001', store, panelIo: io, now: WINTER, botClient: {} });
     const madeFirst = created.length;
-    const second = await applyTimezonePreset({ guild, channelId: '300000000000000001', store, panelIo: io, now: SUMMER, botClient: {} });
+    const second = await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, channelId: '300000000000000001', store, panelIo: io, now: SUMMER, botClient: {} });
     assert.equal(madeFirst, DEFAULT_ZONES.length);
     assert.equal(created.length, madeFirst, 'no new roles');
     assert.equal(second.created.length, 0);
@@ -221,10 +221,10 @@ test('a renamed role is still recognised by the id the preset recorded', async (
     const { guild, created } = fakeGuild();
     const store = fakeStore();
     const io = fakeIo(store);
-    await applyTimezonePreset({ guild, channelId: '300000000000000001', store, panelIo: io, botClient: {} });
+    await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, channelId: '300000000000000001', store, panelIo: io, botClient: {} });
     created.find(r => r.name === 'India').name = 'IST crew';
     const n = created.length;
-    await applyTimezonePreset({ guild, store, panelIo: io, botClient: {} });
+    await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, store, panelIo: io, botClient: {} });
     assert.equal(created.length, n);
 });
 
@@ -245,15 +245,15 @@ test('re-sync puts every preset role back under the bot; a plain re-apply moves 
     const { guild, created, bot, order, positionCalls } = fakeGuild({ existing: ['Gamer', 'Artist'] });
     const store = fakeStore();
     const io = fakeIo(store);
-    await applyTimezonePreset({ guild, channelId: '300000000000000001', store, panelIo: io, botClient: {} });
+    await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, channelId: '300000000000000001', store, panelIo: io, botClient: {} });
     const calls = positionCalls.length;
-    await applyTimezonePreset({ guild, store, panelIo: io, botClient: {}, placeAll: true });
+    await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, store, panelIo: io, botClient: {}, placeAll: true });
     assert.equal(positionCalls.length, calls, 'already in place: no moves');
     // An admin drags India to the bottom; a plain apply leaves it, Re-sync brings it back.
     await guild.roles.setPositions([{ role: created.find(r => r.name === 'India').id, position: 1 }]);
-    await applyTimezonePreset({ guild, store, panelIo: io, botClient: {} });
+    await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, store, panelIo: io, botClient: {} });
     assert.equal(order().at(-2).name, 'India');
-    await applyTimezonePreset({ guild, store, panelIo: io, botClient: {}, placeAll: true });
+    await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, store, panelIo: io, botClient: {}, placeAll: true });
     const names = order().map(r => r.name);
     const first = names.indexOf('Hawaii');
     assert.ok(first > names.indexOf(bot.name) && first <= names.indexOf(bot.name) + 2);
@@ -289,7 +289,7 @@ test('unique mode: a new zone replaces the old role; the remove option takes it 
 async function installed() {
     const { guild } = fakeGuild();
     const store = fakeStore();
-    const res = await applyTimezonePreset({ guild, channelId: '300000000000000001', store, panelIo: fakeIo(store), botClient: {} });
+    const res = await applyTimezonePreset({ guild, userId: '100000000000000010', refuse: async () => null, channelId: '300000000000000001', store, panelIo: fakeIo(store), botClient: {} });
     const roleOf = (label) => res.zones.find(z => z.label === label).role_id;
     return { guild, store, res, roleOf };
 }

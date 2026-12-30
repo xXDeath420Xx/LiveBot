@@ -10,7 +10,7 @@
  * on-connect push in dashboard/routes/auth-discord-linked-role.js, which handles
  * fresh connections immediately.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import axios from 'axios';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -79,9 +79,7 @@ async function runCycle() {
 
 export function startLinkedRolesRefresher() {
     if (task) { logger.warn(`${LOG} already running`); return; }
-    task = cron.schedule('30 4 * * *', () => {
-        runCycle().catch(err => logger.error(`${LOG} cycle error: ${err.message}`));
-    });
+    task = cron.schedule('30 4 * * *', () => runCycle().catch(err => logger.error(`${LOG} cycle error: ${err.message}`)), { name: 'linked-roles' });
     logger.info(`${LOG} scheduled daily at 04:30 UTC`);
 }
 export function stopLinkedRolesRefresher() {

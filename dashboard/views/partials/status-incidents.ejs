@@ -53,6 +53,7 @@
 
             const s = data.summary || {};
             summary.appendChild(pill('Incidents', s.total || 0));
+            summary.appendChild(pill('Planned restarts', s.planned || 0));
             summary.appendChild(pill('Ongoing', s.ongoing || 0, (s.ongoing ? SEV_COLORS.critical : 'var(--accent-green)')));
             summary.appendChild(pill('Bot downtime (measured)', fmtDuration(s.bot_downtime_seconds || 0)));
             if (s.bot_uptime_percent !== null && s.bot_uptime_percent !== undefined) {

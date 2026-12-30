@@ -1,4 +1,4 @@
-/* CertiFried Multicast — Studio client.
+/* The Restream page (/stream).
  * Manages the ingest panel, destination CRUD, and live status polling.
  * window.fetch is already CSRF-patched by /js/csrf.js (loaded before this). */
 (function () {
@@ -45,25 +45,15 @@
     });
   });
 
-  $('#revealKey')?.addEventListener('click', (e) => {
-    const k = $('#streamKey');
-    const showing = k.type === 'text';
-    k.type = showing ? 'password' : 'text';
-    const icon = e.currentTarget.querySelector('i');
-    if (icon) icon.className = showing ? 'fas fa-eye' : 'fas fa-eye-slash';
-  });
-
   $('#regenKey')?.addEventListener('click', async () => {
-    if (!confirm('Regenerate your stream key? Your current key stops working immediately and OBS must be updated.')) return;
+    if (!await CFDialog.ask('Make a new stream key?', 'Make a new key', { text: 'The one you have stops working at once: a stream that is running ends, and OBS needs the new one.', keep: 'Keep this one', danger: true })) return;
     try {
       const res = await fetch('/stream/api/key/regenerate', { method: 'POST' });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Failed');
-      $('#streamKey').value = data.streamKey;
-      $('#streamKey').type = 'text';
-      const icon = $('#revealKey')?.querySelector('i'); if (icon) icon.className = 'fas fa-eye-slash';
-      toast('New key generated — update OBS', 'ok');
-    } catch (err) { toast(err.message || 'Could not regenerate key', 'err'); }
+      $('#streamKey').value = data.streamKey;   // it stays covered: somebody may be watching the screen
+      toast('You have a new key. Copy it into OBS.', 'ok');
+    } catch (err) { toast(err.message || 'Could not make a new key', 'err'); }
   });
 
   /* ---------- add-destination form: preset prefill ---------- */
@@ -73,6 +63,9 @@
     if (!p) return;
     urlEl.value = p.rtmpUrl || '';
     if (p.keyPlaceholder) keyEl.placeholder = p.keyPlaceholder;
+    // TikTok and X hand every streamer their own address: nothing to fill in, a line says where to copy it from.
+    const hint = $('#addressHint');
+    if (hint) { hint.textContent = p.addressHint || ''; hint.style.display = p.addressHint ? '' : 'none'; }
     if (p.helpUrl) { help.href = p.helpUrl; help.style.display = ''; } else { help.style.display = 'none'; }
   }
   $('#platformSel')?.addEventListener('change', (e) => applyPreset(e.target.value));
@@ -104,7 +97,7 @@
       info.className = 'dest-info';
       const name = document.createElement('div'); name.className = 'dest-name'; name.textContent = d.name;
       const sub = document.createElement('div'); sub.className = 'dest-sub';
-      const maskedKey = d.dest_stream_key ? '••••' + String(d.dest_stream_key).slice(-4) : 'no key';
+      const maskedKey = d.dest_stream_key ? '••••' + String(d.dest_stream_key).slice(-4) : 'no key';   // the server sends no more of it than that
       sub.textContent = labelFor(d.platform) + ' · ' + maskedKey;
       info.append(name, sub);
 
@@ -129,8 +122,11 @@
       keyBtn.title = d.dest_stream_key ? 'Edit stream key' : 'Add stream key';
       keyBtn.innerHTML = '<i class="fas fa-key"></i>';
       keyBtn.onclick = async () => {
-        const k = prompt((d.dest_stream_key ? 'Replace' : 'Paste') + ' your ' + labelFor(d.platform) + ' stream key:', '');
-        if (k && k.trim()) { await patchDest(d.id, { dest_stream_key: k.trim() }); toast('Stream key saved', 'ok'); }
+        const key = await CFDialog.field((d.dest_stream_key ? 'Replace the stream key of ' : 'Stream key for ') + d.name, 'Save the key', {
+          label: labelFor(d.platform) + ' stream key', secret: true, max: 500,
+          text: 'It stays covered here, so nobody who watches your screen can read it. Later the list shows only its last four characters.',
+        });
+        if (key && await patchDest(d.id, { dest_stream_key: key.trim() })) toast('Stream key saved', 'ok');
       };
       if (d.resolution === 'dynamic') actions.append(toggle, del);
       else actions.append(keyBtn, toggle, del);
@@ -154,13 +150,14 @@
       const res = await fetch('/stream/api/destinations/' + id, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
-      if (!res.ok) throw new Error('Update failed');
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not save that. Try again.');
       await loadDestinations();
-    } catch (err) { toast(err.message, 'err'); }
+      return true;
+    } catch (err) { toast(err.message, 'err'); return false; }
   }
 
   async function deleteDest(id, name) {
-    if (!confirm('Delete destination "' + name + '"?')) return;
+    if (!await CFDialog.ask('Delete ' + name + '?', 'Delete the destination', 'Your stream is not sent there any more, and its key is forgotten.')) return;
     try {
       const res = await fetch('/stream/api/destinations/' + id, { method: 'DELETE' });
       if (!res.ok) throw new Error('Delete failed');
@@ -210,7 +207,7 @@
       stateEl.classList.remove('s-live', 's-failed', 's-connecting');
       if (!st || !live) { lbl.textContent = row.classList.contains('is-disabled') ? 'Off' : 'Idle'; return; }
       if (st.state === 'live') { stateEl.classList.add('s-live'); lbl.textContent = 'Live'; }
-      else if (st.state === 'failed') { stateEl.classList.add('s-failed'); lbl.textContent = 'Failed'; }
+      else if (st.state === 'failed') { stateEl.classList.add('s-failed'); lbl.textContent = 'Not connected, trying again'; }
       else { stateEl.classList.add('s-connecting'); lbl.textContent = 'Connecting'; }
     });
   }
@@ -302,7 +299,7 @@
   document.querySelectorAll('[data-disconnect]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const platform = btn.dataset.disconnect;
-      if (!confirm('Disconnect ' + platform + '? This also removes its destination(s).')) return;
+      if (!await CFDialog.ask('Disconnect ' + labelFor(platform) + '?', 'Disconnect', 'The destinations that came with it are removed too.')) return;
       try {
         const res = await fetch('/stream/api/connections/' + platform, { method: 'DELETE' });
         if (!res.ok) throw new Error('Disconnect failed');
@@ -310,6 +307,19 @@
         setTimeout(() => location.reload(), 600);
       } catch (err) { toast(err.message || 'Disconnect failed', 'err'); }
     });
+  });
+
+  /* ---------- "Message me when a destination stops getting my stream" ---------- */
+  const tellMe = document.getElementById('tellMe');
+  if (tellMe) tellMe.addEventListener('change', async () => {
+    const on = tellMe.checked, note = document.getElementById('tellMeStatus');
+    tellMe.disabled = true;
+    try {
+      const res = await fetch('/api/me/preferences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ restreamMessages: on }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not save');
+      note.textContent = on ? '(on)' : '(off)';
+    } catch (err) { tellMe.checked = !on; note.textContent = ''; toast(err.message || 'Could not save', 'err'); }
+    tellMe.disabled = false;
   });
 
   /* ---------- One-time notice from OAuth round-trip ---------- */

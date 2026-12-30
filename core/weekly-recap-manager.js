@@ -4,43 +4,34 @@
  * Posts a single embed to the configured channel:
  *   - total messages + daily average
  *   - active members (sent >= 1 message in the window)
- *   - new members (guildMemberAdd events in the window)
+ *   - new members (guildMemberAdd events in the window), and who invited the most of them
  *   - top 5 channels by message volume
  *   - top 5 members by message volume
  *   - moderation summary (infractions logged, bans / kicks / timeouts)
  *   - stream highlights (count of unique streamers who went live)
  *
  * All data sourced from existing tables — no new schema beyond weekly_recap_config.
- * Opt-in per guild via `/weekly-recap enable|disable` (command in commands/admin/weekly-recap.js).
+ * Opt-in per guild: the Weekly recap page (core/feature-config-spec.js 'weekly-recap') or `/weekly-recap enable|disable`
+ * (commands/admin/weekly-recap.js, only in servers it is switched on for). Day and hour are in the server's timezone
+ * (core/recap-schedule.js).
  *
  * Called by jobs/weekly-recap-scheduler.js on a 60-min cron; the scheduler decides which
  * guilds are due and calls `postRecapIfDue(guildId)` for each.
  */
+import { recapAction, WEEK_MS } from './recap-schedule.js';
+import { themeColor } from './guild-theme.js';
+import { resolveZone } from './insights/insights-logic.js';
+import { getGuildTimezone } from '../utils/guild-timezone.js';
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import botManager from './bot-manager.js';
+import { leaderboardOptOutClause } from './privacy-settings.js';
+import { loadInviters, invitersLine } from './inviters.js';
+import { channelIn, noteNoChannel } from '../utils/guild-channel.js';
 
 const LOG = '[WeeklyRecap]';
 
-/** Return the UTC Date that marks the start of "this week's recap window" — i.e. 7 days before
- *  the configured post time. For a Monday-9UTC schedule, Monday 09:00 UTC covers Mon-Mon.
- */
-function windowStart(config) {
-    const now = new Date();
-    const start = new Date(now);
-    start.setUTCHours(Number(config.hour) || 9, 0, 0, 0);
-    // Walk back to the configured day of this week.
-    const dayDiff = (now.getUTCDay() - (Number(config.day_of_week) || 1) + 7) % 7;
-    start.setUTCDate(now.getUTCDate() - dayDiff);
-    // Window is the 7 days ending at `start`.
-    const windowFrom = new Date(start);
-    windowFrom.setUTCDate(start.getUTCDate() - 7);
-    return { windowFrom, scheduledAt: start };
-}
-
-/** Build the digest payload for a guild. Returns an EmbedBuilder or null if there's nothing
- *  worth posting (zero activity + zero moderation). */
 /** A 1–2 sentence human summary of the week's numbers from the LOCAL models (the owner's PC, then server2).
  *  Returns null on any failure — the recap just doesn't include the AI field.
  *  It used to ask Google Gemini on a schedule, for every server with the recap on, without anyone agreeing to send
@@ -78,10 +69,20 @@ function countFailed(what, guildId, fallback) {
     };
 }
 
+/** How a number compares with the week before: a share when there is enough to compare, else last week's number. */
+export function change(now, before) {
+    if (!before) return '';
+    if (before < 20) return ` (${before} the week before)`;
+    const p = Math.round(((now - before) / before) * 100);
+    return p === 0 ? ' (as many as the week before)' : ` (${Math.abs(p)}% ${p > 0 ? 'more' : 'less'} than the week before)`;
+}
+
 /** Infraction types the Moderation line counts (infractions.type; timeouts are recorded as Mute). */
 const AUTOMATIC_INFRACTIONS = ['AdaptiveSpam', 'AntiSpam', 'SelfbotDetection', 'RaidDetection'];
 
-export async function buildRecap(guildId, windowFrom, scheduledAt) {
+/** Build the digest payload for a guild. Returns an EmbedBuilder or null if there's nothing
+ *  worth posting (zero activity + zero moderation). sentence: false leaves out the AI's sentence, which can take a minute. */
+export async function buildRecap(guildId, windowFrom, scheduledAt, { sentence = true } = {}) {
     const fromStr = windowFrom.toISOString().slice(0, 10);
     const toStr = scheduledAt.toISOString().slice(0, 10);
 
@@ -89,8 +90,11 @@ export async function buildRecap(guildId, windowFrom, scheduledAt) {
         `SELECT SUM(message_count) AS messages,
                 COUNT(DISTINCT user_id) AS active_members
            FROM message_stats
-          WHERE guild_id = ? AND stat_date >= ?`,
-        [String(guildId), fromStr]);
+          WHERE guild_id = ? AND stat_date >= ? AND stat_date < ?`,
+        [String(guildId), fromStr, toStr]);
+    const [[earlier]] = await pool.execute(
+        `SELECT SUM(message_count) AS week_before FROM message_stats WHERE guild_id = ? AND stat_date >= ? AND stat_date < ?`,
+        [String(guildId), new Date(windowFrom.getTime() - WEEK_MS).toISOString().slice(0, 10), fromStr]);
     const totalMessages = Number(totals?.messages) || 0;
     const activeMembers = Number(totals?.active_members) || 0;
     const dailyAvg = Math.round(totalMessages / 7);
@@ -98,21 +102,22 @@ export async function buildRecap(guildId, windowFrom, scheduledAt) {
     // Every join is recorded in member_join_history (events/guildMemberAdd.js, core/join-history.js),
     // whatever the server's logging settings. Someone who left and came back counts once; bots do not count.
     const [[newMemberRow]] = await pool.execute(
-        `SELECT COUNT(DISTINCT user_id) AS cnt FROM member_join_history
-          WHERE guild_id = ? AND joined_at >= ? AND COALESCE(was_bot_user, 0) = 0`,
-        [String(guildId), windowFrom]).catch(countFailed('new member', guildId, { cnt: 0 }));
+        `SELECT COUNT(DISTINCT IF(joined_at >= ?, user_id, NULL)) AS cnt, COUNT(DISTINCT IF(joined_at < ?, user_id, NULL)) AS week_before
+           FROM member_join_history
+          WHERE guild_id = ? AND joined_at >= ? AND joined_at < ? AND COALESCE(was_bot_user, 0) = 0`,
+        [windowFrom, windowFrom, String(guildId), new Date(windowFrom.getTime() - WEEK_MS), scheduledAt]).catch(countFailed('new member', guildId, { cnt: 0, week_before: 0 }));
     const newMembers = Number(newMemberRow?.cnt) || 0;
 
     const [topChannels] = await pool.execute(
         `SELECT channel_id, SUM(message_count) AS c FROM message_stats
-          WHERE guild_id = ? AND stat_date >= ?
+          WHERE guild_id = ? AND stat_date >= ? AND stat_date < ?
           GROUP BY channel_id ORDER BY c DESC LIMIT 5`,
-        [String(guildId), fromStr]);
+        [String(guildId), fromStr, toStr]);
     const [topMembers] = await pool.execute(
         `SELECT user_id, SUM(message_count) AS c FROM message_stats
-          WHERE guild_id = ? AND stat_date >= ?
+          WHERE guild_id = ? AND stat_date >= ? AND stat_date < ? AND ${leaderboardOptOutClause()}
           GROUP BY user_id ORDER BY c DESC LIMIT 5`,
-        [String(guildId), fromStr]);
+        [String(guildId), fromStr, toStr]);
 
     // infractions.type is Ban / Kick / Mute (a timeout) / Warn for moderator actions; automod and
     // anti-raid entries are counted separately so B/K/T/W add up to the total.
@@ -141,6 +146,10 @@ export async function buildRecap(guildId, windowFrom, scheduledAt) {
         return null;
     }
 
+    const guild = newMembers ? (globalThis.botManager ?? botManager).getClientForGuild(String(guildId))?.guilds?.cache.get(String(guildId)) : null;
+    const invitedBy = guild ? await loadInviters(guild, { from: windowFrom, to: scheduledAt }).then(invitersLine)
+        .catch((e) => { logger.warn(`[WeeklyRecap] inviters failed for guild ${guildId}: ${e.message}`); return ''; }) : '';
+
     const fmt = n => { try { return new Intl.NumberFormat('en-US').format(Number(n) || 0); } catch { return String(n); } };
     const channelList = topChannels.map((r, i) => `${i + 1}. <#${r.channel_id}> — ${fmt(r.c)}`).join('\n') || '—';
     const memberList  = topMembers.map((r, i) => `${i + 1}. <@${r.user_id}> — ${fmt(r.c)}`).join('\n') || '—';
@@ -155,13 +164,14 @@ export async function buildRecap(guildId, windowFrom, scheduledAt) {
         : 'No streams tracked';
 
     const embed = new EmbedBuilder()
-        .setColor(0x5865F2)
+        .setColor(themeColor(String(guildId), 'primary'))
         .setTitle('Weekly recap')
         .setDescription(`Activity from **${fromStr}** to **${toStr}** (UTC).`)
         .addFields(
-            { name: 'Messages',       value: `${fmt(totalMessages)} total · ${fmt(dailyAvg)}/day`, inline: true },
+            { name: 'Messages',       value: `${fmt(totalMessages)} total · ${fmt(dailyAvg)}/day${change(totalMessages, Number(earlier?.week_before) || 0)}`, inline: true },
             { name: 'Active members', value: fmt(activeMembers), inline: true },
-            { name: 'New members',    value: fmt(newMembers), inline: true },
+            { name: 'New members',    value: `${fmt(newMembers)}${change(newMembers, Number(newMemberRow?.week_before) || 0)}`, inline: true },
+            ...(invitedBy ? [{ name: 'Who invited them', value: invitedBy, inline: false }] : []),
             { name: 'Top channels',   value: channelList, inline: false },
             { name: 'Top members',    value: memberList, inline: false },
             { name: 'Moderation',     value: modSummary, inline: false },
@@ -183,17 +193,20 @@ export async function buildRecap(guildId, windowFrom, scheduledAt) {
             moderation: { total: Number(modCounts?.total || 0), bans: Number(modCounts?.bans || 0), kicks: Number(modCounts?.kicks || 0), timeouts: Number(modCounts?.timeouts || 0), warns: Number(modCounts?.warns || 0), automod: Number(modCounts?.automatic || 0) },
             streams: { unique: Number(streamRow?.unique_streamers || 0), sessions: Number(streamRow?.sessions || 0) },
         };
-        const ai = await aiRecapSummary(snapshot);
+        const ai = sentence ? await aiRecapSummary(snapshot) : null;
         if (ai) embed.addFields({ name: 'The week in one sentence', value: ai, inline: false });
     } catch { /* non-fatal */ }
 
     return embed;
 }
 
+const recapZone = async (guildId) => resolveZone(await getGuildTimezone(guildId).catch(() => null));
+
 /** Decide if `guildId` is due for a recap and post one if so. Marks last_posted_at on success
- *  so the next scheduler tick doesn't double-post.
+ *  so the next scheduler tick doesn't double-post. `now`: post the last seven days at once and leave the schedule alone.
+ *  `sentence`: as in buildRecap.
  */
-export async function postRecapIfDue(guildId) {
+export async function postRecapIfDue(guildId, { now = false, sentence = true } = {}) {
     const [rows] = await pool.execute(
         `SELECT guild_id, channel_id, enabled, day_of_week, hour, last_posted_at
            FROM weekly_recap_config WHERE guild_id = ? AND enabled = 1`,
@@ -201,33 +214,29 @@ export async function postRecapIfDue(guildId) {
     if (!rows.length) return { posted: false, reason: 'not_configured' };
     const cfg = rows[0];
 
-    const { windowFrom, scheduledAt } = windowStart(cfg);
-    const now = new Date();
-    // Due = we're at or past this week's scheduled time AND haven't posted since the window start.
-    if (now < scheduledAt) return { posted: false, reason: 'not_yet' };
-    if (cfg.last_posted_at && new Date(cfg.last_posted_at) >= scheduledAt) {
-        return { posted: false, reason: 'already_posted_this_week' };
-    }
+    const todo = now ? { action: 'post', due: Date.now() } : recapAction(cfg, await recapZone(guildId));
+    if (todo.action === 'wait') return { posted: false, reason: 'already_posted_this_week' };
+    const scheduledAt = new Date(todo.due);
+    const windowFrom = new Date(todo.due - WEEK_MS);
+    const done = async () => { if (!now) await pool.execute('UPDATE weekly_recap_config SET last_posted_at = ? WHERE guild_id = ?', [scheduledAt, cfg.guild_id]); };
+    // Just switched on or rescheduled: the first one goes out on the day that was picked, not within the hour.
+    if (todo.action === 'start') { await done(); return { posted: false, reason: 'first_post_scheduled' }; }
 
-    const client = botManager.getClientForGuild(cfg.guild_id);
+    const client = (globalThis.botManager ?? botManager).getClientForGuild(cfg.guild_id);
     if (!client) return { posted: false, reason: 'no_client' };
-    const channel = await client.channels.fetch(cfg.channel_id).catch(() => null);
-    if (!channel) return { posted: false, reason: 'channel_unreachable' };
+    const channel = await channelIn(client, cfg.guild_id, cfg.channel_id);
+    if (!channel) { noteNoChannel(cfg.guild_id, cfg.channel_id, 'the weekly recap'); return { posted: false, reason: 'channel_unreachable' }; }
 
-    const embed = await buildRecap(cfg.guild_id, windowFrom, scheduledAt);
+    const embed = await buildRecap(cfg.guild_id, windowFrom, scheduledAt, { sentence });
     if (!embed) {
         // Still mark posted — nothing worth saying this week; don't re-check every hour.
-        await pool.execute(
-            `UPDATE weekly_recap_config SET last_posted_at = ? WHERE guild_id = ?`,
-            [scheduledAt, cfg.guild_id]).catch(() => {});
+        await done().catch(() => {});
         return { posted: false, reason: 'nothing_to_say' };
     }
 
     try {
         await channel.send({ embeds: [embed] });
-        await pool.execute(
-            `UPDATE weekly_recap_config SET last_posted_at = ? WHERE guild_id = ?`,
-            [scheduledAt, cfg.guild_id]);
+        await done();
         logger.info(`${LOG} posted recap in ${cfg.guild_id} → ${cfg.channel_id}`);
         return { posted: true };
     } catch (err) {
@@ -253,3 +262,17 @@ export async function runRecapCycle() {
 }
 
 export default { postRecapIfDue, runRecapCycle };
+
+/** The next post, for "saved" messages: Discord's own timestamp, or plain text with the server's timezone. */
+export async function nextRecap(guildId, config) {
+    const zone = await recapZone(guildId);
+    const { next } = recapAction(config, zone);
+    const text = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: zone.tz })
+        .format(new Date(next + (zone.kind === 'offset' ? zone.offsetMs : 0)));
+    return { at: next, text: `${text} (${zone.label})`, discord: `<t:${Math.floor(next / 1000)}:F>` };
+}
+
+/** Forget what was posted, so a changed day or a switch back on starts with the next slot instead of posting at once. */
+export async function restartRecapSchedule(guildId) {
+    await pool.execute('UPDATE weekly_recap_config SET last_posted_at = NULL WHERE guild_id = ?', [String(guildId)]);
+}

@@ -10,7 +10,7 @@ export default {
         caption: 'A task list in Discord: open tasks show an hourglass, finished ones are ticked and crossed out.',
     },
     before: [
-        'On the dashboard you need **Manage Server**: open **Tickets, forms & support**, then **Task lists**. In Discord, `/todo` needs **Manage Messages**, so other members can read a list but not change it.',
+        'On the dashboard you need **Manage Server**: open **Members**, then **Task lists**. In Discord, `/todo` needs **Manage Messages**, so other members can read a list but not change it.',
     ],
     steps: [
         {

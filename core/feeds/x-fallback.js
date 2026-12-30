@@ -22,7 +22,7 @@
  *           one request is left in the window
  *   auth    401 / 403 / X's "could not authenticate", "bad token", "csrf", "account locked" or "suspended" codes: the
  *           session is stopped (status needs_new_cookie, "X session expired: paste a new cookie") and nothing is sent
- *           to X again, not even by Test now, until a new cookie is saved
+ *           to X again, not even by Test now, until a new cookie is saved. The owner's log says so once (core/owner-log.js)
  *   off     the switch (x_fallback_session.enabled) is off until the owner turns it on; never on staging (CF_STAGING=1)
  *
  * The cookie is sealed with utils/secret-field.js (AES-256-GCM, BOT_ENCRYPTION_KEY). It is opened only here, right
@@ -33,6 +33,7 @@ import { createRequire } from 'node:module';
 import { Mutex } from 'async-mutex';
 import logger from '../../utils/logger.js';
 import { sealSecret, openSecret } from '../../utils/secret-field.js';
+import { ownerLog } from '../owner-log.js';
 
 export const LIMITS = Object.freeze({
     perAccountMs: 3 * 60_000,
@@ -70,6 +71,18 @@ export const ERR = Object.freeze({
     UPSTREAM: 'fallback_upstream_error',
 });
 const STOPS_SESSION = new Set([ERR.SESSION, ERR.LOCKED, ERR.UNREADABLE]);
+const WHY_STOPPED = Object.freeze({
+    [ERR.SESSION]: 'X does not accept the saved sign-in of the spare X account any more.',
+    [ERR.LOCKED]: 'X has locked or suspended the spare X account.',
+    [ERR.UNREADABLE]: 'The saved sign-in of the spare X account cannot be read.',
+});
+/** What the owner's log says then. The session is stopped once, so it is said once; only the owner can sign in again. */
+export const stoppedEntry = (cls) => ({
+    title: 'X refused the spare account',
+    description: `${WHY_STOPPED[cls]} Until a new sign-in is saved, posts from X are read only the free way, which fails most of the time: they come late or not at all, in every server with an X feed.`,
+    fields: [['Where', 'Super admin, X feeds (/super-admin/x-feeds)', false]],
+    footer: 'core/feeds/x-fallback.js',
+});
 
 /** An X failure reduced to its class. The message is the class: nothing from the request or X's answer. */
 export class XFallbackError extends Error {
@@ -153,7 +166,7 @@ export function toXError(err) {
  * Demand is the larger of an account's requests and its ASKS ({ handle, at }: every feed read that reached the
  * fallback, refused or not). Requests alone undercount a starved account: one the day cap keeps refusing sends
  * nothing, looks light, and the account that already wins the freed slots gets an ever larger share (live
- * 2026-12-11 11:3x-11:5x: @member51 read every ~5 min while @member20 went 70+ minutes unread).
+ * 2026-12-11 11:3x-11:5x: @pine_quill read every ~5 min while @mapletide18 went 70+ minutes unread).
  */
 export function fairSpacingMs(calls, handle, now, limits = LIMITS, asks = []) {
     const windowMs = limits.rateWindowMs ?? 2 * 3600_000;
@@ -197,7 +210,7 @@ export function checkBudget(calls, handle, now, limits = LIMITS, cost = 1, asks 
 
     // Scarce slots go to whoever has waited longest. When fewer requests are left than accounts that are asking right
     // now and have waited longer than `handle`, they take them first; otherwise the account the cron happens to ask
-    // first wins every freed slot (live 2026-12-11: @member48, asked last, was read half as often as the others).
+    // first wins every freed slot (live 2026-12-11: @hazelwren, asked last, was read half as often as the others).
     const free = Math.min(limits.perDay - day.length, limits.perWindow - win.length) - cost + 1;
     const activeMs = limits.activeAskMs ?? 10 * 60_000;
     const lastServed = (h) => calls.reduce((m, c) => (c.handle === h && c.at > m ? c.at : m), -Infinity);
@@ -367,6 +380,7 @@ const defaults = {
     env: process.env,
     limits: LIMITS,
     log: logger,
+    tellOwner: (cls) => ownerLog('system.xSessionStopped', () => stoppedEntry(cls)),
 };
 let deps = { ...defaults };
 let sessionCache = null;    // { at, row }
@@ -387,7 +401,7 @@ function recordAsk(handle, now) {
 function store() { return deps.store || (deps.store = dbStore()); }
 function invalidate() { sessionCache = null; }
 
-/** Tests: replace dependencies ({ store, clientFactory, now, wait, rand, env, limits, log }). */
+/** Tests: replace dependencies ({ store, clientFactory, now, wait, rand, env, limits, log, tellOwner }). */
 export function _configureForTests(next = {}) { deps = { ...defaults, ...next }; sessionCache = null; clientCache = null; userIds.clear(); asks = []; }
 
 async function session(fresh = false) {
@@ -417,6 +431,7 @@ async function onXFailure(e, handle, step = null) {
         clientCache = null;
         await patch({ status: STATUS.NEEDS_NEW_COOKIE, last_error: e.cls, last_error_at: at });
         deps.log.warn(`[XFallback] X session stopped (${e.cls}): paste a new cookie on /super-admin/x-feeds. Nothing is sent to X until then.`);
+        void deps.tellOwner(e.cls);
     } else if (e.cls === ERR.RATE_LIMITED) {
         const until = e.resetMs && e.resetMs > now ? e.resetMs : now + deps.limits.rateLimitDefaultMs;
         await patch({ status: STATUS.RATE_LIMITED, rate_limited_until: until, last_error: e.cls, last_error_at: at });

@@ -2,16 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ingestChatMessage, mentionTargets } from '../core/twitch-analytics-ingest.js';
 
-const say = (bid, login, text) => ingestChatMessage(bid, login, login, text, 'member48');
+const say = (bid, login, text) => ingestChatMessage(bid, login, login, text, 'hazelwren');
 
-test('the Oct 30 member57 conversation raises nothing', () => {
+test('the Oct 30 quietharbor19 conversation raises nothing', () => {
     const bid = 'replay';
-    say(bid, 'member64', '@member57 hello there how are you doing today');
-    say(bid, 'member48', '!so @member57');
-    say(bid, 'member57', '@member64 tired wbu');
-    say(bid, 'member64', "@member57 I'm tired thank you for asking");
-    say(bid, 'member57', '@member60 I can\'t wait for candy');
-    say(bid, 'member60', '@member57 Ooop');
+    say(bid, 'kingrobin2900', '@quietharbor19 hello there how are you doing today');
+    say(bid, 'hazelwren', '!so @quietharbor19');
+    say(bid, 'quietharbor19', '@kingrobin2900 tired wbu');
+    say(bid, 'kingrobin2900', "@quietharbor19 I'm tired thank you for asking");
+    say(bid, 'quietharbor19', '@itsladywillow I can\'t wait for candy');
+    say(bid, 'itsladywillow', '@quietharbor19 Ooop');
     assert.deepEqual(mentionTargets(bid, 1), []);
 });
 
@@ -37,7 +37,7 @@ test('commands, bots and the streamer as target do not count', () => {
     const bid = 'noise';
     for (const u of ['a1', 'a2', 'a3', 'a4', 'a5']) {
         say(bid, u, '!slap @victim');
-        say(bid, u, '@member48 hello');
+        say(bid, u, '@hazelwren hello');
         say(bid, u, '@streamelements thanks');
     }
     assert.deepEqual(mentionTargets(bid, 1), []);

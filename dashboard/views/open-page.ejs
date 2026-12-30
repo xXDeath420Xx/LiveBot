@@ -1,0 +1,39 @@
+<%#
+  GET /open/<page> (dashboard/routes/open-page.js) when the server is not clear: asks which one. Locals: page { page, title,
+  desc, area }, servers [{ id, name, icon, own, last, href }].
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: page.title + ' · CertiFried', description: 'Choose the server to open this page for.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/cf-home.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { active: '', user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page hm-page">
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title"><%= servers.length ? 'Open ' + page.title : 'No server to open yet' %></h1>
+            <p class="cf-page-sub"><%= servers.length ? 'Choose a server. Next time links like this one open the server you used last.' : page.title + ' is a page of a server\'s dashboard. You see a server here when CertiFried Utility is in it and you have Manage Server there, or a role that may manage the bot.' %></p>
+        </div>
+    </div>
+    <section class="cf-section" aria-labelledby="op-servers">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="op-servers">Your servers</h2></div></header>
+        <div class="cf-rows"><ul class="hm-list">
+            <% servers.forEach((g) => { %>
+            <li><a href="<%= g.href %>">
+                <% if (g.icon) { %><img class="hm-mark" src="https://cdn.discordapp.com/icons/<%= g.id %>/<%= g.icon %>.webp?size=64" alt="" width="36" height="36" loading="lazy"><% } else { %><span class="hm-mark" aria-hidden="true"><%= String(g.name).trim().charAt(0).toUpperCase() %></span><% } %>
+                <span class="hm-name"><%= g.name %><small><%= g.own && g.last ? 'Yours, opened last' : g.own ? 'Yours' : g.last ? 'Opened last' : '' %></small></span>
+                <span class="hm-state">Open</span>
+            </a></li>
+            <% }) %>
+            <li><a class="hm-more" href="/invite">Add CertiFried Utility to a server</a></li>
+        </ul></div>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

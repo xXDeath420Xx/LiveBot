@@ -71,11 +71,12 @@ test('createScene: refused for a scene not named "CertiFried ...", and nothing i
     } finally { await done(); }
 });
 
-test('types: every overlay type the server lists is accepted; foreign or malformed addresses are not', () => {
-    const types = ['alerts', 'chat', 'events', 'goal', 'counter', 'nowplaying', 'canvas', 'scene', 'train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'boss', 'sponsors', 'clock', 'leaderboard', 'widget'];
+// The server's whole list is checked in tests/studio-web-runner.test.js.
+test('types: an overlay type newer than this version is accepted too; foreign or malformed addresses are not', () => {
+    const types = ['alerts', 'heartrate', 'layout', 'notmadeyet'];
     const list = cleanOverlays(types.map((t, i) => ({ id: i + 1, type: t, name: t, sourceName: 'CertiFried Overlay', url: URL_OF(t, 'A') })));
     assert.deepEqual(list.map((o) => o.type), types);
     assert.equal(cleanOverlays([{ id: 1, url: URL_OF('heartrate', 'A').replace('certifriedmultitool.com', 'example.com') }]).length, 0, 'another site');
-    assert.equal(cleanOverlays([{ id: 1, url: `https://certifriedmultitool.com/stream/bot/overlay/sneaky/${KEY('A')}` }]).length, 0, 'an unknown type');
+    assert.equal(cleanOverlays([{ id: 1, url: `https://certifriedmultitool.com/stream/bot/overlay/music/sbm_${'A'.repeat(32)}` }]).length, 0, 'not an overlay key');
     assert.equal(cleanOverlays([{ id: 1, url: `${URL_OF('heartrate', 'A')}?x=1` }]).length, 0, 'a query string');
 });

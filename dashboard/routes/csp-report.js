@@ -2,13 +2,15 @@
  * CSP violation reports (2026-11-21). The dashboard's Content-Security-Policy (helmet, dashboard/server.js) is enforced,
  * so a violation is a blocked resource the visitor never sees. Browsers now send them here (report-uri /csp-report) and
  * each distinct violation is logged once per hour as "[CSP] violation" with the directive, the blocked origin and the
- * page path: no query strings, no IPs, no cookies. Mounted before the session, CSRF check and body parsers.
+ * page path without its ids and keys (an overlay's address is its key; page-error.js cleanPath): no query strings, no IPs,
+ * no cookies. Mounted before the session, CSRF check and body parsers.
  *
  * Read them with:  grep '\[CSP\] violation' logs/*.log   (or the dashboard's own log viewer).
  * Tested in tests/csp-report.test.js.
  */
 import express from 'express';
 import logger from '../../utils/logger.js';
+import { cleanPath, cleanFile } from './page-error.js';
 
 const router = express.Router();
 const parse = express.json({ type: ['application/csp-report', 'application/reports+json', 'application/json'], limit: '16kb' });
@@ -23,7 +25,7 @@ export function originOnly(u) {
     if (/^(inline|eval|data|blob|self|wasm-eval|trusted-types-sink)$/i.test(u)) return u.toLowerCase();
     try { const x = new URL(u); return x.protocol.startsWith('http') ? x.origin : `${x.protocol}`; } catch { return u.slice(0, 40); }
 }
-const pathOnly = (u) => { try { return new URL(u).pathname.slice(0, 120); } catch { return ''; } };
+const pathOnly = (u, clean) => { try { return clean(new URL(u).pathname); } catch { return ''; } };
 
 /** One report (report-uri or Reporting API shape) to { directive, blocked, page, source } or null. */
 export function normalise(raw) {
@@ -32,9 +34,9 @@ export function normalise(raw) {
     const directive = String(r['effective-directive'] || r.effectiveDirective || r['violated-directive'] || r.violatedDirective || '').split(' ')[0].slice(0, 40);
     if (!directive) return null;
     const blocked = originOnly(r['blocked-uri'] || r.blockedURL || r.blockedUrl || '');
-    const page = pathOnly(r['document-uri'] || r.documentURL || r.documentUrl || '');
+    const page = pathOnly(r['document-uri'] || r.documentURL || r.documentUrl || '', cleanPath);
     const file = r['source-file'] || r.sourceFile || '';
-    return { directive, blocked, page, source: file ? `${originOnly(file)}${pathOnly(file)}` : '' };
+    return { directive, blocked, page, source: file ? `${originOnly(file)}${pathOnly(file, cleanFile)}` : '' };
 }
 
 export function record(v, now = Date.now()) {

@@ -1,5 +1,5 @@
 /**
- * Migration 516 — auto-publish chosen channels only (TMC takeover, Task 2).
+ * Migration 516 — auto-publish chosen channels only (a server's takeover, part 2).
  *
  * auto_publisher_config.channel_ids: a JSON array of announcement channel ids. When set, only messages in those
  * channels are published; NULL (every existing row) = every announcement channel, as before, so no other server

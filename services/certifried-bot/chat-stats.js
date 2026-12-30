@@ -6,6 +6,7 @@
  */
 import realPool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { saveOnStop } from '../../core/shutdown.js';
 
 const buffer = new Map(); // channelPk -> count
 let flushTimer = null;
@@ -17,6 +18,7 @@ export function countMessage(channelPk) {
     if (!flushTimer) {
         flushTimer = setInterval(flushChatCounts, 60_000);
         if (flushTimer.unref) flushTimer.unref(); // never keep the process alive
+        saveOnStop('chat counts', () => flushChatCounts());
     }
 }
 

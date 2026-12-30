@@ -11,14 +11,15 @@
  *   - taken away at once when the timeout is lifted early.
  *
  * A mute role a member already held without a timer (given by hand) is never touched. Managed roles,
- * @everyone and roles at or above the bot's highest role are never handed out; the mod log is told
- * once per process per guild and problem so the setting can be fixed.
+ * @everyone, roles at or above the bot's highest role and roles with staff permissions are never handed
+ * out; the mod log is told once per process per guild and problem so the setting can be fixed.
  */
 import { PermissionsBitField } from 'discord.js';
 import logger from '../utils/logger.js';
 import { getModerationSettings } from './moderation-manager.js';
 import { grantTempRole, getActiveTempRole, cancelTempRole } from './timed-moderation-manager.js';
 import { postModNote } from './mod-log-notes.js';
+import { keptOutProblem } from './reward-roles.js';
 
 const warned = new Set(); // `${guildId}:${roleId}:${problem}` already reported to the mod log
 
@@ -52,7 +53,7 @@ function isResponsibleClient(member) {
     return !owner || owner === member.client;
 }
 
-async function reportProblem(guild, roleId, problem) {
+async function reportProblem(guild, roleId, problem, powers = null) {
     const key = `${guild.id}:${roleId}:${problem}`;
     logger.warn('[MuteRole] Cannot give the mute role', { guildId: guild.id, roleId, problem });
     if (warned.has(key)) return;
@@ -60,7 +61,8 @@ async function reportProblem(guild, roleId, problem) {
     await postModNote(guild, {
         kind: 'warning',
         title: 'Mute role not given',
-        description: `${PROBLEM_TEXT[problem] || 'The mute role cannot be given.'} Muted members still get the Discord timeout. The mute role is set on the dashboard's Moderation page.`,
+        description: powers ? `${powers.line} Muted members still get the Discord timeout.`
+            : `${PROBLEM_TEXT[problem] || 'The mute role cannot be given.'} Muted members still get the Discord timeout. The mute role is set on the dashboard's Moderation page.`,
     }).catch(() => {});
 }
 
@@ -71,9 +73,10 @@ async function reportProblem(guild, roleId, problem) {
 export async function applyMuteRole(member, roleId, untilMs) {
     const guild = member.guild;
     const role = guild.roles.cache.get(roleId) || null;
-    const problem = muteRoleProblem(role, guild.members.me);
+    const powers = keptOutProblem(role, 'mute');
+    const problem = muteRoleProblem(role, guild.members.me) || (powers ? 'powers' : null);
     if (problem) {
-        await reportProblem(guild, roleId, problem);
+        await reportProblem(guild, roleId, problem, problem === 'powers' ? powers : null);
         return { ok: false, reason: problem };
     }
     const seconds = Math.max(60, Math.ceil((untilMs - Date.now()) / 1000));

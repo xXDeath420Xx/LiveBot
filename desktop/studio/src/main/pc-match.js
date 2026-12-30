@@ -37,7 +37,7 @@
  *                                             words ("go to the next tab" stays tab.next with a nickname "the next tab").
  *                                             Otherwise a free blank at WEB_FREE_SCORE (0.75, below MIN_SIM: "go to
  *                                             Discord" stays app.focus), refused when it starts with "the" / "my" (R6)
- *                                             or ends with "on" (a pause before the platform: "go to member31 on" is held
+ *                                             or ends with "on" (a pause before the platform: "go to juniper on" is held
  *                                             as "go to {handle} on {platform}", never guessed as a site)
  *                                   {handle}  free, the heard words, up to MAX_SLOT_WORDS, WEB_FREE_SCORE
  *                                   {topic}   free, the heard words, up to MAX_WORDS, WEB_FREE_SCORE; never only "this",
@@ -269,14 +269,14 @@ const SLOTS = {
  * {site}: one of the owner's website nicknames (as close as a list entry: >= MIN_SIM, two different names within
  * AMBIGUOUS → { ambiguous }), flagged nickname; else free at WEB_FREE_SCORE. A free site never starts with "the" or "my"
  * (R6: "go to the next scene" is a stream phrase, not a website); a nickname may ("the verge"). A free site never ends
- * with "on" (final fix 10: "go to member31 on" is a held start).
+ * with "on" (final fix 10: "go to juniper on" is a held start).
  */
 function fillSite(span, sites) {
     const heard = span.join(' ');
     const r = fromList(heard, sites, { key: (e) => e.name, value: () => heard, name: (e) => e.name });
     if (r) return { ...r, nickname: true };
     if (LEADING.has(span[0])) return null;
-    // "go to member31 on" and a pause: the start of "go to {handle} on {platform}", held for the rest (final fix 10)
+    // "go to juniper on" and a pause: the start of "go to {handle} on {platform}", held for the rest (final fix 10)
     if (span[span.length - 1] === 'on') return null;
     return { value: heard, score: WEB_FREE_SCORE };
 }

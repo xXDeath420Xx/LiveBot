@@ -14,13 +14,16 @@
  * members redeem them. Points come off with a conditional UPDATE (`AND points >= cost`); stock
  * with `AND stock > 0`; if granting then fails (role hierarchy, missing permission) both are put back.
  */
-import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
+import { leaderboardOptOutClause } from './privacy-settings.js';
 import { getSettings, guildsWithConfig } from './bgames-settings.js';
 import { computeDailyAward, liveStreak, REWARD_TYPES } from './loyalty-logic.js';
 import { clientFor, payCoins, giveXP, formatCoins } from './bgames-rewards.js';
+import { cannotGive, refuseNewRewards } from './reward-roles.js';
+import { inTurn } from './only-once.js';
 
 export const MAX_REWARDS = 25; // one select menu / autocomplete page
 export const MAX_ADJUST = 1_000_000;
@@ -49,11 +52,12 @@ export async function getAccount(guildId, userId) {
     };
 }
 
+/** The highest balances, without members who hid themselves from leaderboards. */
 export async function leaderboard(guildId, by = 'points', limit = 10) {
     const col = by === 'lifetime' ? 'lifetime_points' : by === 'streak' ? 'best_streak' : 'points';
     const [rows] = await pool.execute(
         `SELECT user_id, points, lifetime_points, best_streak FROM loyalty_points
-          WHERE guild_id = ? AND ${col} > 0 ORDER BY ${col} DESC, lifetime_points DESC
+          WHERE guild_id = ? AND ${col} > 0 AND ${leaderboardOptOutClause()} ORDER BY ${col} DESC, lifetime_points DESC
           LIMIT ${Math.max(1, Math.min(25, Number(limit) || 10))}`,
         [guildId]
     );
@@ -97,34 +101,56 @@ export async function getReward(guildId, id) {
     return row || null;
 }
 
-export async function addReward(guild, { name, description = null, cost, type, roleId = null, amount = 0, stock = null, createdBy }) {
-    if (!REWARD_TYPES[type]) return { ok: false, error: 'Unknown reward type.' };
+/**
+ * A reward as it will be stored, or why it cannot be: the same for a new one and a changed one. A role is checked when it is new on
+ * this reward (`before` is the reward as it is): what is on the list already may stay (core/reward-roles.js). One with staff permissions
+ * is asked about again when it gets cheaper or there is more of it, because more people get it then.
+ */
+async function rewardRow(guild, { name, description = null, cost, type, roleId = null, amount = 0, stock = null }, by, before = null) {
+    if (!String(name ?? '').trim()) return { error: 'Give the reward a name.' };
+    if (!REWARD_TYPES[type]) return { error: 'Unknown reward type.' };
     const c = Math.floor(Number(cost));
-    if (!(c >= 1 && c <= MAX_ADJUST)) return { ok: false, error: 'Cost must be between 1 and 1,000,000 points.' };
+    if (!(c >= 1 && c <= MAX_ADJUST)) return { error: 'Cost must be between 1 and 1,000,000 points.' };
     const amt = Math.max(0, Math.floor(Number(amount) || 0));
     if (type === 'role') {
-        const role = roleId ? guild.roles.cache.get(roleId) : null;
-        if (!role) return { ok: false, error: 'Pick the role this reward gives.' };
-        if (role.managed || role.id === guild.id) return { ok: false, error: 'That role is managed by an integration and cannot be given out.' };
-        if (!role.editable) {
-            return { ok: false, error: `I can't give ${role} — it is above my highest role, or I lack **Manage Roles**.` };
-        }
-        if (role.permissions.has(PermissionFlagsBits.Administrator) || role.permissions.has(PermissionFlagsBits.ManageGuild)) {
-            return { ok: false, error: 'For safety, roles with Administrator or Manage Server cannot be loyalty rewards.' };
-        }
+        if (!roleId) return { error: 'Pick the role this reward gives.' };
+        const left = (n) => (n === null || n === undefined ? Infinity : Number(n));   // no stock: as many as people want
+        const anew = !!before && (c < Number(before.cost) || left(stock) > left(before.stock));
+        const no = await refuseNewRewards(guild, by, { reward: roleId }, { reward: before?.role_id }, { noStaff: true, anew });
+        if (no) return { error: no };
     }
-    if ((type === 'coins' || type === 'xp') && !(amt > 0)) return { ok: false, error: `Set how much ${type === 'coins' ? 'currency' : 'XP'} it gives (amount).` };
+    if ((type === 'coins' || type === 'xp') && !(amt > 0)) return { error: `Set how much ${type === 'coins' ? 'currency' : 'XP'} it gives (amount).` };
+    return {
+        row: [String(name).trim().slice(0, 100), description ? String(description).slice(0, 300) : null, c, type,
+            type === 'role' ? roleId : null, amt, stock === null || stock === undefined ? null : Math.max(0, Math.floor(stock))],
+    };
+}
+
+export async function addReward(guild, { createdBy, ...reward }) {
+    const { row, error } = await rewardRow(guild, reward, createdBy);
+    if (error) return { ok: false, error };
 
     const [[cnt]] = await pool.execute('SELECT COUNT(*) AS n FROM loyalty_rewards WHERE guild_id = ? AND enabled = 1', [guild.id]);
     if (Number(cnt.n) >= MAX_REWARDS) return { ok: false, error: `A server can offer at most ${MAX_REWARDS} rewards. Remove one first.` };
 
     const [res] = await pool.execute(
         `INSERT INTO loyalty_rewards (guild_id, name, description, cost, reward_type, role_id, amount, stock, enabled, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-        [guild.id, String(name).slice(0, 100), description ? String(description).slice(0, 300) : null, c, type,
-            type === 'role' ? roleId : null, amt, stock === null || stock === undefined ? null : Math.max(0, Math.floor(stock)), createdBy]);
-    logger.info('[Loyalty] Reward added', { guildId: guild.id, rewardId: res.insertId, type, cost: c });
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`, [guild.id, ...row, createdBy]);
+    logger.info('[Loyalty] Reward added', { guildId: guild.id, rewardId: res.insertId, type: reward.type, cost: row[2] });
     return { ok: true, reward: await getReward(guild.id, res.insertId) };
+}
+
+/** Change a reward that is on offer. What members redeemed already stays as it was. */
+export async function updateReward(guild, id, reward, by) {
+    const before = await getReward(guild.id, id);
+    if (!before?.enabled) return { ok: false, error: 'That reward is not on offer any more.' };
+    const { row, error } = await rewardRow(guild, reward, by, before);
+    if (error) return { ok: false, error };
+    await pool.execute(
+        `UPDATE loyalty_rewards SET name = ?, description = ?, cost = ?, reward_type = ?, role_id = ?, amount = ?, stock = ?
+          WHERE guild_id = ? AND id = ? AND enabled = 1`, [...row, guild.id, before.id]);
+    logger.info('[Loyalty] Reward changed', { guildId: guild.id, rewardId: before.id, by });
+    return { ok: true, reward: await getReward(guild.id, before.id) };
 }
 
 /** Retire a reward. Kept (disabled) so redemption history still names it. */
@@ -152,15 +178,19 @@ async function logRedemption(guild, settings, embed) {
 }
 
 /**
- * Spend points on a reward.
+ * Spend points on a reward. One after the other per member, so that a role asked for twice in the same moment is paid once.
  * @returns {Promise<{ok:true, message:string}|{ok:false, error:string}>}
  */
-export async function redeem(guild, member, rewardId) {
+export const redeem = (guild, member, rewardId) => inTurn(`loyalty:${guild.id}:${member.id}`, () => redeemNow(guild, member, rewardId));
+
+async function redeemNow(guild, asked, rewardId) {
     const settings = await getSettings('loyalty', guild.id);
     const reward = await getReward(guild.id, rewardId);
     if (!reward || !reward.enabled) return { ok: false, error: 'That reward is not available.' };
     const cost = Number(reward.cost);
-    const userId = member.id;
+    const userId = asked.id;
+    // For a role as Discord has them now: the bot hears of a role it has just given a moment later.
+    const member = reward.reward_type === 'role' ? await guild.members.fetch({ user: userId, force: true }).catch(() => asked) : asked;
 
     // Checks that need no state change first, so a doomed redemption never touches the balance.
     let role = null;
@@ -168,7 +198,8 @@ export async function redeem(guild, member, rewardId) {
         role = guild.roles.cache.get(reward.role_id);
         if (!role) return { ok: false, error: 'The role for this reward no longer exists. Ask staff to fix the reward.' };
         if (member.roles.cache.has(role.id)) return { ok: false, error: `You already have ${role}.` };
-        if (!role.editable) return { ok: false, error: `I can't give ${role} right now (role hierarchy). Ask staff.` };
+        const no = cannotGive(role, { noStaff: true });
+        if (no) return { ok: false, error: `${no} Ask staff to look at this reward.` };
     }
 
     if (reward.stock !== null) {

@@ -7,6 +7,8 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { normalizeHost } from '../../../../core/safe-domains.js';
+import { saveTellsMember } from '../../../../core/phishing-notice.js';
+import { invalidate as phishingChanged } from '../../../../core/message-threats.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -72,7 +74,9 @@ router.put('/', async (req, res) => {
             log_detections,
             exempt_channels,
             report_channel_id,
-            scan_images
+            scan_images,
+            scam_picture_ban,
+            dm_user
         } = req.body;
         // Reading text in images had no switch (H-811). Left out of the request: unchanged (new rows: on).
         const scanImages = scan_images === undefined ? null : (scan_images ? 1 : 0);
@@ -118,6 +122,23 @@ router.put('/', async (req, res) => {
             scanImages,
             scanImages
         ]);
+        if (dm_user !== undefined) {
+            try { await saveTellsMember(guildId, !!dm_user); } catch (err) {
+                if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;   // migration 650 has not run yet
+            }
+        }
+        // On its own, so the rest is saved while the column is not there yet (migration 571). Left out of the request: unchanged.
+        let banStays = false;
+        if (scam_picture_ban !== undefined) {
+            try {
+                await pool.execute('UPDATE phishing_config SET scam_picture_ban = ? WHERE guild_id = ?', [scam_picture_ban ? 1 : 0, guildId]);
+            } catch (error) {
+                if (error?.code !== 'ER_BAD_FIELD_ERROR') throw error;
+                banStays = !scam_picture_ban;
+            }
+        }
+        phishingChanged(guildId);   // everything is saved: applies now, in every process, not when the caches run out
+        if (banStays) return res.status(503).json({ error: 'Saved, except the ban for scam pictures: it cannot be switched off yet. Try that again in a few minutes.' });
 
         res.json({ success: true });
     } catch (error) {

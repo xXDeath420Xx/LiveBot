@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ejs from 'ejs';
-import { STYLES, THEMES, DEFAULTS, LAYOUTS, normaliseStyle, setPreferences } from '../core/user-preferences.js';
+import pool from '../utils/db.js';
+import { STYLES, THEMES, DEFAULTS, LAYOUTS, normaliseStyle, getPreferences, setPreferences } from '../core/user-preferences.js';
 import { SECTIONS, buildManageNav } from '../core/manage-nav.js';
 import { FEATURE_SPECS, FEATURE_KEYS } from '../core/feature-config-spec.js';
 import { up, down, ADD_COLUMN } from '../migrations/334_site_style.js';
@@ -26,19 +27,26 @@ const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const views = path.join(root, 'dashboard/views');
 
 test('styles: known values only, cards by default', async () => {
-    assert.deepEqual(STYLES.map((s) => s.value), ['cards', 'compact', 'classic']);
+    assert.deepEqual(STYLES.map((s) => s.value), ['cards', 'compact']);
     assert.equal(DEFAULTS.siteStyle, 'cards');
     for (const s of STYLES) {
         assert.ok(s.label && s.blurb && s.blurb.length <= 90, `${s.value} has a label and a one-line description`);
         assert.equal(normaliseStyle(s.value), s.value);
         assert.equal(normaliseStyle(s.value.toUpperCase()), s.value);
     }
-    for (const bad of ['', null, undefined, 'dark', 'cards ', 'cards"><script>', 'Classic!', 42]) {
+    for (const bad of ['', null, undefined, 'dark', 'cards ', 'cards"><script>', 'classic', 42]) {
         assert.equal(normaliseStyle(bad), bad === 'cards ' ? 'cards' : null, `rejects ${JSON.stringify(bad)}`);
     }
     // Rejected before any database write.
     await assert.rejects(setPreferences('1', { siteStyle: 'bootstrap' }), /Unknown style "bootstrap"/);
     assert.deepEqual(LAYOUTS.map((l) => l.value), ['grid', 'cozy', 'list'], 'saved layout values unchanged');
+});
+
+test('the former Classic look: whoever saved it gets the normal one, on the page and in Settings', async (t) => {
+    t.mock.method(pool, 'execute', async () => [[{ discord_user_id: '100000000000000001', site_style: 'classic', theme: 'sand' }]]);
+    const prefs = await getPreferences('100000000000000001');
+    assert.deepEqual([prefs.siteStyle, prefs.theme], ['cards', 'sand']);
+    await assert.rejects(setPreferences('1', { siteStyle: 'classic' }), /Unknown style "classic"/);
 });
 
 test('migration 334 adds site_style idempotently', async () => {
@@ -98,6 +106,7 @@ function renderManage(locals) {
         roles: [], channels: [], voiceChannels: [], categories: [],
         csrfToken: 't', userPrefs: { pinnedPages: [] },
         prefixConfig: {}, antiRaidConfig: {}, antiNukeConfig: {}, quarantineConfig: {},
+        siteStyles: STYLES,
         ...locals,
     }, { filename: path.join(views, 'manage-tailwind.ejs'), views: [views] });
 }
@@ -108,9 +117,7 @@ test('rendered <html> carries the style; the toolbar picker and preview bar foll
     assert.match(plain, /<option value="cards" selected>Cards<\/option>/);
     assert.ok(!/cf-preview-bar/.test(plain.replace(/\.cf-preview-bar/g, '')), 'no preview bar without a preview');
 
-    const classic = renderManage({ uiStyle: 'classic', uiTheme: 'light' });
-    assert.match(classic, /<html data-theme="light" data-density="comfortable" data-style="classic" lang="en">/);
-    assert.match(classic, /<option value="classic" selected>Classic<\/option>/);
+    assert.deepEqual([...plain.matchAll(/<option value="([a-z]+)"[^>]*>(?:Cards|Compact|Classic)</g)].map((m) => m[1]), ['cards', 'compact']);
 
     const preview = renderManage({ uiStyle: 'compact', uiStylePreview: 'compact' });
     assert.match(preview, /data-style="compact"/);
@@ -218,7 +225,6 @@ test('cf-ui.css: every style x every theme resolves the core tokens', () => {
             for (const name of CORE_TOKENS) assert.ok(tok(name).trim(), `${theme} / ${style}: ${name} resolves`);
             byStyle[style] = tok;
         }
-        assert.notEqual(byStyle.classic('--cf-accent'), byStyle.cards('--cf-accent'), `${theme}: Classic has its own accent`);
         assert.equal(byStyle.compact('--cf-accent'), byStyle.cards('--cf-accent'), `${theme}: Cards and Compact share the brand accent`);
         assert.equal(byStyle.compact('--cf-radius-lg'), '8px', `${theme}: Compact keeps its radius`);
         assert.equal(byStyle.cards('--cf-radius-lg'), '12px', `${theme}: Cards is rounder`);
@@ -227,15 +233,11 @@ test('cf-ui.css: every style x every theme resolves the core tokens', () => {
     const bare = resolveTokens(css, {});
     assert.equal(bare('--cf-radius-lg'), '12px');
     assert.equal(bare('--cf-accent'), '#b4e04f');
-    // A Custom theme keeps its own accent under Classic.
-    assert.equal(resolveTokens(css, { theme: 'custom', style: 'classic' })('--cf-accent'),
-        resolveTokens(css, { theme: 'custom', style: 'cards' })('--cf-accent'));
 });
 
 test('cf-manage.css: rules for each style and a hue for each section', () => {
     const css = read('dashboard/public/css/cf-manage.css');
     assert.ok((css.match(/:root:not\(\[data-style="compact"\]\)/g) || []).length > 40, 'Cards rules');
-    assert.ok((css.match(/:root\[data-style="classic"\]/g) || []).length > 10, 'Classic rules');
     assert.match(css, /\.module-badges \{ display: contents; \}/, 'Compact rows keep their flex layout');
     assert.match(css, /\.module-open \{ display: none; \}/);
     for (const s of SECTIONS) {

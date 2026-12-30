@@ -13,10 +13,61 @@ import * as panelHandlers from '../../handlers/music/panel.js';
 import * as djLibraryHandlers from '../../handlers/music/dj-library.js';
 import * as recordingHandlers from '../../handlers/music/recording.js';
 import { pinnedRefusal } from '../../core/voice-pin.js';
+import { musicChanged } from '../../core/music-live.js';
+import { LASTFM_WORKS, LASTFM_OFF_TEXT } from '../../core/lastfm-status.js';
 
 // Subcommands that bring the bot into the caller's voice channel. While the bot is pinned to another channel
 // (/voice join, core/voice-pin.js) they are turned down with where it is pinned and how to unpin it.
 const JOINS_VOICE = new Set(['play', 'dj', 'record', 'playlist play']);
+
+// While Last.fm does not answer us (core/lastfm-status.js) only unlink is there, so a link made before can be removed.
+const unlinkOnly = group =>
+    group.setName('lastfm').setDescription('Last.fm music statistics and scrobbling')
+        .addSubcommand(subcommand => subcommand.setName('unlink').setDescription('Unlink your Last.fm account'));
+const lastfmGroup = group =>
+    unlinkOnly(group)
+        .addSubcommand(subcommand =>
+            subcommand.setName('link').setDescription('Link your Last.fm account')
+                .addStringOption(option => option.setName('username').setDescription('Your Last.fm username').setRequired(true)))
+        .addSubcommand(subcommand =>
+            subcommand.setName('nowplaying').setDescription('Show what you\'re currently listening to')
+                .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
+        .addSubcommand(subcommand =>
+            subcommand.setName('recent').setDescription('Show your recent tracks')
+                .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
+        .addSubcommand(subcommand =>
+            subcommand.setName('topartists').setDescription('Show your top artists')
+                .addStringOption(option =>
+                    option.setName('period').setDescription('Time period').setRequired(false)
+                        .addChoices(
+                            { name: 'Last 7 Days', value: '7day' }, { name: 'Last Month', value: '1month' },
+                            { name: 'Last 3 Months', value: '3month' }, { name: 'Last 6 Months', value: '6month' },
+                            { name: 'Last Year', value: '12month' }, { name: 'All Time', value: 'overall' }))
+                .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
+        .addSubcommand(subcommand =>
+            subcommand.setName('toptracks').setDescription('Show your top tracks')
+                .addStringOption(option =>
+                    option.setName('period').setDescription('Time period').setRequired(false)
+                        .addChoices(
+                            { name: 'Last 7 Days', value: '7day' }, { name: 'Last Month', value: '1month' },
+                            { name: 'Last 3 Months', value: '3month' }, { name: 'Last 6 Months', value: '6month' },
+                            { name: 'Last Year', value: '12month' }, { name: 'All Time', value: 'overall' }))
+                .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
+        .addSubcommand(subcommand =>
+            subcommand.setName('topalbums').setDescription('Show your top albums')
+                .addStringOption(option =>
+                    option.setName('period').setDescription('Time period').setRequired(false)
+                        .addChoices(
+                            { name: 'Last 7 Days', value: '7day' }, { name: 'Last Month', value: '1month' },
+                            { name: 'Last 3 Months', value: '3month' }, { name: 'Last 6 Months', value: '6month' },
+                            { name: 'Last Year', value: '12month' }, { name: 'All Time', value: 'overall' }))
+                .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
+        .addSubcommand(subcommand =>
+            subcommand.setName('compare').setDescription('Compare your music taste with another user')
+                .addUserOption(option => option.setName('user').setDescription('Discord user to compare with').setRequired(true)))
+        .addSubcommand(subcommand =>
+            subcommand.setName('profile').setDescription('View Last.fm profile')
+                .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)));
 
 export default {
     data: new SlashCommandBuilder()
@@ -134,7 +185,7 @@ export default {
                         .addStringOption(option =>
                             option.setName('mode').setDescription('Autoplay mode').setRequired(true)
                                 .addChoices(
-                                    { name: 'On (YouTube)', value: 'youtube' },
+                                    { name: 'On (similar songs)', value: 'youtube' },
                                     { name: 'On (AI Recommendations)', value: 'ai' },
                                     { name: 'Off', value: 'off' }
                                 )))
@@ -195,51 +246,7 @@ export default {
             group.setName('panel').setDescription('Manage the music control panel')
                 .addSubcommand(subcommand => subcommand.setName('create').setDescription('Create a music control panel in this channel'))
                 .addSubcommand(subcommand => subcommand.setName('delete').setDescription('Delete the music control panel')))
-        .addSubcommandGroup(group =>
-            group.setName('lastfm').setDescription('Last.fm music statistics and scrobbling')
-                .addSubcommand(subcommand =>
-                    subcommand.setName('link').setDescription('Link your Last.fm account')
-                        .addStringOption(option => option.setName('username').setDescription('Your Last.fm username').setRequired(true)))
-                .addSubcommand(subcommand => subcommand.setName('unlink').setDescription('Unlink your Last.fm account'))
-                .addSubcommand(subcommand =>
-                    subcommand.setName('nowplaying').setDescription('Show what you\'re currently listening to')
-                        .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
-                .addSubcommand(subcommand =>
-                    subcommand.setName('recent').setDescription('Show your recent tracks')
-                        .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
-                .addSubcommand(subcommand =>
-                    subcommand.setName('topartists').setDescription('Show your top artists')
-                        .addStringOption(option =>
-                            option.setName('period').setDescription('Time period').setRequired(false)
-                                .addChoices(
-                                    { name: 'Last 7 Days', value: '7day' }, { name: 'Last Month', value: '1month' },
-                                    { name: 'Last 3 Months', value: '3month' }, { name: 'Last 6 Months', value: '6month' },
-                                    { name: 'Last Year', value: '12month' }, { name: 'All Time', value: 'overall' }))
-                        .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
-                .addSubcommand(subcommand =>
-                    subcommand.setName('toptracks').setDescription('Show your top tracks')
-                        .addStringOption(option =>
-                            option.setName('period').setDescription('Time period').setRequired(false)
-                                .addChoices(
-                                    { name: 'Last 7 Days', value: '7day' }, { name: 'Last Month', value: '1month' },
-                                    { name: 'Last 3 Months', value: '3month' }, { name: 'Last 6 Months', value: '6month' },
-                                    { name: 'Last Year', value: '12month' }, { name: 'All Time', value: 'overall' }))
-                        .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
-                .addSubcommand(subcommand =>
-                    subcommand.setName('topalbums').setDescription('Show your top albums')
-                        .addStringOption(option =>
-                            option.setName('period').setDescription('Time period').setRequired(false)
-                                .addChoices(
-                                    { name: 'Last 7 Days', value: '7day' }, { name: 'Last Month', value: '1month' },
-                                    { name: 'Last 3 Months', value: '3month' }, { name: 'Last 6 Months', value: '6month' },
-                                    { name: 'Last Year', value: '12month' }, { name: 'All Time', value: 'overall' }))
-                        .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))
-                .addSubcommand(subcommand =>
-                    subcommand.setName('compare').setDescription('Compare your music taste with another user')
-                        .addUserOption(option => option.setName('user').setDescription('Discord user to compare with').setRequired(true)))
-                .addSubcommand(subcommand =>
-                    subcommand.setName('profile').setDescription('View Last.fm profile')
-                        .addUserOption(option => option.setName('user').setDescription('Discord user (defaults to you)').setRequired(false)))),
+        .addSubcommandGroup(LASTFM_WORKS ? lastfmGroup : unlinkOnly),
 
     async autocomplete(interaction) {
         const focusedOption = interaction.options.getFocused(true);
@@ -334,6 +341,8 @@ export default {
                         await interaction.reply({ content: 'Invalid panel subcommand.', ephemeral: true });
                 }
             } else if (subcommandGroup === 'lastfm') {
+                // Somebody's Discord may still list the commands for a while. Removing a link always works.
+                if (!LASTFM_WORKS && subcommand !== 'unlink') return await interaction.reply({ content: LASTFM_OFF_TEXT, ephemeral: true });
                 // Route to Last.fm handlers
                 switch (subcommand) {
                     case 'link': await lastfmHandlers.handleLink(interaction); break;
@@ -394,6 +403,8 @@ export default {
             } else if (!interaction.replied) {
                 await interaction.reply(errorMessage);
             }
+        } finally {
+            musicChanged(interaction.guildId);   // the web player: loop, shuffle and clear have no event of their own
         }
     },
 

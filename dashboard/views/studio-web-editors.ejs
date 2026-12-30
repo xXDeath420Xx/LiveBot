@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Editors and activity · Studio Web · CertiFried', description: 'Who changed what on your channel, and who may help you edit it.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Editors and activity · Studio Web', description: 'Who changed what on your channel, and who may help you edit it.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-wave-h.css">
@@ -16,7 +16,7 @@
 
     <section class="cf-section" aria-labelledby="swe-editing-title" id="swe-editing" hidden>
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swe-editing-title">Channels you edit</h2>
-            <p class="cf-section-desc">Pick one to work on its pages. Only the parts the streamer gave you open as theirs; everything else stays yours.</p></div></header>
+            <p class="cf-section-desc">Pick one to work on its pages. While you do, only the parts the streamer gave you open; your own channel waits until you switch back here.</p></div></header>
         <div class="cf-rows" id="swe-editing-rows"></div>
         <div class="cf-section-foot"><span class="cf-status-line" id="swe-editing-status" role="status" aria-live="polite"></span></div>
     </section>
@@ -28,18 +28,19 @@
         <div class="cf-rows">
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swe-label">Name</label><p class="cf-row-desc">So you know who the invite is for.</p></div>
                 <div class="cf-row-control"><input type="text" id="swe-label" maxlength="60" placeholder="Mod team: Rowan"></div></div>
-            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">May change</p><p class="cf-row-desc">Connections, devices, imports, packs, the developer API and this page stay yours alone.</p></div>
-                <div class="cf-row-control swe-areas" id="swe-areas">
-                    <% areas.forEach(function (a) { %><label class="cf-inline"><input type="checkbox" name="swe-area" value="<%= a.key %>"> <%= a.label %></label><% }) %>
+            <div class="cf-row cf-row--stack"><div class="cf-row-text"><p class="cf-row-label">May change</p><p class="cf-row-desc">Each part opens the pages named with it, and nothing else.</p></div>
+                <div class="cf-row-control swe-parts" id="swe-areas">
+                    <% areas.forEach(function (a) { const p = a.pages.join(', '); %><label class="swe-part"><input type="checkbox" name="swe-area" value="<%= a.key %>" data-label="<%= a.label %>"><span><%= a.label %><% if (p !== a.label) { %><span class="cf-row-desc"><%= p %></span><% } %></span></label><% }) %>
                 </div></div>
-        </div>
-        <div class="cf-section-foot">
-            <span class="cf-status-line" id="swe-status" role="status" aria-live="polite"></span>
-            <button type="button" class="btn btn-primary" id="swe-invite">Make an invite link</button>
+            <details class="cf-expand"><summary>Pages that stay yours alone</summary><div class="cf-expand-body"><p class="cf-row-desc">An editor cannot open these for your channel: <%= kept.join(', ') %>.</p></div></details>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" id="swe-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-primary" id="swe-invite">Make an invite link</button>
+            </div>
         </div>
         <div class="cf-rows" id="swe-link-row" hidden>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swe-link">Invite link</label><p class="cf-row-desc">Works once, for <%= inviteDays %> days. It is not shown again.</p></div>
-                <div class="cf-row-control sw-inline-tools"><input type="text" id="swe-link" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swe-link">Copy</button></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swe-link">Invite link</label><p class="cf-row-desc">Works once, for <%= inviteDays %> days, for whoever opens it first. It is not shown again.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="password" id="swe-link" readonly data-secret><button type="button" class="btn btn-secondary btn-sm" data-copy="swe-link">Copy</button></div></div>
         </div>
     </section>
 

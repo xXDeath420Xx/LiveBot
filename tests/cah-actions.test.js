@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { inServers } from './fixtures/in-servers.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runCahAction, cahAction, ownsCahGames, CAH_ACTIONS, discordClientFor, cleanDeckIds, reattachDiscord, installDiscordReattach } from '../core/cah-actions.js';
@@ -287,7 +288,7 @@ test('a reloaded game\'s adapter edits the saved message; if it was deleted it p
     };
     let client = null;                                  // the bot is not connected yet when the game is reloaded
     attachDiscordAdapter(game, () => client);
-    client = { user: { id: 'bot' }, channels: { fetch: async () => channel } };
+    client = inServers({ user: { id: 'bot' }, channels: { fetch: async () => channel } });
     game.emit('playerJoined', {});
     await new Promise(r => setImmediate(r));
     await new Promise(r => setImmediate(r));
@@ -296,7 +297,7 @@ test('a reloaded game\'s adapter edits the saved message; if it was deleted it p
     assert.deepEqual(game.calls.filter(c => c[0] === 'setMainMessage'), [['setMainMessage', '555555555555555555']]);
     // a channel that refuses the new post too: logged, no throw, the old link is kept
     const quiet = Object.assign(new EventEmitter(), fakeGame(), { channelId: CHANNEL, _mainMessageId: '444444444444444444' });
-    attachDiscordAdapter(quiet, { channels: { fetch: async () => ({ messages: { fetch: async () => { throw new Error('gone'); } }, send: async () => { throw new Error('Missing Permissions'); } }) } });
+    attachDiscordAdapter(quiet, inServers({ channels: { fetch: async () => ({ messages: { fetch: async () => { throw new Error('gone'); } }, send: async () => { throw new Error('Missing Permissions'); } }) } }));
     quiet.emit('playerJoined', {});
     await new Promise(r => setImmediate(r));
     await new Promise(r => setImmediate(r));
@@ -307,7 +308,7 @@ test('the adapter edits the lobby message linked after it was attached (/cah sta
     const game = Object.assign(new EventEmitter(), fakeGame(), { channelId: CHANNEL });
     const fetched = [];
     const channel = { messages: { fetch: async (id) => { fetched.push(id); return { edit: async (p) => p }; } }, send: async () => ({ id: 'new' }) };
-    attachDiscordAdapter(game, { user: { id: 'bot' }, channels: { fetch: async () => channel } });
+    attachDiscordAdapter(game, inServers({ user: { id: 'bot' }, channels: { fetch: async () => channel } }));
     game._mainMessageId = '444444444444444444';      // what set_message does
     game.emit('playerJoined', {});
     await new Promise(r => setImmediate(r));

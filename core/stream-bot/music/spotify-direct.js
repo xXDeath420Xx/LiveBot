@@ -6,11 +6,9 @@
  *   fail-fast, bleed and preemption handling) ──▶ ffmpeg MP3 192k ──▶ a bounded buffer ──▶ the signed audio link ──▶ OBS player
  *
  * Sessions are the Discord bot's: getSessionForUser() picks the account (the owner's for the owner, the streamer's own
- * linked account otherwise; never the shared fallback for anyone else), and every song is acquired with
- * acquire(session, 'stream:<profile>', { owner: false }) and released when it ends. owner:false means a stream never
- * preempts anyone: when Discord voice holds the session, that song plays from the YouTube Music match instead, and the
- * Music page says so. The bot owner can still take the session back from a stream in Discord (the manager's own rule);
- * the stream then moves on and plays the next songs from YouTube Music for a while.
+ * linked account otherwise), and every song is acquired with acquire(session, 'stream:<profile>', { takeover: true }) and
+ * released when it ends. The stream comes first on its streamer's own account: music playing from it in Discord stops and
+ * is told why, and nothing in Discord takes the session back while a stream song plays (2026-12-02).
  *
  * Pause, resume and seek go to go-librespot as well as to the player, so the two stay in step. While nothing reads the
  * audio, at most bufferBytes are held and then the pipe is left to push back, exactly as Discord voice does; the reader
@@ -135,8 +133,7 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
         let m;
         try { m = await mgr(); } catch { return { ok: false, reason: 'error' }; }
         const session = await m.getSessionForUser(discordUserId).catch(() => null);
-        // getSessionForUser() falls back to the shared owner account when a linked user's own instance fails to start:
-        // never play a streamer's requests on someone else's account.
+        // null: their account did not start. Looked at twice: never a streamer's requests on someone else's account.
         if (!session || (el.why === 'linked' && session.id === 'owner')) return { ok: false, reason: 'no_audio' };
         const holder = `stream:${profileId}`;
         // 2026-12-02: the song before this one may still be pausing go-librespot (a skip or "back" closes it a moment before
@@ -149,7 +146,7 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
         let preempted = false;
         let finish = () => {};
         // 2026-12-02: takeover — the stream comes first on its streamer's own account (Discord holders are bumped)
-        if (!m.acquire(session, holder, { owner: false, takeover: true, stopHolder: () => { preempted = true; finish('preempted'); } })) return { ok: false, reason: 'busy' };
+        if (!m.acquire(session, holder, { takeover: true, stopHolder: () => { preempted = true; finish('preempted'); } })) return { ok: false, reason: 'busy' };
         let wav;
         try { wav = await m.streamTrack(session, `spotify:track:${idMatch[1]}`, { positionMs: from }); } catch { wav = null; }
         if (!wav) { m.release(session, holder); return { ok: false, reason: preempted ? 'busy' : 'no_audio' }; }
@@ -177,7 +174,7 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
         finish = (why) => {
             if (ended) return;
             ended = why;
-            // The manager's owner preemption kills streamTrack's ffmpeg (our audio ends), moves the session to the new
+            // A takeover (acquire) kills streamTrack's ffmpeg (our audio ends), moves the session to the new
             // holder and then calls our stopHolder (since H-760; before, it called the new holder's). Whichever arrives
             // first, another holder on the session is how a preemption shows.
             if (!preempted && session.busyGuildId && session.busyGuildId !== holder) preempted = true;
@@ -189,7 +186,7 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
             try { out.end(); } catch { /* ignore */ }
             if (why === 'ended' && !closing) enc.kill();
             else if (preempted) {
-                // The session is the owner's now and its FIFO has a new reader: never pause it from here, only retire ours.
+                // The session is the new holder's now and its FIFO has a new reader: never pause it from here, only retire ours.
                 try { wav.destroy?.(); } catch { /* gone */ }
                 enc.kill();
             } else {

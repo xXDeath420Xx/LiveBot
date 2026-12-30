@@ -1,0 +1,95 @@
+<%#
+  /docs/open-data: the open addresses about scams, what is in their answers, how often one may ask, and whose lists we use.
+  All of it comes from dashboard/content/open-data.js, which the addresses use too.
+  Locals: data (that module), inline (`code`, **bold** and [links](/x) as HTML, dashboard/content/guides), user, clientId.
+%>
+<%
+  const _now = Date.now();
+  const _per = data.PER_MINUTE;
+  const _lists = Object.values(data.SOURCES).filter((s) => !s.own);
+%>
+<!DOCTYPE html>
+<html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
+<head>
+<%- include('partials/site-head', { title: 'Open data about scams', description: 'Addresses anybody can open without an account: is a site on the scam list, which domains were added lately, and our protection in numbers.', path: '/docs/open-data' }) %>
+    <style>
+        .od-crumbs { margin: 0 0 var(--cf-3); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+        .od-crumbs a { color: var(--cf-text-2); text-decoration: none; }
+        .od-address { overflow-wrap: anywhere; font-family: var(--cf-mono); font-size: var(--cf-text-sm); }
+        .od-fields { margin: 0 0 var(--cf-4); border-top: 1px solid var(--cf-border); font-size: var(--cf-text-sm); line-height: 1.55; }
+        .od-fields > div { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 2px var(--cf-4); padding: var(--cf-2) 0; border-bottom: 1px solid var(--cf-border); }
+        .od-fields dt { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; }
+        .od-fields dt code { overflow-wrap: anywhere; }
+        .od-fields dd { margin: 0; }
+        @media (max-width: 640px) { .od-fields > div { grid-template-columns: minmax(0, 1fr); } }
+    </style>
+</head>
+<body class="cfs-body">
+<%- include('partials/site-header', { active: 'docs', user: locals.user || null, returnTo: '/docs/open-data' }) %>
+    <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
+        <nav class="od-crumbs" aria-label="Breadcrumb"><a href="/docs">Docs</a><span aria-hidden="true"> / </span><span aria-current="page">Open data about scams</span></nav>
+        <div class="cfs-pagehead">
+            <h1>Open data about scams</h1>
+            <p class="cfs-lede">Addresses anybody can open without an account. They say what our protection knows, as plain data (JSON). Nothing in them is about a person.</p>
+        </div>
+        <% if (!data.PROGRAMS_WELCOME) { %>
+        <div class="cfs-note">Open them in your browser. Programs and scripts are turned away at the moment.</div>
+        <% } %>
+
+        <% data.ADDRESSES.forEach((a) => { const _url = a.path + a.query(_now); %>
+        <section class="cfs-section" id="<%= a.id %>" aria-labelledby="od-<%= a.id %>-h">
+            <h2 id="od-<%= a.id %>-h"><%= a.title %></h2>
+            <div class="cfs-prose">
+                <p><%- inline(a.text) %></p>
+                <p><a class="od-address" href="<%= _url %>"><%= _url %></a></p>
+                <dl class="od-fields">
+                    <% a.fields.forEach(([names, text]) => { %>
+                    <div><dt><% names.split(', ').forEach((n) => { %><code><%= n %></code> <% }) %></dt><dd><%- inline(text) %></dd></div>
+                    <% }) %>
+                </dl>
+                <% if (a.also) { %><p><%- inline(a.also) %></p><% } %>
+            </div>
+        </section>
+        <% }) %>
+
+        <% if (data.PROGRAMS_WELCOME) { %>
+        <section class="cfs-section" id="programs" aria-labelledby="od-programs-h">
+            <h2 id="od-programs-h">For programs</h2>
+            <div class="cfs-prose">
+                <ul>
+                    <li>Send a GET request. No key is needed, and a page on another site may ask too.</li>
+                    <li>Keep an answer for five minutes instead of asking again.</li>
+                    <li>If you ask too often, the answer has the status 429, and the header <code>Retry-After</code> says how many seconds to wait.</li>
+                    <li>Where you show our answers, name certifriedmultitool.com and the projects below.</li>
+                </ul>
+            </div>
+        </section>
+        <% } %>
+
+        <section class="cfs-section" id="limits" aria-labelledby="od-limits-h">
+            <h2 id="od-limits-h">How often, and how long</h2>
+            <div class="cfs-prose">
+                <ul>
+                    <li>From one internet connection, <code>/scams/lookup</code> answers <%= _per.lookup %> times a minute, <code>/checkurl</code> <%= _per.checkurl %> times, and the others <%= _per.other %> times together.</li>
+                    <li>We may change these answers or take an address away without notice.</li>
+                    <li>The list is never complete, and it can be wrong. Is a site on it by mistake? <a href="/discord" rel="noopener">Tell us in the support server.</a></li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="cfs-section" id="sources" aria-labelledby="od-sources-h">
+            <h2 id="od-sources-h">Whose lists we use</h2>
+            <div class="cfs-prose">
+                <p>Nearly all domains come from three open projects, which we read every four hours. A few are from our own team, after a report.</p>
+                <ul>
+                    <% _lists.forEach((s) => { %>
+                    <li><a href="<%= s.url %>" rel="noopener"><%= s.name %></a><%= s.by ? ` by ${s.by}` : '' %>: <% if (s.licence) { %><a href="<%= s.licence_url %>" rel="noopener"><%= s.licence %> licence</a>, <%= s.copyright %>.<% } else { %>states no licence. Our bots protect servers with it, but we do not pass its entries on, so <a href="#domains">Scam domains added lately</a> leaves them out.<% } %></li>
+                    <% }) %>
+                </ul>
+                <p>If you want a whole list, please get it from the project itself.</p>
+            </div>
+        </section>
+    </main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

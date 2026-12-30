@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { dbStore, refreshPresetPanel } from '../core/timezone-roles.js';
 
@@ -38,7 +38,7 @@ export async function refreshAllTimezonePanels() {
 // eslint-disable-next-line no-unused-vars
 export function startTimezoneRolesRefresh(client) {
     if (task) return;
-    task = cron.schedule('20 */10 * * * *', () => { refreshAllTimezonePanels(); });
+    task = cron.schedule('20 */10 * * * *', () => refreshAllTimezonePanels(), { name: 'timezone-panels' });
     initialTimer = setTimeout(() => { refreshAllTimezonePanels(); }, 90_000);
     logger.info('[TimezoneRoles] Panel refresh started (every 10 minutes)');
 }

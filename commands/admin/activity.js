@@ -3,7 +3,7 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import {
-    runAudit, loadAudit, latestAudit, compareAudits,
+    startAudit, loadAudit, latestAudit, compareAudits,
     formatDuration, SEGMENTS, DEFAULT_WINDOW_DAYS,
 } from '../../core/activity-audit.js';
 import { buildAuditEmbeds } from '../../core/activity-audit-render.js';
@@ -12,6 +12,7 @@ import {
     decidedByText, answerFields,
 } from '../../core/join-request-tracker.js';
 import { normaliseFilter, describeFilter } from '../../core/activity-audit-filter.js';
+import { refusePostBy } from '../../core/staff-rights.js';
 import {
     planAction, executeAction, recentActions,
     ACTIONS, MAX_TARGETS, DEFAULT_MIN_MEMBERSHIP_DAYS,
@@ -117,6 +118,8 @@ async function handleRun(interaction) {
     const days = interaction.options.getInteger('days') ?? DEFAULT_WINDOW_DAYS;
     const postTo = interaction.options.getChannel('post_to');
     const compare = interaction.options.getBoolean('compare') ?? true;
+    const no = postTo && await refusePostBy(interaction, postTo);
+    if (no) return interaction.editReply({ content: no });
 
     // Captured BEFORE the run so it is the audit this one gets compared against, not itself.
     const previousId = await latestAudit(interaction.guild.id);
@@ -132,7 +135,7 @@ async function handleRun(interaction) {
     // a per-container update on a 78-container guild would spend the whole budget on
     // progress bars rather than the report.
     let lastEdit = 0;
-    const { auditId } = await runAudit(interaction.client, interaction.guild.id, {
+    const sweep = await startAudit(interaction.client, interaction.guild.id, {
         days,
         requestedBy: interaction.user.id,
         source: 'command',
@@ -148,6 +151,15 @@ async function handleRun(interaction) {
             }).catch(() => {});
         },
     });
+    if (!sweep) {
+        return interaction.editReply({
+            embeds: [new EmbedBuilder()
+                .setColor(themeColor(interaction.guildId, 'warning'))
+                .setTitle('Already running')
+                .setDescription('An audit of this server is running already. Its result will be on the Activity audit page and in /moderation activity view when it is done.')],
+        });
+    }
+    const { auditId } = await sweep.result;
 
     const loaded = await loadAudit(auditId);
     const diff = compare && previousId ? await compareAudits(auditId, previousId) : null;
@@ -203,6 +215,8 @@ async function handleView(interaction) {
 async function handlePost(interaction) {
     await interaction.deferReply({ ephemeral: true });
     const channel = interaction.options.getChannel('channel');
+    const no = await refusePostBy(interaction, channel);
+    if (no) return interaction.editReply({ content: no });
     const auditId = interaction.options.getInteger('audit_id') ?? await latestAudit(interaction.guild.id);
     if (!auditId) return noAudit(interaction);
 
@@ -249,7 +263,7 @@ async function handleList(interaction) {
             .setColor(themeColor(interaction.guildId, 'primary'))
             .setTitle('Recent audits')
             .setDescription(lines.join('\n'))
-            .setFooter({ text: 'Use /moderation activity view or /activity post with an audit_id' })],
+            .setFooter({ text: 'Use /moderation activity view or /moderation activity post with an audit_id' })],
     });
 }
 
@@ -374,7 +388,7 @@ async function handleAction(interaction) {
                 { name: 'Skipped', value: String(result.skipped), inline: true },
                 { name: 'Failed', value: String(result.failed), inline: true },
             )
-            .setFooter({ text: `Action #${result.actionId} · see /activity actions` })] });
+            .setFooter({ text: `Action #${result.actionId} · see /moderation activity actions` })] });
     } catch (e) {
         return interaction.editReply({ embeds: [new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'danger'))

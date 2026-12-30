@@ -14,14 +14,14 @@
  * Everything due is found from persisted timestamps, so a restart loses nothing but the minute it
  * was down. Everything that sends a message is OFF until a server admin enables it
  * (guild_feature_config, feature key 'event-reminders'); the recurring templates exist only when an
- * admin creates one with /schedule discord recurring-add.
+ * admin creates one, on the page or with /schedule discord recurring-add.
  *
  * DMs are deliberately slow: at most DM_BUDGET_PER_TICK per minute across every guild, one at a
  * time with a gap, and no more than six reminder DMs per member per hour. Members can opt out per
  * server with the button on the DM or /schedule discord reminders.
  */
 import {
-    EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
     GuildScheduledEventPrivacyLevel, PermissionFlagsBits,
 } from 'discord.js';
 import pool from '../utils/db.js';
@@ -32,7 +32,9 @@ import {
     FEATURE_KEY, MAX_LEAD_MINUTES, normaliseEventConfig, reminderDue, occurrenceEnded, shouldRearm,
     allowUserDm, eventUrl, entityTypeToColumn, columnToEntityType, statusName,
 } from './event-reminder-helpers.js';
-import { parseRule, nextOccurrenceAfter } from './recurrence-rule.js';
+import { buildRule, parseRule, nextOccurrenceAfter } from './recurrence-rule.js';
+import { EVENT_NEEDS, whatIsMissing } from './bot-permissions.js';
+import { getGuildTimezone, isIanaTimezone } from '../utils/guild-timezone.js';
 
 const DM_BUDGET_PER_TICK = 40;
 const DM_SPACING_MS = 1100;
@@ -278,7 +280,8 @@ async function reconcileSubscribers(guild, eventId) {
     return true;
 }
 
-function reminderPayload(guild, ev, startMs) {
+/** The direct message before an event; also what the page shows (core/post-previews/events.js). */
+export function reminderPayload(guild, ev, startMs) {
     const s = Math.floor(startMs / 1000);
     const embed = new EmbedBuilder()
         .setColor(themeColor(guild.id, 'primary'))
@@ -313,6 +316,28 @@ async function deliverReminder(guild, ev, startMs, userId) {
         }
         return false;
     }
+}
+
+/** The post when an event starts; also what the page shows (core/post-previews/events.js). */
+export function startPost(guildId, ev, roleId) {
+    const startMs = toMs(ev.scheduled_start);
+    const embed = new EmbedBuilder()
+        .setColor(themeColor(guildId, 'success'))
+        .setTitle(truncate(`📅 ${ev.event_name} is starting now!`, 256))
+        .setTimestamp(Number.isFinite(startMs) ? new Date(startMs) : new Date());
+    if (ev.description) embed.setDescription(truncate(ev.description, 2000));
+    const where = ev.channel_id ? `<#${ev.channel_id}>` : (ev.location ? truncate(ev.location, 1024) : null);
+    if (where) embed.addFields({ name: 'Where', value: where, inline: true });
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Open event').setURL(eventUrl(guildId, ev.event_id)),
+    );
+    return {
+        content: roleId ? `<@&${roleId}>` : undefined,
+        embeds: [embed],
+        components: [row],
+        allowedMentions: { roles: roleId ? [roleId] : [] },
+    };
 }
 
 /** Send up to `budget` reminders for one event. Returns how many members were processed. */
@@ -444,26 +469,8 @@ export async function announceStart(guildId, eventId, { client: fallback = null,
     );
     if (!claim.affectedRows) return false;
 
-    const startMs = toMs(ev.scheduled_start);
-    const embed = new EmbedBuilder()
-        .setColor(themeColor(guildId, 'success'))
-        .setTitle(truncate(`📅 ${ev.event_name} is starting now!`, 256))
-        .setTimestamp(Number.isFinite(startMs) ? new Date(startMs) : new Date());
-    if (ev.description) embed.setDescription(truncate(ev.description, 2000));
-    const where = ev.channel_id ? `<#${ev.channel_id}>` : (ev.location ? truncate(ev.location, 1024) : null);
-    if (where) embed.addFields({ name: 'Where', value: where, inline: true });
-
-    const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Open event').setURL(eventUrl(guildId, eventId)),
-    );
-
     try {
-        await channel.send({
-            content: config.announceRoleId ? `<@&${config.announceRoleId}>` : undefined,
-            embeds: [embed],
-            components: [row],
-            allowedMentions: { roles: config.announceRoleId ? [config.announceRoleId] : [] },
-        });
+        await channel.send(startPost(guildId, ev, config.announceRoleId));
         logger.info(`[EventReminders] Announced start of "${ev.event_name}"`, { guildId, eventId });
         return true;
     } catch (err) {
@@ -494,6 +501,15 @@ async function processStartAnnouncements(configs, fallbackClient) {
     }
 }
 
+/**
+ * The settings were changed (page or command): posts at the start of an event that were switched on just now are for events that begin
+ * from now on. One that runs already is not "starting now".
+ */
+export async function afterSettings(guildId, before, after) {
+    if (normaliseEventConfig(before ?? {}).announceEnabled || !normaliseEventConfig(after ?? {}).announceEnabled) return;
+    await pool.execute("UPDATE scheduled_events_config SET start_announced_at = NOW() WHERE guild_id = ? AND status = 'active' AND start_announced_at IS NULL", [guildId]);
+}
+
 // ── Recurring templates ─────────────────────────────────────────────────────────────────────
 
 async function recordTemplateFailure(templateId, message) {
@@ -513,7 +529,7 @@ async function recordTemplateFailure(templateId, message) {
         void logFeatureEvent(() => (clientForGuild(row.guild_id)?.guilds.cache.get(row.guild_id)), 'system.featureDisabled', () => ({
             title: '⛔ Feature Auto-Disabled',
             description: `The repeating event **${truncate(row.template_name || `#${templateId}`, 100)}** was paused after ${failures} failed attempts in a row to create its next event. `
-                + `Fix the problem, then resume it with \`/schedule discord recurring-pause id:${templateId} paused:False\`.`,
+                + `Fix the problem, then press Resume on the dashboard (Event sign-ups and reminders), or use \`/schedule discord recurring-pause id:${templateId} paused:False\`.`,
             fields: [
                 ['Feature', 'Repeating event'],
                 ['Why', `Failed ${failures} times in a row — last error: ${msg}`, false],
@@ -642,6 +658,35 @@ export async function createTemplate({ guildId, name, description, rule, firstSt
          location || null, durationMinutes, JSON.stringify(rule), new Date(firstStartMs), creatorId]
     );
     return result.insertId;
+}
+
+/**
+ * A repeating event, as /schedule discord recurring-add and the page make one. Its first event is made at once; when that does not work,
+ * nothing stays behind.
+ * @param {object} what  { guild, userId, name, description, freq, interval, start: "YYYY-MM-DD HH:MM" on the clock of tz (left out: the
+ *        server's time zone), channel: a voice or stage channel, or location: a place outside Discord, durationMinutes }
+ * @returns {Promise<{ ok: true, id: number, rule: object, event: object, startMs: number } | { ok: false, error: string }>}
+ */
+export async function addRepeating({ guild, userId, name, description = null, freq, interval = 1, start, tz = null, channel = null, location = null, durationMinutes = 60 }) {
+    if (!channel && !location) return { ok: false, error: 'Choose a voice or stage channel, or give a place for an event outside Discord.' };
+    if (!tz) { const own = await getGuildTimezone(guild.id); tz = isIanaTimezone(own) ? own : 'UTC'; }
+    let rule;
+    try { rule = buildRule({ freq, interval, tz, start }); } catch (err) { return { ok: false, error: err.message }; }
+    const eventType = channel ? (channel.type === ChannelType.GuildStageVoice ? 'stage' : 'voice') : 'external';
+    // Since February 2026 Manage Events alone no longer makes events (core/bot-permissions.js).
+    const lacks = whatIsMissing(guild, 'make events', ['CreateEvents']) || (channel && whatIsMissing(guild, 'make an event', EVENT_NEEDS[columnToEntityType(eventType)], channel));
+    if (lacks) return { ok: false, error: lacks };
+
+    const id = await createTemplate({
+        guildId: guild.id, name, description, rule, firstStartMs: nextOccurrenceAfter(rule, Date.now() + 2 * 60_000).startMs, durationMinutes, eventType,
+        channelId: channel?.id || null, location: channel ? null : location, creatorId: userId,
+    });
+    const made = await createNextOccurrence(id, { client: guild.client, expectedLastEventId: null });
+    if (!made.ok) {
+        await removeTemplate(guild, id);
+        return { ok: false, error: `Could not make the event: ${made.error}` };
+    }
+    return { ok: true, id, rule, event: made.event, startMs: made.startMs };
 }
 
 export async function listTemplates(guildId) {

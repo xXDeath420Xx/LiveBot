@@ -202,7 +202,7 @@ const TABLE = {
     'studio.show': [{}, (x) => assert.equal(x.shows, 1)],
     // voice browser (Task 6): a fake resolver and browser
     'web.go': [{ site: 'youtube' }, (x) => assert.deepEqual(x.browser.calls, [['open', 'https://www.youtube.com', { allowHttp: false }]])],
-    'web.goOn': [{ handle: 'member32', platform: 'twitch' }, (x) => assert.deepEqual(x.browser.calls, [['open', 'https://www.twitch.tv/member32', { allowHttp: false }]])],
+    'web.goOn': [{ handle: 'juniper420', platform: 'twitch' }, (x) => assert.deepEqual(x.browser.calls, [['open', 'https://www.twitch.tv/juniper420', { allowHttp: false }]])],
     'web.search': [{ topic: 'how to bake bread' }, (x) => assert.deepEqual(x.browser.calls, [['open', 'https://www.google.com/search?q=how%20to%20bake%20bread', { allowHttp: false }]])],
     'web.wrong': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'closeTab'], ['open', 'https://www.google.com/search?q=youtube', { allowHttp: false }]])],
     'tab.new': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'newTab']])],
@@ -1394,7 +1394,7 @@ test('browser actions are all safe: they run without "confirm"', async () => {
     for (const id of SAFE_BROWSER) {
         const x = setup();
         if (id === 'web.wrong') await x.runRaw({ action: 'web.go', targets: { site: 'youtube' } });
-        const r = await x.runRaw({ action: id, targets: { site: 'youtube', handle: 'member32', platform: 'twitch', topic: 'bread' } });
+        const r = await x.runRaw({ action: id, targets: { site: 'youtube', handle: 'juniper420', platform: 'twitch', topic: 'bread' } });
         assert.equal(r.ok, true, `${id}: ${JSON.stringify(r)}`);
     }
 });
@@ -1450,12 +1450,12 @@ test('web.goOn: a bad handle is bad_params and nothing opens; wrong site then se
     const x = setup();
     assert.equal((await x.run('web.goOn', { handle: '', platform: 'twitch' })).code, 'bad_params');
     assert.equal((await x.run('web.goOn', { handle: 'a/../b', platform: 'twitch' })).code, 'bad_params');
-    assert.equal((await x.run('web.goOn', { handle: 'member32', platform: 'nope' })).code, 'bad_params');
+    assert.equal((await x.run('web.goOn', { handle: 'juniper420', platform: 'nope' })).code, 'bad_params');
     assert.deepEqual(x.browser.calls, []);
-    assert.deepEqual(await x.run('web.goOn', { handle: 'member32', platform: 'twitch' }), { ok: true, step: 2, url: 'https://www.twitch.tv/member32' });
+    assert.deepEqual(await x.run('web.goOn', { handle: 'juniper420', platform: 'twitch' }), { ok: true, step: 2, url: 'https://www.twitch.tv/juniper420' });
     x.browser.calls.length = 0;
-    assert.deepEqual(await x.run('web.wrong'), { ok: true, step: 6, url: 'https://www.google.com/search?q=member32%20twitch' });
-    assert.deepEqual(x.browser.calls, [['tab', 'closeTab'], ['open', 'https://www.google.com/search?q=member32%20twitch', { allowHttp: false }]]);
+    assert.deepEqual(await x.run('web.wrong'), { ok: true, step: 6, url: 'https://www.google.com/search?q=juniper420%20twitch' });
+    assert.deepEqual(x.browser.calls, [['tab', 'closeTab'], ['open', 'https://www.google.com/search?q=juniper420%20twitch', { allowHttp: false }]]);
 });
 
 test('web.wrong: closes the tab (browser in front), searches the same words, forgets; 121 s later or nothing before: not_found', async () => {

@@ -1,8 +1,8 @@
 /*
  * cf-user.css — a person in a dashboard table or list (dashboard/public/js/cf-user.js,
  * partials/manage/_user-cell.ejs): avatar, display name, muted @username; an id with a copy
- * button when nobody could be found; a "left" tag for someone no longer in the server. Tokens only (cf-ui.css, or the Classic page's mapped
- * --cf-* set), with fallbacks so a page without the tokens still reads.
+ * button when nobody could be found; a "left" tag for someone no longer in the server. Tokens only (cf-ui.css), with
+ * fallbacks so a page without the tokens still reads.
  */
 .cf-user {
     display: inline-flex; align-items: center; gap: 8px;

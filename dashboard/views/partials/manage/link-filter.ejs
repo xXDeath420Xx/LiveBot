@@ -14,7 +14,6 @@
    const def = locals.linkDefaults || { social: [], media: [], blocked: [], monetisation: [] };
    const textChannels = (locals.channels || []).filter(c => c.type === 0 || c.type === 5);
    const channelName = id => { const c = (locals.channels || []).find(x => String(x.id) === String(id)); return c ? c.name : id; };
-   const when = d => { try { return new Date(d).toISOString().slice(0, 16).replace('T', ' '); } catch (e) { return ''; } };
    const cat = s => { const v = String(s || 'unknown').replace(/_/g, ' '); return v.charAt(0).toUpperCase() + v.slice(1); };
    const trim = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : (t || '(no text)'); };
 %>
@@ -40,7 +39,7 @@
 <div class="page-section" id="linkFilterPage" data-guild-id="<%= guild.id %>">
   <div class="page-section-header">
     <div>
-      <div class="page-section-title"><i class="fas fa-link"></i> <span>Link filter</span></div>
+      <div class="page-section-title"><i class="fas fa-link"></i> <h1><%= locals.pageTitle || 'Link filter' %></h1></div>
       <div class="page-section-subtitle">Unknown sites wait for your decision; shorteners and commission marketplaces are removed.</div>
     </div>
   </div>
@@ -154,6 +153,7 @@
           </select>
         </div>
       </div>
+      <%- include('../kit/_test-alert', { test: 'links', name: 'link filter', field: 'lf-review' }) %>
       <div class="cf-row cf-row--switch">
         <div class="cf-row-text">
           <label class="cf-row-label" for="cfk-lf-dm">DM the poster</label>
@@ -161,6 +161,15 @@
         </div>
         <div class="cf-row-control">
           <input type="checkbox" class="cf-switch" role="switch" id="cfk-lf-dm" name="dm_user" <%= (!cfg || cfg.dm_user) ? 'checked' : '' %>>
+        </div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text">
+          <label class="cf-row-label" for="cfk-lf-rickroll">Remove rickrolls</label>
+          <p class="cf-row-desc" id="cfk-lf-rickroll-desc">Takes down YouTube links to "Never Gonna Give You Up", from staff too, with a short reply. Works with the link filter on or off.</p>
+        </div>
+        <div class="cf-row-control">
+          <input type="checkbox" class="cf-switch" role="switch" id="cfk-lf-rickroll" name="rickroll" aria-describedby="cfk-lf-rickroll-desc" <%= Number(cfg?.rickroll_enabled) ? 'checked' : '' %>>
         </div>
       </div>
       <div class="cf-section-foot">
@@ -202,7 +211,7 @@
             <div class="cf-list-meta">
               <%- include('_user-cell', { cfUser: null, cfUserId: q.user_id, cfUserName: null, cfUserSize: 'sm' }) %>
               <span>in #<%= channelName(q.channel_id) %></span>
-              <span class="lf-when"><%= when(q.created_at) %></span>
+              <span class="lf-when"><%- cfTime(q.created_at) %></span>
             </div>
             <p class="lf-quote"><%= trim(q.content, 300) %></p>
           </div>
@@ -257,7 +266,7 @@
             <div class="cf-list-meta">
               <%- include('_user-cell', { cfUser: null, cfUserId: r.user_id, cfUserName: null, cfUserSize: 'sm' }) %>
               <span>in #<%= channelName(r.channel_id) %></span>
-              <span class="lf-when"><%= when(r.created_at) %></span>
+              <span class="lf-when"><%- cfTime(r.created_at) %></span>
             </div>
             <p class="lf-quote"><%= trim(r.content, 300) %></p>
           </div>

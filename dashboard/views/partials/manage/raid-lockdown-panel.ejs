@@ -287,6 +287,7 @@
                 </div>
                 <div class="cf-row-control"><select id="rlAlertChannel" class="form-select"></select></div>
             </div>
+            <%- include('../kit/_test-alert', { test: 'lockdown', name: 'lockdown', field: 'rlAlertChannel' }) %>
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="rlDefDm">DM kicked joiners when they can come back</label>
@@ -404,7 +405,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const when = (t) => (t ? new Date(t).toLocaleString() : '');
@@ -514,8 +515,8 @@
       pauseInvites: $('rlStartInvites').checked, lockChannels: $('rlStartChannels').checked, confirm: $('rlStartConfirm').value,
     }) }).then(() => { $('rlStartConfirm').value = ''; $('rlStartReason').value = ''; }), 'Lockdown started.');
   });
-  $('rlStopBtn').addEventListener('click', () => {
-    if (!confirm('End the lockdown now? New members will be able to join again, and invites it paused are resumed.')) return;
+  $('rlStopBtn').addEventListener('click', async () => {
+    if (!await CFDialog.ask('End the lockdown now?', 'End the lockdown', { text: 'New members can join again, and the invites it paused are resumed.', keep: 'Keep it on' })) return;
     act(() => req(api('/stop'), { method: 'POST', body: '{}' }), 'Lockdown ended. The summary was posted to the log.');
   });
   $('rlExtendBtn').addEventListener('click', () => act(() => req(api('/extend'), { method: 'POST', body: JSON.stringify({ by: $('rlExtendBy').value }) }), 'Lockdown extended.'));
@@ -561,15 +562,15 @@
     root.querySelectorAll('#rlChannels label').forEach(l => { l.hidden = !!q && !l.textContent.toLowerCase().includes(q); });
   });
   const save = (body, done) => act(() => req(api('/settings'), { method: 'PUT', body: JSON.stringify(body) }), done);
-  $('rlAutoSave').addEventListener('click', () => {
+  $('rlAutoSave').addEventListener('click', async () => {
     const on = $('rlAutoEnabled').checked;
-    if (on && !state.settings.autoEnabled && !confirm(`Switch the auto-trigger on? When ${$('rlAutoJoins').value} people join within ${$('rlAutoWindow').value} seconds, every join for the next ${$('rlAutoDuration').value} minutes is handled with "${$('rlAutoAction').selectedOptions[0]?.textContent}".`)) return;
+    if (on && !state.settings.autoEnabled && !await CFDialog.ask('Switch the auto-trigger on?', 'Switch it on', `When ${$('rlAutoJoins').value} people join within ${$('rlAutoWindow').value} seconds, every join for the next ${$('rlAutoDuration').value} minutes is handled with "${$('rlAutoAction').selectedOptions[0]?.textContent}".`)) return;
     save({ autoEnabled: on, autoJoins: $('rlAutoJoins').value, autoWindowSeconds: $('rlAutoWindow').value, autoDurationMinutes: $('rlAutoDuration').value,
       autoAction: $('rlAutoAction').value, autoPauseInvites: $('rlAutoInvites').checked, autoLockChannels: $('rlAutoChannels').checked }, 'Auto-trigger saved.');
   });
-  $('rlNameSave').addEventListener('click', () => {
+  $('rlNameSave').addEventListener('click', async () => {
     const on = $('rlNameEnabled').checked;
-    if (on && !state.settings.sameNameEnabled && !confirm(`Switch the same-name check on? ${$('rlNameCount').value} or more joins with the same name within ${$('rlNameWindow').value} seconds will all get "${$('rlNameAction').selectedOptions[0]?.textContent}".`)) return;
+    if (on && !state.settings.sameNameEnabled && !await CFDialog.ask('Switch the same-name check on?', 'Switch it on', `${$('rlNameCount').value} or more joins with the same name within ${$('rlNameWindow').value} seconds all get "${$('rlNameAction').selectedOptions[0]?.textContent}".`)) return;
     save({ sameNameEnabled: on, sameNameCount: $('rlNameCount').value, sameNameWindowSeconds: $('rlNameWindow').value, sameNameAction: $('rlNameAction').value }, 'Same-name check saved.');
   });
   $('rlDefSave').addEventListener('click', () => {
@@ -601,9 +602,9 @@
     for (const id of ['rlKeepDms', 'rlKeepInvites', 'rlIncidentSync']) $(id).disabled = !state.actor.canConfigure;
   }
   function incidentSwitch(id, kind, text) {
-    $(id).addEventListener('change', () => {
+    $(id).addEventListener('change', async () => {
       const enabled = $(id).checked;
-      if (!confirm(enabled ? `${text} now? The bot keeps it on, renewing it every day, until you switch it off.` : `Switch this off? A running pause is lifted now${kind === 'invites' ? ', unless a lockdown is holding invites' : ''}.`)) {
+      if (!await CFDialog.ask(enabled ? `${text} now?` : 'Switch this off?', enabled ? 'Switch it on' : 'Switch it off', enabled ? 'The bot keeps it on, renewing it every day, until you switch it off.' : `A running pause is lifted now${kind === 'invites' ? ', unless a lockdown is holding invites' : ''}.`)) {
         $(id).checked = !enabled; return;
       }
       act(() => req(api('/incidents'), { method: 'POST', body: JSON.stringify({ kind, enabled }) }), enabled ? 'Applied.' : 'Switched off.');

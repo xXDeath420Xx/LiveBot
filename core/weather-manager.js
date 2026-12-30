@@ -6,6 +6,20 @@ import { EmbedBuilder } from 'discord.js';
 /** weather.gov failing this many alert checks in a row (3 minutes apart) is worth one warning. */
 const ALERT_FETCH_WARN_AFTER = 3;
 
+/**
+ * When the weather was measured, in unix seconds. wttr.in only sends the time of day in UTC ("02:19 PM"); when it is
+ * missing or unreadable, now is close enough.
+ */
+export function observedAt(time, now = Date.now()) {
+    const m = String(time ?? '').trim().match(/^(\d{1,2}):(\d{2}) ?([AP])M$/i);
+    if (!m) return Math.floor(now / 1000);
+    const at = new Date(now);
+    at.setUTCHours((Number(m[1]) % 12) + (m[3].toUpperCase() === 'P' ? 12 : 0), Number(m[2]), 0, 0);
+    // "11:50 PM" read just after midnight was yesterday.
+    if (at.getTime() > now + 3600_000) at.setUTCDate(at.getUTCDate() - 1);
+    return Math.floor(at.getTime() / 1000);
+}
+
 class WeatherManager {
     constructor(client) {
         this.client = client;
@@ -47,11 +61,6 @@ class WeatherManager {
             const weather = response.data.current_condition[0];
             const area = response.data.nearest_area[0];
 
-            // Parse localObsDateTime to Unix timestamp for Discord
-            const obsDateTime = weather.localObsDateTime; // Format: "2025-11-20 11:36 PM"
-            const obsDate = new Date(obsDateTime);
-            const obsTimestamp = Math.floor(obsDate.getTime() / 1000);
-
             return {
                 locationName: `${area.areaName[0].value}, ${area.region[0].value}, ${area.country[0].value}`,
                 condition: weather.weatherDesc[0].value,
@@ -61,7 +70,7 @@ class WeatherManager {
                 feelsLikeC: weather.FeelsLikeC,
                 windSpeed: weather.windspeedMiles,
                 humidity: weather.humidity,
-                observationTime: obsTimestamp,
+                observationTime: observedAt(weather.observation_time),
                 iconUrl: `https://wttr.in/${encodeURIComponent(location)}.png?format=v2`
             };
         } catch (wttrError) {
@@ -199,7 +208,7 @@ class WeatherManager {
                 [userId, guildId, zoneId, city, state, countyId]
             );
 
-            logger.info(`[WeatherManager] Set location for user ${userId}: ${city}, ${state} (${zoneId})`);
+            logger.info(`[WeatherManager] Location saved for user ${userId}`);   // not where: logs hold no home towns
 
             return { zoneId, countyId, city, state };
         } catch (error) {
@@ -242,13 +251,13 @@ class WeatherManager {
     /**
      * Configure weather alerts for a guild
      */
-    async configureGuild(guildId, enabled = true, checkInterval = 60) {
+    async configureGuild(guildId, enabled = true) {
         try {
             await pool.execute(
-                `INSERT INTO weather_config (guild_id, enabled, check_interval)
-                 VALUES (?, ?, ?)
-                 ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), check_interval = VALUES(check_interval)`,
-                [guildId, enabled, checkInterval]
+                `INSERT INTO weather_config (guild_id, enabled)
+                 VALUES (?, ?)
+                 ON DUPLICATE KEY UPDATE enabled = VALUES(enabled)`,
+                [guildId, enabled]
             );
 
             logger.info(`[WeatherManager] Configured weather for guild ${guildId}: enabled=${enabled}`);

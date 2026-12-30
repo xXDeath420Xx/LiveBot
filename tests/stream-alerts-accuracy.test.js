@@ -72,7 +72,6 @@ test('delete-team only touches this server\'s team and subscriptions', () => {
     const guard = body.indexOf('SELECT id FROM twitch_teams WHERE id = ? AND guild_id = ?');
     assert.ok(guard > 0, 'the team is checked against the server first');
     assert.ok(guard < body.indexOf('DELETE FROM subscriptions'), 'before anything is deleted');
-    assert.match(body, /SELECT streamer_id FROM subscriptions WHERE team_subscription_id = \? AND guild_id = \?/);
     assert.match(body, /DELETE FROM subscriptions WHERE team_subscription_id = \? AND guild_id = \?/);
 });
 
@@ -94,7 +93,7 @@ test('stream alert pages describe what the bot does', async () => {
     assert.doesNotMatch(PAGE_HELP['role-sync'].help, /subscribe to/);
     assert.doesNotMatch(PAGE_HELP['auto-track'].help, /when they get a role/);
     assert.doesNotMatch(PAGE_HELP['stream-signup'].help, /panel/);
-    assert.match(PAGE_HELP.streamers.help, /Rumble/);
+    assert.doesNotMatch(PAGE_HELP.streamers.help, /Rumble/, 'its alerts are paused (core/paused-platforms.js)');
 
     const { PAGES } = await import('../core/manage-nav.js');
     const list = Array.isArray(PAGES) ? PAGES : Object.values(PAGES || {});
@@ -112,6 +111,17 @@ test('stream alert pages describe what the bot does', async () => {
 
     const st = read('dashboard/views/partials/manage/streaming.ejs');
     assert.doesNotMatch(st, /inbound raids, moderation/);
-    assert.match(read('dashboard/views/partials/manage/live-style.ejs'), /Components V2/);
     assert.doesNotMatch(read('dashboard/views/partials/manage/schedule-calendar.ejs'), /use the layout chosen on the Twitch Schedules page/);
+});
+
+test('a look whose posts could not end is offered nowhere, and a stored one counts as not set', async () => {
+    const { default: pool } = await import('../utils/db.js');
+    const { STYLES, STYLE_LABELS, resolveStyle, setStyle } = await import('../core/stream-render-style.js');
+    assert.deepEqual(STYLES, ['twitch', 'card']);
+    assert.deepEqual(Object.keys(STYLE_LABELS), STYLES);
+    for (const f of ['dashboard/views/partials/manage/live-style.ejs', 'dashboard/content/guides/stream-alert-options.js', 'utils/announcer.js']) assert.doesNotMatch(read(f), /Components V2|IsComponentsV2/, f);
+    const real = pool.execute;
+    pool.execute = async () => [[{ scope_type: 'channel', scope_id: '2', style: 'v2' }, { scope_type: 'guild', scope_id: '', style: 'card' }]];
+    try { assert.deepEqual(await resolveStyle({ guildId: '1', channelId: '2' }), { style: 'card', source: 'guild' }); } finally { pool.execute = real; }
+    await assert.rejects(setStyle({ guildId: '1', scopeType: 'guild', style: 'v2' }), /Bad style/);
 });

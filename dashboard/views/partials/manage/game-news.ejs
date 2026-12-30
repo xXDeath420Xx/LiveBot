@@ -14,9 +14,8 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
 <%- include('_game-kit') %>
 <style>
     #gnPage .gn-error { font-size: var(--cf-text-xs); color: var(--cf-danger); overflow-wrap: anywhere; }
-    #gnPage .gn-test { display: grid; gap: var(--cf-2); margin-top: var(--cf-2); }
     #gnPage .gn-edit { margin-top: var(--cf-3); padding: var(--cf-3); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-surface-2); }
-    #gnPage .gn-edit .cf-fields { margin-bottom: var(--cf-3); }
+    #gnPage .gn-edit .cf-fields, #gnPage .gn-edit > .cf-pp { margin-bottom: var(--cf-3); }
     #gnPage .gn-add-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     #gnPage .gn-add-grid > .gk-preview-wrap { border-left: 1px solid var(--cf-border); }
     #gnPage .gn-add-grid .cf-row { grid-template-columns: minmax(0, 1fr); }
@@ -28,7 +27,7 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
         <div>
             <div class="page-section-title">
                 <i class="fas fa-newspaper"></i>
-                <span>Game news</span>
+                <h1><%= locals.pageTitle || 'Game news' %></h1>
             </div>
             <div class="page-section-subtitle">Each watcher checks one source on a schedule and posts what is new.</div>
         </div>
@@ -170,10 +169,7 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
                 </div>
             </form>
             <div class="gk-preview-wrap">
-                <div class="gk-preview">
-                    <p class="gk-preview-label">Preview</p>
-                    <div class="cf-dc" id="gn-preview" aria-label="Preview of a news post"></div>
-                </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'game-news', form: '#gn-add-form', open: true, plain: true } }) %>
             </div>
             </div>
         </div>
@@ -183,7 +179,7 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="gn-list-title">Watchers <span class="gk-cmd-count" id="gn-count"></span></h2>
-                <p class="cf-section-desc">Test fetches the source now and shows its newest item as it would be posted, without posting it.</p>
+                <p class="cf-section-desc">Show me fetches the source now and shows its newest item as it would be posted, without posting it.</p>
             </div>
             <div class="cf-section-actions" id="gn-search-box" hidden>
                 <label class="cf-search"><i class="fas fa-search" aria-hidden="true"></i><input type="search" class="form-control" id="gn-search" placeholder="Search watchers" aria-label="Search watchers" data-no-savebar autocomplete="off"></label>
@@ -197,7 +193,7 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
     <%- include('_game-commands', { gkCommands: [{ cmd: 'alerts', groups: ['gamenews'] }] }) %>
 </div>
 
-<template id="gn-author"><%- include('_gk-author') %></template>
+<template id="cfk-gn-preview"><%- include('../kit/_post-preview', { pp: { feature: 'game-news', form: '.gn-edit', plain: true, scripts: false } }) %></template>
 <template id="gn-channel-options"><% gnChannels.forEach(function(c) { %><option value="<%= c.id %>">#<%= c.name %></option><% }); %></template>
 <template id="gn-role-options"><option value="">No ping</option><% gnRoles.forEach(function(r) { %><option value="<%= r.id %>">@<%= r.name %></option><% }); %></template>
 <template id="gn-interval-options"><% gnIntervals.forEach(function(i) { %><option value="<%= i[0] %>"><%= i[1] %></option><% }); %></template>
@@ -209,7 +205,6 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
     var gnPresets = [];
     var gnWatchers = [];
     var $ = function (id) { return document.getElementById(id); };
-    var PROVIDER_COLOURS = { 'cod-blog': '#C72C41', 'fortnite-news': '#751F1F', 'steam-news': '#1B2838', 'twitter-rss': '#1DA1F2', 'rss': '#EE802F' };
     var PROVIDER_NAMES = { 'rss': 'RSS', 'steam-news': 'Steam news', 'twitter-rss': 'X account', 'cod-blog': 'Call of Duty blog', 'fortnite-news': 'Fortnite news' };
 
     function h(tag, props) {
@@ -238,37 +233,8 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
     }
     function every(min) { min = Number(min) || 0; return min % 60 === 0 ? (min / 60) + 'h' : min + 'm'; }
     function csvToList(v) { return String(v || '').split(',').map(function(s) { return s.trim(); }).filter(Boolean); }
-    function colourFor(w) {
-        if (w && w.embed_color) return /^#/.test(w.embed_color) ? w.embed_color : '#' + String(w.embed_color).replace(/^0x/i, '');
-        var p = w && gnPresets.find(function (x) { return x.key === w.preset_key; });
-        if (p && p.color != null) return typeof p.color === 'number' ? '#' + p.color.toString(16).padStart(6, '0') : String(p.color);
-        return (w && PROVIDER_COLOURS[w.provider]) || '#5865F2';
-    }
     function channelName(id) { return '#' + ((window.GK_DATA && GK_DATA.channels[id]) || 'unknown-channel'); }
     function roleName(id) { var r = window.GK_DATA && GK_DATA.roles[id]; return '@' + (r ? r.name : 'unknown-role'); }
-
-    // ── Preview: the post core/game-patch-watcher-manager.js sends (role ping, then an embed).
-    function drawPost(box, opts) {
-        box.replaceChildren($('gn-author').content.cloneNode(true));
-        if (opts.role) { var t = h('div', { className: 'cf-dc-text' }); GK.fill(t, '<@&' + opts.role + '>'); box.append(t); }
-        var embed = h('div', { className: 'cf-dc-embed' },
-            h('div', { className: 'cf-dc-author', text: opts.label || 'Game name' }),
-            h('div', { className: 'cf-dc-title is-link', text: opts.title || 'Patch notes for the latest update' }),
-            h('div', { className: 'cf-dc-desc', text: opts.desc || 'The first part of the article, up to about 1,900 characters, so members can read the changes without leaving Discord.' }),
-            h('div', { className: 'cf-dc-footer', text: opts.when || 'Today at 18:00' }));
-        embed.style.setProperty('--cf-dc-bar', opts.colour || '#5865F2');
-        box.append(embed);
-    }
-    function drawAddPreview() {
-        var key = $('gn-preset').value;
-        var custom = key === '__custom__';
-        var p = gnPresets.find(function (x) { return x.key === key; });
-        drawPost($('gn-preview'), {
-            role: $('gn-role').value,
-            label: custom ? ($('gn-label').value.trim() || 'Game name') : (p ? p.label : 'Game name'),
-            colour: custom ? PROVIDER_COLOURS[$('gn-provider').value] : (p ? colourFor({ preset_key: p.key, provider: p.provider }) : '#5865F2'),
-        });
-    }
 
     // ── Catalogue
     function renderPresetPicker() {
@@ -297,8 +263,6 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
         $('gn-f-steam').hidden = this.value !== 'steam-news';
         $('gn-f-twitter').hidden = this.value !== 'twitter-rss';
     });
-    $('gn-add-form').addEventListener('input', drawAddPreview);
-    $('gn-add-form').addEventListener('change', drawAddPreview);
 
     // ── Watchers
     function editPanel(w) {
@@ -314,8 +278,12 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
         var save = h('button', { className: 'btn btn-sm btn-primary', text: 'Save', attrs: { type: 'button' } });
         var cancel = h('button', { className: 'btn btn-sm btn-secondary', text: 'Cancel', attrs: { type: 'button' } });
         var line = h('span', { className: 'cf-status-line', attrs: { role: 'status' } });
+        var preview = $('cfk-gn-preview').content.firstElementChild.cloneNode(true);
+        preview.setAttribute('data-pp-id', w.id);
+        ch.dataset.f = 'channel_id'; role.dataset.f = 'role_ping_id'; iv.dataset.f = 'check_interval_minutes'; inc.dataset.f = 'include'; exc.dataset.f = 'exclude';
         var panel = h('div', { className: 'gn-edit' },
             h('div', { className: 'cf-fields' }, field('Channel', ch), field('Role to ping', role), field('Check every', iv), field('Only post if it mentions', inc), field('Never post if it mentions', exc)),
+            preview,
             h('div', { className: 'cf-inline' }, save, cancel, line));
         cancel.addEventListener('click', function () { panel.remove(); });
         save.addEventListener('click', async function () {
@@ -351,12 +319,11 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
             (cfg.include && cfg.include.length) ? h('span', { text: 'Only: ' + cfg.include.join(', ') }) : null,
             (cfg.exclude && cfg.exclude.length) ? h('span', { text: 'Never: ' + cfg.exclude.join(', ') }) : null);
         var main = h('div', { className: 'cf-list-main' }, title, meta,
-            w.last_error ? h('div', { className: 'gn-error', text: 'Last error: ' + w.last_error }) : null,
-            h('div', { className: 'gn-test', attrs: { hidden: true } }));
+            w.last_error ? h('div', { className: 'gn-error', text: 'Last error: ' + w.last_error }) : null);
         return h('div', { className: 'cf-list-item cf-list-item--multi gn-row', data: { id: String(w.id), text: (w.game_label + ' ' + w.provider + ' ' + channelName(w.channel_id)).toLowerCase() } },
             main,
             h('div', { className: 'cf-list-actions' },
-                h('button', { className: 'btn btn-sm btn-secondary', text: 'Test', attrs: { type: 'button' }, data: { act: 'test' } }),
+                h('button', { className: 'btn btn-sm btn-secondary', text: 'Show me', attrs: { type: 'button' }, data: { act: 'show' } }),
                 h('button', { className: 'btn btn-sm btn-secondary', text: 'Edit', attrs: { type: 'button' }, data: { act: 'edit' } }),
                 h('button', { className: 'btn btn-sm btn-secondary', text: w.is_enabled ? 'Pause' : 'Resume', attrs: { type: 'button' }, data: { act: 'toggle', on: w.is_enabled ? '1' : '0' } }),
                 h('button', { className: 'btn btn-sm btn-danger', text: 'Remove', attrs: { type: 'button' }, data: { act: 'delete' } })));
@@ -386,7 +353,6 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
             gnWatchers = data.watchers || [];
             if (firstLoad) renderPresetPicker();
             renderWatchers();
-            drawAddPreview();
         } catch (err) {
             $('gn-list').replaceChildren(h('div', { className: 'cf-state cf-state--error cf-state--compact', attrs: { role: 'alert' }, text: 'Could not load watchers: ' + err.message }));
         }
@@ -412,46 +378,27 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
         var act = btn.dataset.act;
 
         if (act === 'delete') {
-            if (!confirm('Remove this watcher? It stops posting at once.')) return;
+            if (!await CFDialog.ask('Remove this watcher?', 'Remove the watcher', 'It stops posting at once.')) return;
             var d = await fetch(gnApi + '/' + id, { method: 'DELETE' }).then(function (r) { return r.json(); }).catch(function () { return {}; });
-            if (d.success) load(); else alert(d.error || 'Could not remove it.');
+            if (d.success) load(); else CFDialog.say(d.error || 'Could not remove it.', 'error');
             return;
         }
         if (act === 'toggle') {
             var d2 = await fetch(gnApi + '/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ is_enabled: btn.dataset.on !== '1' }) })
                 .then(function (r) { return r.json(); }).catch(function () { return {}; });
-            if (d2.success) load(); else alert(d2.error || 'Could not update it.');
+            if (d2.success) load(); else CFDialog.say(d2.error || 'Could not update it.', 'error');
             return;
         }
         if (act === 'edit') {
             var open = row.querySelector('.gn-edit');
             if (open) { open.remove(); return; }
             row.querySelector('.cf-list-main').append(editPanel(w));
+            CFPostPreview.start(row);
             return;
         }
-        if (act === 'test') {
-            var box = row.querySelector('.gn-test');
-            btn.disabled = true;
-            btn.textContent = 'Testing…';
-            box.hidden = false;
-            box.replaceChildren(h('span', { className: 'cf-status-line is-busy', text: 'Fetching the source now…' }));
-            try {
-                var d3 = await fetch(gnApi + '/' + id + '/test', { method: 'POST' }).then(function (r) { return r.json(); });
-                if (!d3.success) throw new Error(d3.error || 'The test failed.');
-                var first = (d3.items || [])[0];
-                var summary = h('span', { className: 'cf-status-line is-ok', text: d3.count + ' item(s) found in ' + d3.elapsed_ms + 'ms.' + (first ? ' The newest would post like this:' : ' The source answered but has nothing published.') });
-                box.replaceChildren(summary);
-                if (first) {
-                    var post = h('div', { className: 'cf-dc' });
-                    drawPost(post, { role: w.role_ping_id, label: w.game_label, title: first.title, desc: first.description || '', colour: colourFor(w),
-                        when: first.posted_at ? new Date(first.posted_at).toLocaleString() : '' });
-                    box.append(post);
-                }
-            } catch (err) {
-                box.replaceChildren(h('span', { className: 'gn-error', text: err.message }));
-            }
-            btn.disabled = false;
-            btn.textContent = 'Test';
+        if (act === 'show') {
+            if (!row.querySelector('.gn-edit')) row.querySelector('.cf-list-main').append(editPanel(w));
+            CFPostPreview.show(row.querySelector('.gn-edit [data-post-preview]'));
         }
     });
 
@@ -495,7 +442,6 @@ const gnIntervals = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [18
         }
     });
 
-    drawAddPreview();
     load();
 })();
 </script>

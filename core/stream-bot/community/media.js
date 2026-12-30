@@ -18,6 +18,7 @@
  *                  decide(profile, id, 'approve' | 'deny' | 'remove', by) → { ok, error }
  *                  run(profile, command, { ev, input }) → { reply, detail }               !media, !mediaqueue, !mediaapprove …
  *                  queue(profileId) / history(profileId)
+ *     OBS          obsSource(profileId) → the entry for Studio Web's "Add to OBS" list, with what the page warns about; vodNotice()
  *
  * VOD safety (owner rule for music, memory project_certifried_stream_bot): a viewer's video carries music, so its sound
  * never plays on the Media Share page. An approved video is handed to the song request queue (core/stream-bot/music) as a
@@ -59,6 +60,14 @@ export const PAGE_LIMITS = Object.freeze({ clients: 4, ttsPending: 6, ttsCache: 
 const MUSIC_TO_MEDIA = Object.freeze({ queued: 'queued', playing: 'playing', played: 'played', skipped: 'skipped', removed: 'removed', failed: 'failed', denied: 'denied', pending: 'queued' });
 const FINAL = new Set(['played', 'skipped', 'removed', 'failed', 'denied']);
 const isMod = (roles) => (roles || []).some((r) => r === 'broadcaster' || r === 'moderator');
+
+/** Whether videos can play, and the sentence for it: on the Media share page and beside "Add to OBS" in Studio Web. */
+export function vodNotice({ musicRunning = false, gate = null } = {}) {
+    const ok = !!gate?.vodSafe;
+    const text = !musicRunning ? 'Song requests are not running, so videos cannot play yet.' : ok ? 'VOD protection is on: videos can play.'
+        : `VOD protection is off, so videos wait: ${gate?.reason || 'open CertiFried Studio and turn on song requests on the Music page.'}`;
+    return { ok, text: `${text} Clips, Kick VODs and your own recordings can still contain the sound.` };
+}
 
 export function createMediaShare({
     store, db = null, cstore, musicRef = null, viewersRef = null, encryption = null, synthesize = null, logger = null, now = () => Date.now(), timers = true,
@@ -110,6 +119,13 @@ export function createMediaShare({
         return profileId;
     }
     const pageUrl = (key) => `${base}/stream/bot/overlay/mediashare/${key}`;
+    /** One more line for "Add to OBS" (overlays/service.js addObsSource). It is not an overlay with a row of its own, so its id is -1. */
+    async function obsSource(pid) {
+        if (!encryption) return null;   // the address could not be kept: it would be another one each time
+        return { id: -1, type: 'mediashare', label: 'Media Share', name: '', sourceName: 'CertiFried Media Share', audio: true, url: pageUrl(await pageKey(pid)), width: 1920, height: 1080,
+            notes: ['It plays speech; videos on it are muted. Their sound plays through the CertiFried Music source, which is kept off your Twitch VOD.',
+                vodNotice({ musicRunning: !!music(), gate: status(pid).gate }).text, 'Anyone with the address can see the page, so keep it private.'] };
+    }
 
     // ── the page ──
     const clientsOf = (pid) => pages.get(Number(pid)) || new Set();
@@ -163,7 +179,7 @@ export function createMediaShare({
             while (tts.size >= L.ttsCache) tts.delete(tts.keys().next().value);
             const id = crypto.randomBytes(9).toString('base64url');
             const item = { profileId: pid, at: now(), buffer: null, promise: null, volume: null };
-            item.promise = Promise.resolve().then(() => synthesize(words, v)).then((buf) => { item.buffer = Buffer.isBuffer(buf) && buf.length ? buf : null; return item.buffer; })
+            item.promise = Promise.resolve().then(() => synthesize(words, v, { profileOwnerId: profile.ownerDiscordId })).then((buf) => { item.buffer = Buffer.isBuffer(buf) && buf.length ? buf : null; return item.buffer; })
                 .catch((err) => { log('warn', 'speech failed', { error: err?.message }); return null; });
             tts.set(id, item);
             srcs.push({ src: `tts/${id}` });
@@ -219,7 +235,7 @@ export function createMediaShare({
         const id = crypto.randomBytes(9).toString('base64url');
         const vol = Number.isFinite(Number(volume)) && volume !== null && volume !== '' ? Math.max(0, Math.min(100, Math.round(Number(volume)))) : s.volume;
         const item = { profileId: pid, at: now(), buffer: null, promise: null, volume: vol };
-        item.promise = Promise.resolve().then(() => speak(words, v)).then((buf) => { item.buffer = Buffer.isBuffer(buf) && buf.length ? buf : null; return item.buffer; })
+        item.promise = Promise.resolve().then(() => speak(words, v, { profileOwnerId: profile.ownerDiscordId })).then((buf) => { item.buffer = Buffer.isBuffer(buf) && buf.length ? buf : null; return item.buffer; })
             .catch((err) => { log('warn', 'speech failed', { error: err?.message }); return null; });
         tts.set(id, item);
         const open = live(pid);
@@ -454,7 +470,7 @@ export function createMediaShare({
     }
 
     return {
-        settingsOf, saveSettings, ttsSettingsOf, saveTtsSettings, pageKey, profileForKey, pageUrl, attach, say, ttsAudio, request, decide, run, status,
+        settingsOf, saveSettings, ttsSettingsOf, saveTtsSettings, pageKey, profileForKey, pageUrl, obsSource, attach, say, ttsAudio, request, decide, run, status,
         speakParts, broadcast, onAttach, dropPending, pageCount: (pid) => live(pid).length,
         queue: (pid) => cstore.activeMedia(pid), history: (pid, n = 30) => cstore.mediaHistory(pid, n), syncPages, sweepStatuses, currentFrame,
         close() { clearInterval(syncTimer); clearInterval(sweepTimer); syncTimer = null; sweepTimer = null; for (const set of pages.values()) for (const c of set) { try { c.close(); } catch { /* gone */ } } pages.clear(); },

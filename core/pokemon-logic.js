@@ -32,6 +32,20 @@ export const STARTER_LIST = Object.entries(STARTERS).flatMap(([gen, mons]) =>
 /** Lower-case letters and digits only ("Mr. Mime" -> "mrmime"); resolveStarter strips "(Gen 1)" first. */
 const lettersOnly = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
+/** A name without accents, signs, spaces and capitals: "Flabébé" -> "flabebe", "Mr. Mime" -> "mrmime", "Nidoran♀" -> "nidoranfemale". */
+export const plainName = s => lettersOnly(String(s ?? '').replace(/♀/g, 'female').replace(/♂/g, 'male').normalize('NFD'));
+
+/**
+ * Whether somebody typed the name of this kind. "nidoran" is right for both Nidoran; who adds which ("nidoran f", "nidoran male") has to be
+ * right about it. "Zygarde50% Forme" is a Zygarde.
+ */
+export function sameName(typed, name) {
+    const said = plainName(typed);
+    const short = plainName(String(name).replace(/[♀♂]|\d+% Forme$/g, ''));
+    const sign = name.includes('♀') ? 'f' : name.includes('♂') ? 'm' : '';
+    return !!said && [plainName(name), short, short + sign].includes(said);
+}
+
 /**
  * Turn what a player typed into a starter. Accepts the name in any case ("Charmander", "charmander",
  * "CHARMANDER"), the picker's id ("gen1_charmander"), and the picker's label ("🔥 Charmander (Gen 1)").

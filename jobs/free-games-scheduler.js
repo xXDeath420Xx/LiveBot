@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import FreeGamesManager from '../core/free-games-manager.js';
 
@@ -60,7 +60,7 @@ export function startFreeGamesScheduler(client) {
           });
         }
       }
-    });
+    }, { name: 'free-games-check' });
 
     logger.info('[FreeGamesScheduler] Staggered game checking started (one platform every 15 minutes)');
   }
@@ -81,7 +81,7 @@ export function startFreeGamesScheduler(client) {
           });
         }
       }
-    });
+    }, { name: 'free-games-posts' });
 
     logger.info('[FreeGamesScheduler] Notification scheduler started (runs every 15 minutes)');
   }

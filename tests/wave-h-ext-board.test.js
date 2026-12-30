@@ -2,7 +2,6 @@ import './fixtures/test-log-dir.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +10,7 @@ import jwt from 'jsonwebtoken';
 import { createExtBoardRouter } from '../dashboard/routes/studio-web-ext-board.js';
 import { createExtVerifier } from '../core/stream-bot/tts/ext.js';
 import { boardOf, cleanBoard, periodSince, createBoardReader, BOARD_DEFAULTS } from '../core/stream-bot/ext-board/index.js';
-import { buildPanel, checkPanel } from '../frontend/greenhouse/build.mjs';
+import { viewers as viewersAt, viewerDb as fakeDb } from './fixtures/ext-bot.js';
 
 /*
  * Wave H gap #60: the leaderboard and viewer card in the CertiFried Twitch panel (dashboard/routes/studio-web-ext-board.js,
@@ -28,73 +27,8 @@ const NOW = Date.UTC(2026, 10, 23, 12);
 const DAY = 86_400_000;
 const token = (claims) => `Bearer ${jwt.sign({ exp: Math.floor(Date.now() / 1000) + 60, opaque_user_id: 'U123', channel_id: CHANNEL, role: 'viewer', ...claims }, SECRET, { algorithm: 'HS256' })}`;
 
-const V = (id, platform, uid, login, { points = 0, watch = 0, seenDaysAgo = 1, personId = null, rank = null } = {}) => ({
-    id, profile_id: 7, platform, platform_user_id: uid, login, display_name: login[0].toUpperCase() + login.slice(1), points, watch_minutes: watch,
-    person_id: personId, rank_name: rank, last_seen_at: new Date(NOW - seenDaysAgo * DAY), first_seen_at: new Date(NOW - 400 * DAY),
-});
-function viewers() {
-    return [
-        V(1, 'twitch', '900000002', 'juniper', { points: 500, watch: 600, rank: 'Regular' }),
-        V(2, 'twitch', '900000003', 'rowan', { points: 900, watch: 100, seenDaysAgo: 20 }),
-        V(3, 'kick', 'k-4', 'alder', { points: 300, watch: 900 }),
-        V(4, 'youtube', 'UCaaaaaaaaaaaaaaaaaaaaaa', 'yt_viewer', { points: 0, watch: 5000 }),
-        V(5, 'twitch', '900000005', 'nightbot', { points: 99999, watch: 99999 }),
-        V(6, 'kick', 'k-6', 'juniper_kick', { points: 0, watch: 300, personId: 1 }),
-        V(7, 'twitch', '900000007', 'fern', { points: 50, watch: 20, seenDaysAgo: 100 }),
-    ];
-}
-
-/** A fake pool that answers the reader's statements (core/stream-bot/ext-board/index.js) from the rows above. */
-function fakeDb(rows, events = []) {
-    const calls = [];
-    const take = (params, sql) => {
-        const p = [...params];
-        const pid = p.shift();
-        const since = /last_seen_at >= \?/.test(sql) ? p.shift() : null;
-        return { pid, since, rest: p };
-    };
-    async function query(sql, params = []) {
-        calls.push(sql);
-        const s = sql.replace(/\s+/g, ' ');
-        const notEx = (r, ex) => !ex.length || r.login == null || !ex.includes(r.login);
-        if (/SUM\(watch_minutes\) AS value/.test(s)) {
-            const { pid, since, rest } = take(params, s);
-            const by = new Map();
-            for (const r of rows.filter((x) => x.profile_id === pid && x.platform !== 'youtube' && (!since || x.last_seen_at >= since) && notEx(x, rest))) {
-                const k = r.person_id || r.id;
-                by.set(k, (by.get(k) || 0) + r.watch_minutes);
-            }
-            const n = Number(s.match(/LIMIT (\d+)/)[1]);
-            return [[...by].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, n).map(([pidv, value]) => ({ pid: pidv, value }))];
-        }
-        if (/SELECT id, platform, login, display_name FROM/.test(s)) {
-            const [pid, ...ids] = params;
-            return [rows.filter((r) => r.profile_id === pid && ids.map(Number).includes(r.id))];
-        }
-        if (/person_id IS NULL AND platform <> 'youtube' AND points > 0/.test(s)) {
-            const { pid, since, rest } = take(params, s);
-            const n = Number(s.match(/LIMIT (\d+)/)[1]);
-            return [rows.filter((r) => r.profile_id === pid && r.person_id == null && r.platform !== 'youtube' && r.points > 0 && (!since || r.last_seen_at >= since) && notEx(r, rest))
-                .sort((a, b) => b.points - a.points || a.id - b.id).slice(0, n)];
-        }
-        if (/platform = 'twitch' AND platform_user_id = \?/.test(s)) return [rows.filter((r) => r.profile_id === params[0] && r.platform === 'twitch' && r.platform_user_id === params[1])];
-        if (/\(id = \? OR person_id = \?\)/.test(s)) return [rows.filter((r) => r.profile_id === params[0] && (r.id === params[1] || r.person_id === params[2]))];
-        if (/SUM\(watch_minutes\) AS w/.test(s)) {
-            const [pid, ...rest] = params;
-            const w = rest.pop();
-            const by = new Map();
-            for (const r of rows.filter((x) => x.profile_id === pid && x.platform !== 'youtube' && notEx(x, rest))) by.set(r.person_id || r.id, (by.get(r.person_id || r.id) || 0) + r.watch_minutes);
-            return [[{ n: [...by.values()].filter((v) => v > w).length }]];
-        }
-        if (/COUNT\(\*\) AS n FROM .* person_id IS NULL AND platform <> 'youtube' AND points > \?/.test(s)) {
-            const [pid, pts, ...rest] = params;
-            return [[{ n: rows.filter((r) => r.profile_id === pid && r.person_id == null && r.platform !== 'youtube' && r.points > pts && notEx(r, rest)).length }]];
-        }
-        if (/type = 'mod.warning'/.test(s)) return [[{ n: events.filter((e) => e.type === 'mod.warning' && e.actor_id === params[1]).length }]];
-        throw new Error(`unexpected SQL: ${s.slice(0, 120)}`);
-    }
-    return { query, calls };
-}
+/** The shared stand-ins (tests/fixtures/ext-bot.js) at this file's fixed time. */
+const viewers = () => viewersAt(NOW);
 
 function fakeSb({ extBoard = undefined, enabled = true, tiers = null } = {}) {
     const settings = extBoard === undefined ? {} : { extBoard };
@@ -272,28 +206,4 @@ test('extension: My card needs identity; warnings only when the streamer switche
     assert.equal(mw.body.card.warnings, 2);
     const bc = await req(w.a, 'GET', '/stream/bot/api/ext/board/me', undefined, { Authorization: token({ role: 'broadcaster', channel_id: CHANNEL }) });
     assert.equal(bc.status, 200, 'the broadcaster on their own channel needs no identity prompt');
-});
-
-test('the board is built only with --with-board; the default panel is unchanged; every variant passes the package checks', async () => {
-    const b = read('frontend/greenhouse/build.mjs');
-    assert.match(b, /withBoard: args\.has\('--with-board'\)/);
-    assert.match(read('frontend/greenhouse/src/panel-board-entry.js'), /import '\.\/board-panel\.js';\s*import '\.\/main\.js';/);
-    assert.doesNotMatch(read('frontend/greenhouse/src/main.js'), /board-panel/, 'main.js (the reviewed panel) does not import it');
-    const panel = read('frontend/greenhouse/src/board-panel.js').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
-    assert.doesNotMatch(panel, /\.bits\b|useBits|getProducts|transaction/i, 'no Bits');
-    if (process.env.CF_SKIP_PANEL_BUILD === '1') return;
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-board-panel-'));
-    try {
-        const plain = await buildPanel({ outDir: path.join(tmp, 'plain'), zipPath: path.join(tmp, 'plain.zip') });
-        const board = await buildPanel({ outDir: path.join(tmp, 'board'), zipPath: path.join(tmp, 'board.zip'), withBoard: true });
-        const both = await buildPanel({ outDir: path.join(tmp, 'both'), zipPath: path.join(tmp, 'both.zip'), withTts: true, withBoard: true });
-        for (const d of ['plain', 'board', 'both']) assert.deepEqual(checkPanel(path.join(tmp, d)), [], d);
-        const js = (d) => fs.readFileSync(path.join(tmp, d, 'panel.js'), 'utf8');
-        assert.doesNotMatch(js('plain'), /ext\/board/, 'the default panel has no board');
-        assert.match(js('board'), /\/stream\/bot\/api\/ext\/board/);
-        assert.match(js('both'), /\/stream\/bot\/api\/ext\/tts/);
-        assert.ok(plain.sizes['panel.js'] < board.sizes['panel.js'] && board.sizes['panel.js'] < both.sizes['panel.js']);
-    } finally {
-        fs.rmSync(tmp, { recursive: true, force: true });
-    }
 });

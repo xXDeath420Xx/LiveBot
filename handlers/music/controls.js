@@ -1,15 +1,14 @@
 import { QueueRepeatMode } from 'discord-player';
-import { EmbedBuilder, PermissionsBitField, ChannelType, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { checkMusicPermissions, updateMusicConfig, getMusicConfig, isVoteSkipEnabled, getVoteSkipPercentage } from '../../utils/music_helpers.js';
+import { EmbedBuilder, PermissionsBitField, ChannelType } from 'discord.js';
+import { checkMusicPermissions, updateMusicConfig, musicOffNote, getMusicConfig, isVoteSkipEnabled } from '../../utils/music_helpers.js';
+import { musicRefusal } from '../../core/music-controls.js';
+import { voteToSkip } from '../../core/music-vote.js';
 import { manageLeave, leaveIfIdle } from '../../core/music-leave-policy.js';
 import { rejoinCamp } from '../../core/voice-camp-manager.js';
 import { isVoiceChannelType } from '../../core/voice-camp-helpers.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { findFilter, filterLabel, allowedFilterNames, isFilterAllowed, offeredFilters } from '../../core/music-filters.js';
-
-// Active vote skip sessions
-const activeVoteSkips = new Map();
 
 // Helper function to convert time strings to milliseconds
 export function toMilliseconds(timeString) {
@@ -264,7 +263,7 @@ export async function handleAutoplay(interaction) {
             .setColor(enabled ? '#00ff00' : '#ff0000')
             .setTitle('Autoplay')
             .setDescription(enabled
-                ? `Autoplay is now **enabled** using **${source === 'ai' ? 'AI recommendations' : 'YouTube'}**.\nWhen the queue ends, similar songs will be automatically added.`
+                ? `Autoplay is now **enabled** using **${source === 'ai' ? 'AI recommendations' : 'similar songs'}**.\nWhen the queue ends, similar songs will be automatically added.`
                 : 'Autoplay is now **disabled**.')
             .setTimestamp();
 
@@ -299,7 +298,7 @@ export async function handleRequestChannel(interaction) {
             const embed = new EmbedBuilder()
                 .setColor('#00ff00')
                 .setTitle('Song Request Channel')
-                .setDescription(`Song request channel set to ${channel}.\n\nAny message sent in this channel will be treated as a song request and automatically added to the queue.`)
+                .setDescription(`Song request channel set to ${channel}.\n\nAny message sent in this channel will be treated as a song request and automatically added to the queue.${await musicOffNote(interaction.guildId)}`)
                 .setTimestamp();
 
             await interaction.reply({ embeds: [embed] });
@@ -324,7 +323,7 @@ export async function handleRequestChannel(interaction) {
 }
 
 /**
- * Handles vote skip
+ * /music voteskip: starts a vote, or votes in the one that runs, also one started in the web player (core/music-vote.js).
  */
 export async function handleVoteSkip(interaction) {
     // Any listener may start a vote, DJ role or not (H-667); the vote itself decides.
@@ -338,119 +337,21 @@ export async function handleVoteSkip(interaction) {
         return interaction.reply({ content: "There is nothing playing right now!", ephemeral: true });
     }
 
-    // Check if vote skip is enabled
-    const voteSkipEnabled = await isVoteSkipEnabled(interaction.guildId);
-    if (!voteSkipEnabled) {
-        // If vote skip not enabled, just do a regular skip
+    if (!(await isVoteSkipEnabled(interaction.guildId))) {
         return interaction.reply({ content: 'Vote skip is not enabled. Use `/music skip` instead.', ephemeral: true });
     }
 
-    // Check if there's already an active vote
-    if (activeVoteSkips.has(interaction.guildId)) {
-        return interaction.reply({ content: 'There is already an active vote skip. Please vote on that one!', ephemeral: true });
-    }
+    // Only from the channel the music plays in: alone in another one, one vote would decide for everybody who listens.
+    const refusal = await musicRefusal(interaction, 'vote');
+    if (refusal) return interaction.reply({ content: refusal, ephemeral: true, allowedMentions: { parse: [] } });
 
-    const voiceChannel = interaction.member.voice.channel;
-    if (!voiceChannel) {
-        return interaction.reply({ content: 'You need to be in a voice channel to vote skip.', ephemeral: true });
-    }
-
-    // Get required percentage
-    const percentage = await getVoteSkipPercentage(interaction.guildId);
-
-    // Count listeners (excluding bots)
-    const listeners = voiceChannel.members.filter(m => !m.user.bot).size;
-    const requiredVotes = Math.ceil(listeners * (percentage / 100));
-
-    // Track votes
-    const votes = new Set([interaction.user.id]);
-
-    const currentTrack = queue.currentTrack;
-
-    const embed = new EmbedBuilder()
-        .setColor('#ffaa00')
-        .setTitle('Vote Skip')
-        .setDescription(`**${interaction.user}** wants to skip **${currentTrack.title}**\n\nVotes: **${votes.size}/${requiredVotes}** (${percentage}% of listeners required)`)
-        .setThumbnail(currentTrack.thumbnail)
-        .setFooter({ text: 'Vote expires in 30 seconds' })
-        .setTimestamp();
-
-    const row = new ActionRowBuilder()
-        .addComponents(
-            new ButtonBuilder()
-                .setCustomId('voteskip_yes')
-                .setLabel(`Skip (${votes.size}/${requiredVotes})`)
-                .setStyle(ButtonStyle.Success)
-                .setEmoji('⏭️'),
-            new ButtonBuilder()
-                .setCustomId('voteskip_no')
-                .setLabel('Keep Playing')
-                .setStyle(ButtonStyle.Secondary)
-                .setEmoji('🎵')
-        );
-
-    const message = await interaction.reply({ embeds: [embed], components: [row], fetchReply: true });
-
-    // Store vote session
-    activeVoteSkips.set(interaction.guildId, {
-        votes,
-        requiredVotes,
-        message,
-        track: currentTrack.title
-    });
-
-    // Set up collector
-    const collector = message.createMessageComponentCollector({ time: 30000 });
-    // A lone listener (or a low threshold) has already passed — don't make them wait 30s.
-    if (votes.size >= requiredVotes) collector.stop('skipped');
-
-    collector.on('collect', async (i) => {
-        if (i.customId === 'voteskip_yes') {
-            // Check if user is in voice channel
-            if (!i.member.voice.channel || i.member.voice.channel.id !== voiceChannel.id) {
-                return i.reply({ content: 'You need to be in the voice channel to vote.', ephemeral: true });
-            }
-
-            votes.add(i.user.id);
-
-            // Check if enough votes
-            if (votes.size >= requiredVotes) {
-                collector.stop('skipped');
-                return;
-            }
-
-            // Update embed
-            embed.setDescription(`**${interaction.user}** wants to skip **${currentTrack.title}**\n\nVotes: **${votes.size}/${requiredVotes}** (${percentage}% of listeners required)`);
-            row.components[0].setLabel(`Skip (${votes.size}/${requiredVotes})`);
-
-            await i.update({ embeds: [embed], components: [row] });
-        } else if (i.customId === 'voteskip_no') {
-            await i.reply({ content: 'You chose to keep the song playing!', ephemeral: true });
-        }
-    });
-
-    collector.on('end', async (_, reason) => {
-        activeVoteSkips.delete(interaction.guildId);
-
-        if (reason === 'skipped' || votes.size >= requiredVotes) {
-            // Skip the song — but only if it's still the one voted on. If it ended during the
-            // vote, skipping now would throw out the NEXT song.
-            try {
-                if (queue.currentTrack?.id === currentTrack.id) queue.node.skip();
-                embed.setColor('#00ff00')
-                    .setDescription(`Vote passed! Skipping **${currentTrack.title}**`)
-                    .setFooter({ text: `Skipped with ${votes.size}/${requiredVotes} votes` });
-            } catch (e) {
-                embed.setColor('#ff0000')
-                    .setDescription(`Failed to skip: ${e.message}`);
-            }
-        } else {
-            embed.setColor('#ff0000')
-                .setDescription(`Vote skip failed. Not enough votes (${votes.size}/${requiredVotes}).\nKeeping **${currentTrack.title}** playing.`);
-        }
-
-        row.components.forEach(c => c.setDisabled(true));
-        await message.edit({ embeds: [embed], components: [row] }).catch(() => {});
+    const vote = await voteToSkip({ queue, member: interaction.member, post: (message) => interaction.reply({ ...message, fetchReply: true }) });
+    if (vote.started) return;
+    const tally = `${vote.votes}/${vote.needed}`;
+    return interaction.reply({
+        content: vote.passed ? `That was the vote it needed. Skipped **${vote.title}**.`
+            : vote.already ? `You have voted already (${tally}).` : `Your vote counts (${tally}).`,
+        ephemeral: true,
     });
 }
 
@@ -619,7 +520,7 @@ export async function handleVoteSkipSettings(interaction) {
         const embed = new EmbedBuilder()
             .setColor('#00ff00')
             .setTitle('Vote Skip Settings Updated')
-            .setDescription(changes.join('\n'))
+            .setDescription(changes.join('\n') + await musicOffNote(interaction.guildId))
             .setTimestamp();
 
         await interaction.reply({ embeds: [embed] });

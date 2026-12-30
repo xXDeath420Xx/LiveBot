@@ -18,7 +18,7 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
         <div>
             <div class="page-section-title">
                 <i class="fas fa-calendar-day"></i>
-                <span>Holiday countdowns</span>
+                <h1><%= locals.pageTitle || 'Holiday countdowns' %></h1>
             </div>
             <div class="page-section-subtitle">Pin, rename or switch off each holiday, and post on the day.</div>
         </div>
@@ -126,6 +126,7 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
                                 <% } %>
                             </div>
                         </div>
+                        <% if (!pinned) { %><%- include('../kit/_post-preview', { pp: { feature: 'holiday-countdown', id: h.slug, form: '.hc-drawer-rows', label: 'The countdown', scripts: false } }) %><% } %>
                         <div class="cf-row cf-row--wide">
                             <div class="cf-row-text">
                                 <span class="cf-row-label">Share link</span>
@@ -205,14 +206,6 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
   #holidaysPage .hc-drawer { padding-top: var(--cf-1, 4px); }
   #holidaysPage .hc-drawer .cf-input-group .form-select { min-width: 0; }
   #holidaysPage .hc-emoji-input { max-width: 8rem; }
-  #holidaysPage .hc-preview {
-      padding: var(--cf-3) var(--cf-4); background: var(--cf-surface-2); border: 1px solid var(--cf-border);
-      border-radius: var(--cf-radius); font-size: var(--cf-text-sm); color: var(--cf-text); line-height: 1.5; overflow-wrap: anywhere;
-  }
-  #holidaysPage .hc-mention {
-      padding: 0 2px; border-radius: 3px; font-weight: 500;
-      color: var(--cf-accent-fg, var(--cf-accent)); background: color-mix(in srgb, var(--cf-accent) 18%, transparent);
-  }
   #holidaysPage .hc-foot { margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
   #holidaysPage .hc-foot a { color: inherit; text-decoration: underline; }
   @media (max-width: 640px) {
@@ -221,6 +214,9 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
   }
 </style>
 
+<template id="cfk-hc-preview"><%- include('../kit/_post-preview', { pp: { feature: 'holiday', form: '.hc-drawer-rows', label: 'The post on the day', scripts: false } }) %></template>
+<script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
 <script>
 (function () {
     // Everything is built with createElement/textContent: names, emoji, channel and role names come
@@ -337,8 +333,8 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
         clear(box);
         box.appendChild(chips(h));
         var state = item.querySelector('.hc-state');
-        state.hidden = h.enabled;
-        state.textContent = h.enabled ? '' : (h.pinned ? 'Off in this server. The pinned countdown is no longer updated.' : 'Off in this server.');
+        state.hidden = h.enabled && h.setUp;
+        state.textContent = h.enabled ? (h.setUp ? '' : 'Not set up yet') : (h.pinned ? 'Off in this server. The pinned countdown is no longer updated.' : 'Off in this server.');
         var pinForm = item.querySelector('.hc-pin-form');
         if (pinForm) Array.prototype.forEach.call(pinForm.querySelectorAll('select, button'), function (n) { n.disabled = !h.enabled; });
     }
@@ -386,24 +382,16 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
         var channelRow = row(p + 'channel', 'Channel', channel, null, ' cf-row--sub');
         var roleRow = row(p + 'role', 'Ping a role', role, 'Optional. Only this role is pinged.', ' cf-row--sub');
 
-        // What the post on the day looks like: "[@role] <emoji> **Today is <name>!**".
-        var preview = el('div', { className: 'hc-preview', 'aria-live': 'polite' });
-        var previewRow = el('div', { className: 'cf-row cf-row--sub cf-row--stack' },
-            el('div', { className: 'cf-row-text' }, el('span', { className: 'cf-row-label', text: 'Preview' })),
-            el('div', { className: 'cf-row-control' }, preview));
-        function paintPreview() {
-            clear(preview);
-            var rn = role.value ? nameIn(roles, role.value) : null;
-            if (rn) { preview.appendChild(el('span', { className: 'hc-mention', text: '@' + rn })); preview.appendChild(document.createTextNode(' ')); }
-            preview.appendChild(document.createTextNode((emoji.value.trim() || h.defaultEmoji) + ' '));
-            preview.appendChild(el('strong', { text: 'Today is ' + (label.value.trim() || h.defaultLabel) + '!' }));
-        }
-        function showDayRows() { channelRow.hidden = roleRow.hidden = previewRow.hidden = !day.checked; }
+        // What the post on the day looks like, with these boxes as they stand (kit/_post-preview).
+        var preview = document.getElementById('cfk-hc-preview').content.firstElementChild.cloneNode(true);
+        preview.setAttribute('data-pp-id', h.slug);
+        rowsBox.cfForm = function () {
+            var pin = rowsBox.querySelector('.hc-pin-form select');
+            return { pin_channel_id: pin ? pin.value : '', enabled: enabled.checked, label: label.value, emoji: emoji.value, day: day.checked, channel_id: channel.value, role_id: role.value };
+        };
+        function showDayRows() { channelRow.hidden = roleRow.hidden = preview.hidden = !day.checked; }
         day.addEventListener('change', showDayRows);
-        [label, emoji].forEach(function (n) { n.addEventListener('input', paintPreview); });
-        role.addEventListener('change', paintPreview);
         showDayRows();
-        paintPreview();
 
         var status = el('span', { className: 'cf-status-line', role: 'status', 'aria-live': 'polite' });
         var save = el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'Save' });
@@ -453,7 +441,7 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
         rowsBox.appendChild(row(p + 'day', 'Post on the day', day, 'Posts once on the date, from ' + announceHour + ':00 in the server’s timezone.', ' cf-row--switch'));
         rowsBox.appendChild(channelRow);
         rowsBox.appendChild(roleRow);
-        rowsBox.appendChild(previewRow);
+        rowsBox.appendChild(preview);
         rowsBox.appendChild(el('div', { className: 'cf-section-foot' }, status, save));
     }
 
@@ -467,7 +455,7 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
             roles = data.roles || [];
             if (data.announceHour != null) announceHour = data.announceHour;
             var tz = document.getElementById('hcTzNote');
-            if (tz) tz.textContent = 'Nearest first. A pinned countdown edits itself every few hours. Posts on the day go out at '
+            if (tz) tz.textContent = 'Nearest first. Nothing is posted for a holiday until you pin a countdown or choose a channel for the post on the day. A pinned countdown edits itself every few hours. Posts on the day go out at '
                 + announceHour + ':00 in the server’s timezone (' + (data.timezone || 'UTC') + ').';
             data.holidays.forEach(function (h) {
                 byslug[h.slug] = h;
@@ -479,6 +467,7 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
                 settings(h, rowsBox);
                 paintRow(h);
             });
+            CFPostPreview.start(root);
             countOff();
             applyFilter();
         } catch (err) {

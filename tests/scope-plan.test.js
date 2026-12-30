@@ -28,7 +28,6 @@ test('scope lists: every Stream bot addition is requested, labelled and re-appro
         assert.ok(REAPPROVE.some((r) => r.scope === s), `re-approve label: ${s}`);
         assert.ok(PLAN_LABELS[s], `plan label: ${s}`);
         assert.equal(REAPPROVE.find((r) => r.scope === s).label, PLAN_LABELS[s], `same words on both lists: ${s}`);
-        assert.ok(LATER_SCOPES[s], `Connections shows it as "Used later": ${s}`);
     }
     assert.ok(STREAM_BOT_SCOPES.includes('user:read:follows'), 'owner lifted the follows ban on 2026-11-23');
     assert.equal(FORBIDDEN_SCOPES.includes('user:read:follows'), false);
@@ -38,7 +37,17 @@ test('scope lists: every Stream bot addition is requested, labelled and re-appro
     for (const f of coverage({ streamBot: STREAM_BOT_SCOPES })) assert.equal(f.covered, true, f.key);
     assert.deepEqual(reapproveNeeded(STREAM_BOT_SCOPES), []);
     const rows = scopeRows();
-    assert.equal(rows.find((r) => r.scope === 'user:read:follows').later, true);
+    assert.deepEqual(rows.filter((r) => r.later).map((r) => r.scope), Object.keys(LATER_SCOPES));
+});
+
+test('"Not used yet" on Connections is true: every other permission is named in the code that uses it, that one is not', () => {
+    // The scope lists themselves and the sign-ins that ask for them say nothing about use.
+    const lists = /core\/stream-bot\/(scopes|scope-plan)\.js$|routes\/auth-twitch-(streambot|broadcaster|write)\.js$|services\/stream-bot-view\.js$/;
+    const files = ['core', 'services', 'dashboard/routes', 'dashboard/services'].flatMap((d) => fs.readdirSync(path.join(ROOT, d), { recursive: true }).map((f) => `${d}/${String(f).replaceAll('\\', '/')}`)).filter((f) => f.endsWith('.js') && !lists.test(f));
+    const code = files.map(read).join('\n').replace(/^\s*(\/\/|\*).*$/gm, '');
+    const named = (s) => code.includes(`'${s}'`);
+    assert.deepEqual(STREAM_BOT_SCOPES.filter((s) => !LATER_SCOPES[s] && !named(s) && !named(s.replace(':manage:', ':read:'))), [], 'a permission nothing uses must say so');
+    assert.deepEqual(Object.keys(LATER_SCOPES).filter(named), [], 'one that is used must not say "Not used yet"');
 });
 
 test('scope lists: channel.moderate v2 is fully covered by the Stream bot grant and by the analytics grant', () => {
@@ -142,7 +151,7 @@ test('main dashboard: a server whose analytics or write grant lacks the new scop
     const items = serverItems([{ broadcaster_twitch_username: 'maple', token_scopes: oldRead, tier_b_scopes: oldWrite, has_tier_b: 1 }], G);
     assert.deepEqual(items.map((i) => i.href), [`/auth/twitch/broadcaster/${G}`, `/auth/twitch/broadcaster-write/${G}`]);
     assert.deepEqual(items[0].enables, ['Full moderation history from Twitch']);
-    assert.deepEqual(items[1].enables, ['AutoMod level changes (Lockdown)', 'Mark or clear suspicious users']);
+    assert.deepEqual(items[1].enables, ['AutoMod level changes (Lockdown)', 'Mark or clear suspicious users (nothing uses it yet)']);
     assert.match(items[0].label, /maple/);
     assert.deepEqual(serverItems([{ token_scopes: fullRead, tier_b_scopes: fullWrite, has_tier_b: 1 }], G), [], 'up to date: nothing');
     assert.deepEqual(serverItems([{ token_scopes: oldRead, tier_b_scopes: null, has_tier_b: 0 }], G).length, 1, 'no write grant: only analytics');
@@ -189,9 +198,9 @@ test('the banner script and its includes: same-origin links only, textContent on
     assert.match(js, /\/stream\/bot\/api\/permissions/);
     assert.match(read('dashboard/views/stream-bot/_foot.ejs'), /\/js\/scope-banner\.js/);
     assert.match(read('dashboard/views/partials/studio-web-shell-open.ejs'), /\/js\/scope-banner\.js/);
-    // The main dashboard: the servers list and both manage page styles (with the server id).
+    // The main dashboard: the servers list and the manage page (with the server id).
     assert.match(read('dashboard/views/servers-tailwind.ejs'), /\/js\/scope-banner\.js/);
-    for (const f of ['dashboard/views/manage-tailwind.ejs', 'dashboard/views/manage-classic.ejs']) assert.match(read(f), /scope-banner\.js" data-guild="<%= guild\.id %>"/, f);
+    assert.match(read('dashboard/views/manage-tailwind.ejs'), /scope-banner\.js" data-guild="<%= guild\.id %>"/);
     assert.match(read('dashboard/server.js'), /routes\/stream-bot-permissions\.js/);
     // The route never sends to Discord or Twitch chat.
     assert.doesNotMatch(read('dashboard/routes/stream-bot-permissions.js'), /sendChat|\.send\(|webhook|channels\.cache/);

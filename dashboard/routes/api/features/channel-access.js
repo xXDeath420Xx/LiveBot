@@ -9,6 +9,8 @@
  */
 import express from 'express';
 import logger from '../../../../utils/logger.js';
+import { rowName } from '../../../../core/hidden-channels.js';
+import { refuseNewRewards, refuseReward } from '../../../../core/reward-roles.js';
 import {
     MIN_WHITELIST,
     scanGuild,
@@ -17,6 +19,7 @@ import {
     setWatch,
     removeWatch,
     explainRefusal,
+    getWatch,
     summarize,
 } from '../../../../core/channel-access-manager.js';
 
@@ -42,7 +45,7 @@ router.get('/', async (req, res) => {
         const channels = await scanGuild(guild);
         const watches = (await listWatches(guild.id)).map(w => ({
             ...w,
-            channel_name: guild.channels.cache.get(w.channel_id)?.name ?? null,
+            channel_name: rowName(guild.channels.cache.get(w.channel_id)),
             role_name: guild.roles.cache.get(w.role_id)?.name ?? null,
         }));
 
@@ -76,6 +79,8 @@ router.post('/convert', async (req, res) => {
         if (!channel) return res.status(404).json({ error: 'Channel not found in this server.' });
         const role = guild.roles.cache.get(roleId);
         if (!role) return res.status(404).json({ error: 'Role not found in this server.' });
+        const no = await refuseReward(guild, req.user.id, role.id);   // everybody on the channel's list gets it
+        if (no) return res.status(400).json({ error: no });
 
         const result = await convertWhitelistToRole({
             channel,
@@ -117,6 +122,9 @@ router.post('/watch', async (req, res) => {
         const role = guild.roles.cache.get(roleId);
         if (!role) return res.status(404).json({ error: 'Role not found in this server.' });
         if (role.managed || role.id === guild.id) return res.status(400).json({ error: 'That role cannot be assigned by a bot.' });
+        // Everybody who is let into the channel by name gets it from now on. The one that is watched already may stay.
+        const no = await refuseNewRewards(guild, req.user.id, { channel: roleId }, { channel: (await getWatch(guild.id, channelId))?.role_id });
+        if (no) return res.status(400).json({ error: no });
 
         await setWatch({ guildId: guild.id, channelId, roleId, createdBy: req.user?.id ?? null });
         res.json({ watching: true });

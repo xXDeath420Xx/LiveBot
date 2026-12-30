@@ -29,6 +29,12 @@ async function handleRoleOp(req, res, op, role) {
     const bc = await resolveBroadcasterForGuild(guildId);
     if (!bc) return res.status(400).json({ ok: false, error: 'no broadcaster bound to this guild' });
 
+    if (op === 'add') {   // role sync gives that person the Discord role, too
+        const { refuseSyncedRoles } = await import('../../jobs/twitch-role-sync-scheduler.js');
+        const no = await refuseSyncedRoles(req.guildObject, req.user.id, pool, { only: role }).catch(() => 'The bot could not look at the roles of this server just now. Try again in a moment.');
+        if (no) return res.status(403).json({ ok: false, error: `${no} Whoever becomes a moderator or VIP on Twitch gets that role here.` });
+    }
+
     // Prefer direct user_id when supplied (works for platform-banned Twitch users whose
     // login no longer resolves via /users). Fall back to login lookup for the add flow.
     let targetId, targetLabel;

@@ -17,6 +17,12 @@ test('normalise: report-uri and Reporting API shapes, origins only, no query str
     } }), { directive: 'script-src-elem', blocked: 'https://evil.example', page: '/card/abc', source: 'https://certifriedmultitool.com/js/a.js' });
     assert.deepEqual(normalise({ type: 'csp-violation', body: { documentURL: 'https://certifriedmultitool.com/', effectiveDirective: 'img-src', blockedURL: 'inline' } }),
         { directive: 'img-src', blocked: 'inline', page: '/', source: '' });
+    // An address that holds a key, an id or an invitation is cut before it is logged; the kind of page stays.
+    const page = (p) => normalise({ 'csp-report': { 'document-uri': `https://certifriedmultitool.com${p}`, 'source-file': `https://certifriedmultitool.com${p}`, 'effective-directive': 'script-src-elem' } });
+    for (const [p, kept] of [['/stream/bot/overlay/alerts/sbo_AbCdEf1234567890AbCdEf1234567890', '/stream/bot/overlay/alerts/:x'], ['/stream/bot/page/7Qk2z', '/stream/bot/page/:x'], ['/stream/bot/tips/a1B2c3', '/stream/bot/tips/:x'],
+        ['/vault/in/Zk9f-3_abc', '/vault/in/:x'], ['/studio/web/editors/accept/C0de', '/studio/web/editors/accept/:x'], ['/manage/100000000000000001/tickets', '/manage/:x/tickets']]) {
+        assert.equal(page(p).page, kept); assert.equal(page(p).source, `https://certifriedmultitool.com${kept}`);
+    }
     assert.equal(normalise({}), null);
     assert.equal(normalise(null), null);
     assert.equal(originOnly('data'), 'data');

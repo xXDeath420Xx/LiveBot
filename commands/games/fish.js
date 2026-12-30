@@ -7,7 +7,7 @@ import {
   travel, claimDaily, getQuest, getLeaderboard, getGuildLeaderboard,
   getRecords, toggleLock, buyPet, equipPet, getAutofisher, buyAutofisher,
   collectAutofisher, giftCoins, giftFish, getWeather,
-  startTournament, getActiveTournament, getTournamentStandings, suggestFishNames,
+  startTournament, stopTournament, getActiveTournament, getTournamentStandings, suggestFishNames,
   joinTournament, prestigeStatus, getTitles, buyTitle, equipTitle, buyAquarium, sellMultiplier,
   RARITIES, RODS, BAITS, LOCATIONS, PETS, AUTOFISHER,
   RODS_BY_ID, BAITS_BY_ID, LOCATIONS_BY_ID, PETS_BY_ID, FISH_INDEX,
@@ -16,17 +16,8 @@ import {
   PRESTIGE_EMOJI, PRESTIGE_COIN_BONUS, PRESTIGE_LUCK_BONUS,
 } from '../../core/fishing-manager.js';
 import { displayNameFor } from '../../utils/display-name.js';
-import { getConfig as getFeatureConfig } from '../../core/feature-config.js';
+import { contestSettings, contestPost } from '../../core/fishing-contests.js';
 import pool from '../../utils/db.js';
-
-/** A text channel in this guild the bot can post an embed in, or null. */
-function postableChannel(guild, channelId) {
-  if (!channelId) return null;
-  const ch = guild?.channels?.cache?.get(String(channelId));
-  if (!ch?.isTextBased?.() || !guild.members?.me) return null;
-  const perms = ch.permissionsFor(guild.members.me);
-  return perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]) ? ch : null;
-}
 
 const COIN = '🪙';
 const n = (x) => Number(x).toLocaleString();
@@ -174,6 +165,7 @@ export default {
         .addIntegerOption(o => o.setName('minutes').setDescription('Duration (5-1440)').setMinValue(5).setMaxValue(1440))
         .addIntegerOption(o => o.setName('prize').setDescription('Prize added by the server, in fishcoins (max 5,000,000)').setMinValue(0))
         .addIntegerOption(o => o.setName('entry_fee').setDescription('Fishcoins each player pays to join (0 = free, everyone counts)').setMinValue(0).setMaxValue(100000000)))
+      .addSubcommand(s => s.setName('stop').setDescription('⏹️ End the running contest now and post its results (Manage Server)'))
       .addSubcommand(s => s.setName('join').setDescription('🎟️ Pay the entry fee to join this server\'s contest'))
       .addSubcommand(s => s.setName('status').setDescription('📊 Current contest standings'))),
 
@@ -242,12 +234,8 @@ export default {
       if (sub === 'start') {
         if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild))
           return interaction.reply({ content: '❌ You need **Manage Server** to start a tournament.', ephemeral: true });
-        // Fishing page: "Tournament announcements" channel and "Ping role for tournaments". The
-        // results are posted where the start was announced (jobs/fishing-tournament-scheduler.js).
-        const fcfg = await getFeatureConfig('fishing', interaction.guildId);
-        const target = postableChannel(interaction.guild, fcfg.tournament_channel_id) || interaction.channel;
-        const pingRole = fcfg.tournament_role_id && interaction.guild.roles.cache.has(String(fcfg.tournament_role_id))
-          ? String(fcfg.tournament_role_id) : null;
+        const set = await contestSettings(interaction.guild);
+        const target = set.channel || interaction.channel;
         const r = await startTournament(interaction.guildId, target.id, uid, {
           type: interaction.options.getString('type') || 'biggest',
           minutes: interaction.options.getInteger('minutes') || 60,
@@ -255,13 +243,7 @@ export default {
           entryFee: interaction.options.getInteger('entry_fee') || 0,
         });
         if (!r.ok) return interaction.reply({ content: `❌ ${r.reason}`, ephemeral: true });
-        const how = r.entryFee > 0
-          ? `**Entry fee:** ${n(r.entryFee)} ${COIN} — join with \`/fish tournament join\`; only players who joined are scored. Fees go into the pot (less a 10% harbour fee) and the top three split it 60/25/15.`
-          : 'Every `/fish catch` in this server counts automatically — no sign-up needed. The top three split the prize 60/25/15.';
-        const embed = new EmbedBuilder().setColor(0xf59e0b).setTitle('🏁 Fishing Tournament started!')
-          .setDescription(`**Win condition:** ${r.type === 'most' ? 'Most fish caught' : 'Biggest single catch'}\n**Prize:** ${n(r.prize)} ${COIN}\n**Ends:** <t:${Math.floor(r.endsAt.getTime() / 1000)}:R>\n\n${how}`);
-        const announcement = { embeds: [embed], allowedMentions: { roles: pingRole ? [pingRole] : [] } };
-        if (pingRole) announcement.content = `<@&${pingRole}>`;
+        const announcement = contestPost(r, set.pingRole);
         if (target.id === interaction.channelId) return interaction.reply(announcement);
         try {
           await target.send(announcement);
@@ -271,6 +253,13 @@ export default {
           await pool.execute('UPDATE fishing_tournaments SET channel_id = ? WHERE id = ?', [interaction.channelId, r.id]).catch(() => {});
           return interaction.reply(announcement);
         }
+      }
+      if (sub === 'stop') {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild))
+          return interaction.reply({ content: '❌ You need **Manage Server** to stop a tournament.', ephemeral: true });
+        const running = await getActiveTournament(interaction.guildId);
+        const r = running ? await stopTournament(interaction.guildId, running.id) : { ok: false, reason: 'No tournament is running in this server.' };
+        return interaction.reply({ content: r.ok ? `The tournament ends now. The results are posted in <#${running.channel_id}> within a minute.` : `❌ ${r.reason}`, ephemeral: true });
       }
       if (sub === 'join') {
         const r = await joinTournament(interaction.guildId, uid);

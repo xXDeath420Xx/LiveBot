@@ -22,7 +22,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { escapeMarkdown } from 'discord.js';
 import { getGuildTimezone, getLocalDateParts } from '../utils/guild-timezone.js';
-import { getHoliday, computeCountdown, applyGuildHolidayConfig } from '../core/holiday-manager.js';
+import { getHoliday, computeCountdown, applyGuildHolidayConfig, guildClientFor } from '../core/holiday-manager.js';
 
 const LOG = '[HolidayDayAnnouncer]';
 const INTERVAL_MS = 15 * 60 * 1000;
@@ -38,13 +38,14 @@ let running = false;
 let warnedMissingColumn = false;
 const sendFailures = new Map(); // `${rowId}:${year}` -> failed attempts
 
-/** The client that serves this guild (custom bot when one is mapped), else the default. */
-function clientFor(client, guildId) {
-    try {
-        return global.botManager?.getClientForGuild?.(guildId) || client;
-    } catch {
-        return client;
-    }
+/** The post itself; also what the holiday's settings show (core/post-previews/holiday.js). */
+export function dayPost(shown, mentionRoleId) {
+    const roleId = mentionRoleId && /^\d{15,25}$/.test(mentionRoleId) ? mentionRoleId : null;
+    const text = `${shown.emoji} **Today is ${escapeMarkdown(shown.label)}!**`;
+    return {
+        content: roleId ? `<@&${roleId}> ${text}` : text,
+        allowedMentions: roleId ? { parse: [], roles: [roleId] } : { parse: [] },
+    };
 }
 
 /**
@@ -76,7 +77,7 @@ export async function runHolidayDayAnnouncements(client, now = new Date()) {
     const tzCache = new Map();
     for (const row of rows) {
         try {
-            if (!getHoliday(row.slug)) continue;
+            if (!getHoliday(row.slug) || !row.announce_channel_id) continue;   // no channel: not set up yet
 
             if (!tzCache.has(row.guild_id)) tzCache.set(row.guild_id, await getGuildTimezone(row.guild_id));
             const local = getLocalDateParts(now, tzCache.get(row.guild_id));
@@ -92,7 +93,7 @@ export async function runHolidayDayAnnouncements(client, now = new Date()) {
             const failKey = `${row.id}:${year}`;
             if ((sendFailures.get(failKey) || 0) >= MAX_SEND_ATTEMPTS) continue;
 
-            const botClient = clientFor(client, row.guild_id);
+            const botClient = guildClientFor(client, row.guild_id);
             const guild = botClient?.guilds?.cache?.get(row.guild_id);
             if (!guild) continue; // bot not in the guild (or not ready yet) — try next tick
             const channel = await guild.channels.fetch(row.announce_channel_id).catch(() => null);
@@ -111,13 +112,8 @@ export async function runHolidayDayAnnouncements(client, now = new Date()) {
             if (!claim.affectedRows) continue;
 
             const shown = applyGuildHolidayConfig(info, row);
-            const roleId = row.mention_role_id && /^\d{15,25}$/.test(row.mention_role_id) ? row.mention_role_id : null;
-            const text = `${shown.emoji} **Today is ${escapeMarkdown(shown.label)}!**`;
             try {
-                await channel.send({
-                    content: roleId ? `<@&${roleId}> ${text}` : text,
-                    allowedMentions: roleId ? { parse: [], roles: [roleId] } : { parse: [] },
-                });
+                await channel.send(dayPost(shown, row.mention_role_id));
                 posted++;
                 sendFailures.delete(failKey);
                 logger.info(`${LOG} posted`, { guildId: row.guild_id, slug: row.slug, channelId: channel.id, year });

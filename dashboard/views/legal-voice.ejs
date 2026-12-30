@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Your voice: how your voice data is handled · CertiFried', description: 'What CertiFried collects for invite-only own voices, why, where, for how long, how it is destroyed, your rights, and the credits for the models used.', path: '/legal/voice' }) %>
+<%- include('partials/site-head', { title: 'Your voice: how your voice data is handled', description: 'What CertiFried collects for invite-only own voices, why, where, for how long, how it is destroyed, your rights, and the credits for the models used.', path: '/legal/voice' }) %>
     <link rel="stylesheet" href="/css/cf-studio-pages.css">
 </head>
 <body class="cfs-body">
@@ -17,14 +17,15 @@
         <span class="cfs-eyebrow"><a href="/legal">Legal and data</a></span>
         <h1>Your voice: how your voice data is handled</h1>
         <p class="cfs-lede">&ldquo;Your voice&rdquo; makes a computer voice that sounds like one person, from that person&rsquo;s own recordings. It is invite-only and permanently so: there is no sign-up, and only people the CertiFried owner adds can use it.</p>
-        <p class="cfs-meta">Last updated November 20, 2026. Consent text version <%= consent.version %>.</p>
+        <p class="cfs-meta">Last updated December 29, 2026 (<a href="#changes">what changed</a>). Consent text version <%= consent.version %>.</p>
     </div>
     <div class="cfs-prose legal">
         <h2 id="summary">In short</h2>
         <ul>
             <li>Only invited adults (18 or older) who live in the United States, and not in Illinois or Texas, can use it.</li>
             <li>Nothing is recorded until you sign the written consent below and pass a live check.</li>
-            <li>Your voice speaks only in your own stream bot automations, reading fixed text you typed. It never reads viewers&rsquo; messages (such as <code>!tts</code> or alert messages), and nobody else can use it.</li>
+            <li>Your voice speaks in your own stream bot automations, saying words you typed, and your own messages where the chat reader of a Discord server uses it.</li>
+            <li>It reads other people&rsquo;s messages (such as <code>!tts</code>, alert messages or a Discord channel) only if you allow it, with a switch on the Your voice page or by asking the CertiFried owner to set it for you. That is off until then, works only in your own stream bot and in Discord servers that you own or manage or that the CertiFried owner added for your voice, can be turned off at any time, and every change is recorded. Without it, nobody else can make your voice say anything.</li>
             <li>We never sell, rent, lease, trade or share your recordings, voiceprint or voice. Every clip carries an inaudible CertiFried watermark.</li>
             <li>You can delete everything, or withdraw consent, at any time. It stops at once and the files go within minutes; encrypted backup copies expire within <%= limits.deletionBackupDays %> days.</li>
         </ul>
@@ -33,7 +34,7 @@
         <p>Washington&rsquo;s My Health My Data Act (RCW 19.373) treats biometric data, including voice recordings from which an identifier can be made, as consumer health data. Because training happens in Washington state, CertiFried applies this policy to everyone who uses Your voice, wherever they live.</p>
         <ul>
             <li><strong>Categories collected:</strong> voice recordings you make on the Your voice page; a voiceprint (speaker embeddings from two speaker-recognition models); the voice model trained from your recordings; a consent record (consent text version and hash, your typed name, state, age confirmation, time, a hashed IP address); usage counts (characters and seconds spoken per day).</li>
-            <li><strong>Purposes:</strong> (1) training one voice for you alone; (2) checking that the recordings are yours and that the voice is not another account&rsquo;s; (3) watermarking every clip. No other purpose: no advertising, no profiling, no training of other voices.</li>
+            <li><strong>Purposes:</strong> (1) training one voice for you, which speaks only in the places described above; (2) checking that the recordings are yours and that the voice is not another account&rsquo;s; (3) watermarking every clip. No other purpose: no advertising, no profiling, no training of other voices.</li>
             <li><strong>Sources:</strong> you, on the Your voice page. Nothing is collected from anyone else.</li>
             <li><strong>Sharing:</strong> none. No third party receives your voice data. CertiFried&rsquo;s own server (OVHcloud, Vint Hill, Virginia, USA) stores it encrypted; CertiFried&rsquo;s operator&rsquo;s training computer (Washington state, USA) processes it for training only and deletes it after each run. Cloudflare carries the encrypted website traffic, as for all of CertiFried.</li>
             <li><strong>Selling:</strong> never.</li>
@@ -62,6 +63,13 @@
         <h2 id="consent">The consent people sign (version <%= consent.version %>)</h2>
         <% consent.sections.forEach((sec) => { %><h3><%= sec.heading %></h3><% sec.paras.forEach((p) => { %><p><%= p %></p><% }) %><% }) %>
         <p class="cfs-meta">SHA-256 of this text: <code><%= consent.sha %></code>. Speaker-check thresholds: <%= thresholdVersion %>.</p>
+
+        <h2 id="changes">Changes to this notice</h2>
+        <ul>
+            <li><strong>December 29, 2026</strong> (consent text <%= consent.version %>): since November 21, 2026 the person whose voice it is can allow it to read other people&rsquo;s messages in their own places. This notice and the consent text still said that never happens; both now describe the switch. Anyone who agreed before keeps the text they agreed to, and nobody&rsquo;s settings were changed.</li>
+            <li><strong>November 21, 2026</strong> (consent text v2): the training computer encrypts each training run with its own key.</li>
+            <li><strong>November 20, 2026:</strong> first version.</li>
+        </ul>
 
         <h2 id="credits">Credits and licences</h2>
         <ul>

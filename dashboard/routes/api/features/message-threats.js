@@ -17,6 +17,10 @@
 import express from 'express';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
+import { rowName } from '../../../../core/hidden-channels.js';
+import { userBits } from '../../../../core/user-display.js';
+import { resolvePeople } from '../../../../core/user-resolve.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
 import mt from '../../../../core/message-threats.js';
 import { liveConfigAccess, listIgnored, addIgnored, removeIgnored, MAX_IGNORED } from '../../../../core/protection-exempt.js';
 import { qrDecoderAvailable } from '../../../../core/scam-image-ocr.js';
@@ -54,24 +58,13 @@ const fail = (res, where, err) => {
     res.status(500).json({ error: `Could not ${where}. Try again in a moment.` });
 };
 
-function channelRows(guild) {
+async function channelRows(guild) {
     const textish = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum, ChannelType.GuildVoice, ChannelType.GuildStageVoice, ChannelType.GuildMedia]);
-    const all = [...guild.channels.cache.values()].filter(c => textish.has(c.type) || c.type === ChannelType.GuildCategory);
-    return all
-        .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
+    return (await pickerChannels(guild, c => textish.has(c.type) || c.type === ChannelType.GuildCategory))
         .map(c => ({
             id: c.id, name: c.name, category: c.type === ChannelType.GuildCategory, text: c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement,
-            parentName: c.parent?.name ?? null,
+            parentName: rowName(c.parent),
         }));
-}
-
-function userBits(guild, id) {
-    const member = guild.members.cache.get(id);
-    const user = member?.user || guild.client.users.cache.get(id) || null;
-    return {
-        id, username: user?.username ?? null, displayName: member?.displayName ?? user?.globalName ?? user?.username ?? null,
-        avatar: member?.displayAvatarURL?.({ size: 64 }) ?? user?.displayAvatarURL?.({ size: 64 }) ?? null, inServer: !!member,
-    };
 }
 
 // ── overview / settings ─────────────────────────────────────────────────────
@@ -85,34 +78,32 @@ router.get('/', async (req, res) => {
         ]);
         const me = guild.members.me;
         const has = (p) => !!me?.permissions?.has(p);
+        const { users: pinged } = await resolvePeople(guild, guild.client, settings.reviewPing.users);
         res.json({
             actor,
             migrated: !row || 'obf_enabled' in row,
             settings,
             options: { obf: OBF_ACTIONS, esc: ESC_ACTIONS, qr: QR_ACTIONS, ocr: OCR_ACTIONS, ocrTypes: OCR_TYPES, webhooks: WEBHOOK_MODES },
             limits: { ocrRules: MAX_OCR_RULES, ignored: MAX_IGNORED },
-            breaker: mt.breakerState(guild.id, settings),
+            breaker: await mt.breakerState(guild.id, settings),
             qrDecoder: qr,
             botPerms: {
                 ban: has(PermissionFlagsBits.BanMembers), timeout: has(PermissionFlagsBits.ModerateMembers),
                 delete: has(PermissionFlagsBits.ManageMessages), manageGuild: has(PermissionFlagsBits.ManageGuild),
             },
             automodRule: { name: AUTOMOD_RULE_NAME, patterns: AUTOMOD_REGEXES.length },
-            channels: channelRows(guild),
+            channels: await channelRows(guild),
             // Colour and position for the pickers, and the bot's highest role position.
             botTopPosition: me?.roles?.highest?.position ?? null,
             roles: [...guild.roles.cache.values()].filter(r => r.id !== guild.id && !r.managed)
                 .sort((a, b) => b.position - a.position)
                 .map(r => ({ id: r.id, name: r.name, color: r.hexColor === '#000000' ? null : r.hexColor, position: r.position })),
-            ignored: ignored.map(r => ({ kind: r.kind, id: r.target_id, name: guild.channels.cache.get(r.target_id)?.name ?? null, addedBy: r.added_by, addedAt: r.added_at })),
+            ignored: ignored.map(r => ({ kind: r.kind, id: r.target_id, name: rowName(guild.channels.cache.get(r.target_id)), addedBy: r.added_by, addedAt: r.added_at })),
             ocrRules: rules,
             counts,
             stats,
             // names for the members pinged on review alerts (settings.reviewPing.users); a member who left still shows
-            reviewPingMembers: await Promise.all(settings.reviewPing.users.map(async (id) => {
-                if (!guild.members.cache.has(id)) await guild.members.fetch(id).catch(() => null);
-                return userBits(guild, id);
-            })),
+            reviewPingMembers: settings.reviewPing.users.map((id) => pinged[id] ?? userBits(guild, id)),
         });
     } catch (err) {
         fail(res, 'load message threats', err);

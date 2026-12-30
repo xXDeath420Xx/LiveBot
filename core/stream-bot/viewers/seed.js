@@ -4,12 +4,13 @@
  *
  *   commandDrafts({ currency, enabled }) → drafts: !points (and !<currency>, such as !coins), !top, !give, !gamble,
  *                                          !addpoints and !removepoints (moderators and the broadcaster only)
- *   seedCommands(store, profileId, opts) → { created, ids, existing }   never makes one twice (matched by name)
+ *   seedCommands(store, profileId, opts) → { created, ids, existing }   never makes one twice (../ready-made.js)
  *
  * Created switched off. Gambling also stays off in the settings until the streamer turns it on there.
  */
+import { addMissing } from '../ready-made.js';
+
 export const NAME_PREFIX = 'Viewers: ';
-const MAX_AUTOMATIONS = 200;
 const MOD = Object.freeze({ type: 'role', roles: ['broadcaster', 'moderator'], mode: 'any' });
 
 export function commandDrafts({ currency = null, enabled = false } = {}) {
@@ -31,18 +32,6 @@ export function commandDrafts({ currency = null, enabled = false } = {}) {
     ];
 }
 
-export async function seedCommands(store, profileId, opts = {}) {
-    const existing = new Set((await store.listAutomations(profileId)).map((a) => a.name));
-    let count = existing.size;
-    const ids = [];
-    const drafts = commandDrafts(opts);
-    for (const d of drafts) {
-        if (existing.has(d.name)) continue;
-        if (count >= MAX_AUTOMATIONS) break;
-        ids.push(await store.createAutomation(profileId, d));
-        count++;
-    }
-    return { created: ids.length, ids, existing: drafts.length - ids.length };
-}
+export const seedCommands = (store, profileId, opts = {}) => addMissing(store, profileId, commandDrafts(opts));
 
 export default { commandDrafts, seedCommands, NAME_PREFIX };

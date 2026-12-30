@@ -226,7 +226,12 @@ const projectLogger = {
     },
 };
 
-const defaultTranslator = createTranslator({ logger: projectLogger, prefer: process.env.TRANSLATE_PREFER === 'libre' ? 'libre' : 'google' });
+/**
+ * Which engine gets the text first. People are told it is Google: the Translation page, its guide, /privacy, /legal/data and
+ * the notices in voice channels (captions.js). Change those texts together with this (tests/translation-disclosure.test.js).
+ */
+export const FIRST_ENGINE = process.env.TRANSLATE_PREFER === 'libre' ? 'libre' : 'google';
+const defaultTranslator = createTranslator({ logger: projectLogger, prefer: FIRST_ENGINE });
 export const translate = defaultTranslator.translate;
 export const detect = defaultTranslator.detect;
 export const allow = defaultTranslator.allow;

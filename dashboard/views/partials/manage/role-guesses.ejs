@@ -1,0 +1,97 @@
+<%# Role sync page: the members whose moderator or VIP role rests on a guess about who they are on Twitch (GET /api/guilds/:id/role-guesses,
+    core/twitch-role-sync.js). Drawn by the script below, and only shown while somebody waits. streaming.ejs loads it when the tab opens
+    (loadRoleGuesses) and shares notTheSamePerson with the list of moderators and VIPs. Local: guild. %>
+<section class="cf-section" id="cfk-role-guesses" data-guild-id="<%= guild.id %>" aria-labelledby="cfk-role-guesses-title" hidden>
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-role-guesses-title">Who are they on Twitch?</h2>
+            <p class="cf-section-desc" id="cfk-role-guesses-desc">The bot linked these members to a moderator or VIP of your Twitch channel, but nobody has confirmed it. They get no role from it until you do. A role they already have stays.</p>
+        </div>
+        <div class="cf-section-actions"><span class="cf-pill is-warn" role="status" id="cfk-role-guesses-count"></span></div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-list st-scroll" id="cfk-role-guesses-list"></div>
+    </div>
+</section>
+<script>
+(function () {
+    const root = document.getElementById('cfk-role-guesses'), $ = (id) => document.getElementById('cfk-role-guesses-' + id), gid = root.dataset.guildId;
+    const WHY = { guess: 'because the names are alike', seen: 'because Discord showed them streaming there', streamer: 'because your streamer list says so' };
+    function node(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
+    const both = (roles) => roles.join(' and ');
+    let left = 0, later = null;
+
+    async function send(url, body) {
+        const res = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && !data.error) return data;
+        throw new Error(data.error === 'discord_user_not_in_guild' ? 'They are not in this server any more.'
+            : / /.test(data.error || '') ? data.error : 'That did not work. Try again in a minute.');
+    }
+    const count = () => { $('count').textContent = left ? `${left} to confirm` : 'All done'; $('count').className = `cf-pill ${left ? 'is-warn' : 'is-ok'}`; };
+
+    // Staff said that this member is not that Twitch account.
+    window.notTheSamePerson = async (userId, twitchId) => {
+        const { stillHas } = await send(`/api/guilds/${gid}/role-guesses/not-same`, { userId, twitchId });
+        return { stillHas, said: 'Noted: not the same person. The bot does not link them again.'
+            + (stillHas.length ? ` They still have the ${both(stillHas)} role here. Take it from them in Discord if it is not theirs.` : '') };
+    };
+
+    function draw(w) {
+        const row = node('div', 'cf-list-item cf-list-item--multi'), main = node('div', 'cf-list-main'), title = node('div', 'cf-list-title'), actions = node('div', 'cf-list-actions');
+        const who = node('span', '', w.userId);   // becomes the picture and name (js/cf-user.js)
+        who.dataset.userId = w.userId;
+        who.dataset.userSize = 'sm';
+        title.append(who);
+        const words = node('p', 'cf-list-body'), said = node('p', 'cf-status-line');
+        words.append('We think this is ', node('strong', '', w.login), ` on Twitch, ${WHY[w.kind] || WHY.guess}.${w.taken ? ' But another member is linked to that account for certain.' : ''}`);
+        const missing = w.has ? w.roles.filter((r) => !w.has.includes(r)) : [];
+        main.append(title, words, node('p', 'cf-list-meta', `${both(w.roles)[0].toUpperCase()}${both(w.roles).slice(1)} on Twitch.`
+            + (!w.has ? '' : missing.length ? ` They get the ${both(missing)} role here once you confirm.` : ' They have the role here.')), said);
+        said.setAttribute('role', 'status');
+        said.hidden = true;
+        const say = (text, cls) => { said.textContent = text; said.className = `cf-status-line ${cls}`; said.hidden = false; };
+        const button = (text, cls, label, run) => {
+            const b = node('button', `btn btn-sm ${cls}`, text);
+            b.type = 'button';
+            b.setAttribute('aria-label', label);
+            b.addEventListener('click', async () => {
+                for (const x of actions.children) x.disabled = true;
+                say('Saving', 'is-busy');
+                try {
+                    say(await run(), 'is-ok');
+                    actions.remove();
+                    left--;
+                    count();
+                    clearTimeout(later);
+                    later = setTimeout(() => window.trsLoadModsVips?.(), 1500);   // the list below, once, after the last answer
+                } catch (err) {
+                    say(err.message, 'is-bad');
+                    for (const x of actions.children) x.disabled = false;
+                }
+            });
+            actions.append(b);
+        };
+        button('Confirm', 'btn-primary', `Confirm that this is ${w.login} on Twitch`, async () => {
+            await send(`/manage/${gid}/twitch-role-sync/link`, { twitch_user_id: w.twitchId, twitch_username: w.login, discord_user_id: w.userId });
+            return missing.length ? `Confirmed. They get the ${both(missing)} role within 15 minutes.` : 'Confirmed.';
+        });
+        button('Not the same', 'btn-secondary', `This is not ${w.login} on Twitch`, async () => (await window.notTheSamePerson(w.userId, w.twitchId)).said);
+        row.append(main, actions);
+        return row;
+    }
+
+    window.loadRoleGuesses = async () => {
+        let data;
+        try { data = await send(`/api/guilds/${gid}/role-guesses`); } catch { return; }   // the list of moderators and VIPs below shows them too
+        left = data.waiting.length;
+        root.hidden = !left;
+        if (data.end) {
+            const day = new Date(data.end).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+            $('desc').textContent = $('desc').textContent.replace(/stays\.$/, `stays until ${day}. Then the bot takes it from everybody it knows only by their name.`);
+        }
+        $('list').replaceChildren(...data.waiting.map(draw));
+        count();
+    };
+})();
+</script>

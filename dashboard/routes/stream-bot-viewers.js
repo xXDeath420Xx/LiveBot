@@ -25,6 +25,7 @@ import { getStreamBot } from '../../core/stream-bot/index.js';
 import { createViewerStore } from '../../core/stream-bot/viewers/store.js';
 import { withDefaults, validateSettings, currencyCommand } from '../../core/stream-bot/viewers/settings.js';
 import { seedCommands, commandDrafts } from '../../core/stream-bot/viewers/seed.js';
+import { madeList } from '../../core/stream-bot/ready-made.js';
 import { CHATTERS_SCOPE } from '../../core/stream-bot/viewers/service.js';
 import { createRedemptionCounts, periodDays } from '../../core/twitch-redemption-counts.js';
 import * as V from '../services/stream-bot-viewers-view.js';
@@ -80,13 +81,7 @@ async function watchState(sb, profile) {
     };
 }
 
-async function commandState(sb, profile, settings) {
-    const names = new Map((await sb.store.listAutomations(profile.id)).map((a) => [a.name, a]));
-    return commandDrafts({ currency: currencyCommand(settings) }).map((d) => {
-        const a = names.get(d.name);
-        return { name: d.name, command: d.trigger_config.match.text.startsWith('^') ? `!points, !${currencyCommand(settings)}` : d.trigger_config.match.text, id: a?.id || null, enabled: !!a?.enabled };
-    });
-}
+const commandState = async (sb, profile, settings) => madeList(commandDrafts({ currency: currencyCommand(settings) }), await sb.store.listAutomations(profile.id));
 
 // ── pages ──
 
@@ -149,12 +144,13 @@ router.get('/stream/bot/viewers/settings', needPage, async (req, res) => {
 
 router.get('/stream/bot/viewers/:id', needPage, async (req, res) => {
     try {
-        const { profile, settings, ready } = await load(req);
+        const { sb, profile, settings, ready } = await load(req);
         const id = idOf(req.params.id);
         const person = ready && id ? await vstore().person(profile.id, id) : null;
         if (!person) return res.status(404).render('error-tailwind', { user: req.user, error: 'That viewer is not in your records.' });
         const history = await vstore().history(profile.id, person.rows.map((r) => r.id), 100);
-        res.render('stream-bot/viewer', { user: req.user, active: 'viewers', pageTitle: person.primary.name, viewer: V.personView(person, settings, history) });
+        res.render('stream-bot/viewer', { user: req.user, active: 'viewers', pageTitle: person.primary.name, viewer: V.personView(person, settings, history),
+            balances: await sb.extras?.games.balances(profile.id, person.rows) || [] });
     } catch (err) {
         logger.error(`${LOG} viewer page failed`, { error: err?.message });
         if (!res.headersSent) res.status(500).render('error-tailwind', { user: req.user, error: 'That viewer could not be loaded. Try again in a minute.' });
@@ -227,6 +223,15 @@ router.post('/stream/bot/api/viewers/:id/points', needApi, apiRoute(async (req, 
     if (!r.ok && r.error === 'youtube') return res.status(400).json({ ok: false, error: 'YouTube viewers cannot be given points: YouTube\'s API rules do not allow it.' });
     if (!r.ok) return res.status(400).json({ ok: false, error: 'The points could not be changed.' });
     res.json({ ok: true, balance: r.balance, change: r.change });
+}));
+
+// A balance of one of the streamer's own currencies (More games). `:id` is the account it belongs to; { currency, from, to }.
+router.put('/stream/bot/api/viewers/:id/currency', needApi, apiRoute(async (req, res) => {
+    const { sb, profile, ready, row } = await owned(req);
+    if (!ready || !sb.extras) return notReady(res);
+    if (!row) return res.status(404).json({ ok: false, error: 'That viewer is not in your records.' });
+    const r = await sb.extras.games.setBalance(profile.id, row, String(req.body?.currency || ''), { from: req.body?.from, to: req.body?.to });
+    res.status(r.ok ? 200 : 400).json(r);
 }));
 
 router.post('/stream/bot/api/viewers/:id/link', needApi, apiRoute(async (req, res) => {

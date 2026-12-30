@@ -1,5 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import GiveawayManager from '../../core/giveaway-manager.js';
+import { DRAW_PROBLEMS } from '../../core/giveaway-draw.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { formatDuration } from '../../utils/timeParser.js';
@@ -91,8 +92,8 @@ export async function handleEnd(interaction) {
             return await interaction.editReply('❌ This giveaway has already ended.');
         }
 
-        await mgr.endGiveaway(giveaway, false, interaction.user);
-        await interaction.editReply('✅ Giveaway ended successfully!');
+        const { problem } = await mgr.endGiveaway(giveaway, false, interaction.user);
+        await interaction.editReply(problem === 'unavailable' ? DRAW_PROBLEMS.unavailable : '✅ Giveaway ended successfully!');
     } catch (error) {
         logger.error('[Giveaway] Failed to end giveaway', {
             error: error.message,
@@ -123,8 +124,8 @@ export async function handleReroll(interaction) {
         if (giveaway.is_active === 1) {
             return await interaction.editReply('❌ This giveaway is still running. End it first (or let it end), then reroll.');
         }
-        await mgr.endGiveaway(giveaway, true, interaction.user);
-        await interaction.editReply('✅ Giveaway rerolled!');
+        const { problem } = await mgr.endGiveaway(giveaway, true, interaction.user);
+        await interaction.editReply(problem ? DRAW_PROBLEMS[problem] : '✅ Giveaway rerolled!');
     } catch (error) {
         logger.error('[Giveaway] Failed to reroll giveaway', {
             error: error.message,

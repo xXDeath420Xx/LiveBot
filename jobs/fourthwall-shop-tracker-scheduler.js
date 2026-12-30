@@ -13,7 +13,7 @@
  * reloads.
  */
 
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { runCycle } from '../core/fourthwall-shop-tracker.js';
 
@@ -55,7 +55,7 @@ export function startFourthwallTracker() {
         });
     }
     const useExpr = cron.validate(expr) ? expr : DEFAULT_CRON;
-    task = cron.schedule(useExpr, tick);
+    task = cron.schedule(useExpr, tick, { name: 'fourthwall-shops' });
     logger.info('[FW Tracker] scheduled', { cron: useExpr });
 }
 

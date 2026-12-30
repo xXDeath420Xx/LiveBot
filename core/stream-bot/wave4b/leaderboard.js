@@ -6,7 +6,7 @@
  *   periodStart(period, now, timeZone, streamStart)   when a board's period began: null (all time), the stream start, Monday
  *                                                      00:00 or the 1st 00:00 in the time zone (the weekly or monthly reset)
  *   formatValue(metric, value, { currency, points })  "1,250 points", "12 h 5 m", "5,000 Bits", "$45.00" …
- *   createLeaderboardData({ db, prefix, store, now, excludeLogins })
+ *   createLeaderboardData({ db, prefix, store, now, excludeLogins, streamStart })   streamStart(profileId) → when this stream began
  *     board(profileId, metric, cfg) → { metric, label, period, rows: [{ place, name, platform, value, display }], note }
  *     boards(overlay) → [board]                         every ticked board of a Leaderboard overlay (cached 15 s)
  *   leaderboardPlugin({ data, now, setTimer })          the overlay service plugin (service.use): first state, a refresh at
@@ -75,7 +75,7 @@ export function formatValue(metric, value, { currency = '', points = 'points' } 
     }
 }
 
-export function createLeaderboardData({ db, prefix = 'stream_bot_', store = null, now = () => Date.now(), excludeLogins = null, viewerSettings = null } = {}) {
+export function createLeaderboardData({ db, prefix = 'stream_bot_', store = null, now = () => Date.now(), excludeLogins = null, viewerSettings = null, streamStart = async () => null } = {}) {
     if (!/^[a-z0-9_]{1,30}$/.test(prefix)) throw new Error('bad table prefix');
     const T = (n) => `\`${prefix}${n}\``;
     const q = async (sql, params = []) => (await db.query(sql, params))[0];
@@ -129,12 +129,6 @@ export function createLeaderboardData({ db, prefix = 'stream_bot_', store = null
         return { rows: rows.map((r) => ({ name: String(r.name || 'viewer').slice(0, 40), platform: r.platform, value: Number(r.value) || 0 })), currency };
     }
 
-    async function streamStartOf(pid) {
-        const rows = await q(`SELECT occurred_at FROM ${T('events')} WHERE profile_id = ? AND type = 'stream.online' AND is_test = 0 AND occurred_at >= ? ORDER BY occurred_at DESC, id DESC LIMIT 1`,
-            [pid, new Date(now() - 36 * 3600_000)]).catch(() => []);
-        return rows[0]?.occurred_at || null;
-    }
-
     async function board(pid, metric, cfg) {
         const n = Math.min(20, Math.max(1, Math.round(Number(cfg.count) || 5)));
         const allTime = LB_ALL_TIME_ONLY.includes(metric);
@@ -149,7 +143,7 @@ export function createLeaderboardData({ db, prefix = 'stream_bot_', store = null
             rows = await fromViewers(pid, metric, cfg, n);
             note = 'All time: turn on Keep chat to count messages per week or month.';
         } else {
-            const since = periodStart(period, now(), cfg.timeZone, period === 'stream' ? await streamStartOf(pid) : null);
+            const since = periodStart(period, now(), cfg.timeZone, period === 'stream' ? await Promise.resolve(streamStart(pid)).catch(() => null) : null);
             const r = await fromEvents(pid, metric, cfg, since, n);
             rows = r.rows;
             currency = r.currency;

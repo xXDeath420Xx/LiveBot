@@ -9,9 +9,11 @@
  * reports which channels are subscribed for the /kick status rows. A channel subscribed before an event was added
  * here gets it from the next ensureSubscribed() call, or now from `node scripts/kick-subscribe-events.mjs --all`.
  *
- * lastChatAt is in-process memory fed by dashboard/routes/kick-webhooks.js: when the last chat
- * message for a channel arrived since the process started.
+ * When the last chat message of a channel arrived is kept in tokes_channels.last_message_at (dashboard/routes/kick-webhooks.js
+ * notes it, at most once a minute). The website runs in two processes and Kick's delivery reaches one of them, so a note in
+ * memory showed "never" on every other page view and after every restart.
  */
+import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getAccessToken } from '../../utils/platforms/kick.js';
 
@@ -37,16 +39,24 @@ const API = 'https://api.kick.com/public/v1/events/subscriptions';
 const LIST_TTL_MS = 60_000;
 
 let listCache = null;          // { at, map: Map<broadcasterId, Set<event>> | null, error }
-const lastChat = new Map();    // broadcasterId -> ms of the last chat delivery
+const NOTE_EVERY_MS = 60_000;
+const noted = new Map();       // broadcasterId -> ms of the last time it was written down
 
-export function noteChatDelivery(broadcasterId) {
-    if (broadcasterId == null) return;
-    if (lastChat.size > 10_000) lastChat.clear();
-    lastChat.set(String(broadcasterId), Date.now());
+/** A chat message arrived for this channel. Never throws: the message itself matters more. */
+export async function noteChatDelivery(broadcasterId, { db = pool, now = Date.now() } = {}) {
+    const id = String(broadcasterId ?? '');
+    if (!id || now - (noted.get(id) ?? -Infinity) < NOTE_EVERY_MS) return;
+    if (noted.size > 10_000) noted.clear();
+    noted.set(id, now);
+    try { await db.execute("UPDATE tokes_channels SET last_message_at = NOW() WHERE platform = 'kick' AND channel_id = ?", [id]); } catch (err) {
+        logger.warn(`[KickEvents] could not note the last chat message: ${err.message}`);
+    }
 }
 
-export function lastChatAt(broadcasterId) {
-    return lastChat.get(String(broadcasterId)) || null;
+/** When the last chat message of this channel arrived, in ms; null when none has. */
+export async function lastChatAt(broadcasterId, { db = pool } = {}) {
+    const [[row]] = await db.execute("SELECT UNIX_TIMESTAMP(MAX(last_message_at)) AS at FROM tokes_channels WHERE platform = 'kick' AND channel_id = ?", [String(broadcasterId)]);
+    return row?.at ? Number(row.at) * 1000 : null;
 }
 
 async function appToken() {
@@ -55,9 +65,10 @@ async function appToken() {
 
 /**
  * Every subscription the app holds, grouped by broadcaster. Cached for a minute.
- * Returns { map, error } — map is null when Kick couldn't be asked.
+ * Returns { map, error } — map is null when Kick couldn't be asked. With { ask: false } only what is remembered counts.
  */
-export async function listSubscriptions({ force = false } = {}) {
+export async function listSubscriptions({ force = false, ask = true } = {}) {
+    if (!ask) return listCache && Date.now() - listCache.at < LIST_TTL_MS ? listCache : { map: null, error: null };
     if (!force && listCache && Date.now() - listCache.at < LIST_TTL_MS) return listCache;
     const token = await appToken();
     if (!token) {
@@ -83,8 +94,8 @@ export async function listSubscriptions({ force = false } = {}) {
 }
 
 /** { known, chat, missing[] } for one channel, from the cached list. */
-export async function subscriptionStatus(broadcasterId) {
-    const { map, error } = await listSubscriptions();
+export async function subscriptionStatus(broadcasterId, { ask = true } = {}) {
+    const { map, error } = await listSubscriptions({ ask });
     if (!map) return { known: false, chat: null, missing: null, error };
     const have = map.get(String(broadcasterId)) || new Set();
     return {

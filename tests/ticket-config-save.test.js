@@ -22,13 +22,12 @@ test('only the columns in the body are written', () => {
     assert.ok(!cols.includes('log_channel_id'), 'a body without the log channel leaves it alone');
 });
 
-test('values are checked: ids, the auto-close range and the threads switch', () => {
+test('ids are checked, and what the page does not have is left alone', () => {
     const { cols, values } = ticketConfigChanges({
-        log_channel_id: 'not-an-id', auto_close_hours: '900', use_threads: 'on', thread_parent_channel_id: '323456789012345678',
+        log_channel_id: 'not-an-id', auto_close_hours: '24', thread_parent_channel_id: '323456789012345678',
     });
     const row = Object.fromEntries(cols.map((c, i) => [c, values[i]]));
-    assert.deepEqual(row, { log_channel_id: null, thread_parent_channel_id: '323456789012345678', auto_close_hours: null, use_threads: 1 });
-    assert.equal(ticketConfigChanges({ auto_close_hours: '24' }).values[0], 24);
+    assert.deepEqual(row, { log_channel_id: null, thread_parent_channel_id: '323456789012345678' });
     assert.deepEqual(ticketConfigChanges({}), { cols: [], values: [] });
 });
 
@@ -37,7 +36,6 @@ test('the route uses it and the form posts the log channel it shows', () => {
     const at = server.indexOf("app.post('/manage/:guildId/update-tickets'");
     const route = server.slice(at, server.indexOf('app.post(', at + 10));
     assert.match(route, /ticketConfigChanges\(req\.body/);
-    assert.doesNotMatch(route, /auto_close_hours \|\| null/);
     const page = fs.readFileSync(path.join(root, 'dashboard/views/partials/manage/tickets.ejs'), 'utf8');
     assert.match(page, /id="ticketLogChannel" name="log_channel_id"/);
 });

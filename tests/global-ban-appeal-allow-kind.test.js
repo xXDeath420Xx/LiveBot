@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PermissionFlagsBits as P, PermissionsBitField } from 'discord.js';
 import pool from '../utils/db.js';
 import GlobalBanManager from '../core/global-ban-manager.js';
 import {
@@ -54,7 +55,8 @@ pool.execute = async (q, params = []) => {
 after(async () => { pool.execute = realExecute; await pool.end().catch(() => {}); });
 
 const fakeGuild = () => {
-    const g = { id: G, name: 'Plant Club', ownerId: '1', removed: [], members: { cache: new Map(), fetch: async () => null },
+    const g = { id: G, name: 'Plant Club', ownerId: '1', removed: [], members: { cache: new Map(),
+        fetch: async (id) => (id === MOD ? { id, permissions: new PermissionsBitField([P.ModerateMembers, P.BanMembers]), roles: { highest: { position: 3 } } } : null) },
         roles: { cache: new Map() }, bans: { fetch: async () => ({ reason: 'Global Ban: spam (high)' }), remove: async (id) => g.removed.push(id) } };
     return g;
 };

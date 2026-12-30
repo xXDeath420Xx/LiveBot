@@ -22,6 +22,8 @@
  *     POST /stream/bot/api/effects/:effectId/reward/:platform   make a channel point reward for the effect and link it
  *     GET  /stream/bot/api/rewards                         both platforms' rewards, the rules, and what each sign-in allows
  *     POST /stream/bot/api/rewards/:platform               create          PATCH|DELETE /stream/bot/api/rewards/:platform/:id
+ *     POST /stream/bot/api/rewards/:platform/:id/copy      another app's reward made again by CertiFried, switched off; automations
+ *                                                          that waited for the first answer to both
  *     PUT  /stream/bot/api/rewards-rules                   the rules, groups and the chat switch
  *     POST /stream/bot/api/rewards-groups/:group           { on } switch a group now
  *     GET  /stream/bot/api/votes                           the game vote and the YouTube poll state
@@ -42,7 +44,7 @@ import { profileByPageKey } from '../../core/stream-bot/channel-basics/public-pa
 import { grantFor, RECONNECT_HREF } from '../../core/stream-bot/channel-grant.js';
 import { reconnectPrompt } from '../../core/stream-bot/scope-plan.js';
 import { boardOf, rulesOf, EFFECT_LIMITS, RULE_MODES, VOTE_LIMITS } from '../../core/stream-bot/effects/settings.js';
-import { REWARD_LIMITS } from '../../core/stream-bot/effects/rewards.js';
+import { REWARD_LIMITS, followReward } from '../../core/stream-bot/effects/rewards.js';
 import { YT_EFFECTS_REPLY } from '../../core/stream-bot/effects/board.js';
 
 const LOG = '[StudioWebEffects]';
@@ -243,6 +245,16 @@ export function createEffectsRouter({ getSb = getStreamBot, db = realPool, limit
         const r = await fx.rewards.create(profile, platform, req.body || {});
         if (!r.ok) return res.status(r.status || 400).json({ ok: false, error: r.error, message: r.message, errors: r.errors, reconnectHref: r.reconnectHref });
         return res.json({ ok: true, reward: r.reward });
+    }));
+    router.post('/stream/bot/api/rewards/:platform/:id/copy', needApi, saveLimiter, route(async (req, res, { sb, fx, profile }) => {
+        const platform = platformOf(req.params.platform);
+        const id = rewardIdOf(req.params.id);
+        if (!platform || !id) return res.status(404).json({ ok: false, error: 'not_found', message: 'That reward does not exist.' });
+        if (!(await rewardGate(sb, profile, platform, res))) return undefined;
+        const r = await fx.rewards.copy(profile, platform, id);
+        if (!r.ok) return res.status(r.status || 400).json({ ok: false, error: r.error, message: r.message, errors: r.errors, reconnectHref: r.reconnectHref });
+        const { changed, tied } = await followReward(sb.store, profile.id, id, String(r.reward.id), { also: true });
+        return res.json({ ok: true, reward: r.reward, automations: changed, tied });
     }));
     router.patch('/stream/bot/api/rewards/:platform/:id', needApi, saveLimiter, route(async (req, res, { sb, fx, profile }) => {
         const platform = platformOf(req.params.platform);

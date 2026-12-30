@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Status · CertiFried', description: 'Whether the CertiFried Discord bot, the dashboard and the platforms it relies on are working right now, and who is live.', path: '/status' }) %>
+<%- include('partials/site-head', { title: 'Status', description: 'Whether the CertiFried Discord bot, the dashboard and the platforms it relies on are working right now, and who is live.', path: '/status' }) %>
     <style>
         .st-banner { display: flex; align-items: center; gap: var(--cf-3); padding: var(--cf-4) var(--cf-5); margin-bottom: var(--cf-8); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); }
         .st-banner .cfs-dot { width: 10px; height: 10px; }
@@ -33,12 +33,14 @@
     const _live = (typeof liveStreamers !== 'undefined' && Array.isArray(liveStreamers)) ? liveStreamers : [];
     const _upSec = Number(_stats.uptime) || 0;
     const _fmtUp = (s) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d > 0 ? d + 'd ' + h + 'h' : (h > 0 ? h + 'h ' + m + 'm' : m + 'm'); };
+    // A YouTube channel can be stored by its id (UC and 22 more characters) instead of its handle: that is no name, and it has an address of its own.
+    const _ytId = /^UC[\w-]{22}$/;
     const _platformUrl = (p, u) => {
         const n = encodeURIComponent(String(u || ''));
         switch (String(p || '').toLowerCase()) {
             case 'twitch': return 'https://twitch.tv/' + n;
             case 'kick': return 'https://kick.com/' + n;
-            case 'youtube': return 'https://youtube.com/@' + n;
+            case 'youtube': return 'https://youtube.com/' + (_ytId.test(u) ? 'channel/' : '@') + n;
             case 'tiktok': return 'https://tiktok.com/@' + n + '/live';
             case 'rumble': return 'https://rumble.com/user/' + n;
             default: return null;
@@ -106,7 +108,7 @@
                     %>
                     <<%= url ? 'a' : 'div' %> class="st-streamer"<% if (url) { %> href="<%= url %>" target="_blank" rel="noopener"<% } %>>
                         <% if (s.profile_image_url && /^https:\/\//.test(s.profile_image_url)) { %><img src="<%= s.profile_image_url %>" alt="" width="36" height="36" loading="lazy" referrerpolicy="no-referrer"><% } else { %><span class="st-ph" aria-hidden="true"></span><% } %>
-                        <span class="cfs-row-main"><span class="cfs-row-title"><%= s.display_name || s.username %></span><span class="cfs-row-sub"><%= plats %></span></span>
+                        <span class="cfs-row-main"><span class="cfs-row-title"><%= _ytId.test(s.display_name || s.username) ? 'A YouTube channel' : (s.display_name || s.username) %></span><span class="cfs-row-sub"><%= plats %></span></span>
                     </<%= url ? 'a' : 'div' %>>
                     <% }); %>
                 </div>

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ejs from 'ejs';
+import { cfTime } from '../dashboard/services/time-tag.js';
 import pool from '../utils/db.js';
 import { makeTables, makeProfile, fakeEncryption } from './fixtures/stream-bot-tables.js';
 import { lightAccountsDdl, LIGHT_TABLES } from '../migrations/461_stream_bot_light_accounts.js';
@@ -443,7 +444,7 @@ test('the devices API routes: literal paths, session gate, rate limits; server.j
 test('the hardware sections render in every state, escape names and never show a key', () => {
     const file = path.join(root, 'dashboard/views/stream-bot/_hardware.ejs');
     const tpl = fs.readFileSync(file, 'utf8');
-    const render = (hw) => ejs.render(tpl, { hardware: hw }, { filename: file });
+    const render = (hw) => ejs.render(tpl, { cfTime, hardware: hw }, { filename: file });
     const empty = render({ studio: { live: false, name: null, reported: false }, lights: [], cloud: [{ provider: 'govee', label: 'Govee', connected: false, devices: [] }, { provider: 'lifx', label: 'LIFX', connected: false, devices: [] }], presets: [], voicemeeter: null, streamdeck: null });
     for (const s of ['No lights reported yet.', 'No presets yet.', 'Not reported yet.', 'Govee API key', 'LIFX personal access token']) assert.ok(empty.includes(s), s);
     const full = render({

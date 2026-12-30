@@ -25,6 +25,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EmbedBuilder } from 'discord.js';
+import { guildChannel } from '../utils/guild-channel.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SHOWCASE_DIR = path.join(__dirname, '..', 'data', 'showcase');
@@ -220,14 +221,19 @@ export async function ingestWebUpload({ inputPath, name, size, guildId, channelI
   const user = await client.users.fetch(creatorId).catch(() => null);
   const creatorName = member?.displayName || (user ? displayNameFor(user, guild) : null) || 'creator';
 
+  // `say`: what the page tells the person.
+  const channel = await guildChannel(guild, channelId);
+  if (!channel?.isTextBased?.()) throw Object.assign(new Error(`channel ${channelId} is gone or could not be reached`), { say: 'The bot could not reach the showcase channel, so nothing was uploaded. Try again in a minute, or ask the staff of the server.' });
   const { id } = await ingest({ inputPath, name, size, kind, guildId, channelId, creatorId, creatorName, title });
 
-  const channel = await client.channels.fetch(channelId).catch(() => null);
-  if (channel?.isTextBased?.()) {
+  try {
     await channel.send({
       content: `🎶 New from <@${creatorId}>`,
       embeds: [buildShowcaseEmbed({ user, creatorName, title: title || name, kind, id })],
-    }).catch(() => {});
+    });
+  } catch (err) {
+    logger.warn(`[Showcase] ${id} is stored but could not be posted in ${channelId} of ${guildId}: ${err.message}`);
+    throw Object.assign(new Error('not posted in the channel'), { say: 'Your file is stored, but the bot could not post it in the channel. Ask the staff of the server to check its permissions there.' });
   }
   return { id, kind };
 }
@@ -329,6 +335,12 @@ export async function addShowcaseChannel(guildId, channelId, addedBy) {
     [channelId, guildId, addedBy || null]
   );
   invalidateShowcaseCache();
+}
+/** Switch a listed channel on or off. False when it is not on this server's list. */
+export async function setShowcaseChannel(guildId, channelId, enabled) {
+  const [r] = await pool.execute('UPDATE showcase_channels SET enabled = ? WHERE channel_id = ? AND guild_id = ?', [enabled ? 1 : 0, channelId, guildId]);
+  invalidateShowcaseCache();
+  return r.affectedRows > 0;
 }
 export async function removeShowcaseChannel(channelId) {
   await pool.execute('DELETE FROM showcase_channels WHERE channel_id = ?', [channelId]);

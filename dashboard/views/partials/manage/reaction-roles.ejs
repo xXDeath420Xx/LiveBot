@@ -148,7 +148,7 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
         <div>
             <div class="page-section-title">
                 <i class="fas fa-hand-pointer"></i>
-                <span>Reaction roles</span>
+                <h1><%= locals.pageTitle || 'Reaction roles' %></h1>
             </div>
             <div class="page-section-subtitle">Buttons and dropdowns hold up to 25 roles, reactions up to 20.</div>
         </div>
@@ -197,7 +197,7 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
                             <label><input type="checkbox" class="form-check-input" data-onb-panel="<%= panel.id %>" <%= Number(panel.onboarding_sync) === 1 ? 'checked' : '' %>>
                                 Also show in Discord Onboarding</label>
                             <span class="form-text">New members pick these roles while joining; everyone can change them in Channels &amp; Roles. Rules and verification panels are never shown.</span>
-                            <span class="rr-onb-status" data-onb-status="<%= panel.id %>" role="status" aria-live="polite"></span>
+                            <span class="cf-status-line rr-onb-status" data-onb-status="<%= panel.id %>" role="status" aria-live="polite"></span>
                         </p>
                     </div>
                     <div class="cf-section-actions">
@@ -213,12 +213,12 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
                         <% } %>
                         <button type="button" class="btn btn-sm btn-secondary" onclick="openEditPanel('<%= panel.id %>')">Edit</button>
                         <% if (!unposted) { %>
-                        <form class="rr-inline-form" action="/manage/<%= guild.id %>/repost-rr-panel" method="POST" onsubmit="return confirm('Delete the posted message and post a fresh copy? Links to the old message stop working.');">
+                        <form class="rr-inline-form" action="/manage/<%= guild.id %>/repost-rr-panel" method="POST" data-ask="Post a fresh copy of this panel?" data-ask-go="Post it again" data-ask-text="The message that is posted now is deleted, so links to it stop working.">
                             <input type="hidden" name="panelId" value="<%= panel.id %>">
                             <button type="submit" class="btn btn-sm btn-secondary" title="Delete the old message and post it again with the current roles">Repost</button>
                         </form>
                         <% } %>
-                        <form class="rr-inline-form" action="/manage/<%= guild.id %>/delete-rr-panel" method="POST" onsubmit="return confirm('Delete this panel and all its role mappings?');">
+                        <form class="rr-inline-form" action="/manage/<%= guild.id %>/delete-rr-panel" method="POST" data-ask="Delete this panel and all its roles?" data-ask-go="Delete the panel" data-ask-text="Members keep the roles they have.">
                             <input type="hidden" name="panelId" value="<%= panel.id %>">
                             <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                         </form>
@@ -257,7 +257,7 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
                                 </div>
                                 <div class="cf-field">
                                     <label for="f-reaction-roles-role_id">Role</label>
-                                    <select id="f-reaction-roles-role_id" name="role_id" class="form-select" required>
+                                    <select data-gives="some" id="f-reaction-roles-role_id" name="role_id" class="form-select" required>
                                         <option value="">Select a role</option>
                                         <% roles.forEach(role => { const blocked = rrBlocked(role); %>
                                             <option value="<%= role.id %>"<%= blocked ? ' disabled' : '' %>><%= role.name %><%= blocked ? ' (above the bot)' : '' %></option>
@@ -716,6 +716,7 @@ function rrFlash(text, ok) {
         panel_not_found: 'That panel no longer exists.',
         missing_fields: 'Some required fields were missing.',
         create_failed: 'Could not create that panel.',
+        not_this_server: 'That channel is not in this server. Pick one from the list.',
         emoji_required: 'Reaction panels need an emoji for each role.',
         delete_failed: 'Could not delete that panel.',
         remove_mapping_failed: 'Could not remove that mapping.',
@@ -806,6 +807,21 @@ document.querySelectorAll('[data-onb-panel]').forEach((box) => box.addEventListe
         box.disabled = false;
     }
 }));
+
+// How the last check with Discord went (every 30 minutes, for the whole server), under each ticked box. It used to be
+// saved and shown nowhere, so a server whose questions were refused looked fine here.
+if (document.querySelector('[data-onb-panel]:checked')) {
+    rrRequest(`/api/guilds/${RR_GUILD_ID}/reaction-roles/onboarding-status`).then(({ state }) => {
+        if (!state) return;
+        const at = new Date(state.syncedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+        document.querySelectorAll('[data-onb-panel]:checked').forEach((box) => {
+            const st = document.querySelector(`[data-onb-status="${box.dataset.onbPanel}"]`);
+            if (!st || st.textContent) return;
+            st.textContent = state.ok ? `Last checked ${at}: ${state.message}.` : `Not up to date. Last try ${at}: ${state.message}.`;
+            st.classList.toggle('is-bad', !state.ok);
+        });
+    }).catch(() => { /* the boxes work without it */ });
+}
 
 // What happened to the message members actually see. Silence here is how a panel ends up
 // looking correct on the dashboard and stale in Discord.
@@ -959,7 +975,7 @@ async function rrAddMapping(event) {
 }
 
 async function rrRemoveMapping(panelId, mappingId, button) {
-    if (!confirm('Remove this role from the panel?')) return;
+    if (!await CFDialog.ask('Remove this role from the panel?', 'Remove it')) return;
     button.disabled = true;
     const status = document.querySelector(`[data-status="${panelId}"]`);
     try {
@@ -1092,7 +1108,7 @@ const RR_NEW = '__new__';
     const type = () => f('f-reaction-roles-interaction_type').value;
 
     function roleSelect(name) {
-        const sel = rrEl('select', { className: 'form-select', 'aria-label': 'Role for this row' });
+        const sel = rrEl('select', { className: 'form-select', 'aria-label': 'Role for this row', 'data-gives': 'some' });
         const match = RR_ROLES.find(r => r.name.toLowerCase() === String(name || '').trim().toLowerCase() && !r.blocked);
         sel.appendChild(rrEl('option', { value: RR_NEW, text: 'Create "' + (name || 'new role') + '"' }));
         RR_ROLES.forEach(r => sel.appendChild(rrEl('option', { value: r.id, disabled: r.blocked, text: r.name + (r.blocked ? ' (above the bot)' : '') })));
@@ -1167,6 +1183,7 @@ const RR_NEW = '__new__';
             f('f-reaction-roles-embed_color').value = tpl.embed_color;
             f('f-reaction-roles-panel_mode').value = tpl.panel_mode;
             f('f-reaction-roles-interaction_type').value = tpl.interaction_type;
+            for (const id of ['f-reaction-roles-panel_name', 'f-reaction-roles-description']) f(id).dispatchEvent(new Event('input', { bubbles: true }));   // the letter counters
             tpl.rows.forEach(([emoji, label, colour]) => addRow(emoji, label, colour, tpl.style));
         }
         tplBox.hidden = !tpl;
@@ -1213,7 +1230,7 @@ const RR_NEW = '__new__';
         if (toCreate.some(r => r.label.includes('|') || r.label.startsWith('//') || r.label.length > 100)) return fail('Role names cannot contain "|", start with "//" or be longer than 100 characters.');
         const picked = list.filter(r => r.roleId !== RR_NEW).map(r => r.roleId);
         if (new Set(picked).size !== picked.length) return fail('The same role is picked on two rows.');
-        if (toCreate.length && !confirm(`Create ${toCreate.length} new role${toCreate.length === 1 ? '' : 's'} (${toCreate.map(r => r.label).join(', ')})?`)) return;
+        if (toCreate.length && !await CFDialog.ask(toCreate.length === 1 ? `Create the role ${toCreate[0].label}?` : `Create ${toCreate.length} new roles?`, toCreate.length === 1 ? 'Create it' : 'Create them', toCreate.length === 1 ? '' : toCreate.map(r => r.label).join(', '))) return;
 
         submit.disabled = true;
         try {
@@ -1414,7 +1431,7 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 
 async function postPanel(guildId, panelId, btn) {
-    if (!confirm('Post this panel to Discord? This creates the message in the panel channel.')) return;
+    if (!await CFDialog.ask('Post this panel to Discord?', 'Post it', 'The message goes to the channel of the panel.')) return;
     btn = btn || document.querySelector(`[data-post-btn="${panelId}"]`);
     const original = btn.textContent;
     btn.disabled = true;

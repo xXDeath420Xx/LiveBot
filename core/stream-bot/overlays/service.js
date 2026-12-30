@@ -16,8 +16,10 @@
  *     replayAlert(profileId, ev) → { sent, reason? }   Studio Web's Replay: a stored event's alert again (nothing counted)
  *     previewAlert(overlay, config, key, amount) → { alert, general } | null   the editor's preview of unsaved settings
  *     changeGoal(profileId, overlayId, mode, n) → { ok, current, target }   the "Change a goal" action and the dashboard
+ *     goalsOf(profileId) / goalRead(…)  goals that show a real number (config.js GOAL_READS), for goal-numbers.js
  *     invalidate(overlayId, { closeAll })  settings saved (pages restyle at once) or key regenerated (pages closed)
- *     onStudioRequest(conn, method)     'overlays.list' → { overlays: [{ id, type, name, sourceName, url, width, height, audio }] }
+ *     onStudioRequest(conn, method, params)   'overlays.list' → { overlays: [{ id, type, name, sourceName, url, width, height, audio }] }
+ *                                       params.others (Studio Web): also what addObsSource(async (profileId) → entry | null) added, such as Media Share
  *     ttsAudio(overlay, id) → Buffer | null   a tip or cheer message read aloud (Piper on this server, see below)
  *     status(profileId) → { [overlayId]: { online, previews } }
  *     testWidget(profileId, overlayId) → { sent }   a widget's Test button (invented frames, nothing stored or counted)
@@ -55,13 +57,14 @@
 import crypto from 'node:crypto';
 import { getFronters as proxyFronters, onFrontChange as onProxyFrontChange } from '../../proxy/store.js';
 import { avatarUrl as proxyAvatarUrl } from '../../proxy/avatars.js';
-import { overlayType, typesFor, alertKeyFor, alertAmount, pickVariation, sampleFor, goalIncrement, withDefaults, ALERT_KINDS, LIMITS, FONTS, LABEL_KEYS, LABEL_TITLE } from './config.js';
+import { overlayType, typesFor, alertKeyFor, alertAmount, pickVariation, sampleFor, goalIncrement, goalNow, jarNow, GOAL_READS, withDefaults, ALERT_KINDS, LIMITS, FONTS, LABEL_KEYS, LABEL_TITLE } from './config.js';
 import { summarise, SESSION_TYPES } from '../session.js';
-import { visibleFor } from './chat.js';
+import { youtubeAmong } from '../youtube/policy.js';
+import { visibleFor, withoutGifs } from './chat.js';
 import { splitEmotes } from './emotes.js';
 import {
     jarAmount, trainIncrement, hypeView, twitchPollView, predictionView, chatPollView, creditsFrom, labelLine, sessionLine, goalLine, labelText as labelTextOf,
-    blockedText, sampleFrames, money,
+    blockedText, sampleFrames, sampleState, money,
 } from './widgets.js';
 import { describeEvent, publicEvent } from '../events.js';
 import { TEXT_SIZES, MEDIA_SIZES } from './actions.js';
@@ -71,11 +74,11 @@ export const SERVICE_LIMITS = Object.freeze({
     clientsPerOverlay: 6, chatRing: 60, ttsPending: 6, ttsCache: 40, ttsTtlMs: 10 * 60_000, ttsWaitMs: 20_000, channelCacheMs: 60_000,
     goalWriteMs: 2_000, counterRefreshMs: 30_000, nowPlayingMs: 5_000, goalCacheMs: 60_000,
     viewersMs: 30_000, labelsCacheMs: 15_000, featuresMs: 5 * 60_000, pollOptions: 6, pollTitle: 120, pollOption: 60, pollSec: [10, 3600], modsSeen: 300,
-    creditsLookbackMs: 36 * 3600_000, creditsFallbackMs: 12 * 3600_000,
+    creditsLookbackMs: 36 * 3600_000, creditsFallbackMs: 12 * 3600_000, sampleMs: 10_000,
 });
-const GOAL_TYPES = new Set(['follow', 'sub', 'resub', 'gift_sub', 'cheer', 'bits.used', 'tip']);
+const GOAL_TYPES = new Set(['follow', 'sub', 'resub', 'gift_sub', 'membership', 'cheer', 'bits.used', 'kicks.gifted', 'tip']);
 const JAR_TYPES = new Set(['tip', 'cheer', 'bits.used', 'kicks.gifted']);
-const LABEL_TYPES = new Set(['follow', 'sub', 'resub', 'gift_sub', 'membership', 'tip', 'cheer', 'bits.used', 'raid', 'stream.online']);
+const LABEL_TYPES = new Set(['follow', 'sub', 'resub', 'gift_sub', 'membership', 'tip', 'cheer', 'bits.used', 'kicks.gifted', 'raid', 'stream.online']);
 const THIRD_PARTY = /^img\/(7tv|bttv|ffz)-emote\//;
 
 export function createOverlayService({
@@ -96,7 +99,7 @@ export function createOverlayService({
     const lastUpNext = new Map();     // overlayId -> the up next list last sent (JSON)
     const lastAuto = new Map();       // overlayId -> autoplayKey() when the list was last read
     const upSeq = new Map();          // overlayId -> newest up next read (an older, slower read is not sent over it)
-    const jars = new Map();           // profileId -> { at, list: [{ id, config, total }] }
+    const jars = new Map();           // profileId -> { at, list: [{ id, config, alone, total, youtube }] }
     const trains = new Map();         // overlayId -> { count, lastAt, last }
     const hype = new Map();           // profileId -> hypeView
     const polls = new Map();          // profileId -> { twitch, prediction, chat } views
@@ -152,14 +155,14 @@ export function createOverlayService({
                 }
                 case 'goal': {
                     const g = (await goalsFor(o.profileId)).find((x) => x.id === o.id);
-                    return goalView(o, g ? g.current : Number(o.state?.current) || 0);
+                    return goalView(o, g || goalNow(o));
                 }
                 case 'counter': return { value: await counterValue(o) };
                 case 'nowplaying': return { now: nowCard(o), upNext: (await readUpNext(o)) || [] };
-                case 'chat': return { messages: (chatRing.get(o.profileId) || []).filter((m) => visibleFor(m, o.config)).slice(-o.config.maxMessages) };
+                case 'chat': return { messages: (chatRing.get(o.profileId) || []).filter((m) => visibleFor(m, o.config)).slice(-o.config.maxMessages).map((m) => (o.config.gifs ? m : withoutGifs(m))) };
                 case 'scene': return { media: await sceneMedia(o) };
                 case 'train': return { hype: hype.get(o.profileId) || null, sub: trainView(o), blocked: await blockedFor(o) };
-                case 'tipjar': { const j = (await jarsFor(o.profileId)).find((x) => x.id === o.id); return jarView(o, j ? j.total : Number(o.state?.total) || 0); }
+                case 'tipjar': { const j = (await jarsFor(o.profileId)).find((x) => x.id === o.id); return jarView(o, j || o.state || {}); }
                 case 'credits': return { sections: await creditsFor(o), title: o.config.title };
                 case 'poll': return { ...pollState(o.profileId), blocked: await blockedFor(o) };
                 case 'labels': return { values: await labelValues(o) };
@@ -201,28 +204,43 @@ export function createOverlayService({
         const t = trains.get(o.id);
         if (!t || !o.config.showSubTrain) return null;
         const endsAt = t.lastAt + o.config.subTrainSec * 1000;
-        if (endsAt <= now() || t.count < o.config.subTrainMin) return null;
-        return { count: t.count, endsAt: new Date(endsAt).toISOString(), last: t.last };
+        if (endsAt <= now() || Math.max(t.count, t.youtube) < o.config.subTrainMin) return null;
+        return { count: t.count, ...(t.youtube ? { youtube: t.youtube } : {}), endsAt: new Date(endsAt).toISOString(), last: t.last };
     }
-    function bumpTrain(o, ev, inc) {
+    /** One train, two counts: YouTube's members ride along with a number of their own (youtube/policy.js). */
+    async function bumpTrain(o, ev, inc) {
+        const part = ev.platform === 'youtube' && !(await youtubeAlone(o.profileId)) ? 'youtube' : 'count';
         const t = trains.get(o.id);
         const fresh = !t || now() - t.lastAt > o.config.subTrainSec * 1000;
-        const next = { count: (fresh ? 0 : t.count) + inc, lastAt: now(), last: ev.user?.name ? String(ev.user.name).slice(0, 40) : (t?.last || null) };
+        const next = { count: fresh ? 0 : t.count, youtube: fresh ? 0 : t.youtube, lastAt: now(), last: ev.user?.name ? String(ev.user.name).slice(0, 40) : (t?.last || null) };
+        next[part] += inc;
         trains.set(o.id, next);
         return trainView(o);
     }
 
-    // tip jar: a running total per overlay, kept like a goal's progress
+    /** Is YouTube the only platform linked? Next to others its part of a goal or a jar stands beside the number (youtube/policy.js). */
+    async function youtubeAlone(profileId) {
+        try { return youtubeAmong(await store.listChannels(profileId)) === 'alone'; } catch { return false; }
+    }
+
+    // tip jar: a running total per overlay, kept like a goal's progress; youtube: its Super Chats
     async function jarsFor(profileId) {
         const hit = jars.get(profileId);
         if (hit && now() - hit.at < L.goalCacheMs) return hit.list;
-        const pending = new Map((hit?.list || []).filter((g) => goalWrites.has(g.id)).map((g) => [g.id, g.total]));
-        const list = (await ostore.list(profileId)).filter((o) => o.type === 'tipjar')
-            .map((o) => ({ id: o.id, config: o.config, total: pending.has(o.id) ? pending.get(o.id) : Number(o.state?.total) || 0 }));
+        const alone = await youtubeAlone(profileId);
+        const pending = new Map((hit?.list || []).filter((j) => goalWrites.has(j.id)).map((j) => [j.id, j]));
+        const list = (await ostore.list(profileId)).filter((o) => o.type === 'tipjar').map((o) => {
+            const s = pending.get(o.id) || o.state || {};
+            return { id: o.id, config: o.config, alone, total: Number(s.total) || 0, youtube: Number(s.youtube) || 0 };
+        });
         jars.set(profileId, { at: now(), list });
         return list;
     }
-    const jarView = (o, total) => ({ total: Math.round(total * 100) / 100, target: o.config.target, title: o.config.title, label: money(total, null, o.config.symbol), targetLabel: money(o.config.target, null, o.config.symbol) });
+    const jarView = (o, j) => {
+        const { total, youtube } = jarNow({ config: o.config, alone: j.alone, state: j });
+        return { total, target: o.config.target, title: o.config.title, label: money(total, null, o.config.symbol), targetLabel: money(o.config.target, null, o.config.symbol),
+            ...(youtube ? { youtube: money(youtube, null, o.config.symbol) } : {}) };
+    };
     function persistState(profileId, id, state) {
         if (goalWrites.has(id)) clearTimeout(goalWrites.get(id));
         const t = setTimeout(() => {
@@ -233,19 +251,21 @@ export function createOverlayService({
         goalWrites.set(id, t);
     }
     async function addToJar(profileId, j, amount, ev) {
-        j.total = Math.max(0, Math.round((j.total + amount) * 100) / 100);
-        persistState(profileId, j.id, { total: j.total });
+        const part = ev?.platform === 'youtube' ? 'youtube' : 'total';
+        j[part] = Math.max(0, Math.round((j[part] + amount) * 100) / 100);
+        const { total, youtube } = j;
+        persistState(profileId, j.id, { total, youtube });
         const e = entries.get(j.id);
         if (!e) return;
-        e.overlay = { ...e.overlay, state: { ...(e.overlay.state || {}), total: j.total } };
+        e.overlay = { ...e.overlay, state: { ...(e.overlay.state || {}), total, youtube } };
         const add = amount > 0 ? { amount, label: money(amount, null, e.overlay.config.symbol), name: ev?.user?.name ? String(ev.user.name).slice(0, 40) : null } : null;
-        sendAll(e, 'tipjar', { ...jarView(e.overlay, j.total), add });
+        sendAll(e, 'tipjar', { ...jarView(e.overlay, j), add });
     }
+    const emptyJar = (profileId, j) => { j.total = j.youtube = 0; return addToJar(profileId, j, 0, null); };
     async function resetJar(profileId, overlayId) {
         const j = (await jarsFor(Number(profileId))).find((x) => x.id === Number(overlayId));
         if (!j) return { ok: false, error: 'that tip jar no longer exists' };
-        j.total = 0;
-        await addToJar(Number(profileId), j, 0, null);
+        await emptyJar(Number(profileId), j);
         return { ok: true, total: 0 };
     }
 
@@ -311,27 +331,28 @@ export function createOverlayService({
             const streamStart = (await ostore.lastStreamStart(pid, new Date(now() - L.creditsLookbackMs)).catch(() => null)) || new Date(now() - L.creditsFallbackMs);
             const start = scope === 'stream' ? streamStart : null;
             const none = () => null;
-            const [f, s, t, c, lc, lr, lg, events, allTip, allGift] = await Promise.all([
+            const [f, s, t, c, lc, lk, lr, lg, events, allTip, allGift] = await Promise.all([
                 ostore.latestEvent(pid, ['follow']).catch(none),
                 ostore.latestEvent(pid, ['sub', 'resub', 'gift_sub', 'membership'], { where: (e) => !(e.type === 'sub' && e.metadata?.isGift) && !(e.type === 'membership' && (e.platform !== 'youtube' || e.metadata?.kind === 'gift')) }).catch(none),
                 ostore.latestEvent(pid, ['tip'], { where: (e) => e.metadata?.kind !== 'jewels' }).catch(none),
                 ostore.biggestEvent(pid, 'cheer', start).catch(none),
                 ostore.latestEvent(pid, ['cheer', 'bits.used'], { where: (e) => e.type === 'cheer' || (e.metadata?.kind !== 'cheer' && Number(e.amount) > 0) }).catch(none),
+                ostore.latestEvent(pid, ['kicks.gifted']).catch(none),
                 ostore.latestEvent(pid, ['raid']).catch(none),
                 ostore.latestEvent(pid, ['gift_sub']).catch(none),
                 ostore.eventsSince ? ostore.eventsSince(pid, streamStart, SESSION_TYPES, 5000).catch(() => []) : [],
                 scope === 'all' && ostore.topActor ? ostore.topActor(pid, ['tip']).catch(none) : null,
                 scope === 'all' && ostore.topActor ? ostore.topActor(pid, ['gift_sub']).catch(none) : null,
             ]);
-            const sum = summarise(events || [], { since: streamStart });
+            const sum = summarise(events || [], { since: streamStart, alone: await youtubeAlone(pid) });
             const tip = scope === 'all' ? allTip : sum.top.tipper && { name: sum.top.tipper.name, amount: sum.top.tipper.amount, currency: sum.top.tipper.currency };
             const gift = scope === 'all' ? allGift : sum.top.gifter && { name: sum.top.gifter.name, amount: sum.top.gifter.count };
             values = {
                 latest_follower: labelLine('latest_follower', f), latest_sub: labelLine('latest_sub', s), latest_tip: labelLine('latest_tip', t), top_cheer: labelLine('top_cheer', c),
-                latest_cheer: labelLine('latest_cheer', lc), latest_raid: labelLine('latest_raid', lr), latest_gifter: labelLine('latest_gifter', lg),
+                latest_cheer: labelLine('latest_cheer', lc), latest_kicks: labelLine('latest_kicks', lk), latest_raid: labelLine('latest_raid', lr), latest_gifter: labelLine('latest_gifter', lg),
                 top_donor: labelLine('top_donor', tip), top_gifter: labelLine('top_gifter', gift),
                 session_followers: sessionLine('session_followers', sum), session_subs: sessionLine('session_subs', sum),
-                session_bits: sessionLine('session_bits', sum), session_tips: sessionLine('session_tips', sum),
+                session_bits: sessionLine('session_bits', sum), session_kicks: sessionLine('session_kicks', sum), session_tips: sessionLine('session_tips', sum),
             };
             labelCache.set(pid, { at: now(), values, scope });
         }
@@ -368,8 +389,8 @@ export function createOverlayService({
 
     // viewer count
     async function countsFor(profileId) {
-        if (!viewerCounts) return { live: false, total: 0, platforms: {} };
-        try { return await viewerCounts(profileId); } catch { return { live: false, total: 0, platforms: {} }; }
+        if (!viewerCounts) return { live: false, platforms: {} };
+        try { return await viewerCounts(profileId); } catch { return { live: false, platforms: {} }; }
     }
 
     // heart rate (Studio 0.2.14): kept in memory by core/stream-bot/heart, never stored
@@ -413,6 +434,15 @@ export function createOverlayService({
         const plug = pluginFor(e.overlay.type);
         if (plug?.test) return { sent: sendAll(e, 'ext', plug.test(e.overlay)) };
         for (const [name, data] of sampleFrames(e.overlay.type, e.overlay.config, now())) n = Math.max(n, sendAll(e, name, data));
+        const sample = sampleState(e.overlay.type, e.overlay.config);
+        if (sample) {
+            n = sendAll(e, 'config', { ...pageConfig(e.overlay), state: sample });
+            clearTimeout(e.sampleTimer);
+            e.sampleTimer = setTimeout(() => {
+                initialState(e.overlay).then((state) => sendAll(e, 'config', { ...pageConfig(e.overlay), state })).catch(() => {});
+            }, L.sampleMs);
+            e.sampleTimer.unref?.();
+        }
         return { sent: n };
     }
     /** The kinds of a scene screen's media ({ [id]: 'image' | 'video' }), so the page knows what element to draw. */
@@ -425,9 +455,10 @@ export function createOverlayService({
         return out;
     }
     // Wave D (#59): a goal's tiers, each marked reached or not (the bar draws them; core/stream-bot/media runs their automations).
-    const goalView = (o, current) => {
-        const tiers = (Array.isArray(o.config.tiers) ? o.config.tiers : []).map((t) => ({ at: Number(t.at), label: String(t.label || ''), reached: current >= Number(t.at) }));
-        return { title: o.config.title, current: Math.round(current * 100) / 100, target: o.config.target, metric: o.config.metric, ...(tiers.length ? { tiers } : {}) };
+    // current null: a real number that is not known (goalNow); the page shows nothing then.
+    const goalView = (o, { current, target, youtube }) => {
+        const tiers = (Array.isArray(o.config.tiers) ? o.config.tiers : []).filter((t) => Number(t.at) <= target).map((t) => ({ at: Number(t.at), label: String(t.label || ''), reached: current >= Number(t.at) }));
+        return { title: o.config.title, current: current === null ? null : Math.round(current * 100) / 100, target, metric: o.config.metric, ...(youtube ? { youtube } : {}), ...(tiers.length ? { tiers } : {}) };
     };
     async function counterValue(o) {
         const v = await store.variableStore.get(o.profileId, 'server', o.config.key).catch(() => null);
@@ -734,10 +765,15 @@ export function createOverlayService({
     async function goalsFor(profileId) {
         const hit = goals.get(profileId);
         if (hit && now() - hit.at < L.goalCacheMs) return hit.list;
-        // A progress change still waiting to be written is newer than the stored one: keep it.
-        const pending = new Map((hit?.list || []).filter((g) => goalWrites.has(g.id)).map((g) => [g.id, g.current]));
-        const list = (await ostore.list(profileId)).filter((o) => o.type === 'goal')
-            .map((o) => ({ id: o.id, config: o.config, current: pending.has(o.id) ? pending.get(o.id) : Number(o.state?.current) || 0 }));
+        const alone = await youtubeAlone(profileId);
+        // A progress change still waiting to be written is newer than the stored one: keep it. So is a number read since (state.read).
+        const list = (await ostore.list(profileId)).filter((o) => o.type === 'goal').map((o) => {
+            const old = (hit?.list || []).find((g) => g.id === o.id);
+            const state = { ...(old && goalWrites.has(o.id) ? old.state : o.state) };
+            const { metric } = o.config;
+            state.read = GOAL_READS[metric] ? [old?.state.read, o.state?.read].find((r) => r?.metric === metric) || { metric, current: null } : o.state?.read;
+            return { id: o.id, config: o.config, state, alone, ...goalNow({ config: o.config, state, alone }) };
+        });
         goals.set(profileId, { at: now(), list });
         return list;
     }
@@ -745,29 +781,58 @@ export function createOverlayService({
         if (goalWrites.has(g.id)) return;
         const t = setTimeout(() => {
             goalWrites.delete(g.id);
-            ostore.setState(profileId, g.id, { current: g.current, updatedAt: new Date(now()).toISOString() }).catch((err) => log('warn', 'goal write failed', { error: err?.message }));
+            // YouTube's number stays in memory: its rules limit storing it
+            ostore.setState(profileId, g.id, { ...g.state, read: g.state.read?.metric === 'all_youtube' ? undefined : g.state.read, updatedAt: new Date(now()).toISOString() }).catch((err) => log('warn', 'goal write failed', { error: err?.message }));
         }, L.goalWriteMs);
         t.unref?.();
         goalWrites.set(g.id, t);
     }
     function pushGoal(g) {
         const e = entries.get(g.id);
-        if (e) sendAll(e, 'goal', goalView(e.overlay, g.current));
+        if (e) sendAll(e, 'goal', goalView(e.overlay, g));
+    }
+    /** The new number of a goal: stored, shown on its overlay and on labels; `before` for its tiers (core/stream-bot/media). */
+    async function goalMoved(profileId, g, before) {
+        Object.assign(g, goalNow(g));
+        const e = entries.get(g.id);
+        if (e) e.overlay = { ...e.overlay, state: g.state };
+        persistGoal(profileId, g);
+        pushGoal(g);
+        await pushGoalLabels(profileId);
+        if (before != null && g.current != null) callAll('onGoal', profileId, { id: g.id, config: { ...g.config, target: g.target }, current: g.current }, before);   // Wave D: goal tiers
+    }
+    /**
+     * A goal that shows a real number: what its platform says (`counted`: an event added to that until the next read). The first number of a
+     * goal runs no tiers, and a tier runs once, also when followers leave and come back (`best`).
+     */
+    async function goalRead(profileId, overlayId, { current, target = null, ref = null, parts = null }, { counted = false } = {}) {
+        const g = (await goalsFor(Number(profileId))).find((x) => x.id === Number(overlayId));
+        const was = g?.state.read;
+        if (!was || !GOAL_READS[g.config.metric]) return;
+        const same = was.current != null && (was.ref ?? null) === ref;
+        // the platform can be a few minutes behind an event that was counted here
+        if (!counted && same && current != null && current < was.current && now() - (was.countedAt || 0) < 3 * 60_000) return;
+        const best = same ? was.best ?? was.current : null;
+        g.state.read = { metric: g.config.metric, current, target, ref, parts: parts || was.parts, best: current == null ? null : Math.max(best ?? current, current), countedAt: counted ? now() : was.countedAt };
+        if (was.current === current && (was.target ?? null) === target && (was.ref ?? null) === ref) return;
+        await goalMoved(Number(profileId), g, best);
     }
     async function changeGoal(profileId, overlayId, mode, n) {
         const list = await goalsFor(Number(profileId));
         const g = list.find((x) => x.id === Number(overlayId));
         if (!g) return { ok: false, error: 'that goal overlay no longer exists' };
+        if (GOAL_READS[g.config.metric]) return { ok: false, error: 'this goal shows your real number, so it cannot be changed by hand. Choose what it counts in its settings' };
         const before = g.current;
-        g.current = Math.max(0, Math.min(1e12, mode === 'set' ? n : g.current + n));
-        g.current = Math.round(g.current * 100) / 100;
-        const e = entries.get(g.id);
-        if (e) e.overlay = { ...e.overlay, state: { ...(e.overlay.state || {}), current: g.current } };
-        persistGoal(Number(profileId), g);
-        pushGoal(g);
-        await pushGoalLabels(profileId);
-        callAll('onGoal', Number(profileId), { id: g.id, config: g.config, current: g.current }, before);   // Wave D: goal tiers
-        return { ok: true, current: g.current, target: g.config.target };
+        if (g.alone || (mode === 'set' && n === 0)) g.state.youtube = 0;   // alone: it is in `before`; and "Start again at 0" is for both
+        g.state.current = Math.round(Math.max(0, Math.min(1e12, mode === 'set' ? n : before + n)) * 100) / 100;
+        await goalMoved(Number(profileId), g, before);
+        return { ok: true, current: g.current, target: g.config.target, youtube: g.youtube };
+    }
+    /** YouTube's part of a counted goal is kept for itself: goalNow() says where it shows. */
+    async function countYouTube(profileId, g, n) {
+        const before = g.current;
+        g.state.youtube = Math.round(((Number(g.state.youtube) || 0) + n) * 100) / 100;
+        await goalMoved(profileId, g, before);
     }
 
     // ── the live feed ──
@@ -779,7 +844,9 @@ export function createOverlayService({
                 for (const g of await goalsFor(pid)) {
                     if (g.config.metric === 'manual') continue;
                     const inc = goalIncrement(g.config.metric, ev);
-                    if (inc) await changeGoal(pid, g.id, 'add', inc);
+                    if (inc && ev.platform === 'youtube' && g.config.metric !== 'members') await countYouTube(pid, g, inc);
+                    else if (inc && !GOAL_READS[g.config.metric]) await changeGoal(pid, g.id, 'add', inc);
+                    else if (inc && g.current != null) await goalRead(pid, g.id, { ...g.state.read, current: g.current + inc }, { counted: true });
                 }
             } catch (err) { log('warn', 'goal update failed', { error: err?.message }); }
         }
@@ -788,7 +855,7 @@ export function createOverlayService({
             try {
                 if (JAR_TYPES.has(ev.type)) for (const j of await jarsFor(pid)) { const amt = jarAmount(j.config, ev); if (amt) await addToJar(pid, j, amt, ev); }
                 if (ev.type === 'stream.online') {
-                    for (const j of await jarsFor(pid)) if (j.config.resetOnLive && j.total) { j.total = 0; await addToJar(pid, j, 0, null); }
+                    for (const j of await jarsFor(pid)) if (j.config.resetOnLive && (j.total || j.youtube)) await emptyJar(pid, j);
                     mods.delete(pid);
                 }
                 if (ev.type.startsWith('hype_train.')) hype.set(pid, hypeView(ev));
@@ -826,7 +893,7 @@ export function createOverlayService({
                     case 'train': {
                         if (ev.test) break;
                         const inc = o.config.showSubTrain ? trainIncrement(ev) : 0;
-                        if (inc) { const sub = bumpTrain(o, ev, inc); if (sub) sendAll(e, 'train', { sub }); }
+                        if (inc) { const sub = await bumpTrain(o, ev, inc); if (sub) sendAll(e, 'train', { sub }); }
                         if (o.config.showHype && ev.type.startsWith('hype_train.')) sendAll(e, 'train', { hype: hype.get(pid) });
                         break;
                     }
@@ -885,7 +952,8 @@ export function createOverlayService({
                     const c = e.overlay.config;
                     if (e.overlay.type === 'chat') {
                         if (!visibleFor(message, c)) continue;
-                        sendAll(e, 'chat', c.thirdParty === false ? r.message : message);
+                        const line = c.thirdParty === false ? r.message : message;
+                        sendAll(e, 'chat', c.gifs ? line : withoutGifs(line));
                         n++;
                     } else if (e.overlay.type === 'emotewall' && c.platforms.includes(message.platform)) {
                         const list = message.parts.filter((p) => p.t === 'emote' && p.src && (c.thirdParty || !THIRD_PARTY.test(p.src))).slice(0, c.perMessage).map((p) => p.src);
@@ -926,7 +994,8 @@ export function createOverlayService({
     }
 
     // ── CertiFried Studio ──
-    async function onStudioRequest(conn, method) {
+    const otherSources = [];
+    async function onStudioRequest(conn, method, params = {}) {
         if (method !== 'overlays.list') throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' });
         const list = await ostore.list(conn.profileId);
         const overlays = [];
@@ -936,6 +1005,9 @@ export function createOverlayService({
             const t = overlayType(o.type);
             overlays.push({ id: o.id, type: o.type, label: t?.label || o.type, name: o.name, sourceName: t?.sourceName || 'CertiFried Overlay', audio: !!t?.audio,
                 url: `${base}/stream/bot/overlay/${o.type}/${key}`, width: 1920, height: 1080 });
+        }
+        for (const source of params?.others === true ? otherSources : []) {
+            try { const o = await source(conn.profileId); if (o) overlays.push(o); } catch (err) { log('warn', 'a source for OBS could not be listed', { error: err?.message }); }
         }
         return { overlays };
     }
@@ -986,7 +1058,7 @@ export function createOverlayService({
     }
 
     return {
-        attach, isConnected, dispatch, report, onEvent, onChat, testAlert, replayAlert, previewAlert, changeGoal, invalidate, onStudioRequest, ttsAudio, status, labelsSnapshot,
+        attach, isConnected, dispatch, report, onEvent, onChat, testAlert, replayAlert, previewAlert, changeGoal, goalsOf: goalsFor, goalRead, invalidate, onStudioRequest, addObsSource: (fn) => { otherSources.push(fn); }, ttsAudio, status, labelsSnapshot,
         testWidget, chatPoll, resetJar, labelValues, labelText, pollState, onHeart, onQueueChanged,
         resetBoss: (profileId, overlayId) => extra.reset(profileId, overlayId),
         pageConfig, buildAlert, images,

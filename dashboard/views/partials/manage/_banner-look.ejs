@@ -1,0 +1,39 @@
+<%#
+  Banner style (dark or light) and the light designs, for a picture core/greeting-manager.js draws: the welcome banner and the boost
+  banner. Rows of the page's settings panel.
+  Locals: cards ({ designs, inUse } from services/manage-sections.js), look (the row's card_style, card_pool and card_rotation),
+          prefix (of the field names: '' or 'boost_'), boxId (of the designs row, which the page's script shows for Light only).
+%>
+<% const _light = String(look.card_style || 'dark').toLowerCase() === 'light'; const _inUse = cards.inUse(look); %>
+                <div class="cf-row cf-row--stack cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-welcome-<%= prefix %>card_style">Banner style</label>
+                    </div>
+                    <div class="cf-opts" role="radiogroup" aria-label="Banner style">
+                        <label class="cf-opt">
+                            <input type="radio" id="f-welcome-<%= prefix %>card_style" name="<%= prefix %>card_style" value="dark"<%= _light ? '' : ' checked' %>>
+                            <span class="cf-opt-body"><span class="cf-opt-title">Dark</span><span class="cf-opt-desc">Black, or your picture dimmed, with the avatar in the middle and white text under it.</span></span>
+                        </label>
+                        <label class="cf-opt">
+                            <input type="radio" name="<%= prefix %>card_style" value="light"<%= _light ? ' checked' : '' %>>
+                            <span class="cf-opt-body"><span class="cf-opt-title">Light</span><span class="cf-opt-desc">Soft colours, or your picture as it is, with the avatar on the left and the text beside it.</span></span>
+                        </label>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--stack cf-row--sub" id="<%= boxId %>"<%= _light ? '' : ' hidden' %>>
+                    <div class="cf-row-text">
+                        <span class="cf-row-label" id="<%= boxId %>-label">Light designs</span>
+                        <p class="cf-row-desc">Tick one to use it every time, or several to take turns. Each one is used once before any comes back, and two members in a row never get the same one.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-choices cf-check-grid" role="group" aria-labelledby="<%= boxId %>-label">
+                            <% cards.designs.forEach((d) => { %>
+                            <label class="cf-choice">
+                                <input type="checkbox" name="<%= prefix %>card_designs" value="<%= d.key %>"<%= _inUse.includes(d.key) ? ' checked' : '' %>>
+                                <span class="wl-swatch" style="background: linear-gradient(90deg, <%= d.stops.join(', ') %>)" aria-hidden="true"></span>
+                                <span><%= d.name %></span>
+                            </label>
+                            <% }); %>
+                        </div>
+                    </div>
+                </div>

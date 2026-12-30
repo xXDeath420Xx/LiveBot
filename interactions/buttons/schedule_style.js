@@ -8,9 +8,14 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, AttachmentBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { PICTURE_MAX, savePictureFrom } from '../../core/event-card-picture.js';
+import { fieldFiles, fieldText, modalForm } from '../../core/modal-form.js';
 
 const may = (m) => m.permissions.has(PermissionFlagsBits.ManageGuild)
     || m.permissions.has(PermissionFlagsBits.Administrator);
+const staffOnly = (interaction) => interaction.reply({ content: 'Staff only.', ephemeral: true });
+const LAYOUTS = ['overlay', 'rows', 'month'];
+const MADE_FROM = ['style', 'upload', 'prompt'];   // plus 'default', which needs no form
 
 async function config(guildId) {
     const [[row]] = await pool.execute(
@@ -30,7 +35,7 @@ function sampleRows() {
 }
 
 export async function handleScheduleStyle(interaction) {
-    if (!may(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
+    if (!may(interaction.member)) return staffOnly(interaction);
     const cfg = await config(interaction.guild.id);
     if (!cfg) {
         return interaction.reply({
@@ -58,6 +63,7 @@ export async function handleScheduleStyle(interaction) {
 
 export async function handleScheduleLayout(interaction) {
     const layout = interaction.customId.split(':')[1];
+    if (!may(interaction.member) || !LAYOUTS.includes(layout)) return staffOnly(interaction);
     await pool.execute('UPDATE twitch_schedule_sync_config SET layout = ? WHERE guild_id = ?',
         [layout, interaction.guild.id]);
     if (layout === 'month') {
@@ -70,10 +76,10 @@ export async function handleScheduleLayout(interaction) {
         embeds: [new EmbedBuilder().setTitle(`${layout === 'rows' ? 'Rows' : 'Overlay'} card — the background`)
             .setColor(0x9146FF)
             .setDescription(
-                '**Match one of your old schedules** — paste a link to a schedule you like. The bot reads its ' +
+                '**Match one of your old schedules** — send a schedule you like. The bot reads its ' +
                 'colours and mood and makes fresh artwork in the same style, with no old dates on it. ' +
                 'Best option if what you have is a finished poster.\n\n' +
-                '**Use an image exactly** — paste a link and it is used as-is. Good for a plain backdrop; ' +
+                '**Use an image exactly** — send one and it is used as-is. Good for a plain backdrop; ' +
                 'if the image has writing on it, that writing will still be there behind the new text.\n\n' +
                 '**Describe it** — type what you want and the artwork is made from that.\n\n' +
                 '**Plain** — a drawn gradient in your accent colour. Costs nothing, never fails.')],
@@ -89,6 +95,7 @@ export async function handleScheduleLayout(interaction) {
 
 export async function handleScheduleBackground(interaction) {
     const mode = interaction.customId.split(':')[1];
+    if (!may(interaction.member) || ![...MADE_FROM, 'default'].includes(mode)) return staffOnly(interaction);
     if (mode === 'default') {
         await pool.execute(
             `UPDATE twitch_schedule_sync_config
@@ -97,31 +104,28 @@ export async function handleScheduleBackground(interaction) {
         return preview(interaction, true);
     }
     const isImage = mode === 'style' || mode === 'upload';
-    return interaction.showModal({
-        custom_id: `schedstyle_modal:${mode}`,
-        title: mode === 'style' ? 'Match one of my schedules' : mode === 'upload' ? 'Use an image' : 'Describe the artwork',
-        components: [
-            { type: 1, components: [{
-                type: 4, custom_id: 'value', style: isImage ? 1 : 2, required: true, max_length: 900,
-                label: isImage ? 'Link to the image' : 'What should it look like?',
-                placeholder: isImage
-                    ? 'Right-click the image in Discord and Copy Link'
-                    : 'gothic metal, red and black, skulls and roses',
-            }] },
-            ...(mode === 'style' ? [{ type: 1, components: [{
-                type: 4, custom_id: 'extra', style: 1, required: false, max_length: 200,
-                label: 'Anything to add? (optional)', placeholder: 'more roses, less chain',
-            }] }] : []),
-        ],
-    });
+    return interaction.showModal(modalForm(`schedstyle_modal:${mode}`, mode === 'style' ? 'Match one of my schedules' : mode === 'upload' ? 'Use an image' : 'Describe the artwork', [
+        isImage
+            ? { id: 'value', label: 'The image', help: `PNG, JPG, GIF or WebP, up to ${PICTURE_MAX / 1048576} MB.`, type: 'file' }
+            : { id: 'value', label: 'What should it look like?', type: 'paragraph', placeholder: 'gothic metal, red and black, skulls and roses', max: 900 },
+        mode === 'style' && { id: 'extra', label: 'Anything to add? (optional)', required: false, placeholder: 'more roses, less chain', max: 200 },
+    ]));
 }
 
-export async function handleScheduleStyleModal(interaction) {
+export async function handleScheduleStyleModal(interaction, { save = savePictureFrom } = {}) {
     const mode = interaction.customId.split(':')[1];
-    const value = interaction.fields.getTextInputValue('value').trim();
-    let extra = '';
-    try { extra = (interaction.fields.getTextInputValue('extra') || '').trim(); } catch { /* not on every modal */ }
+    if (!may(interaction.member) || !MADE_FROM.includes(mode)) return staffOnly(interaction);
+    const [picture] = fieldFiles(interaction, 'value');
+    let value = fieldText(interaction, 'value').trim();
+    const extra = fieldText(interaction, 'extra').trim();   // not on every modal
 
+    if (picture) {
+        await interaction.deferReply({ ephemeral: true });
+        const saved = await save(interaction.guild.id, picture, { kind: 'schedule' });
+        if (saved.error) return interaction.editReply({ content: saved.error });
+        value = saved.url;
+    }
+    // A form from before the upload field has a link in it
     if ((mode === 'style' || mode === 'upload') && !/^https?:\/\//i.test(value)) {
         return interaction.reply({
             content: 'That needs to be a link. Right-click the image in Discord and pick **Copy Link**.',
@@ -197,7 +201,7 @@ async function preview(interaction, fromUpdate) {
  * carries the "I just changed it and want to see it" case.
  */
 export async function handleScheduleNow(interaction) {
-    if (!may(interaction.member)) return interaction.reply({ content: 'Staff only.', ephemeral: true });
+    if (!may(interaction.member)) return staffOnly(interaction);
     const cfg = await config(interaction.guild.id);
     if (!cfg) return interaction.reply({ content: 'No Twitch schedule is set up here.', ephemeral: true });
 

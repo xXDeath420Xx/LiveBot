@@ -3,7 +3,7 @@
 // Two things made this necessary, and they pull in opposite directions.
 //
 // 1. DUPLICATES. When we take over a guild, the incumbent (FreeStuff) has usually been announcing
-//    free games there for months — 128 of them in member30's case. Nothing in our schema knew that,
+//    free games there for months — 128 of them in one server. Nothing in our schema knew that,
 //    so a catch-up post would cheerfully announce games the server has already seen.
 //
 // 2. SILENCE. `free_games_announcements.notified` is a GLOBAL flag: once any guild is notified, it

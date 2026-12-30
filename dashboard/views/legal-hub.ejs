@@ -4,7 +4,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Legal and data · CertiFried', description: 'Every CertiFried policy in one place: Terms of Service, Privacy Policy, Data we collect, the EULA, CertiFried Studio privacy, the AGPL licence and the source code.', path: '/legal' }) %>
+<%- include('partials/site-head', { title: 'Legal and data', description: 'Every CertiFried policy in one place: Terms of Service, Privacy Policy, Data we collect, the EULA, CertiFried Studio privacy, the AGPL licence and the source code.', path: '/legal' }) %>
     <link rel="stylesheet" href="/css/cf-studio-pages.css">
 </head>
 <body class="cfs-body">
@@ -23,7 +23,7 @@
                 <li>
                     <a class="sp-doc-title" href="<%= d.href %>"<% if (ext) { %> rel="noopener"<% } %>><%= d.title %></a>
                     <p><%= d.text %></p>
-                    <span class="sp-doc-date"><% if (d.updated) { %>Updated <time datetime="<%= d.updated %>"><%= d.updated %></time><% } else { %>On GitHub<% } %></span>
+                    <span class="sp-doc-date"><% if (d.updated) { %>Updated <time datetime="<%= d.updated %>"><%= cfTime.date(d.updated) %></time><% } else { %>On GitHub<% } %></span>
                 </li>
                 <% }) %>
             </ul>

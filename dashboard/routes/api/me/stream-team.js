@@ -13,6 +13,8 @@ import logger from '../../../../utils/logger.js';
 import { parseOptions } from '../../../../core/form-questions.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
 import { panelStaffRoleIds, splitExistingRoles } from '../../../../core/ticket-rules.js';
+import { pingsIn } from '../../../../core/ping-rules.js';
+import { privateValue } from '../../../../core/private-values.js';
 
 /**
  * User-scoped Stream Team Signup API.
@@ -31,7 +33,7 @@ import { panelStaffRoleIds, splitExistingRoles } from '../../../../core/ticket-r
  */
 const router = express.Router();
 
-const GUILD_ID = '1000000000062162212';
+const GUILD_ID = privateValue('streamTeamServer', '');   // the server of /stream-team; without one it has no panel
 const PANEL_NAME = 'Stream Team Signup';
 
 /**
@@ -238,7 +240,8 @@ router.post('/signup', async (req, res) => {
         await channel.send({
             content: messageContent,
             embeds: [embed],
-            components: [row]
+            components: [row],
+            allowedMentions: pingsIn(messageContent)
         });
 
         logger.info(`Stream Team ticket #${ticketId} created via dashboard by ${member.user.tag}`, { guildId, category: 'tickets' });

@@ -47,6 +47,7 @@ export function bitsFromUser(user) {
         displayName: user.globalName || username,
         avatar,
         inServer: false,
+        ...(user.bot ? { bot: true } : {}),
     };
 }
 

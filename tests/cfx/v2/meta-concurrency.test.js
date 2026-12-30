@@ -112,6 +112,14 @@ describe('races', () => {
         const [[s]] = await ctx.pool.query(`SELECT status FROM ${ctx.t.seasons} WHERE id = ?`, [started.id]);
         assert.equal(s.status, 'closed');
         assert.equal(await count(`SELECT COUNT(*) AS n FROM ${ctx.t.seasons} WHERE status = 'active'`), 1, 'exactly one next season');
+        assert.equal(await ctx.store.meta.startSeason(), null, 'none while one is running, whatever the starter saw before');
+        const before = await count(`SELECT COUNT(*) AS n FROM ${ctx.t.seasons}`);
+        for (let round = 1; round <= 5; round++) {
+            await ctx.pool.query(`UPDATE ${ctx.t.seasons} SET status = 'closed' WHERE status = 'active'`);
+            const made = await Promise.all(Array.from({ length: 6 }, () => ctx.store.meta.startSeason()));
+            assert.equal(made.filter(Boolean).length, 1, `round ${round}: one of six starters makes the season`);
+            assert.equal(await count(`SELECT COUNT(*) AS n FROM ${ctx.t.seasons}`), before + round);
+        }
     });
 
     test('one daily per account per day across the website, Discord and the panel', async () => {

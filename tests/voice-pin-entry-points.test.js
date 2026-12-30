@@ -4,11 +4,13 @@
  *    name, then any case, then a unique prefix (core/voice-pin.js matchVoiceChannel; parseOptions keeps every word
  *    for a voice-only channel option), as well as by #mention or ID; ambiguous or unknown names get a reply;
  *  - while the bot is pinned, the music panel buttons and its "add a song" menu, the panel's song and AI DJ forms,
- *    and the song request channel answer with where the bot is pinned (pinnedRefusalForMember) instead of acting.
+ *    and the song request channel (tests/music-request-channel.test.js) answer with where the bot is pinned
+ *    (pinnedRefusalForMember) instead of acting.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import pool from '../utils/db.js';
 import { EventEmitter } from 'node:events';
 import { PermissionFlagsBits, Collection } from 'discord.js';
 import {
@@ -23,6 +25,8 @@ import voiceCommand from '../commands/voice/voice.js';
 
 setLeavePolicyDeps({ is247: async () => false, transcribing: () => false, reading: () => false });
 
+pool.execute = async (q) => [/FROM music_config/.test(q) ? [{ guild_id: 'g1', enabled: 1 }] : []];   // Music is on here
+
 const perms = (list = []) => ({ has: (f) => list.includes(f) });
 
 function world() {
@@ -31,11 +35,12 @@ function world() {
         id: 'g1', ownerId: 'owner',
         channels: { cache: channels },
         members: { me: { id: 'bot', voice: { channelId: null } }, cache: new Map() },
+        voiceStates: { cache: new Map() },
         roles: { cache: new Map() },
     };
     const channel = (id, name, voice = true) => {
         const c = {
-            id, name, guild, type: voice ? 2 : 0, members: new Map(), isVoiceBased: () => voice, isTextBased: () => true,
+            id, name, guild, type: voice ? 2 : 0, isVoiceBased: () => voice, isTextBased: () => true,
             permissionsFor: () => perms([PermissionFlagsBits.Connect, PermissionFlagsBits.ViewChannel]),
         };
         c.toString = () => `<#${id}>`;
@@ -44,9 +49,9 @@ function world() {
     };
     const client = { user: { id: 'bot' }, guilds: { cache: new Map([['g1', guild]]) } };
     const member = (id, ch = null, permList = []) => {
-        const m = { id, user: { id, bot: false, tag: id }, voice: { channelId: ch?.id ?? null, channel: ch }, permissions: perms(permList) };
+        const m = { id, guild, user: { id, bot: false, tag: id }, roles: { cache: new Map() }, voice: { channelId: ch?.id ?? null, channel: ch }, permissions: perms(permList) };
         guild.members.cache.set(id, m);
-        if (ch) ch.members.set(id, m);
+        if (ch) guild.voiceStates.cache.set(id, { id, channelId: ch.id, member: null });
         return m;
     };
     const conn = new EventEmitter();
@@ -171,8 +176,8 @@ test('pinnedRefusalForMember: someone in another voice channel or in none is tol
     const w = world();
     const a = w.channel('a', 'A'), b = w.channel('b', 'B');
     assert.equal(pinnedRefusalForMember('g1', w.member('x', b)), null, 'not pinned: nothing to say');
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
-    assert.match(pinnedRefusalForMember('g1', w.member('y', b), 'music'), /📌 I'm pinned in <#a> \(by <@crispy>\).*Join <#a> to use music there/);
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
+    assert.match(pinnedRefusalForMember('g1', w.member('y', b), 'music'), /📌 I'm pinned in <#a> \(by <@maple>\).*Join <#a> to use music there/);
     assert.match(pinnedRefusalForMember('g1', w.member('z', null), 'music'), /pinned in <#a>/);
     assert.equal(pinnedRefusalForMember('g1', w.member('w', a), 'music'), null);
     assert.ok(isPinnedError(new PinnedError(getPin('g1'), 'music')));
@@ -183,7 +188,7 @@ test('pinnedRefusalForMember: someone in another voice channel or in none is tol
 function button(member, customId) {
     const calls = { replies: [], deferred: 0 };
     const interaction = {
-        guildId: 'g1', customId, member, replied: false, deferred: false,
+        guildId: 'g1', guild: member.guild, customId, member, replied: false, deferred: false,
         isButton: () => customId !== 'music-add-song', isStringSelectMenu: () => customId === 'music-add-song',
         values: ['add_song_modal'],
         reply: async (p) => { calls.replies.push(p); interaction.replied = true; },
@@ -202,7 +207,7 @@ test('music panel: while pinned, buttons and the add-song menu from outside the 
     const client = { player: { nodes: { get: () => queue } } };
     const panel = new MusicPanel(client, 'g1');
     panel.updatePanel = async () => {};
-    await pinChannel({ client: w.client, channel: a, member: w.member('crispy', a) });
+    await pinChannel({ client: w.client, channel: a, member: w.member('maple', a) });
 
     const outside = button(w.member('rando', b), 'music-play-pause');
     await panel.handleInteraction(outside.interaction);
@@ -227,22 +232,19 @@ test('music panel: while pinned, buttons and the add-song menu from outside the 
     assert.equal(paused, true, 'someone in the pinned room still controls the music');
     await unpin('g1');
 
-    const unpinned = button(w.member('rando3', b), 'music-play-pause');
+    const elsewhere = button(w.member('rando3', b), 'music-play-pause');
+    await panel.handleInteraction(elsewhere.interaction);
+    assert.match(elsewhere.calls.replies[0].content, /The music plays in <#a>/, 'unpinned: no pin in the answer any more');
+    const unpinned = button(w.member('friend2', a), 'music-play-pause');
     await panel.handleInteraction(unpinned.interaction);
-    assert.equal(unpinned.calls.deferred, 1, 'unpinned: the panel works as before');
+    assert.equal(unpinned.calls.deferred, 1, 'and the panel works as before');
 });
 
-test('the song request channel and the panel forms check the pin before searching (source order)', () => {
-    const mc = fs.readFileSync(new URL('../events/messageCreate.js', import.meta.url), 'utf8');
-    const req = mc.slice(mc.indexOf('// Handle song request channel'));
-    assert.ok(req.indexOf("pinnedRefusalForMember(message.guild.id, message.member, 'music')") > 0, 'request channel asks the pin');
-    assert.ok(req.indexOf('pinnedRefusalForMember(') < req.indexOf('player.search('), 'before searching');
-    assert.ok(req.indexOf('pinnedRefusalForMember(') < req.indexOf('queue.connect('), 'before connecting');
-    assert.match(req, /isPinnedError\(playerError\)\s*\?\s*`\$\{message\.author\} \$\{playerError\.message\}`/, 'a PinnedError is the whole reply');
-
+test('the panel forms check the pin before searching (source order)', () => {
     const ic = fs.readFileSync(new URL('../events/interactionCreate.js', import.meta.url), 'utf8');
     const add = ic.slice(ic.indexOf("if (interaction.customId === 'add-song-modal') {"));
-    assert.ok(add.indexOf('pinnedRefusalForMember(interaction.guildId, interaction.member') < add.indexOf('player.play('), 'song form: before play');
+    const asks = add.indexOf('pinnedRefusalForMember(interaction.guildId, interaction.member'), looks = add.indexOf('addSongs({');
+    assert.ok(asks > 0 && asks < looks, 'song form: before the lookup of /music play');
     const dj = ic.slice(ic.indexOf("} else if (interaction.customId === 'ai-dj-modal') {"));
     assert.ok(dj.indexOf('pinnedRefusalForDj(interaction.guildId, interaction.member') > 0, 'AI DJ form asks the pin');
     assert.ok(dj.indexOf('pinnedRefusalForDj(') < dj.indexOf('player.search('), 'AI DJ form: before searching');

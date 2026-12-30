@@ -1,12 +1,11 @@
 <%#
   GET /stream/bot/timers (dashboard/routes/stream-bot-timers.js). Locals: own, kick (timer views from core/stream-bot/timers.js
-  timerView, plus automationName), linked [{ platform, login }], schemaReady (false until migration 456 is applied), pageData
+  timerView, plus automationName and problem: why it can never post), linked [{ platform, login }], schemaReady (false until migration 456 is applied), pageData
   (#sb-data for /js/stream-bot-timers.js: own, kick, automations, limits, linkedPlatforms, youtube), youtube ({ dailyUnits,
-  sendUnits, chatMax } once YouTube is set up on the server, else null: the YouTube choices and the quota note show only then).
+  sendUnits, shareUnits, chatMax } once YouTube is set up on the server, else null: the YouTube choices and the quota note show only then).
 %>
 <%- include('_head', { pageTitle: 'Timers', active: 'timers', sbPage: 'timers' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _js = (v) => JSON.stringify(v ?? null).replace(/</g, '\\u003c');
   const _where = { all: 'Twitch and Kick', twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', everywhere: 'Twitch, Kick and YouTube' };
   const _yt = locals.youtube || null;
@@ -28,18 +27,21 @@
                     <p class="cf-list-meta">
                         <span><%= kickPage ? 'Kick, ' + (t.channelName || 'your channel') : _where[t.platforms] || 'Twitch and Kick' %></span>
                         <span><%= _every(t.intervalMin) %></span>
-                        <span><% if (t.lastSentAt) { %>Last posted <time datetime="<%= t.lastSentAt %>"><%= _when(t.lastSentAt) %></time><% } else { %>Not posted yet<% } %></span>
+                        <span><% if (t.lastSentAt) { %>Last posted <%- cfTime(t.lastSentAt) %><% } else { %>Not posted yet<% } %></span>
                     </p>
                     <% const ch = _chips(t); if (ch.length) { %><ul class="cf-chips" aria-label="Options"><% ch.forEach((c) => { %><li class="cf-chip"><span><%= c %></span></li><% }) %></ul><% } %>
+                    <% if (t.problem) { %><div class="cf-status-line is-warn"><%= t.problem %></div><% } %>
                 </div>
                 <div class="cf-list-actions">
                     <label class="sr-only" for="sb-timer-on-<%= t.id %>">On: <%= t.name || t.messages[0] || 'timer' %></label>
                     <input type="checkbox" class="cf-switch" role="switch" id="sb-timer-on-<%= t.id %>" data-toggle-timer="<%= t.id %>"<% if (t.enabled) { %> checked<% } %>>
+                    <button type="button" class="btn btn-secondary btn-sm" data-post-timer="<%= t.id %>">Post now</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-edit-timer="<%= t.id %>">Edit</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-delete-timer="<%= t.id %>" data-name="<%= t.name || t.messages[0] || 'this timer' %>">Delete</button>
                 </div>
             </div>
 <% }; %>
+<link rel="stylesheet" href="/css/studio-web-basics.css">
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Timers</h1>
@@ -59,7 +61,7 @@
 
 <section class="cf-section" aria-labelledby="sb-timers-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-timers-title">Your timers</h2>
-        <p class="cf-section-desc">A timer posts when its time is up and all of its options are met. If an option holds it back, it is checked again each minute.</p></div>
+        <p class="cf-section-desc">A timer posts when its time is up and all of its options are met. If an option holds it back, it is checked again each minute. Post now sends it once, without waiting for them.</p></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sb-timers-status" role="status" aria-live="polite"></span></div></header>
     <div class="cf-rows">
         <% if (!own.length) { %>
@@ -92,7 +94,7 @@
             </div>
             <div class="cf-row" id="sb-t-where-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="sb-t-where">Post in</label>
-                    <% if (_yt) { %><p class="cf-row-desc" id="sb-t-yt-quota" hidden>Each post on YouTube uses <%= _yt.sendUnits %> of the <%= Number(_yt.dailyUnits).toLocaleString('en-GB') %> YouTube units CertiFried has each day for all streamers together (reading your chat while you are live uses about 1,700 an hour). <span id="sb-t-yt-rate"></span> YouTube cuts messages at <%= _yt.chatMax %> characters, and timers stop posting there once 85% of the day's units are used.</p><% } %></div>
+                    <% if (_yt) { %><p class="cf-row-desc" id="sb-t-yt-quota" hidden>Each post on YouTube uses <%= _yt.sendUnits %> of the <%= Number(_yt.dailyUnits).toLocaleString('en-GB') %> YouTube units CertiFried has each day for all streamers together (reading your chat while you are live uses about 1,700 an hour). <span id="sb-t-yt-rate"></span> YouTube cuts messages at <%= _yt.chatMax %> characters, and one channel may use at most <%= Number(_yt.shareUnits).toLocaleString('en-GB') %> units a day for what it sends there; then its timers skip YouTube until midnight Pacific time.</p><% } %></div>
                 <div class="cf-row-control"><select id="sb-t-where"<%- _yt ? ' aria-describedby="sb-t-yt-quota"' : '' %>>
                     <option value="all">Twitch and Kick</option><option value="twitch">Twitch</option><option value="kick">Kick</option><% if (_yt) { %><option value="youtube">YouTube</option><option value="everywhere">Twitch, Kick and YouTube</option><% } %>
                 </select></div>
@@ -106,7 +108,7 @@
                 <div class="cf-row-control"><select id="sb-t-rotation"><option value="rotate">Take turns</option><option value="random">Random</option></select></div>
             </div>
             <div class="cf-row" id="sb-t-auto-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="sb-t-automation">Run an automation instead</label><p class="cf-row-desc">Optional. When set, the timer runs this automation and posts no message. Its trigger and conditions are skipped.</p></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-t-automation">Run an automation instead</label><p class="cf-row-desc">Optional. When set, the timer runs this automation and posts no message. Its trigger and conditions are skipped; it must be switched on.</p></div>
                 <div class="cf-row-control"><select id="sb-t-automation"><option value="">No, post the messages</option></select></div>
             </div>
             <div class="cf-row">
@@ -114,7 +116,7 @@
                 <div class="cf-row-control"><input type="number" id="sb-t-interval" min="1" max="1440" step="1" inputmode="numeric" value="30"></div>
             </div>
             <div class="cf-row cf-row--switch">
-                <div class="cf-row-text"><label class="cf-row-label" for="sb-t-live">Only while live</label><p class="cf-row-desc" id="sb-t-live-desc">Checked with Twitch or Kick, at most a minute old.</p></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-t-live">Only while live</label><p class="cf-row-desc" id="sb-t-live-desc">Checked with Twitch or Kick, at most a minute old.<% if (_yt) { %> On YouTube a timer only ever posts during a broadcast.<% } %></p></div>
                 <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sb-t-live" aria-describedby="sb-t-live-desc"></div>
             </div>
             <div class="cf-row" id="sb-t-cat-row">
@@ -142,6 +144,10 @@
     </form>
 </section>
 
+<%- include('../partials/timer-groups') %>
+
 <script type="application/json" id="sb-data"><%- _js(pageData) %></script>
 <script src="/js/stream-bot-timers.js" defer></script>
+<script src="/js/studio-web/common.js" defer></script>
+<script src="/js/studio-web/timers.js" defer></script>
 <%- include('_foot') %>

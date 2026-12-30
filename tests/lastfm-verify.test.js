@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LASTFM_WORKS } from '../core/lastfm-status.js';
 
 const { default: pool } = await import('../utils/db.js');
 const { createLastfmAuth, signParams, sameLastfmName, LastfmAuthError } = await import('../utils/services/lastfm-auth.js');
@@ -168,7 +169,8 @@ test('link and profile award Dedicated Scrobbler only for a verified link; the b
     const profile = h.slice(h.indexOf('export async function handleProfile'));
     assert.match(profile, /sameLastfmName\(await verifiedLastfmName\(pool, targetUser\.id\)[^\n]*\{\n\s+awardAchievement\(interaction, 'scrobbler'/);
     assert.match(src('interactions/handlerRegistry.js'), /'lastfm_verify:': handleLastfmVerify,/);
-    assert.match(src('dashboard/content/guides/achievements.js'), /\*\*Dedicated Scrobbler\*\* \(10,000 scrobbles on a Last\.fm account verified as yours/);
+    // While Last.fm refuses us (core/lastfm-status.js) the guide says that these two are hidden.
+    assert.equal(/\*\*Dedicated Scrobbler\*\* need Last\.fm, which asks CertiFried for a paid plan, so they are hidden/.test(src('dashboard/content/guides/achievements.js')), !LASTFM_WORKS);
     assert.match(src('dashboard/content/legal/data-inventory.js'), /Your Last\.fm link: [^']*session key is never stored/);
 });
 

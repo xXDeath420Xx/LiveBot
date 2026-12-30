@@ -30,7 +30,7 @@ function dashboardButton(guildId, label = 'Manage on Dashboard') {
     if (!base) return null;
     return new ActionRowBuilder().addComponents(
         new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link)
-            .setURL(`${base}/manage/${encodeURIComponent(guildId)}?page=protection#managers`),
+            .setURL(`${base}/manage/${encodeURIComponent(guildId)}?page=protection-settings#ps-mgr-title`),
     );
 }
 

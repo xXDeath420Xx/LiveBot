@@ -5,13 +5,16 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { logInfraction, sendModerationDm } from './moderation-manager.js';
 import { logAutomodAction } from './log-manager.js';
-import { insertInfraction } from './infraction-cases.js';
-import { safeJsonArray, safeJsonObject, safeJsonParse } from '../utils/safeJson.js';
+import { insertInfraction, MESSAGE_SPAM_REASON } from './infraction-cases.js';
+import { checkEscalations } from './escalation-manager.js';
+import { safeJsonArray, safeJsonObject } from '../utils/safeJson.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
 import { actOrReport } from './manual-action.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import { effectiveContent } from '../utils/message-effective-content.js';
+import { heatOutcome, heatSteps, heatValueFor } from './automod-heat.js';
+import { hasForeignInvite } from './invite-links.js';
 
 // Memory limits to prevent unbounded growth
 const MAX_RULES_CACHE = 5000;
@@ -248,83 +251,73 @@ function canonicalFilterType(filterType) {
     return FILTER_TYPE_ALIASES[String(filterType).toLowerCase()] || filterType;
 }
 
-/**
- * heat_values is keyed by short names ("banned_word", "invite", "mention", "caps") by the
- * setup scripts but by violation type ("bannedWords", ...) elsewhere. Check both before
- * falling back, otherwise every violation contributed 1 heat instead of its configured weight.
- */
-const HEAT_VALUE_ALIASES = {
-    bannedWords: ['bannedWords', 'banned_words', 'banned_word'],
-    discordInvites: ['discordInvites', 'discord_invites', 'invite', 'invites'],
-    massMention: ['massMention', 'mass_mentions', 'mention', 'mentions'],
-    allCaps: ['allCaps', 'all_caps', 'caps'],
-};
-
-function heatValueFor(heatValues, violationType) {
-    for (const key of HEAT_VALUE_ALIASES[violationType] || [violationType]) {
-        if (typeof heatValues[key] === 'number') return heatValues[key];
+/** Does this text break a banned-words or all-caps rule? */
+function textBreaks(type, config, text) {
+    if (type === 'bannedWords') {
+        const words = config.words ?? config.banned_words ?? [];
+        // `word` matches on word boundaries; `contains` is the old substring behaviour and
+        // stays the default so existing rules are untouched.
+        //
+        // Substring matching is why a filter cannot safely hold a short word: "spic" fires
+        // on "spicy", "fag" on "faggot" but also on nothing useful, and a moderation filter
+        // that punishes people for the word "class" gets switched off within the hour. The
+        // boundary form lets a list contain the short slurs it actually needs to.
+        const byWord = (config.match_type ?? 'contains') === 'word';
+        const haystack = text.toLowerCase();
+        return words.some((raw) => {
+            const word = String(raw).toLowerCase().trim();
+            if (!word) return false;
+            if (!byWord) return haystack.includes(word);
+            // Escaped, and bounded by anything that is not a letter/digit — so punctuation,
+            // spacing and emoji all count as a boundary, but "damned" does not match "damn".
+            const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, 'i').test(haystack);
+        });
     }
-    return 1;
+    const content = text.replace(/<a?:.+?:\d+>|[^a-zA-Z]/g, '');
+    const minLength = config.min_length ?? 15;
+    const capsPercent = config.caps_percentage ?? config.limit ?? 70;
+    return content.length >= minLength && ((content.match(/[A-Z]/g) || []).length / content.length) * 100 >= capsPercent;
 }
 
 /**
- * action_thresholds is stored either as an array of {type, threshold, duration} or as an
- * object keyed by action name ({"warn":25,"mute_5min":50,"kick":100,"ban":150}). Only the
- * array form was ever parsed, so object-form guilds never triggered a single heat action.
- * Returns a normalised array sorted highest-threshold-first.
+ * The server's AutoMod rules on one message.
+ * @param {{ before?: string|null }} [opts]  before: the text of an edited message before the edit (null = a new
+ *        message). An edit never counts towards spam, and is only judged on what it brought in: a message that broke
+ *        the same rule before was dealt with then.
+ * @returns {Promise<boolean>} true when the message was removed, so nothing else should handle it
  */
-function parseActionThresholds(raw) {
-    const parsed = safeJsonParse(raw, null, 'automod action_thresholds');
-    if (!parsed || typeof parsed !== 'object') return [];
-
-    let actions;
-    if (Array.isArray(parsed)) {
-        actions = parsed.filter(a => a && typeof a.threshold === 'number');
-    } else {
-        actions = Object.entries(parsed).map(([name, threshold]) => {
-            if (typeof threshold !== 'number') return null;
-            // "mute_5min" / "mute_30min" carry their duration in the key.
-            const muteMatch = /^mute[_-]?(\d+)\s*min/i.exec(name);
-            if (muteMatch) return { type: 'mute', threshold, duration: parseInt(muteMatch[1], 10) };
-            const type = String(name).toLowerCase().replace(/[_-].*$/, '');
-            if (!['warn', 'mute', 'kick', 'ban'].includes(type)) return null;
-            return { type, threshold, duration: type === 'mute' ? 10 : undefined };
-        }).filter(Boolean);
-    }
-
-    return actions.sort((a, b) => b.threshold - a.threshold);
-}
-
-export async function processMessage(message) {
-    if (!message.guild || message.author.bot || !message.member) return;
+export async function processMessage(message, { before = null } = {}) {
+    if (!message.guild || message.author.bot || !message.member) return false;
+    const edited = before !== null;
 
     // Skip automod for users with Administrator permission or guild owners
     const isAdmin = message.member.permissions.has(PermissionFlagsBits.Administrator);
     const isOwner = message.member.id === message.guild.ownerId;
-    if (isAdmin || isOwner) return;
+    if (isAdmin || isOwner) return false;
 
     // A support ticket is never spam, and this check has to come BEFORE the filtered-user branch
     // below — that branch deletes every message from a flagged member regardless of content, so
     // somebody flagged elsewhere would have their answers to their OWN support ticket deleted as
     // they typed them. Which is what happened: a member replying in their open ticket with a note
     // about a DLL and Steam had it removed and was muted.
-    if (await isTicketChannel(message.channel)) return;
+    if (await isTicketChannel(message.channel)) return false;
 
     // The server's protection ignore list (channels and categories, core/protection-exempt.js), on top of each
     // rule's own ignored channels below. Before the filtered-user branch and the spam tracking for the same
     // reason as tickets: a member posting scam reports there is neither deleted nor counted towards spam.
-    if (await isIgnoredChannel(message.channel)) return;
+    if (await isIgnoredChannel(message.channel)) return false;
 
     const guildId = message.guild.id;
     const userKey = `${guildId}:${message.author.id}`;
 
     // Check if user is currently in filtered mode
-    if (filteredUsers.has(userKey)) {
+    if (!edited && filteredUsers.has(userKey)) {
         const filterData = filteredUsers.get(userKey);
         const now = Date.now();
 
         // Delete the message immediately
-        await actOrReport(message.guild, 'delete', { member: message.member, channel: message.channel, source: SPAM_SOURCE }, () => message.delete());
+        const removed = await actOrReport(message.guild, 'delete', { member: message.member, channel: message.channel, source: SPAM_SOURCE }, () => message.delete());
         filterData.messagesDeleted++;
         filterData.lastMessage = now;
 
@@ -341,7 +334,7 @@ export async function processMessage(message) {
             releaseFilteredUser(userKey, message.client);
         }, FILTER_COOLDOWN_MS);
 
-        return; // Don't process further while filtered
+        return removed; // Don't process further while filtered
     }
 
     // Fetch and cache automod rules
@@ -352,14 +345,14 @@ export async function processMessage(message) {
         rulesCache.set(guildId, rules);
     }
 
-    if (rules.length === 0) return;
+    if (rules.length === 0) return false;
 
     // Ignored roles and channels belong to each rule (set per rule on the AutoMod page). They used to be
     // pooled, so a role ignored by one rule silently skipped every rule.
 
     // First, check antiSpam rules (these work independently of heat config)
     for (const rule of rules) {
-        if (canonicalFilterType(rule.filter_type) !== 'antiSpam') continue;
+        if (edited || canonicalFilterType(rule.filter_type) !== 'antiSpam') continue;
         if (ruleSkips(rule, message)) continue;
 
         const config = safeJsonObject(rule.config, 'automod rule config');
@@ -390,7 +383,7 @@ export async function processMessage(message) {
 
         // Skip empty messages (just attachments, embeds, etc.)
         if (!normalizedContent) {
-            return;
+            return false;
         }
 
         // Add current message with content
@@ -411,9 +404,9 @@ export async function processMessage(message) {
             });
 
             // Enter filtered mode and handle the spam
-            await enterFilteredMode(message, rule);
+            const removed = await enterFilteredMode(message, rule);
             antiSpamCache.delete(userKey); // Reset tracking after entering filtered mode
-            return;
+            return removed;
         }
     }
 
@@ -438,57 +431,34 @@ export async function processMessage(message) {
 
         let violationType = null;
         const config = safeJsonObject(rule.config, 'automod rule config');
+        const type = canonicalFilterType(rule.filter_type);
+        const text = effectiveContent(message);
 
-        switch (canonicalFilterType(rule.filter_type)) {
-            case 'bannedWords': {
-                const words = config.words ?? config.banned_words ?? [];
-                // `word` matches on word boundaries; `contains` is the old substring behaviour and
-                // stays the default so existing rules are untouched.
-                //
-                // Substring matching is why a filter cannot safely hold a short word: "spic" fires
-                // on "spicy", "fag" on "faggot" but also on nothing useful, and a moderation filter
-                // that punishes people for the word "class" gets switched off within the hour. The
-                // boundary form lets a list contain the short slurs it actually needs to.
-                const byWord = (config.match_type ?? 'contains') === 'word';
-                const haystack = effectiveContent(message).toLowerCase();
-                violationType = words.some((raw) => {
-                    const word = String(raw).toLowerCase().trim();
-                    if (!word) return false;
-                    if (!byWord) return haystack.includes(word);
-                    // Escaped, and bounded by anything that is not a letter/digit — so punctuation,
-                    // spacing and emoji all count as a boundary, but "damned" does not match "damn".
-                    const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                    return new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, 'i').test(haystack);
-                }) ? 'bannedWords' : null;
+        switch (type) {
+            case 'bannedWords':
+            case 'allCaps':
+                if (textBreaks(type, config, text) && !(edited && textBreaks(type, config, before))) violationType = type;
                 break;
-            }
             case 'discordInvites':
-                if (/(discord\.(gg|io|me|li)\/.+|discordapp\.com\/invite\/.+)/i.test(effectiveContent(message))) violationType = 'discordInvites';
+                if (await hasForeignInvite(message.guild, text, before ?? '')) violationType = type;
                 break;
             case 'massMention': {
+                if (edited) break;   // an edit pings nobody
                 const maxMentions = config.max_mentions ?? config.limit ?? 5;
                 const maxRoleMentions = config.max_role_mentions ?? Infinity;
-                if (message.mentions.users.size >= maxMentions || message.mentions.roles.size >= maxRoleMentions) violationType = 'massMention';
-                break;
-            }
-            case 'allCaps': {
-                const content = effectiveContent(message).replace(/<a?:.+?:\d+>|[^a-zA-Z]/g, '');
-                const minLength = config.min_length ?? 15;
-                const capsPercent = config.caps_percentage ?? config.limit ?? 70;
-                if (content.length >= minLength && ((content.match(/[A-Z]/g) || []).length / content.length) * 100 >= capsPercent) violationType = 'allCaps';
+                if (message.mentions.users.size >= maxMentions || message.mentions.roles.size >= maxRoleMentions) violationType = type;
                 break;
             }
         }
 
         if (violationType) {
-            const handled = await applyRuleAction(message, rule, violationType, heatOn);
-            if (heatOn && !handled) {
-                const heatToAdd = heatValueFor(heatValues, violationType);
-                await addHeat(message, heatToAdd, `Triggered '${violationType}' rule.`);
-            }
-            return; // Stop processing after one violation
+            const out = await applyRuleAction(message, rule, violationType, heatOn);
+            // Stop processing after one violation. null: left to the heat ladder.
+            if (out !== null) return out;
+            return addHeat(message, heatValueFor(heatValues, violationType), `Triggered '${violationType}' rule.`);
         }
     }
+    return false;
 }
 
 /** True when this rule does not apply here: the channel (or its parent) or one of the member's roles is ignored by it. */
@@ -510,26 +480,27 @@ const MAX_RULE_MUTE_MINUTES = 40320; // Discord's 28-day timeout limit
 /**
  * A rule's own action (automod_rules.action) on a matching message: the message is deleted, then the
  * sender is warned, muted, kicked or banned as the rule says, with the member DM from the Moderation page.
- * With heat scoring on only Kick and Ban act here; the rest return false so the caller adds heat.
- * @returns {Promise<boolean>} whether the rule's action was applied (or deliberately held back)
+ * With heat scoring on only Kick and Ban act here; the rest return null so the caller adds heat.
+ * @returns {Promise<boolean|null>} true when the message was removed, false when it stays (held back, or the bot could
+ *          not delete it), null when heat scoring has to decide
  */
 async function applyRuleAction(message, rule, violationType, heatOn) {
     const action = RULE_ACTIONS.has(String(rule.action)) ? String(rule.action) : 'delete';
-    if (heatOn && action !== 'kick' && action !== 'ban') return false;
-    if (!message.guild || !message.member) return true;
+    if (heatOn && action !== 'kick' && action !== 'ban') return null;
+    if (!message.guild || !message.member) return false;
     const label = VIOLATION_LABELS[violationType] || violationType;
     const ctx = { member: message.member, channel: message.channel, source: RULE_SOURCE };
     // Unified allowlist / global pause: detected, nothing deleted, nobody punished.
-    if (await protectionHold(message.member, 'delete', RULE_SOURCE)) return true;
-    await actOrReport(message.guild, 'delete', ctx, () => message.delete());
+    if (await protectionHold(message.member, 'delete', RULE_SOURCE)) return false;
+    const removed = await actOrReport(message.guild, 'delete', ctx, () => message.delete());
     if (action === 'delete') {
         await logAutomodAction(message.guild, message.author, 'Delete', `${label} rule: message deleted.`,
             { source: RULE_SOURCE, channel: message.channel }).catch(() => {});
-        return true;
+        return removed;
     }
     const minutes = Math.min(Math.max(parseInt(rule.action_duration_minutes, 10) || 10, 1), MAX_RULE_MUTE_MINUTES);
     await punishForRule(message, action, `Automod: ${label} rule.`, RULE_SOURCE, minutes);
-    return true;
+    return removed;
 }
 
 /**
@@ -587,11 +558,12 @@ async function punishForRule(message, action, reason, source, minutes = 10) {
 /**
  * Enter filtered mode for a user who exceeded spam threshold
  * All their messages will be deleted until they stop for 1 minute
+ * @returns {Promise<boolean>} true when the triggering message was deleted
  */
 async function enterFilteredMode(message, rule) {
-    if (!message.guild || !message.member) return;
+    if (!message.guild || !message.member) return false;
     // Unified allowlist / global pause: detected (logged above), nothing deleted, no timeout.
-    if (await protectionHold(message.member, 'delete', 'Automod spam filter')) return;
+    if (await protectionHold(message.member, 'delete', 'Automod spam filter')) return false;
 
     const guildId = message.guild.id;
     const userKey = `${guildId}:${message.author.id}`;
@@ -599,7 +571,7 @@ async function enterFilteredMode(message, rule) {
 
     // Delete the triggering message and clean up recent spam
     const ctx = { member: message.member, channel: message.channel, source: SPAM_SOURCE };
-    await actOrReport(message.guild, 'delete', ctx, () => message.delete());
+    const removed = await actOrReport(message.guild, 'delete', ctx, () => message.delete());
 
     try {
         const messages = await message.channel.messages.fetch({ limit: 50 });
@@ -615,11 +587,11 @@ async function enterFilteredMode(message, rule) {
     // ladder below still applies. Warn and Mute act now; the burst is still deleted until it stops.
     let action = spamRuleAction(rule);
     if (action === 'kick' || action === 'ban') {
-        if (await punishForRule(message, action, 'Automod: Message spam rule.', SPAM_SOURCE)) return;
+        if (await punishForRule(message, action, MESSAGE_SPAM_REASON, SPAM_SOURCE)) return removed;
         action = 'ladder';
     } else if (action === 'warn' || action === 'mute') {
         const minutes = Math.min(Math.max(parseInt(rule?.action_duration_minutes, 10) || 10, 1), MAX_RULE_MUTE_MINUTES);
-        await punishForRule(message, action, 'Automod: Message spam rule.', SPAM_SOURCE, minutes);
+        await punishForRule(message, action, MESSAGE_SPAM_REASON, SPAM_SOURCE, minutes);
     } else if (action === 'delete') {
         await logAutomodAction(message.guild, message.author, 'Delete', 'Message spam rule: repeated messages deleted.',
             { source: SPAM_SOURCE, channel: message.channel }).catch(() => {});
@@ -651,6 +623,7 @@ async function enterFilteredMode(message, rule) {
         userId: message.author.id,
         channelId: message.channel.id
     });
+    return removed;
 }
 
 /**
@@ -696,7 +669,7 @@ async function releaseFilteredUser(userKey, client) {
         if (member && await protectionHold(member, 'timeout', 'Automod spam filter')) return;
 
         // Log infraction to database
-        await insertInfraction({
+        const { id: spamCase } = await insertInfraction({
             guildId, userId, moderatorId: client.user.id, type: 'AntiSpam',
             reason: `Spam filter triggered: ${messagesDeleted} messages deleted. Violation #${violationCount + 1} in 24h.`,
             durationMinutes: timeoutMinutes,
@@ -738,6 +711,9 @@ async function releaseFilteredUser(userKey, client) {
             }
         }
 
+        // Where the server counts spam cases: after the timeout above, which a rule may make longer.
+        if (member) await checkEscalations(guild, member.user, { spamCase });
+
     } catch (error) {
         logger.error(`[Automod-AntiSpam] Error releasing filtered user ${userTag}:`, {
             error: error instanceof Error ? error.stack : error,
@@ -768,14 +744,19 @@ export function getFilteredUserStats(guildId, userId) {
     };
 }
 
+/**
+ * A violation adds heat. After a step the heat starts again from zero, or stays when the server chose "Heat carries on after a
+ * step" (automod_heat_config.carry_on, migration 760): what that means for somebody who goes on is heatOutcome().
+ * @returns {Promise<boolean>} true when the heat ladder acted and removed the message
+ */
 async function addHeat(message, heat, reason) {
-    if (!message.guild) return;
+    if (!message.guild) return false;
 
     const guildId = message.guild.id;
     const userKey = `${guildId}:${message.author.id}`;
 
     const heatConfig = heatConfigCache.get(guildId);
-    if (!heatConfig) return;
+    if (!heatConfig) return false;
 
     const decayMinutes = heatConfig.decay_minutes || 10;
     const now = Date.now();
@@ -786,6 +767,7 @@ async function addHeat(message, heat, reason) {
     // Decay old infractions
     userData.infractions = userData.infractions.filter(inf => now - inf.timestamp < decayTime);
     userData.score = userData.infractions.reduce((sum, inf) => sum + inf.heat, 0);
+    const before = userData.score;
 
     // Add new heat
     userData.infractions.push({ timestamp: now, heat });
@@ -794,25 +776,34 @@ async function addHeat(message, heat, reason) {
     heatCache.set(userKey, userData);
     logger.info(`Added ${heat} heat to ${message.author.tag}. New score: ${userData.score}. Reason: ${reason}`, { guildId, category: 'automod-heat' });
 
-    // Check for action thresholds
-    const actionThresholds = parseActionThresholds(heatConfig.action_thresholds);
-
-    for (const action of actionThresholds) {
-        if (userData.score >= action.threshold) {
-            logger.warn(`${message.author.tag} crossed heat threshold of ${action.threshold}. Taking action: ${action.type}`, { guildId, category: 'automod-heat' });
-            await takeHeatAction(message, action);
-            heatCache.delete(userKey); // Reset heat after action
-            return;
-        }
-    }
+    const carriesOn = Number(heatConfig.carry_on) === 1;
+    const action = heatOutcome(heatSteps(heatConfig.action_thresholds), before, userData.score, carriesOn);
+    if (!action) return false;
+    if (action === 'remove') return removeWhileHot(message, userData.score);
+    logger.warn(`${message.author.tag} crossed heat threshold of ${action.threshold}. Taking action: ${action.type}`, { guildId, category: 'automod-heat' });
+    const removed = await takeHeatAction(message, action);
+    // A ban ends it either way: whom staff let back in starts from zero.
+    if (!carriesOn || action.type === 'ban') heatCache.delete(userKey);
+    return removed;
 }
 
+/** The heat stays after a step and the next one is not reached yet: only the message goes. @returns {Promise<boolean>} whether it did */
+async function removeWhileHot(message, score) {
+    if (!message.guild || !message.member || isProtectedFromBanCommands(message.author?.id)) return false;
+    if (await protectionHold(message.member, 'delete', HEAT_SOURCE)) return false;
+    const removed = await actOrReport(message.guild, 'delete', { member: message.member, channel: message.channel, source: HEAT_SOURCE }, () => message.delete());
+    await logAutomodAction(message.guild, message.author, 'Delete', `AutoMod heat ${score}: message deleted, the next step is not reached yet.`,
+        { source: HEAT_SOURCE, channel: message.channel }).catch(() => {});
+    return removed;
+}
+
+/** @returns {Promise<boolean>} true when the message was removed */
 async function takeHeatAction(message, action) {
-    if (!message.guild || !message.member) return;
-    if (isProtectedFromBanCommands(message.author?.id)) return;
+    if (!message.guild || !message.member) return false;
+    if (isProtectedFromBanCommands(message.author?.id)) return false;
     // Unified allowlist / global pause: no warning, timeout, kick, ban or clean-up.
     const doing = action.type === 'mute' ? 'timeout' : ['warn', 'kick', 'ban'].includes(action.type) ? action.type : 'delete';
-    if (await protectionHold(message.member, doing, 'Automod heat')) return;
+    if (await protectionHold(message.member, doing, 'Automod heat')) return false;
 
     const reason = `Automod: Reached heat threshold of ${action.threshold}.`;
     try {
@@ -850,21 +841,21 @@ async function takeHeatAction(message, action) {
         // Clean up the messages that contributed to the heat. A warning is the mildest
         // rung on the ladder — wiping 20 of the member's recent messages for it is
         // punishment out of all proportion, so only the triggering message goes.
-        if (action.type === 'warn') {
-            await actOrReport(message.guild, 'delete', ctx, () => message.delete());
-        } else {
-            const messages = await message.channel.messages.fetch({ limit: 20 });
-            const userMessages = messages.filter(m => m.author.id === message.author.id);
-            if (message.channel.isTextBased() && 'bulkDelete' in message.channel) {
-                await actOrReport(message.guild, 'delete', ctx, () => message.channel.bulkDelete(userMessages));
-            }
+        if (action.type === 'warn') return await actOrReport(message.guild, 'delete', ctx, () => message.delete());
+        const messages = await message.channel.messages.fetch({ limit: 20 });
+        const userMessages = messages.filter(m => m.author.id === message.author.id);
+        if (message.channel.isTextBased() && 'bulkDelete' in message.channel) {
+            return await actOrReport(message.guild, 'delete', ctx, () => message.channel.bulkDelete(userMessages));
         }
 
     } catch (error) {
         logger.error(`[Automod-Heat] Failed to take action '${action.type}' on ${message.author.tag}:`, { error: error instanceof Error ? error.stack : error });
     }
+    return false;
 }
 
 // Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
 export function invalidateAutomodRules(...args) { const r = invalidateAutomodRulesInProcess(...args); publishInvalidate('core/automod.js#invalidateAutomodRules', args); return r; }
 registerInvalidator('core/automod.js#invalidateAutomodRules', invalidateAutomodRulesInProcess);
+// The AutoMod heat page saves through core/feature-config.js: drop the heat settings kept here too, or they apply up to five minutes later.
+registerInvalidator('core/feature-config.js#invalidate', (feature, guildId) => { if (feature === 'automod-heat') heatConfigCache.delete(guildId); });

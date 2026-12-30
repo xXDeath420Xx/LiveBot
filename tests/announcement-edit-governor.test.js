@@ -77,13 +77,13 @@ test('at most channelMaxEdits edits per channel per window', () => {
 });
 
 test('parseUnexpected429 reads @discordjs/rest\'s debug text', () => {
-    const msg = '[REST 7c7f...:1000000000046562708] ' + [
+    const msg = '[REST 7c7f...:1000000000000000011] ' + [
         'Encountered unexpected 429 rate limit',
         '  Global         : false',
         '  Method         : PATCH',
-        '  URL            : https://discord.com/api/v10/channels/1000000000046562708/messages/1',
+        '  URL            : https://discord.com/api/v10/channels/1000000000000000011/messages/1',
         '  Bucket         : /channels/:id/messages/:id',
-        '  Major parameter: 1000000000046562708',
+        '  Major parameter: 1000000000000000011',
         '  Hash           : abc',
         '  Limit          : 5',
         '  Retry After    : 43210ms',
@@ -91,7 +91,7 @@ test('parseUnexpected429 reads @discordjs/rest\'s debug text', () => {
         '  Scope          : shared',
     ].join('\n');
     assert.deepEqual(parseUnexpected429(msg), {
-        global: false, method: 'PATCH', route: '/channels/:id/messages/:id', majorParameter: '1000000000046562708',
+        global: false, method: 'PATCH', route: '/channels/:id/messages/:id', majorParameter: '1000000000000000011',
         retryAfterMs: 43210, sublimitMs: 43210, scope: 'shared',
     });
     assert.equal(parseUnexpected429('Waiting 200ms for rate limit to pass'), null);

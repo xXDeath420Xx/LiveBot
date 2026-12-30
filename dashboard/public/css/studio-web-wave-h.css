@@ -1,5 +1,9 @@
 /* Studio Web Wave H: editors and activity, own commands, prize keys, the prize page. Design tokens only (cf-ui.css). */
 .swe-areas { display: flex; flex-wrap: wrap; gap: var(--cf-2) var(--cf-4); align-items: center; }
+.swe-parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); gap: var(--cf-2) var(--cf-4); }
+.swe-part { display: flex; gap: var(--cf-2); align-items: flex-start; }
+.swe-part input { margin-top: 4px; flex: none; }
+.swe-part .cf-row-desc { display: block; }
 .swe-change { color: var(--cf-text-2); font-size: var(--cf-text-sm); max-width: 48ch; overflow-wrap: anywhere; }
 .swh-cmd-opts { display: flex; flex-wrap: wrap; gap: var(--cf-2); align-items: center; }
 .swh-cmd-opts select, .swh-cmd-opts input { max-width: 14rem; }

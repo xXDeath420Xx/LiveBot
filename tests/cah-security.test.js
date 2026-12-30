@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { CAHGame, STATES, sanitizeSettings, findBlockedDecks, SETTING_LIMITS, REACTION_EMOJI } from '../core/cah-manager.js';
+import { CAHGame, _putGameForTest, STATES, sanitizeSettings, findBlockedDecks, SETTING_LIMITS, REACTION_EMOJI } from '../core/cah-manager.js';
 import { cahHandler, cleanPayload } from '../dashboard/socket/handlers/cah.js';
 import { KNOWN_ERROR_CODES } from '../core/cah-text.js';
 
@@ -51,6 +51,32 @@ test('every socket event survives a null, missing or junk payload', async () => 
         }
     }
     assert.ok(emitted.every(([ev, p]) => ev !== 'cah:error' || typeof p.message === 'string'));
+});
+
+test('a game with a password is seen by its players and host only; one without by anybody with the link', () => {
+    const g = game({ passwordHash: 'x' });
+    g.players.set('p', { userId: 'p' });
+    assert.deepEqual([null, undefined, 'stranger', 'p', 'h'].map((id) => g.visibleTo(id)), [false, false, false, true, true]);
+    assert.equal(game().visibleTo(null), true);
+});
+
+test('the live room, the chat and the page of such a game ask for it', async () => {
+    const g = game({ passwordHash: 'x' });
+    _putGameForTest(g);
+    try {
+        const run = async (userId, event, payload) => {
+            const handlers = new Map(); const seen = [];
+            const socket = { user: userId ? { id: userId } : undefined, join: (r) => seen.push(`join ${r}`), leave() {}, on: (ev, fn) => handlers.set(ev, fn), emit: (ev) => seen.push(ev) };
+            cahHandler({ to: () => ({ emit: (ev) => seen.push(`room ${ev}`) }) }, socket);
+            seen.length = 0;
+            await handlers.get(event)({ gameId: GID, ...payload });
+            return seen;
+        };
+        for (const who of [null, 'stranger']) assert.deepEqual(await run(who, 'cah:joinGame'), ['cah:locked']);
+        assert.deepEqual((await run('h', 'cah:joinGame')).slice(0, 2), [`join cah:game:${GID}`, 'cah:state']);
+        assert.deepEqual(await run('stranger', 'cah:chat:send', { text: 'hi' }), []);
+        assert.deepEqual(await run('h', 'cah:chat:send', { text: 'hi' }), ['room cah:chat']);
+    } finally { _putGameForTest(g, true); }
 });
 
 test('a throw inside a handler is logged, not thrown out of the listener', async () => {

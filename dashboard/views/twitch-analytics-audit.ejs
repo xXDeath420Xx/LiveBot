@@ -1,15 +1,14 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Action log · ' + (broadcasterLogin) + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'Action log · ' + (broadcasterLogin), noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/cf-analytics.css">
 </head>
 <%
     const okCount = rows.filter(r => r.ok).length;
     const failCount = rows.length - okCount;
-    const stamp = (d) => d ? new Date(d).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '—';
 %>
 <body class="cf-an-body">
 <%- include('partials/site-header') %>
@@ -48,7 +47,7 @@
                 <tbody>
                 <% rows.forEach(r => { %>
                 <tr>
-                    <td data-label="Time" class="cf-an-mono"><%= stamp(r.created_at) %></td>
+                    <td data-label="Time" class="cf-an-mono"><%- cfTime(r.created_at) %></td>
                     <td data-label="By"><%= r.triggered_by_discord_username || '—' %></td>
                     <td data-label="Action"><div><strong><%= String(r.action || '').replace(/_/g, ' ') %></strong><div class="cf-an-mono cf-an-muted"><%= r.http_verb %> <%= r.helix_path %></div></div></td>
                     <td data-label="Result">

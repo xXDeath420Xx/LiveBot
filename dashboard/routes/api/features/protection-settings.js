@@ -8,7 +8,8 @@
  * does. The rules live in core/protection-exempt.js.
  *
  * Also the AI second opinion block (`GET|POST /ai`, core/ai-judge.js): per-surface mode, act confidence,
- * the NSFW third opinion, the daily cap, and the daily usage chart.
+ * the NSFW third opinion, the daily cap, and the daily usage chart; and anti-nuke's own trusted list (`GET|POST /trusted`,
+ * `DELETE /trusted/:id`), shown on the Join gate and anti-nuke page.
  *
  * Gated by `apiCheckGuildAdmin` at the parent router (Manage Server from the OAuth bitfield, or a
  * bot-manager role checked live). Every write re-checks the LIVE member: configure access (owner,
@@ -23,6 +24,8 @@ import {
     pause, resume, getPause, liveConfigAccess, protectionsOverview,
 } from '../../../../core/protection-exempt.js';
 import { parseDuration, canEditManagers, MAX_ALLOWLIST, MAX_MANAGER_ROLES } from '../../../../core/protection-exempt-logic.js';
+import { setTrusted, trustedUsers } from '../../../../core/anti-nuke-settings.js';
+import { resolvePeople } from '../../../../core/user-resolve.js';
 import aiJudge from '../../../../core/ai-judge.js';
 import { AI_MODES, MIN_CONFIDENCE, MAX_CONFIDENCE, MIN_DAILY_CAP, MAX_DAILY_CAP } from '../../../../core/ai-judge-logic.js';
 
@@ -60,16 +63,12 @@ const roleRow = (guild, id) => {
         : { id, name: null, color: null, members: 0, managed: false, deleted: true };
 };
 
-async function userRow(guild, id) {
-    const member = guild.members.cache.get(id) || await guild.members.fetch(id).catch(() => null);
-    const user = member?.user || guild.client.users.cache.get(id) || await guild.client.users.fetch(id).catch(() => null);
-    return {
-        id,
-        username: user?.username ?? null,
-        displayName: member?.displayName ?? user?.globalName ?? user?.username ?? null,
-        avatar: user?.displayAvatarURL?.({ size: 64 }) ?? null,
-        inServer: !!member,
-        roleIds: member ? [...member.roles.cache.keys()] : [],
+/** The people of all lists, looked up together: → (id) => the row the page shows, and the roles they hold. */
+async function peopleRows(guild, ids) {
+    const { users, members } = await resolvePeople(guild, guild.client, ids);
+    return (id) => {
+        const { username = null, displayName = null, avatar = null, inServer = false } = users[id] || {};
+        return { row: { id, username, displayName, avatar, inServer }, roleIds: [...(members.get(id)?.roles.cache.keys() ?? [])] };
     };
 }
 
@@ -81,42 +80,25 @@ router.get('/', async (req, res) => {
             protectionsOverview(guild.id), actorFor(req), listGlobalBanAllowed(guild.id).catch(() => [])]);
         const allowRoleIds = new Set(allow.filter(r => r.kind === 'role').map(r => r.target_id));
         const meta = (r) => ({ addedBy: r.added_by, addedAt: r.added_at, note: r.note ?? null });
+        const person = await peopleRows(guild, [paused.by, ...[...allow.filter(r => r.kind !== 'role'), ...globalBan, ...held].map(r => r.target_id)].filter(Boolean));
         res.json({
             actor,
             limits: { allowlist: MAX_ALLOWLIST, managers: MAX_MANAGER_ROLES },
-            pause: { ...paused, byName: paused.by ? (await userRow(guild, paused.by)).username : null },
-            users: await Promise.all(allow.filter(r => r.kind === 'user').map(async r => {
-                const u = await userRow(guild, r.target_id);
+            pause: { ...paused, byName: paused.by ? person(paused.by).row.username : null },
+            users: allow.filter(r => r.kind === 'user').map(r => {
+                const { row, roleIds } = person(r.target_id);
                 // The removal rule: someone holding an allowlisted role can't come off the list.
-                const heldRole = u.roleIds.find(id => allowRoleIds.has(id)) ?? null;
-                delete u.roleIds;
-                return { ...u, ...meta(r), lockedByRole: heldRole ? roleRow(guild, heldRole) : null };
-            })),
+                const heldRole = roleIds.find(id => allowRoleIds.has(id)) ?? null;
+                return { ...row, ...meta(r), lockedByRole: heldRole ? roleRow(guild, heldRole) : null };
+            }),
             roles: allow.filter(r => r.kind === 'role').map(r => ({ ...roleRow(guild, r.target_id), ...meta(r) })),
             // Global ban appeals this server accepted for itself: past the global ban only (migration 471)
-            globalBan: await Promise.all(globalBan.map(async r => {
-                const u = await userRow(guild, r.target_id);
-                delete u.roleIds;
-                return { ...u, ...meta(r) };
-            })),
-            bots: await Promise.all(allow.filter(r => r.kind === 'bot').map(async r => {
-                // Resolve the bot's displayable info best-effort. Many trusted bots won't be
-                // currently in-cache, so we fall back to just the id when fetch fails.
-                let display = { id: r.target_id, username: null, avatar: null, inServer: false };
-                try {
-                    const u = await guild.client.users.fetch(r.target_id).catch(() => null);
-                    if (u) { display.username = u.username; display.avatar = u.displayAvatarURL({ size: 64 }); }
-                    const m = guild.members.cache.get(r.target_id) || await guild.members.fetch(r.target_id).catch(() => null);
-                    if (m) { display.inServer = true; }
-                } catch { /* best-effort */ }
-                return { ...display, ...meta(r) };
-            })),
-            held: await Promise.all(held.map(async r => {
-                const u = await userRow(guild, r.target_id);
-                const stillHolds = u.roleIds.includes(r.via_role_id);
-                delete u.roleIds;
-                return { ...u, via: roleRow(guild, r.via_role_id), stillHolds, since: r.added_at };
-            })),
+            globalBan: globalBan.map(r => ({ ...person(r.target_id).row, ...meta(r) })),
+            bots: allow.filter(r => r.kind === 'bot').map(r => ({ ...person(r.target_id).row, ...meta(r) })),
+            held: held.map(r => {
+                const { row, roleIds } = person(r.target_id);
+                return { ...row, via: roleRow(guild, r.via_role_id), stillHolds: roleIds.includes(r.via_role_id), since: r.added_at };
+            }),
             managers: managers.map(r => ({ ...roleRow(guild, r.target_id), ...meta(r) })),
             guildRoles: [...guild.roles.cache.values()]
                 .filter(r => r.id !== guild.id)
@@ -158,6 +140,42 @@ router.get('/members', async (req, res) => {
         res.status(500).json({ error: 'Search failed.' });
     }
 });
+
+// ── whom anti-nuke never counts: its own list (core/anti-nuke-settings.js) ──
+
+router.get('/trusted', async (req, res) => {
+    const guild = req.guildObject;
+    try {
+        const [rows, actor] = await Promise.all([trustedUsers(guild.id), actorFor(req)]);
+        const { users } = await resolvePeople(guild, guild.client, rows.map((r) => r.user_id));
+        res.json({ canChange: actor.canConfigure, users: rows.map((r) => ({ ...(users[r.user_id] ?? { id: r.user_id }), addedAt: r.added_at })) });
+    } catch (err) {
+        logger.error(`[API protection-settings] trusted list failed in ${guild.id}: ${err.message}`);
+        res.status(500).json({ error: 'The trusted list could not be loaded. Try again in a moment.' });
+    }
+});
+
+const changeTrust = (on) => async (req, res) => {
+    const guild = req.guildObject;
+    const id = String((on ? req.body?.id : req.params.id) ?? '');
+    if (!SNOWFLAKE.test(id)) return res.status(400).json({ error: 'That is not a user ID.' });
+    if (!(await writer(req, res))) return;
+    try {
+        const user = await guild.client.users.fetch(id).catch(() => null);
+        if (!user && on) return res.status(404).json({ error: 'No Discord user has that ID.' });
+        const name = user?.username ?? id;
+        const changed = await setTrusted(guild, user ?? { id }, on, { by: req.user, where: 'Dashboard' });
+        if (changed) res.locals.changeSummary = on ? `Put ${name} on the trusted list of anti-nuke` : `Took ${name} off the trusted list of anti-nuke`;
+        else res.locals.changeLogged = true;   // nothing changed, so nothing to write down
+        res.json({ message: on ? (changed ? `Anti-nuke no longer counts what ${name} does.` : `${name} was on the list already.`)
+            : (changed ? `Anti-nuke counts what ${name} does again.` : `${name} was not on the list.`) });
+    } catch (err) {
+        logger.error(`[API protection-settings] trusted list not changed in ${guild.id}: ${err.message}`);
+        res.status(500).json({ error: 'Could not save. Try again in a moment.' });
+    }
+};
+router.post('/trusted', changeTrust(true));
+router.delete('/trusted/:id', changeTrust(false));
 
 router.post('/allowlist', async (req, res) => {
     const guild = req.guildObject;

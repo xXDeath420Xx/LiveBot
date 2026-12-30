@@ -4,7 +4,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-shield"></i>
-                <span>Protection settings</span>
+                <h1><%= locals.pageTitle || 'Protection settings' %></h1>
             </div>
             <div class="page-section-subtitle">Every protection at a glance, and the exemptions and pause they all share.</div>
         </div>
@@ -12,6 +12,7 @@
 
     <div id="psError" class="cf-notice is-bad" role="alert" hidden></div>
     <div id="psNotice" class="cf-notice is-info" role="status" hidden></div>
+    <%- include('_basics', { guild: guild }) %>
 
     <section class="cf-section" aria-labelledby="ps-overview-title">
         <header class="cf-section-head">
@@ -165,7 +166,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="ps-gb-title">Accepted global ban appeals</h2>
-                <p class="cf-section-desc">People whose global ban appeal a moderator accepted for this server with <code>/globalban appeals</code>.
+                <p class="cf-section-desc">People whose global ban appeal a moderator accepted for this server, on the Global ban page or with <code>/globalban appeals</code>.
                     The global ban no longer acts on them here. Every other protection still does. Remove someone to let the global ban act on them again.</p>
             </div>
             <div class="cf-section-actions"><span id="psGbCount" class="cf-pill"></span></div>
@@ -322,8 +323,9 @@
         <div class="cf-rows">
             <div class="cf-row cf-row--stack">
                 <div id="psAiToday" class="ps-muted"></div>
-                <div id="psAiChart" class="ps-ai-chart" role="img" aria-label="AI checks per day"></div>
-                <div id="psAiLegend" class="ps-muted ps-ai-legend"></div>
+                <div id="psAiChart" class="ps-ai-chart" role="img" aria-label="AI checks per day" hidden></div>
+                <div id="psAiLegend" class="ps-muted ps-ai-legend" hidden></div>
+                <div id="cfk-ps-ai-none" class="ps-muted" hidden>No AI checks in the last 30 days. Each day with checks gets a bar here.</div>
             </div>
         </div>
     </section>
@@ -348,6 +350,7 @@
   #protectionSettingsPage #psPauseCard.paused { border-color: color-mix(in srgb, var(--cf-warning) 55%, var(--cf-border)); }
   #protectionSettingsPage #psPauseCard.paused .ps-state { color: var(--cf-text); }
   #protectionSettingsPage .cf-pill:empty { display: none; }
+  #protectionSettingsPage .cf-basics { margin-bottom: var(--cf-5); background: var(--cf-surface); }
   #protectionSettingsPage .ps-note { padding: var(--cf-4) var(--cf-5); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
 
   /* Lists the script fills (allowlist, roles, managers, search results). */
@@ -429,7 +432,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const icon = (cls) => el('i', { class: cls });
@@ -468,7 +471,7 @@
         const left = p.until ? Math.max(0, new Date(p.until).getTime() - Date.now()) : null;
         s.append('Paused', p.byName ? ` by ${p.byName}` : '', p.at ? ` at ${when(p.at)}` : '', '. ',
           p.until ? `Resumes automatically at ${when(p.until)} (in ${fmt(left)}).` : 'Stays paused until someone resumes it.',
-          p.reason ? el('div', { text: `Reason: ${p.reason}` }) : null);
+          p.reason ? el('div', { text: `Reason: ${p.reason}` }) : '');
         if (p.until && left === 0) { clearInterval(countdown); setTimeout(load, 1500); }
       };
       tick();
@@ -483,11 +486,11 @@
     return [d && `${d}d`, h && `${h}h`, `${m}m`].filter(Boolean).join(' ');
   }
   $('psPauseDuration').addEventListener('change', () => { $('psPauseCustom').hidden = $('psPauseDuration').value !== 'custom'; });
-  $('psPauseBtn').addEventListener('click', () => {
+  $('psPauseBtn').addEventListener('click', async () => {
     const pick = $('psPauseDuration').value;
     const duration = pick === 'custom' ? $('psPauseCustom').value.trim() : pick;
     const label = pick === '' ? 'until you resume them' : `for ${duration}`;
-    if (!confirm(`Pause every automatic protection ${label}? They will keep logging but take no action.`)) return;
+    if (!await CFDialog.ask(`Pause every automatic protection ${label}?`, 'Pause them', { text: 'They go on logging but take no action.', keep: 'Leave them on', danger: true })) return;
     act(() => req(api('/pause'), { method: 'POST', body: JSON.stringify({ duration, reason: $('psPauseReason').value.trim() || null }) }), 'Protections paused.');
   });
   $('psResumeBtn').addEventListener('click', () => act(() => req(api('/resume'), { method: 'POST', body: '{}' }), 'Protections resumed.'));
@@ -519,7 +522,7 @@
       ['Phishing links', 'Links to known phishing and scam sites.', 'phishing', top('phishing')],
       ['Message threats', 'Disguised scam links, mass mentions, QR codes and text in images.', 'message-threats', top('messageThreats')],
       ['NSFW chat images', 'Explicit images posted in chat.', 'nsfw-protection', top('nsfwImages')],
-      ['Adaptive spam', 'Learns spam patterns and catches the same message posted across channels.', 'advanced-protection', top('adaptiveSpam')],
+      ['Adaptive spam', 'Catches a member who repeats a message or posts it across channels.', 'advanced-protection', top('adaptiveSpam')],
       ['Link filter', 'Only sites you approve; new sites wait in a queue.', 'link-filter', top('linkPolicy')],
       ['Commission filter', 'Commission and self-promotion adverts.', 'commission-filter', top('commissionFilter')],
     ]],
@@ -543,12 +546,13 @@
       pill,
       icon('fas fa-chevron-right ps-check-go'));
   }
-  function tile(label, value, page, on) {
-    const v = el('span', { class: 'cf-pill' + (on ? ' is-ok' : ''), text: value });
-    return el('a', { class: 'ps-tile', href: `/manage/${guildId}?page=${page}` }, el('span', { text: label }), v);
+  function tile(label, value, page, field) {
+    return el('a', { class: 'ps-tile', href: `/manage/${guildId}?page=${page}${field ? `&field=${field}` : ''}` }, el('span', { text: label }), el('span', { class: 'cf-pill', text: value }));
   }
   function renderOverview() {
     const p = state.overview.protections || {};
+    // "Turn on the basics" (_basics.ejs), while one of its four is off; the checklist on the overview has it too, but can be hidden.
+    window.cfBasicsShow(state.actor.canConfigure ? Object.keys(p).filter(k => top(k)(p).on === false) : []);
     const paused = !!state.pause?.paused;
     let total = 0, onCount = 0;
     const groups = CHECKLIST.map(([name, items]) => {
@@ -572,12 +576,12 @@
 
     const o = state.overview.otherLists || {};
     $('psOther').replaceChildren(
-      tile('Anti-nuke trusted users', String(o.antiNukeTrusted ?? 0), 'security', false),
-      tile('Invite links: allowed users, roles and channels', String(o.inviteLinkAllowed ?? 0), 'advanced-protection', false),
-      tile('Self-bot exempt roles', String(o.selfbotExemptRoles?.length ?? 0), 'advanced-protection', false),
-      tile('Global ban exempt roles', String(o.globalBanExemptRoles?.length ?? 0), 'global-ban', false),
-      tile('Global ban appeals accepted here', String(o.globalBanAppealsAllowed ?? 0), 'protection-settings', false),
-      tile('Commission filter rulings', String(o.commissionRulings ?? 0), 'commission-filter', false),
+      tile('Anti-nuke trusted users', String(o.antiNukeTrusted ?? 0), 'security', 'cfk-trusted-title'),
+      tile('Invite links: allowed users, roles and channels', String(o.inviteLinkAllowed ?? 0), 'advanced-protection'),
+      tile('Self-bot exempt roles', String(o.selfbotExemptRoles?.length ?? 0), 'advanced-protection', 'cfk-ap-selfbot-roles'),
+      tile('Global ban exempt roles', String(o.globalBanExemptRoles?.length ?? 0), 'global-ban', 'cfk-gb-exempt'),
+      tile('Global ban appeals accepted here', String(o.globalBanAppealsAllowed ?? 0), 'protection-settings'),
+      tile('Commission filter rulings', String(o.commissionRulings ?? 0), 'commission-filter'),
     );
   }
   $('cfk-ps-overview-filter').addEventListener('click', (e) => {
@@ -607,8 +611,8 @@
     $('psUserCount').textContent = String(state.users.length);
     $('psUsers').replaceChildren(...(state.users.length ? state.users.map(u => userItem(u,
       [u.note, u.addedAt && `added ${when(u.addedAt)}`, u.lockedByRole && `holds ${roleLabel(u.lockedByRole)}`].filter(Boolean).join(' · '),
-      xButton('Remove from the allowlist', () => {
-        if (!confirm(`Take ${u.displayName || u.id} off the allowlist? Automatic protections will apply to them again.`)) return;
+      xButton('Remove from the allowlist', async () => {
+        if (!await CFDialog.ask(`Take ${u.displayName || u.id} off the allowlist?`, 'Take them off', { text: 'Automatic protections apply to them again.', keep: 'Keep them on it', danger: true })) return;
         act(() => req(api(`/allowlist/user/${u.id}`), { method: 'DELETE' }), 'Removed from the allowlist.');
       }, !!u.lockedByRole, 'They hold an allowlisted role; take that off first'))) : [el('div', { class: 'ps-muted', text: 'Nobody yet.' })]));
   }
@@ -617,8 +621,8 @@
     $('psRoleCount').textContent = String(state.roles.length);
     $('psRoles').replaceChildren(...(state.roles.length ? state.roles.map(r => el('div', { class: 'ps-item' },
       dot(r.color), el('span', { class: 'ps-name' }, roleLabel(r), ' ', el('span', { class: 'ps-muted', text: `${r.members} member(s)${r.note ? ` · ${r.note}` : ''}` })),
-      xButton('Remove role', () => {
-        if (!confirm(`Take ${roleLabel(r)} off the allowlist? Members recorded as once holding it lose their exemption too.`)) return;
+      xButton('Remove role', async () => {
+        if (!await CFDialog.ask(`Take ${roleLabel(r)} off the allowlist?`, 'Take the role off', { text: 'Members recorded as once holding it lose their exemption too.', keep: 'Keep it on', danger: true })) return;
         act(() => req(api(`/allowlist/role/${r.id}`), { method: 'DELETE' }), 'Role removed from the allowlist.');
       }))) : [el('div', { class: 'ps-muted', text: 'No roles yet.' })]));
     const taken = new Set(state.roles.map(r => r.id));
@@ -633,8 +637,8 @@
       el('span', { class: 'ps-name' },
         b.username ? `${b.username} ` : 'Bot ',
         el('span', { class: 'ps-muted', text: `(${b.id})${b.inServer ? ' · in server' : ' · not currently in server'}${b.note ? ' · ' + b.note : ''}` })),
-      xButton('Remove from trusted list', () => {
-        if (!confirm(`Remove ${b.username || b.id} from the trusted-bot list? Future joins by this bot will be flagged as unauthorized in the log.`)) return;
+      xButton('Remove from trusted list', async () => {
+        if (!await CFDialog.ask(`Remove ${b.username || b.id} from the trusted bots?`, 'Remove it', 'When this bot joins again, the log calls it unauthorized.')) return;
         act(() => req(api(`/allowlist/bot/${b.id}`), { method: 'DELETE' }), 'Removed from trusted bots.');
       }))) : [el('div', { class: 'ps-muted', text: 'No trusted bots yet.' })]));
   }
@@ -643,8 +647,8 @@
     $('psHeldCount').textContent = String(state.held.length);
     $('psHeld').replaceChildren(...(state.held.length ? state.held.map(h => userItem(h,
       `${h.stillHolds ? 'holds' : 'held'} ${roleLabel(h.via)} · since ${when(h.since)}`,
-      xButton('Clear', () => {
-        if (!confirm(`Clear ${h.displayName || h.id}? They lose the exemption they kept from ${roleLabel(h.via)}.`)) return;
+      xButton('Clear', async () => {
+        if (!await CFDialog.ask(`Take the exemption from ${h.displayName || h.id}?`, 'Take it away', { text: `They kept it from ${roleLabel(h.via)}.`, keep: 'Let them keep it', danger: true })) return;
         act(() => req(api(`/allowlist/user/${h.id}`), { method: 'DELETE' }), 'Cleared.');
       }, h.stillHolds, 'They still hold the role'))) : [el('div', { class: 'ps-muted', text: 'Nobody recorded.' })]));
   }
@@ -654,8 +658,8 @@
     $('psGbCount').textContent = String(list.length);
     $('psGb').replaceChildren(...(list.length ? list.map(u => userItem(u,
       `since ${when(u.addedAt)}`,
-      xButton('Remove', () => {
-        if (!confirm(`Remove ${u.displayName || u.id}? The global ban acts on them in this server again.`)) return;
+      xButton('Remove', async () => {
+        if (!await CFDialog.ask(`Remove ${u.displayName || u.id}?`, 'Remove them', { text: 'The global ban acts on them in this server again.', keep: 'Keep them' })) return;
         act(() => req(api(`/allowlist/globalban/${u.id}`), { method: 'DELETE' }), 'Removed. The global ban acts on them here again.');
       }))) : [el('div', { class: 'ps-muted', text: 'None.' })]));
   }
@@ -665,8 +669,8 @@
     const can = state.actor.canEditManagers;
     $('psMgrs').replaceChildren(...(state.managers.length ? state.managers.map(r => el('div', { class: 'ps-item' },
       dot(r.color), el('span', { class: 'ps-name' }, roleLabel(r), ' ', el('span', { class: 'ps-muted', text: `${r.members} member(s)` })),
-      el('button', { type: 'button', class: 'ps-x', title: 'Remove', 'aria-label': 'Remove', disabled: !can, onclick: () => {
-        if (!confirm(`Remove ${roleLabel(r)} as a bot-manager role? Its holders lose dashboard access unless they have Manage Server.`)) return;
+      el('button', { type: 'button', class: 'ps-x', title: 'Remove', 'aria-label': 'Remove', disabled: !can, onclick: async () => {
+        if (!await CFDialog.ask(`Remove ${roleLabel(r)} as a bot-manager role?`, 'Remove the role', 'Its holders lose dashboard access unless they have Manage Server.')) return;
         act(() => req(api(`/managers/${r.id}`), { method: 'DELETE' }), 'Manager role removed.');
       } }, icon('fas fa-times')))) : [el('div', { class: 'ps-muted', text: 'No manager roles.' })]));
     const taken = new Set(state.managers.map(r => r.id));
@@ -685,11 +689,11 @@
     if (!id) return;
     act(() => req(api('/allowlist'), { method: 'POST', body: JSON.stringify({ kind: 'role', id }) }), 'Role allowlisted.');
   });
-  $('psMgrAdd').addEventListener('click', () => {
+  $('psMgrAdd').addEventListener('click', async () => {
     const id = $('psMgrPick').value;
     if (!id) return;
     const name = $('psMgrPick').selectedOptions[0]?.textContent;
-    if (!confirm(`Make ${name} a bot-manager role? Everyone holding it can configure the bot on the dashboard and is exempt from automatic protections.`)) return;
+    if (!await CFDialog.ask(`Make ${name} a bot-manager role?`, 'Make it one', 'Everyone who holds it can configure the bot on the dashboard and is exempt from automatic protections.')) return;
     act(() => req(api('/managers'), { method: 'POST', body: JSON.stringify({ roleId: id }) }), 'Manager role added.');
   });
 
@@ -729,7 +733,10 @@
     $('psAiToday').textContent = `Today: ${ai.today.used} of ${ai.today.cap} checks used · model ${ai.model} · at most ${ai.perMinute} checks a minute across all servers`;
     const disabled = !ai.actor?.canConfigure;
     for (const id of ['psAiAvatarMode', 'psAiAvatarConf', 'psAiTextMode', 'psAiTextConf', 'psAiNsfw', 'psAiCap', 'psAiSave']) $(id).disabled = disabled;
-    const max = Math.max(1, ...ai.series.map(d => AI_SERIES.reduce((t, [k]) => t + (d[k] || 0), 0)));
+    const most = Math.max(0, ...ai.series.map(d => AI_SERIES.reduce((t, [k]) => t + (d[k] || 0), 0)));
+    const max = Math.max(1, most);
+    $('psAiChart').hidden = $('psAiLegend').hidden = !most;
+    $('cfk-ps-ai-none').hidden = !!most;
     $('psAiChart').replaceChildren(...ai.series.map(d => {
       const total = AI_SERIES.reduce((t, [k]) => t + (d[k] || 0), 0);
       const col = el('div', { class: 'ps-ai-col', title: `${d.date}: ${AI_SERIES.map(([k, l]) => `${l} ${d[k] || 0}`).join(', ')}` });
@@ -751,14 +758,14 @@
   async function loadAi() {
     try { renderAi(await req(api('/ai'))); } catch (err) { $('psAiToday').textContent = err.message; }
   }
-  $('psAiSave').addEventListener('click', () => {
+  $('psAiSave').addEventListener('click', async () => {
     const body = {
       ai_avatar_mode: $('psAiAvatarMode').value, ai_avatar_confidence: Number($('psAiAvatarConf').value) / 100,
       ai_text_mode: $('psAiTextMode').value, ai_text_confidence: Number($('psAiTextConf').value) / 100,
       ai_nsfw_advise: $('psAiNsfw').value === '1', ai_daily_cap: Number($('psAiCap').value),
     };
     if ((body.ai_avatar_mode === 'act' || body.ai_text_mode === 'act')
-        && !confirm('Act mode lets the AI confirm an automatic action (ban, kick, timeout or delete, whatever the protection is set to). Continue?')) return;
+        && !await CFDialog.ask('Let the AI confirm automatic actions?', 'Save act mode', { text: 'What the protection is set to then happens on its word: a ban, kick, timeout or deletion.', danger: true })) return;
     act(async () => { await req(api('/ai'), { method: 'POST', body: JSON.stringify(body) }); await loadAi(); }, 'AI settings saved.');
   });
 

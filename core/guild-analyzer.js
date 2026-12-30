@@ -20,13 +20,17 @@
  */
 import { createHash } from 'node:crypto';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { jobBoard } from './job-progress.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { channelList, channelName, isHiddenChannel } from './hidden-channels.js';
 
 /** Messages per REST page. Discord's maximum. */
 const PAGE = 100;
 /** Ceiling on distinct templates kept per bot. Hitting it blocks retirement rather than hiding. */
 const MAX_TEMPLATES_PER_BOT = 400;
+/** Length of the bot_id columns (migration 578). A webhook has no id of its own here: "wh:" and its name, 83 at most. */
+const BOT_ID_MAX = 100;
 /** A bot message is attributed to a human message at most this long before it. */
 const TRIGGER_WINDOW_MS = 30_000;
 /** How far back to look for that human message within the walk. */
@@ -148,10 +152,38 @@ export function triggerOf(content) {
 // ── Scan lifecycle ───────────────────────────────────────────────────────────
 
 /** In-process handles so a second click cannot start a second scan of the same guild. */
-const running = new Map(); // guildId -> { scanId, cancel: boolean }
+const running = new Map(); // guildId -> { scanId, cancel: boolean, capped: Set<botId> (told about the template cap) }
 
 export function isScanning(guildId) {
     return running.has(guildId);
+}
+
+/** The same across processes (core/job-progress.js): one scan per server at a time, and every process can tell that one is on. */
+const scans = jobBoard('server-scan');
+const claims = new Map(); // guildId -> the claim of a scan in this process
+
+/** Is a scan of this server running, in whichever process? */
+export async function scanRunning(guildId) {
+    return !!(await scans.status(guildId))?.running;
+}
+
+async function release(guildId) {
+    const job = claims.get(guildId);
+    claims.delete(guildId);
+    if (job) await scans.finish(guildId, job);
+}
+
+/** Do `begin` as the only scan of this server. The walk it starts gives the claim back when it ends. */
+async function claimed(guildId, begin) {
+    const job = await scans.start(guildId);
+    if (!job) throw new Error('a scan is already running for this server');
+    claims.set(guildId, job);
+    try {
+        return await begin();
+    } catch (err) {
+        await release(guildId);
+        throw err;
+    }
 }
 
 /** Channels we can actually read history from. Anything else is reported, never silently skipped. */
@@ -170,7 +202,7 @@ export function scannableChannels(guild) {
         if (perms?.has(PermissionFlagsBits.ViewChannel) && perms.has(PermissionFlagsBits.ReadMessageHistory)) {
             usable.push(ch);
         } else {
-            skipped.push({ id: ch.id, name: ch.name, why: 'cannot read history' });
+            skipped.push({ id: ch.id, name: channelName(ch), hidden: isHiddenChannel(ch), why: 'cannot read history' });
         }
     }
     return { usable, skipped };
@@ -180,14 +212,15 @@ export function scannableChannels(guild) {
  * Begin a scan. Returns as soon as the row exists; the walk continues in the background so the
  * dashboard can poll `getScan()` for progress. A crash mid-walk leaves the scan resumable.
  */
-export async function startScan(guild, { depth = 'deep', startedBy = null } = {}) {
+export const startScan = (guild, options) => claimed(guild.id, () => beginScan(guild, options));
+
+async function beginScan(guild, { depth = 'deep', startedBy = null } = {}) {
     if (!DEPTHS[depth]) throw new Error(`unknown depth "${depth}"`);
     if (running.has(guild.id)) throw new Error('a scan is already running for this server');
 
     const { usable, skipped } = scannableChannels(guild);
     if (skipped.length) {
-        logger.warn(`[Analyzer] ${guild.id}: ${skipped.length} channel(s) unreadable, excluded from scan: ` +
-            skipped.map(s => `#${s.name}`).join(', '));
+        logger.warn(`[Analyzer] ${guild.id}: ${skipped.length} channel(s) unreadable, excluded from scan: ${channelList(skipped)}`);
     }
 
     const [res] = await pool.execute(
@@ -202,7 +235,7 @@ export async function startScan(guild, { depth = 'deep', startedBy = null } = {}
             [scanId, ch.id, ch.name?.slice(0, 120) ?? null]);
     }
 
-    running.set(guild.id, { scanId, cancel: false });
+    running.set(guild.id, { scanId, cancel: false, capped: new Set() });
     // Deliberately not awaited: the HTTP request that started this must return immediately.
     walk(guild, scanId).catch(err => logger.error(`[Analyzer] scan ${scanId} crashed: ${err.stack}`));
 
@@ -210,23 +243,24 @@ export async function startScan(guild, { depth = 'deep', startedBy = null } = {}
 }
 
 /** Resume a scan that a restart interrupted. Picks each channel up at its stored cursor. */
-export async function resumeScan(guild, scanId) {
+export const resumeScan = (guild, scanId) => claimed(guild.id, () => beginResume(guild, scanId));
+
+async function beginResume(guild, scanId) {
     if (running.has(guild.id)) throw new Error('a scan is already running for this server');
     const scan = await getScan(scanId);
     if (!scan || scan.guild_id !== guild.id) throw new Error('no such scan for this server');
     if (scan.status === 'complete') throw new Error('that scan already finished');
 
     await pool.execute("UPDATE guild_scans SET status = 'running', error = NULL WHERE id = ?", [scanId]);
-    running.set(guild.id, { scanId, cancel: false });
+    running.set(guild.id, { scanId, cancel: false, capped: new Set() });
     walk(guild, scanId).catch(err => logger.error(`[Analyzer] resume ${scanId} crashed: ${err.stack}`));
     return { scanId };
 }
 
-export function cancelScan(guildId) {
-    const h = running.get(guildId);
-    if (!h) return false;
-    h.cancel = true;
-    return true;
+/** The scan may be in another process: it finds its row cancelled after the page it is on, and stops. */
+export async function cancelScan(guildId) {
+    const [res] = await pool.execute("UPDATE guild_scans SET status = 'cancelled', finished_at = NOW() WHERE guild_id = ? AND status = 'running'", [guildId]);
+    return res.affectedRows > 0;
 }
 
 // ── The walk ─────────────────────────────────────────────────────────────────
@@ -281,6 +315,7 @@ async function walk(guild, scanId) {
         throw err;
     } finally {
         running.delete(guild.id);
+        await release(guild.id);
     }
 }
 
@@ -315,7 +350,7 @@ async function walkChannel(scanId, guild, channel, row, limits, since, handle) {
             if (!msg.author?.bot && !msg.webhookId) continue;
 
             const isWebhook = !!msg.webhookId && !msg.interaction;
-            const id = isWebhook ? `wh:${msg.author.username}` : msg.author.id;
+            const id = isWebhook ? `wh:${msg.author.username}`.slice(0, BOT_ID_MAX) : msg.author.id;
 
             const agg = bots.get(id) ?? {
                 id, name: msg.author.username?.slice(0, 120) ?? id,
@@ -371,15 +406,16 @@ async function walkChannel(scanId, guild, channel, row, limits, since, handle) {
         await pool.execute(
             'UPDATE guild_scan_channels SET messages_scanned = ?, oldest_id = ? WHERE scan_id = ? AND channel_id = ?',
             [scanned, before, scanId, channel.id]);
-        await pool.execute(
-            'UPDATE guild_scans SET messages_scanned = messages_scanned + ?, heartbeat_at = NOW() WHERE id = ?',
+        const [still] = await pool.execute(
+            "UPDATE guild_scans SET messages_scanned = messages_scanned + ?, heartbeat_at = NOW() WHERE id = ? AND status = 'running'",
             [msgs.length, scanId]);
+        if (!still.affectedRows) handle.cancel = true;   // cancelScan, in this process or another
 
         if (page.size < PAGE) break;                     // reached the first message
         if (limits.maxPerChannel && scanned >= limits.maxPerChannel) break;
     }
 
-    await flush(scanId, bots, templates);
+    await flush(scanId, bots, templates, handle);
     if (!handle?.cancel) {
         await pool.execute('UPDATE guild_scan_channels SET complete = 1, messages_scanned = ? WHERE scan_id = ? AND channel_id = ?',
             [scanned, scanId, channel.id]);
@@ -387,7 +423,7 @@ async function walkChannel(scanId, guild, channel, row, limits, since, handle) {
 }
 
 /** Merge one channel's aggregates into the scan. Counts add; channel lists union. */
-async function flush(scanId, bots, templates) {
+async function flush(scanId, bots, templates, handle) {
     for (const b of bots.values()) {
         await pool.execute(
             `INSERT INTO guild_scan_bots (scan_id, bot_id, name, kind, messages, first_seen, last_seen, channels)
@@ -414,7 +450,9 @@ async function flush(scanId, bots, templates) {
                  VALUES (?, ?, 'TRUNCATED000000', ?, 1)
                  ON DUPLICATE KEY UPDATE occurrences = occurrences + 1`,
                 [scanId, t.botId, `⚠ more than ${MAX_TEMPLATES_PER_BOT} distinct templates — not all recorded`]);
-            logger.warn(`[Analyzer] scan ${scanId}: template cap hit for bot ${t.botId}`);
+            // Once per bot and scan: a talkative bot is over the cap with every shape after the 400th.
+            if (!handle?.capped.has(t.botId)) logger.warn(`[Analyzer] scan ${scanId}: template cap hit for bot ${t.botId}`);
+            handle?.capped.add(t.botId);
             continue;
         }
         await pool.execute(
@@ -455,6 +493,13 @@ export async function getLatestScan(guildId) {
     const [[row]] = await pool.execute(
         'SELECT * FROM guild_scans WHERE guild_id = ? ORDER BY id DESC LIMIT 1', [guildId]);
     return row ?? null;
+}
+
+/** Channels a scan could not save, for the page: [{ id, name }]. A channel deleted during the scan is not one. */
+export async function getFailedChannels(scanId) {
+    const [rows] = await pool.execute(
+        "SELECT channel_id AS id, channel_name AS name FROM guild_scan_channels WHERE scan_id = ? AND error IS NOT NULL AND error <> 'channel gone'", [scanId]);
+    return rows;
 }
 
 export async function getBots(scanId) {

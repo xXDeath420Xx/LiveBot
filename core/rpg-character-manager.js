@@ -1,4 +1,4 @@
-import pool from '../utils/db.js';
+import pool, { transaction } from '../utils/db.js';
 import logger from '../utils/logger.js';
 import RPGSpellManager, { normalizeClassName } from './rpg-spell-manager.js';
 import RPGClassResourceManager from './rpg-class-resource-manager.js';
@@ -9,6 +9,54 @@ import * as StatGen from './rpg-stat-gen.js';
 /** Table key for a background name: lower case, with spaces, underscores and hyphens as single spaces. */
 export function backgroundKey(name) {
     return String(name ?? '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+}
+
+/**
+ * Gold, experience and items for a character, written together with what they are for: all of it or nothing.
+ *
+ *   await payOut(characterId, async (db) => {
+ *       ...close what is paid on the connection db (a fight, a quest, a run) or take what is sold; throw when it is not there any more
+ *       return { gold, exp, items: [[itemId, quantity]] };
+ *   })   -> what it returned, and leveledUp, newLevel, healthIncrease, manaIncrease, newExp, expNeeded
+ *
+ * When the database gives up in the middle, the next try finds everything as it was: nothing is closed without being paid or paid twice.
+ * The character's row is locked first, so what arrives in the same moment is added up instead of overwritten.
+ */
+export async function payOut(characterId, close) {
+    const paid = await transaction(async (db) => {
+        const [[c]] = await db.execute('SELECT level, experience, constitution, intelligence FROM dnd_characters WHERE character_id = ? FOR UPDATE', [characterId]);
+        if (!c) throw new Error('Character not found');
+        const what = await close(db);
+        const exp = (Number(c.experience) || 0) + (what.exp || 0);
+        const expNeeded = c.level * 100;   // Simple formula: level * 100 EXP per level
+        const leveledUp = what.exp > 0 && exp >= expNeeded;
+        await db.execute('UPDATE dnd_characters SET gold = gold + ?, experience = ? WHERE character_id = ?', [what.gold || 0, leveledUp ? exp - expNeeded : exp, characterId]);
+        for (const [itemId, quantity] of what.items || []) {
+            const [had] = await db.execute('UPDATE dnd_inventory SET quantity = quantity + ? WHERE character_id = ? AND item_id = ?', [quantity, characterId, itemId]);
+            if (!had.affectedRows) await db.execute('INSERT INTO dnd_inventory (character_id, item_id, quantity, equipped) VALUES (?, ?, ?, FALSE)', [characterId, itemId, quantity]);
+        }
+        if (!leveledUp) return { ...what, leveledUp, newExp: exp, expNeeded };
+
+        const up = { newLevel: c.level + 1, healthIncrease: 10 + Math.floor(c.constitution / 3), manaIncrease: 5 + Math.floor(c.intelligence / 3) };
+        // MariaDB evaluates SET left-to-right with already-updated values, so health/mana read the NEW max here (full heal on level-up).
+        await db.execute(
+            `UPDATE dnd_characters
+             SET level = ?, max_health = max_health + ?, max_mana = max_mana + ?,
+                 health = max_health, mana = max_mana
+             WHERE character_id = ?`,
+            [up.newLevel, up.healthIncrease, up.manaIncrease, characterId]
+        );
+        return { ...what, leveledUp, ...up };
+    });
+
+    if (paid.leveledUp) {
+        logger.info(`[RPGCharacterManager] Character ${characterId} leveled up to level ${paid.newLevel}`);
+        await syncCharacterProgression(characterId);   // new level: new spell slots and resource pools
+    }
+    // Lifetime gold, wealth, distinct items, level (fire-and-forget)
+    if (paid.gold > 0) RPGLeaderboardManager.trackStat(characterId, 'gold_earned', paid.gold);
+    RPGLeaderboardManager.trackAchievements(characterId);
+    return paid;
 }
 
 /**
@@ -907,23 +955,18 @@ class RPGCharacterManager {
     }
 
     /**
-     * Get a user's active character (most recently created), optionally scoped to a guild.
-     * The schema has no is_active flag, so "active" = the latest character for the user.
+     * Get a user's active character in a guild (most recently created). A member can have one in every guild.
+     * The schema has no is_active flag, so "active" = the latest character for the user there.
      * @param {string} userId - Discord user ID
-     * @param {string} [guildId] - Optional guild scope
+     * @param {string} guildId - Guild ID
      * @returns {object|null} Character row or null
      */
-    async getActiveCharacter(userId, guildId = null) {
+    async getActiveCharacter(userId, guildId) {
         try {
-            const params = [userId];
-            let sql = 'SELECT * FROM dnd_characters WHERE user_id = ?';
-            if (guildId) {
-                sql += ' AND guild_id = ?';
-                params.push(guildId);
-            }
-            sql += ' ORDER BY created_at DESC, character_id DESC LIMIT 1';
-
-            const [rows] = await pool.execute(sql, params);
+            const [rows] = await pool.execute(
+                'SELECT * FROM dnd_characters WHERE user_id = ? AND guild_id = ? ORDER BY created_at DESC, character_id DESC LIMIT 1',
+                [userId, guildId]
+            );
             return rows[0] || null;
         } catch (error) {
             logger.error(`[RPGCharacterManager] Error getting active character: ${error.message}`);
@@ -1067,89 +1110,9 @@ class RPGCharacterManager {
         }
     }
 
-    /**
-     * Level up character
-     */
-    async levelUp(characterId) {
-        try {
-            const [chars] = await pool.execute(
-                'SELECT * FROM dnd_characters WHERE character_id = ?',
-                [characterId]
-            );
-            const character = chars[0];
-
-            if (!character) return false;
-
-            const newLevel = character.level + 1;
-            const healthIncrease = 10 + Math.floor(character.constitution / 3);
-            const manaIncrease = 5 + Math.floor(character.intelligence / 3);
-
-            // MariaDB evaluates SET left-to-right with already-updated values, so
-            // health/mana read the NEW max here (full heal on level-up). The previous
-            // `health = max_health + ?` added the increase twice, overshooting max.
-            await pool.execute(
-                `UPDATE dnd_characters
-                 SET level = ?, max_health = max_health + ?, max_mana = max_mana + ?,
-                     health = max_health, mana = max_mana
-                 WHERE character_id = ?`,
-                [newLevel, healthIncrease, manaIncrease, characterId]
-            );
-
-            logger.info(`[RPGCharacterManager] Character ${characterId} leveled up to level ${newLevel}`);
-
-            // New level -> new spell slots / resource pools; level achievements
-            await syncCharacterProgression(characterId);
-            RPGLeaderboardManager.trackAchievements(characterId);
-
-            return { newLevel, healthIncrease, manaIncrease };
-
-        } catch (error) {
-            logger.error(`[RPGCharacterManager] Error leveling up character: ${error.message}`);
-            return false;
-        }
-    }
-
-    /**
-     * Add experience to character
-     */
-    async addExperience(characterId, exp) {
-        try {
-            const [chars] = await pool.execute(
-                'SELECT level, experience FROM dnd_characters WHERE character_id = ?',
-                [characterId]
-            );
-            const character = chars[0];
-
-            if (!character) return false;
-
-            const newExp = character.experience + exp;
-            const expNeeded = character.level * 100; // Simple formula: level * 100 EXP per level
-
-            if (newExp >= expNeeded) {
-                // Level up!
-                await pool.execute(
-                    'UPDATE dnd_characters SET experience = ? - ? WHERE character_id = ?',
-                    [newExp, expNeeded, characterId]
-                );
-
-                const levelUpResult = await this.levelUp(characterId);
-                if (levelUpResult) {
-                    return { leveledUp: true, ...levelUpResult };
-                }
-                return false;
-            } else {
-                await pool.execute(
-                    'UPDATE dnd_characters SET experience = ? WHERE character_id = ?',
-                    [newExp, characterId]
-                );
-
-                return { leveledUp: false, newExp, expNeeded };
-            }
-
-        } catch (error) {
-            logger.error(`[RPGCharacterManager] Error adding experience: ${error.message}`);
-            return false;
-        }
+    /** Add experience: { leveledUp: false, newExp, expNeeded }, or leveledUp: true with the new level. Throws when it could not be written. */
+    addExperience(characterId, exp) {
+        return payOut(characterId, async () => ({ exp }));
     }
 
     /**
@@ -1186,44 +1149,17 @@ class RPGCharacterManager {
     }
 
     /**
-     * Add gold to character
+     * Remove gold from character. `db`: the connection of a payOut() it belongs to.
      */
-    async addGold(characterId, amount) {
+    async removeGold(characterId, amount, db = pool) {
         try {
-            await pool.execute(
-                'UPDATE dnd_characters SET gold = gold + ? WHERE character_id = ?',
-                [amount, characterId]
+            const [paid] = await db.execute(
+                'UPDATE dnd_characters SET gold = gold - ? WHERE character_id = ? AND gold >= ?',
+                [amount, characterId, amount]
             );
-            // Wealth achievements + lifetime gold earned (fire-and-forget)
-            if (amount > 0) {
-                RPGLeaderboardManager.trackAchievements(characterId);
-                RPGLeaderboardManager.trackStat(characterId, 'gold_earned', amount);
-            }
-            return true;
-        } catch (error) {
-            logger.error(`[RPGCharacterManager] Error adding gold: ${error.message}`);
-            return false;
-        }
-    }
-
-    /**
-     * Remove gold from character
-     */
-    async removeGold(characterId, amount) {
-        try {
-            const [chars] = await pool.execute(
-                'SELECT gold FROM dnd_characters WHERE character_id = ?',
-                [characterId]
-            );
-
-            if (!chars[0] || chars[0].gold < amount) {
+            if (!paid.affectedRows) {
                 throw new Error('Not enough gold');
             }
-
-            await pool.execute(
-                'UPDATE dnd_characters SET gold = gold - ? WHERE character_id = ?',
-                [amount, characterId]
-            );
             return true;
         } catch (error) {
             logger.error(`[RPGCharacterManager] Error removing gold: ${error.message}`);
@@ -1232,66 +1168,19 @@ class RPGCharacterManager {
     }
 
     /**
-     * Add item to inventory
+     * Remove item from inventory. `db`: the connection of a payOut() it belongs to.
      */
-    async addItem(characterId, itemId, quantity = 1) {
+    async removeItem(characterId, itemId, quantity = 1, db = pool) {
         try {
-            // Check if item already in inventory
-            const [existing] = await pool.execute(
-                'SELECT * FROM dnd_inventory WHERE character_id = ? AND item_id = ?',
-                [characterId, itemId]
+            // Taken only while there are enough: whoever sells or uses the last one twice in the same moment gets it once.
+            const [taken] = await db.execute(
+                'UPDATE dnd_inventory SET quantity = quantity - ? WHERE character_id = ? AND item_id = ? AND quantity >= ?',
+                [quantity, characterId, itemId, quantity]
             );
-
-            if (existing.length > 0) {
-                await pool.execute(
-                    'UPDATE dnd_inventory SET quantity = quantity + ? WHERE character_id = ? AND item_id = ?',
-                    [quantity, characterId, itemId]
-                );
-            } else {
-                await pool.execute(
-                    'INSERT INTO dnd_inventory (character_id, item_id, quantity, equipped) VALUES (?, ?, ?, FALSE)',
-                    [characterId, itemId, quantity]
-                );
-            }
-
-            logger.info(`[RPGCharacterManager] Added ${quantity}x item ${itemId} to character ${characterId}`);
-            // Hoarder (distinct items owned)
-            RPGLeaderboardManager.trackAchievements(characterId);
-            return true;
-
-        } catch (error) {
-            logger.error(`[RPGCharacterManager] Error adding item: ${error.message}`);
-            return false;
-        }
-    }
-
-    /**
-     * Remove item from inventory
-     */
-    async removeItem(characterId, itemId, quantity = 1) {
-        try {
-            const [existing] = await pool.execute(
-                'SELECT quantity FROM dnd_inventory WHERE character_id = ? AND item_id = ?',
-                [characterId, itemId]
-            );
-
-            if (existing.length === 0 || existing[0].quantity < quantity) {
+            if (!taken.affectedRows) {
                 throw new Error('Not enough items in inventory');
             }
-
-            const newQuantity = existing[0].quantity - quantity;
-
-            if (newQuantity <= 0) {
-                await pool.execute(
-                    'DELETE FROM dnd_inventory WHERE character_id = ? AND item_id = ?',
-                    [characterId, itemId]
-                );
-            } else {
-                await pool.execute(
-                    'UPDATE dnd_inventory SET quantity = ? WHERE character_id = ? AND item_id = ?',
-                    [newQuantity, characterId, itemId]
-                );
-            }
+            await db.execute('DELETE FROM dnd_inventory WHERE character_id = ? AND item_id = ? AND quantity <= 0', [characterId, itemId]);
 
             logger.info(`[RPGCharacterManager] Removed ${quantity}x item ${itemId} from character ${characterId}`);
             return true;

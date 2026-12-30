@@ -12,7 +12,7 @@ import { OVERLAY_TYPES, defaultConfig, validateConfig } from '../core/stream-bot
 import * as actionsMod from '../core/stream-bot/actions.js';
 
 /*
- * Game watcher (2026-12-13, Member72's R.E.P.O. cart-hit counter): the overlay type's settings, the pictures kept on disk (the last
+ * Game watcher (2026-12-13, Maple's R.E.P.O. cart-hit counter): the overlay type's settings, the pictures kept on disk (the last
  * 30 s, one ordinary-play picture a minute, examples saved by a step), the "save the last seconds as examples" step, and the
  * wiring (the frame route, the OBS WebSocket CSP exception, CSRF, the pages). A temporary folder and a fake clock: nothing touches
  * real media, OBS or Discord.

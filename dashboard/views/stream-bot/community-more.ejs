@@ -1,11 +1,12 @@
 <%#
   GET /stream/bot/community/more (dashboard/routes/stream-bot-extras.js). Locals: ready, currenciesReady, settings (extrasWithDefaults),
   limits, currency (the points' name), status { auction, bingo }, commands [{ name, command, id, enabled }].
-  Save, Add the chat commands and Close the auction run in /js/stream-bot-extras.js (createElement and textContent only).
+  Save, Add the chat commands and everything under Running now run in /js/stream-bot-extras.js (createElement and textContent only).
 %>
 <%- include('_head', { pageTitle: 'More games', active: 'community', sbPage: 'community-more' }) %>
 <link rel="stylesheet" href="/css/stream-bot-community.css">
 <%
+  const _js = (v) => JSON.stringify(v ?? null).replace(/</g, '\\u003c');
   const _on = (v) => v ? ' checked' : '';
   const _cur = currency;
   const _num = (id, value, lo, hi, step) => `<input type="number" id="${id}" min="${lo}" max="${hi}" step="${step || 1}" inputmode="numeric" value="${value}">`;
@@ -100,16 +101,30 @@
 </form>
 
 <section class="cf-section" aria-labelledby="sbx-live-title">
-    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-live-title">Running now</h2></div></header>
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-live-title">Running now</h2>
+        <p class="cf-section-desc">What you open or close here is said in your Twitch and Kick chat, as if a moderator had typed the command.</p></div></header>
     <div class="cf-rows">
-        <div class="cf-row cf-row--stack">
-            <div class="cf-row-text"><p class="cf-row-label">Auction</p><p class="cf-row-desc" id="sbx-auction-state"><% if (status.auction) { %><%= status.auction.item %>: <%= status.auction.bids %> bid<%= status.auction.bids === 1 ? '' : 's' %><%= status.auction.high ? `, ${status.auction.high.name} leads with ${status.auction.high.amount}` : '' %>.<% } else { %>No auction is open.<% } %></p></div>
-            <div class="cf-row-control sbc-actions"><button type="button" class="btn btn-secondary btn-sm" id="sbx-auction-close"<%= status.auction ? '' : ' hidden' %>>Close it now</button></div>
+        <div class="cf-row cf-row--stack" data-live-row="auction">
+            <div class="cf-row-text"><label class="cf-row-label" for="sbx-auction-item">Auction</label><p class="cf-row-desc" id="sbx-auction-state">No auction is open.</p></div>
+            <form class="cf-row-control cf-input-group" id="sbx-auction-open" novalidate>
+                <input type="text" id="sbx-auction-item" maxlength="100" autocomplete="off" placeholder="Pick the next game">
+                <span class="cf-input-unit"><input type="number" id="sbx-auction-time" min="<%= limits.auctionSec[0] %>" max="<%= limits.auctionSec[1] %>" step="1" inputmode="numeric" value="<%= settings.auction.durationSec %>" aria-label="For how many seconds"><span class="cf-unit">seconds</span></span>
+                <button type="submit" class="btn btn-primary btn-sm">Open</button>
+            </form>
+            <div class="cf-row-control cf-input-group" id="sbx-auction-running" hidden><button type="button" class="btn btn-secondary btn-sm" id="sbx-auction-close">Close it now</button></div>
         </div>
-        <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Emote bingo</p><p class="cf-row-desc"><%= status.bingo ? `Running: one of ${status.bingo.choices.join(' ')}.` : 'Not running.' %></p></div></div>
+        <div class="cf-row cf-row--stack" data-live-row="bingo">
+            <div class="cf-row-text"><label class="cf-row-label" for="sbx-bingo-open-prize">Emote bingo</label><p class="cf-row-desc" id="sbx-bingo-state">Not running.</p></div>
+            <form class="cf-row-control cf-input-group" id="sbx-bingo-start" novalidate>
+                <span class="cf-input-unit"><input type="number" id="sbx-bingo-open-prize" min="0" max="<%= limits.prize[1] %>" step="1" inputmode="numeric" value="<%= settings.bingo.prize %>"><span class="cf-unit"><%= _cur %></span></span>
+                <button type="submit" class="btn btn-primary btn-sm">Start</button>
+            </form>
+            <div class="cf-row-control cf-input-group" id="sbx-bingo-running" hidden><button type="button" class="btn btn-secondary btn-sm" id="sbx-bingo-stop">Stop it</button></div>
+        </div>
         <p class="cf-status-line" id="sbx-live-status" role="status" aria-live="polite"></p>
     </div>
 </section>
+<script type="application/json" id="sbx-live-data"><%- _js(status) %></script>
 
 <%- include('_community-commands', { commands, group: 'more', title: 'Chat commands', desc: 'Each command is an automation you can switch on, rename or give a different cooldown on Automations. They are added switched off, for Twitch and Kick. Save your currencies first, then add their commands.' }) %>
 

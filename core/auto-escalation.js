@@ -224,9 +224,9 @@ async function takeCap(d, guildId, cap) {
     return true;
 }
 
-export function usedToday(guildId) {
-    const m = daily.get(guildId);
-    return m && m.day === dayKey(Date.now()) ? m.n : 0;
+/** For the dashboard, which runs apart from the bots: counted from the stored catches, because the running count is in the bot's memory. */
+export async function usedToday(guildId) {
+    try { return await D().countToday(guildId, D().now()); } catch { return 0; }
 }
 
 // ── entry points ─────────────────────────────────────────────────────────────
@@ -701,17 +701,19 @@ async function actWave(d, guild, plan, cfg, live, target = null) {
 /**
  * Undo a whole raid wave (the summary card's button): every member's automatic action is reversed through
  * undoAutoAction (unban / lift timeout, labels 'fine', the network signal taken back), and the channels are put back.
+ * @param {{ mayUnban?: boolean }} who  whether that person has Ban Members: without it a wave with a ban in it stays as it is
  */
-export async function undoWave(guild, waveId, actorId) {
+export async function undoWave(guild, waveId, actorId, { mayUnban = false } = {}) {
     const [[row]] = await pool.execute('SELECT id, members, undone_by FROM raid_waves WHERE id = ? AND guild_id = ?', [waveId, guild.id]);
     if (!row) return { ok: false, error: 'No such raid wave in this server.' };
     if (row.undone_by) return { ok: false, error: 'That wave was already undone.' };
     let members = [];
     try { members = JSON.parse(row.members || '[]'); } catch { members = []; }
+    if (!mayUnban && members.some((m) => m.outcome === 'banned')) return { ok: false, error: `Somebody in this wave was banned. ${NEEDS_BAN}` };
     const results = [];
     for (const m of members) {
         if (!m.detection) { results.push({ user: m.user, ok: false, done: 'no record' }); continue; }
-        const out = await undoAutoAction(guild, Number(m.detection), actorId).catch(err => ({ ok: false, error: err.message }));
+        const out = await undoAutoAction(guild, Number(m.detection), actorId, { mayUnban }).catch(err => ({ ok: false, error: err.message }));
         results.push({ user: m.user, ok: !!out.ok, done: out.ok ? out.done : out.error, network: out.network || null });
     }
     const guard = await releaseGuard(guild, waveId, 'undo').catch(() => ({ released: false }));
@@ -724,13 +726,16 @@ export async function undoWave(guild, waveId, actorId) {
 
 // ── Undo (the card's button, interactions/buttons/message_threats.js) ───────
 
+const NEEDS_BAN = 'Lifting a ban needs the Ban Members permission.';
+
 /**
  * Reverse an automatic action: unban / lift the timeout, label every detection behind it 'fine' (the signals and the
  * signatures it taught count for less), take back the ban's signal to the global ban network (and switch off an
  * automatic network entry it was needed for), mark the card. A kick cannot be reversed by the bot; it is still marked.
+ * @param {{ mayUnban?: boolean }} who  whether that person has Ban Members, as in Discord; without it a ban stays
  * @returns {Promise<{ ok:boolean, userId?:string, done?:string, network?:string, error?:string }>}
  */
-export async function undoAutoAction(guild, detectionId, actorId) {
+export async function undoAutoAction(guild, detectionId, actorId, { mayUnban = false } = {}) {
     const [[row]] = await pool.execute('SELECT id, user_id, action_taken, evidence, created_at FROM phishing_detections WHERE id = ? AND guild_id = ?', [detectionId, guild.id]);
     if (!row) return { ok: false, error: 'No such detection in this server.' };
     let ev = {};
@@ -738,6 +743,7 @@ export async function undoAutoAction(guild, detectionId, actorId) {
     const auto = ev.auto_escalation;
     if (!auto) return { ok: false, error: 'That card was not an automatic action.' };
     if (auto.undone_by) return { ok: false, error: 'That was already undone.' };
+    if (row.action_taken === 'banned' && !mayUnban) return { ok: false, error: NEEDS_BAN };
     const reason = `Undo of automatic action #${row.id} by ${actorId}`.slice(0, 500);
     let done = 'marked as a mistake';
     try {

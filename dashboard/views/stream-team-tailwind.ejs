@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Stream team signup · CertiFried', description: 'Apply to join the Against_The_Tide Twitch stream team. Your application opens a private Discord ticket that the server owner reviews.', path: '/stream-team', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Stream team signup', description: 'Apply to join the Against_The_Tide Twitch stream team. Your application opens a private Discord ticket that the server owner reviews.', path: '/stream-team', noindex: true }) %>
     <script src="/js/csrf.js"></script>
     <% if (locals.turnstileSiteKey) { %><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><% } %>
     <style>
@@ -115,7 +115,7 @@
                 // pickers have no meaning outside Discord, so they degrade to a text box here.
                 let inputEl;
                 const choices = Array.isArray(q.question_options) ? q.question_options : [];
-                if (choices.length && (q.question_type === 'select' || q.question_type === 'multiselect')) {
+                if (choices.length && ['select', 'radio', 'multiselect'].includes(q.question_type)) {
                     inputEl = document.createElement('select');
                     if (q.question_type === 'multiselect') {
                         inputEl.multiple = true;
@@ -129,6 +129,7 @@
                 } else {
                     inputEl = document.createElement('input');
                     inputEl.type = q.question_type === 'number' ? 'number' : 'text';
+                    if (q.question_type === 'file') inputEl.placeholder = 'Paste a link to your picture or file';
                 }
                 inputEl.className = inputEl.tagName === 'SELECT' ? 'form-select' : inputEl.tagName === 'TEXTAREA' ? 'form-textarea' : 'form-input';
                 inputEl.id = 'q-' + q.question_id;

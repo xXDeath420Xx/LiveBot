@@ -34,6 +34,8 @@
     display: flex; align-items: center; gap: var(--cf-6);
     max-width: 1200px; height: var(--cf-header-h); margin: 0 auto; padding: 0 var(--cf-5);
 }
+.cfs-header-inner.is-wide { max-width: none; }   /* a server's pages: the menu down the left side is at the window's edge */
+.cfs-header-inner.is-channel { max-width: 82rem; padding: 0 var(--cf-6); }   /* as wide as .sw-page below it */
 .cfs-brand {
     display: inline-flex; align-items: center; gap: var(--cf-2); flex: none;
     font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--cf-text); text-decoration: none;
@@ -47,6 +49,106 @@
     transition: color var(--cf-fast) var(--cf-ease), background-color var(--cf-fast) var(--cf-ease);
 }
 .cfs-nav a:hover, .cfs-nav a[aria-current="page"] { color: var(--cf-text); background: var(--cf-surface-2); }
+/* The place switcher (partials/site-header-places.ejs, /js/places.js) */
+.cfs-place { position: relative; min-width: 0; }
+.cfs-place > summary { display: flex; align-items: center; gap: var(--cf-2); max-width: 17rem; min-height: 40px; padding: 4px 10px 4px 6px; border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius); cursor: pointer; list-style: none; color: var(--cf-text); }
+.cfs-place > summary::-webkit-details-marker { display: none; }
+.cfs-place > summary:hover, .cfs-place[open] > summary { background: var(--cf-surface-2); }
+.cfs-place > summary:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+.cfs-place > summary svg { flex: none; color: var(--cf-text-3); }
+.cfs-place-mark { flex: none; width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--cf-surface-3); color: var(--cf-text); font-size: var(--cf-text-xs); font-weight: 600; object-fit: cover; }
+.cfs-place-mark svg { color: var(--cf-text-2); }
+.cfs-place-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cf-text-sm); font-weight: 600; line-height: 1.25; }
+.cfs-place-sub { display: block; font-size: 0.6875rem; font-weight: 400; color: var(--cf-text-3); }   /* no <small>: css/dropdown-fix.css fades every one */
+.cfs-place-menu { position: absolute; z-index: 60; top: calc(100% + 6px); left: 0; width: min(20rem, calc(100vw - 2 * var(--cf-4))); max-height: min(34rem, calc(100vh - 6rem)); overflow-y: auto; padding: var(--cf-2); border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius-lg); background: var(--cf-surface); box-shadow: var(--cf-shadow-pop); }
+.cfs-place-menu a { display: flex; align-items: center; gap: var(--cf-2); min-height: 40px; padding: 6px 8px; border-radius: var(--cf-radius-sm); color: var(--cf-text); font-size: var(--cf-text-sm); text-decoration: none; overflow-wrap: anywhere; }
+.cfs-place-menu a[hidden] { display: none; }
+.cfs-place-menu a:hover, .cfs-place-menu a[aria-current] { background: var(--cf-surface-2); }
+.cfs-place-menu p { margin: var(--cf-2) 8px 4px; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+.cfs-place-menu input { width: 100%; min-height: 36px; margin: 0 0 4px; padding: 6px 10px; border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius-sm); background: var(--cf-inset); color: var(--cf-text); font-size: var(--cf-text-sm); }
+.cfs-place-wait { display: block; padding: 8px; font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+.cfs-place-more { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cfs-place-more a { color: var(--cf-text-2); }
+@media (min-width: 961px) { .cfs-place-more .cfs-narrow-only { display: none; } }   /* these stand in the header itself */
+@media (max-width: 40rem) {
+    .cfs-brand:has(+ .cfs-place) > span { display: none; }
+    .cfs-place { flex: 1 1 auto; }
+    .cfs-place > summary { max-width: none; min-height: 44px; }
+    .cfs-place > summary > svg { margin-left: auto; }
+    .cfs-place-menu { position: fixed; top: calc(var(--cf-header-h) + 4px); left: var(--cf-3); right: var(--cf-3); width: auto; max-height: calc(100vh - var(--cf-header-h) - 24px); }   /* as wide as the screen */
+    .cfs-place-menu a { min-height: 44px; }
+    .cfs-place-menu input { min-height: 44px; font-size: 16px; }   /* 16px: a phone does not zoom in on the field */
+    .is-places .cfs-header-inner { gap: var(--cf-2); padding: 0 var(--cf-3); }
+}
+
+/* The menu of a place (partials/place-menu-bar.ejs, place-menu-head.ejs): beside the page on wide screens; on phones and tablets
+   a sheet that opens from a bar at the bottom edge, where a thumb reaches both. js/places.js opens and closes it. */
+.cfs-menubar, .cfs-sheet-head { display: none; }
+.cfs-find { margin: 0 0 var(--cf-2); }
+.cfs-find input { width: 100%; min-height: 36px; padding: 6px 10px; border: 1px solid var(--cf-field-line, var(--cf-border-strong)); border-radius: var(--cf-radius); background: var(--cf-inset); color: var(--cf-text); font: inherit; font-size: var(--cf-text-sm); }
+.cfs-find-none { margin: var(--cf-2) 2px 0; font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+.cfs-find-none[hidden], .cfs-menu [hidden] { display: none; }
+@media (max-width: 1023.98px) {
+    body:has(.cfs-menubar) { --cfs-bar-h: calc(53px + env(safe-area-inset-bottom, 0px)); padding-bottom: var(--cfs-bar-h); }
+    .cfs-menubar { display: block; position: fixed; inset: auto 0 0 0; z-index: 1005; padding: 0 var(--cf-4) env(safe-area-inset-bottom, 0px); border-top: 1px solid var(--cf-border-strong); background: var(--cf-surface); }
+    .cfs-menubar-btn { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 0; border: 0; background: transparent; color: var(--cf-text); font: inherit; font-size: var(--cf-text-md); font-weight: 600; text-align: left; cursor: pointer; }
+    .cfs-menubar-btn:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: -4px; border-radius: var(--cf-radius); }
+    .cfs-menubar-btn svg { flex: none; }
+    .cfs-menubar-at { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cf-text-sm); font-weight: 400; color: var(--cf-text-3); }
+    .cfs-menubar-cross, .cfs-menubar-btn[aria-expanded="true"] .cfs-menubar-lines { display: none; }
+    .cfs-menubar-btn[aria-expanded="true"] .cfs-menubar-cross { display: inline; }
+    :root .cfs-sheet.cfs-sheet.cfs-sheet {
+        position: fixed; inset: auto 0 var(--cfs-bar-h) 0; z-index: 1002; width: auto; height: auto; max-height: min(calc(100vh - var(--cfs-bar-h) - 72px), 46rem);
+        margin: 0; padding: 0 var(--cf-4) var(--cf-4); overflow-y: auto; overscroll-behavior: contain;
+        border: 1px solid var(--cf-border-strong); border-width: 1px 0 0; border-radius: 16px 16px 0 0; background: var(--cf-surface);
+        transform: translateY(calc(100% + var(--cfs-bar-h))); visibility: hidden; transition: transform var(--cf-base) var(--cf-ease), visibility 0s linear var(--cf-base);
+    }
+    @supports (height: 100dvh) { :root .cfs-sheet.cfs-sheet.cfs-sheet { max-height: min(calc(100dvh - var(--cfs-bar-h) - 72px), 46rem); } }
+    :root .cfs-sheet.cfs-sheet.cfs-sheet.is-open { transform: none; visibility: visible; transition: transform var(--cf-base) var(--cf-ease); box-shadow: 0 -8px 32px rgb(0 0 0 / 0.35); }
+    .cfs-sheet-top { position: sticky; top: 0; z-index: 2; margin: 0 calc(-1 * var(--cf-4)); padding: var(--cf-3) var(--cf-4) 4px; background: var(--cf-surface); }
+    .cfs-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: var(--cf-3); margin: 0 0 var(--cf-2); font-size: var(--cf-text-md); color: var(--cf-text); }
+    .cfs-sheet-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .cfs-sheet-head .btn { flex: none; min-height: 40px; }
+    .cfs-find input { min-height: 44px; font-size: 16px; }
+    .cfs-sheet-shade { position: fixed; inset: 0; z-index: 1001; background: rgb(0 0 0 / 0.5); }
+    .cfs-sheet-shade[hidden] { display: none; }
+    .cfs-sheet-open, .cfs-sheet-open body { overflow: hidden; }
+    .cfs-sheet-open #main-content { position: relative; z-index: 1004; }   /* the sheet and its dark layer are in there, and cover the header */
+    /* What sits at the bottom edge stays above the bar: pages use bottom: calc(var(--cfs-bar-h, 0px) + ...) for that. */
+    body:has(.cfs-menubar) .global-toast { bottom: calc(var(--cfs-bar-h) + 16px) !important; }   /* its place is in a style attribute */
+}
+/* Beside a page "Find a page" stays at the top of the menu while the pages scroll below it. */
+@media (min-width: 1024px) {
+    .cfs-sheet-top { position: sticky; top: -2px; z-index: 2; padding-bottom: 6px; background: var(--cf-bg); }   /* `top` counts from inside the padding of the menu */
+    .cf-sidenav .cfs-sheet-top { top: calc(-1 * var(--cf-5)); margin-top: calc(-1 * var(--cf-5)); padding-top: var(--cf-5); background: inherit; }   /* the larger padding of the two styles */
+}
+/* Everything inside too: cf-ui.css gives every element a transition of 0.01 ms there, so the links of the menu would still be hidden for a
+   moment when it opens, and a hidden link cannot take the focus. */
+@media (prefers-reduced-motion: reduce) { :root .cfs-sheet.cfs-sheet.cfs-sheet, .cfs-sheet * { transition: none !important; } }
+
+/* The line about the menus (partials/layout-note.ejs), while the old layout can still be chosen. */
+.cfs-layout-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2) var(--cf-3); margin: 0 0 var(--cf-6); padding: var(--cf-3) var(--cf-3) var(--cf-3) var(--cf-4); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.cfs-layout-note[hidden] { display: none; }
+.cfs-layout-note p { flex: 1 1 15rem; margin: 0; }
+.cfs-note-close { display: grid; place-items: center; flex: none; width: 40px; height: 40px; padding: 0; border: 0; border-radius: var(--cf-radius); background: transparent; color: var(--cf-text-2); cursor: pointer; }
+.cfs-note-close:hover { background: var(--cf-surface-2); color: var(--cf-text); }
+.cfs-note-close:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: -2px; }
+.cfs-layout-note-said:empty { display: none; }
+.cfs-layout-note.is-bar { justify-content: center; margin: 0; padding: 2px var(--cf-3); border-width: 0 0 1px; border-radius: 0; }
+.cfs-layout-note.is-bar p { flex: 0 1 auto; }
+.cfs-note-short { display: none; }
+@media (max-width: 40rem) {
+    .cfs-layout-note { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+    .cfs-layout-note .btn { grid-row: 2; justify-self: start; }
+    .cfs-layout-note .cfs-note-close { grid-row: 1; grid-column: 2; }
+    .cfs-layout-note-said { grid-column: 1 / -1; }
+    .cfs-layout-note.is-bar { grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 var(--cf-2); }   /* one row on a phone too */
+    .cfs-layout-note.is-bar p { line-height: 1.3; }
+    .cfs-layout-note.is-bar .btn { grid-row: 1; grid-column: 2; min-height: 40px; }
+    .cfs-layout-note.is-bar .cfs-note-close { grid-column: 3; }
+    .is-bar .cfs-note-long { display: none; }
+    .is-bar .cfs-note-short { display: inline; }
+}
 .cfs-actions { display: flex; align-items: center; gap: var(--cf-2); flex: none; margin-left: auto; }
 .cfs-nav + .cfs-actions { margin-left: 0; }
 
@@ -65,11 +167,12 @@
     background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg);
     box-shadow: var(--cf-shadow-pop); display: flex; flex-direction: column;
 }
-.cfs-account-menu a {
+.cfs-account-menu a, .cfs-account-menu button {
     padding: 7px var(--cf-3); border-radius: var(--cf-radius-sm); font-size: var(--cf-text-sm);
     color: var(--cf-text-2); text-decoration: none;
 }
-.cfs-account-menu a:hover { background: var(--cf-surface-2); color: var(--cf-text); }
+.cfs-account-menu button { border: 0; background: transparent; font-family: inherit; text-align: left; cursor: pointer; }
+.cfs-account-menu a:hover, .cfs-account-menu button:hover { background: var(--cf-surface-2); color: var(--cf-text); }
 .cfs-account-menu hr { margin: var(--cf-1) 0; border: 0; border-top: 1px solid var(--cf-border); opacity: 1; }
 .cfs-account-menu .cfs-signout { color: var(--cf-danger); }
 .cfs-account-who {
@@ -224,7 +327,7 @@ a.cfs-tile:hover { border-color: var(--cf-border-strong); color: var(--cf-text);
 
 /* Empty / error states */
 .cfs-empty { padding: var(--cf-10) var(--cf-5); text-align: center; color: var(--cf-text-2); }
-.cfs-empty h2 { margin: 0 0 var(--cf-2); font-size: var(--cf-text-lg); font-weight: 600; color: var(--cf-text); }
+.cfs-empty :is(h1, h2) { margin: 0 0 var(--cf-2); font-size: var(--cf-text-lg); font-weight: 600; color: var(--cf-text); }
 .cfs-empty p { margin: 0 auto; max-width: 50ch; }
 
 /* ---------- Prose (docs and legal text) ---------- */
@@ -308,6 +411,10 @@ body.cf-site *, body.cf-site *::before, body.cf-site *::after { box-sizing: bord
 .cf-page-title { margin: 0; font-size: var(--cf-text-2xl); font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; color: var(--cf-text); overflow-wrap: anywhere; }
 .cf-page-sub { margin: 4px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-3); }
 .cf-page-sub a { color: var(--cf-text-2); }
+/* "Step by step: <guide>" (partials/channel-guides.ejs), in the head or right after it. */
+.cf-page-guides { margin: 4px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+.cf-page-guides a { color: var(--cf-accent-fg); }
+.cf-page-head + .cf-page-guides { margin: calc(4px - var(--cf-6)) 0 var(--cf-6); }
 .cf-page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2); margin-left: auto; }
 .cf-back { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 var(--cf-3); font-size: var(--cf-text-sm); color: var(--cf-text-3); text-decoration: none; }
 .cf-back:hover { color: var(--cf-text); }
@@ -368,7 +475,7 @@ body.cf-site *, body.cf-site *::before, body.cf-site *::after { box-sizing: bord
 }
 
 /* ---------------------------------------------------------------- toasts */
-.cf-toasts { position: fixed; right: var(--cf-4); bottom: var(--cf-4); z-index: 2000; display: grid; gap: var(--cf-2); width: min(24rem, calc(100vw - 2 * var(--cf-4))); }
+.cf-toasts { position: fixed; right: var(--cf-4); bottom: calc(var(--cfs-bar-h, 0px) + var(--cf-4)); z-index: 2000; display: grid; gap: var(--cf-2); width: min(24rem, calc(100vw - 2 * var(--cf-4))); }
 .cf-toast {
     --cf-tone: var(--cf-info);
     padding: var(--cf-3) var(--cf-4); border-radius: var(--cf-radius-lg); font-size: var(--cf-text-sm); line-height: 1.45; color: var(--cf-text);
@@ -405,7 +512,7 @@ body.cf-site *, body.cf-site *::before, body.cf-site *::after { box-sizing: bord
 @media (max-width: 960px) {
     .cfs-menu-btn { width: 40px; height: 40px; }
     .cfs-brand { min-height: 40px; }
-    .cfs-header .cfs-actions .btn, .cfs-account > summary, .cfs-account-menu a { min-height: 40px; }
+    .cfs-header .cfs-actions .btn, .cfs-account > summary, .cfs-account-menu a, .cfs-account-menu button { min-height: 40px; }
     .cfs-account-menu a { display: flex; align-items: center; }
     .cfs-toc a { display: flex; align-items: center; min-height: 40px; }
 }

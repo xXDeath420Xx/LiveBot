@@ -1,11 +1,12 @@
 /*
- * Studio Web Wave H (gap #60): the leaderboard and viewer card in the CertiFried Twitch extension panel. Loyalty points and watch
- * time only; no Bits anywhere. Off until the streamer switches it on.
+ * Studio Web Wave H (gap #60): the leaderboard and viewer card in the CertiFried Twitch extension panel (from its version 1.1.0 on).
+ * Loyalty points and watch time only; no Bits anywhere. Off until the streamer switches it on, here or in the extension's config view
+ * on Twitch (studio-web-ext-setup.js).
  *
  *   Page (signed in)
  *     GET /studio/web/ext-board                 "Extension panel: leaderboard": switch, periods, lists, list size, warnings on cards
  *   API (session; 401 JSON without one; CSRF on writes through the site's middleware and /js/csrf.js)
- *     GET /stream/bot/api/ext-board              the settings and a preview of the first list
+ *     GET /stream/bot/api/ext-board              the settings, a preview of the first list and which version of the extension is out
  *     PUT /stream/bot/api/ext-board              save them
  *   Twitch extension (no session: the extension JWT in Authorization is the credential, checked with the extension secret by the
  *   same verifier as the Wave F text to speech panel; CORS only for https://<client id>.ext-twitch.tv; CSRF-exempt: no cookie)
@@ -23,7 +24,10 @@ import rateLimit from 'express-rate-limit';
 import logger from '../../utils/logger.js';
 import realPool from '../../utils/db.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
-import { createExtVerifier, extOrigin } from '../../core/stream-bot/tts/ext.js';
+import { createExtVerifier } from '../../core/stream-bot/tts/ext.js';
+import { extPreflight, extToken, linkedProfile } from '../../core/stream-bot/ext-panel/request.js';
+import { extExample } from '../../core/stream-bot/ext-panel/example.js';
+import { extRelease, extPageUrl } from '../../core/stream-bot/ext-panel/release.js';
 import { BOARD_PERIODS, BOARD_KINDS, PERIOD_LABELS, KIND_LABELS, boardOf, cleanBoard, periodSince, createBoardReader } from '../../core/stream-bot/ext-board/index.js';
 import { DEFAULT_IGNORE } from '../../core/stream-bot/viewers/settings.js';
 
@@ -41,7 +45,7 @@ function needApi(req, res, next) {
     return res.status(401).json({ ok: false, error: 'signed_out', message: 'You are signed out. Sign in again and retry.' });
 }
 
-export function createExtBoardRouter({ getSb = getStreamBot, db = realPool, limits = {}, verifyExt = null, now = () => Date.now() } = {}) {
+export function createExtBoardRouter({ getSb = getStreamBot, db = realPool, limits = {}, verifyExt = null, example = extExample, release = extRelease, now = () => Date.now() } = {}) {
     const router = express.Router();
     const lim = { read: 60, save: 30, ext: 60, ...limits };
     const userKey = (req) => `u:${String(req.user?.id || 'anon')}`;
@@ -77,7 +81,7 @@ export function createExtBoardRouter({ getSb = getStreamBot, db = realPool, limi
     router.get('/studio/web/ext-board', needPage, (req, res) => {
         try {
             res.setHeader('Cache-Control', 'no-store');
-            res.render('studio-web-ext-board', { user: req.user, periods: BOARD_PERIODS.map((k) => [k, PERIOD_LABELS[k]]), kinds: BOARD_KINDS.map((k) => [k, KIND_LABELS[k]]) });
+            res.render('studio-web-ext-board', { user: req.user, extUrl: extPageUrl(), periods: BOARD_PERIODS.map((k) => [k, PERIOD_LABELS[k]]), kinds: BOARD_KINDS.map((k) => [k, KIND_LABELS[k]]) });
         } catch (err) {
             logger.error(`${LOG} page failed`, { error: err?.message });
             if (!res.headersSent) res.status(500).render('error-tailwind', { user: req.user, error: 'This Studio Web page could not be loaded. Try again in a minute.' });
@@ -103,7 +107,7 @@ export function createExtBoardRouter({ getSb = getStreamBot, db = realPool, limi
         let preview = [];
         try { preview = await readerOf(sb).leaders(profile.id, { kind: s.kinds[0], since: periodSince('all'), exclude: await excludeFor(sb, profile.id), limit: Math.min(5, s.size) }); } catch { preview = []; }
         return { ok: true, settings: s, twitchLinked: chans.some((c) => c.platform === 'twitch'), currency: await currencyOf(sb, profile.id), preview,
-            labels: { periods: PERIOD_LABELS, kinds: KIND_LABELS } };
+            labels: { periods: PERIOD_LABELS, kinds: KIND_LABELS }, release: await release.current() };
     }
     router.get('/stream/bot/api/ext-board', needApi, readLimiter, route(async (req, res, { sb, profile }) => res.json(await view(sb, profile))));
     router.put('/stream/bot/api/ext-board', needApi, saveLimiter, express.json({ limit: '4kb' }), route(async (req, res, { sb, profile }) => {
@@ -115,28 +119,15 @@ export function createExtBoardRouter({ getSb = getStreamBot, db = realPool, limi
     }));
 
     // ── the extension ──
-    function cors(req, res) {
-        const origin = req.headers.origin;
-        res.setHeader('Vary', 'Origin');
-        if (!extOrigin(origin)) return false;
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-        res.setHeader('Access-Control-Max-Age', '600');
-        return true;
-    }
-    router.options(EXT_PATHS, (req, res) => (cors(req, res) ? res.status(204).end() : res.status(403).end()));
+    router.options(EXT_PATHS, extPreflight('GET, OPTIONS'));
     async function extContext(req, res) {
-        cors(req, res);
-        res.setHeader('Cache-Control', 'no-store');
-        const t = ext(req.headers.authorization);
-        if (!t.ok) { res.status(t.error === 'unavailable' ? 503 : 401).json({ ok: false, error: t.error }); return null; }
+        const t = extToken(req, res, { verify: ext, methods: 'GET, OPTIONS' });
+        if (!t) return null;
         const sb = await getSb();
-        const [p] = await sb.store.profilesForChannel('twitch', String(t.channelId)).catch(() => []);
-        const profile = p ? await sb.store.getProfile(p.profileId).catch(() => null) : null;
-        if (!profile?.enabled) { res.status(404).json({ ok: false, error: 'not_set_up', message: 'This channel does not use the CertiFried leaderboard.' }); return null; }
-        const s = boardOf(profile);
-        return { sb, profile, s, t };
+        const profile = await linkedProfile(sb, t.channelId);
+        const room = profile ? null : example.get(t.channelId);   // example data for Twitch's reviewers
+        if (!profile && !room) { res.status(404).json({ ok: false, error: 'not_set_up', message: 'This channel does not use the CertiFried leaderboard.' }); return null; }
+        return { sb, profile, room, s: profile ? boardOf(profile) : { enabled: true }, t };
     }
     const extRoute = (fn) => async (req, res) => {
         try {
@@ -150,20 +141,22 @@ export function createExtBoardRouter({ getSb = getStreamBot, db = realPool, limi
         }
         return undefined;
     };
-    router.get('/stream/bot/api/ext/board/config', extLimiter, extRoute(async (req, res, { sb, profile, s, t }) => res.json({
+    router.get('/stream/bot/api/ext/board/config', extLimiter, extRoute(async (req, res, { sb, profile, room, s, t }) => res.json(room ? room.boardConfig(t) : {
         ok: true, enabled: true, periods: s.periods, kinds: s.kinds, size: s.size, needsIdentity: !t.userId, currency: await currencyOf(sb, profile.id),
         labels: { periods: Object.fromEntries(s.periods.map((k) => [k, PERIOD_LABELS[k]])), kinds: Object.fromEntries(s.kinds.map((k) => [k, KIND_LABELS[k]])) },
         note: 'Lists show viewers seen in the period, ranked by their totals on this channel.',
     })));
-    router.get('/stream/bot/api/ext/board/leaders', extLimiter, extRoute(async (req, res, { sb, profile, s }) => {
+    router.get('/stream/bot/api/ext/board/leaders', extLimiter, extRoute(async (req, res, { sb, profile, room, s }) => {
+        if (room) return res.json(room.leaders({ period: String(req.query.period), kind: String(req.query.kind) }));
         const period = s.periods.includes(String(req.query.period)) ? String(req.query.period) : s.periods[0];
         const kind = s.kinds.includes(String(req.query.kind)) ? String(req.query.kind) : s.kinds[0];
         const since = periodSince(period, { now: now(), startedAt: period === 'stream' ? await startedAt(sb, profile.id) : null });
         const list = await readerOf(sb).leaders(profile.id, { kind, since, exclude: await excludeFor(sb, profile.id), limit: s.size });
         return res.json({ ok: true, period, kind, list: list.map(({ place, name, platform, value }) => ({ place, name, platform, value })) });
     }));
-    router.get('/stream/bot/api/ext/board/me', extLimiter, extRoute(async (req, res, { sb, profile, s, t }) => {
+    router.get('/stream/bot/api/ext/board/me', extLimiter, extRoute(async (req, res, { sb, profile, room, s, t }) => {
         if (!t.userId) return res.status(403).json({ ok: false, error: 'needs_identity', message: 'Share your Twitch identity with the panel to see your card.' });
+        if (room) return res.json(await room.card(t));
         const c = await readerOf(sb).card(profile.id, t.userId, { exclude: await excludeFor(sb, profile.id), warnings: s.showWarnings });
         if (!c) return res.json({ ok: true, known: false, message: 'Say something in chat first, so the channel knows you.' });
         let tier = null;

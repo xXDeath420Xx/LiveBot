@@ -1,18 +1,14 @@
 /*
- * /admin forum — per-forum-channel rules.
+ * /utilities forum — per-forum-channel rules.
  *
- * Writes the rows that core/forum-manager.js applies on thread creation. Before this existed,
- * `forum_config` had no writer and no reader: the table was unreachable from anywhere.
+ * Writes the rows that core/forum-manager.js applies on thread creation, as the Forum channels page does (core/page-lists/forums.js).
  *
  * One row per forum channel, so different forums in the same server can have different rules.
  */
 
 import { EmbedBuilder, ChannelType } from 'discord.js';
-import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import { invalidate as invalidateForumCache } from '../../core/forum-manager.js';
-
-const ARCHIVE_LABELS = { 60: '1 hour', 1440: '1 day', 4320: '3 days', 10080: '1 week' };
+import { ARCHIVE_LABELS, forumRules, removeForumRules, saveForumRules } from '../../core/forum-manager.js';
 
 export async function handleForum(interaction, subcommand) {
     await interaction.deferReply({ ephemeral: true });
@@ -32,82 +28,21 @@ async function setup(interaction) {
         return interaction.editReply(`${forum} is not a forum channel.`);
     }
 
-    const requireTag = interaction.options.getBoolean('require-tag');
-    const slowmode = interaction.options.getInteger('slowmode');
-    const autoArchive = interaction.options.getInteger('auto-archive');
-    const lockOnArchive = interaction.options.getBoolean('lock-on-archive');
-    // Distinguish "not supplied" from "supplied empty": the latter clears the reaction.
-    const reactionGiven = interaction.options.get('reaction') !== null;
-    const reaction = (interaction.options.getString('reaction') || '').trim();
-
-    if (requireTag && !(forum.availableTags || []).length) {
-        return interaction.editReply(
-            `${forum} has no tags defined, so requiring a tag would delete every post. ` +
-            'Add tags to the forum first (Edit Channel → Tags).'
-        );
-    }
-
-    // Validate the emoji by using it, rather than by pattern-matching — a custom emoji from
-    // another server looks perfectly well-formed and still fails at react() time.
-    if (reactionGiven && reaction) {
-        const probe = await forum.guild.channels.cache
-            .find(c => c.isTextBased() && c.permissionsFor(forum.guild.members.me)?.has('SendMessages'));
-        if (!probe) {
-            // No channel to test in — accept it and let the manager log a warning if it fails.
-            logger.debug('[Forum] No probe channel available to validate reaction emoji');
-        }
-    }
-
-    // Read first so an unsupplied option keeps its current value instead of being nulled.
-    const [existing] = await pool.execute(
-        'SELECT * FROM forum_config WHERE forum_channel_id = ? LIMIT 1', [forum.id]
-    );
-    const prev = existing[0] || {};
-
-    // A forum set up for the first time without the option takes the server-wide default from the
-    // dashboard (Forum channels page, feature-config 'forums').
-    let lockDefault = 0;
-    if (!existing.length && lockOnArchive === null) {
-        try {
-            const { getConfig } = await import('../../core/feature-config.js');
-            const d = await getConfig('forums', interaction.guild.id);
-            lockDefault = d && (d.auto_lock_on_archive === true || d.auto_lock_on_archive === 1 || d.auto_lock_on_archive === '1') ? 1 : 0;
-        } catch { /* no defaults saved: off */ }
-    }
-
-    const row = {
-        require_tag: requireTag ?? prev.require_tag ?? 0,
-        default_slowmode: slowmode ?? prev.default_slowmode ?? 0,
-        default_auto_archive: autoArchive ?? prev.default_auto_archive ?? 0,
-        auto_lock_on_archive: lockOnArchive ?? prev.auto_lock_on_archive ?? lockDefault,
-        default_reaction_emoji: reactionGiven ? (reaction || null) : (prev.default_reaction_emoji ?? null),
+    const o = interaction.options;
+    // An option that was not given is null and leaves its rule as it is; an empty reaction takes it away.
+    const given = {
+        require_tag: o.getBoolean('require-tag'), default_slowmode: o.getInteger('slowmode'), default_auto_archive: o.getInteger('auto-archive'),
+        auto_lock_on_archive: o.getBoolean('lock-on-archive'), default_reaction_emoji: o.get('reaction') === null ? null : o.getString('reaction') || '',
     };
-
+    let saved;
     try {
-        if (existing.length) {
-            await pool.execute(
-                `UPDATE forum_config SET require_tag = ?, default_slowmode = ?, default_auto_archive = ?,
-                        auto_lock_on_archive = ?, default_reaction_emoji = ?, auto_create_enabled = 1
-                  WHERE forum_channel_id = ?`,
-                [row.require_tag ? 1 : 0, row.default_slowmode, row.default_auto_archive,
-                 row.auto_lock_on_archive ? 1 : 0, row.default_reaction_emoji, forum.id]
-            );
-        } else {
-            await pool.execute(
-                `INSERT INTO forum_config
-                    (guild_id, forum_channel_id, auto_create_enabled, require_tag, default_slowmode,
-                     default_auto_archive, auto_lock_on_archive, default_reaction_emoji)
-                 VALUES (?, ?, 1, ?, ?, ?, ?, ?)`,
-                [interaction.guild.id, forum.id, row.require_tag ? 1 : 0, row.default_slowmode,
-                 row.default_auto_archive, row.auto_lock_on_archive ? 1 : 0, row.default_reaction_emoji]
-            );
-        }
+        saved = await saveForumRules(forum, Object.fromEntries(Object.entries(given).filter(([, value]) => value !== null)));
     } catch (err) {
         logger.error('[Forum] Could not save config', { error: err.message, forumId: forum.id });
         return interaction.editReply(`Could not save those rules: ${err.message}`);
     }
-
-    invalidateForumCache(forum.id);
+    if (saved.error) return interaction.editReply(saved.error);
+    const { row } = saved;
 
     const embed = new EmbedBuilder()
         .setColor(0x5865F2)
@@ -127,23 +62,18 @@ async function setup(interaction) {
 
 async function disable(interaction) {
     const forum = interaction.options.getChannel('forum');
-    const [r] = await pool.execute('DELETE FROM forum_config WHERE forum_channel_id = ? AND guild_id = ?',
-        [forum.id, interaction.guild.id]);
-    invalidateForumCache(forum.id);
     return interaction.editReply(
-        r.affectedRows
+        await removeForumRules(interaction.guild.id, forum.id)
             ? `Rules removed for ${forum}. New posts there are no longer touched.`
             : `${forum} had no rules configured.`
     );
 }
 
 async function list(interaction) {
-    const [rows] = await pool.execute(
-        'SELECT * FROM forum_config WHERE guild_id = ? ORDER BY id', [interaction.guild.id]
-    );
+    const rows = await forumRules(interaction.guild.id);
     if (!rows.length) {
         return interaction.editReply(
-            'No forum rules configured. Set some with `/admin forum setup forum:#your-forum`.'
+            'No forum rules configured. Set some with `/utilities forum setup forum:#your-forum`.'
         );
     }
 

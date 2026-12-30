@@ -52,30 +52,24 @@ router.get('/manage/:guildId/weather', async (req, res) => {
 router.post('/manage/:guildId/weather/config', async (req, res) => {
   try {
     const { guildId } = req.params;
-    const { enabled, checkInterval } = req.body;
+    const { enabled } = req.body;
 
     // Convert checkbox value to boolean
     const isEnabled = enabled === 'on' || enabled === true || enabled === '1' ? 1 : 0;
-    const interval = parseInt(checkInterval) || 60;
 
-    // Clamp interval to valid range
-    const validInterval = Math.max(30, Math.min(300, interval));
-
-    // Upsert weather configuration
     await pool.execute(
-      `INSERT INTO weather_config (guild_id, enabled, check_interval, updated_at)
-       VALUES (?, ?, ?, NOW())
+      `INSERT INTO weather_config (guild_id, enabled, updated_at)
+       VALUES (?, ?, NOW())
        ON DUPLICATE KEY UPDATE
          enabled = VALUES(enabled),
-         check_interval = VALUES(check_interval),
          updated_at = NOW()`,
-      [guildId, isEnabled, validInterval]
+      [guildId, isEnabled]
     );
 
     res.redirect(`/manage/${guildId}?page=weather&success=updated`);
   } catch (error) {
     logger.error('[Dashboard] Error updating weather config', { error: error.message });
-    res.redirect(`/manage/${guildId}?page=weather&error=failed`);
+    res.redirect(`/manage/${req.params.guildId}?page=weather&error=failed`);
   }
 });
 

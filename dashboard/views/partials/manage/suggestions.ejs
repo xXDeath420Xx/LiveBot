@@ -15,7 +15,7 @@
     const tagLabel = (t) => ((t.tag_emoji && t.tag_emoji !== '?️') ? t.tag_emoji + ' ' : '') + t.tag_name;
     const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '#3498db');
     const sgStatus = {
-        pending: ['Pending', 'is-warn'], under_review: ['Under review', 'is-info'], approved: ['Approved', 'is-ok'],
+        pending: ['Pending', 'is-warn'], open: ['Open for votes', 'is-info'], under_review: ['Under review', 'is-info'], approved: ['Approved', 'is-ok'],
         implemented: ['Implemented', 'is-accent'], rejected: ['Rejected', 'is-bad'], duplicate: ['Duplicate', ''],
     };
 %>
@@ -44,7 +44,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-lightbulb"></i>
-                <span>Suggestions</span>
+                <h1><%= locals.pageTitle || 'Suggestions' %></h1>
             </div>
 <div class="page-section-subtitle">Settings, tags and the suggestion queue.</div>
         </div>
@@ -52,6 +52,7 @@
 
     <%- include('../kit/_kpis', { items: [
         { label: 'Pending', value: suggestionStats?.pending || 0 },
+        { label: 'Open for votes', value: suggestionStats?.open || 0 },
         { label: 'Approved', value: suggestionStats?.approved || 0 },
         { label: 'Implemented', value: suggestionStats?.implemented || 0 },
         { label: 'Rejected or duplicate', value: suggestionStats?.rejected || 0 },
@@ -99,7 +100,7 @@
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="approvalRequired">Require staff approval</label>
-                        <p class="cf-row-desc" id="approvalRequired-desc">New suggestions wait for staff. Only approved ones are posted in the suggestions channel for voting.</p>
+                        <p class="cf-row-desc" id="approvalRequired-desc">New suggestions wait for staff, and only approved ones are posted in the suggestions channel for voting. Off: every suggestion is posted at once and is open for votes.</p>
                     </div>
                     <div class="cf-row-control">
                         <input type="checkbox" class="cf-switch" role="switch" id="approvalRequired" name="approval_required" aria-describedby="approvalRequired-desc" <%= suggestionConfig?.require_approval ? 'checked' : '' %>>
@@ -158,7 +159,7 @@
                             <button type="submit" class="btn btn-sm btn-secondary">Save</button>
                         </form>
                         <form action="/manage/<%= guild.id %>/suggestions/tags/<%= tag.id %>/delete" method="POST" class="sg-inline">
-                            <button type="submit" class="btn btn-sm btn-danger" title="Delete tag" onclick="return confirm('Delete this tag? It is removed from every suggestion that has it.')">Delete</button>
+                            <button type="submit" class="btn btn-sm btn-danger" title="Delete tag" data-ask="Delete this tag?" data-ask-go="Delete the tag" data-ask-text="It is removed from every suggestion that has it.">Delete</button>
                         </form>
                     </div>
                 </div>
@@ -183,7 +184,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="sg-list-title">Suggestions</h2>
-                <p class="cf-section-desc">Approve or reject pending suggestions, mark approved ones as implemented, and tag them.</p>
+                <p class="cf-section-desc">Approve or reject suggestions, mark them implemented, and tag them. One that is open for votes can be approved too: its post then says so and the author is told.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -194,7 +195,7 @@
                         <div class="cf-field">
                             <label for="f-suggestions-status">Status</label>
                             <select id="f-suggestions-status" class="form-select" name="status">
-                                <% [['', 'All'], ['pending', 'Pending'], ['under_review', 'Under review'], ['approved', 'Approved'], ['implemented', 'Implemented'], ['rejected', 'Rejected'], ['duplicate', 'Duplicate']].forEach(([value, label]) => { %>
+                                <% [['', 'All'], ['pending', 'Pending'], ['open', 'Open for votes'], ['under_review', 'Under review'], ['approved', 'Approved'], ['implemented', 'Implemented'], ['rejected', 'Rejected'], ['duplicate', 'Duplicate']].forEach(([value, label]) => { %>
                                     <option value="<%= value %>" <%= curStatus === value ? 'selected' : '' %>><%= label %></option>
                                 <% }); %>
                             </select>
@@ -228,7 +229,7 @@
                 <table class="cf-table cf-table--stack">
                     <thead>
                         <tr>
-                            <th scope="col">ID</th>
+                            <th scope="col">Number</th>
                             <th scope="col">Suggestion</th>
                             <th scope="col">Author</th>
                             <th scope="col">Status</th>
@@ -249,7 +250,7 @@
                             const st = sgStatus[suggestion.status];
                         %>
                         <tr>
-                            <td data-label="ID" class="cf-cell-muted">#<%= sid %></td>
+                            <td data-label="Number" class="cf-cell-muted">#<%= suggestion.number ?? sid %></td>
                             <td data-label="Suggestion">
                                 <div class="sg-text"><%= text.substring(0, 160) %><%= text.length > 160 ? '…' : '' %></div>
                                 <% if (suggestion.staff_response) { %>
@@ -279,7 +280,7 @@
                                     </div>
                                     <% if (assignable.length > 0 && rowTags.length < 5) { %>
                                         <form action="/manage/<%= guild.id %>/suggestions/<%= sid %>/tags" method="POST" class="sg-inline">
-                                            <select name="tag_id" class="form-select form-select-sm sg-input-xs" aria-label="Add tag to suggestion <%= sid %>">
+                                            <select name="tag_id" class="form-select form-select-sm sg-input-xs" aria-label="Add tag to suggestion <%= suggestion.number ?? sid %>">
                                                 <% assignable.forEach(tag => { %>
                                                     <option value="<%= tag.id %>"><%= tagLabel(tag) %></option>
                                                 <% }); %>
@@ -292,10 +293,10 @@
                             <td data-label="Votes">
                                 <span class="sg-votes"><span class="up" title="Upvotes">+<%= upvotes %></span><span class="down" title="Downvotes">-<%= downvotes %></span></span>
                             </td>
-                            <td data-label="Posted" class="cf-cell-muted"><%= suggestion.created_at ? new Date(suggestion.created_at).toLocaleDateString() : '' %></td>
+                            <td data-label="Posted" class="cf-cell-muted"><%- cfTime(suggestion.created_at, { day: true, none: '' }) %></td>
                             <td class="cf-cell-end">
                                 <div class="sg-actions">
-                                    <% if (suggestion.status === 'pending' || suggestion.status === 'under_review') { %>
+                                    <% if (['pending', 'under_review', 'open'].includes(suggestion.status)) { %>
                                         <form action="/manage/<%= guild.id %>/suggestions/approve" method="POST">
                                             <input type="hidden" name="suggestion_id" value="<%= sid %>">
                                             <button type="submit" class="btn btn-sm btn-primary">Approve</button>
@@ -305,7 +306,7 @@
                                             <button type="submit" class="btn btn-sm btn-danger">Reject</button>
                                         </form>
                                     <% } %>
-                                    <% if (suggestion.status === 'approved') { %>
+                                    <% if (suggestion.status === 'approved' || suggestion.status === 'open') { %>
                                         <form action="/manage/<%= guild.id %>/suggestions/implement" method="POST">
                                             <input type="hidden" name="suggestion_id" value="<%= sid %>">
                                             <button type="submit" class="btn btn-sm btn-primary">Mark implemented</button>
@@ -313,7 +314,7 @@
                                     <% } %>
                                     <form action="/manage/<%= guild.id %>/suggestions/delete" method="POST">
                                         <input type="hidden" name="suggestion_id" value="<%= sid %>">
-                                        <button type="submit" class="btn btn-sm btn-secondary" onclick="return confirm('Delete this suggestion?')">Delete</button>
+                                        <button type="submit" class="btn btn-sm btn-secondary" data-ask="Delete this suggestion?" data-ask-go="Delete it" data-ask-text="Its post in Discord goes too.">Delete</button>
                                     </form>
                                 </div>
                             </td>

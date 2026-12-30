@@ -222,7 +222,6 @@ export default {
                                     { name: 'Roles', value: 'role' },
                                     { name: 'Consumables', value: 'consumable' },
                                     { name: 'Collectibles', value: 'collectible' },
-                                    { name: 'Tools', value: 'tool' },
                                     { name: 'Decorations', value: 'decoration' }
                                 )
                         )
@@ -283,7 +282,6 @@ export default {
                                     { name: 'Role', value: 'role' },
                                     { name: 'Consumable', value: 'consumable' },
                                     { name: 'Collectible', value: 'collectible' },
-                                    { name: 'Tool', value: 'tool' },
                                     { name: 'Decoration', value: 'decoration' }
                                 )
                         )
@@ -358,6 +356,17 @@ export default {
                 .addSubcommand(sub =>
                     sub.setName('sleep')
                         .setDescription('Let your pet rest')
+                )
+                .addSubcommand(sub =>
+                    sub.setName('rename')
+                        .setDescription('Give your pet another name')
+                        .addStringOption(opt =>
+                            opt.setName('name').setDescription('The new name').setRequired(true).setMaxLength(20)
+                        )
+                )
+                .addSubcommand(sub =>
+                    sub.setName('release')
+                        .setDescription('Let your pet go (you are asked first)')
                 )
         )
 
@@ -539,6 +548,8 @@ export default {
                         case 'feed': return await petHandlers.handleFeed(interaction);
                         case 'play': return await petHandlers.handlePlay(interaction);
                         case 'sleep': return await petHandlers.handleSleep(interaction);
+                        case 'rename': return await petHandlers.handleRename(interaction);
+                        case 'release': return await petHandlers.handleRelease(interaction);
                     }
                     break;
 

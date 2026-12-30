@@ -86,11 +86,22 @@ router.get('/api/super-admin/music-activity', checkAuth, checkSuperAdmin, async 
     }
 });
 
+/** The players run where the bots are, not in the website: ask every bot process. One that does not answer is left out and named. */
+export async function livePlaysEverywhere(bridge = global.botManager?.bridgeConsumer) {
+    const plays = livePlays();
+    const missing = [];
+    await Promise.all((bridge?.endpoints?.() || []).map(async (e) => {
+        try { plays.push(...((await bridge.rpc('music.live', [], e.name)).plays || [])); } catch (error) { missing.push(e.name); logger.warn(`[MusicActivityPage] ${e.name} did not say what is playing: ${error.message}`); }
+    }));
+    return { plays, missing };
+}
+
 // What is playing right now, straight from the players (the page ticks the countdown locally between polls).
-router.get('/api/super-admin/music-activity/live', checkAuth, checkSuperAdmin, (req, res) => {
+router.get('/api/super-admin/music-activity/live', checkAuth, checkSuperAdmin, async (req, res) => {
     try {
-        const now = Date.now();
-        res.set('Cache-Control', 'no-store').json({ now, plays: livePlays(now) });
+        const { plays, missing } = await livePlaysEverywhere();
+        if (missing.length && !plays.length) return res.status(503).json({ error: 'The bots did not answer. They may be restarting.' });
+        res.set('Cache-Control', 'no-store').json({ now: Date.now(), plays });
     } catch (error) {
         logger.error('[MusicActivityPage] live API error', { error: error.message });
         res.status(500).json({ error: 'Could not read what is playing' });

@@ -69,6 +69,15 @@ export function formatTimeInZone(date, tz, options = {}) {
 }
 
 /**
+ * What the clock on the wall says in `tz`: the day of the week (0 = Sunday) and the minutes since midnight.
+ */
+export function clockInZone(date, tz) {
+  const text = formatTimeInZone(date, tz, { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const [, day, hour, minute] = /^(\w{3})\D+(\d\d):(\d\d)/.exec(text);
+  return { weekday: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(day), minutes: Number(hour) * 60 + Number(minute) };
+}
+
+/**
  * Get the short zone label that should follow a formatted time.
  *  - IANA → "PST"/"PDT"/"GMT"/"BST"/etc., DST-aware on the supplied date.
  *    When Intl falls back to "GMT-7" style for less common zones we return that.

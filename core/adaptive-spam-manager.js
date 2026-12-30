@@ -1,6 +1,6 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { insertInfraction } from './infraction-cases.js';
+import { insertInfraction, adaptiveSpamReason } from './infraction-cases.js';
 import crypto from 'crypto';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import configCache from '../utils/configCache.js';
@@ -8,13 +8,15 @@ import { isWhitelisted } from '../utils/automod-whitelist.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { themeColor } from './guild-theme.js';
 import { CrossChannelTracker, attachmentKey } from './spam-similarity.js';
+import { spamNumber } from './adaptive-spam-settings.js';
 import { isTicketChannel } from './ticket-channels.js';
 import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
+import { alertChannel } from './protection-alert.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
 
 /**
- * Adaptive Spam Manager - Learns from spam patterns and adapts detection over time
- * Inspired by Sery Bot's evolving spam filter
+ * Adaptive spam detection: the same message repeated by one member, or posted across channels, judged more strictly for
+ * new accounts. How much somebody writes is never counted.
  */
 class AdaptiveSpamManager {
     constructor(client) {
@@ -27,12 +29,12 @@ class AdaptiveSpamManager {
         this.crossChannel = new CrossChannelTracker();
         this.MAX_PATTERN_HITS = 1000;     // Max patterns tracked
 
-        // Track recent messages per user for baseline calculation
+        // Track recent messages per user, to count repeats
         // Format: Map<`${guildId}_${userId}`, CircularBuffer of { timestamp, channelId, hash }>
         this.recentMessages = new Map();
 
         // Track message hashes for cross-channel detection
-        // Format: Map<`${guildId}_${hash}`, { userId, channels: Set, firstSeen, lastSeen }>
+        // Format: Map<`${guildId}_${userId}_${hash}`, { seenAt: Map<channelId, time>, expiresAt, preview }>
         this.messageHashes = new Map();
 
         // Track pattern effectiveness
@@ -44,9 +46,6 @@ class AdaptiveSpamManager {
 
         // Clean up old data every 5 minutes
         this.intervals.push(setInterval(() => this.cleanupOldData(), 300000));
-
-        // Recalculate baselines hourly
-        this.intervals.push(setInterval(() => this.recalculateBaselines(), 3600000));
 
         // Persist pattern stats every 10 minutes
         this.intervals.push(setInterval(() => this.persistPatternStats(), 600000));
@@ -195,8 +194,8 @@ class AdaptiveSpamManager {
             // already being alerted. The default of 6 is well clear of ordinary behaviour — sharing
             // something in two or three channels is normal, six inside the window is not.
             const decisiveSpread = Math.max(
-                config.cross_channel_threshold || 3,
-                config.decisive_channel_count || 6
+                spamNumber('cross_channel_threshold', config.cross_channel_threshold),
+                spamNumber('decisive_channel_count', config.decisive_channel_count)
             );
             if (cluster.count >= decisiveSpread) {
                 logger.warn('[AdaptiveSpam] decisive cross-channel spread', {
@@ -289,8 +288,8 @@ class AdaptiveSpamManager {
         // word put every copy in its own bucket and nothing ever looked repeated. See
         // core/spam-similarity.js for why containment beats Jaccard on these short messages.
         const config = await this.getConfig(guildId);
-        const timeframeMs = (config?.cross_channel_timeframe_minutes || 5) * 60 * 1000;
-        const threshold = config?.cross_channel_threshold || 3;
+        const timeframeMs = spamNumber('cross_channel_timeframe_minutes', config?.cross_channel_timeframe_minutes) * 60 * 1000;
+        const threshold = spamNumber('cross_channel_threshold', config?.cross_channel_threshold);
 
         // Opt-in per guild. Near-duplicate grouping fires more often than exact-hash grouping by
         // design, and most guilds run a threshold of 3, so switching them over without being asked
@@ -330,26 +329,25 @@ class AdaptiveSpamManager {
         // arrived second. Cross-posting is a property of one account's behaviour; the near-
         // duplicate tracker has always keyed it `guild:user` and this now matches.
         const key = `${guildId}_${userId}_${hash}`;
-        if (!this.messageHashes.has(key)) {
+        const now = Date.now();
+        let entry = this.messageHashes.get(key);
+        if (!entry) {
             if (this.messageHashes.size >= this.MAX_MESSAGE_HASHES) {
                 this.messageHashes.delete(this.messageHashes.keys().next().value);
             }
-            this.messageHashes.set(key, {
-                userId,
-                channels: new Set([channelId]),
-                firstSeen: Date.now(),
-                lastSeen: Date.now(),
-                preview: options.preview || String(content || '').substring(0, 100)
-            });
-            return { channels: [channelId], count: 1, similarity: 0, matches: 0 };
+            entry = { seenAt: new Map(), preview: options.preview || String(content || '').substring(0, 100) };
+            this.messageHashes.set(key, entry);
         }
-        const entry = this.messageHashes.get(key);
-        entry.channels.add(channelId);
-        entry.lastSeen = Date.now();
-        if (entry.channels.size >= threshold && entry.lastSeen - entry.firstSeen <= timeframeMs) {
-            await this.logCrossChannelSpam(guildId, userId, hash, entry);
+        // One spread is what was posted within the server's own timeframe. The count used to go on for as long as the
+        // copies came less than five minutes apart, so a slow repeat was acted on like a burst.
+        entry.seenAt.set(channelId, now);
+        for (const [id, at] of entry.seenAt) if (now - at > timeframeMs) entry.seenAt.delete(id);
+        entry.expiresAt = now + timeframeMs;
+        const channels = [...entry.seenAt.keys()];
+        if (channels.length >= threshold) {
+            await this.logCrossChannelSpam(guildId, userId, hash, { channels: new Set(channels), preview: entry.preview });
         }
-        return { channels: [...entry.channels], count: entry.channels.size, similarity: 1, matches: entry.channels.size - 1 };
+        return { channels, count: channels.length, similarity: channels.length > 1 ? 1 : 0, matches: channels.length - 1 };
     }
 
     /**
@@ -432,17 +430,17 @@ class AdaptiveSpamManager {
         // 2. Cross-channel spam — the same message, or a lightly-edited copy of it, in several
         // channels. Read straight off the near-duplicate cluster for THIS message rather than
         // looking up exact hashes, which no longer groups anything a real spammer sends.
-        const threshold = config.cross_channel_threshold || 3;
+        const threshold = spamNumber('cross_channel_threshold', config.cross_channel_threshold);
         if (cluster && cluster.count >= threshold) {
             score += Math.min(40, cluster.count * 10);
         }
 
-        // 3. Apply new account multiplier (capped)
+        // 3. Apply new account multiplier (within its limits)
         const accountAgeHours = (Date.now() - author.createdTimestamp) / (1000 * 60 * 60);
         if (accountAgeHours < 24) {
-            score *= Math.min(config.new_account_multiplier_24h || 2.0, 2.0);
+            score *= spamNumber('new_account_multiplier_24h', config.new_account_multiplier_24h);
         } else if (accountAgeHours < 168) {
-            score *= Math.min(config.new_account_multiplier_7d || 1.5, 1.5);
+            score *= spamNumber('new_account_multiplier_7d', config.new_account_multiplier_7d);
         }
 
         return Math.round(score);
@@ -474,9 +472,10 @@ class AdaptiveSpamManager {
             : null;
 
         // Log infraction
-        if (!held) await this.logInfractionForSpam(guild, author, config.action);
+        const spamCase = held ? null : await this.logInfractionForSpam(guild, author, config.action);
 
         // Execute action
+        let removed = null;   // 'kick' or 'ban' once the filter's own action has taken them out of the server
         const verb = { mute: 'timeout', kick: 'kick', ban: 'ban' }[config.action];
         const cannot = member && verb && !held ? whyCannot(guild, verb, { member }) : null;
         if (cannot && member.id !== guild.ownerId && !isProtectedFromBanCommands(member.id)) {
@@ -494,6 +493,7 @@ class AdaptiveSpamManager {
                     case 'kick':
                         if (member.kickable) {
                             await member.kick('Adaptive Spam Detection');
+                            removed = 'kick';
                         }
                         break;
 
@@ -503,6 +503,7 @@ class AdaptiveSpamManager {
                                 reason: 'Adaptive Spam Detection',
                                 deleteMessageSeconds: 86400
                             });
+                            removed = 'ban';
                         }
                         break;
 
@@ -515,6 +516,13 @@ class AdaptiveSpamManager {
                 const cause = verb ? whyFailed(error, guild, verb, { member }) : null;
                 if (cause) await reportManualAction(guild, { action: verb, member, source: 'Adaptive spam detection', problem: cause });
             }
+        }
+
+        // Where the server counts spam cases towards its escalation rules, they are checked now and not in logInfractionForSpam: a
+        // rule's timeout is often the longer one, and the filter's own would have cut it short.
+        if (spamCase && removed !== 'ban') {
+            const { checkEscalations } = await import('./escalation-manager.js');
+            await checkEscalations(guild, author, { spamCase, kicked: removed === 'kick' });
         }
 
         // Optional per-deployment hook, set by whoever constructed this manager. AuditBot uses it to
@@ -558,30 +566,32 @@ class AdaptiveSpamManager {
 
     /**
      * Log infraction for spam detection
+     * @returns {Promise<number|null>} the case, where the server counts spam cases towards its escalation rules
      */
     async logInfractionForSpam(guild, user, actionType) {
         try {
-            await insertInfraction({
+            const { id } = await insertInfraction({
                 guildId: guild.id, userId: user.id, moderatorId: this.client.user.id,
-                type: 'AdaptiveSpam', reason: `Automatic spam detection: ${actionType}`,
+                type: 'AdaptiveSpam', reason: adaptiveSpamReason(actionType),
             });
 
             // Trigger escalation check
+            const { getModerationSettings } = await import('./moderation-manager.js');
+            if ((await getModerationSettings(guild.id)).escalationCountsSpam) return id;   // triggerSpamAction does, after the action
             const { checkEscalations } = await import('./escalation-manager.js');
             await checkEscalations(guild, user);
 
         } catch (error) {
             logger.error('[AdaptiveSpam] Error logging infraction', { error: error.message });
         }
+        return null;
     }
 
     /**
      * Send spam alert
      */
     async sendSpamAlert(guild, config, user, spamScore) {
-        if (!config.alert_channel_id) return;
-
-        const channel = await guild.channels.fetch(config.alert_channel_id).catch(() => null);
+        const channel = await alertChannel(guild, config.alert_channel_id);
         if (!channel) return;
 
         const profile = await this.getOrCreateProfile(guild.id, user.id);
@@ -595,8 +605,7 @@ class AdaptiveSpamManager {
                 { name: 'User', value: `<@${user.id}>`, inline: true },
                 { name: 'Spam Score', value: `${spamScore}/100`, inline: true },
                 { name: 'Total Violations', value: `${profile.total_violations + 1}`, inline: true },
-                { name: 'Action Taken', value: config.action || 'alert', inline: true },
-                { name: 'Baseline Rate', value: `${Math.round(profile.baseline_msg_rate)} msg/hr`, inline: true }
+                { name: 'Action Taken', value: config.action || 'alert', inline: true }
             )
             .setTimestamp()
             .setFooter({ text: 'Adaptive Spam Detection System' });
@@ -641,21 +650,13 @@ class AdaptiveSpamManager {
             return {
                 guild_id: guildId,
                 user_id: userId,
-                baseline_msg_rate: 0,
-                baseline_deviation: 0,
                 spam_score: 0,
-                total_violations: 0,
-                messages_analyzed: 0
+                total_violations: 0
             };
 
         } catch (error) {
             logger.error('[AdaptiveSpam] Error getting profile', { error: error.message });
-            return {
-                baseline_msg_rate: 0,
-                baseline_deviation: 0,
-                spam_score: 0,
-                total_violations: 0
-            };
+            return { spam_score: 0, total_violations: 0 };
         }
     }
 
@@ -784,8 +785,7 @@ class AdaptiveSpamManager {
 
         try {
             await pool.execute(
-                `UPDATE spam_profiles SET spam_score = 0, total_violations = 0, baseline_msg_rate = 0, baseline_deviation = 0
-                 WHERE guild_id = ? AND user_id = ?`,
+                `UPDATE spam_profiles SET spam_score = 0, total_violations = 0 WHERE guild_id = ? AND user_id = ?`,
                 [interaction.guild.id, userId]
             );
 
@@ -797,44 +797,6 @@ class AdaptiveSpamManager {
         } catch (error) {
             logger.error('[AdaptiveSpam] Error resetting profile', { error: error.message });
             await interaction.editReply('Error resetting profile.');
-        }
-    }
-
-    /**
-     * Recalculate baselines for all users
-     */
-    async recalculateBaselines() {
-        logger.debug('[AdaptiveSpam] Recalculating baselines...');
-
-        try {
-            // Get all users with recent activity from activity_logs
-            const [rows] = await pool.execute(
-                `SELECT guild_id, user_id, AVG(count) as avg_rate, STDDEV(count) as std_dev
-                 FROM activity_logs
-                 WHERE type = 'message' AND log_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
-                 GROUP BY guild_id, user_id`
-            );
-
-            for (const row of rows) {
-                await pool.execute(
-                    `INSERT INTO spam_profiles (guild_id, user_id, baseline_msg_rate, baseline_deviation)
-                     VALUES (?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE
-                        baseline_msg_rate = VALUES(baseline_msg_rate),
-                        baseline_deviation = VALUES(baseline_deviation)`,
-                    [
-                        row.guild_id,
-                        row.user_id,
-                        row.avg_rate || 0,
-                        row.std_dev || 0
-                    ]
-                );
-            }
-
-            logger.info('[AdaptiveSpam] Baselines recalculated', { userCount: rows.length });
-
-        } catch (error) {
-            logger.error('[AdaptiveSpam] Error recalculating baselines', { error: error.message });
         }
     }
 
@@ -889,12 +851,9 @@ class AdaptiveSpamManager {
             }
         }
 
-        // Clean message hashes (keep for 5 minutes)
-        const hashMaxAge = 300000;
-        for (const [key, data] of this.messageHashes.entries()) {
-            if (now - data.lastSeen > hashMaxAge) {
-                this.messageHashes.delete(key);
-            }
+        // Clean message hashes once they are older than their server's timeframe
+        for (const [key, entry] of this.messageHashes.entries()) {
+            if (now > entry.expiresAt) this.messageHashes.delete(key);
         }
 
         // Near-duplicate clusters age out on their own window; this drops users who have gone quiet

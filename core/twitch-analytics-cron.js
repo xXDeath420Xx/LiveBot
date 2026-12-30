@@ -9,17 +9,19 @@
  *   3. Milestones scan   — Every 6 hours, recompute the `twitch_milestones` table so the
  *                          "best stream" / "longest streak" callouts stay cheap at page load.
  *
- * Follows the same self-starting setInterval pattern as other managers in this codebase
- * (core/schedule-manager.js, core/leveling-manager.js, …). Startup is deferred to T+30s so
- * the bot is fully up before we start making Helix calls.
+ * Started by index.js, and only the bot process runs it (utils/process-role.js): the analytics page used to start it in
+ * every process that served the page, so posts and AI calls that remember their last run in memory could happen two or
+ * three times. Startup is deferred to T+30s so the bot is fully up before we start making Helix calls.
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { sqlNotBot } from '../utils/twitch-chat-bots.js';
 import { levelOf as viewerOptOut } from './viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 import { runBackfill } from './twitch-backfill.js';
+import { resolveFeedTarget } from './feed-target.js';
 import encryption from '../utils/encryption.js';
 import { getBroadcasterAccessToken } from './twitch-broadcaster-auth.js';
+import { runsSingletonJobs } from '../utils/process-role.js';
 
 const LOG = '[TwitchAnalyticsCron]';
 
@@ -465,9 +467,8 @@ async function runBigMomentScan() {
                 // Dispatch to the alert channel via botManager.
                 const client = globalThis.botManager?.getClientForGuild?.(cfg.guild_id);
                 if (!client) continue;
-                const ch = client.channels.cache.get(cfg.alert_channel_id)
-                    || await client.channels.fetch(cfg.alert_channel_id).catch(() => null);
-                if (ch?.isTextBased?.()) {
+                const { channel: ch } = await resolveFeedTarget(client, cfg.alert_channel_id, { guildId: cfg.guild_id });
+                if (ch) {
                     const { EmbedBuilder } = await import('discord.js');
                     const embed = new EmbedBuilder()
                         .setTitle('⚡ Live big-moment alert')
@@ -492,12 +493,11 @@ function tick() {
     // so we drive it from an explicit setInterval below rather than the hourly tick.
 }
 
-// Separate 5-min interval for big-moment scanner so the hourly tick doesn't gate it.
-setInterval(() => {
-    try { import('./twitch-analytics-cron.js').then(() => {}); } catch {}
-    try { if (bootstrapped) runBigMomentScan().catch(e => logger.warn(`${LOG} big-moment tick: ${e.message}`)); } catch {}
-    if (bootstrapped) import('./twitch-extra-capture.js').then(m => m.runCategoryRank()).catch(e => logger.warn(`${LOG} category rank: ${e.message}`));
-}, 5 * 60 * 1000);
+// Separate 5-min interval for big-moment scanner so the hourly tick doesn't gate it (started by init).
+function fiveMinuteTick() {
+    runBigMomentScan().catch(e => logger.warn(`${LOG} big-moment tick: ${e.message}`));
+    import('./twitch-extra-capture.js').then(m => m.runCategoryRank()).catch(e => logger.warn(`${LOG} category rank: ${e.message}`));
+}
 
 // Scheduled jobs run once their slot has passed and record each run in cron_job_runs, so
 // frequent pm2 restarts neither skip a day (the old hourly timer restarted with the process
@@ -566,9 +566,12 @@ async function runDueJobs() {
     }
 }
 
-export function init() {
-    if (bootstrapped) return;
+/** Start the timers, once, in the process that runs jobs with outside effects. Returns whether they run here. */
+export function init({ env = process.env } = {}) {
+    if (bootstrapped) return true;
+    if (!runsSingletonJobs(env)) return false;
     bootstrapped = true;
+    setInterval(fiveMinuteTick, 5 * 60 * 1000);
     // 30s after import, do a milestone recompute so brand-new deployments get populated once.
     setTimeout(() => recomputeMilestones().catch(e => logger.warn(`${LOG} initial milestones: ${e.message}`)), 30_000);
     // Hourly ticker.
@@ -580,6 +583,7 @@ export function init() {
     setTimeout(() => runDueJobs(), 120_000);
     setInterval(() => runDueJobs(), 10 * 60 * 1000);
     logger.info(`${LOG} initialized — nightly backfill ${INTERVALS.nightlyBackfillHourUtc}:00 UTC, weekly digest Mon ${INTERVALS.weeklyDigestHourUtc}:00 UTC, milestones every ${INTERVALS.milestonesHours}h`);
+    return true;
 }
 
 export const _test = { confirmUnfollows, runDueJobs, lastDailyAt, lastWeeklyAt, runNightlyBackfill, recomputeMilestones, runWeeklyDigest, runFollowerChurn, runClipViewDelta, runSentimentBatch, runBigMomentScan };

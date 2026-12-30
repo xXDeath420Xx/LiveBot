@@ -14,7 +14,8 @@
  * by features that start from a Discord member rather than a stream account: the media showcase.
  */
 
-export const BLOCK_PLATFORMS = ['twitch', 'kick', 'youtube', 'tiktok', 'trovo', 'facebook', 'rumble'];
+/** The platforms streamers are announced from; nothing else needs a block. */
+export const BLOCK_PLATFORMS = ['twitch', 'kick', 'youtube', 'tiktok'];
 const LOGIN_RE = /^[a-z0-9_.-]{1,64}$/;
 
 export function normLogin(s) {
@@ -33,9 +34,6 @@ export function parseStreamerInput(raw, platform = 'twitch') {
         kick: /^(?:https?:\/\/)?(?:www\.)?kick\.com\//i,
         youtube: /^(?:https?:\/\/)?(?:www\.|m\.)?youtube\.com\/(?:@|c\/|channel\/|user\/)?/i,
         tiktok: /^(?:https?:\/\/)?(?:www\.)?tiktok\.com\/@?/i,
-        trovo: /^(?:https?:\/\/)?(?:www\.)?trovo\.live\/(?:s\/)?/i,
-        rumble: /^(?:https?:\/\/)?(?:www\.)?rumble\.com\/(?:c\/|user\/)?/i,
-        facebook: /^(?:https?:\/\/)?(?:www\.|m\.)?facebook\.com\//i,
     };
     if (hosts[platform]) s = s.replace(hosts[platform], '');
     s = normLogin(s.split(/[/?#\s]/)[0]);

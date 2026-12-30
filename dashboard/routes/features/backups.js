@@ -15,8 +15,10 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { createSnapshot, saveBackup } from '../../../utils/backup-utils.js';
-import { loadBackupRow, previewRestore, startRestore, runStatus, activeRun } from '../../../core/backup-restore.js';
+import { loadBackupRow, previewRestore, startRestore, runStatus, isRestoring } from '../../../core/backup-restore.js';
+import { compareBackup } from '../../../core/backup-compare.js';
 import { logFeatureEvent, userLabel } from '../../../core/feature-log.js';
+import { actorIn } from '../../../core/staff-rights.js';
 import { isRestoreDisabled, RESTORE_UNAVAILABLE_MESSAGE } from '../../../utils/backup-restore-guard.js';
 
 const router = express.Router({ mergeParams: true });
@@ -93,6 +95,14 @@ router.post('/delete-backup', async (req, res) => {
 // Nothing is deleted unless removeExtras is ticked, and deletes run last.
 const wantsJson = (req) => req.xhr || /json/i.test(req.get('accept') || '');
 const flag = (v) => v === true || v === 'true' || v === '1' || v === 'on';
+/**
+ * Why this person may not restore a backup, or null. A restore makes roles with the permissions they had, gives them back to the members
+ * who had them and sets every channel's rules, so it takes what /admin backup restore takes: the server owner, or Administrator.
+ */
+async function refuseRestore(guild, userId) {
+    const actor = await actorIn(guild, userId);
+    return actor?.free ? null : 'Only the server owner, or somebody with the Administrator permission, can restore a backup: it changes roles, who has them and the permissions of channels.';
+}
 function restoreOptions(src) {
     return { removeExtras: flag(src.removeExtras), restoreBotConfig: src.restoreBotConfig === undefined ? true : flag(src.restoreBotConfig), restoreBans: flag(src.restoreBans) };
 }
@@ -144,14 +154,16 @@ router.post('/restore-backup', async (req, res) => {
         return fail(RESTORE_UNAVAILABLE_MESSAGE, RESTORE_UNAVAILABLE_MESSAGE);
     }
     try {
+        const guild = botGuild(req, guildId);
+        if (!guild) return fail('The bot cannot see this server.', 'guild_not_found');
+        const no = await refuseRestore(guild, req.user.id);
+        if (no) return fail(no, no);
         const backupId = parseInt(req.body.backupId, 10);
         if (!backupId) return fail('No backup chosen.', 'no_id');
         // Only a previewed plan runs: the page sends the hash of the preview the admin saw.
         if (!req.body.planHash) return fail('Open the preview and confirm it first.', 'preview_required');
         const backupRow = await loadBackupRow(pool, guildId, backupId);
         if (!backupRow) return fail('That backup was not found.', 'not_found');
-        const guild = botGuild(req, guildId);
-        if (!guild) return fail('The bot cannot see this server.', 'guild_not_found');
         // 0 = "Off" on the page; only a missing or unreadable value falls back to 30 days.
         const graceRaw = parseInt(req.body.gracePeriod, 10);
         const graceDays = Number.isFinite(graceRaw) ? Math.min(Math.max(graceRaw, 0), 365) : 30;
@@ -171,12 +183,15 @@ router.post('/restore-backup/resume', async (req, res) => {
     const guildId = req.params.guildId;
     if (isRestoreDisabled()) return res.json({ success: false, error: RESTORE_UNAVAILABLE_MESSAGE });
     try {
-        const prior = runStatus(guildId);
+        const guild = botGuild(req, guildId);
+        if (!guild) return res.json({ success: false, error: 'The bot cannot see this server.' });
+        const no = await refuseRestore(guild, req.user.id);
+        if (no) return res.json({ success: false, error: no });
+        const prior = await runStatus(guildId);
+        if (prior?.status === 'running') return res.json({ success: false, error: 'A restore is already running for this server.' });
         if (!prior || !['interrupted', 'failed', 'done_with_errors'].includes(prior.status)) return res.json({ success: false, error: 'There is no unfinished restore to resume.' });
         const backupRow = await loadBackupRow(pool, guildId, prior.backupId);
         if (!backupRow) return res.json({ success: false, error: 'The backup of that restore no longer exists.' });
-        const guild = botGuild(req, guildId);
-        if (!guild) return res.json({ success: false, error: 'The bot cannot see this server.' });
         const r = await startRestore({ guild, backupRow, resume: true, by: req.user, source: 'dashboard', graceDays: prior.graceDays || 0, deps: restoreHooks(guild, req) });
         if (!r.ok) return res.json({ success: false, error: r.error });
         r.done.catch(() => {});
@@ -197,15 +212,21 @@ backupApiRouter.get('/backup-restore-preview/:backupId', async (req, res) => {
         if (!guild) return res.status(404).json({ success: false, error: 'The bot cannot see this server.' });
         const pv = await previewRestore({ guild, backupRow, options: restoreOptions(req.query) });
         if (!pv.ok) return res.json({ success: false, error: pv.error });
-        res.json({ success: true, backupName: backupRow.snapshot_name, summary: pv.summary, running: !!activeRun(guildId) });
+        res.json({ success: true, backupName: backupRow.snapshot_name, summary: pv.summary, running: await isRestoring(guildId), refusal: await refuseRestore(guild, req.user.id) });
     } catch (error) {
         logger.error('[Backup Restore] Preview error:', { error: error.message, stack: error.stack, guildId });
         res.status(500).json({ success: false, error: 'Could not build the preview.' });
     }
 });
 
-backupApiRouter.get('/backup-restore-status', (req, res) => {
-    res.json({ success: true, run: publicRun(runStatus(req.params.guildId)) });
+backupApiRouter.get('/backup-restore-status', async (req, res) => {
+    try {
+        res.json({ success: true, run: publicRun(await runStatus(req.params.guildId)) });
+    } catch (error) {
+        // Whether it still runs is not known just now: the page asks again, and offers no second restore.
+        logger.warn('[Backup Restore] Status could not be read', { guildId: req.params.guildId, error: error.message });
+        res.status(503).json({ success: false, error: 'The state of the restore could not be read. Trying again.' });
+    }
 });
 
 // Backup diff — compare a backup against current server state
@@ -215,80 +236,12 @@ backupApiRouter.get('/backup-diff/:backupId', async (req, res) => {
         const [rows] = await pool.execute('SELECT snapshot_name, snapshot_json FROM server_backups WHERE id = ? AND guild_id = ?', [backupId, guildId]);
         if (!rows.length) return res.status(404).json({ error: 'Backup not found' });
 
-        const snapshot = JSON.parse(rows[0].snapshot_json);
-        const disc = snapshot.discord || snapshot;
-
         const botClient = global.botManager?.getClientForGuild(guildId) || req.app?.locals?.client;
         const guild = botClient?.guilds?.cache?.get(guildId);
         if (!guild) return res.status(404).json({ error: 'Guild not accessible' });
 
-        const diff = { roles: { added: [], removed: [], changed: [] }, categories: { added: [], removed: [] }, channels: { added: [], removed: [] }, settings: [], bans: { added: 0, removed: 0 }, emojis: { added: 0, removed: 0 }, summary: {} };
-
-        // Role diff
-        const currentRoles = guild.roles.cache.filter(r => !r.managed && r.name !== '@everyone');
-        const backupRoleNames = new Set((disc.roles || []).map(r => r.name));
-        const currentRoleNames = new Set(currentRoles.map(r => r.name));
-
-        for (const r of disc.roles || []) {
-            if (!currentRoleNames.has(r.name)) {
-                diff.roles.removed.push(r.name);
-            } else {
-                const current = currentRoles.find(cr => cr.name === r.name);
-                if (current) {
-                    const changes = [];
-                    if (current.hexColor !== r.color) changes.push(`color: ${r.color} → ${current.hexColor}`);
-                    if (current.permissions.bitfield.toString() !== r.permissions) changes.push('permissions changed');
-                    if (current.hoist !== r.hoist) changes.push(`hoist: ${r.hoist} → ${current.hoist}`);
-                    if (changes.length) diff.roles.changed.push({ name: r.name, changes });
-                }
-            }
-        }
-        for (const [, r] of currentRoles) {
-            if (!backupRoleNames.has(r.name)) diff.roles.added.push(r.name);
-        }
-
-        // Category diff
-        const currentCats = guild.channels.cache.filter(c => c.type === 4);
-        const backupCatNames = new Set((disc.categories || []).map(c => c.name));
-        const currentCatNames = new Set(currentCats.map(c => c.name));
-        for (const c of disc.categories || []) { if (!currentCatNames.has(c.name)) diff.categories.removed.push(c.name); }
-        for (const [, c] of currentCats) { if (!backupCatNames.has(c.name)) diff.categories.added.push(c.name); }
-
-        // Channel diff
-        const currentChannels = guild.channels.cache.filter(c => c.type !== 4);
-        const backupChNames = new Set((disc.channels || []).map(c => c.name));
-        const currentChNames = new Set(currentChannels.map(c => c.name));
-        for (const c of disc.channels || []) { if (!currentChNames.has(c.name)) diff.channels.removed.push(c.name); }
-        for (const [, c] of currentChannels) { if (!backupChNames.has(c.name)) diff.channels.added.push(c.name); } // the page adds the # (H-809)
-
-        // Settings diff
-        if (disc.settings) {
-            const s = disc.settings;
-            if (s.verificationLevel !== undefined && s.verificationLevel !== guild.verificationLevel) diff.settings.push(`Verification level: ${s.verificationLevel} → ${guild.verificationLevel}`);
-            if (s.explicitContentFilter !== undefined && s.explicitContentFilter !== guild.explicitContentFilter) diff.settings.push(`Content filter: ${s.explicitContentFilter} → ${guild.explicitContentFilter}`);
-            if (s.name && s.name !== guild.name) diff.settings.push(`Server name: ${s.name} → ${guild.name}`);
-        }
-
-        // Emoji diff
-        const backupEmojiNames = new Set((disc.emojis || []).map(e => e.name));
-        const currentEmojiNames = new Set(guild.emojis.cache.filter(e => !e.managed).map(e => e.name));
-        diff.emojis.removed = [...backupEmojiNames].filter(n => !currentEmojiNames.has(n)).length;
-        diff.emojis.added = [...currentEmojiNames].filter(n => !backupEmojiNames.has(n)).length;
-
-        // Summary
-        const totalChanges = diff.roles.added.length + diff.roles.removed.length + diff.roles.changed.length +
-            diff.categories.added.length + diff.categories.removed.length +
-            diff.channels.added.length + diff.channels.removed.length +
-            diff.settings.length + diff.emojis.added + diff.emojis.removed;
-
-        diff.summary = {
-            totalChanges,
-            identical: totalChanges === 0,
-            backupName: rows[0].snapshot_name,
-            backupVersion: snapshot.version || '?',
-            backupDate: snapshot.meta?.createdAt
-        };
-
+        const diff = compareBackup(JSON.parse(rows[0].snapshot_json), guild);
+        diff.summary.backupName = rows[0].snapshot_name;
         res.json({ success: true, diff });
     } catch (error) {
         logger.error('[Backup Diff] Error:', { error: error.message });

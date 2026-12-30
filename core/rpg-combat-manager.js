@@ -3,6 +3,12 @@ import logger from '../utils/logger.js';
 import RPGConditionManager from './rpg-condition-manager.js';
 import RPGSpellManager from './rpg-spell-manager.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
+import { recordKills } from './rpg-quest-goals.js';
+import { payOut } from './rpg-character-manager.js';
+import { onlyOnce } from './only-once.js';
+
+/** One move at a time in a battle: a second press would strike the enemy as it was before the first. */
+const move = (characterId, play) => onlyOnce(`rpg-battle:${characterId}`, play, () => { throw new Error('Your last move is still being played.'); });
 
 /**
  * RPG Combat Manager - Handles turn-based combat
@@ -203,7 +209,9 @@ class RPGCombatManager {
     /**
      * Perform an attack
      */
-    async attack(characterId) {
+    attack(characterId) { return move(characterId, () => this._attack(characterId)); }
+    /** @private */
+    async _attack(characterId) {
         try {
             const battle = await this.getActiveBattle(characterId);
 
@@ -236,7 +244,7 @@ class RPGCombatManager {
 
             // Check if enemy is defeated
             if (newEnemyHealth <= 0) {
-                return await this.endBattle(battle.battleId, 'victory');
+                return { ...await this.endBattle(battle.battleId, 'victory'), playerDamage: damage };
             }
 
             // Enemy counter-attack
@@ -256,7 +264,7 @@ class RPGCombatManager {
 
             // Check if character is defeated
             if (newCharacterHealth <= 0) {
-                return await this.endBattle(battle.battleId, 'defeat');
+                return { ...await this.endBattle(battle.battleId, 'defeat'), playerDamage: damage, enemyDamage: actualDamage };
             }
 
             await this._endOfRound(characterId, actualDamage, notes);
@@ -280,7 +288,9 @@ class RPGCombatManager {
     /**
      * Use an item in battle
      */
-    async useItem(characterId, itemId) {
+    useItem(characterId, itemId) { return move(characterId, () => this._useItem(characterId, itemId)); }
+    /** @private */
+    async _useItem(characterId, itemId) {
         try {
             const battle = await this.getActiveBattle(characterId);
 
@@ -375,7 +385,9 @@ class RPGCombatManager {
     /**
      * Flee from battle
      */
-    async flee(characterId) {
+    flee(characterId) { return move(characterId, () => this._flee(characterId)); }
+    /** @private */
+    async _flee(characterId) {
         try {
             const battle = await this.getActiveBattle(characterId);
 
@@ -387,24 +399,8 @@ class RPGCombatManager {
             const fleeSuccess = Math.random() < 0.5;
 
             if (fleeSuccess) {
-                await pool.execute(
-                    'UPDATE dnd_battles SET status = "fled", ended_at = NOW() WHERE battle_id = ?',
-                    [battle.battleId]
-                );
-
-                // Battle-bound conditions (e.g. Rage) end with the battle
-                try {
-                    await RPGConditionManager.clearCombatConditions(characterId, battle.battleId);
-                } catch (err) {
-                    logger.error(`[RPGCombatManager] Failed to clear combat conditions: ${err.message}`);
-                }
-
-                logger.info(`[RPGCombatManager] Character ${characterId} fled from battle ${battle.battleId}`);
-
-                return {
-                    status: 'fled',
-                    success: true
-                };
+                // Like every other end of a battle: the wounds stay
+                return { ...await this.endBattle(battle.battleId, 'fled'), success: true, characterHealth: battle.character.health };
             } else {
                 // Failed to flee, enemy attacks
                 const notes = [];
@@ -469,17 +465,25 @@ class RPGCombatManager {
             const statusMap = { victory: 'won', defeat: 'lost', won: 'won', lost: 'lost', fled: 'fled' };
             const dbStatus = statusMap[result] || 'lost';
 
-            // Update battle status
-            await pool.execute(
-                'UPDATE dnd_battles SET status = ?, ended_at = NOW() WHERE battle_id = ?',
-                [dbStatus, battleId]
-            );
+            const won = result === 'victory';
+            let rewards = {
+                exp: won ? battle.exp_reward || 0 : 0,
+                gold: won ? battle.gold_reward || 0 : 0,
+                item: null,
+                leveledUp: false
+            };
 
-            // Update character health
-            await pool.execute(
-                'UPDATE dnd_characters SET health = ? WHERE character_id = ?',
-                [battle.character_health, battle.character_id]
-            );
+            // Whoever changes the row gets the reward (a second click on the last blow changes nothing), and it changes only with the reward
+            const paid = await payOut(battle.character_id, async (db) => {
+                const [ended] = await db.execute(
+                    "UPDATE dnd_battles SET status = ?, ended_at = NOW() WHERE battle_id = ? AND status = 'ongoing'",
+                    [dbStatus, battleId]
+                );
+                if (!ended.affectedRows) throw new Error('This battle is already over');
+                await db.execute('UPDATE dnd_characters SET health = ? WHERE character_id = ?', [battle.character_health, battle.character_id]);
+                return { gold: rewards.gold, exp: rewards.exp };
+            });
+            if (paid.leveledUp) Object.assign(rewards, { leveledUp: true, newLevel: paid.newLevel });
 
             // Battle-bound conditions (e.g. Rage) end with the battle
             try {
@@ -488,35 +492,11 @@ class RPGCombatManager {
                 logger.error(`[RPGCombatManager] Failed to clear combat conditions: ${err.message}`);
             }
 
-            let rewards = {
-                exp: 0,
-                gold: 0,
-                item: null,
-                leveledUp: false
-            };
-
-            // Award rewards for victory
-            if (result === 'victory') {
-                rewards.exp = battle.exp_reward || 0;
-                rewards.gold = battle.gold_reward || 0;
-
-                // Add gold
-                if (rewards.gold > 0) {
-                    await this.characterManager.addGold(battle.character_id, rewards.gold);
-                }
-
-                // Add experience
-                if (rewards.exp > 0) {
-                    const expResult = await this.characterManager.addExperience(battle.character_id, rewards.exp);
-                    if (expResult && expResult.leveledUp) {
-                        rewards.leveledUp = true;
-                        rewards.newLevel = expResult.newLevel;
-                    }
-                }
-
+            if (won) {
                 // Stats + achievements (fire-and-forget; never blocks the result)
                 RPGLeaderboardManager.trackStat(battle.character_id, 'total_monsters_killed', 1);
                 RPGLeaderboardManager.trackKill(battle.character_id, battle.enemy_name);
+                rewards.quests = await recordKills(battle.character_id, [battle.enemy_name]);
             } else if (dbStatus === 'lost') {
                 RPGLeaderboardManager.trackStat(battle.character_id, 'deaths', 1);
             }

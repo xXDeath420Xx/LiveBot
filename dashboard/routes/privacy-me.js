@@ -60,7 +60,7 @@ export function createPrivacyMeRouter({ manager, now = () => Date.now(), limits 
             const status = {
                 messageLogging: Number(s.settings?.opt_out_message_logging) ? 'stop' : 'keep',
                 leaderboards: Number(s.settings?.opt_out_leaderboards) ? 'hide' : 'show',
-                lastExport: s.lastExport, lastDelete: s.lastDelete,
+                lastExport: s.lastExport, lastDelete: s.lastDelete, goLive: s.goLive || [],
             };
             return render(req, res, { status, message: f?.message || null, error: f?.error || null, deletedRows: f?.deletedRows ?? null });
         } catch (err) {

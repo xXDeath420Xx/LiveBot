@@ -17,6 +17,7 @@
  * action, else its default (theme-aware). The post goes wherever that category is routed, only if the server
  * has it switched on. It never throws — a failed log must not break the feature — so call it with `void`.
  * `avoidChannelIds`: skip the post when the log channel IS one of these (the feature already posted there).
+ * Resolves to the post's handle ({ channelId, messageId, … }, core/log-manager.js) when it was posted.
  */
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
@@ -98,7 +99,7 @@ export async function logFeatureEvent(guildArg, actionArg, detailsArg = {}) {
         if (details.footer) embed.setFooter({ text: clip(details.footer, 2048) });
         if (details.thumbnail) embed.setThumbnail(details.thumbnail);
 
-        await sendLogEmbed(guild, category, embed, action);
+        return await sendLogEmbed(guild, category, embed, action);
     } catch (error) {
         logger.debug(`[FeatureLog] ${action} in guild ${guild?.id}: ${error.message}`);
     }

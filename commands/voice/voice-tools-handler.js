@@ -11,14 +11,18 @@ import logger from '../../utils/logger.js';
 import { getVoiceInfo } from '../../utils/piper-tts.js';
 import { getReaderConfig, saveReaderConfig, skipReader, getUserVoice, setUserVoice, getUserSpokenName, setUserSpokenName } from '../../core/voice-reader-manager.js';
 import { speakableName } from '../../utils/speech-text.js';
+import { cleanName } from '../../core/spoken-names.js';
+import { blockedWordIn } from '../../core/word-filter.js';
 import { getGuildQueue } from '../../core/voice-connection-share.js';
 import {
-    startSession, stopSession, getSession, setOptOut, isOptedOut, canControl, getTranscriptionConfig,
+    startSession, stopSession, getSession, getInterrupted, cancelInterrupted, setOptOut, isOptedOut, canControl, getTranscriptionConfig,
 } from '../../core/voice-transcription-manager.js';
+import { STATES as TRANSCRIPT } from '../../core/voice-transcript.js';
 import { whisperAvailable } from '../../utils/whisper-stt.js';
 import { getPin, canPin, canUnpin, pinChannel, unpin, EMPTY_GRACE_MS, matchVoiceChannel, VOICE_CHANNEL_TYPES } from '../../core/voice-pin.js';
 import { handleAutocomplete as ttsVoiceAutocomplete } from '../tools/tools-tts-handler.js';
 import { getStay, setStay, describeStay, applyStayNow, getSettings as getStaySettings, saveSettings as saveStaySettings, suppressAutoCaption } from '../../core/voice-stay.js';
+import { PLACES, mayVoiceSpeak, refusalText } from '../../core/voice-clone/personal-voices.js';
 
 const EPHEMERAL = 64;
 const truthy = v => v === 1 || v === true || v === '1';
@@ -72,6 +76,9 @@ async function readerEnable(interaction) {
         if (!usableVoice(voice)) {
             return interaction.reply({ content: `No voice called **${voice}** — see \`/tools tts voices\`.`, flags: EPHEMERAL });
         }
+        // The server's voice reads everybody: a voice made from a member only where they allowed that.
+        const may = await mayVoiceSpeak(voice, { place: PLACES.CHAT_READER, guild: interaction.guild });
+        if (!may.ok) return interaction.reply({ content: refusalText(may.reason), flags: EPHEMERAL });
         patch.voice = voice;
     }
     if (readNames !== null) patch.read_names = readNames ? 1 : 0;
@@ -198,12 +205,34 @@ async function join(interaction) {
     }
 }
 
+/** What became of the transcript of a session that was just stopped (core/voice-transcript.js), as one sentence. */
+function transcriptSentence(state) {
+    if (state === TRANSCRIPT.POSTED) return 'The transcript has been posted.';
+    if (state === TRANSCRIPT.EMPTY) return 'Nothing was said, so there is no transcript.';
+    if (state === TRANSCRIPT.OFF) return 'Transcripts are not posted in this server.';
+    if (state === TRANSCRIPT.KEPT) return 'The transcript is kept but not posted: I could not use the channel for it or read this server\'s settings. On the dashboard, under Voice transcription, staff can download it or post it.';
+    return '';
+}
+
+/** Captions a restart interrupted and that would come back in a moment: whoever may stop them can say no. */
+async function stopInterrupted(interaction, reason) {
+    const row = getInterrupted(interaction.guild.id);
+    if (!row || row.cancelled) return false;
+    if (String(row.starter_user_id) !== interaction.user.id && !(await canControl(interaction.member))) return false;
+    suppressAutoCaption(interaction.guild.id);
+    return cancelInterrupted(interaction.guild.id, reason);
+}
+
 /** /voice leave and /voice disconnect: unpin (pinner or staff) and leave. */
 async function disconnect(interaction) {
     const guild = interaction.guild;
     const pin = getPin(guild.id);
     const botChannel = guild.members.me?.voice?.channel;
-    if (!botChannel && !pin) return interaction.reply({ content: 'I\'m not in a voice channel here.', flags: EPHEMERAL });
+    const heldBackText = ' The captions my restart interrupted will not start again.';
+    if (!botChannel && !pin) {
+        const heldBack = await stopInterrupted(interaction, 'disconnected');
+        return interaction.reply({ content: `I'm not in a voice channel here.${heldBack ? heldBackText : ''}`, flags: EPHEMERAL });
+    }
 
     if (pin && !canUnpin(interaction.member, pin, interaction.memberPermissions)) {
         return interaction.reply({
@@ -226,6 +255,7 @@ async function disconnect(interaction) {
     if (!botChannel) return interaction.editReply(`📌 Unpinned from <#${pin.channelId}>.`);
     suppressAutoCaption(guild.id);
     const hadSession = await stopSession(guild.id, 'disconnected');
+    const heldBack = !hadSession && await cancelInterrupted(guild.id, 'disconnected');   // making me leave ends captions, also ones about to come back
     skipReader(guild.id);
     try { queue?.delete(); } catch { guild.members.me?.voice?.disconnect().catch(() => {}); }
     if (!queue) await guild.members.me?.voice?.disconnect().catch(() => {});
@@ -233,7 +263,7 @@ async function disconnect(interaction) {
     const back = stayed?.mode === 'channel'
         ? ` I come back to <#${stayed.channelId}> within two minutes, because the bot is set to stay there — \`/voice stay off:true\` stops that.`
         : '';
-    return interaction.editReply({ content: `👋 ${pin ? 'Unpinned and disconnected' : 'Disconnected'} from ${botChannel}.${hadSession ? ' Transcription stopped and the transcript was posted.' : ''}${back}`, allowedMentions: { parse: [] } });
+    return interaction.editReply({ content: `👋 ${pin ? 'Unpinned and disconnected' : 'Disconnected'} from ${botChannel}.${hadSession ? ` Transcription stopped. ${transcriptSentence(hadSession.transcript)}` : ''}${heldBack ? heldBackText : ''}${back}`, allowedMentions: { parse: [] } });
 }
 
 /**
@@ -253,7 +283,7 @@ async function stay(interaction) {
         const s = await getStaySettings(guild.id, { fresh: true });
         const lines = [`**Stay in voice:** the bot ${describeStay(current)}.`];
         if (current.mode === 'channel') lines.push(`**Live captions when someone joins:** ${s.autoCaptions ? 'on' : 'off'}`);
-        lines.push('-# Change it with `/voice stay channel:#room`, `anywhere:true` or `off:true`, or on the dashboard (Music & voice → Stay in voice).');
+        lines.push('-# Change it with `/voice stay channel:#room`, `anywhere:true` or `off:true`, or on the dashboard (Voice and music → Stay in voice).');
         return interaction.reply({ content: lines.join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
     }
     if (!isManager(interaction)) {
@@ -316,32 +346,37 @@ async function readerMyVoice(interaction) {
     if (!usableVoice(voice)) {
         return interaction.reply({ content: `No voice called **${voice}** — see \`/tools tts voices\`.`, flags: EPHEMERAL });
     }
+    const may = await mayVoiceSpeak(voice, { place: PLACES.CHAT_READER, speakerId: interaction.user.id, guild: interaction.guild });
+    if (!may.ok) return interaction.reply({ content: refusalText(may.reason), flags: EPHEMERAL });
     await setUserVoice(interaction.user.id, voice);
-    return interaction.reply({ content: `🗣️ Your messages will be read as **${voiceName(voice)}**, in every server with the reader on.`, flags: EPHEMERAL });
+    const elsewhere = may.personal && may.ownerId !== interaction.user.id ? 'in the servers where its owner allows it' : 'in every server with the reader on';
+    return interaction.reply({ content: `🗣️ Your messages will be read as **${voiceName(voice)}**, ${elsewhere}.`, flags: EPHEMERAL });
 }
 
-async function readerMyName(interaction) {
-    const name = interaction.options.getString('name');
-    if (interaction.options.getBoolean('clear')) {
-        await setUserSpokenName(interaction.user.id, null);
-        return interaction.reply({ content: 'Cleared. The reader says your display name again.', flags: EPHEMERAL });
-    }
+/** /setnick and /voice reader my-name: the name the bot says for somebody. One name for every server. */
+export async function handleMyName(interaction) {
+    const say = (content) => interaction.reply({ content, flags: EPHEMERAL, allowedMentions: { parse: [] } });
+    const typed = interaction.options.getString('name');
     const auto = speakableName(interaction.member?.displayName || interaction.user.username) || 'Someone';
-    if (!name) {
+    if (interaction.options.getBoolean('clear') || /^\s*reset\s*$/i.test(typed || '')) {
+        await setUserSpokenName(interaction.user.id, null);
+        return say(`Done. The bot says your Discord name again, here **${auto}**.`);
+    }
+    if (!typed) {
         const current = await getUserSpokenName(interaction.user.id);
-        return interaction.reply({
-            content: current
-                ? `The reader calls you **${current}** in every server. Change it with \`name\`, or \`clear:true\` to go back to **${auto}**.`
-                : `The reader calls you **${auto}** here. If that comes out wrong, spell it how it sounds with \`name\` (e.g. \`Kay-oss\`).`,
-            flags: EPHEMERAL,
-        });
+        return say(current
+            ? `The bot calls you **${current}** when it reads messages aloud, in every server. Change it with \`/setnick name:\`, or go back to **${auto}** with \`/setnick name:reset\`.`
+            : `The bot calls you **${auto}** here when it reads messages aloud. Choose another name with \`/setnick name:Otto\`, spelled the way it sounds.`);
     }
-    const spoken = name.replace(/[<>@#*_`~|\n]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!/[\p{L}]/u.test(spoken)) {
-        return interaction.reply({ content: 'That needs at least one letter. Spell your name the way it sounds.', flags: EPHEMERAL });
-    }
-    await setUserSpokenName(interaction.user.id, spoken);
-    return interaction.reply({ content: `🗣️ The reader will call you **${spoken}**, in every server with the reader on.`, flags: EPHEMERAL });
+    const name = cleanName(typed);
+    if (!name) return say('That needs at least one letter. Spell your name the way it sounds.');
+    if (await blockedWordIn(interaction.guild.id, name).catch(() => null)) return say('That has a word this server does not allow. Choose another one.');
+    await setUserSpokenName(interaction.user.id, name);
+    const config = await getReaderConfig(interaction.guild.id);
+    const here = !Number(config.enabled) ? ' This server does not have messages read aloud at the moment.'
+        : !Number(config.read_names) ? ' This server has no names said.'
+            : !Number(config.chosen_names) ? ' This server has everybody called by their Discord name, so you hear it in other servers.' : '';
+    return say(`Saved. When the bot reads your messages aloud, it says "**${name}** says", in every server.${here}`);
 }
 
 async function readerSkip(interaction) {
@@ -385,15 +420,20 @@ async function transcribeStart(interaction) {
 
 async function transcribeStop(interaction) {
     const session = getSession(interaction.guild.id);
-    if (!session) return interaction.reply({ content: 'Nothing is being transcribed in this server.', flags: EPHEMERAL });
+    if (!session) {
+        const heldBack = await stopInterrupted(interaction, 'stopped');
+        return interaction.reply({ content: heldBack
+            ? 'I have just restarted, and the captions from before will not start again. If this server posts transcripts, the one up to then follows.'
+            : 'Nothing is being transcribed in this server.', flags: EPHEMERAL });
+    }
     // The person who started it can always stop it, as can staff.
     if (session.starter.id !== interaction.user.id && !(await canControl(interaction.member))) {
         return interaction.reply({ content: 'Only staff or the person who started it can stop transcription.', flags: EPHEMERAL });
     }
     await interaction.deferReply({ flags: EPHEMERAL });
     suppressAutoCaption(interaction.guild.id);
-    await stopSession(interaction.guild.id, 'stopped');
-    return interaction.editReply('⏹️ Transcription stopped. The transcript has been posted.');
+    const ended = await stopSession(interaction.guild.id, 'stopped');
+    return interaction.editReply(`⏹️ Transcription stopped. ${transcriptSentence(ended?.transcript)}`.trim());
 }
 
 async function transcribeStatus(interaction) {
@@ -407,7 +447,8 @@ async function transcribeStatus(interaction) {
         lines.push(`🔴 Transcribing ${session.channel} for ${mins} min — ${session.segments.length} phrase(s) so far.`);
         if (await canControl(interaction.member)) lines.push(`-# Pipeline: ${session.diagnostics()}`);
     } else {
-        lines.push('Not transcribing right now.');
+        const paused = getInterrupted(interaction.guild.id);
+        lines.push(paused && !paused.cancelled ? 'I have just restarted; the captions from before are being picked up.' : 'Not transcribing right now.');
     }
     lines.push(`**Allowed here:** ${truthy(cfg.enabled) ? 'yes' : 'no (turned off on the dashboard)'}`);
     lines.push(`**Speech model:** ${model} (${online ? 'online' : '⚠️ offline'})`);
@@ -431,7 +472,7 @@ async function privacy(interaction, sub) {
     await setOptOut(interaction.user.id, out);
     return interaction.reply({
         content: out
-            ? '🔕 Opted out. Your voice won\'t be transcribed and your messages won\'t be read aloud, in any server — this already applies right now.'
+            ? '🔕 Opted out. Your voice won\'t be transcribed and your messages won\'t be read aloud, in any server — this already applies right now. What was written down of you before is no longer shown to anybody, except in what is already posted in a channel.'
             : '🔔 Opted back in. You may be transcribed when staff start a session, and the chat reader may read your messages aloud.',
         flags: EPHEMERAL,
     });
@@ -460,7 +501,7 @@ export async function handleVoiceTools(interaction) {
         else if (sub === 'disable') await readerDisable(interaction);
         else if (sub === 'skip') await readerSkip(interaction);
         else if (sub === 'my-voice') await readerMyVoice(interaction);
-        else if (sub === 'my-name') await readerMyName(interaction);
+        else if (sub === 'my-name') await handleMyName(interaction);
         else await readerStatus(interaction);
     } else if (group === 'transcribe') {
         if (sub === 'start') await transcribeStart(interaction);
@@ -528,5 +569,7 @@ export function addVoiceToolGroups(builder) {
 }
 
 export async function voiceToolsAutocomplete(interaction) {
-    return ttsVoiceAutocomplete(interaction);
+    // my-voice reads only the member's own messages; the server's voice reads everybody's.
+    const mine = interaction.options.getSubcommand(false) === 'my-voice';
+    return ttsVoiceAutocomplete(interaction, { place: PLACES.CHAT_READER, speakerId: mine ? interaction.user.id : null, guild: interaction.guild });
 }

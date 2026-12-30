@@ -232,10 +232,12 @@ export async function handleStatsStrains(interaction) {
     await interaction.editReply({ embeds: [embed] });
 }
 
+/** One member's grows in this server only: the reply is public, and what they grow elsewhere is not this server's business. */
 export async function handleStatsPersonal(interaction) {
     const targetUser = interaction.options.getUser('user') || interaction.user;
     await interaction.deferReply();
     const userId = targetUser.id;
+    const guildId = interaction.guild.id;
 
     const [
         [journalStats],
@@ -251,39 +253,40 @@ export async function handleStatsPersonal(interaction) {
                 COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) as active_grows,
                 COALESCE(SUM(CASE WHEN status = 'harvested' THEN 1 ELSE 0 END), 0) as completed_grows,
                 AVG(CASE WHEN status = 'harvested' THEN DATEDIFF(updated_at, start_date) END) as avg_grow_days
-             FROM grow_journals WHERE user_id = ?`,
-            [userId]
+             FROM grow_journals WHERE user_id = ? AND guild_id = ?`,
+            [userId, guildId]
         ),
         pool.execute(
             `SELECT COUNT(*) as total_entries
              FROM journal_entries je
              JOIN grow_journals gj ON je.journal_id = gj.id
-             WHERE gj.user_id = ?`,
-            [userId]
+             WHERE gj.user_id = ? AND gj.guild_id = ?`,
+            [userId, guildId]
         ),
         pool.execute(
             `SELECT strain_name, COUNT(*) as count
-             FROM grow_journals WHERE user_id = ? AND strain_name IS NOT NULL
+             FROM grow_journals WHERE user_id = ? AND guild_id = ? AND strain_name IS NOT NULL
              GROUP BY strain_name ORDER BY count DESC LIMIT 1`,
-            [userId]
+            [userId, guildId]
         ),
         pool.execute(
             `SELECT grow_medium, COUNT(*) as count
-             FROM grow_journals WHERE user_id = ?
+             FROM grow_journals WHERE user_id = ? AND guild_id = ?
              GROUP BY grow_medium ORDER BY count DESC LIMIT 1`,
-            [userId]
+            [userId, guildId]
         ),
         pool.execute(
             `SELECT
                 COUNT(*) as total_trades,
                 COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) as completed_trades
-             FROM trade_escrow WHERE seller_id = ? OR buyer_id = ?`,
-            [userId, userId]
+             FROM trade_escrow WHERE (seller_id = ? OR buyer_id = ?) AND guild_id = ?`,
+            [userId, userId, guildId]
         ),
         pool.execute(
-            `SELECT AVG(rating) as avg_rating, COUNT(*) as review_count
-             FROM trade_reviews WHERE reviewed_user_id = ?`,
-            [userId]
+            `SELECT AVG(r.rating) as avg_rating, COUNT(*) as review_count
+             FROM trade_reviews r JOIN trade_escrow t ON t.id = r.trade_id
+             WHERE r.reviewed_user_id = ? AND t.guild_id = ?`,
+            [userId, guildId]
         )
     ]);
 

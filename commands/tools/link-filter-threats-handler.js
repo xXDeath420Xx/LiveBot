@@ -38,11 +38,14 @@ function patchFrom(interaction, map) {
     return patch;
 }
 
+/** What is different now, and where the rest of it is. */
+const saved = (out, what, page) => `${out.text || `${what}: nothing is different from before.`}\nEverything else is on the dashboard: ${page}.`;
+
 async function save(interaction, patch, what) {
     if (!Object.keys(patch).length) return status(interaction);
     const out = await mt.saveSettings(interaction.guild, patch, interaction.user.id);
     if (!out.ok) return reply(interaction, out.error);
-    return reply(interaction, `${what} updated (${out.changed.map(c => c.replace(/_/g, ' ')).join(', ')}). Full controls: dashboard, Message Threats.`);
+    return reply(interaction, saved(out, what, 'Message threats'));
 }
 
 async function status(interaction) {
@@ -51,14 +54,14 @@ async function status(interaction) {
     const [rules, ignored, counts, qr] = await Promise.all([
         mt.loadOcrRules(guild.id), listIgnored(guild.id).catch(() => []), mt.reviewCounts(guild.id).catch(() => ({})), qrDecoderAvailable(),
     ]);
-    const breaker = mt.breakerState(guild.id, s);
+    const breaker = await mt.breakerState(guild.id, s);
     const embed = new EmbedBuilder()
         .setColor(themeColor(guild.id, breaker.trippedAt ? 'warning' : 'primary'))
         .setTitle('🛡️ Message threats')
         .addFields(
             { name: 'Obfuscated URL scam', value: `${onOff(s.obf.enabled)} · ${s.obf.action}${s.obf.action === 'timeout' ? ` ${s.obf.timeoutMinutes}m` : ''} · review alerts ${onOff(s.obf.reviewAlerts)}`, inline: false },
             { name: 'AutoMod escalation', value: `${onOff(s.escalation.enabled)} · ${s.escalation.action} · review alerts ${onOff(s.escalation.reviewAlerts)} · ${s.escalation.ruleIds.length} rule(s) enforced`, inline: false },
-            { name: 'Circuit breaker', value: breaker.trippedAt ? `**TRIPPED** <t:${Math.floor(new Date(breaker.trippedAt).getTime() / 1000)}:R>: bans are flagged instead. \`/link-filter threats breaker-reset\`` : `closed · ${breaker.recentBans}/${breaker.limit} bans in the last ${breaker.windowMinutes} min`, inline: false },
+            { name: 'Circuit breaker', value: breaker.trippedAt ? `**TRIPPED** <t:${Math.floor(new Date(breaker.trippedAt).getTime() / 1000)}:R>: bans are flagged instead. \`/link-filter threats breaker-reset\`` : `closed · ${breaker.recentBans} automatic ban(s) in the last ${breaker.windowMinutes} min; stops above ${breaker.limit}`, inline: false },
             { name: 'Anti-everyone', value: `${onOff(s.everyone.enabled)} · timeout ${s.everyone.timeoutMinutes ? `${s.everyone.timeoutMinutes}m` : 'none (delete only)'} · ${s.everyone.strict ? 'strict' : 'misconfiguration'} mode · webhooks: ${s.everyone.webhooks} · ${s.everyone.allowedRoles.length} allowed role(s)`, inline: false },
             { name: 'QR codes', value: `${onOff(s.qr.enabled)} · ${s.qr.strict ? 'any QR removed' : 'bad links only'} · ${s.qr.action}${qr ? '' : ' · **decoder not installed**'}`, inline: false },
             { name: 'Image-text rules', value: `${onOff(s.ocrRules.enabled)} · ${rules.length} active rule(s)`, inline: false },
@@ -109,8 +112,7 @@ export async function execute(interaction) {
                 ['act-at', 'act', 'num'], ['review-at', 'review', 'num'], ['review-alerts', 'reviewAlerts', 'bool'], ['daily-cap', 'dailyCap', 'int']]);
             if (!Object.keys(patch).length) return status(interaction);
             const out = await nsfw.saveSettings(guild, 'image', patch, interaction.user.id);
-            return reply(interaction, out.ok ? `NSFW chat images updated (${out.changed.map(c => c.replace(/^nsfw_img_/, '').replace(/_/g, ' ')).join(', ')}). `
-                + 'Full controls and the review queue: dashboard, NSFW Protection.' : out.error);
+            return reply(interaction, out.ok ? saved(out, 'NSFW chat images', 'NSFW protection') : out.error);
         }
         case 'image-rules':
             return save(interaction, patchFrom(interaction, [['enabled', 'ocr_rules_enabled', 'bool'], ['timeout-minutes', 'ocr_timeout_minutes', 'int']]), 'Image-text rules');

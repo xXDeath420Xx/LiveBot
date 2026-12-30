@@ -6,9 +6,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ejs from 'ejs';
 import { CATEGORIES, LEGAL_DOCS, STUDIO_FACTS, retentionText } from '../dashboard/content/legal/data-inventory.js';
-import * as spritePages from '../dashboard/services/sprites-pages.js';
 import { scheduleSharePage } from '../dashboard/services/schedule-share-page.js';
 import { COMPARE } from '../dashboard/content/compare/bots.js';
+import { SITE_NAME, siteTitle } from '../core/names.js';
+import { cfTime } from '../dashboard/services/time-tag.js';
+import * as openData from '../dashboard/content/open-data.js';
+import { inline } from '../dashboard/content/guides/index.js';
 
 /*
  * Public site pass (2026-11-19): every logged-out page outside the home page and the docs.
@@ -17,7 +20,7 @@ import { COMPARE } from '../dashboard/content/compare/bots.js';
  *     really mounts (a route table read from dashboard/server.js and dashboard/routes/), or to
  *     a file in dashboard/public, and in-page anchors on other pages exist;
  *   - no links to retired pages (/tokes-bot, /cfx, /game, Reddit) and no plain-http links;
- *   - page titles read "<Page> · CertiFried", and the shared head carries a description.
+ *   - page titles read "<Page> · CertiFried MultiTool", and the shared head carries a description.
  * No server is started: the route table is built from the source, so the test also catches a
  * route that was renamed or removed while a page still links to it.
  */
@@ -50,9 +53,9 @@ function mountPrefixes(server) {
     };
     const identFile = new Map();
     for (const m of server.matchAll(/^import\s+(\w+)\s+from\s+'\.\/(routes\/[^']+\.js)';/gm)) identFile.set(m[1], m[2]);
-    // Dynamic imports: import('./routes/x.js').then(({ default: name }) => { ... app.use(..., name) })
+    // Dynamic imports: import('./routes/x.js').then(({ default: name }) => { ... app.use(..., name) or app.use(..., name({ ... })) })
     for (const m of server.matchAll(/import\('\.\/(routes\/[^']+\.js)'\)\.then\(\(\{\s*default:\s*(\w+)\s*\}\)\s*=>\s*\{([\s\S]{0,400}?)\}\)/g)) {
-        const use = m[3].match(new RegExp(`app\\.use\\((?:'([^']*)',\\s*)?(?:[^)]*?,\\s*)?${m[2]}\\)`));
+        const use = m[3].match(new RegExp(`app\\.use\\((?:'([^']*)',\\s*)?(?:[^)]*?,\\s*)?${m[2]}[()]`));
         if (use) add(m[1], use[1] && !use[1].includes(':') ? use[1].replace(/\/$/, '') : '');
     }
     for (const m of server.matchAll(/app\.use\((?:'([^']*)',\s*)?(?:[\w\s,]*?,\s*)?(\w+)(\(\))?\)/g)) {
@@ -143,6 +146,7 @@ const PAGES = [
     ['/stream-team', 'stream-team-tailwind', { user: null }],
     ['/apply/crispys-crew', 'team-apply-tailwind', { user: null, slug: 'crispys-crew', pageTitle: 'Team application', guildName: 'A Server' }],
     ['/docs/rpg', 'docs-rpg', { user: null }],
+    ['/docs/open-data', 'docs-open-data', { user: null, data: openData, inline }],
     ['/tools/jwt', 'tools-jwt', { user: null }],
     ['/lb/' + guild.id, 'public-leaderboard', { user: null, guild, users: [{ rank: 1, userId: '1', displayName: 'A', username: 'a', avatarURL: 'https://cdn.discordapp.com/embed/avatars/0.png', level: 2, xp: 10, xpForNext: 100, xpProgress: 10, totalXP: 110 }], pagination: { page: 1, totalPages: 2, total: 30, limit: 25 }, error: null }],
     ['/supporters/' + guild.id, 'community-support-leaderboard', { user: null, guild, isAdmin: false, scoring: {}, users: [], entriesByUser: {}, pagination: { page: 1, totalPages: 1, total: 0, limit: 25 }, monthKey: '2026-11', availableMonths: ['2026-11'], error: null }],
@@ -168,17 +172,14 @@ const PAGES = [
 ];
 
 // Pages built as strings and rendered through the shared frame (views/site-frame.ejs).
-const framed = (page, p) => spritePages.framedOptions({ baseUrl: '/sprites', path: p }, page[spritePages.FRAMED_PAGE]);
 PAGES.push(
-    ['/sprites', 'site-frame', { user: null, ...framed(spritePages.renderLogin(), '/') }],
-    ['/sprites/account', 'site-frame', { user: null, ...framed(spritePages.renderAccount({ displayName: 'JuniperVale', currentUsername: 'juniper', hasPassword: true }), '/account') }],
     ['/schedule/rowanpike_plays', 'site-frame', { user: null, ...scheduleSharePage('rowanpike_plays') }],
     ['/420/obs', 'fourtwenty-obs-builder', { user: null }],
 );
 
 const rendered = new Map();
 for (const [url, view, locals] of PAGES) {
-    rendered.set(url, { view, html: ejs.render(fs.readFileSync(path.join(views, view + '.ejs'), 'utf8'), locals, { filename: path.join(views, view + '.ejs') }) });
+    rendered.set(url, { view, html: ejs.render(fs.readFileSync(path.join(views, view + '.ejs'), 'utf8'), { SITE_NAME, siteTitle, cfTime, ...locals }, { filename: path.join(views, view + '.ejs') }) });
 }
 
 function links(html) {
@@ -192,8 +193,9 @@ const RETIRED = [/^\/tokes-bot(\/|$)(?!auth\/kick)/, /^\/cfx(\/|$)/, /^\/game(\/
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 test('route table: built from the source and sane', () => {
-    for (const p of ['/', '/commands', '/status', '/privacy', '/greenhouse', '/cah', '/sprites', '/lb/1', '/schedule', '/api/status/public/overview', '/css/cf-site.css']) {
+    for (const p of ['/', '/commands', '/status', '/privacy', '/greenhouse', '/cah', '/lb/1', '/schedule', '/api/status/public/overview', '/css/cf-site.css']) {
         assert.ok(routes.has(p), `${p} is in the route table`);
+    assert.ok(routes.has('/home'), 'also a router that is built with options');
     }
     for (const p of ['/no-such-page', '/reddit', '/tokes']) assert.ok(!routes.has(p), `${p} is not a route`);
 });
@@ -241,14 +243,30 @@ test('no links to retired pages, and every external link is https', () => {
     assert.deepEqual(bad, []);
 });
 
-test('titles read "<Page> · CertiFried" and every page has a meta description', () => {
+test('titles read "<Page> · CertiFried MultiTool" and every page has a meta description', () => {
     for (const [url, { html }] of rendered) {
         const title = (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '';
-        assert.match(title, /^\S.* · CertiFried$/, `${url} title: ${title}`);
-        assert.doesNotMatch(title, /MultiTool|\s\|\s|\s-\s/, `${url} title uses the old form: ${title}`);
+        assert.match(title, /^\S.* · CertiFried MultiTool$/, `${url} title: ${title}`);
+        assert.doesNotMatch(title, /CertiFried · |Utility|\s\|\s|\s-\s/, `${url} title uses an old form: ${title}`);
         assert.match(html, /<meta name="description" content="[^"]{20,}">/, `${url} has a description`);
         assert.match(html, /<meta property="og:title" content="[^"]+">/, `${url} has Open Graph tags`);
     }
+});
+
+test('the status page links a YouTube channel stored by its id to that channel, and does not show the id as a name', () => {
+    const id = 'UC' + 'a1_-'.repeat(5) + 'xy', file = path.join(views, 'status-tailwind.ejs');
+    const live = [id, 'maplefan'].map((username) => ({ username, display_name: username, platform: 'youtube', allPlatforms: ['youtube'], profile_image_url: null }));
+    const html = ejs.render(fs.readFileSync(file, 'utf8'), { user: null, stats: {}, liveStreamers: live }, { filename: file });
+    assert.deepEqual([...html.matchAll(/class="st-streamer" href="([^"]+)"[^]*?class="cfs-row-title">([^<]+)</g)].map((m) => m.slice(1)),
+        [[`https://youtube.com/channel/${id}`, 'A YouTube channel'], ['https://youtube.com/@maplefan', 'maplefan']]);
+});
+
+test('every page uses the one app description, and the pictures it names are there', () => {
+    const named = new Set();
+    (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else for (const m of fs.readFileSync(p, 'utf8').matchAll(/<link rel="manifest" href="([^"]+)"/g)) named.add(m[1]); } })(views);
+    assert.deepEqual([...named].sort(), ['/manifest.webmanifest', '/stream/bot/deck/manifest.webmanifest']);
+    const app = JSON.parse(read('dashboard/public/manifest.webmanifest'));
+    for (const i of [...app.icons, ...app.shortcuts.flatMap((s) => s.icons)]) assert.ok(fs.existsSync(path.join(pub, i.src)), i.src);
 });
 
 test('public pages sit on the shared frame and load no old one-off CSS', () => {

@@ -306,7 +306,7 @@ Build (from the repo root; `dist/` is git-ignored, so build after every pull and
 ```
 node frontend/greenhouse/build.mjs           # both
 node frontend/greenhouse/build.mjs --web     # dist/web/index.html + dist/web/assets/app.<hash>.js|css, icon
-node frontend/greenhouse/build.mjs --panel   # dist/panel/ + dist/greenhouse-panel.zip + dist/PANEL-BUILD.txt
+node frontend/greenhouse/build.mjs --panel   # dist/panel/ + dist/greenhouse-panel-<version>.zip + dist/PANEL-BUILD.txt
 node frontend/greenhouse/build.mjs --check   # re-check dist/panel/ only
 ```
 
@@ -315,14 +315,19 @@ node frontend/greenhouse/build.mjs --check   # re-check dist/panel/ only
   (content-hashed, cached a year) and `GET /greenhouse/session/discord`. Assets come from the dashboard, not
   from this service, so the page, its files and its CSP share one origin and owner, this service stays a JSON
   API, and LiteSpeed needs nothing beyond the `/gh-api/` block above. The website build is minified.
-- **Twitch panel**: upload `dist/greenhouse-panel.zip` (seven files: panel.html, panel.js, panel.css, config.html,
-  config.css, Geist-Variable.woff2, Geist-OFL.txt). Panel Viewer Path `panel.html`, Config Path `config.html`
-  ("nothing to set up"). The panel build is NOT minified (guideline 2.5). `build.mjs` refuses to package unless:
+- **Twitch panel**: upload `dist/greenhouse-panel-<version>.zip` (eight files: panel.html, panel.js, panel.css,
+  config.html, config.js, config.css, Geist-Variable.woff2, Geist-OFL.txt); the version is `PANEL_VERSION` in
+  `build.mjs`, the steps are in `docs/twitch-review/`. Panel Viewer Path `panel.html`, Config Path `config.html`. From
+  1.1.0 the panel also has the channel's leaderboard and text to speech next to the game (`src/extras.js`), both off
+  until the streamer switches them on in the config view (`src/config-view.js`) or on Studio Web; their server side is
+  the stream bot's (`dashboard/routes/studio-web-ext-setup.js`), not this service. Before an upload,
+  `node scripts/twitch-host/check.mjs` shows the zip the way Twitch hosts it (own origin, Twitch's CSP and helper).
+  The panel build is NOT minified (guideline 2.5). `build.mjs` refuses to package unless:
   the helper is the first script and the only remote one, no inline script, handler, style or absolute path, no
   remote stylesheet or font host, only listed URLs, no dynamic code or HTML sinks, no native alert/confirm,
   readable (not minified), fonts are woff2 inside the package with their licence, JS within 170 KB, CSS within
   32 KB and fonts within 100 KB. Phase 4 raised the budgets from 120 KB and 25 KB (+50 KB and +7 KB; panel.js is
-  about 158 KB and panel.css 29 KB with the phase 4 cards).
+  about 166 KB and panel.css 31 KB with 1.1.0; config.js has its own 40 KB).
 - **Fonts** (phase 3 follow-up): Geist ships with the game (from the `geist` npm package 1.9.2, SIL Open Font
   License 1.1, licence text in `src/fonts/Geist-OFL.txt`, copied into both outputs). Nothing is requested from
   Google Fonts; the website's CSP is `font-src 'self'`. Geist Mono is on the website only (the link code).
@@ -788,7 +793,7 @@ the repo; `npm pack axe-core` gives the file), and `GH_LIGHTHOUSE=<.../lighthous
   sessions and refresh tokens ended, a moved sign-in, the rate limits, the log lines.
 - `frontend-privacy.test.js` (H-641): the website's Your data card in Chrome (keyboard download, the delete dialog,
   a wrong word, DELETE signs out, axe with `GH_AXE_PATH`), no card in the panel, and a fresh panel build
-  byte-identical to `dist/panel/` and to the files inside `dist/greenhouse-panel.zip`.
+  byte-identical to `dist/panel/` and to the files inside the zip.
 - `game-api.test.js` (phase 2): every gameplay route refuses bad input with the error shape and no 500;
   account A cannot touch account B; the full core loop on a fake clock; 304 polling; CORS; helmet; rate
   limits; latency (p95 of a 304 poll, a full state and a write).

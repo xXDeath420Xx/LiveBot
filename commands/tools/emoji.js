@@ -5,8 +5,10 @@
  * Discord's emoji CDN is the only source we trust: a custom emoji token carries its own
  * id, so "stealing" is just re-uploading that id's image under a new name.
  */
+import { publicFetch } from '../../utils/safe-fetch.js';
 import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { mayChange, missingPermissions } from '../../core/bot-permissions.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 const COLOR = 0x5865F2;
@@ -32,7 +34,9 @@ export function cdnUrl({ id, animated }) {
 
 /** Fetch an image, refusing anything Discord would reject anyway. */
 async function fetchImage(url) {
-  const res = await fetch(url, { redirect: 'follow' });
+  let res;
+  // The address can be typed by hand, so only public hosts are asked (utils/safe-fetch.js).
+  try { res = await publicFetch(url, { maxBytes: 8 * 1024 * 1024 }); } catch (err) { return { ok: false, reason: `download failed (${err.message})` }; }
   if (!res.ok) return { ok: false, reason: `download failed (HTTP ${res.status})` };
 
   const type = res.headers.get('content-type') || '';
@@ -87,19 +91,9 @@ export default {
     if (!interaction.guild) return interaction.reply({ content: 'Emoji only exist in servers.', ...EPHEMERAL });
 
     const me = interaction.guild.members.me;
-    // Discord split Manage into Create (adds) + Manage (edit/delete others). Creation subcommands
-    // accept either; `remove` can touch any emoji so it still requires Manage.
-    const needsManage = sub === 'remove';
-    const hasCreate = me?.permissions.has(PermissionFlagsBits.CreateGuildExpressions);
-    const hasManage = me?.permissions.has(PermissionFlagsBits.ManageGuildExpressions);
-    const ok = needsManage ? hasManage : (hasCreate || hasManage);
-    if (!ok) {
-      return interaction.reply({
-        content: needsManage
-          ? 'I need **Manage Expressions** to delete emoji.'
-          : 'I need **Create Expressions** (or **Manage Expressions**) to do that.',
-        ...EPHEMERAL,
-      });
+    // Since February 2026 Manage Expressions alone no longer adds emoji (core/bot-permissions.js).
+    if ((sub === 'steal' || sub === 'add') && missingPermissions(me, null, ['CreateGuildExpressions']).length) {
+      return interaction.reply({ content: 'I need **Create Expressions** to add emoji. An admin can switch it on for my role in Server Settings, Roles.', ...EPHEMERAL });
     }
 
     if (sub === 'list') {
@@ -171,6 +165,10 @@ export default {
 
       const emoji = interaction.guild.emojis.cache.get(target.id);
       if (!emoji) return interaction.reply({ content: 'That emoji is not from this server.', ...EPHEMERAL });
+
+      if (!mayChange(me, 'GuildExpressions', (await emoji.fetchAuthor().catch(() => null))?.id)) {
+        return interaction.reply({ content: 'I need **Manage Expressions** to delete an emoji somebody else added. An admin can switch it on for my role in Server Settings, Roles.', ...EPHEMERAL });
+      }
 
       try {
         await emoji.delete(`Removed by ${interaction.user.tag}`.replace(/[^\x20-\x7E]/g, ''));

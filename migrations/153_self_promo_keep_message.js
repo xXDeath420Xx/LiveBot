@@ -6,7 +6,7 @@
 // post nothing at all — every message they write disappears, which reads as the bot eating
 // the channel.
 //
-// Some servers (member30's Shit Cunts) want the opposite: a real self-promo channel where
+// Some servers (one we took over) want the opposite: a real self-promo channel where
 // people post their own stuff and it stays up, with auto-tracking as a silent bonus.
 // `keep_message` is the master switch for that: when set, the handler never deletes anything
 // in the channel, and confirms a successful subscription with a reaction + DM instead.

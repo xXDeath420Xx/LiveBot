@@ -58,6 +58,7 @@ export async function attachCommunity(box) {
     const reg = registerCommunity({ ref, actions, events, render });
     // The voice picker of "Speak text on stream": the English voices on this server, without anyone's custom voice.
     ttsVoices(null).then((v) => setVoiceOptions(reg.tts, v)).catch(() => {});
+    box.overlays?.service?.addObsSource?.((profileId) => media.obsSource(profileId));
     return { cstore, quotes, games, shop, media, ref, panel };
 }
 

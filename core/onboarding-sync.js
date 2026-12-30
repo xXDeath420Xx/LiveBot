@@ -10,6 +10,10 @@
  * reused (answers matched by role), so members' existing picks survive an edit. The bot never switches onboarding
  * on or off and never changes its default channels: that stays with the server's Onboarding settings.
  *
+ * Discord does not always keep the ids it is given. A question of ours whose id is not on record is therefore known by
+ * its title and roles (isPanelQuestion) and taken over: before 2026-12-29 a new copy was added every 30 minutes until
+ * the server was full of them. Copies from then are left alone here; { removeCopies: true } takes them out.
+ *
  * Discord's limits (learned from its API, 2026-12-21): at most 12 answers a question; only 4 questions may show
  * while joining (more go to Channels & Roles only); default channels and answers may only use what @everyone can
  * see. Roles that gate the server (autoroles, the verified/member role, anything with moderator powers, level-locked
@@ -140,6 +144,16 @@ export function assemble(current, ownedIds, ours) {
     return [...theirs, ...mine];
 }
 
+const words = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+/** Is this question (API form) the one a panel makes? Its title, and answers that give that panel's roles and nothing else. */
+export function isPanelQuestion(prompt, title, roleIds) {
+    return words(prompt.title) === words(title) && prompt.options.length > 0
+        && prompt.options.every((o) => !o.channel_ids.length && o.role_ids.length > 0 && o.role_ids.every((id) => roleIds.has(String(id))));
+}
+
+const answerRoles = (prompt) => prompt.options.flatMap((o) => o.role_ids.map(String)).sort().join();
+
 const comparable = (prompts) => JSON.stringify(prompts.map((p) => ({ ...p, options: p.options.map((o) => ({ ...o, emoji_name: o.emoji_id ? null : o.emoji_name })) })));
 
 /** Roles that gate the server, from its own settings. */
@@ -167,20 +181,64 @@ async function saveState(db, guildId, ok, message) {
 
 const codesOf = (body) => JSON.stringify(body?.errors || body || {}).match(/[A-Z_]{8,}/g) || [];
 
+/** Discord's refusal in words. */
+function refusal(res) {
+    if (res?.status === 403) return 'the bot needs Manage Server and Manage Roles to edit onboarding';
+    if ((res?.body?.errors?.prompts?._errors || []).some((e) => e.code === 'BASE_TYPE_MAX_LENGTH')) {
+        return 'the server already has as many onboarding questions as Discord allows. Remove some in Server Settings > Onboarding';
+    }
+    return `Discord refused the questions: ${codesOf(res?.body).join(', ') || res?.status}`;
+}
+
+async function recordQuestions(db, guildId, rows) {
+    await db.execute('DELETE FROM onboarding_panel_prompts WHERE guild_id = ?', [guildId]);
+    for (const r of rows) await db.execute('INSERT INTO onboarding_panel_prompts (guild_id, prompt_id, panel_id, part) VALUES (?, ?, ?, ?)', r);
+}
+
+const REASON = 'CertiFried: role panels shown in onboarding';
+
+/**
+ * The questions this sync made, from Discord's audit log (it goes back 45 days): made by the bot, with the reason only this sync gives, and
+ * not changed by anybody else since. A question somebody made by hand, here or on the dashboard's own onboarding page, is never among them.
+ * Empty when the bot may not read the audit log.
+ */
+async function madeByThisSync(call, guildId, botId) {
+    const entries = async (type) => {
+        const out = [];
+        for (let before = ''; out.length < 1000;) {
+            const r = await call(`/guilds/${guildId}/audit-logs?action_type=${type}&limit=100${before && `&before=${before}`}`);
+            const page = r.status === 200 && Array.isArray(r.body?.audit_log_entries) ? r.body.audit_log_entries : null;
+            if (!page) return null;
+            out.push(...page);
+            if (page.length < 100) break;
+            before = page.at(-1).id;
+        }
+        return out;
+    };
+    const [made, changed] = [await entries(163), await entries(164)];   // ONBOARDING_PROMPT_CREATE, ONBOARDING_PROMPT_UPDATE
+    if (!made || !changed) return new Set();
+    const touched = new Set(changed.filter((e) => String(e.user_id) !== String(botId) || e.reason !== REASON).map((e) => String(e.target_id)));
+    return new Set(made.filter((e) => String(e.user_id) === String(botId) && e.reason === REASON).map((e) => String(e.target_id)).filter((id) => !touched.has(id)));
+}
+
 /**
  * Bring one server's onboarding in line with its panels. deps: db, bot ({ rest(path, init) } from
  * utils/bot-resolver.js resolveBotForGuild), now. Returns { ok, changed, message }.
+ * removeCopies: also take out further copies of our own questions (a one-time repair, never done by the regular pass), and the ones whose
+ * panel was renamed since, which only Discord's audit log still knows as ours.
+ * dryRun: write nothing anywhere; the result carries plan: { keep, remove }.
  */
-export async function syncGuildOnboarding(guildId, { db = pool, bot = null, now = Date.now(), log = logger, gate = null } = {}) {
+export async function syncGuildOnboarding(guildId, { db = pool, bot = null, now = Date.now(), log = logger, gate = null, removeCopies = false, dryRun = false } = {}) {
     const [panels] = await db.query('SELECT id, panel_name, panel_mode, onboarding_sync FROM reaction_role_panels WHERE guild_id = ? ORDER BY id', [guildId]);
     const [owned] = await db.query('SELECT prompt_id, panel_id, part FROM onboarding_panel_prompts WHERE guild_id = ?', [guildId]);
     const synced = panels.filter((p) => Number(p.onboarding_sync) === 1);
     if (!synced.length && !owned.length) return { ok: true, changed: false, message: 'no panel is shown in onboarding' };
 
+    const keep = async (ok, message) => { if (!dryRun) await saveState(db, guildId, ok, message); };
     const b = bot || await resolveBotForGuild(guildId, { db });
     const call = async (path, init) => {
         const r = await fetch(`https://discord.com/api/v10${path}`, {
-            ...init, headers: { Authorization: `Bot ${b.token}`, 'Content-Type': 'application/json', 'X-Audit-Log-Reason': 'CertiFried: role panels shown in onboarding', ...(init?.headers || {}) },
+            ...init, headers: { Authorization: `Bot ${b.token}`, 'Content-Type': 'application/json', 'X-Audit-Log-Reason': REASON, ...(init?.headers || {}) },
         });
         const text = await r.text();
         return { status: r.status, body: text ? JSON.parse(text) : null };
@@ -190,31 +248,61 @@ export async function syncGuildOnboarding(guildId, { db = pool, bot = null, now 
     ]);
     if (onb.status !== 200 || guild.status !== 200) {
         const message = onb.status === 403 || guild.status === 403 ? 'the bot needs Manage Server to edit onboarding' : `Discord answered ${onb.status}/${guild.status}`;
-        await saveState(db, guildId, false, message);
+        await keep(false, message);
+        return { ok: false, changed: false, message };
+    }
+    // Without the bot's own roles every role looks out of its reach, and all of its questions would be taken away.
+    if (member.status !== 200 || !Array.isArray(member.body?.roles)) {
+        const message = 'Discord did not say which roles the bot has, so nothing was changed. It is tried again within 30 minutes';
+        await keep(false, message);
         return { ok: false, changed: false, message };
     }
     const roles = new Map(guild.body.roles.map((r) => [r.id, r]));
-    const botTop = Math.max(0, ...(member.body?.roles || []).map((id) => roles.get(id)?.position || 0));
+    const botTop = Math.max(0, ...member.body.roles.map((id) => roles.get(id)?.position || 0));
     const ctx = { roles, botTop, gate: gate || await gateRoles(guildId, db), emojis: new Set((guild.body.emojis || []).map((e) => String(e.id))) };
     const [maps] = synced.length
         ? await db.query(`SELECT panel_id, role_id, emoji_id, label, min_level FROM reaction_role_mappings WHERE panel_id IN (${synced.map(() => '?').join(',')}) ORDER BY panel_id, id`, synced.map((p) => p.id))
         : [[]];
 
     const current = onb.body.prompts || [];
-    const byId = new Map(current.map((p) => [String(p.id), toApiPrompt(p)]));
+    const before = current.map(toApiPrompt);
+    const byId = new Map(before.map((p) => [String(p.id), p]));
     const ownedIds = new Set(owned.map((o) => String(o.prompt_id)));
     const rows = [];
     const ours = [];
+    const copies = [];
+    const made = removeCopies ? await madeByThisSync(call, guildId, b.botId) : new Set();
+    let takenOver = 0;
     for (const p of synced) {
+        const mappings = maps.filter((m) => Number(m.panel_id) === Number(p.id));
+        const roleIds = new Set(mappings.map((m) => String(m.role_id)));
         const previous = owned.filter((o) => Number(o.panel_id) === Number(p.id) && byId.has(String(o.prompt_id))).map((o) => ({ part: o.part, prompt: byId.get(String(o.prompt_id)) }));
-        for (const q of panelPrompts(p, maps.filter((m) => Number(m.panel_id) === Number(p.id)), ctx, previous, now)) {
+        for (const q of panelPrompts(p, mappings, ctx, previous, now)) {
+            const same = before.filter((c) => !ownedIds.has(String(c.id)) && isPanelQuestion(c, q.prompt.title, roleIds));
+            same.push(...before.filter((c) => made.has(String(c.id)) && !ownedIds.has(String(c.id)) && !same.includes(c) && answerRoles(c) === answerRoles(q.prompt)));   // renamed since
+            // Not on record, but there: take that one over instead of adding another.
+            if (same.length && !previous.some((x) => Number(x.part) === q.part)) {
+                const mine = same.shift();
+                previous.push({ part: q.part, prompt: mine });
+                ownedIds.add(String(mine.id));
+                takenOver++;
+            }
+            copies.push(...same);
+        }
+        for (const q of panelPrompts(p, mappings, ctx, previous, now)) {
             ours.push(q.prompt);
             rows.push([guildId, q.prompt.id, p.id, q.part]);
         }
     }
+    copies.push(...before.filter((c) => made.has(String(c.id)) && !ours.some((o) => String(o.id) === String(c.id))));
+    if (removeCopies) copies.forEach((c) => ownedIds.add(String(c.id)));
     let prompts = assemble(current, ownedIds, ours);
-    const before = current.map(toApiPrompt);
+    if (dryRun) {
+        const line = (q) => ({ id: q.id, title: q.title, answers: q.options.length, joining: q.in_onboarding });
+        return { ok: true, changed: false, message: 'dry run', plan: { keep: prompts.map(line), remove: before.filter((b) => !prompts.some((q) => q.id === b.id)).map(line) } };
+    }
     if (comparable(prompts) === comparable(before)) {
+        if (takenOver) await recordQuestions(db, guildId, rows);
         await saveState(db, guildId, true, `${ours.length} question${ours.length === 1 ? '' : 's'} from panels, up to date`);
         return { ok: true, changed: false, enabled: !!onb.body.enabled, message: 'up to date' };
     }
@@ -245,17 +333,23 @@ export async function syncGuildOnboarding(guildId, { db = pool, bot = null, now 
         break;
     }
     if (res?.status !== 200) {
-        const message = res?.status === 403 ? 'the bot needs Manage Server and Manage Roles to edit onboarding' : `Discord refused the questions: ${codesOf(res?.body).join(', ') || res?.status}`;
+        const message = refusal(res);
         await saveState(db, guildId, false, message);
         log.warn('[OnboardingSync] refused', { guildId, status: res?.status, codes: codesOf(res?.body) });
         return { ok: false, changed: false, message };
     }
-    // Discord keeps the ids we gave; record exactly the ones it now holds.
-    const kept = new Set((res.body.prompts || []).map((p) => String(p.id)));
-    await db.execute('DELETE FROM onboarding_panel_prompts WHERE guild_id = ?', [guildId]);
-    for (const r of rows.filter((x) => kept.has(String(x[1])))) {
-        await db.execute('INSERT INTO onboarding_panel_prompts (guild_id, prompt_id, panel_id, part) VALUES (?, ?, ?, ?)', r);
+    // Record the questions Discord now holds: under the id we gave, or the one it chose instead.
+    const held = (res.body.prompts || []).map(toApiPrompt);
+    const notOurs = new Set(prompts.filter((q) => !ours.some((o) => o.id === q.id)).map((q) => String(q.id)));
+    const recorded = [];
+    for (const [, id, panelId, part] of rows) {
+        const sent = ours.find((o) => o.id === id);
+        const roleIds = new Set(sent.options.flatMap((o) => o.role_ids));
+        const kept = held.find((k) => String(k.id) === String(id))
+            || held.find((k) => !notOurs.has(String(k.id)) && !recorded.some((x) => x[1] === String(k.id)) && isPanelQuestion(k, sent.title, roleIds));
+        if (kept) recorded.push([guildId, String(kept.id), panelId, part]);
     }
+    await recordQuestions(db, guildId, recorded);
     const message = `${rows.length} question${rows.length === 1 ? '' : 's'} from panels ${wrote ? 'saved' : 'up to date'}${notes.length ? ` (${notes.join('; ')})` : ''}`;
     await saveState(db, guildId, true, message);
     if (wrote) log.info('[OnboardingSync] saved', { guildId, questions: rows.length, notes });
@@ -295,4 +389,4 @@ export function startOnboardingReconcile({ intervalMs = 30 * 60_000, db = pool }
 }
 export function stopOnboardingReconcile() { if (reconcileTask) { clearInterval(reconcileTask); reconcileTask = null; } }
 
-export default { syncGuildOnboarding, scheduleOnboardingSync, startOnboardingReconcile, stopOnboardingReconcile, panelPrompts, assemble, toApiPrompt };
+export default { syncGuildOnboarding, scheduleOnboardingSync, startOnboardingReconcile, stopOnboardingReconcile, panelPrompts, assemble, toApiPrompt, isPanelQuestion };

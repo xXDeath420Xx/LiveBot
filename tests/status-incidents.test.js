@@ -93,6 +93,37 @@ test('a restart loop counts only the time actually down, not the up-time between
     assert.equal(measureRestartDowntime(loop.starts, [T + 970]), null);
 });
 
+test('a crash whose shutdown still ran is one outage, over with the next start', () => {
+    // Three of these in December 2026 counted as three outages that never ended: "bot uptime 0.00 %".
+    const inc = deriveBotIncidents([ev(1, 'start', T), ev(2, 'crash', T + 10, 'boom'), ev(3, 'stop', T + 11), ev(4, 'start', T + 15), ev(5, 'stop', T + 900, 'Graceful shutdown'), ev(6, 'crash', T + 901, 'late'), ev(7, 'start', T + 905)]);
+    assert.deepEqual(inc.map((i) => [i.type, i.severity, i.detail, i.end - i.start]), [['crash', 'critical', 'boom', 5], ['crash', 'critical', 'Graceful shutdown', 5]]);
+});
+
+test('quick planned restarts are counted on their own, a long one is an incident; both are downtime', () => {
+    const done = (type, duration_seconds) => ({ source: 'bot', type, severity: 'info', ongoing: false, downtime_measured: true, duration_seconds });
+    const s = summarize([done('maintenance', 2), done('maintenance', 3), done('maintenance', 1200), done('crash', 5)], 1);
+    assert.deepEqual([s.total, s.planned, s.by_severity.info, s.bot_downtime_seconds], [2, 2, 2, 1210]);
+});
+
+test('a music warning without its all-clear ends with the first sample that does not name it', async () => {
+    const id = 'tunnel:server2:http://127.0.0.1:49999';
+    const samples = [[T + 60, id], [T + 120, `sentinel:workstation,${id}`], [T + 180, 'sentinel:workstation'], [T + 240, null]];
+    const down = (n, check_id, t) => ({ id: n, t, check_id, kind: 'down', severity: 'warning', title: check_id });
+    const pool = {
+        query: async () => [[{ nowT: T + 300 }]],
+        async execute(sql, params) {
+            if (/uptime_events/.test(sql)) return [[]];
+            if (/music_health_events/.test(sql)) return [[down(1, id, T + 30), down(2, 'sentinel:workstation', T + 100), down(3, 'spotify:owner', T + 290)]];
+            assert.match(sql, /MIN\(ts\)[\s\S]*NOT FIND_IN_SET\(\?, COALESCE\(down, ''\)\)/);
+            const first = samples.find(([t, names]) => t > params[0] && !(names || '').split(',').includes(params[1]));
+            return [[{ t: first?.[0] ?? null }]];
+        },
+    };
+    const r = await loadIncidents(pool, { days: 2 });
+    assert.deepEqual(Object.fromEntries(r.incidents.map((i) => [i.check_id, i.ongoing ? 'ongoing' : i.duration_seconds])), { [id]: 150, 'sentinel:workstation': 140, 'spotify:owner': 'ongoing' });
+    assert.deepEqual([r.summary.total, r.summary.ongoing], [3, 1]);
+});
+
 test('summary counts and downtime', () => {
     const finals = [
         { source: 'bot', severity: 'critical', ongoing: false, downtime_measured: true, duration_seconds: 600 },

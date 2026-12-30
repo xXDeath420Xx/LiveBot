@@ -13,7 +13,7 @@
  * posts for streams that were live before we could announce them (note 'catchup', 2026-11-29: seven streamers added
  * while live for hours made the Twitch p95 332 min). Never throws.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { goLiveSpeed, BACKLOG_MS } from '../core/insights/insights-logic.js';
@@ -54,6 +54,6 @@ export async function checkGoLiveSpeed(db = pool, { now = Date.now(), log = logg
 let task = null;
 export function startGoLiveSpeedWatch() {
     if (task) return;
-    task = cron.schedule('*/5 * * * *', () => { void checkGoLiveSpeed(); }, { timezone: 'UTC' });
+    task = cron.schedule('*/5 * * * *', () => checkGoLiveSpeed(), { name: 'go-live-speed', timezone: 'UTC' });
 }
 export function stopGoLiveSpeedWatch() { task?.stop(); task = null; }

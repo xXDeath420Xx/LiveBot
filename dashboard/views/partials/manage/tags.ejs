@@ -36,7 +36,7 @@ const tagTime = (d) => { const n = new Date(d).getTime(); return Number.isFinite
         <div>
             <div class="page-section-title">
                 <i class="fas fa-tags"></i>
-                <span>Tags</span>
+                <h1><%= locals.pageTitle || 'Tags' %></h1>
             </div>
             <div class="page-section-subtitle">Made by members with <code>/engage tags create</code>, posted with <code>/engage tags get</code>.</div>
         </div>
@@ -95,7 +95,7 @@ const tagTime = (d) => { const n = new Date(d).getTime(); return Number.isFinite
                             <td class="cf-cell-end">
                                 <span class="tg-actions">
                                     <button type="button" class="btn btn-sm btn-secondary" data-name="<%= tag.tag_name %>" data-text="<%= tag.tag_content || '' %>" onclick="viewTagContent(this.dataset.name, this.dataset.text)">View</button>
-                                    <form action="/manage/<%= guild.id %>/delete-tag" method="POST" data-tg-delete="<%= tag.tag_name %>">
+                                    <form action="/manage/<%= guild.id %>/delete-tag" method="POST" data-ask="Delete the tag &quot;<%= tag.tag_name %>&quot;?" data-ask-go="Delete the tag" data-ask-text="Members lose it straight away.">
                                         <input type="hidden" name="tagId" value="<%= tag.id %>">
                                         <button type="submit" class="btn btn-sm btn-danger" aria-label="Delete the tag <%= tag.tag_name %>">Delete</button>
                                     </form>
@@ -166,11 +166,6 @@ const tagTime = (d) => { const n = new Date(d).getTime(); return Number.isFinite
     };
     dialog.addEventListener('click', (e) => {
         if (e.target === dialog || e.target.closest('[data-tg-close]')) dialog.close ? dialog.close() : dialog.removeAttribute('open');
-    });
-    root.querySelectorAll('form[data-tg-delete]').forEach((form) => {
-        form.addEventListener('submit', (e) => {
-            if (!confirm('Delete the tag "' + form.dataset.tgDelete + '"? Members lose it straight away.')) e.preventDefault();
-        });
     });
 })();
 </script>

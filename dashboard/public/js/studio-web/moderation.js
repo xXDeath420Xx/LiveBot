@@ -82,9 +82,9 @@
         });
     }
 
-    $('swm-lock-btn').addEventListener('click', function () {
+    $('swm-lock-btn').addEventListener('click', async function () {
         var on = !(state.lockdown && state.lockdown.on);
-        if (on && !window.confirm('Start a lockdown now? The protections on Moderation settings switch on, and chat is told if you chose that.')) return;
+        if (on && !await CFDialog.ask('Start a lockdown now?', 'Start the lockdown', 'The protections on Moderation settings switch on, and chat is told if you chose that.')) return;
         var b = $('swm-lock-btn'); b.disabled = true;
         S.call('POST', '/stream/bot/api/moderation/lockdown', { on: on }).then(function (r) {
             S.notice(r.ok ? r.data.message : S.errorOf(r, 'That did not work.'));
@@ -113,9 +113,9 @@
             box.hidden = !box.childNodes.length;
         });
     });
-    $('swm-run').addEventListener('click', function () {
+    $('swm-run').addEventListener('click', async function () {
         var b = sweepBody();
-        if (!window.confirm('Sweep "' + b.pattern + '" from the last ' + b.lookbackSeconds + ' seconds (' + (b.action === 'timeout' ? 'time out' : 'remove') + ')?')) return;
+        if (!await CFDialog.ask('Sweep "' + b.pattern + '" from the last ' + b.lookbackSeconds + ' seconds?', b.action === 'timeout' ? 'Time them out' : 'Remove the messages')) return;
         S.status('swm-sweep-status', 'Sweeping…');
         S.call('POST', '/stream/bot/api/moderation/sweep', b).then(function (r) {
             S.status('swm-sweep-status', r.ok ? r.data.message : S.errorOf(r, 'The sweep did not run.'), r.ok ? 'ok' : 'bad');
@@ -127,8 +127,8 @@
             $('swm-preview-list').hidden = true;
         });
     });
-    function undo(id) {
-        if (!window.confirm('Undo this sweep? Its timeouts are lifted and its blocked term removed. Removed messages cannot come back.')) return;
+    async function undo(id) {
+        if (!await CFDialog.ask('Undo this sweep?', 'Undo the sweep', { text: 'Its timeouts are lifted and its blocked term is removed. Removed messages cannot come back.', keep: 'Leave it' })) return;
         S.call('POST', '/stream/bot/api/moderation/sweep/' + encodeURIComponent(id) + '/undo').then(function (r) { S.notice(r.ok ? r.data.message : S.errorOf(r, 'Not undone.')); });
     }
     function drawActive(list) {
@@ -184,8 +184,8 @@
             });
         });
     }
-    function resolve(q, approve, text) {
-        if (!window.confirm((approve ? 'Approve' : 'Deny') + ' the request from ' + q.user.name + '?')) return;
+    async function resolve(q, approve, text) {
+        if (!await CFDialog.ask((approve ? 'Approve' : 'Deny') + ' the request from ' + q.user.name + '?', approve ? 'Approve it' : 'Deny it')) return;
         S.call('POST', '/stream/bot/api/moderation/unban-requests/' + encodeURIComponent(q.id), { approve: approve, text: text }).then(function (r) { S.notice(r.ok ? r.data.message : S.errorOf(r, 'Twitch refused that.')); loadUnban(); });
     }
     $('swm-unban-status').addEventListener('change', loadUnban);

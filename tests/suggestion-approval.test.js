@@ -73,6 +73,7 @@ async function cleanup() {
     for (const { id } of rows) await pool.execute('DELETE FROM suggestion_votes WHERE suggestion_id = ?', [id]);
     await pool.execute('DELETE FROM suggestions WHERE guild_id = ?', [GUILD]);
     await pool.execute('DELETE FROM user_suggestion_stats WHERE guild_id = ?', [GUILD]);
+    await pool.execute('DELETE FROM suggestion_counters WHERE guild_id = ?', [GUILD]);
     await pool.execute('DELETE FROM suggestion_config WHERE guild_id = ?', [GUILD]);
 }
 
@@ -163,14 +164,17 @@ test('the staff role can approve with the command; others cannot', async (t) => 
     await cleanup();
     const config = await configure(true);
     const { guild, client, sent } = fakeServer();
-    const { id } = await review.submitSuggestion({ client, guild, user: { id: AUTHOR }, text: 'Game night', config });
+    const { label } = await review.submitSuggestion({ client, guild, user: { id: AUTHOR }, text: 'Game night', config });
+    assert.equal(label, '#1', 'the first suggestion of a server');
+    const [[row]] = await pool.execute('SELECT id, suggestion_number, old_number FROM suggestions WHERE guild_id = ?', [GUILD]);
+    assert.deepEqual([row.suggestion_number, row.old_number], [1, null]);
 
     const run = async (roleIds) => {
         const out = {};
         await suggest.handleApprove({
             guild, client, user: { id: '600000000000000662' },
             member: { permissions: { has: () => false }, roles: { cache: new Set(roleIds) } },
-            options: { getInteger: () => id, getString: () => null },
+            options: { getInteger: () => 1, getString: () => null },
             reply: async (r) => { out.reply = r; }, deferReply: async () => {}, editReply: async (r) => { out.edit = r; },
         });
         return out;

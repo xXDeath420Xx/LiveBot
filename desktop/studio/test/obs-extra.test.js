@@ -2,7 +2,7 @@
 /* 0.2.15: the OBS media steps (W2.13) and OBS extras (W3.10) in obs-actions.js, against a recording fake OBS. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { runObsAction, OBS_EXTRA_ACTIONS, RAW_BLOCKED } = require('../src/main/obs-actions');
+const { runObsAction, OBS_EXTRA_ACTIONS, RAW_ALLOWED } = require('../src/main/obs-actions');
 const { createRouter } = require('../src/main/router');
 
 function fakeObs(answers = {}) {
@@ -91,7 +91,7 @@ test('obs.record_chapter: only while recording', async () => {
     await assert.rejects(runObsAction(fakeObs({ GetRecordStatus: { outputActive: false } }), 'obs.record_chapter', {}), { code: 'not_recording' });
 });
 
-test('obs.raw: off unless allowed, blocked requests never sent, data must be a JSON object', async () => {
+test('obs.raw: off unless allowed, only the listed requests are sent, data must be a JSON object', async () => {
     const obs = fakeObs({ GetSceneList: { scenes: [{ sceneName: 'Main' }] } });
     await assert.rejects(runObsAction(obs, 'obs.raw', { request: 'GetSceneList' }), { code: 'raw_off' });
     await assert.rejects(runObsAction(obs, 'obs.raw', { request: 'GetSceneList' }, { allowRaw: () => false }), { code: 'raw_off' });
@@ -99,16 +99,33 @@ test('obs.raw: off unless allowed, blocked requests never sent, data must be a J
     const r = await runObsAction(obs, 'obs.raw', { request: 'GetSceneList' }, allow);
     assert.equal(r.request, 'GetSceneList');
     assert.match(r.response, /Main/);
-    for (const blocked of ['GetStreamServiceSettings', 'SetStreamServiceSettings', 'SetProfileParameter', 'SetInputSettings', 'RemoveScene']) {
-        assert.ok(RAW_BLOCKED.has(blocked));
-        await assert.rejects(runObsAction(obs, 'obs.raw', { request: blocked }, allow), { code: 'raw_blocked' });
-    }
-    assert.equal(obs.calls.filter((c) => RAW_BLOCKED.has(c[0])).length, 0, 'nothing blocked reached OBS');
+    const refused = ['GetStreamServiceSettings', 'SetStreamServiceSettings', 'SetProfileParameter', 'SetInputSettings', 'GetInputSettings', 'RemoveScene', 'CreateInput', 'CreateSourceFilter', 'CreateScene',
+        'SaveSourceScreenshot', 'GetSourceScreenshot', 'GetSourceFilter', 'GetSourceFilterList', 'SetInputName', 'PressInputPropertiesButton', 'CallVendorRequest', 'SetCurrentSceneTransitionSettings',
+        'GetRecordDirectory', 'GetLastReplayBufferReplay', 'OpenSourceProjector', 'SomethingObsAddsLater'];
+    for (const request of refused) await assert.rejects(runObsAction(obs, 'obs.raw', { request }, allow), { code: 'raw_blocked' }, request);
+    assert.deepEqual(obs.calls.map((c) => c[0]), ['GetSceneList'], 'nothing else reached OBS');
+    assert.deepEqual([...RAW_ALLOWED].filter((r) => /Settings|Directory|Screenshot|Path|Create|Remove|Name$/.test(r)), [], 'no settings, files, or anything that adds, removes or renames');
     await assert.rejects(runObsAction(obs, 'obs.raw', { request: 'SetCurrentProgramScene', data: '[1]' }, allow), { code: 'bad_params' });
     await assert.rejects(runObsAction(obs, 'obs.raw', { request: 'SetCurrentProgramScene', data: '{nope' }, allow), { code: 'bad_params' });
     await assert.rejects(runObsAction(obs, 'obs.raw', { request: 'lowercase' }, allow), { code: 'bad_params' });
     await runObsAction(obs, 'obs.raw', { request: 'SetCurrentProgramScene', data: '{"sceneName":"BRB"}' }, allow);
     assert.deepEqual(obs.calls.pop(), ['SetCurrentProgramScene', { sceneName: 'BRB' }]);
+});
+
+test('obs.browser_url: no address on this PC or a private network, except the pages of our own overlays', async () => {
+    const obs = fakeObs({ GetInputSettings: { inputKind: 'browser_source' } });
+    const open = (url, ctx) => runObsAction(obs, 'obs.browser_url', { source: 'Page', url }, ctx);
+    for (const url of ['http://127.0.0.1:8080/x', 'http://localhost/x', 'http://2130706433/', 'http://0x7f.1/', 'http://[::1]/', 'http://[::ffff:10.0.0.5]/', 'http://10.1.2.3/', 'http://172.20.0.1/', 'http://192.168.1.1/admin',
+        'http://169.254.169.254/latest/meta-data', 'http://100.64.0.9/', 'http://[fd00::1]/', 'http://[fe80::1]/', 'http://router/', 'http://nas.local/', 'http://pc.home.arpa/', 'http://localhost./']) {
+        await assert.rejects(open(url), { code: 'not_allowed' }, url);
+    }
+    assert.deepEqual(obs.calls, [], 'OBS was not asked anything');
+    assert.equal((await open('https://example.com/card?x=1')).url, 'https://example.com/card?x=1');
+    assert.equal((await open('http://8.8.8.8/')).url, 'http://8.8.8.8/', 'a public number is a site like any other');
+    const ctx = { ownPages: () => ['https://certifriedmultitool.com', 'http://127.0.0.1:43392'] };
+    assert.equal((await open('http://127.0.0.1:43392/captions', ctx)).url, 'http://127.0.0.1:43392/captions', 'Studio\'s own captions page');
+    await assert.rejects(open('http://127.0.0.1:43393/captions', ctx), { code: 'not_allowed' }, 'another port is another program');
+    await assert.rejects(open('http://127.0.0.1:43392/captions', { ownPages: () => { throw new Error('no settings'); } }), { code: 'not_allowed' });
 });
 
 test('the router passes the folder check and the raw switch through, and announces obsextra', async () => {

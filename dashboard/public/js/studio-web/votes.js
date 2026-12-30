@@ -64,8 +64,8 @@
         S.call('POST', '/stream/bot/api/votes/game', { title: $('gv-question').value, games: lines('gv-games'), blacklist: lines('gv-never'), minutes: Number($('gv-minutes').value), command: $('gv-command').value })
             .then(function (r) { S.status('gv-status', r.ok ? 'Started. It was announced in chat.' : S.errorOf(r, 'Not started.'), r.ok ? 'ok' : 'bad'); load(); });
     });
-    function end(status) {
-        if (status === 'canceled' && !window.confirm('Cancel the vote without a winner?')) return;
+    async function end(status) {
+        if (status === 'canceled' && !await CFDialog.ask('Cancel the vote?', 'Cancel the vote', { text: 'It ends without a winner.', keep: 'Let it run', danger: true })) return;
         S.call('POST', '/stream/bot/api/votes/game/end', { status: status }).then(function (r) {
             S.status('gv-status', r.ok ? (r.data.winner ? 'Winner: ' + r.data.winner : 'Ended.') : S.errorOf(r, 'That did not work.'), r.ok ? 'ok' : 'bad');
             load();

@@ -118,6 +118,22 @@ export function selectNewPosts(items, lastUri, { filterReposts = true, known = n
 
 const pause = (ms) => new Promise(r => setTimeout(r, ms));
 
+/** The message for one post; also what the feeds page shows (core/post-previews/feeds.js). */
+export function blueskyPost(item, feed, handle) {
+    // Custom message with its variables filled, ping role in front. Neither set: no content.
+    const author = item.post?.author;
+    const { content, allowedMentions } = buildFeedContent({
+        template: feed.custom_message,
+        pingRoleId: feed.ping_role_id,
+        vars: {
+            handle: `@${author?.handle || handle}`,
+            name: author?.displayName || author?.handle || handle,
+            url: postUrlFor(item) || '',
+        },
+    });
+    return { content, allowedMentions, embeds: [buildEmbed(item)] };
+}
+
 async function processFeed(feed, client, { expectUri = null, detectedAt = Date.now(), path = 'poll' } = {}) {
     const handle = normalizeActor(feed.bluesky_handle);
     if (!handle) return 0;
@@ -129,8 +145,12 @@ async function processFeed(feed, client, { expectUri = null, detectedAt = Date.n
         await pause(750 * i);
         res = await getAuthorFeedDetailed(handle, { limit: 10, filter });
     }
-    if (res.ok) reportOk('bluesky:appview', { platform: 'bluesky', label: 'Bluesky AppView (author feeds)' });
+    // 400 and 404 are about this account (deleted, suspended, or its handle changed); anything else is Bluesky itself.
+    const account = [`bluesky:${handle.toLowerCase()}`, { platform: 'bluesky', label: `Bluesky @${handle}` }];
+    if (res.ok || [400, 404].includes(res.status)) reportOk('bluesky:appview', { platform: 'bluesky', label: 'Bluesky AppView (author feeds)' });
     else reportFail('bluesky:appview', `getAuthorFeed ${res.status}`, { platform: 'bluesky', label: 'Bluesky AppView (author feeds)' });
+    if (res.ok) reportOk(...account);
+    else if ([400, 404].includes(res.status)) reportFail(account[0], `account not found (${res.status})`, account[1]);
     const items = res.feed;
     if (!items.length) return 0;
 
@@ -162,19 +182,8 @@ async function processFeed(feed, client, { expectUri = null, detectedAt = Date.n
             continue;
         }
         try {
-            const embed = buildEmbed(item);
-            // Custom message with its variables filled, ping role in front. Neither set: no content.
             const author = item.post?.author;
-            const { content, allowedMentions } = buildFeedContent({
-                template: feed.custom_message,
-                pingRoleId: feed.ping_role_id,
-                vars: {
-                    handle: `@${author?.handle || handle}`,
-                    name: author?.displayName || author?.handle || handle,
-                    url: postUrlFor(item) || '',
-                },
-            });
-            const msg = await channel.send({ content, allowedMentions, embeds: [embed] });
+            const msg = await channel.send(blueskyPost(item, feed, handle));
             await markSent(claim.ref, { messageId: msg?.id });
             if (!isRepost(item)) announceSocialPost({ kind: 'bluesky', handle: author?.handle || handle, name: author?.displayName || author?.handle || handle, url: postUrlFor(item) || '' });
             cursor = uri;

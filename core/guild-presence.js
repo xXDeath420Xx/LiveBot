@@ -5,8 +5,8 @@
  * only sees its own servers. Two things went wrong because of that:
  *
  *  - guildDelete marked the whole server as left whenever ANY client left it.
- *    On 2026-10-11 the main bot handed member18's server to Bubba Bot and
- *    left, and the server was recorded as abandoned while Bubba Bot was serving
+ *    On 2026-10-11 the main bot handed a server to its own bot and
+ *    left, and the server was recorded as abandoned while that bot was serving
  *    it. left_at is not cosmetic: sticky roles throws away its member snapshots
  *    for a left server, and guildCreate treats the next join as a "rejoin".
  *

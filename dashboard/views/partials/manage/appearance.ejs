@@ -6,7 +6,7 @@
 // it is carried through as a hidden field so saving this form does not change the stored value.
 const apEmbedColor = /^#[0-9a-fA-F]{6}$/.test(String(settings.embed_color || '')) ? settings.embed_color : '#a78bfa';
 const apMe = (guild && guild.members && guild.members.me) ? guild.members.me : null;
-const apDefaultName = (apMe && apMe.user && (apMe.user.globalName || apMe.user.username)) || 'CertiFried MultiTool';
+const apDefaultName = (apMe && apMe.user && (apMe.user.globalName || apMe.user.username)) || 'CertiFried Utility';
 const apDefaultAvatar = (apMe && apMe.user && typeof apMe.user.displayAvatarURL === 'function') ? apMe.user.displayAvatarURL({ size: 64 }) : '';
 const apBot = (typeof customBotInfo !== 'undefined' && customBotInfo) ? customBotInfo : null;
 // The bot's own profile in this server (core/bot-server-profile.js profileView), loaded by the manage route.
@@ -68,12 +68,12 @@ const apSpBotName = (apBot && apBot.bot_name) ? apBot.bot_name : apDefaultName;
         <div>
             <div class="page-section-title">
                 <i class="fas fa-paint-brush" aria-hidden="true"></i>
-                <span>Bot appearance</span>
+                <h1><%= locals.pageTitle || 'Bot appearance' %></h1>
             </div>
         </div>
     </div>
 
-    <form class="ap-form" action="/manage/<%= guild.id %>/update-bot-appearance" method="POST" enctype="multipart/form-data">
+    <form class="ap-form" action="/manage/<%= guild.id %>/update-bot-appearance" method="POST" enctype="multipart/form-data" data-ajax>
         <section class="cf-section" aria-labelledby="ap-profile-title">
             <header class="cf-section-head">
                 <div>
@@ -301,7 +301,7 @@ const apSpBotName = (apBot && apBot.bot_name) ? apBot.bot_name : apDefaultName;
                         </div>
                         <div>
                             <dt>Assigned</dt>
-                            <dd><%= apBot.assigned_at ? new Date(apBot.assigned_at).toLocaleDateString() : (apBot.created_at ? new Date(apBot.created_at).toLocaleDateString() : 'Unknown') %></dd>
+                            <dd><%- cfTime(apBot.assigned_at || apBot.created_at, { day: true, none: 'Unknown' }) %></dd>
                         </div>
                     </dl>
                 </div>
@@ -639,7 +639,7 @@ const apSpBotName = (apBot && apBot.bot_name) ? apBot.bot_name : apDefaultName;
     // Replace custom bot
     var replaceBtn = document.getElementById('replace-custom-bot-btn');
     if (replaceBtn) {
-        replaceBtn.addEventListener('click', function() {
+        replaceBtn.addEventListener('click', async function() {
             var clientId = document.getElementById('replace-bot-client-id').value.trim();
             var botToken = document.getElementById('replace-bot-token').value.trim();
             var errorDiv = document.getElementById('replace-bot-error');
@@ -655,7 +655,7 @@ const apSpBotName = (apBot && apBot.bot_name) ? apBot.bot_name : apDefaultName;
                 errorDiv.hidden = false;
                 return;
             }
-            if (!confirm('This will replace the current custom bot. Stream announcements will be recreated. Continue?')) return;
+            if (!await CFDialog.ask('Replace the custom bot?', 'Replace it', 'Stream announcements are made again by the new one.')) return;
 
             replaceBtn.disabled = true;
             replaceBtn.querySelector('i').className = 'fas fa-spinner fa-spin';
@@ -691,8 +691,8 @@ const apSpBotName = (apBot && apBot.bot_name) ? apBot.bot_name : apDefaultName;
     // Remove custom bot
     var removeBtn = document.getElementById('remove-custom-bot-btn');
     if (removeBtn) {
-        removeBtn.addEventListener('click', function() {
-            if (!confirm('Are you sure you want to remove the custom bot? The server will switch back to the default CertiFried Utility bot. Stream announcements will be recreated.')) {
+        removeBtn.addEventListener('click', async function() {
+            if (!await CFDialog.ask('Remove the custom bot?', 'Remove the bot', 'The server goes back to the CertiFried Utility bot, which makes the stream announcements again.')) {
                 return;
             }
 

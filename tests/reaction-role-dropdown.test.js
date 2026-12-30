@@ -85,6 +85,7 @@ function pick(values, held, level = 0) {
                 remove: async ids => { for (const id of [].concat(ids)) held.delete(id); },
             },
         },
+        guildId: GUILD,
         guild: { id: GUILD, roles: { cache: names } },
         client: { levelingManager: { getUserRank: async () => ({ level }) } },
         update: async (o) => { interaction.updated = o; },
@@ -124,7 +125,7 @@ test('one role at a time: picking the current role drops it', async (t) => {
 test('/manage roles add-role refuses a role past the panel\'s capacity', async (t) => {
     await storedPanel(t, { type: 'reaction', roles: 20 });
     const res = await new ReactionRoleManager({ guilds: { cache: new Map() } })
-        .addRoleToPanel(MSG, '800000000000000663', '👍', 'Thumbs', null);
+        .addRoleToPanel(GUILD, MSG, '800000000000000663', '👍', 'Thumbs', null);
     assert.equal(res.success, false);
     assert.match(res.error, /full/);
     assert.match(res.error, /20 roles/);

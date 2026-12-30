@@ -52,6 +52,59 @@ export function cardTypeFor(config) {
   return BOT_CARD_TYPES.includes(type) ? type : 'board';
 }
 
+// The posts themselves; also what the Birthdays page shows (core/post-previews/birthday.js).
+
+export const siteAddress = () => (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
+
+/** The announcement on the day. `age` is null when the member gave no year. */
+export function birthdayPost(config, member, guild, age) {
+  const embed = new EmbedBuilder()
+    .setTitle(`Happy Birthday ${member.displayName}!`)
+    .setDescription(birthdayText(config.message_template, { userId: member.id, name: member.displayName, server: guild.name, age, member, guild }))
+    .setColor('#FF69B4')
+    .setThumbnail(member.user.displayAvatarURL({ extension: 'png', size: 256 }))
+    .setFooter({ text: `${guild.name} • Birthday Celebration` })
+    .setTimestamp();
+  return { content: `<@${member.id}>`, embeds: [embed] };
+}
+
+/** The post that asks people to sign a card, 1 to CARD_LEAD_DAYS days before. */
+export function signingPost(member, guild, daysUntil, cardUrl) {
+  const embed = new EmbedBuilder()
+    .setTitle(`🎂 ${member.displayName}'s Birthday is Coming Up!`)
+    .setDescription(`${signingLine(member.displayName, daysUntil)}\n\nSign their digital birthday card before the big day:`)
+    .setColor('#FF69B4')
+    .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
+    .setFooter({ text: `${guild.name} • Birthday Cards` })
+    .setTimestamp();
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setLabel('Sign the Card!')
+      .setURL(cardUrl)
+      .setStyle(ButtonStyle.Link)
+      .setEmoji('✍️')
+  );
+  return { embeds: [embed], components: [row] };
+}
+
+/** The card itself, under the announcement. */
+export function cardPost(guildId, signatures, cardUrl) {
+  const embed = new EmbedBuilder()
+    .setTitle('🎁 Your Birthday Card Has Arrived!')
+    .setDescription(`**${signatures}** people signed your birthday card! Open it to see all the messages:`)
+    .setColor(themeColor(guildId, 'warning'))
+    .setFooter({ text: 'Happy Birthday!' })
+    .setTimestamp();
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setLabel(`Open Card (${signatures} signatures)`)
+      .setURL(cardUrl)
+      .setStyle(ButtonStyle.Link)
+      .setEmoji('🎂')
+  );
+  return { embeds: [embed], components: [row] };
+}
+
 class BirthdayManager {
   constructor(client) {
     this.client = client;
@@ -126,6 +179,18 @@ class BirthdayManager {
       `SELECT guild_id FROM birthday_config WHERE enabled = 1 ${cards ? 'AND (cards_enabled IS NULL OR cards_enabled <> 0)' : ''} AND guild_id IN (?)`,
       [ids]);
     return new Set(rows.map(r => String(r.guild_id)));
+  }
+
+  /**
+   * A server's birthday settings, cached for 60 seconds: always the whole row, because the announcement and the card
+   * code share the cache (a row with a few columns sent the "sign the card" post to the announcement channel).
+   * No row: birthdays are off.
+   */
+  async cachedConfig(guildId) {
+    return configCache.get('birthday_config', guildId, async () => {
+      const [rows] = await pool.execute('SELECT * FROM birthday_config WHERE guild_id = ?', [guildId]);
+      return rows[0] || { enabled: 0 };
+    });
   }
 
   /** SQL narrowing user_birthdays (alias ub) to the guilds this client serves; pushes its params. */
@@ -211,15 +276,7 @@ class BirthdayManager {
         return false;
       }
 
-      // Get birthday config (cached - 60s TTL)
-      const config = await configCache.get('birthday_config', guildId, async () => {
-        const [configRows] = await pool.execute(
-          'SELECT announcement_channel_id, enabled, message_template, birthday_role_id FROM birthday_config WHERE guild_id = ?',
-          [guildId]
-        );
-        // No config = disabled by default — guilds must explicitly configure birthdays
-        return configRows[0] || { enabled: false, announcement_channel_id: null, message_template: null, birthday_role_id: null };
-      });
+      const config = await this.cachedConfig(guildId);
 
       if (!config.enabled) {
         logger.info(`[BirthdayManager] Birthdays disabled for guild ${guildId}`);
@@ -256,19 +313,7 @@ class BirthdayManager {
         age = computeAge(year ?? null, new Date(today.year, 6, 1));
       } catch { /* age is optional — ignore lookup failure */ }
 
-      // Create birthday embed
-      const embed = new EmbedBuilder()
-        .setTitle(`Happy Birthday ${member.displayName}!`)
-        .setDescription(birthdayText(config.message_template, { userId, name: member.displayName, server: guild.name, age, member, guild }))
-        .setColor('#FF69B4')
-        .setThumbnail(member.user.displayAvatarURL({ extension: 'png', size: 256 }))
-        .setFooter({ text: `${guild.name} • Birthday Celebration` })
-        .setTimestamp();
-
-      await channel.send({
-        content: `<@${userId}>`,
-        embeds: [embed]
-      });
+      await channel.send(birthdayPost(config, member, guild, age));
 
       // Assign birthday role if configured. birthday_role_given_at starts its 24 hours
       // (jobs/birthday-scheduler.js takes it back).
@@ -310,8 +355,6 @@ class BirthdayManager {
    */
   async createUpcomingCards(client, now = new Date()) {
     try {
-      const baseUrl = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
-
       // Every date that is 1 to 14 days ahead somewhere on earth; upcomingCardsDue decides per server.
       const dates = candidateDates(now, 1, CARD_LEAD_DAYS);
       const params = dates.flatMap(d => [d.month, d.day]);
@@ -338,10 +381,7 @@ class BirthdayManager {
         if (existing.length > 0) continue; // Already created
 
         // The server's birthday settings (enabled with cards on: checked above)
-        const config = await configCache.get('birthday_config', birthday.guild_id, async () => {
-          const [rows] = await pool.execute('SELECT * FROM birthday_config WHERE guild_id = ?', [birthday.guild_id]);
-          return rows[0] || { enabled: false, announcement_channel_id: null, card_channel_id: null, birthday_role_id: null, cards_enabled: 0 };
-        });
+        const config = await this.cachedConfig(birthday.guild_id);
         if (!config.enabled) continue;
         if (config.cards_enabled === 0) continue; // Cards explicitly disabled
 
@@ -387,24 +427,7 @@ class BirthdayManager {
           }
         }
 
-        const cardUrl = `${baseUrl}/card/${shareToken}`;
-        const embed = new EmbedBuilder()
-          .setTitle(`🎂 ${member.displayName}'s Birthday is Coming Up!`)
-          .setDescription(`${signingLine(member.displayName, birthday.daysUntil)}\n\nSign their digital birthday card before the big day:`)
-          .setColor('#FF69B4')
-          .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
-          .setFooter({ text: `${guild.name} • Birthday Cards` })
-          .setTimestamp();
-
-        const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setLabel('Sign the Card!')
-            .setURL(cardUrl)
-            .setStyle(ButtonStyle.Link)
-            .setEmoji('✍️')
-        );
-
-        const signMsg = await channel.send({ embeds: [embed], components: [row] });
+        const signMsg = await channel.send(signingPost(member, guild, birthday.daysUntil, `${siteAddress()}/card/${shareToken}`));
 
         // Save the signing message ID so we can delete it when the card is delivered
         await pool.execute(
@@ -426,8 +449,6 @@ class BirthdayManager {
    */
   async postBirthdayCard(userId, guildId, channel, guildClient) {
     try {
-      const baseUrl = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
-
       const [cards] = await pool.execute(
         'SELECT * FROM birthday_cards WHERE guild_id = ? AND user_id = ? AND is_posted = 0 ORDER BY created_at DESC LIMIT 1',
         [guildId, userId]
@@ -442,23 +463,7 @@ class BirthdayManager {
       );
       const sigCount = signatures[0]?.count || 0;
 
-      const cardUrl = `${baseUrl}/card/${card.share_token}`;
-      const embed = new EmbedBuilder()
-        .setTitle('🎁 Your Birthday Card Has Arrived!')
-        .setDescription(`**${sigCount}** people signed your birthday card! Open it to see all the messages:`)
-        .setColor(themeColor(guildId, 'warning'))
-        .setFooter({ text: 'Happy Birthday!' })
-        .setTimestamp();
-
-      const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setLabel(`Open Card (${sigCount} signatures)`)
-          .setURL(cardUrl)
-          .setStyle(ButtonStyle.Link)
-          .setEmoji('🎂')
-      );
-
-      const msg = await channel.send({ embeds: [embed], components: [row] });
+      const msg = await channel.send(cardPost(guildId, sigCount, `${siteAddress()}/card/${card.share_token}`));
 
       await pool.execute(
         'UPDATE birthday_cards SET is_posted = 1, posted_message_id = ? WHERE id = ?',
@@ -476,7 +481,7 @@ class BirthdayManager {
             .setFooter({ text: 'From your friends' })
             .setTimestamp();
           const dmRow = new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setLabel('Open My Card').setURL(`${baseUrl}/card/${card.slug || card.share_token}/view`).setStyle(ButtonStyle.Link).setEmoji('🎁')
+            new ButtonBuilder().setLabel('Open My Card').setURL(`${siteAddress()}/card/${card.slug || card.share_token}/view`).setStyle(ButtonStyle.Link).setEmoji('🎁')
           );
           await recipient.send({ embeds: [dmEmbed], components: [dmRow] }).catch(() => {});
           logger.info(`[BirthdayManager] DM'd card link to ${recipient.tag}`, { guildId, userId });
@@ -500,10 +505,7 @@ class BirthdayManager {
         }
 
         // Restore the birthday person's access to the signing channel
-        const config = await configCache.get('birthday_config', guildId, async () => {
-          const [rows] = await pool.execute('SELECT * FROM birthday_config WHERE guild_id = ?', [guildId]);
-          return rows[0] || {};
-        });
+        const config = await this.cachedConfig(guildId);
 
         const hideChannelId = card.signing_channel_id || config.card_channel_id;
         if (hideChannelId && guild) {

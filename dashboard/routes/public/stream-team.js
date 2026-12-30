@@ -17,6 +17,8 @@ import { panelStaffRoleIds, splitExistingRoles } from '../../../core/ticket-rule
 import { requireTurnstile } from '../../../utils/turnstile.js';
 import { isSuperAdmin } from '../../../utils/constants.js';
 import { answerEmbeds, parseTwitchHandle } from '../../../core/ticket-answers.js';
+import { privateValue } from '../../../core/private-values.js';
+import { messagesOf } from '../../../core/long-text.js';
 
 /**
  * PUBLIC Stream Team Signup API.
@@ -57,7 +59,7 @@ import { answerEmbeds, parseTwitchHandle } from '../../../core/ticket-answers.js
  */
 const router = express.Router();
 
-const GUILD_ID = '1000000000062162212';
+const GUILD_ID = privateValue('streamTeamServer', '');   // the server of /stream-team; without one it has no panel
 const PANEL_NAME = 'Stream Team Signup';
 
 // Per-IP rate limiter: 3 applications per 24h. Public channel-creating endpoint.
@@ -403,7 +405,7 @@ export async function openApplication(req, res, { panel, questions, guildId, twi
         if (!openerId) {
             embed.addFields({ name: 'Source', value: 'Submitted via the website — not linked to a Discord account.' });
         }
-        const embeds = answerEmbeds(embed, responses, () => new EmbedBuilder().setColor('#9146FF'));
+        const [embeds, ...more] = messagesOf(answerEmbeds(embed, responses, () => new EmbedBuilder().setColor('#9146FF')));
 
         const row = new ActionRowBuilder().addComponents(
             new ButtonBuilder()
@@ -423,6 +425,7 @@ export async function openApplication(req, res, { panel, questions, guildId, twi
             embeds,
             components: [row]
         });
+        for (const part of more) await channel.send({ embeds: part, allowedMentions: { parse: [] } });
 
         logger.info(`${legacy ? 'Stream Team' : 'Website'} application ticket #${ticketId} created (${openerId ? 'linked:' + openerId : 'anonymous'}) for twitch:${canonicalHandle || 'none'}`, { guildId, category: 'tickets' });
 

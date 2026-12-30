@@ -7,6 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encryptPayload, vapidAuthorization, generateVapidKeys, allowedEndpoint, deviceKind, b64u } from '../core/web-push/crypto.js';
 import { createPushService, normalisePrefs, safeUrl, CATEGORIES } from '../core/web-push/service.js';
+import { phoneOffer, verifyGuildAccess } from '../core/web-push/index.js';
+import { createViewEngine } from '../dashboard/services/view-engine.js';
 import { manageableGuilds } from '../dashboard/routes/push.js';
 import { DELETE_PLAN, redactRow } from '../core/privacy-tables.js';
 
@@ -133,6 +135,45 @@ test('service: subscribe validates; a mod alert says only the server name; re-ch
     await svc.subscribe(OWNER, so, {});
     assert.equal((await svc.notifyOwner('server_alerts', { title: 'Server alert', body: 'New alert in #server-alerts', tag: 'srv-1' })).sent, 1);
     assert.equal(devices.size, 2);
+});
+
+test('what needs fixing reaches only people who ticked that server and can open its dashboard', async () => {
+    const { svc, sent, sub, ua } = setup();
+    const s1 = sub(1);
+    await svc.subscribe(MOD, s1, {});
+    assert.equal((await svc.notifyGuild(GUILD, 'needs_fixing', {})).sent, 0, 'a device alone is not enough: nobody gets this without asking');
+    await svc.savePrefs(MOD, { guilds: { [GUILD]: { needs_fixing: true } } }, { manageableGuildIds: [GUILD] });
+    assert.equal((await svc.notifyGuild(GUILD, 'needs_fixing', { url: `/manage/${GUILD}` })).sent, 1);
+    const p = open(sent[0].body, ua, s1.keys.auth);
+    assert.deepEqual([p.t, p.b, p.u], ['Needs fixing', 'Something stopped working in Maple Hollow', `/manage/${GUILD}`]);
+
+    const member = (perms) => ({ permissions: { has: (x) => perms.includes(x) } });
+    const before = globalThis.botManager;
+    const as = (perms) => { globalThis.botManager = { getClientForGuild: () => ({ guilds: { cache: new Map([[GUILD, { id: GUILD, members: { fetch: async () => member(perms) } }]]) } }) }; };
+    try {
+        as(['ManageGuild']);
+        assert.equal(await verifyGuildAccess(GUILD, MOD, 'needs_fixing'), true);
+        as(['ModerateMembers']);
+        assert.equal(await verifyGuildAccess(GUILD, MOD, 'mod_alerts'), true, 'a moderator gets mod alerts');
+    } finally { globalThis.botManager = before; }
+});
+
+test('the offer to get it on a phone: on the pages it is about, for people who do not have it yet', async () => {
+    const push = (devices, enabled = true) => ({ enabled, devices: async () => devices });
+    assert.equal(await phoneOffer(MOD, 'overview', push([])), 'when something here needs fixing');
+    assert.equal(await phoneOffer(MOD, 'streamers', push([])), 'go-live posts');
+    for (const none of [await phoneOffer(MOD, 'leveling', push([])), await phoneOffer(MOD, 'overview', push([{ id: 1 }])), await phoneOffer(MOD, 'overview', push([], false)), await phoneOffer(null, 'overview', push([])),
+        await phoneOffer(MOD, 'constructor', push([])), await phoneOffer(MOD, 'overview', { enabled: true, devices: async () => { throw new Error('no table'); } })]) assert.equal(none, null);
+
+    const views = path.join(root, 'dashboard/views');
+    const render = (view, locals) => createViewEngine({ viewsDir: views, cache: false }).renderFile(path.join(views, view), locals);
+    const drift = { guild: { id: GUILD }, permDrift: { problems: [{ key: 'x', text: 'The bot is missing **Ban Members**.', fix: 'Give it back.' }], total: 1, checkedAt: null } };
+    const offer = /<a [^>]*href="\/settings\/notifications"[^>]*>Tell me on my phone<\/a>/;
+    assert.match(render('partials/manage/_perm-drift-banner.ejs', { ...drift, phoneOffer: 'x' }), offer);
+    assert.doesNotMatch(render('partials/manage/_perm-drift-banner.ejs', drift), offer, 'not for those who have it');
+    const help = { page: 'streamers', help: 'Follows streamers.', recommended: null };
+    assert.match(render('partials/kit/_help.ejs', { help, phoneOffer: 'go-live posts' }), /On your phone: <a href="\/settings\/notifications">get go-live posts as a notification<\/a>/);
+    assert.doesNotMatch(render('partials/kit/_help.ejs', { help }), /On your phone/);
 });
 
 test('service: 404/410 removes the device; categories switched off are not sent; hourly cap', async () => {

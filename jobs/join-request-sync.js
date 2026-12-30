@@ -1,8 +1,9 @@
 // Every 3 minutes: pull newly approved/rejected "Apply to join" applications from Discord
 // and post each one — with WHO decided it — to the guild's memberJoin log channel.
 // Approvals are usually announced by the join log itself (it claims the row first); this
-// catches the rest: rejections, and approvals whose join event we missed.
-import cron from 'node-cron';
+// catches the rest: rejections, and approvals whose join event we missed. A server where the bot
+// may not read the applications is asked once an hour, or as soon as the bot's permissions change.
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { sendLogEmbed } from '../core/log-manager.js';
@@ -16,6 +17,10 @@ let running = false;
 
 // The join event and this job race for the same approval; give the join log a head start.
 const APPROVAL_GRACE_MS = 60_000;
+
+const REFUSED_WAIT_MS = 60 * 60_000;
+const refused = new Map();   // guildId -> { until, permissions }: Discord said "missing permissions"
+const permissionsOf = (guild) => String(guild.members?.me?.permissions?.bitfield ?? '');
 
 /** Each apply-to-join guild once, on the client that owns it (custom bot if mapped). */
 async function targetGuilds() {
@@ -54,10 +59,14 @@ export async function runJoinRequestSync() {
     running = true;
     try {
         for (const guild of await targetGuilds()) {
+            const wait = refused.get(guild.id);
+            if (wait && Date.now() < wait.until && wait.permissions === permissionsOf(guild)) continue;
             try {
                 await syncGuild(guild);
+                refused.delete(guild.id);
                 await postPending(guild);
             } catch (err) {
+                if (err.missingPermission) refused.set(guild.id, { until: Date.now() + REFUSED_WAIT_MS, permissions: permissionsOf(guild) });
                 logger.warn(`[JoinRequestSync] ${guild.id}: ${err.message}`);
             }
         }
@@ -68,9 +77,7 @@ export async function runJoinRequestSync() {
 
 export function startJoinRequestSync() {
     if (task) return;
-    task = cron.schedule('*/3 * * * *', () => {
-        runJoinRequestSync().catch(err => logger.error('[JoinRequestSync] sweep error', { err: err.message }));
-    });
+    task = cron.schedule('*/3 * * * *', () => runJoinRequestSync().catch(err => logger.error('[JoinRequestSync] sweep error', { err: err.message })), { name: 'join-requests' });
     logger.info('[JoinRequestSync] scheduler started (every 3 minutes)');
 }
 

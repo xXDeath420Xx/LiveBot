@@ -124,14 +124,15 @@ export async function attachModeration(box, o = {}) {
     }
 
     // ── what CertiFried does on each platform, with the streamer's own sign-ins ──
-    function modFor(profile) {
+    /** protection: CertiFried acts by itself, not for a moderator (what YouTube allows a day is shared out by that: youtube/quota.js). */
+    function modFor(profile, { protection = false } = {}) {
         const ytEv = (channelId, line, extra = {}) => ({ platform: 'youtube', type: 'chat', channelId, user: line?.user || null, metadata: { messageId: line?.messageId }, ...extra });
         return {
             async delete(platform, channelId, messageId, line) {
                 try {
                     if (platform === 'twitch') { await box.helix.deleteChat(profile.id, String(messageId)); return { ok: true }; }
                     if (platform === 'kick') { await box.kick.deleteMessage(String(channelId), String(messageId)); return { ok: true }; }
-                    if (platform === 'youtube') { const r = await box.youtube?.service?.deleteMessage(profile.id, ytEv(channelId, { ...line, messageId })); return { ok: r?.status === 'ok', error: r?.detail }; }
+                    if (platform === 'youtube') { const r = await box.youtube?.service?.deleteMessage(profile.id, ytEv(channelId, { ...line, messageId }), { protection }); return { ok: r?.status === 'ok', error: r?.detail }; }
                 } catch (err) { return { ok: false, error: twitchWords(err) }; }
                 return { ok: false, error: 'not supported' };
             },
@@ -139,7 +140,7 @@ export async function attachModeration(box, o = {}) {
                 try {
                     if (platform === 'twitch') { await box.helix.banUser(profile.id, { userId: String(user.id), seconds, reason: 'CertiFried sweep' }); return { ok: true }; }
                     if (platform === 'kick') { await box.kick.ban(String(channelId), String(user.id), { seconds: Math.max(60, seconds) }); return { ok: true }; }
-                    if (platform === 'youtube') { const r = await box.youtube?.service?.moderate(profile.id, ytEv(channelId, line || { user }), { seconds: Math.min(86_400, seconds) }); return { ok: r?.status === 'ok', error: r?.detail }; }
+                    if (platform === 'youtube') { const r = await box.youtube?.service?.moderate(profile.id, ytEv(channelId, line || { user }), { seconds: Math.min(86_400, seconds), protection }); return { ok: r?.status === 'ok', error: r?.detail }; }
                 } catch (err) { return { ok: false, error: twitchWords(err) }; }
                 return { ok: false, error: 'not supported' };
             },
@@ -276,13 +277,13 @@ export async function attachModeration(box, o = {}) {
             if (lockdown.holdNew(profile.id, pub.platform) && line.messageId && !(pub.user?.roles || []).some((r) => ['broadcaster', 'moderator', 'vip', 'subscriber'].includes(r))) {
                 const v = box.viewers?.vstore ? await box.viewers.vstore.byAccount(profile.id, pub.platform, String(pub.user?.id || '')).catch(() => null) : null;
                 const since = Date.parse(lockdown.state(profile.id).since || 0);
-                if (!v || (v.firstSeenAt && Date.parse(v.firstSeenAt) >= since)) await modFor(profile).delete(pub.platform, pub.channelId, line.messageId, line);
+                if (!v || (v.firstSeenAt && Date.parse(v.firstSeenAt) >= since)) await modFor(profile, { protection: true }).delete(pub.platform, pub.channelId, line.messageId, line);
             }
             // The participation gate can also remove the lines of viewers it stops.
             if (settings.gate.on && settings.gate.deleteMessages && line.messageId && !cmd) {
                 const g = await rules.gate(profile, settings, { platform: pub.platform, user: pub.user, live: true });
                 if (g.blocked) {
-                    const r = await modFor(profile).delete(pub.platform, pub.channelId, line.messageId, line);
+                    const r = await modFor(profile, { protection: true }).delete(pub.platform, pub.channelId, line.messageId, line);
                     if (r.ok && tablesReady) mstore.markChatRemoved(profile.id, [line.messageId], 'gate').catch(() => {});
                 }
             }

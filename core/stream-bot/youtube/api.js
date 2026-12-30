@@ -8,8 +8,9 @@
  *     .listChat(token, chatId, pageToken, profileId)         liveChatMessages.list                                              5 units
  *     .streamChat(token, chatId, pageToken, { profileId, onResponse, signal })   liveChatMessages.streamList                5 units
  *     .sendMessage(token, chatId, text, profileId)           liveChatMessages.insert                                           20 units
- *     .deleteMessage(token, messageId, profileId)            liveChatMessages.delete                                           20 units
- *     .ban(token, chatId, userChannelId, seconds|null, profileId)   liveChatBans.insert (temporary or permanent)            200 units
+ *     .deleteMessage(token, messageId, profileId, { protection? })   liveChatMessages.delete                                   20 units
+ *     .ban(token, chatId, userChannelId, seconds|null, profileId, { protection? })   liveChatBans.insert (temporary or permanent)   200 units
+ *                                                            protection: our own chat protection asks, not a person (quota.js)
  *     .recentSubscribers(token, profileId)                  subscriptions.list myRecentSubscribers (newest first, public ones)  1 unit
  *     .createPoll(token, chatId, question, options, profileId)   liveChatMessages.insert type pollEvent (Wave C; 2 to 4 options)  20 units
  *     .closePoll(token, messageId, profileId)                liveChat/messages/transition status=closed (Wave C)               20 units
@@ -90,14 +91,13 @@ export function createArrayStreamParser({ maxBuffered = 8 * 1024 * 1024 } = {}) 
 }
 
 export function createYouTubeApi({ fetchImpl = (...a) => globalThis.fetch(...a), quota = null, timeoutMs = 15_000, base = API_BASE } = {}) {
-    function charge(method, profileId) {
+    function charge(method, profileId, opts) {
         if (!quota) return;
-        const r = quota.spend(method, profileId);
-        if (!r.ok) throw new YouTubeError(429, r.reason === 'critical' ? 'quotaGuardCritical' : 'quotaGuardExhausted', r.reason === 'critical'
-            ? 'Paused to save today\'s YouTube allowance (over 85% used)' : 'Today\'s YouTube allowance is used up');
+        const r = quota.spend(method, profileId, opts);
+        if (!r.ok) throw new YouTubeError(429, r.reason === 'exhausted' ? 'quotaGuardExhausted' : 'quotaGuardShare', r.says);
     }
-    async function call(method, { token, path, query = {}, httpMethod = 'GET', body = null, profileId = 0 }) {
-        charge(method, profileId);
+    async function call(method, { token, path, query = {}, httpMethod = 'GET', body = null, profileId = 0, protection = false }) {
+        charge(method, profileId, { protection });
         const url = new URL(`${base}${path}`);
         for (const [k, v] of Object.entries(query)) if (v != null && v !== '') url.searchParams.set(k, String(v));
         const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
@@ -215,15 +215,15 @@ export function createYouTubeApi({ fetchImpl = (...a) => globalThis.fetch(...a),
             body: { snippet: { liveChatId: chatId, type: 'textMessageEvent', textMessageDetails: { messageText } } } });
     }
 
-    async function deleteMessage(token, messageId, profileId) {
-        await call('liveChatMessages.delete', { token, profileId, path: '/liveChat/messages', httpMethod: 'DELETE', query: { id: messageId } });
+    async function deleteMessage(token, messageId, profileId, { protection = false } = {}) {
+        await call('liveChatMessages.delete', { token, profileId, protection, path: '/liveChat/messages', httpMethod: 'DELETE', query: { id: messageId } });
         return true;
     }
 
-    async function ban(token, chatId, userChannelId, seconds, profileId) {
+    async function ban(token, chatId, userChannelId, seconds, profileId, { protection = false } = {}) {
         const snippet = { liveChatId: chatId, type: seconds ? 'temporary' : 'permanent', bannedUserDetails: { channelId: userChannelId } };
         if (seconds) snippet.banDurationSeconds = Math.max(1, Math.min(86_400, Math.round(Number(seconds))));
-        return call('liveChatBans.insert', { token, profileId, path: '/liveChat/bans', httpMethod: 'POST', query: { part: 'snippet' }, body: { snippet } });
+        return call('liveChatBans.insert', { token, profileId, protection, path: '/liveChat/bans', httpMethod: 'POST', query: { part: 'snippet' }, body: { snippet } });
     }
 
     /** Wave C: a native YouTube poll in the live chat (pollEvent). Polls award nothing. → { id } of the poll message. */
@@ -246,7 +246,13 @@ export function createYouTubeApi({ fetchImpl = (...a) => globalThis.fetch(...a),
         })).filter((s) => /^UC[A-Za-z0-9_-]{22}$/.test(s.channelId));
     }
 
-    return { activeBroadcasts, video, listChat, streamChat, sendMessage, deleteMessage, ban, recentSubscribers, createPoll, closePoll };
+    /** How many subscribers a channel shows (YouTube rounds it to three digits): { count } or { hidden: true }. */
+    async function subscriberCount(token, channelId, profileId) {
+        const s = (await call('channels.list', { token, profileId, path: '/channels', query: { part: 'statistics', id: channelId } }))?.items?.[0]?.statistics;
+        return s?.hiddenSubscriberCount ? { hidden: true } : { count: s?.subscriberCount == null ? null : Number(s.subscriberCount) };
+    }
+
+    return { activeBroadcasts, video, listChat, streamChat, sendMessage, deleteMessage, ban, recentSubscribers, subscriberCount, createPoll, closePoll };
 }
 
 export default { createYouTubeApi, createArrayStreamParser, YouTubeError, errorReason, API_BASE };

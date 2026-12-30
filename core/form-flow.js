@@ -20,23 +20,24 @@ import {
     ButtonStyle,
     ChannelSelectMenuBuilder,
     EmbedBuilder,
-    ModalBuilder,
     RoleSelectMenuBuilder,
     StringSelectMenuBuilder,
     StringSelectMenuOptionBuilder,
-    TextInputBuilder,
-    TextInputStyle,
     UserSelectMenuBuilder
 } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
-import { TYPES, isValidType, parseOptions } from './form-questions.js';
+import { FILE_LIMIT, areUploads, choicesProblem, fileNames, isValidType, parseOptions } from './form-questions.js';
+import { takesFiles } from './form-files.js';
+import { modalForm } from './modal-form.js';
 
 /** A message embed description. Vastly larger than a modal's 100. */
 const DESCRIPTION_LIMIT = 4096;
 /** Select option label limit IN A MESSAGE — 100, unlike the 45 a modal imposes. */
 const OPTION_LABEL_LIMIT = 100;
+/** Discord's limit for the text on a button. */
+const BUTTON_LABEL_LIMIT = 80;
 /** An abandoned attempt is cleared after this long so it cannot resume weeks later. */
 const SESSION_TTL_HOURS = 24;
 
@@ -112,6 +113,7 @@ export async function closeSession(sessionId) {
 /** How an already-given answer reads back on the review step. */
 function displayAnswer(question, raw) {
     if (raw === undefined || raw === null || raw === '') return null;
+    if (areUploads(raw)) return fileNames(raw);
     if (Array.isArray(raw)) return raw.join(', ');
     return String(raw);
 }
@@ -122,7 +124,7 @@ function displayAnswer(question, raw) {
  * The question goes in the embed description at full length. The control underneath answers it.
  * Nothing here truncates a question below 4096 characters, which no realistic question reaches.
  */
-export function renderStep({ form, questions, session, guildId }) {
+export function renderStep({ form, questions, session, guild = null, guildId = guild?.id }) {
     const answers = sessionAnswers(session);
     const total = questions.length;
     const atReview = session.step >= total;
@@ -170,7 +172,15 @@ export function renderStep({ form, questions, session, guildId }) {
     const rows = [];
     const id = `formq_sel_${session.session_id}_${question.question_id}`;
 
-    if (type === 'select' || type === 'multiselect') {
+    const picks = type === 'radio' && !choicesProblem(type, question.question_options) ? parseOptions(question.question_options) : [];
+    if (picks.length && picks.every(o => o.length <= BUTTON_LABEL_LIMIT)) {
+        // "Pick One": every choice is a button, five to a row, and one press answers.
+        for (let i = 0; i < picks.length; i += 5) {
+            rows.push(new ActionRowBuilder().addComponents(picks.slice(i, i + 5).map((o, n) => new ButtonBuilder()
+                .setCustomId(`formq_pick_${session.session_id}_${question.question_id}_${i + n}`)
+                .setLabel(o).setStyle(current === o ? ButtonStyle.Success : ButtonStyle.Primary))));
+        }
+    } else if (type === 'select' || type === 'multiselect' || type === 'radio') {
         const options = parseOptions(question.question_options);
         if (options.length > 0) {
             const chosen = Array.isArray(current) ? current : (current ? [current] : []);
@@ -199,7 +209,15 @@ export function renderStep({ form, questions, session, guildId }) {
     } else if (type === 'channel') {
         rows.push(new ActionRowBuilder().addComponents(
             new ChannelSelectMenuBuilder().setCustomId(id).setPlaceholder('Pick a channel').setMinValues(0).setMaxValues(1)));
+    } else if (type === 'file' && takesFiles(form, session.panel_id, guild)) {
+        rows.push(new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId(`formq_txt_${session.session_id}_${question.question_id}`)
+                .setLabel(shown ? 'Change your files' : 'Add a picture or file')
+                .setStyle(ButtonStyle.Primary)
+        ));
     } else {
+        if (type === 'file' && !question.placeholder) embed.addFields({ name: 'Hint', value: 'Paste a link to your picture or file.' });
         rows.push(new ActionRowBuilder().addComponents(
             new ButtonBuilder()
                 .setCustomId(`formq_txt_${session.session_id}_${question.question_id}`)
@@ -223,24 +241,18 @@ export function renderStep({ form, questions, session, guildId }) {
 }
 
 /**
- * The one-field modal used for free text.
+ * The one-field modal used for free text, and with `files` for uploads.
  * Its heading can be short and generic because the question itself is already on screen, in full,
  * in the message that opened it.
  */
-export function buildTextModal(session, question) {
+export function buildTextModal(session, question, { files = false } = {}) {
     const type = isValidType(question.question_type) ? question.question_type : 'text';
-    const input = new TextInputBuilder()
-        .setCustomId('answer')
-        .setLabel(truncate(question.field_label || 'Your answer', 45))
-        .setStyle(type === 'paragraph' ? TextInputStyle.Paragraph : TextInputStyle.Short)
-        .setRequired(Boolean(question.is_required));
-    if (question.placeholder) input.setPlaceholder(truncate(question.placeholder, 100));
-    else if (type === 'number') input.setPlaceholder('Enter a number');
-
-    return new ModalBuilder()
-        .setCustomId(`formq_mod_${session.session_id}_${question.question_id}`)
-        .setTitle(truncate(`Question ${session.step + 1}`, 45))
-        .addComponents(new ActionRowBuilder().addComponents(input));
+    const field = type === 'file' && files
+        ? { label: question.field_label || 'Your pictures or files', help: question.placeholder || `Up to ${FILE_LIMIT}`, type, max: FILE_LIMIT,
+            required: Boolean(Number(question.is_required ?? 1)) }
+        : { label: question.field_label || 'Your answer', type: type === 'paragraph' ? type : 'text', required: Boolean(question.is_required),
+            placeholder: question.placeholder || (type === 'number' ? 'Enter a number' : null) };
+    return modalForm(`formq_mod_${session.session_id}_${question.question_id}`, `Question ${session.step + 1}`, [{ id: 'answer', ...field }]);
 }
 
 /**
@@ -252,9 +264,15 @@ export function finalAnswers(questions, session) {
     const out = {};
     for (const q of questions) {
         const value = raw[String(q.question_id)];
-        out[q.question_text] = Array.isArray(value) ? value.join(', ') : (value ?? '');
+        out[q.question_text] = areUploads(value) ? fileNames(value) : Array.isArray(value) ? value.join(', ') : (value ?? '');
     }
     return out;
+}
+
+/** The files given so far: [{ question, files }] (core/form-files.js). */
+export function finalUploads(questions, session) {
+    const raw = sessionAnswers(session);
+    return questions.map(q => ({ question: q.question_text, files: raw[String(q.question_id)] })).filter(u => areUploads(u.files));
 }
 
 /** Which required questions are still blank. Empty means the form is ready to submit. */

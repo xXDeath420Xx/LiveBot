@@ -1,8 +1,8 @@
 // Checked against: dashboard/views/partials/manage/free-games.ejs, dashboard/routes/api/features/free-games.js (add, edit, filters,
-// SUBSCRIPTION_TOGGLES, test post), core/free-games-manager.js (buildAnnouncementEmbed, the message text), jobs/free-games-scheduler.js
+// SUBSCRIPTION_TOGGLES), core/post-previews (show and test), core/free-games-manager.js (buildAnnouncementEmbed, the message text), jobs/free-games-scheduler.js
 // (one store every 15 minutes), commands/admin/alerts.js (freegames, gamenews groups, Administrator), dashboard/views/partials/manage/game-news.ejs,
 // dashboard/routes/api/features/game-news.js (5 to 1440 minutes, custom providers), core/game-news-presets.js (75 presets, fortnite-news),
-// core/game-patch-watcher-manager.js (the post, keyword filters), core/feature-config-spec.js (steam-watch), core/steam-watcher-manager.js (5/30/120 minutes), core/manage-nav.js (Game news & deals),
+// core/game-patch-watcher-manager.js (the post, keyword filters), core/feature-config-spec.js (steam-watch), core/steam-watcher-manager.js (5 and 15 minutes), core/manage-nav.js (Game news & deals),
 // commands/info/media.js (steam group, Manage Channels), jobs/steam-watch-scheduler.js, dashboard/views/partials/manage/steam-library.ejs,
 // commands/games/steam-library.js, jobs/steam-library-sync.js, docs/command-split-2026-11-18.md (/media is text, /steam and /alerts are slash).
 export default {
@@ -15,15 +15,15 @@ export default {
         caption: 'A free game alert: the store, the old price struck through, how long it stays free, and links to claim it.',
     },
     before: [
-        'You need **Manage Server**. The pages are on the dashboard under **Game news & deals**: **Free games**, **Game news**, **Steam library** and **Steam Watch**.',
+        'You need **Manage Server**. The pages are on the dashboard under **Streams and feeds**: **Free games**, **Game news**, **Steam library** and **Steam Watch**.',
     ],
     steps: [
         {
             title: 'Post free games in a channel',
             text: [
                 'On **Free games**, choose the **Channel**, a **Role to mention** if you want one, and the **Message text** (up to 200 characters; left empty, the standard Free Game Alert line is used). Choose **Add subscription**. Each channel can have one subscription.',
-                'A new subscription posts free-to-keep games from Steam, Epic Games, GOG and Prime Gaming. **Filters** changes that: the offers (**Free to keep**, **Free weekends**, **DLC & expansions**, **Prime Gaming**, **Game Pass**), the stores, and the platforms Windows, macOS and Linux.',
-                '**Send test** posts the newest free game the bot has seen to that channel, without pinging anyone. The stores are checked one at a time, one every 15 minutes, and new alerts go out every 15 minutes.',
+                'A new subscription posts free-to-keep games from Steam, Epic Games, GOG and Prime Gaming. **Filters** changes that: the offers (**Free to keep**, **DLC & expansions**), the stores, and the platforms Windows, macOS and Linux. GOG is checked like the others but rarely gives a game away, and claiming a Prime Gaming game needs an Amazon Prime subscription.',
+                'While you fill in the form, the newest free game is drawn as it will be posted. **Send test** in the list posts the newest one that gets through the filters to that channel, marked as a test, without pinging anyone. The stores are checked one at a time, one every 15 minutes, and new alerts go out every 15 minutes.',
             ],
             command: '/alerts freegames subscribe channel:#free-games mention-role:@Gamers',
             image: 'game-news-free-games',
@@ -33,15 +33,15 @@ export default {
             text: [
                 'On **Game news**, pick a title under **Game or source** from the catalogue of 75 games, Fortnite and Call of Duty included, or choose **Custom source**: an RSS or Atom feed, a game\'s Steam news by its app ID (only the developer\'s own posts), or an X account.',
                 'Choose the **Channel**, a **Role to ping** if you want one, and **Check every** (from 15 minutes to 24 hours). **Only post if it mentions** and **Never post if it mentions** take words separated by commas, so one busy feed can be split over two channels.',
-                'A new watcher first notes what the source already has, so it starts with the next new item. **Test** fetches the newest item and shows it as it would be posted, without posting it.',
+                'A new watcher first notes what the source already has, so it starts with the next new item. **Show me** fetches the newest item and draws it as it would be posted, and **Post a test** posts it once, marked as a test.',
             ],
             command: '/alerts gamenews add channel:#game-news game:Fortnite',
         },
         {
             title: 'Watch a Steam game for news, prices and workshop items',
             text: [
-                'Type `/media steam watch` as a message with the game\'s name or app ID, what to watch (news updates, price changes, workshop items, free promotions or Valve news) and the channel. Watching, unwatching, mentions, the currency and `check` need **Manage Channels**; `news`, `price`, `search` and `watchers` are for everyone.',
-                'A game is checked every 5 minutes for 3 hours after it updates, then every 30 minutes, and every 2 hours once it has gone quiet. The **Steam Watch** page lists them and sets the **Price currency** for price alerts. `/media steam watchers` lists them with their IDs and `/media steam unwatch` removes one.',
+                'On the **Steam Watch** page, **Watch a game** asks what to post (news, price changes, Workshop items, games that are free for a while or Valve news), the game\'s name or app ID, the channel and whom to ping. Each one can be moved to another channel, paused or removed there, and **Price currency** is the one for price alerts. A game that is free, not out yet or sold only in packages has no price to watch: the list then says **No price** and why. **What a watch posts** on the page draws one post of each kind you have.',
+                'The bot looks every 5 minutes, and every 15 at the Workshop. In Discord, type `/media steam watch` as a message with the game, what to watch and the channel; `/media steam watchers` lists them with their IDs and `/media steam unwatch` removes one. Watching, unwatching, mentions, the currency and `check` need **Manage Channels**; `news`, `price`, `search` and `watchers` are for everyone.',
             ],
         },
         {

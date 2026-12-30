@@ -11,8 +11,8 @@ function pickRandom(array) {
   return array[Math.floor(Math.random() * array.length)];
 }
 
-// Battle event generator
-function generateBattleEvent(players, weapons, locations) {
+// Battle event generator. `decisive`: somebody goes out.
+function generateBattleEvent(players, weapons, locations, decisive = false) {
   const eventTypes = [
     { type: 'elimination', weight: 40 },
     { type: 'combat', weight: 30 },
@@ -22,9 +22,9 @@ function generateBattleEvent(players, weapons, locations) {
 
   const totalWeight = eventTypes.reduce((sum, e) => sum + e.weight, 0);
   let random = Math.random() * totalWeight;
-  let selectedType = eventTypes[0].type;
+  let selectedType = eventTypes[0].type;   // elimination
 
-  for (const event of eventTypes) {
+  for (const event of decisive ? [] : eventTypes) {
     if (random < event.weight) {
       selectedType = event.type;
       break;
@@ -181,13 +181,13 @@ async function getCardEnergy(guildId, userId) {
     const refilled = Math.min(MAX_CARD_ENERGY, energy + hours);
     if (refilled >= MAX_CARD_ENERGY) {
       await pool.execute(
-        'UPDATE card_energy SET energy = ?, last_refill = NOW() WHERE guild_id = ? AND user_id = ?',
-        [MAX_CARD_ENERGY, guildId, userId]
+        'UPDATE card_energy SET energy = ?, last_refill = NOW() WHERE guild_id = ? AND user_id = ? AND energy = ?',
+        [MAX_CARD_ENERGY, guildId, userId, energy]
       );
     } else {
       await pool.execute(
-        'UPDATE card_energy SET energy = ?, last_refill = DATE_ADD(last_refill, INTERVAL ? HOUR) WHERE guild_id = ? AND user_id = ?',
-        [refilled, refilled - energy, guildId, userId]
+        'UPDATE card_energy SET energy = ?, last_refill = DATE_ADD(last_refill, INTERVAL ? HOUR) WHERE guild_id = ? AND user_id = ? AND energy = ?',
+        [refilled, refilled - energy, guildId, userId, energy]
       );
     }
     energy = refilled;
@@ -196,146 +196,8 @@ async function getCardEnergy(guildId, userId) {
   return { energy };
 }
 
-// Trivia question getter
-function getTriviaQuestion(category) {
-  const questions = {
-    general: [
-      {
-        category: 'General Knowledge',
-        question: 'What is the only mammal capable of true flight?',
-        answer: 'Bats',
-        hint: 'They navigate using echolocation',
-        explanation: 'Bats are the only mammals naturally capable of sustained flight. Flying squirrels only glide!',
-        difficulty: 'Medium'
-      },
-      {
-        category: 'General Knowledge',
-        question: 'How many hearts does an octopus have?',
-        answer: 'Three hearts',
-        hint: 'More than you!',
-        explanation: 'Octopuses have three hearts: two pump blood to the gills, one pumps it to the rest of the body.',
-        difficulty: 'Medium'
-      },
-      {
-        category: 'General Knowledge',
-        question: 'What is the smallest country in the world?',
-        answer: 'Vatican City',
-        hint: 'It\'s in Rome',
-        explanation: 'Vatican City is the smallest country, measuring just 0.44 square kilometers (110 acres).',
-        difficulty: 'Medium'
-      }
-    ],
-    science: [
-      {
-        category: 'Science',
-        question: 'What is the speed of light in a vacuum?',
-        answer: '299,792,458 meters per second (approximately 300,000 km/s)',
-        hint: 'About 300,000 km/s',
-        explanation: 'The speed of light in a vacuum is exactly 299,792,458 m/s, denoted by the symbol "c".',
-        difficulty: 'Hard'
-      },
-      {
-        category: 'Science',
-        question: 'What is the most abundant element in the universe?',
-        answer: 'Hydrogen',
-        hint: 'It\'s the first element on the periodic table',
-        explanation: 'Hydrogen is the most abundant element in the universe, making up about 75% of all matter.',
-        difficulty: 'Medium'
-      },
-      {
-        category: 'Science',
-        question: 'How many bones are in the adult human body?',
-        answer: '206 bones',
-        hint: 'Over 200',
-        explanation: 'Adults have 206 bones. Babies are born with about 270 bones, but many fuse together as we grow.',
-        difficulty: 'Medium'
-      }
-    ],
-    history: [
-      {
-        category: 'History',
-        question: 'In what year did World War II end?',
-        answer: '1945',
-        hint: 'Mid-1940s',
-        explanation: 'World War II ended in 1945, with Germany surrendering in May and Japan in September.',
-        difficulty: 'Medium'
-      },
-      {
-        category: 'History',
-        question: 'Who was the first person to walk on the moon?',
-        answer: 'Neil Armstrong',
-        hint: 'It happened in 1969',
-        explanation: 'Neil Armstrong became the first human to walk on the moon on July 20, 1969, during the Apollo 11 mission.',
-        difficulty: 'Easy'
-      },
-      {
-        category: 'History',
-        question: 'What ancient wonder of the world still stands today?',
-        answer: 'The Great Pyramid of Giza',
-        hint: 'It\'s in Egypt',
-        explanation: 'The Great Pyramid of Giza is the oldest and only remaining ancient wonder of the world.',
-        difficulty: 'Medium'
-      }
-    ],
-    geography: [
-      {
-        category: 'Geography',
-        question: 'What is the longest river in the world?',
-        answer: 'The Nile River',
-        hint: 'It\'s in Africa',
-        explanation: 'The Nile River is the longest river in the world at approximately 6,650 km (4,130 miles).',
-        difficulty: 'Medium'
-      },
-      {
-        category: 'Geography',
-        question: 'What is the tallest mountain in the world?',
-        answer: 'Mount Everest',
-        hint: 'It\'s in the Himalayas',
-        explanation: 'Mount Everest stands at 8,848.86 meters (29,031.7 feet) above sea level.',
-        difficulty: 'Easy'
-      },
-      {
-        category: 'Geography',
-        question: 'Which desert is the largest hot desert in the world?',
-        answer: 'The Sahara Desert',
-        hint: 'It\'s in Africa',
-        explanation: 'The Sahara is the largest hot desert, covering approximately 9 million square kilometers.',
-        difficulty: 'Medium'
-      }
-    ],
-    popculture: [
-      {
-        category: 'Pop Culture',
-        question: 'What is the highest-grossing film of all time?',
-        answer: 'Avatar (2009)',
-        hint: 'It\'s a blue alien movie',
-        explanation: 'Avatar (2009) is the highest-grossing film of all time, earning over $2.9 billion worldwide.',
-        difficulty: 'Medium'
-      },
-      {
-        category: 'Pop Culture',
-        question: 'Who is known as the "King of Pop"?',
-        answer: 'Michael Jackson',
-        hint: 'Moonwalk master',
-        explanation: 'Michael Jackson earned the title "King of Pop" for his revolutionary impact on music and entertainment.',
-        difficulty: 'Easy'
-      },
-      {
-        category: 'Pop Culture',
-        question: 'What year did the first iPhone release?',
-        answer: '2007',
-        hint: 'Late 2000s',
-        explanation: 'The first iPhone was released by Apple on June 29, 2007, revolutionizing smartphones.',
-        difficulty: 'Medium'
-      }
-    ]
-  };
-
-  const categoryQuestions = questions[category] || questions.general;
-  return pickRandom(categoryQuestions);
-}
-
 // Handler functions
+const DECISIVE_ROUND = 7;
 export async function handleBattle(interaction) {
   await interaction.deferReply();
 
@@ -348,9 +210,9 @@ export async function handleBattle(interaction) {
                  'Venom', 'Wraith', 'Stealth', 'Fury', 'Chaos'];
 
   let players = [userName];
-  for (let i = 1; i < playerCount; i++) {
+  while (players.length < playerCount) {
     const randomName = names[Math.floor(Math.random() * names.length)] + Math.floor(Math.random() * 100);
-    players.push(randomName);
+    if (!players.includes(randomName)) players.push(randomName);
   }
 
   // Shuffle players
@@ -378,12 +240,15 @@ export async function handleBattle(interaction) {
   // Battle rounds
   let round = 1;
   while (players.length > 1) {
+    // From round 7 on somebody goes out in every fight, so that one is left and the text fits a message.
+    const decisive = round >= DECISIVE_ROUND;
+    if (round === DECISIVE_ROUND) events.push('*The storm closes in.*');
     events.push(`**Round ${round}** - ${players.length} remaining`);
 
     const roundEvents = Math.min(3, Math.ceil(players.length / 3));
 
     for (let i = 0; i < roundEvents && players.length > 1; i++) {
-      const event = generateBattleEvent(players, weapons, locations);
+      const event = generateBattleEvent(players, weapons, locations, decisive);
       events.push(`- ${event.text}`);
 
       if (event.eliminated) {
@@ -393,8 +258,6 @@ export async function handleBattle(interaction) {
 
     events.push('');
     round++;
-
-    if (round > 10) break; // Safety limit
   }
 
   // Winner
@@ -409,7 +272,7 @@ export async function handleBattle(interaction) {
   const embed = new EmbedBuilder()
     .setColor(isUserWinner ? '#FFD700' : '#C0C0C0')
     .setTitle('Battle Royale Results')
-    .setDescription(events.join('\n'))
+    .setDescription(events.join('\n').slice(0, 4096))
     .setFooter({ text: `${playerCount} entered, 1 survived` })
     .setTimestamp();
 
@@ -648,43 +511,9 @@ export async function handleTrade(interaction) {
   }
 }
 
-export async function handleTrivia(interaction) {
-  const category = interaction.options.getString('category') || 'general';
-  const question = getTriviaQuestion(category);
-
-  const embed = new EmbedBuilder()
-    .setColor(themeColor(interaction.guildId, 'danger'))
-    .setTitle(`${question.category} Trivia`)
-    .setDescription(question.question)
-    .addFields(
-      { name: 'Difficulty', value: question.difficulty, inline: true },
-      { name: 'Hint', value: question.hint, inline: true }
-    )
-    .setFooter({ text: 'Think you know the answer? Reply in chat!' })
-    .setTimestamp();
-
-  await interaction.reply({ embeds: [embed] });
-
-  // Post answer after 30 seconds
-  setTimeout(async () => {
-    const answerEmbed = new EmbedBuilder()
-      .setColor(themeColor(interaction.guildId, 'success'))
-      .setTitle('Answer Revealed!')
-      .setDescription(`**${question.answer}**`)
-      .addFields({
-        name: 'Explanation',
-        value: question.explanation,
-        inline: false
-      });
-
-    await interaction.followUp({ embeds: [answerEmbed] });
-  }, 30000);
-}
-
 export default {
   handleBattle,
   handleCardPull,
   handleCollection,
-  handleTrade,
-  handleTrivia
+  handleTrade
 };

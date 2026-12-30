@@ -2,6 +2,9 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { themeColor } from '../../../core/guild-theme.js';
+import { resolvePeople, nameOf } from '../../../core/user-resolve.js';
+import { userLabelOf } from '../../../core/user-display.js';
+import { antiNukeRow, enableAntiNuke, logAntiNukeChange, setTrusted, trustedUsers } from '../../../core/anti-nuke-settings.js';
 
 export async function execute(interaction) {
     const subcommand = interaction.options.getSubcommand();
@@ -25,11 +28,8 @@ export async function execute(interaction) {
                 await handleWhitelist(interaction, guildId);
                 break;
         }
-        // Changes apply at once instead of after the manager's 30 s config / 60 s trusted-list cache (H-803).
-        const anm = interaction.client?.antiNukeManager;
-        anm?.invalidateConfigCache?.(guildId);
-        const wlUser = subcommand === 'whitelist' ? interaction.options.getUser?.('user') : null;
-        if (wlUser) anm?.invalidateWhitelistCache?.(guildId, wlUser.id);
+        // Changes apply at once instead of after the manager's 30 s config cache (H-803); setTrusted does it for the trusted list.
+        interaction.client?.antiNukeManager?.invalidateConfigCache?.(guildId);
     } catch (error) {
         logger.error('[AntiNuke Command] Error:', { error: error.message, stack: error.stack });
 
@@ -44,14 +44,10 @@ export async function execute(interaction) {
 
 // ENABLE
 async function handleEnable(interaction, guildId) {
-    await pool.execute(
-        `INSERT INTO anti_nuke_config (guild_id, enabled) VALUES (?, TRUE)
-         ON DUPLICATE KEY UPDATE enabled = TRUE`,
-        [guildId]
-    );
+    await enableAntiNuke(interaction.guild, { by: interaction.user, where: 'Command' });
 
     await interaction.reply({
-        content: '🛡️ **Anti-Nuke Protection Enabled**\n\nThe server is now protected against mass channel and role deletions, mass bans and kicks, mass webhook creation and mass message deletion (purges).\n\nUse `/protection antinuke config` to customize thresholds and actions.',
+        content: '🛡️ **Anti-Nuke Protection Enabled**\n\nThe server is now protected against mass channel and role deletions, mass bans and kicks, mass webhook creation, mass message deletion (purges) and channels or roles created by the dozen.\n\nUse `/protection antinuke config` to customize thresholds and actions.',
         ephemeral: true
     });
 
@@ -60,10 +56,12 @@ async function handleEnable(interaction, guildId) {
 
 // DISABLE
 async function handleDisable(interaction, guildId) {
+    const before = await antiNukeRow(guildId);
     await pool.execute(
         `UPDATE anti_nuke_config SET enabled = FALSE WHERE guild_id = ?`,
         [guildId]
     );
+    void logAntiNukeChange(interaction.guild, before, { by: interaction.user, where: 'Command' });
 
     await interaction.reply({
         content: '⚠️ **Anti-Nuke Protection Disabled**\n\nThe server is no longer protected. Use `/protection antinuke enable` to re-enable protection.',
@@ -121,10 +119,12 @@ async function handleConfig(interaction, guildId) {
 
     values.push(guildId);
 
+    const before = await antiNukeRow(guildId);
     await pool.execute(
         `UPDATE anti_nuke_config SET ${updates.join(', ')} WHERE guild_id = ?`,
         values
     );
+    void logAntiNukeChange(interaction.guild, before, { by: interaction.user, where: 'Command' });
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'success'))
@@ -180,6 +180,9 @@ async function handleStatus(interaction, guildId) {
             { name: 'Max Bans', value: `${config.max_kick_bans}`, inline: true },
             { name: 'Max Webhooks Created', value: `${config.max_webhook_creates ?? 5}`, inline: true },
             { name: 'Max Messages Deleted', value: `${config.max_message_deletes ?? 100}`, inline: true },
+            { name: 'Max Channels Created', value: `${config.max_channel_creates ?? 50}`, inline: true },
+            { name: 'Max Roles Created', value: `${config.max_role_creates ?? 50}`, inline: true },
+            { name: 'Channels or Roles Created in Bulk', value: config.create_action === 'same' ? 'Same action' : 'Only alerts', inline: true },
             { name: 'Alert Channel', value: typeof alertChannel === 'string' ? alertChannel : alertChannel.toString(), inline: true },
             { name: 'Whitelisted Users', value: `${whitelistRows[0].count}`, inline: true }
         )
@@ -195,10 +198,7 @@ async function handleWhitelist(interaction, guildId) {
     const user = interaction.options.getUser('user');
 
     if (action === 'list') {
-        const [rows] = await pool.execute(
-            `SELECT user_id FROM anti_nuke_whitelist WHERE guild_id = ?`,
-            [guildId]
-        );
+        const rows = await trustedUsers(guildId);
 
         if (rows.length === 0) {
             return await interaction.reply({
@@ -207,11 +207,8 @@ async function handleWhitelist(interaction, guildId) {
             });
         }
 
-        const userList = [];
-        for (const row of rows) {
-            const member = await interaction.guild.members.fetch(row.user_id).catch(() => null);
-            userList.push(member ? member.user.tag : `Unknown User (${row.user_id})`);
-        }
+        const { users } = await resolvePeople(interaction.guild, interaction.client, rows.map((r) => r.user_id));
+        const userList = rows.map((r) => (nameOf(users[r.user_id]) ? userLabelOf(users[r.user_id]) : `Unknown User (${r.user_id})`));
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
@@ -229,25 +226,15 @@ async function handleWhitelist(interaction, guildId) {
     }
 
     if (action === 'add') {
-        await pool.execute(
-            `INSERT IGNORE INTO anti_nuke_whitelist (guild_id, user_id) VALUES (?, ?)`,
-            [guildId, user.id]
-        );
+        await setTrusted(interaction.guild, user, true, { by: interaction.user, where: 'Command' });
 
         await interaction.reply({
             content: `✅ Added **${user.tag}** to the anti-nuke whitelist.\n\nThis user will not trigger anti-nuke protection.`,
             ephemeral: true
         });
 
-        logger.info('[AntiNuke] Added to whitelist', { guildId, userId: user.id });
-
     } else if (action === 'remove') {
-        const [result] = await pool.execute(
-            `DELETE FROM anti_nuke_whitelist WHERE guild_id = ? AND user_id = ?`,
-            [guildId, user.id]
-        );
-
-        if (result.affectedRows === 0) {
+        if (!await setTrusted(interaction.guild, user, false, { by: interaction.user, where: 'Command' })) {
             return await interaction.reply({
                 content: `**${user.tag}** is not on the whitelist.`,
                 ephemeral: true
@@ -258,7 +245,5 @@ async function handleWhitelist(interaction, guildId) {
             content: `✅ Removed **${user.tag}** from the anti-nuke whitelist.`,
             ephemeral: true
         });
-
-        logger.info('[AntiNuke] Removed from whitelist', { guildId, userId: user.id });
     }
 }

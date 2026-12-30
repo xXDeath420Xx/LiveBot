@@ -50,14 +50,23 @@
 import { LANGUAGES as EVIL_INSULT_LANGUAGES } from './evil-insults.js';
 import { jellyfinLibraryOptions } from './activities/watch/library-options.js';
 import { LANGS, LANGUAGE_META, voiceLangs } from './translate/langs.js';
+import { maxMinutesForLimit } from './voice-recording-mixer.js';
+import { uploadLimit, uploadSize } from './upload-limit.js';
+import { HEAT_ITEMS, HEAT_ACTIONS, MAX_TIMEOUT_MINUTES } from './automod-heat.js';
+
+/** The channel a button of a list posts in at once: one of this server where both the bot and the person asking may write. */
+const POSTS_IN = Object.freeze({ type: 'channel', channelKind: 'text', required: true, posts: true });
+const choices = (pairs) => pairs.map(([value, label]) => ({ value, label }));
 
 /**
  * @typedef {Object} Field
  * @property {string} key      Column name (table specs) or JSON key (managed specs)
  * @property {string} label
- * @property {'toggle'|'text'|'number'|'select'|'channel'|'role'|'color'|'multiline'|'message'|'channels'|'roles'|'voice'} type
+ * @property {'toggle'|'text'|'number'|'select'|'channel'|'role'|'color'|'multiline'|'message'|'channels'|'roles'|'voice'|'numbers'|'steps'} type
  *           `voice`: a TTS voice id (Piper, or Kokoro as kokoro_<name>), picked from a grouped list with a
- *           preview button; blank = the fallback named in the hint.
+ *           preview button; blank = the fallback named in the hint. `place` says where it is heard
+ *           (core/voice-clone/policy.js PLACES): a voice made from a real person is offered only where
+ *           that person allowed it.
  *           `message`: text the bot posts. Drawn with a live Discord-style preview that fills {variables}
  *           with sample values; at most 2000 characters unless `maxLength` is lower.
  * @property {string} [group]  Section the field is drawn in (spec-level `groups: [{ title, desc }]` orders
@@ -74,8 +83,42 @@ import { LANGS, LANGUAGE_META, voiceLangs } from './translate/langs.js';
  * @property {Array<{value:string,label:string}>} [options]  For `select`
  * @property {number} [min] @property {number} [max]         For `number`
  * @property {boolean} [wired]  Default true. False = stored but not yet enforced.
- * @property {boolean} [json]  `multiline`: the value must be JSON (an object or array) or empty; anything else is refused on save.
+ * @property {Array<{key:string,label:string,names:string[]}>} [items]  For `numbers` (AutoMod heat): one number box each, stored
+ *           together as a JSON object. `names`: every name the value may already be stored under.
+ * @property {Array<{value:string,label:string,minutes?:boolean}>} [actions]  For `steps` (AutoMod heat): rows of "at this much heat, do
+ *           this", stored as a JSON list. `minutes`: the action needs a length, `maxMinutes` at most.
  * @property {boolean} [list]  `text`: typed comma-separated, stored as a JSON array of strings (for JSON-array columns).
+ *
+ * A spec with `onPage: '<page>'` is drawn as a part of that page and gets no entry in the menu; its own name opens that
+ * page (dashboard/middleware/page-parts.js; also core/manage-nav.js PAGE_ALIASES). Saving, the change history and the
+ * catalog treat it like any other.
+ *
+ * In the form of a list's row only (see List):
+ * @property {'add'|'edit'} [only]  Which form it is in; without it, both.
+ * @property {boolean} [required]  Has to be filled in.
+ * @property {string} [fill]   A new row starts with the value of this setting of the page.
+ * @property {boolean} [posts]  `channel`: the bot posts there at once, so both it and the person asking have to be able to write there.
+ * @property {boolean} [pings]  `roles`: the bot will ping them, so the person asking has to be able to do that by hand.
+ *           The type `datetime` is a moment, typed in the viewer's own clock and handled in milliseconds.
+ * `posts` also works for a setting of the page: a newly chosen channel has to be one the person can write in.
+ */
+
+/**
+ * A feature's rows (`list`): a table that is only read, or with `editor` a list that is changed on the page (core/page-lists).
+ * @typedef {Object} List
+ * @property {string} [table] @property {string[]} [columns] @property {string[]} [labels]  What a read table shows.
+ * @property {string} [editor]  The list in core/page-lists. Its rows are always open (`key` names their id column), or
+ * @property {boolean} [folded]  each is a name, what to know about it, and buttons; a form opens for Edit and Add. The rows come from core/page-lists.
+ * @property {Field[]} [edit]   The form of a row.
+ * @property {string} [addLabel] @property {string} [addSave] @property {string} [saveLabel]  The button that opens the Add form, its own button, and Edit's.
+ * @property {Array<{ key: string, label: string, tone?: 'danger'|'primary', ask?: Array, fields?: Field[] }>} [actions]  Further buttons; `ask`
+ *           is the question before it happens, as CFDialog.ask takes it: [question, its button, the sentence under it] ({name} in the question is
+ *           the row's), `fields` a small form of its own.
+ * @property {{ label?: string, ask: Array }} [remove]
+ * @property {boolean} [whenOn]  Nothing can be added while the feature is switched off.
+ * @property {string[]} [noun]  One and several: ['goal', 'goals'].
+ *
+ * `board` is a second table, read only, under a list that is changed.
  */
 
 /**
@@ -118,7 +161,7 @@ export const FEATURE_SPECS = {
             { key: 'min_interval_minutes', label: 'Shortest wait (minutes)', type: 'number', min: 5, max: 1440, default: 30, hideIf: { mode: 'scheduled' } },
             { key: 'max_interval_minutes', label: 'Longest wait (minutes)', type: 'number', min: 10, max: 1440, default: 120, hideIf: { mode: 'scheduled' },
               hint: 'Never sooner than the shortest wait; on average about halfway between the two.' },
-            { key: 'schedule_times', label: 'Times', type: 'text', maxLength: 200, placeholder: '14:00, 20:30', hideIf: { mode: 'random' },
+            { key: 'schedule_times', label: 'Times', type: 'text', list: true, each: 'time', required: true, maxLength: 200, placeholder: '14:00, 20:30', hideIf: { mode: 'random' },
               hint: '24-hour times in UTC, separated by commas.' },
             { key: 'min_users_in_vc', label: 'People needed in the channel', type: 'number', min: 1, max: 50, default: 1,
               hint: 'Members who are not bots. Nothing plays to a channel with fewer.' },
@@ -135,50 +178,82 @@ export const FEATURE_SPECS = {
         category: 'Automation & Scheduling',
         icon: 'fa-circle-question',
         colour: 'orange',
-        blurb: 'Scheduled question posts with decks and threads',
+        blurb: 'A question in a channel every day, from our library or from your own decks',
         commands: ['/qotd'],
-        // qotd_channels is keyed on channel_id, not guild_id — one row per configured channel.
-        // A guild-keyed upsert would either collapse every channel into one row or duplicate
-        // them, so the per-channel rows stay read-only here and these are guild-wide defaults.
         storage: { kind: 'managed', feature: 'qotd' },
+        // One row per channel (qotd_channels). What is checked and saved is in core/qotd-channels.js, shared with /qotd; the choices of
+        // `active_deck_id` and `theme_blocklist` come from the database (core/page-lists/qotd.js).
         list: {
-            table: 'qotd_channels',
-            title: 'Channels',
-            columns: ['channel_id', 'schedule_type', 'schedule_time', 'timezone', 'enabled', 'last_posted_at'],
-            labels: ['Channel', 'Schedule', 'Time', 'Timezone', 'Enabled', 'Last posted'],
-            // Each row is edited in place. Validation and the write live in core/qotd-poster.js
-            // (updateChannelSchedule / createChannel), shared with /qotd setup.
-            key: 'channel_id',
-            editor: 'qotd',
-            addLabel: 'Add a channel',
+            title: 'Channels', editor: 'qotd', folded: true, first: true, preview: 'qotd', noun: ['channel', 'channels'],
+            addLabel: 'Add a channel', addSave: 'Add the channel', saveLabel: 'Save channel', empty: 'No channel asks a question yet',
+            actions: [{ key: 'post', label: 'Post one now', ask: ['Ask the next question in {name} now?', 'Ask it now', 'It counts as the question of today.'] }],
+            remove: { ask: ['Take {name} off the list?', 'Take it off', { text: 'Nothing is deleted in Discord. Its settings and its queue here are gone.', keep: 'Keep it', danger: true }] },
             edit: [
-                { key: 'enabled', label: 'Posting', type: 'toggle' },
-                { key: 'schedule_type', label: 'Schedule', type: 'select',
-                  options: [{ value: 'daily', label: 'Every day' }, { value: 'weekly', label: 'On chosen days' }, { value: 'custom', label: 'Every set number of minutes' }] },
+                { key: 'channel_id', label: 'Channel', ...POSTS_IN, only: 'add' },
+                { key: 'enabled', label: 'Asks on its schedule', type: 'toggle', only: 'edit', hint: 'Off: only when somebody presses Post one now.' },
+                { key: 'source_mode', label: 'Questions from', type: 'select', default: 'library', options: choices([
+                    ['library', 'Our library'], ['deck', 'A deck of your own'], ['mixed', 'Your deck first, then our library']]),
+                  hint: 'The library has hundreds of questions we wrote. Your own decks are further down on this page.' },
+                { key: 'active_deck_id', label: 'Deck', type: 'select', options: [], showIf: { source_mode: ['deck', 'mixed'] } },
+                { key: 'mode', label: 'Order', type: 'select', only: 'edit', showIf: { source_mode: ['deck', 'mixed'] },
+                  options: choices([['random', 'By chance'], ['sequential', 'As they are in the deck']]) },
+                { key: 'theme_blocklist', label: 'Topics to leave out', type: 'checks', only: 'edit', options: [], hideIf: { source_mode: 'deck' } },
+                { key: 'repeat_window_days', label: 'A question comes back after (days)', type: 'number', only: 'edit', min: 7, max: 730, required: true, hideIf: { source_mode: 'deck' }, hint: 'At the earliest, from 7 to 730 days. It counts for the whole server.' },
+                { key: 'post_format', label: 'Ask as', type: 'select', only: 'edit', options: choices([['question', 'Questions'], ['poll', 'Polls'], ['mixed', 'Both']]),
+                  hint: 'A poll has answers to vote on. A question of your own becomes one when you give it answers.' },
+                { key: 'poll_duration_hours', label: 'A poll runs for (hours)', type: 'number', only: 'edit', min: 1, max: 768, required: true, showIf: { post_format: ['poll', 'mixed'] } },
+                { key: 'poll_multiselect', label: 'More than one answer', type: 'toggle', only: 'edit', showIf: { post_format: ['poll', 'mixed'] } },
+                { key: 'schedule_type', label: 'When', type: 'select', options: choices([['daily', 'Every day'], ['weekly', 'On chosen days'], ['custom', 'Every set number of minutes']]) },
                 { key: 'schedule_days', label: 'Days', type: 'days', showIf: { schedule_type: 'weekly' } },
-                { key: 'custom_interval_minutes', label: 'Every (minutes)', type: 'number', min: 15, max: 10080, showIf: { schedule_type: 'custom' } },
-                { key: 'schedule_time', label: 'Time', type: 'time', hideIf: { schedule_type: 'custom' } },
+                { key: 'custom_interval_minutes', label: 'Every (minutes)', type: 'number', min: 15, max: 10080, required: true, showIf: { schedule_type: 'custom' }, hint: 'From 15 minutes to 7 days (10080).' },
+                { key: 'schedule_time', label: 'Time', type: 'time', required: true, hideIf: { schedule_type: 'custom' } },
                 { key: 'timezone', label: 'Timezone', type: 'timezone', hideIf: { schedule_type: 'custom' } },
-                { key: 'embed_title', label: 'Title', type: 'text', hint: 'Shown above each question, e.g. Question of the Week' },
-                { key: 'ping_role_ids', label: 'Ping', type: 'roles' },
-                { key: 'thread_enabled', label: 'Open a thread per question', type: 'toggle' },
+                { key: 'embed_title', label: 'Title', type: 'text', only: 'edit', maxLength: 255, placeholder: 'Question of the Day' },
+                { key: 'embed_description', label: 'Small line under the question', type: 'text', only: 'edit', maxLength: 2048 },
+                { key: 'embed_color', label: 'Colour', type: 'color', only: 'edit' },
+                { key: 'ping_role_ids', label: 'Ping', type: 'roles', only: 'edit', pings: true },
+                { key: 'thread_enabled', label: 'Open a thread for each question', type: 'toggle', only: 'edit' },
+                { key: 'thread_name', label: 'Name of the thread', type: 'text', only: 'edit', maxLength: 100, placeholder: 'Discussion: 29 December', showIf: { thread_enabled: [1, '1', true] } },
+                { key: 'pin_message', label: 'Pin each question', type: 'toggle', only: 'edit', hint: 'In place of the one before.' },
             ],
         },
-        note: 'Change any channel below, or add one. The settings here are what a newly added channel starts with.',
+        idleWithout: 'qotd_channels',   // on by default, but nothing happens before a channel is added: no "On" in the menu until then
+        groups: [{ title: 'General' }, { title: 'For new channels', folded: true, desc: 'What a channel starts with when you add it. Channels on the list keep their own settings.' }],
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true,
-              hint: 'Off: no channel posts on its schedule. /qotd post still works.' },
-            { key: 'default_schedule_type', label: 'Default schedule', type: 'select', default: 'daily',
+              hint: 'Off: no channel posts on its schedule. "Post one now" and /qotd post still work.' },
+            { key: 'default_schedule_type', group: 'For new channels', label: 'Default schedule', type: 'select', default: 'daily',
               options: [{ value: 'daily', label: 'Every day' }, { value: 'weekly', label: 'On chosen days' }] },
-            { key: 'default_schedule_days', label: 'Default days', type: 'days', hint: 'Used when the default schedule is on chosen days. With none picked, a new channel posts on Mondays.' },
-            { key: 'default_schedule_time', label: 'Default time of day', type: 'time', hint: 'Left empty, a new channel posts at 09:00 in its timezone.' },
-            { key: 'default_timezone', label: 'Default timezone', type: 'timezone', default: 'UTC' },
-            { key: 'default_mode', label: 'Default card order', type: 'select', default: 'random',
-              options: [{ value: 'random', label: 'Random' }, { value: 'sequential', label: 'In order' }] },
-            { key: 'default_ping_roles', label: 'Default ping roles', type: 'roles' },
-            { key: 'default_embed_color', label: 'Default embed colour', type: 'color' },
-            { key: 'default_thread_enabled', label: 'Open a thread per question', type: 'toggle', default: false },
-            { key: 'default_pin_message', label: 'Pin each question', type: 'toggle', default: false },
+            { key: 'default_schedule_days', group: 'For new channels', label: 'Default days', type: 'days', hint: 'Used when the default schedule is on chosen days. With none picked, a new channel posts on Mondays.' },
+            { key: 'default_schedule_time', group: 'For new channels', label: 'Default time of day', type: 'time', hint: 'Left empty, a new channel posts at 09:00. The timezone is the server\'s own (General settings).' },
+            { key: 'default_mode', group: 'For new channels', label: 'Default order of a deck', type: 'select', default: 'random',
+              options: [{ value: 'random', label: 'By chance' }, { value: 'sequential', label: 'As they are in the deck' }] },
+            { key: 'default_ping_roles', group: 'For new channels', label: 'Default ping roles', type: 'roles' },
+            { key: 'default_embed_color', group: 'For new channels', label: 'Default embed colour', type: 'color' },
+            { key: 'default_thread_enabled', group: 'For new channels', label: 'Open a thread for each question', type: 'toggle', default: false },
+            { key: 'default_pin_message', group: 'For new channels', label: 'Pin each question', type: 'toggle', default: false },
+        ],
+    },
+
+    'weekly-recap': {
+        label: 'Weekly recap',
+        category: 'Analytics & Logging',
+        icon: 'fa-calendar-week',
+        colour: 'blue',
+        blurb: 'A weekly post with messages, new members and who invited them, top channels, moderation and streams',
+        posts: [{ feature: 'weekly-recap', label: 'The recap' }],
+        commands: [],
+        storage: { kind: 'table', table: 'weekly_recap_config', key: 'guild_id' },
+        fields: [
+            { key: 'enabled', label: 'Post a recap every week', type: 'toggle', default: 0,
+              hint: 'A week with nothing to report is skipped.' },
+            { key: 'channel_id', label: 'Channel', type: 'channel', channelKind: 'text', required: true,
+              hint: 'Everyone who can see the channel sees the recap, including the top members and the number of moderation actions.' },
+            { key: 'day_of_week', label: 'Day', type: 'select', default: 1,
+              options: [{ value: '1', label: 'Monday' }, { value: '2', label: 'Tuesday' }, { value: '3', label: 'Wednesday' }, { value: '4', label: 'Thursday' },
+                  { value: '5', label: 'Friday' }, { value: '6', label: 'Saturday' }, { value: '0', label: 'Sunday' }] },
+            { key: 'hour', label: 'Hour', type: 'number', min: 0, max: 23, default: 9,
+              hint: 'On the 24-hour clock, in the server\'s timezone (General settings).' },
         ],
     },
 
@@ -240,6 +315,7 @@ export const FEATURE_SPECS = {
         iconPack: 'fab',
         colour: 'blue',
         blurb: 'Track Steam games for updates and news',
+        posts: [{ feature: 'steam-watch', label: 'What a watch posts' }],
         commands: ['/media steam'],
         storage: { kind: 'table', table: 'steam_guild_settings', key: 'guild_id' },
         fields: [
@@ -248,12 +324,21 @@ export const FEATURE_SPECS = {
               options: [['us', 'USD (United States)'], ['eu', 'EUR (Europe)'], ['uk', 'GBP (United Kingdom)'], ['ca', 'CAD (Canada)'],
                   ['au', 'AUD (Australia)'], ['jp', 'JPY (Japan)'], ['ru', 'RUB (Russia)'], ['br', 'BRL (Brazil)']].map(([value, label]) => ({ value, label })) },
         ],
-        // The watcher rows themselves are a list, not a settings form.
         list: {
-            table: 'steam_watchers',
-            title: 'Watched games',
-            columns: ['steam_name', 'watcher_type', 'discord_channel_id', 'is_enabled', 'last_checked_at'],
-            labels: ['Game', 'Type', 'Channel', 'Enabled', 'Last checked'],
+            title: 'Watched games', editor: 'steam', folded: true, noun: ['game', 'games'],
+            addLabel: 'Watch a game', addSave: 'Start watching', saveLabel: 'Save',
+            desc: 'The bot looks every few minutes and posts what is new.',
+            remove: { ask: ['Stop watching {name}?', 'Stop watching it'] },
+            edit: [
+                { key: 'watcher_type', label: 'What to post', type: 'select', only: 'add', default: 'app_news', options: choices([
+                    ['app_news', 'News and updates of a game'], ['app_price', 'Price changes of a game'], ['app_workshop', 'New Workshop items of a game'],
+                    ['free_promotions', 'Games that are free for a while'], ['valve_news', 'News from Valve']]) },
+                { key: 'game', label: 'Game', type: 'text', maxLength: 90, only: 'add', required: true, placeholder: 'Counter-Strike 2',
+                  showIf: { watcher_type: ['app_news', 'app_price', 'app_workshop'] }, hint: 'Its name, or the app ID from its store page.' },
+                { key: 'discord_channel_id', label: 'Post in', ...POSTS_IN },
+                { key: 'mention_role_ids', label: 'Ping', type: 'roles', pings: true },
+                { key: 'is_enabled', label: 'Watching', type: 'toggle', only: 'edit', hint: 'Off: nothing is posted until you switch it on again.' },
+            ],
         },
     },
 
@@ -347,7 +432,7 @@ export const FEATURE_SPECS = {
         commands: [],
         // The switch already lived on `guilds`; migration 281 added the other two columns beside it.
         storage: { kind: 'table', table: 'guilds', key: 'guild_id' },
-        note: 'Never given back: @everyone, roles managed by an integration (boosts, bots) and roles at or above the bot\'s highest role. Each restore is logged under "Sticky role updates" on the Logging page.',
+        note: 'Never given back: @everyone, roles managed by an integration (boosts, bots) and roles at or above the bot\'s highest role. Somebody who was kicked or banned does not get roles with staff permissions back either. Each restore is logged under "Sticky role updates" on the Logging page.',
         fields: [
             { key: 'sticky_roles_enabled', label: 'Give roles back on rejoin', type: 'toggle', default: 0 },
             { key: 'sticky_roles_retention_days', label: 'Remember roles for (days)', type: 'number', min: 1, max: 365, default: 30,
@@ -392,12 +477,13 @@ export const FEATURE_SPECS = {
         colour: 'green',
         blurb: 'Order and shop notifications',
         commands: ['/fourthwall'],
+        // Has its own page (partials/manage/fourthwall.ejs), which saves what all of a server's own shops share here.
         storage: { kind: 'table', table: 'fourthwall_guild_config', key: 'guild_id' },
         fields: [
-            { key: 'default_channel_id', label: 'Notification channel', type: 'channel' },
+            { key: 'default_channel_id', label: 'Default channel', type: 'channel', channelKind: 'text' },
             { key: 'show_customer_names', label: 'Show customer names', type: 'toggle', default: 0 },
-            { key: 'show_amounts', label: 'Show order amounts', type: 'toggle', default: 1 },
-            { key: 'embed_color', label: 'Embed colour', type: 'color' },
+            { key: 'show_amounts', label: 'Show amounts', type: 'toggle', default: 1 },
+            { key: 'embed_color', label: 'Colour', type: 'color' },
         ],
     },
 
@@ -407,14 +493,15 @@ export const FEATURE_SPECS = {
         icon: 'fa-headphones',
         colour: 'purple',
         blurb: 'AI-curated music with a voice DJ between tracks',
+        // Presets, what it never plays and favourites: partials/manage/_dj-library.ejs, included on this page.
         commands: ['/music dj'],
         storage: { kind: 'table', table: 'ai_dj_config', key: 'guild_id' },
         fields: [
             { key: 'enabled', label: 'AI DJ', type: 'toggle', default: 0,
               hint: 'The same switch as the AI DJ switch on the Music page. Music must be on too, and the DJ role and music channels set there apply to /music dj.' },
             { key: 'voice_channel_id', label: 'Voice channel', type: 'channel', channelKind: 'voice', hint: 'Used when the person starting the DJ is not in a voice channel.' },
-            { key: 'mood', label: 'Mood', type: 'text', placeholder: 'chill', hint: 'Such as chill, hype or focus.' },
-            { key: 'activity_type', label: 'Activity', type: 'text', placeholder: 'gaming', hint: 'Such as gaming, studying or a party.' },
+            { key: 'mood', label: 'Mood', type: 'text', maxLength: 50, placeholder: 'chill', hint: 'Such as chill, hype or focus.' },
+            { key: 'activity_type', label: 'Activity', type: 'text', maxLength: 50, placeholder: 'gaming', hint: 'Such as gaming, studying or a party.' },
             { key: 'genres', list: true, label: 'Genres', type: 'text', hint: 'Comma-separated.' },
             { key: 'artists', list: true, label: 'Seed artists', type: 'text', hint: 'Comma-separated.' },
             { key: 'songs', list: true, label: 'Seed songs', type: 'text', hint: 'Comma-separated.' },
@@ -440,7 +527,7 @@ export const FEATURE_SPECS = {
             { key: 'is_enabled', label: 'Allow voice recording', type: 'toggle', default: 0 },
             { key: 'allowed_role_ids', label: 'Roles that may record', type: 'roles', hint: 'Members with Manage Server can always record.' },
             { key: 'output_channel_id', label: 'Post recordings to', type: 'channel', channelKind: 'text', hint: 'Leave empty to post in the channel the recording was started from.' },
-            { key: 'max_minutes', label: 'Longest recording (minutes)', type: 'number', min: 1, max: 120, default: 30, hint: 'Also cut to fit Discord\'s upload limit, about 37 minutes without server boosts.' },
+            { key: 'max_minutes', label: 'Longest recording (minutes)', type: 'number', min: 1, max: 120, default: 30, hint: `Also cut to fit Discord's upload limit, about ${maxMinutesForLimit(uploadLimit())} minutes without server boosts.` },
         ],
     },
 
@@ -518,7 +605,7 @@ export const FEATURE_SPECS = {
             { key: 'evidence_channel_id', label: 'Evidence channel', type: 'channel', channelKind: 'text',
               hint: 'A staff-only channel. Leave empty to post evidence in the message-delete log channel.' },
             { key: 'evidence_max_mb', label: 'Largest image to keep (MB)', type: 'number', min: 1, max: 25, default: 8,
-              hint: 'Larger images are listed in the log but not copied. Discord allows 10 MB uploads unless the server is boosted.' },
+              hint: `Larger images are listed in the log but not copied. Discord takes files up to ${uploadSize()}, more in a server with boost level 2 or 3.` },
         ],
     },
 
@@ -547,16 +634,19 @@ export const FEATURE_SPECS = {
         colour: 'red',
         blurb: 'Accumulating infraction score that decays over time',
         commands: [],
-        note: 'AutoMod rules set to Delete, Warn or Mute add heat instead of acting straight away: the message stays up until a threshold is reached. When a member\'s heat reaches a threshold, that action is taken and their heat starts again from zero. Kick and Ban rules always act at once, and Message spam rules are not affected. With no thresholds saved, heat builds up but nothing happens.',
+        note: 'AutoMod rules set to Delete, Warn or Mute add heat instead of acting straight away: the message stays up until a step below is reached. When a member\'s heat reaches a step, that action is taken. For members who keep getting warned, there are also the escalation rules on the Moderation page. Kick and Ban rules always act at once, and Message spam rules are not affected. With no steps, heat builds up but nothing happens.',
         storage: { kind: 'table', table: 'automod_heat_config', key: 'guild_id' },
         fields: [
             { key: 'is_enabled', label: 'Heat scoring', type: 'toggle', default: 0 },
             { key: 'decay_minutes', label: 'A violation counts for (minutes)', type: 'number', min: 1, max: 10080, default: 60,
               hint: 'After this long a violation no longer adds to the member\'s heat.' },
-            { key: 'heat_values', label: 'Heat per violation', type: 'multiline', json: true, default: '{"banned_word":20,"invite":25,"mention":15,"caps":5}',
-              hint: 'JSON. Names: banned_word, invite, mention, caps. A violation not listed adds 1. Example: {"banned_word":20,"invite":25,"mention":15,"caps":5}' },
-            { key: 'action_thresholds', label: 'Actions and the heat that triggers them', type: 'multiline', json: true, default: '{"warn":25,"mute_10min":50,"kick":100,"ban":150}',
-              hint: 'JSON. Actions: warn, mute_<minutes>min, kick, ban. Example: {"warn":25,"mute_10min":50,"kick":100,"ban":150}' },
+            { key: 'heat_values', label: 'Heat per violation', type: 'numbers', items: HEAT_ITEMS, default: '{"banned_word":20,"invite":25,"mention":15,"caps":5}',
+              hint: 'How much heat one violation adds. A box left empty adds 1.' },
+            { key: 'action_thresholds', label: 'What happens at how much heat', type: 'steps', actions: HEAT_ACTIONS, maxMinutes: MAX_TIMEOUT_MINUTES,
+              default: '[{"type":"warn","threshold":25}]',
+              hint: 'When a member has reached more than one step, the highest one is taken. A timeout is 28 days at most.' },
+            { key: 'carry_on', label: 'Heat carries on after a step', type: 'toggle', default: 0,
+              hint: 'Off: after a step the heat starts again at zero. Somebody who goes on gets the lowest step again, and a step far above it is never reached. On: the heat stays until the violations have run out. Somebody who goes on gets the next step, up to a kick or a ban; between two steps only their message is deleted.' },
         ],
     },
 
@@ -568,13 +658,16 @@ export const FEATURE_SPECS = {
         blurb: 'Shared movie playback in a voice channel',
         commands: ['/watch'],
         note: 'What a server plays is that server\'s responsibility: show only films and shows you have the right to show to the people in your server. Watch Together streams from the CertiFried film library through certifriedmultitool.com, a few films at a time across all servers. See the Watch Together guide in the docs.',
+        // The one page for /movie and /watch since 2026-12-29: the Watch party page (its host role, a second switch and a second
+        // default channel) was folded into it (migration 585, which moved what servers had saved there).
         storage: { kind: 'table', table: 'cinema_config', key: 'guild_id' },
         fields: [
-            { key: 'enabled', label: 'Cinema', type: 'toggle', default: 0, hint: 'Needed for /watch (also typed as /movie): while it is off nothing can be played. The Watch party page has a second switch for the same command.' },
+            { key: 'enabled', label: 'Cinema', type: 'toggle', default: 0, hint: 'Members can use /watch (also typed as /movie). While it is off nothing can be played.' },
+            { key: 'host_role_id', label: 'Only this role can start a film', type: 'role', hint: 'Leave empty for everyone. Members with Manage Server can always start one.' },
             { key: 'control_role_id', label: 'Playback control role', type: 'role', hint: 'Can control any film playing, not only one they started.' },
-            { key: 'default_vc_id', label: 'Default voice channel', type: 'channel', channelKind: 'voice', hint: 'Used when the person starting a film is not in a voice channel.' },
+            { key: 'default_vc_id', label: 'Default voice channel', type: 'channel', channelKind: 'voice', hint: 'Watch Together opens in the voice channel a member is in. Someone who starts a film without being in one is told to join this channel.' },
             // Discord Activities (docs/activities.md, migration 467). The 'How films play' choice (watch_mode) is gone: the
-            // Go Live stream (the CertiFried-Cinema selfbot) was retired on 2026-11-20 and every server uses Watch Together.
+            // Go Live player was retired on 2026-11-20 and every server uses Watch Together.
             { key: 'jellyfin_library_id', label: 'Library', type: 'select', get options() { return jellyfinLibraryOptions(); },
               hint: 'Which library this server watches from. Every video library is the whole collection.' },
         ],
@@ -587,7 +680,7 @@ export const FEATURE_SPECS = {
         colour: 'green',
         blurb: 'Removes posts from new accounts in marketplace channels',
         commands: [],
-        note: 'Read by events/marketplaceFilter.js. It checks messages in channels whose name contains marketplace, market, trading, buy-sell, for-sale, wtb, wts or seed-exchange: a post from an account younger than the minimum is deleted and its author is told by DM when they can post. A channel named mod-log or modlog gets a note. On until you turn it off.',
+        note: 'Read by events/marketplaceFilter.js. It checks messages in channels whose name has the word marketplace, market, trading, buy-sell, for-sale, wtb, wts or seed-exchange (a channel called marketing is not one): a post from an account younger than the minimum is deleted and its author is told by DM when they can post. Your mod log or server log gets a note. On until you turn it off.',
         storage: { kind: 'table', table: 'marketplace_settings', key: 'guild_id' },
         fields: [
             { key: 'account_age_filter', label: 'Require a minimum account age', type: 'toggle', default: 1 },
@@ -613,22 +706,63 @@ export const FEATURE_SPECS = {
     },
 
     'stream-signup': {
-        label: 'Stream Signup',
+        label: 'Streamer sign-up',
         category: 'Streaming & Content',
         icon: 'fa-tower-broadcast',
         colour: 'purple',
-        blurb: 'Members post their stream link to be tracked, once they reach a level',
-        commands: [],
+        blurb: 'How members get their stream announced: a sign-up channel, or requests that staff answer',
+        commands: ['/admin setup-requests'],
         // Read by events/streamSignupTracker.js; the reset pause is jobs/leveling-monthly-reset.js.
-        note: 'A member posts a Twitch, Kick, YouTube or TikTok link in the signup channel; the bot checks their level and adds them as a streamer announced in the channel below. Other messages in the signup channel are deleted. If leveling resets are on, each reset also pauses the signed-up streamers below the level until they reach it again.',
+        note: 'A member posts a Twitch, Kick, YouTube or TikTok link in the sign-up channel; the bot checks their level, and whose channel it is when that is switched on, and adds them as a streamer announced in the channel below. Other messages in the sign-up channel are deleted. If leveling resets are on, each reset also pauses the signed-up streamers below the level until they reach it again.',
         storage: { kind: 'table', table: 'stream_signup_config', key: 'guild_id' },
+        groups: [{ title: 'Sign-up channel' }],
         fields: [
-            { key: 'stream_signup_channel_id', label: 'Signup channel', type: 'channel',
+            { key: 'stream_signup_channel_id', group: 'Sign-up channel', label: 'Sign-up channel', type: 'channel',
               hint: 'Members post their stream link here to sign up.' },
-            { key: 'stream_announcement_channel_id', label: 'Announce their streams in', type: 'channel',
+            { key: 'stream_announcement_channel_id', group: 'Sign-up channel', label: 'Announce their streams in', type: 'channel', required: true,
               hint: 'Where signed-up streamers are announced when they go live.' },
-            { key: 'level_gate', label: 'Minimum level to sign up', type: 'number', min: 0, max: 200, default: 0,
+            { key: 'level_gate', group: 'Sign-up channel', label: 'Minimum level to sign up', type: 'number', min: 0, max: 200, default: 0,
               hint: 'Members below this level are told to keep chatting first. 0 lets anyone sign up.' },
+            { key: 'check_owner', group: 'Sign-up channel', label: 'Check whose channel it is', type: 'toggle', default: 1, before: 0,
+              hint: 'A channel that is not linked to the member waits until staff approve it, under Waiting for an answer below. Off: every link is taken at once, also one of somebody else.' },
+        ],
+    },
+
+    // Part of the Streamers page (partials/manage/_stream-roundup.ejs), so no page of its own.
+    'stream-roundup': {
+        label: 'Monthly round-up',
+        onPage: 'streamers',
+        category: 'Streaming & Content',
+        icon: 'fa-calendar-days',
+        colour: 'purple',
+        blurb: 'A post on the 1st: who was live for how long, the favourite games and the longest stream',
+        commands: ['/socials streamer roundup'],
+        storage: { kind: 'managed', feature: 'stream-roundup' },
+        fields: [
+            { key: 'enabled', label: 'Post it every month', type: 'toggle', default: false },
+            { key: 'channel_id', label: 'Post in', type: 'channel', channelKind: 'text' },
+            { key: 'hour', label: 'Hour', type: 'number', min: 0, max: 23, default: 12 },
+            { key: 'show_viewers', label: 'Viewer numbers', type: 'toggle', default: false },
+        ],
+    },
+
+    // Part of the Streamer sign-up page (partials/manage/_stream-requests.ejs), so no page of its own.
+    'stream-requests': {
+        label: 'Stream requests',
+        onPage: 'stream-signup',
+        category: 'Streaming & Content',
+        icon: 'fa-hand',
+        colour: 'purple',
+        blurb: 'Members ask with a button, staff say yes or no',
+        commands: ['/admin setup-requests'],
+        storage: { kind: 'managed', feature: 'stream-requests' },
+        fields: [
+            { key: 'enabled', label: 'Requests', type: 'toggle', default: false },
+            { key: 'panel_channel_id', label: 'Button in', type: 'channel', channelKind: 'text' },
+            { key: 'requests_channel_id', label: 'Requests go to', type: 'channel', channelKind: 'text' },
+            { key: 'announce_channel_id', label: 'Announce them in', type: 'channel', channelKind: 'text' },
+            { key: 'approver_roles', label: 'Who else can answer', type: 'roles' },
+            { key: 'ping_role_id', label: 'Ping for a new request', type: 'role' },
         ],
     },
 
@@ -644,7 +778,7 @@ export const FEATURE_SPECS = {
         fields: [
             // Defaults are what core/tts-config.js uses for a server with no tts_config row.
             { key: 'enabled', label: 'Text to speech', type: 'toggle', default: 1, hint: 'Members can use /tools tts speak.' },
-            { key: 'default_voice', label: 'Default voice', type: 'voice',
+            { key: 'default_voice', label: 'Default voice', type: 'voice', place: 'tts_command',
               hint: 'Used when a member has not picked a voice. Blank uses Ryan (Piper). Kokoro voices sound more natural and take a moment longer to start.' },
             { key: 'max_length', label: 'Maximum characters', type: 'number', min: 0, max: 2000, default: 0, hint: '0 for no limit.' },
             { key: 'cooldown_seconds', label: 'Wait between messages (seconds)', type: 'number', min: 0, max: 600, default: 0, hint: 'Per member. 0 for none.' },
@@ -661,7 +795,7 @@ export const FEATURE_SPECS = {
         icon: 'fa-volume-high',
         colour: 'blue',
         blurb: 'Read a text channel aloud in voice',
-        commands: ['/voice reader enable', '/voice reader disable', '/voice reader skip', '/voice reader my-voice', '/voice reader my-name', '/voice disconnect'],
+        commands: ['/setnick', '/voice reader enable', '/voice reader disable', '/voice reader skip', '/voice reader my-voice', '/voice disconnect'],
         note: 'Changes apply within a minute. With no channels listed, each voice channel\'s built-in chat is read into that voice channel. The reader stays quiet while music is playing, and never reads members who used /voice privacy opt-out.',
         storage: { kind: 'table', table: 'voice_reader_config', key: 'guild_id' },
         fields: [
@@ -674,8 +808,10 @@ export const FEATURE_SPECS = {
               hint: 'Speak in whichever voice channel the author is sitting in.' },
             { key: 'require_in_voice', label: 'Author must be in that voice channel', type: 'toggle', default: 1,
               hint: 'Stops people outside a room from talking into it.' },
-            { key: 'voice', label: 'Voice', type: 'voice', hint: 'Blank uses the Text to speech default. Members can still pick their own with /voice reader my-voice.' },
+            { key: 'voice', label: 'Voice', type: 'voice', place: 'chat_reader', hint: 'Blank uses the Text to speech default. Members can still pick their own with /voice reader my-voice.' },
             { key: 'read_names', label: 'Say who wrote it', type: 'toggle', default: 1 },
+            { key: 'chosen_names', label: 'Use the names members choose', type: 'toggle', default: 1,
+              hint: 'Members pick how the bot says their name with /setnick. Off: it says the name they have in this server. A name with a filtered word is never said.' },
             { key: 'skip_links', label: 'Say "a link" instead of reading URLs', type: 'toggle', default: 1 },
             { key: 'reactions', label: 'Show what is being read', type: 'toggle', default: 1,
               hint: 'Reacts with 🗣️ while a message is read and 🙊 when it is done. Needs Add Reactions in the channels being read.' },
@@ -692,7 +828,8 @@ export const FEATURE_SPECS = {
         colour: 'blue',
         blurb: 'Translate messages and voice captions between your members\' languages',
         commands: ['Right-click a message → Apps → Translate', '/tools translate my-language', '/tools translate opt-out'],
-        note: 'Text is translated by CertiFried\'s own translator on this server; only if it is down does it go to Google Translate. Voice audio never leaves the server. Members can opt out with /tools translate opt-out.',
+        // Google first, our own translator as the fallback: core/translate/translator.js (prefer: 'google').
+        note: 'Text is sent to Google Translate: the words only, not who wrote them, with links, mentions, code and spoilers taken out first. When Google does not answer, CertiFried\'s own translator takes over. Voice audio is never sent, only the text of a translated caption. Members can opt out with /tools translate opt-out.',
         storage: { kind: 'table', table: 'translation_config', key: 'guild_id' },
         fields: [
             { key: 'enabled', label: 'Turn on translation features', type: 'toggle', default: 0,
@@ -705,7 +842,7 @@ export const FEATURE_SPECS = {
               hint: '0 keeps them.' },
             { key: 'auto_channels', label: 'Translate every message in these channels', type: 'channels' },
             { key: 'voice_captions', label: 'Translate voice captions', type: 'toggle', default: 0,
-              hint: 'Needs /voice transcribe. Each caption is translated into at most 5 of the server languages (the first 5 in the list above, the read-aloud language always included).' },
+              hint: 'Needs /voice transcribe. Each caption is translated into at most 5 of the server languages (the first 5 in the list above, the read-aloud language always included). The notice in the voice channel says that the text of the captions goes to Google Translate.' },
             { key: 'voice_speak', label: 'Read translated captions aloud', type: 'toggle', default: 0 },
             { key: 'voice_speak_language', label: 'Language to read aloud in', type: 'select', default: 'en',
               options: voiceLangs().map((code) => ({ value: code, label: LANGUAGE_META[code].label })),
@@ -721,7 +858,7 @@ export const FEATURE_SPECS = {
         colour: 'blue',
         blurb: 'Live captions and transcripts of voice channels',
         commands: ['/voice transcribe start', '/voice transcribe stop', '/voice privacy opt-out'],
-        note: 'Speech-to-text runs on this server (Whisper) — audio is never recorded or stored, only the text. Staff start each session by hand; everyone in the channel is notified, and members can opt out with /voice privacy opt-out.',
+        note: 'Speech-to-text runs on this server (Whisper) — audio is never recorded or stored, only the text. Staff start each session by hand; everyone in the channel is notified, and members can opt out with /voice privacy opt-out. When the bot restarts, it posts the transcript so far and starts captions again if they were running and people are still in the channel. When captions are translated too (Translation page), their text goes to Google Translate.',
         storage: { kind: 'table', table: 'voice_transcription_config', key: 'guild_id' },
         fields: [
             { key: 'enabled', label: 'Allow transcription in this server', type: 'toggle', default: 1 },
@@ -738,7 +875,9 @@ export const FEATURE_SPECS = {
               hint: 'They are still kept in the full transcript.' },
             { key: 'post_transcript', label: 'Post the transcript when a session ends', type: 'toggle', default: 1 },
             { key: 'transcript_channel_id', label: 'Transcript channel', type: 'channel', channelKind: 'text',
-              showIf: { post_transcript: true }, hint: 'Leave empty to use the caption channel.' },
+              showIf: { post_transcript: true }, hint: 'Leave empty to use the caption channel. Once chosen, transcripts go here and nowhere else: if the bot cannot use it, they are kept and you can download or post them on this page.' },
+            { key: 'summary', label: 'Write a short summary', type: 'toggle', default: 0,
+              hint: 'At most five lines and what was agreed, from the next session on. Only our own language model writes it, no outside service. It follows under the transcript, sometimes hours later, or not at all when the computer with the model is busy. When transcripts are not posted, it is on this page only. People in the channel are told when captions start.' },
             { key: 'model', label: 'Speech model', type: 'select', default: 'fast',
               options: [
                   { value: 'fast', label: 'Fast — captions in about a second' },
@@ -748,15 +887,40 @@ export const FEATURE_SPECS = {
               hint: 'Members with Manage Server can always start one.' },
             { key: 'retention_days', label: 'Keep transcripts for (days)', type: 'number', min: 1, max: 365, default: 30 },
         ],
-        list: {
-            table: 'voice_transcription_sessions',
-            title: 'Recent sessions',
-            columns: ['id', 'voice_channel_id', 'starter_user_id', 'started_at', 'ended_at', 'end_reason', 'segment_count'],
-            labels: ['#', 'Voice channel', 'Started by', 'Started', 'Ended', 'Why it ended', 'Phrases'],
-        },
+        // The sessions and their transcripts: partials/manage/_voice-transcripts.ejs, included on this page.
     },
 
     // ── Features that had no config table at all (stored in guild_feature_config) ───────
+
+    // A setting of the Utilities page, which is a page of its own (partials/manage/utilities.ejs).
+    utilities: {
+        label: 'Utilities',
+        category: 'Community',
+        icon: 'fa-toolbox',
+        colour: 'blue',
+        blurb: 'Auto-roles, temporary and locked voice channels, and auto-publish',
+        commands: ['/voice'],
+        storage: { kind: 'managed', feature: 'utilities' },
+        fields: [
+            { key: 'room_buttons', label: 'Buttons in the chat of a new voice room', type: 'toggle', default: 1,
+              hint: 'One message in every room a member makes, so its owner can rename, limit or lock it.' },
+        ],
+    },
+
+    // The settings of the Soundboard page, which is a page of its own (partials/manage/soundboard.ejs).
+    soundboard: {
+        label: 'Soundboard',
+        category: 'Community',
+        icon: 'fa-volume-high',
+        colour: 'cyan',
+        blurb: 'Upload clips and play them in voice',
+        commands: ['/soundboard'],
+        storage: { kind: 'managed', feature: 'soundboard' },
+        fields: [
+            { key: 'play_role_ids', label: 'Who may play clips', type: 'roles', hint: 'With /soundboard play, /soundboard-play and the panel. Leave empty for everybody.' },
+            { key: 'upload_role_ids', label: 'Who may upload clips', type: 'roles', hint: 'With /soundboard upload. Leave empty for everybody.' },
+        ],
+    },
 
     grow: {
         label: 'Grow Toolkit',
@@ -767,6 +931,7 @@ export const FEATURE_SPECS = {
         commands: ['/grow'],
         // guildScoped: the main bot registers /grow only in servers that switch it on (core/guild-scoped-deploy.js).
         optIn: true,
+        adultOnly: true,
         note: 'Off until you switch it on. On the main bot, switching it on adds /grow to this server (it is kept out of the App Directory). Custom bots have no /grow slash command: members type it as a message, for example !startgrow.',
         storage: { kind: 'managed', feature: 'grow' },
         fields: [
@@ -820,6 +985,7 @@ export const FEATURE_SPECS = {
         // guildScoped commands: the main bot registers them only where the switch is on (core/guild-scoped-deploy.js);
         // typed as messages they follow the same rule (H-711).
         optIn: true,
+        adultOnly: true,
         note: 'Off until you switch it on. On the main bot, switching it on adds the slash commands /smokecircle, /join, /puff, /pass, /cheers, /endcircle and /dailyjoint to this server (they are kept out of the App Directory). /cannabis is typed as a message, never a slash command. Custom bots have no cannabis slash commands: members type them as messages, for example !puff.',
         storage: { kind: 'managed', feature: 'cannabis' },
         fields: [
@@ -846,7 +1012,7 @@ export const FEATURE_SPECS = {
         category: 'Economy & Games',
         icon: 'fa-face-laugh',
         colour: 'yellow',
-        blurb: 'Jokes, memes, insults, trivia, tarot, icebreakers and random generators',
+        blurb: 'Jokes, memes, insults, facts, tarot, icebreakers and random generators',
         // Only /fun confess is a slash command; the rest are typed as text under their own names
         // (/joke, /meme, /insult, /owoify, /luck: core/command-registration.js TEXT_ALIASES).
         commands: ['/fun', '/owoify', '/luck'],
@@ -859,7 +1025,7 @@ export const FEATURE_SPECS = {
             { key: 'cooldown_seconds', label: 'Cooldown per user (seconds)', type: 'number', min: 0, max: 600, default: 3,
               hint: 'How long a member waits between fun commands (/joke, /meme and the rest). 0 turns it off.' },
             { key: 'disabled_groups', label: 'Disabled sections', type: 'text', maxLength: 200, placeholder: 'astrology, quotes',
-              hint: 'Separated by commas. Any of: games, animals, astrology, creative, partygames, quotes, random, icebreakers, jokes. The single commands that repeat a section (meme, fact, 8ball, would you rather) follow it.' },
+              hint: 'Separated by commas. Any of: games, animals, astrology, creative, partygames, quotes, random, icebreakers, jokes. /meme and /creatememe go with creative, /fact and /8ball with random, /wouldyourather with partygames.' },
             // /fun insult (commands/fun/fun-insult-handler.js). Off until a server opts in: a roast
             // command is not something to switch on for a community without asking.
             { key: 'insults_enabled', label: 'Allow /insult', type: 'toggle', default: false,
@@ -886,17 +1052,24 @@ export const FEATURE_SPECS = {
         commands: ['/wordgame'],
         storage: { kind: 'managed', feature: 'wordgames' },
         list: {
-            table: 'word_game_channels',
-            title: 'Configured channels',
-            columns: ['channel_id', 'game_type', 'enabled'],
-            labels: ['Channel', 'Game', 'Enabled'],
+            title: 'Channels with a game', editor: 'word-games', folded: true, whenOn: true, noun: ['channel', 'channels'],
+            addLabel: 'Add a channel', addSave: 'Start the game', saveLabel: 'Change the game',
+            desc: 'A game that has a channel of its own never stops: when one round ends, the next begins.',
+            actions: [{ key: 'finish', label: 'Finish the story', ask: ['Finish the story of {name}?', 'Finish it', 'The whole story is posted there, and a new one begins.'] }],
+            remove: { ask: ['Switch the game off in {name}?', 'Switch it off', { text: 'A story is posted there in full before it goes.', keep: 'Leave it on', danger: true }] },
+            edit: [
+                { key: 'channel_id', label: 'Channel', ...POSTS_IN, only: 'add', hint: 'Best an empty one: the bot reads every message there as a move.' },
+                { key: 'game_type', label: 'Game', type: 'select', default: 'last_letter', options: choices([
+                    ['last_letter', 'Last Letter'], ['one_word_story', 'One Word Story'], ['coordle', 'Coordle'], ['wordseek', 'WordSeek']]),
+                  hint: 'Last Letter: each word begins with the last letter of the one before. One Word Story: a story, one word per person. Coordle: guess the five-letter word together. WordSeek: find the words in a grid of letters.' },
+            ],
         },
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true },
             { key: 'announce_channel_id', label: 'Announce results in', type: 'channel', channelKind: 'text',
               hint: 'Each finished game is posted here: a solved or failed Coordle, a completed WordSeek grid, and any game ended with /wordgame ... end or disable.' },
-            { key: 'leaderboard_role_id', label: 'Award role to the leader', type: 'role',
-              hint: "Given to whoever is first on each game's /wordgame leaderboard (one person per game) and moved when first place changes. The role must be below the bot's highest role." },
+            { key: 'leaderboard_role_id', label: 'Award role to the leader', type: 'role', gives: true,
+              hint: "Given to whoever is first on the leaderboard of each word game (one person per game) and moved when first place changes. The role must be below the bot's highest role." },
             { key: 'wordseek_hint_after', label: 'WordSeek: hint after this many wrong guesses', type: 'number', min: 0, max: 100, default: 8,
               hint: 'Counts real words that aren\'t in the grid; resets when a hidden word is found. Hints get stronger each time — first letter, then two letters, then where the word starts. 0 turns hints off.' },
         ],
@@ -918,6 +1091,22 @@ export const FEATURE_SPECS = {
             { key: 'cooldown_seconds', label: 'Seconds between casts', type: 'number', min: 0, max: 600, default: 3,
               hint: 'Per member. A pet that shortens the wait takes its cut off this; never under 0.8 seconds.' },
         ],
+        list: {
+            title: 'Contests', editor: 'contests', folded: true, whenOn: true, noun: ['contest', 'contests'],
+            addLabel: 'Start a contest', addSave: 'Start the contest', saveLabel: 'Save contest',
+            desc: 'A race against the clock for everybody who fishes in this server. The best three are paid when it ends.',
+            actions: [{ key: 'stop', label: 'Stop', tone: 'danger', ask: ['End the contest now?', 'End the contest', { text: 'The best three so far are paid, and the results are posted.', keep: 'Let it run' }] }],
+            remove: { ask: ['Take this contest off the list?', 'Take it off', { text: 'Its scores go with it.', keep: 'Keep it', danger: true }] },
+            edit: [
+                { key: 'type', label: 'Who wins', type: 'select', only: 'add', default: 'biggest', options: choices([['biggest', 'Whoever lands the biggest fish'], ['most', 'Whoever catches the most fish']]) },
+                { key: 'minutes', label: 'How long (minutes)', type: 'number', min: 5, max: 1440, only: 'add', default: 60, required: true },
+                { key: 'ends_at', label: 'Ends', type: 'datetime', only: 'edit', required: true, hint: 'Any time in the next 24 hours.' },
+                { key: 'prize', label: 'Prize (fishcoins)', type: 'number', min: 0, max: 5000000, default: 10000, hint: 'Shared by the best three: 60, 25 and 15 percent.' },
+                { key: 'entry_fee', label: 'Entry fee (fishcoins)', type: 'number', min: 0, max: 100000000, only: 'add', default: 0,
+                  hint: '0: free, and every catch in the server counts. With a fee only members who joined count, and the fees go into the prize.' },
+                { key: 'channel_id', label: 'Announce it in', ...POSTS_IN, only: 'add', fill: 'tournament_channel_id', hint: 'The results are posted there too.' },
+            ],
+        },
         note: 'Balances, gear and the bestiary are global per user by design — a catch follows the player across every server. Only the per-server settings above are configurable here.',
     },
 
@@ -992,6 +1181,8 @@ export const FEATURE_SPECS = {
             { key: 'lfg_ping_role_id', label: 'Ping role for new LFG posts', type: 'role', hint: 'Pinged once when a post goes up.' },
             { key: 'lfg_expire_hours', label: 'Auto-close LFG posts after (hours)', type: 'number', min: 1, max: 168, default: 12, hint: 'Closed posts stop taking joins and their buttons are switched off.' },
             { key: 'musicquiz_enabled', label: 'Music quiz enabled', type: 'toggle', default: true },
+            { key: 'musicquiz_voice', label: 'Music quiz: play the songs in voice', type: 'toggle', default: true,
+              hint: 'Plays the first 15 seconds of each song in the voice channel of whoever starts the quiz. That takes music switched on in this server and nothing else playing. Otherwise it is a song title quiz: written hints, no music.' },
             { key: 'musicquiz_channel_id', label: 'Music quiz channel', type: 'channel', channelKind: 'text', hint: 'Quizzes run here wherever they are started. Empty = the channel the command is used in.' },
             { key: 'musicquiz_rounds', label: 'Default rounds', type: 'number', min: 1, max: 10, default: 5, hint: 'Used when /arcade musicquiz start is given no number. Up to 10, one song each.' },
             { key: 'trivia_show_blanks', label: 'Trivia: show the answer as blanks', type: 'toggle', default: false,
@@ -1004,10 +1195,25 @@ export const FEATURE_SPECS = {
         blurb: 'The bot hides an emoji on recent messages; first to react finds it',
         commands: ['/arcade emojihunt'],
         storage: { kind: 'managed', feature: 'emojihunt' },
-        list: { table: 'emoji_hunt_leaderboard', title: 'All-time hunters',
+        list: {
+            title: 'Hunt', editor: 'hunts', folded: true, whenOn: true, noun: ['hunt', 'hunts'],
+            addLabel: 'Start a hunt', addSave: 'Start the hunt', empty: 'No hunt has run here yet',
+            actions: [
+                { key: 'stop', label: 'Stop', tone: 'danger', ask: ['End the hunt now?', 'End the hunt', { text: 'The results are posted.', keep: 'Let it run' }] },
+                { key: 'clear', label: 'Clear the emoji', ask: ['Clear the hunt emoji?', 'Clear the emoji', 'It is taken off the messages it was hidden on, and the guesses of members too. Reactions from before the hunt stay.'] },
+            ],
+            edit: [
+                { key: 'channels', label: 'Hide emoji in', type: 'channels', channelKind: 'text', only: 'add', required: true, fill: 'hunt_channels', hint: 'On messages of members there that are recent enough.' },
+                { key: 'announce_channel_id', label: 'Announce it in', ...POSTS_IN, only: 'add', fill: 'announce_channel_id' },
+                { key: 'emoji', label: 'Emoji', type: 'text', maxLength: 60, only: 'add', fill: 'default_emoji', hint: 'A normal emoji, or one of a server the bot is in.' },
+                { key: 'count', label: 'How many', type: 'number', min: 1, max: 25, only: 'add', fill: 'default_count', required: true },
+                { key: 'minutes', label: 'How long (minutes)', type: 'number', min: 5, max: 1440, only: 'add', fill: 'default_duration_minutes', required: true },
+            ],
+        },
+        board: { table: 'emoji_hunt_leaderboard', title: 'All-time hunters',
             columns: ['total_points', 'user_id', 'total_finds', 'hunts_completed', 'last_find_at'],
             labels: ['Points', 'Member', 'Finds', 'Hunts', 'Last find'] },
-        note: 'Staff start a hunt with /arcade emojihunt start. Automatic hunts need at least one hunt channel. The bot needs View Channel, Read Message History and Add Reactions there.',
+        note: 'Start a hunt below, or let the bot start them. Automatic hunts need a hunt channel or an announcement channel. The bot needs View Channel, Read Message History and Add Reactions there.',
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true },
             { key: 'hunt_channels', label: 'Hide emoji in', type: 'channels', hint: 'Empty = the channel /arcade emojihunt start is run in.' },
@@ -1036,14 +1242,32 @@ export const FEATURE_SPECS = {
         blurb: 'Server-wide targets with deadlines, live progress and rewards',
         commands: ['/arcade goals'],
         storage: { kind: 'managed', feature: 'communitygoals' },
-        list: { table: 'community_goals', title: 'Goals',
-            columns: ['id', 'title', 'goal_type', 'current_value', 'target_value', 'status', 'ends_at'],
-            labels: ['#', 'Goal', 'Type', 'Progress', 'Target', 'Status', 'Deadline'] },
-        note: 'Goals are created by typing /arcade goals create as a message (/arcade is a text command). Progress comes from message and voice activity the bot already records, or the member/boost count; custom goals are moved with /arcade goals add.',
+        list: {
+            title: 'Goals', editor: 'goals', folded: true, whenOn: true, noun: ['goal', 'goals'],
+            addLabel: 'Add a goal', addSave: 'Start the goal', saveLabel: 'Save goal',
+            actions: [{ key: 'stop', label: 'Stop', tone: 'danger', ask: ['Stop "{name}"?', 'Stop the goal', { text: 'It counts no further, its post says it was cancelled, and nobody is paid.', keep: 'Let it run', danger: true }] }],
+            remove: { ask: ['Take "{name}" off the list?', 'Take it off', { keep: 'Keep it', danger: true }] },
+            edit: [
+                { key: 'title', label: 'Name', type: 'text', maxLength: 100, required: true },
+                { key: 'goal_type', label: 'What counts', type: 'select', only: 'add', default: 'messages', options: choices([
+                    ['messages', 'Messages sent'], ['voice_minutes', 'Minutes in voice'], ['members', 'Members'], ['boosts', 'Server boosts'], ['custom', 'Something of our own']]),
+                  hint: 'Messages and voice count from now on. Members and boosts are the number the server has. Something of your own is moved by hand, here or with /arcade goals add.' },
+                { key: 'target_value', label: 'Target', type: 'number', min: 1, max: 2000000000, required: true },
+                { key: 'current_value', label: 'Where it stands', type: 'number', min: 0, max: 2000000000, only: 'edit', showIf: { goal_type: 'custom' } },
+                { key: 'ends_at', label: 'Deadline', type: 'datetime', hint: 'Empty: it runs until the target is reached.' },
+                { key: 'channel_id', label: 'Post it in', ...POSTS_IN, only: 'add', fill: 'announce_channel_id', hint: 'The post shows the progress and is kept up to date.' },
+                { key: 'coins', label: 'Coins for everybody who helps', type: 'number', min: 0, max: 1000000 },
+                { key: 'xp', label: 'XP for everybody who helps', type: 'number', min: 0, max: 100000 },
+                { key: 'role_id', label: 'Role for everybody who helps', type: 'role' },
+                { key: 'description', label: 'Details', type: 'multiline', maxLength: 500 },
+            ],
+        },
+        note: 'Progress comes from message and voice activity the bot already records, or from the number of members or boosts. Staff can also type /arcade goals create, list, add and cancel as a message in Discord.',
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true },
-            { key: 'announce_channel_id', label: 'Default progress channel', type: 'channel', channelKind: 'text' },
-            { key: 'ping_role_id', label: 'Ping role for new goals', type: 'role' },
+            { key: 'announce_channel_id', label: 'Default progress channel', type: 'channel', channelKind: 'text',
+                hint: 'For goals set by typing /arcade goals create without a channel.' },
+            { key: 'ping_role_id', label: 'Ping role for new goals', type: 'role', hint: 'Also pinged when a goal reaches a quarter, half or three quarters, and when it is reached.' },
             { key: 'milestone_announcements', label: 'Announce 25/50/75%', type: 'toggle', default: true },
         ],
     },
@@ -1053,10 +1277,23 @@ export const FEATURE_SPECS = {
         blurb: 'Points for being active every day, spent on roles and rewards',
         commands: ['/level loyalty'],
         storage: { kind: 'managed', feature: 'loyalty' },
-        list: { table: 'loyalty_rewards', title: 'Rewards on offer',
-            columns: ['id', 'name', 'cost', 'reward_type', 'stock', 'enabled'],
-            labels: ['#', 'Reward', 'Cost', 'Type', 'Stock', 'Active'] },
-        note: 'Points are settled once a day from message and voice activity the bot already tracks (nothing new is recorded). Add rewards with /level loyalty reward-add.',
+        list: {
+            title: 'Rewards on offer', editor: 'loyalty', folded: true, noun: ['reward', 'rewards'],
+            addLabel: 'Add a reward', addSave: 'Add reward', saveLabel: 'Save reward',
+            desc: 'What members can spend their points on, with /level loyalty redeem.',
+            remove: { ask: ['Stop offering "{name}"?', 'Stop offering it', 'What members redeemed stays theirs.'] },
+            edit: [
+                { key: 'name', label: 'Name', type: 'text', maxLength: 100, required: true },
+                { key: 'cost', label: 'Cost (points)', type: 'number', min: 1, max: 1000000, required: true },
+                { key: 'reward_type', label: 'What it gives', type: 'select', default: 'role', options: choices([
+                    ['role', 'A role'], ['coins', 'Coins'], ['xp', 'XP'], ['custom', 'Something staff hand out']]) },
+                { key: 'role_id', label: 'Role', type: 'role', required: true, showIf: { reward_type: 'role' } },
+                { key: 'amount', label: 'How much', type: 'number', min: 1, max: 1000000, required: true, showIf: { reward_type: ['coins', 'xp'] } },
+                { key: 'stock', label: 'How many can be had', type: 'number', min: 0, max: 100000, hint: 'Counts down with every one redeemed. Empty: no limit.' },
+                { key: 'description', label: 'Details', type: 'multiline', maxLength: 300, hint: 'Shown in the list of rewards.' },
+            ],
+        },
+        note: 'Points are settled once a day from message and voice activity the bot already tracks (nothing new is recorded).',
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: false },
             { key: 'points_name', label: 'What points are called', type: 'text', default: 'loyalty points', maxLength: 40 },
@@ -1076,7 +1313,7 @@ export const FEATURE_SPECS = {
         blurb: 'For plural systems: members post as each person who shares their account, and can show who is fronting',
         commands: ['/proxy member add', '/proxy front switch', '/proxy front show', '/proxy autoproxy', '/proxy whois'],
         storage: { kind: 'managed', feature: 'proxy' },
-        list: { table: 'proxy_messages', title: 'Recent proxied messages (kept 90 days)',
+        list: { table: 'proxy_messages', title: 'Recent proxied messages (kept 90 days)', empty: 'Messages show here once somebody has posted as one of their proxy members.',
             columns: ['created_at', 'member_name', 'user_id', 'channel_id', 'message_id'],
             labels: ['When', 'Posted as', 'Sent by', 'Channel', 'Message'],
             format: { created_at: 'date' } },
@@ -1087,6 +1324,19 @@ export const FEATURE_SPECS = {
             { key: 'ignored_channels', label: 'Never proxy in these channels', type: 'channels', hint: 'Threads follow their channel. Empty = proxy everywhere.' },
             { key: 'allow_autoproxy', label: 'Allow autoproxy', type: 'toggle', default: true,
               hint: 'Off: only messages typed in a member\'s brackets are proxied here, even for members who set autoproxy.' },
+        ],
+    },
+    'word-alerts': {
+        label: 'Word alerts', category: 'Community', icon: 'fa-bell', colour: 'purple',
+        blurb: 'Members get a private message when somebody writes a word they follow',
+        commands: ['/words add', '/words list', '/words remove'],
+        storage: { kind: 'managed', feature: 'word-alerts' },
+        note: 'Each member keeps their own list, with /words or on certifriedmultitool.com/settings/tools. Nobody else sees it, staff included. A member only hears about channels they can read at that moment, never about their own messages, and at most once in five minutes for a word in a channel, with one private message a minute at most. It says who wrote the word and where, and links to the message; its text is not copied or stored. Messages of members who opted out of message logging are left out.',
+        fields: [
+            { key: 'enabled', label: 'Members can follow words', type: 'toggle', default: false,
+              hint: 'Off by default. While it is on, this server has the command /words.' },
+            { key: 'ignored_channels', label: 'Leave out these channels', type: 'channels',
+              hint: 'For channels where people should not expect it, such as support or venting. Threads follow their channel.' },
         ],
     },
     boardgames: {
@@ -1120,14 +1370,32 @@ export const FEATURE_SPECS = {
         blurb: 'Single/double elimination and round-robin brackets with sign-ups',
         commands: ['/tournament'],
         storage: { kind: 'managed', feature: 'tournaments' },
-        list: { table: 'tournaments', title: 'Tournaments',
-            columns: ['id', 'name', 'bracket_type', 'status', 'winner_id', 'created_at'],
-            labels: ['#', 'Name', 'Format', 'Status', 'Winner', 'Created'] },
-        note: 'Staff (Manage Server, Manage Events, the organiser role, or whoever created it) run tournaments with /tournament. Players report results and their opponent confirms; unanswered reports are accepted automatically.',
+        list: {
+            title: 'Tournaments', editor: 'tournaments', folded: true, whenOn: true, noun: ['tournament', 'tournaments'],
+            addLabel: 'Add a tournament', addSave: 'Open sign-ups', saveLabel: 'Save tournament',
+            actions: [
+                { key: 'start', label: 'Start', tone: 'primary', ask: ['Start "{name}"?', 'Start it', 'Sign-ups close and the bracket is posted.'] },
+                { key: 'stop', label: 'Stop', tone: 'danger', ask: ['Cancel "{name}"?', 'Cancel it', { text: 'Its channel is told, and it cannot be started again.', keep: 'Let it go on', danger: true }] },
+            ],
+            remove: { ask: ['Take "{name}" off the list?', 'Take it off', { text: 'Its players and results go with it.', keep: 'Keep it', danger: true }] },
+            edit: [
+                { key: 'name', label: 'Name', type: 'text', maxLength: 100, required: true },
+                { key: 'game', label: 'Game', type: 'text', maxLength: 100 },
+                { key: 'format', label: 'Format', type: 'select', only: 'add', default: 'single', options: choices([['single', 'Single elimination'], ['double', 'Double elimination'], ['round_robin', 'Round robin']]) },
+                { key: 'max_participants', label: 'Players at most', type: 'number', min: 2, max: 64, default: 16, required: true, hideIf: { status: 'active' }, hint: 'Single elimination takes 64, double 32, round robin 16.' },
+                { key: 'start_at', label: 'Starts', type: 'datetime', hideIf: { status: 'active' }, hint: 'Sign-ups close then. With fewer than two players it is cancelled. Empty: it waits until you press Start.' },
+                { key: 'seeding', label: 'Who meets whom first', type: 'select', default: 'random', hideIf: { status: 'active' }, options: choices([['random', 'By chance'], ['signup', 'In the order they signed up'], ['manual', 'As staff set it with /tournament seed']]) },
+                { key: 'channel_id', label: 'Post it in', ...POSTS_IN, only: 'add', fill: 'default_channel_id', hint: 'Sign-ups, the bracket and the results.' },
+                { key: 'prize_coins', label: 'Coins for the winner', type: 'number', min: 0, max: 10000000 },
+                { key: 'prize_pool', label: 'Another prize', type: 'text', maxLength: 200, hint: 'Shown on the post. You hand it out yourself.' },
+                { key: 'rules', label: 'Rules', type: 'multiline', maxLength: 1000, hint: 'Shown on the post.' },
+            ],
+        },
+        note: 'Players report results and their opponent confirms; a report nobody answers counts by itself. In Discord, staff (Manage Server, Manage Events, the organiser role, or whoever opened it) can type /tournament as a message: setwinner decides a match, disqualify takes a player out, seed sets the order.',
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true },
             { key: 'default_channel_id', label: 'Default bracket channel', type: 'channel', channelKind: 'text',
-                hint: 'Used when /tournament create is given no channel. Empty: the channel the command is typed in.' },
+                hint: 'For tournaments opened by typing /tournament create without a channel. Empty: the channel it is typed in.' },
             { key: 'organizer_role_id', label: 'Organiser role', type: 'role', hint: 'Can create and run tournaments without Manage Server or Manage Events.' },
             { key: 'ping_role_id', label: 'Ping role when sign-ups open', type: 'role' },
             { key: 'auto_confirm_hours', label: 'Accept unanswered reports after (hours)', type: 'number', min: 1, max: 168, default: 12 },
@@ -1147,13 +1415,20 @@ export const FEATURE_SPECS = {
             title: 'Showcase channels',
             columns: ['channel_id', 'enabled', 'created_at'],
             labels: ['Channel', 'Enabled', 'Added'],
+            // Added and switched here as with /creator showcase add and remove (core/showcase-manager.js).
+            key: 'channel_id',
+            editor: 'showcase',
+            addLabel: 'Add a channel',
+            edit: [
+                { key: 'enabled', label: 'Convert files posted here', type: 'toggle', hint: 'Off: files stay in the channel as they were posted.' },
+            ],
         },
         // submitter_role_id and max_upload_mb were listed here but nothing reads them (uploads are
         // capped at 250 MB in core/showcase-manager.js); removed so the page only shows what works.
-        note: 'Showcase channels are added with /creator showcase add. Audio and video posted in one is converted to a stream that plays on the site but cannot be downloaded.',
+        note: 'Music and video posted in a channel below is taken down there and comes back as a stream that plays on the site and cannot be downloaded. /creator showcase panel posts an Upload button, so a file is never in Discord at all.',
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true,
-              hint: 'Off stops the /creator showcase commands in this server. Files posted in a listed showcase channel are still converted.' },
+              hint: 'Off stops the /creator showcase commands in this server. Files posted in a channel below are still converted; switch the channel off to stop that.' },
         ],
     },
 
@@ -1212,30 +1487,16 @@ export const FEATURE_SPECS = {
         icon: 'fa-bullhorn',
         colour: 'blue',
         blurb: 'Automatic shoutouts for streamers and supporters',
+        posts: [{ feature: 'shoutout', label: 'When somebody on the list goes live', fields: { message: 'cfk-so-message' } }],
         commands: ['/alerts shoutout'],
         storage: { kind: 'managed', feature: 'shoutout' },
         // channel_id, template and cooldown_hours were listed here but nothing reads them. Shoutouts
         // post in the Community support page's shoutout channel (commands/admin/shoutout.js, monthly
-        // rotation in core/community-support-manager.js); the message is set per batch with /shoutout add.
-        note: 'Shoutouts are posted in the shoutout channel set on the Community support page: the top 10 supporters each month, and streamers added for 30 days with /alerts shoutout add (which also takes the go-live message).',
+        // rotation in core/community-support-manager.js); the message is set per batch (partials/manage/_shoutouts.ejs).
+        note: 'Shoutouts are posted in the shoutout channel set on the Community support page: the top 10 supporters each month, and the streamers you add below for 30 days.',
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true,
               hint: 'Off stops the /alerts shoutout command in this server.' },
-        ],
-    },
-
-    sprites: {
-        label: 'Fortnite Sprites',
-        category: 'Economy & Games',
-        icon: 'fa-ghost',
-        colour: 'purple',
-        blurb: 'Link a Sprite Tracker collection to Discord',
-        commands: ['/sprites'],
-        storage: { kind: 'managed', feature: 'sprites' },
-        fields: [
-            { key: 'enabled', label: 'Enabled', type: 'toggle', default: true },
-            { key: 'embed_channel_id', label: 'Collection embed channel', type: 'channel', channelKind: 'text', hint: 'Where /sprites embed posts when no channel is picked.' },
-            { key: 'allowed_channels', label: 'Restrict commands to channels', type: 'channels' },
         ],
     },
 
@@ -1265,15 +1526,35 @@ export const FEATURE_SPECS = {
         icon: 'fa-mug-hot',
         colour: 'yellow',
         blurb: 'Supporter announcements for linked creators',
+        posts: [{ feature: 'buymeacoffee', label: 'When somebody supports a creator' }],
         commands: ['/creator buymeacoffee'],
         storage: { kind: 'managed', feature: 'buymeacoffee' },
-        // announce_channel_id, supporter_role_id and show_amounts were listed here but nothing reads
-        // them: announcements are per creator (bmc_announce, core/buymeacoffee-manager.js), set with
-        // /creator buymeacoffee announce, and no supporter role is given.
-        note: 'Each creator links their own Buy Me a Coffee account with /creator buymeacoffee link, then picks the channel with /creator buymeacoffee announce. New supporters, memberships and extras are posted there.',
+        // One row per creator who announces here. They link their account and choose the channel; whoever manages the
+        // server can move the posts, change how they look and switch them off (core/buymeacoffee-manager.js
+        // changeAnnounceAsAdmin). No supporter role is given.
+        note: 'Each creator links their own Buy Me a Coffee account and chooses a channel in this server. Their new supporters, memberships and extras are posted there.',
+        noteLink: { href: '/buymeacoffee', text: 'Your own Buy Me a Coffee page' },
+        list: {
+            table: 'bmc_announce',
+            title: 'Creators who announce here',
+            columns: ['user_id', 'channel_id', 'enabled'],
+            labels: ['Creator', 'Channel', 'On'],
+            key: 'user_id',
+            editor: 'buymeacoffee',
+            addLabel: 'Announce my supporters',
+            noun: ['creator', 'creators'],
+            saveLabel: 'Save creator',
+            edit: [
+                { key: 'enabled', label: 'Post new supporters', type: 'toggle', hint: 'Once off, only the creator can switch it on again.' },
+                { key: 'channel_id', label: 'Channel', type: 'channel', channelKind: 'text' },
+                { key: 'show_names', label: 'Show supporter names', type: 'toggle', hint: 'Off: every supporter is shown as Anonymous.' },
+                { key: 'show_amounts', label: 'Show amounts', type: 'toggle' },
+                { key: 'embed_color', label: 'Colour', type: 'color' },
+            ],
+        },
         fields: [
             { key: 'enabled', label: 'Enabled', type: 'toggle', default: true,
-              hint: 'Off stops the /creator buymeacoffee commands in this server. Announcements creators already set up keep posting until they run /creator buymeacoffee stop.' },
+              hint: 'Off: nobody can set up new posts here. Posts that are already set up go on; switch those off in the list below.' },
         ],
     },
 
@@ -1287,23 +1568,31 @@ export const FEATURE_SPECS = {
         category: 'Server Tools',
         icon: 'fa-comments',
         colour: 'blue',
-        blurb: 'Rules for forums set up with /admin forum',
-        commands: ['/admin forum'],
-        note: 'Per-forum rules are set with /admin forum setup and applied by core/forum-manager.js when a post is created. The switch below turns the whole feature off without deleting those rules.',
+        blurb: 'Rules for new posts, for each forum of the server',
+        tags: 'forum rules tag required slowmode archive lock reaction posts',
+        commands: ['/utilities forum'],
+        note: 'The switch below turns every rule off without deleting them.',
         storage: { kind: 'managed', feature: 'forums' },
         list: {
-            table: 'forum_config',
-            title: 'Configured forums',
-            columns: ['forum_channel_id', 'auto_create_enabled', 'require_tag', 'default_slowmode'],
-            labels: ['Forum', 'Auto-create', 'Tag required', 'Slowmode (seconds)'],
+            title: 'Forums with rules', editor: 'forums', folded: true, noun: ['forum', 'forums'], addLabel: 'Add a forum', addSave: 'Add these rules',
+            desc: 'Each forum has its own rules. They count for new posts; posts that are there already stay as they are.', empty: 'No forum has rules yet',
+            edit: [
+                { key: 'forum_channel_id', label: 'Forum', type: 'select', only: 'add', required: true, options: [] },
+                { key: 'require_tag', label: 'A post needs a tag', type: 'toggle', default: false, hint: 'On: a post without a tag is deleted, and its author reads why in a private message.' },
+                { key: 'default_slowmode', label: 'Slowmode in new posts (seconds)', type: 'number', min: 0, max: 21600, default: 0, hint: '0: none.' },
+                { key: 'default_auto_archive', label: 'Archive a quiet post after', type: 'select', default: '0', options: choices([['0', 'As set above for all forums'], ['60', '1 hour'], ['1440', '1 day'], ['4320', '3 days'], ['10080', '1 week']]) },
+                { key: 'auto_lock_on_archive', label: 'Lock a post when it is archived', type: 'toggle', fill: 'auto_lock_on_archive' },
+                { key: 'default_reaction_emoji', label: 'Reaction the bot adds to every new post', type: 'text', maxLength: 64, hint: 'One emoji, or one of this server as :name:. Empty: none.' },
+            ],
+            remove: { ask: ['Take away the rules of {name}?', 'Take them away', { text: 'New posts there are left alone from then on.', danger: true }] },
         },
         fields: [
             { key: 'enabled', label: 'Forum rules on', type: 'toggle', default: true,
               hint: 'Off stops every forum rule in this server without deleting them.' },
             { key: 'default_auto_archive_hours', label: 'Archive inactive posts after (hours)', type: 'number', min: 1, max: 168, default: 24,
-              hint: 'For configured forums that have no archive time of their own. Discord allows 1, 24, 72 or 168 hours; other values are rounded to the nearest.' },
+              hint: 'For the forums on the list that have no archive time of their own. Discord allows 1, 24, 72 or 168 hours; other values are rounded to the nearest.' },
             { key: 'auto_lock_on_archive', label: 'Lock posts when they archive', type: 'toggle', default: false,
-              hint: 'Used for a forum set up with /admin forum without the lock-on-archive option. After that each forum keeps its own setting.' },
+              hint: 'What a forum starts with when you add it. After that each forum keeps its own setting.' },
         ],
     },
 
@@ -1334,6 +1623,7 @@ export const FEATURE_SPECS = {
         icon: 'fa-square-caret-down',
         colour: 'purple',
         blurb: 'Right-click actions on users and messages',
+        tags: 'right click apps highlight message highlights channel report',
         commands: [],
         note: 'These appear under Apps when you right-click a member or a message: User Info, Report Message, Report DM spam, Forward Message, Highlight Message and Reroll Giveaway. The switch below turns all of them on or off in this server. Each menu below can also be turned off on its own, or limited to some roles.',
         storage: { kind: 'managed', feature: 'context-menus' },
@@ -1362,43 +1652,58 @@ export const FEATURE_SPECS = {
         ],
     },
 
-    'event-reminders': {
-        label: 'Event Reminders',
-        category: 'Automation & Scheduling',
-        icon: 'fa-bell',
+    // Part of the Context Menus page (partials/manage/_highlights.ejs), so no page of its own.
+    highlights: {
+        label: 'Highlighted messages',
+        onPage: 'context-menus',
+        category: 'Core',
+        icon: 'fa-highlighter',
         colour: 'purple',
-        blurb: 'DM reminders and start announcements for Discord server events, plus repeating events',
-        commands: ['/schedule discord'],
-        storage: { kind: 'managed', feature: 'event-reminders' },
-        list: {
-            table: 'recurring_events',
-            title: 'Repeating events',
-            columns: ['id', 'template_name', 'next_scheduled', 'active', 'last_error'],
-            labels: ['ID', 'Name', 'Latest start', 'Active', 'Last error'],
-        },
-        fields: [
-            { key: 'dm_reminders_enabled', label: 'DM reminders to members who clicked Interested', type: 'toggle', default: false,
-                hint: 'Off by default. Members can opt out with the button on the DM or /schedule discord reminders.' },
-            { key: 'reminder_minutes', label: 'Remind this many minutes before the start', type: 'number', min: 5, max: 1440, default: 30 },
-            { key: 'announce_enabled', label: 'Post in a channel when an event starts', type: 'toggle', default: false },
-            { key: 'announce_channel_id', label: 'Start announcement channel', type: 'channel', channelKind: 'text' },
-            { key: 'announce_role_id', label: 'Role to ping in start announcements', type: 'role', hint: 'Optional.' },
-        ],
-        note: 'Repeating events are created with /schedule discord recurring-add; the next event is created automatically when one ends.',
+        blurb: 'The channel that gets a copy of the messages staff pick',
+        commands: ['/moderation highlight'],
+        storage: { kind: 'table', table: 'guild_settings', key: 'guild_id', only: ['highlight_channel_id'] },
+        fields: [{ key: 'highlight_channel_id', label: 'Highlights go to', type: 'channel', channelKind: 'text', posts: true }],
     },
 
-    jellyfin: {
-        label: 'Watch party',
-        category: 'Community',
-        icon: 'fa-film',
-        colour: 'blue',
-        blurb: 'Stream a Jellyfin library title into voice',
-        commands: ['/watch'],
-        storage: { kind: 'managed', feature: 'jellyfin' },
+    'event-reminders': {
+        label: 'Event sign-ups and reminders',
+        category: 'Automation & Scheduling',
+        icon: 'fa-calendar-check',
+        colour: 'purple',
+        blurb: 'Cards people sign up on, with seats and a waiting list, and reminders for Discord\'s own server events',
+        posts: [{ feature: 'event-start', label: 'The post when an event starts' }, { feature: 'event-reminder', label: 'The reminder members get', dm: true }],
+        tags: 'rsvp attend attendance party raid game night movie night meetup',
+        commands: ['/schedule signup', '/schedule discord'],
+        storage: { kind: 'managed', feature: 'event-reminders' },
+        groups: [{ title: 'Discord server events', desc: 'For events made in Discord itself, which members follow with its Interested button.' }],
+        list: {
+            title: 'Repeating Discord server events', editor: 'repeating-events', folded: true, noun: ['event', 'events'],
+            desc: 'The bot makes the next event in Discord when one is over.', empty: 'No event repeats yet',
+            addLabel: 'Add a repeating event', addSave: 'Make the first one',
+            actions: [
+                { key: 'pause', label: 'Pause', ask: ['Pause {name}?', 'Pause it', 'No new event is made until you press Resume.'] },
+                { key: 'resume', label: 'Resume' },
+            ],
+            remove: { ask: ['Take {name} off the list?', 'Take it off', { text: 'The event that is planned in Discord already stays. Delete it there if it should not take place.', keep: 'Keep it', danger: true }] },
+            edit: [
+                { key: 'name', label: 'Name', type: 'text', only: 'add', maxLength: 100, required: true },
+                { key: 'description', label: 'Description', type: 'multiline', only: 'add', maxLength: 1000 },
+                { key: 'start_at', label: 'First start', type: 'datetime', only: 'add', required: true },
+                { key: 'repeat', label: 'Repeats', type: 'select', only: 'add', default: 'weekly:1', options: choices([['daily:1', 'Every day'], ['weekly:1', 'Every week'], ['weekly:2', 'Every 2 weeks'], ['monthly:1', 'Every month']]) },
+                { key: 'timezone', label: 'Timezone', type: 'timezone', only: 'add', required: true, hint: 'It starts at the same time of day there, all year.' },
+                { key: 'duration_minutes', label: 'Length (minutes)', type: 'number', only: 'add', min: 15, max: 1440, default: 60, required: true },
+                { key: 'place', label: 'Where', type: 'select', only: 'add', default: 'channel', options: choices([['channel', 'In a voice or stage channel'], ['elsewhere', 'Somewhere else']]) },
+                { key: 'channel_id', label: 'Channel', type: 'channel', channelKind: 'voice', only: 'add', required: true, showIf: { place: 'channel' } },
+                { key: 'location', label: 'Place', type: 'text', only: 'add', maxLength: 100, required: true, showIf: { place: 'elsewhere' }, hint: 'A link or an address.' },
+            ],
+        },
         fields: [
-            { key: 'enabled', label: 'Watch party', type: 'toggle', default: true, hint: 'Members can use /watch (also typed as /movie). Cinema must be switched on too.' },
-            { key: 'voice_channel_id', label: 'Default voice channel', type: 'channel', channelKind: 'voice', hint: 'Used when the person starting one is not in a voice channel.' },
-            { key: 'host_role_id', label: 'Only this role can start one', type: 'role', hint: 'Leave empty for everyone. Members with Manage Server can always start one.' },
+            { key: 'dm_reminders_enabled', group: 'Discord server events', label: 'DM reminders to members who clicked Interested', type: 'toggle', default: false,
+                hint: 'Off by default. Members can opt out with the button on the DM or /schedule discord reminders.' },
+            { key: 'reminder_minutes', group: 'Discord server events', label: 'Remind this many minutes before the start', type: 'number', min: 5, max: 1440, default: 30 },
+            { key: 'announce_enabled', group: 'Discord server events', label: 'Post in a channel when an event starts', type: 'toggle', default: false },
+            { key: 'announce_channel_id', group: 'Discord server events', label: 'Start announcement channel', type: 'channel', channelKind: 'text' },
+            { key: 'announce_role_id', group: 'Discord server events', label: 'Role to ping in start announcements', type: 'role', hint: 'Optional.' },
         ],
     },
 };
@@ -1438,17 +1743,16 @@ export const COMMAND_FEATURE_MAP = {
     knowledge: 'knowledge',
     deals: 'deals',
     showcase: 'showcase',
-    sprites: 'sprites',
     shoutout: 'shoutout',
     buymeacoffee: 'buymeacoffee',
-    movie: 'jellyfin',
-    watch: 'jellyfin', // /watch is the same command as /movie (commands/media/watch.js)
     // Gated so the command is registered globally but inert until a guild
     // enables it. Without this line the toggle would save and be ignored.
     windrose: 'windrose',
     digimon: 'digimon',
     // null exempts a subcommand from its command's gate: /digimon setup is how an admin turns Digimon on.
     'digimon:setup': null,
+    // Seeing and removing the words one follows works with the switch off too.
+    'words:add': 'word-alerts',
     // Where one feature covers several commands with their own switches, name the switch —
     // `arcade` has no single `enabled` field, so without this the LFG and music-quiz toggles
     // would save but never be enforced.
@@ -1487,6 +1791,17 @@ export function optInFeatureOf(commandName) {
     return gate && OPT_IN_FEATURES.has(gate.feature) ? gate.feature : null;
 }
 
+/** Features whose commands answer only in channels marked 18+ (`adultOnly`, core/adult-channels.js). */
+export const ADULT_FEATURES = new Set(
+    Object.entries(FEATURE_SPECS).filter(([, s]) => s.adultOnly === true).map(([k]) => k)
+);
+
+/** The 18+ feature ('cannabis' | 'grow') a command name belongs to, or null. */
+export function adultFeatureOf(commandName) {
+    const gate = featureForCommand(commandName);
+    return gate && ADULT_FEATURES.has(gate.feature) ? gate.feature : null;
+}
+
 /** Refusal for when the feature gate itself threw: opt-in features fail closed, the rest stay open. */
 export function featureGateFailure(gate) {
     return gate?.feature && OPT_IN_FEATURES.has(gate.feature)
@@ -1494,8 +1809,48 @@ export function featureGateFailure(gate) {
         : null;
 }
 
+/**
+ * Lists that are a part of a page made by hand (`page`), drawn by the same partial and served by the same API as the generated pages. They are
+ * no pages of their own, so they are not among FEATURE_SPECS.
+ */
+export const PART_SPECS = {
+    growtree: {
+        label: 'Grow a Tree', page: 'minigames', fields: [],
+        list: {
+            title: 'Grow a Tree', editor: 'tree', folded: true, noun: ['tree', 'trees'],
+            addLabel: 'Plant a tree', addSave: 'Plant the tree', saveLabel: 'Rename', empty: 'No tree yet',
+            desc: 'One shared tree per server. Members water it with the button under its message; nobody may water twice in a row.',
+            actions: [{ key: 'post', label: 'Post it', fields: [{ key: 'channel_id', label: 'Channel', ...POSTS_IN, hint: 'The tree with its water button. Older posts of it go on working.' }] }],
+            remove: { label: 'Chop it down', ask: ['Chop down {name}?', 'Chop it down', { text: 'Everybody\'s waterings go with it, and it cannot be brought back.', keep: 'Let it grow', danger: true }] },
+            edit: [
+                { key: 'name', label: 'Name', type: 'text', maxLength: 36, required: true, hint: 'Letters, numbers, spaces, - and \'.' },
+                { key: 'height', label: 'Height (ft)', type: 'number', min: 3, max: 10000, only: 'add', hint: 'To carry over a tree from another bot. Empty: a sapling of 3 ft.' },
+                { key: 'channel_id', label: 'Post it in', ...POSTS_IN, only: 'add' },
+            ],
+        },
+    },
+    'rpg-campaigns': {
+        label: 'RPG campaigns', page: 'rpg', fields: [],
+        list: {
+            title: 'Campaigns', editor: 'campaigns', folded: true, noun: ['campaign', 'campaigns'],
+            addLabel: 'Add a campaign', addSave: 'Add campaign', saveLabel: 'Save campaign', empty: 'No open campaigns',
+            desc: 'Stories of this server, made here or by members with /rpg campaign create. A campaign ends by itself when its last player leaves.',
+            actions: [{ key: 'stop', label: 'End', tone: 'danger', ask: ['End "{name}" for everybody in it?', 'End it', { text: 'The story cannot be reopened. Characters keep their level, items and gold.', keep: 'Let it go on' }] }],
+            edit: [
+                { key: 'name', label: 'Name', type: 'text', maxLength: 100, required: true },
+                { key: 'adventure', label: 'Adventure', type: 'select', only: 'add', options: [] },   // from the database (core/page-lists/campaigns.js)
+                { key: 'setting', label: 'World', type: 'select', only: 'add', default: 'Forgotten Realms', showIf: { adventure: '' }, options: choices(['Forgotten Realms', 'Eberron', 'Ravenloft', 'Custom'].map((w) => [w, w === 'Custom' ? 'A world of its own' : w])) },
+                { key: 'theme', label: 'Theme', type: 'select', default: 'classic fantasy', options: choices([['classic fantasy', 'Classic fantasy'], ['dark fantasy', 'Dark fantasy'], ['heroic epic', 'Heroic epic'], ['mystery', 'Mystery'], ['horror', 'Horror'], ['comedic', 'Comedy']]) },
+                { key: 'difficulty', label: 'Difficulty', type: 'select', default: 'normal', options: choices([['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard'], ['deadly', 'Deadly']]) },
+                { key: 'ai_personality', label: 'How the story is told', type: 'select', default: 'classic', options: choices([['classic', 'Classic: vivid and fair'], ['gritty', 'Gritty: dark, with consequences'], ['comedic', 'Funny: light and silly'], ['horror', 'Scary: slow dread'], ['heroic', 'Heroic: legends and great deeds']]) },
+                { key: 'max_players', label: 'Players at most', type: 'number', min: 1, max: 100, default: 4, required: true },
+            ],
+        },
+    },
+};
+
 export function getSpec(key) {
-    return FEATURE_SPECS[key] ?? null;
+    return FEATURE_SPECS[key] ?? PART_SPECS[key] ?? null;
 }
 
 /** Field defaults as a plain object, used when a guild has no row yet. */

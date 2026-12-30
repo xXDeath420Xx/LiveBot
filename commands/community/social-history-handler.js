@@ -2,12 +2,16 @@
  * /socials streamer history — past streams of the streamers this server tracks, from stream_uptime
  * (recorded by core/stream-session-recorder.js). Only channels the server has a subscription for
  * are visible, so one server cannot browse another's tracking list.
+ *
+ * /socials streamer roundup — the monthly round-up of the same streamers, as core/stream-roundup.js posts it on the 1st,
+ * for the person who asks. It works with the monthly post off.
  */
 import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { formatSessionDuration } from '../../core/stream-session-logic.js';
+import { latestRoundup } from '../../core/stream-roundup.js';
 
 const MAX_ROWS = 15;
 
@@ -110,4 +114,18 @@ export async function handleHistory(interaction) {
     }
 }
 
-export default { historySubcommand, handleHistory };
+/** Options for the `roundup` subcommand, added like historySubcommand. */
+export const roundupSubcommand = (sub) => sub.setName('roundup').setDescription('Last month in numbers: time live, favourite games, the longest stream');
+
+export async function handleRoundup(interaction) {
+    await interaction.deferReply({ ephemeral: true });
+    try {
+        const { message } = await latestRoundup(interaction.guild);
+        return await interaction.editReply(message || 'Nobody this server follows was live last month or this month, so there is nothing to sum up yet.');
+    } catch (err) {
+        logger.error('[StreamRoundup] /socials streamer roundup failed', { guildId: interaction.guildId, error: err.message });
+        return interaction.editReply('The round-up could not be made right now. Try again in a minute.');
+    }
+}
+
+export default { historySubcommand, handleHistory, roundupSubcommand, handleRoundup };

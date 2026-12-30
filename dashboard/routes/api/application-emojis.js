@@ -8,6 +8,7 @@ import logger from '../../../utils/logger.js';
 import { isSuperAdmin } from '../../../utils/constants.js';
 import * as appEmojis from '../../../core/application-emojis.js';
 import { checkAuth } from '../../middleware/auth.js';
+import { oneFile } from '../../middleware/one-file.js';
 
 const router = express.Router();
 
@@ -32,16 +33,16 @@ router.get('/', (req, res) => {
     });
 });
 
-router.post('/', express.json({ limit: '2mb' }), async (req, res) => {
+/** A form: the picture as "image" (256 KB is Discord's limit) and its name. */
+router.post('/', oneFile('image', 256 * 1024), async (req, res) => {
     try {
-        const { name, image } = req.body || {};
+        const { name } = req.body;
         if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'A name is required.' });
-        if (typeof image !== 'string' || !image) return res.status(400).json({ error: 'An image (data URL or base64) is required.' });
 
         const client = req.botClient || req.app.locals.client;
         if (!client?.application) return res.status(503).json({ error: 'Default bot client not ready.' });
 
-        const created = await appEmojis.upload(client, { name: name.trim().slice(0, 32), image });
+        const created = await appEmojis.upload(client, { name: name.trim().slice(0, 32), image: req.file.buffer });
         logger.info('[app-emoji] created', { name: created.name, id: created.id, by: req.user.id });
         res.json({ success: true, emoji: { id: created.id, name: created.name, animated: !!created.animated } });
     } catch (err) {

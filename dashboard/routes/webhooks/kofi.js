@@ -15,9 +15,9 @@
  */
 import express from 'express';
 import logger from '../../../utils/logger.js';
+import { channelIn } from '../../../utils/guild-channel.js';
 import {
-  getConfigByToken, decryptVerificationToken, tokensMatch, parsePayload, processPayment,
-} from '../../../core/kofi-manager.js';
+  getConfigByToken, decryptVerificationToken, tokensMatch, parsePayload, processPayment, thankYouMessages } from '../../../core/kofi-manager.js';
 
 const router = express.Router();
 
@@ -90,41 +90,10 @@ async function announce(config, payload, result) {
   if (!config.announce_channel_id) return;
 
   const client = global.botManager?.getClientForGuild?.(config.guild_id) || global.client;
-  const channel = await client?.channels?.fetch(config.announce_channel_id).catch(() => null);
+  const channel = await channelIn(client, config.guild_id, config.announce_channel_id);
   if (!channel?.isTextBased?.()) return;
 
-  // `is_public` false means the supporter asked to stay private.
-  const who = payload.isPublic
-    ? (result.userId ? `<@${result.userId}>` : (payload.fromName || 'Someone'))
-    : 'Someone';
-
-  const amount = payload.amount
-    ? `**${payload.currency ? `${payload.currency} ` : ''}${payload.amount.toFixed(2)}**`
-    : '';
-  const what = payload.isSubscription
-    ? (payload.isFirst ? 'started a monthly membership' : 'renewed their membership')
-    : 'sent a tip';
-  const tier = payload.tierName ? ` (${payload.tierName})` : '';
-
-  const template = config.thank_you_message;
-  const content = template
-    ? template
-      .replace(/{user}/g, who)
-      .replace(/{amount}/g, amount)
-      .replace(/{tier}/g, payload.tierName || '')
-    : `☕ ${who} ${what}${tier}${amount ? ` — ${amount}` : ''}. Thank you!`;
-
-  await channel.send({
-    content,
-    allowedMentions: { users: result.userId ? [result.userId] : [] },
-  }).catch(() => {});
-
-  if (payload.isPublic && payload.message && !payload.message.match(/\bCF-[A-Z2-9]{6}\b/i)) {
-    await channel.send({
-      content: `> ${payload.message.slice(0, 500).replace(/\n/g, '\n> ')}`,
-      allowedMentions: { parse: [] },
-    }).catch(() => {});
-  }
+  for (const message of thankYouMessages(config, payload, result.userId)) await channel.send(message).catch(() => {});
 }
 
 export default router;

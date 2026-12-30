@@ -24,6 +24,8 @@
  * stored: the image is removed and staff are told to report it to Discord Trust & Safety.
  */
 
+import { effectiveAttachments } from '../utils/message-effective-content.js';
+
 export const MODELS = Object.freeze({
     screen: Object.freeze({
         id: 'marqo-nsfw-384',
@@ -253,6 +255,61 @@ export function cleanNsfwPatch(surface, patch, current = null) {
     return { ok: true, values };
 }
 
+// ── Discord's own marks ─────────────────────────────────────────────────────
+
+/*
+ * Discord scans the pictures and videos in chat and marks what it finds: the same three flags on an attachment and on a link's
+ * preview (https://docs.discord.com/developers/resources/message, read 29 December 2026). The marks come with the message, or a
+ * little later in an update of it. No model of ours, no download, no daily limit.
+ */
+const MARK_ACTIONS = Object.freeze(['off', 'alert', 'delete', 'timeout']);
+export const MARKS = Object.freeze({
+    explicit: Object.freeze({ bit: 1 << 4, label: 'sexual content', column: 'discord_marks_explicit', actions: MARK_ACTIONS }),
+    gore: Object.freeze({ bit: 1 << 6, label: 'blood or violence', column: 'discord_marks_gore', actions: MARK_ACTIONS }),
+    selfHarm: Object.freeze({ bit: 1 << 7, label: 'self-harm', column: 'discord_marks_self_harm', actions: Object.freeze(['off', 'alert', 'delete']) }),
+});
+const ALL_MARKS = Object.values(MARKS).reduce((bits, m) => bits | m.bit, 0);
+
+/** The marks on a message's pictures, videos and link previews, forwarded ones included, as one number (0 = none). */
+export function marksOf(message) {
+    let bits = 0;
+    for (const a of effectiveAttachments(message)) bits |= Number(a?.flags?.bitfield ?? a?.flags ?? 0);
+    for (const m of [message, ...(message?.messageSnapshots?.values?.() ?? [])]) {
+        for (const e of m?.embeds ?? []) bits |= Number(e?.data?.flags ?? e?.flags ?? 0);
+    }
+    return bits & ALL_MARKS;
+}
+
+/** phishing_config -> { explicit, gore, selfHarm }, each 'off' until a server chooses. */
+export const markSettingsFrom = (row) => Object.fromEntries(Object.entries(MARKS).map(([kind, m]) => [kind, pick(row?.[m.column], m.actions, 'off')]));
+
+/** Validate the page's choices -> column values. */
+export function cleanMarksPatch(patch) {
+    const values = {};
+    for (const [kind, m] of Object.entries(MARKS)) {
+        const v = patch?.[kind];
+        if (v === undefined) continue;
+        if (!m.actions.includes(String(v))) return { ok: false, error: `For ${m.label}, choose one of: ${m.actions.join(', ')}.` };
+        values[m.column] = String(v);
+    }
+    return { ok: true, values };
+}
+
+/**
+ * What to do about marks, or null. The strongest choice among them; never a timeout when self-harm is one of them.
+ * @param {{ explicit:string, gore:string, selfHarm:string }} settings
+ * @param {number} bits  the marks not dealt with yet
+ * @param {{ all?:number, ageRestricted?:boolean }} [p]  all: every mark on the message; ageRestricted: sexual or violent pictures
+ *        are allowed in that channel, so only self-harm counts there
+ * @returns {{ kinds:string[], action:'alert'|'delete'|'timeout' } | null}
+ */
+export function decideMarks(settings, bits, { all = bits, ageRestricted = false } = {}) {
+    const kinds = Object.keys(MARKS).filter((k) => (bits & MARKS[k].bit) && settings[k] !== 'off' && !(ageRestricted && k !== 'selfHarm'));
+    if (!kinds.length) return null;
+    const action = kinds.map((k) => settings[k]).sort((a, b) => MARK_ACTIONS.indexOf(b) - MARK_ACTIONS.indexOf(a))[0];
+    return { kinds, action: action === 'timeout' && (all & MARKS.selfHarm.bit) ? 'delete' : action };
+}
+
 // ── metering + the daily cap ────────────────────────────────────────────────
 
 /** UTC day, YYYY-MM-DD (the server_stats `date`). */
@@ -366,5 +423,5 @@ export default {
     MODELS, AVATAR_ACTIONS, IMAGE_ACTIONS, softmax, nsfwProbability, minorSuspected, modelHasMinorLabels, toTensorData,
     framesToCheck, normaliseThresholds, decide, scoreLine, avatarSettingsFrom, imageSettingsFrom, cleanNsfwPatch, dayKey,
     emptyMeter, capCheck, statsIncrements, overturnPlan, decisionsFor, avatarEventAction, nsfwReason, isAgeRestricted,
-    evidenceDetail, pct,
+    evidenceDetail, pct, MARKS, marksOf, markSettingsFrom, cleanMarksPatch, decideMarks,
 };

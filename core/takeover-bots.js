@@ -28,6 +28,7 @@
  * Adding a bot here is the only step needed to teach the audit about it. Nothing else in the
  * takeover engine knows any bot's name.
  */
+import { privateValue } from './private-values.js';
 
 /**
  * What we actually have, keyed by the feature name the catalog uses.
@@ -46,7 +47,7 @@ export const FEATURES = Object.freeze({
   // tests/takeover-catalog.test.js checks each page exists and each command path is a real one.
   counting:        { label: 'Counting',              replacement: '/arcade counting setup',  kind: 'config',   page: 'counting' },
   streams:         { label: 'Stream announcements',   replacement: '/socials',                kind: 'config',   page: 'streamers' },
-  logging:         { label: 'Server logging',         replacement: '/logs-setup',             kind: 'config',   page: 'logging' },
+  logging:         { label: 'Server logging',         replacement: '/manage logs-setup',      kind: 'config',   page: 'logging' },
   reaction_roles:  { label: 'Self-assign roles',      replacement: '/manage roles',           kind: 'manual',   page: 'reaction-roles' },
   timezone:        { label: 'Timezones',              replacement: '/timezone',               kind: 'config',   page: 'minigames' },
   catbot:          { label: 'Cat Bot',                replacement: '/cat',                    kind: 'config',   page: 'minigames' },
@@ -55,12 +56,12 @@ export const FEATURES = Object.freeze({
   cannabis:        { label: 'Cannabis commands',      replacement: '/puff /pass /cheers … (switched on for this server)', kind: 'config', page: 'cannabis' },
   emoji:           { label: 'Emoji tools',            replacement: '/emoji steal|add|remove|list', kind: 'standing', page: 'emoji-manager' },
   custom_commands: { label: 'Custom chat replies',    replacement: 'the Command Center',      kind: 'manual',   page: 'custom-commands' },
-  throne:          { label: 'Throne wishlist',        replacement: '/throne',                 kind: 'config',   page: 'throne' },
+  throne:          { label: 'Throne wishlist',        replacement: '/creator throne',         kind: 'config',   page: 'throne' },
   free_games:      { label: 'Free games feed',        replacement: '/alerts freegames',       kind: 'config',   page: 'free-games' },
   birthday:        { label: 'Birthdays',              replacement: '/engage birthday',        kind: 'config',   page: 'birthday' },
-  lastfm:          { label: 'Last.fm',                replacement: '/music lastfm',           kind: 'standing', page: 'music' },
-  moderation:      { label: 'Moderation & protection', replacement: '/protection, /admin mod', kind: 'config',  page: 'moderation' },
-  kofi:            { label: 'Ko-fi supporter roles',  replacement: '/kofi',                   kind: 'config',   page: 'kofi' },
+  lastfm:          { label: 'Last.fm',                replacement: 'nothing here, keep that bot (Last.fm asks CertiFried for a paid plan)', kind: 'manual', page: 'music' },
+  moderation:      { label: 'Moderation & protection', replacement: '/warn, /timeout, /kick, /admin mod, /protection', kind: 'config',  page: 'moderation' },
+  kofi:            { label: 'Ko-fi supporter roles',  replacement: '/creator kofi',           kind: 'config',   page: 'kofi' },
   soundboard:      { label: 'Soundboard',             replacement: '/soundboard',             kind: 'manual',   page: 'soundboard' },
 
   // Everything below here is what the first audit could not see. These are the features the most
@@ -76,7 +77,7 @@ export const FEATURES = Object.freeze({
   music:           { label: 'Music',                  replacement: '/music (24/7 with /music settings 247)', kind: 'standing', page: 'music' },
   economy:         { label: 'Economy & games',        replacement: '/economy, /fish, /rpg',   kind: 'standing', page: 'economy' },
   qotd:            { label: 'Question of the day',    replacement: '/qotd',                   kind: 'config',   page: 'qotd' },
-  events:          { label: 'Events & schedules',     replacement: '/schedule',               kind: 'manual',   page: 'schedule' },
+  events:          { label: 'Events & sign-ups',      replacement: '/schedule signup',        kind: 'manual',   page: 'event-reminders' },
   forms:           { label: 'Applications & forms',   replacement: '/support forms',          kind: 'manual',   page: 'forms' },
   temp_voice:      { label: 'Temporary voice rooms',  replacement: '/admin temp-channel setup', kind: 'manual', page: 'utilities' },
   auto_publish:    { label: 'Auto-publish announcements', replacement: '/alerts autopublish', kind: 'config',   page: 'utilities' },
@@ -95,14 +96,14 @@ export const FEATURES = Object.freeze({
   social_feeds:    { label: 'YouTube, X, Bluesky & RSS feeds', replacement: '/socials feed',  kind: 'manual',   page: 'feeds' },
   tiktok:          { label: 'TikTok alerts',          replacement: 'TikTok live alerts and new videos', kind: 'manual', page: 'tiktok' },
   clips:           { label: 'Twitch clips feed',      replacement: '/alerts clips add',       kind: 'manual',   page: 'twitch-clips' },
-  shoutouts:       { label: 'Stream shoutouts',       replacement: '/shoutout',               kind: 'manual',   page: 'shoutout' },
+  shoutouts:       { label: 'Stream shoutouts',       replacement: '/alerts shoutout',        kind: 'manual',   page: 'shoutout' },
   verification:    { label: 'Verification gate (CAPTCHA or rules)', replacement: '/systems verification setup', kind: 'manual', page: 'verification' },
   alt_detection:   { label: 'Alt-account detection',  replacement: 'Alt detection',           kind: 'config',   page: 'alt-detection' },
-  multistream:     { label: 'Multistream (one stream sent to several platforms)', replacement: '/stream: one RTMP ingest, sent on to Twitch, YouTube, Kick, TikTok, X, Instagram, Facebook or any RTMP server', kind: 'manual', page: null, href: '/stream' },
+  multistream:     { label: 'Restream (one stream sent to several platforms)', replacement: '/stream: one stream from OBS, sent on to Twitch, YouTube, Kick, TikTok, X, Instagram, Facebook or any RTMP server', kind: 'manual', page: null, href: '/stream' },
   chat_relay:      { label: 'Stream chat relay to Discord', replacement: 'CertiFried Studio → Chat relay (Twitch, Kick, YouTube)', kind: 'manual', page: null, href: '/stream/bot' },
   backups:         { label: 'Server backups & restore', replacement: '/admin backup create',  kind: 'standing', page: 'backups' },
   stats:           { label: 'Server stats & activity graphs', replacement: '/server stats, /stats chart', kind: 'standing', page: 'analytics' },
-  ai_chat:         { label: 'AI chat',                replacement: '/ai enable',              kind: 'config',   page: 'ai-assistant' },
+  ai_chat:         { label: 'AI chat',                replacement: '/manage ai enable',       kind: 'config',   page: 'ai-assistant' },
   pokemon:         { label: 'Pokémon catching',       replacement: '/pokemon',                kind: 'config',   page: 'pokemon' },
   fun:             { label: 'Fun & social commands',  replacement: '/fun',                    kind: 'standing', page: 'fun' },
 });
@@ -129,15 +130,15 @@ const CATALOG = [
     coverage: 'partial',
     why: "we cover its moderation, roles, welcome and logging. What does NOT come across is YAGPDB's "
       + 'custom-command scripting language — templated commands with variables and conditionals have '
-      + 'to be rewritten as plain replies in the Command Center.',
+      + 'to be rewritten as plain replies on the Custom commands page.',
   },
   {
     name: 'MEE6', ids: ['159985870458322944'], aliases: [/^mee6/i],
     features: ['leveling', 'welcome', 'autorole', 'moderation', 'custom_commands', 'streams'],
     coverage: 'full',
     // Not a coverage caveat — an ORDER-OF-OPERATIONS one. See feedback_mee6_migration_order.
-    why: 'export its level data BEFORE it leaves — MEE6 takes the leaderboard with it and there is no '
-      + 'way to get it back afterwards.',
+    why: 'bring its levels over before it leaves (Leveling, "Levels from another bot"): MEE6 takes its board with it, and '
+      + 'there is no way to get it back afterwards.',
   },
   {
     name: 'Carl-bot', ids: ['235148962103951360'], aliases: [/^carl-?bot/i],
@@ -160,8 +161,8 @@ const CATALOG = [
     name: 'Arcane', ids: ['437808476106784770'], aliases: [/^arcane\b/i],
     features: ['leveling', 'moderation', 'autorole', 'welcome'],
     coverage: 'full',
-    why: 'levels and level-roles come across, but the XP totals do not — Arcane keeps them and exposes '
-      + 'no export. Members keep their ROLE, and start earning again from our own count.',
+    why: 'level roles come across. Arcane has no export for its levels: write them down as a list, one member per line, and '
+      + 'bring it over on Leveling ("Levels from another bot"), or members keep their ROLE and start counting from zero.',
   },
   {
     name: 'Tatsu', ids: ['172002275412279296'], aliases: [/^tatsu/i],
@@ -177,8 +178,8 @@ const CATALOG = [
   {
     name: 'Streamcord', ids: ['375805687529209857'], aliases: [/^streamcord/i],
     features: ['streams'], coverage: 'full',
-    why: 'Twitch, YouTube and Kick live alerts, with the same ping role and channel. We add Rumble '
-      + 'and TikTok, which Streamcord does not do.',
+    why: 'Twitch, YouTube and Kick live alerts, with the same ping role and channel. We add TikTok, '
+      + 'which Streamcord does not do.',
   },
   { name: 'Pingcord', ids: ['282286160494067712'], aliases: [/^pingcord/i], features: ['streams'], coverage: 'full' },
   { name: 'Nova', aliases: [/^nova\b/i], features: ['streams'], coverage: 'full' },
@@ -209,7 +210,7 @@ const CATALOG = [
     why: 'Tickets shut down in March 2025, so it has not opened a ticket since. /support panel does what it did.',
   },
   { name: 'Sesh', ids: ['616754792965865495'], aliases: [/^sesh\b/i], features: ['events'], coverage: 'partial',
-    why: 'we schedule and announce events. sesh\'s RSVP polling and calendar sync do not come across.' },
+    why: 'sign-ups, seats, a waiting list, reminders and repeating events are all here. sesh\'s polls for finding a date and its calendar sync are not.' },
 
   // ── Single-purpose ───────────────────────────────────────────────────────────
   { name: 'counting', ids: ['510016054391734273'], features: ['counting'], coverage: 'full' },
@@ -229,7 +230,8 @@ const CATALOG = [
   { name: 'Throne Integration', ids: ['1437489496680828968'], aliases: [/^throne/i], features: ['throne'], coverage: 'full' },
   { name: 'FreeStuff', ids: ['672822334641537041'], aliases: [/^freestuff/i], features: ['free_games'], coverage: 'full' },
   { name: 'Birthday Bot', ids: ['656621136808902656'], aliases: [/^birthday ?bot/i], features: ['birthday'], coverage: 'full' },
-  { name: '.fmbot', ids: ['356268235697553409'], aliases: [/^\.?fmbot/i], features: ['lastfm'], coverage: 'full' },
+  { name: '.fmbot', ids: ['356268235697553409'], aliases: [/^\.?fmbot/i], features: ['lastfm'], coverage: 'none',
+    why: 'Last.fm lookups: Last.fm asks CertiFried for a paid plan, so there is nothing to replace it with. Keep it.' },
   { name: 'FlaviBot', ids: ['684773505157431347'], aliases: [/^flavibot/i], features: ['moderation'], coverage: 'full' },
   { name: 'Ko-fi Bot', ids: ['836232765942923305'], aliases: [/^ko-?fi/i], features: ['kofi'], coverage: 'full' },
   { name: 'Zira', ids: ['275813801792634880'], aliases: [/^zira/i], features: ['reaction_roles'], coverage: 'full' },
@@ -293,7 +295,7 @@ const CATALOG = [
 
   // ── Keep. Not a gap in us; just not a thing we do. ───────────────────────────
   { name: 'DISBOARD', ids: ['302050872383242240'], aliases: [/^disboard/i], features: [], coverage: 'none',
-    why: 'server-listing bump service — nothing to replace.' },
+    why: 'server-listing bump service: keep it. "Bump reminder" on the Reminders page tells a role when the server can be bumped again.' },
   { name: 'BetterTTV', ids: ['351227880153546754'], aliases: [/^betterttv/i], features: [], coverage: 'none',
     why: 'Twitch emote service, not a Discord feature.' },
   { name: 'Xenon', ids: ['416358583220043796'], aliases: [/^xenon/i], features: ['backups'], coverage: 'full',
@@ -430,7 +432,7 @@ export const WEBHOOK_ONLY = Object.freeze({
 });
 
 /** Our own bots. They appear in a scan like anything else, but are never retirement targets. */
-export const OURS = new Set(['certifriedutility', 'member29']);
+export const OURS = new Set(['certifriedutility', ...privateValue('ownBotNames', [])]);
 
 /** Discord's own personas. Not bots — nothing to attribute, nothing to remove. */
 export const SYSTEM_PERSONAS = new Set(['communityupdates', 'automod', 'serverboost', 'discord']);

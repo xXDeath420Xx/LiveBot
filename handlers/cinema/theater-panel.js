@@ -4,13 +4,14 @@
 // Browse pages through real titles (25/page) with zero typing, and Search is a
 // fallback modal for when typing a title is faster.
 import {
-  ModalBuilder, TextInputBuilder, TextInputStyle,
   ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle,
 } from 'discord.js';
 import pool from '../../utils/db.js';
 import * as jf from '../../utils/jellyfin.js';
+import { channelIn } from '../../utils/guild-channel.js';
 import { presentSelection } from './panel.js';
 import { TheaterPanel, startTheaterUpdater } from '../../core/theater-panel.js';
+import { modalForm } from '../../core/modal-form.js';
 
 export async function handleTheaterPanelCreate(interaction) {
   const guildId = interaction.guildId;
@@ -41,7 +42,7 @@ export async function handleTheaterPanelDelete(interaction) {
   const [rows] = await pool.execute('SELECT * FROM theater_panels WHERE guild_id = ?', [guildId]);
   if (!rows.length) return interaction.editReply({ content: 'No theater panel to delete.' });
   try {
-    const ch = await interaction.client.channels.fetch(rows[0].channel_id).catch(() => null);
+    const ch = await channelIn(interaction.client, guildId, rows[0].channel_id);
     if (ch) { const m = await ch.messages.fetch(rows[0].message_id).catch(() => null); if (m) await m.delete().catch(() => {}); }
   } catch { /* best effort */ }
   await pool.execute('DELETE FROM theater_panels WHERE guild_id = ?', [guildId]);
@@ -81,10 +82,7 @@ export async function handleTheaterBrowse(interaction) {
   if (interaction.customId !== 'theater_browse') return false;
   const choice = interaction.values[0];
   if (choice === 'search') {
-    const modal = new ModalBuilder().setCustomId('theater_search_modal').setTitle('Search the library');
-    modal.addComponents(new ActionRowBuilder().addComponents(
-      new TextInputBuilder().setCustomId('q').setLabel('Movie, show, or episode title')
-        .setStyle(TextInputStyle.Short).setRequired(true).setMinLength(2).setMaxLength(100)));
+    const modal = modalForm('theater_search_modal', 'Search the library', [{ id: 'q', label: 'Movie, show, or episode title', min: 2, max: 100 }]);
     await interaction.showModal(modal);
     return true;
   }

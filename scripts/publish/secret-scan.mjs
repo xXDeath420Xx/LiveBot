@@ -177,7 +177,12 @@ function looksSecret(v) {
 const SNOWFLAKE = /(?<![\d.])(\d{17,20})(?![\d.])/g;
 const EMAIL = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b/g;
 const EMAIL_OK = /@(?:(?:[a-z0-9-]+\.)*example\.(?:com|org|net)|[a-z0-9-]+\.example|test\.com|localhost|users\.noreply\.github\.com|noreply\.github\.com|anthropic\.com|domain\.com|yourdomain\.com|[a-z0-9.-]+\.invalid)$/i;
-const IPV4 = /(?<![\d.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?![\d.])/g;
+// Also with escaped dots (inside a regular expression) and at the end of a sentence.
+const IPV4 = /(?<![\d.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\\?\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?!\d|\\?\.\d)/g;
+// A global IPv6 address or prefix (2000::/3) of at least three groups; not a time stamp (2026:09:21:57).
+const IPV6 = /(?<![\w:.])(?!20\d\d(?::\d\d){2,3}(?!:|\w))([23][0-9a-f]{3}(?::[0-9a-f]{1,4}){2,7}(?:::[0-9a-f:]*)?)(?![\w:])/gi;
+/** Not one of the ranges for documentation (2001:db8::), tunnels (2001:0::, 2002::) or a public resolver (Google, Cloudflare). */
+const publicIp6 = (ip) => !/^(2001:0?db8:|2001:0{1,4}:|2002:|2001:4860:4860:|2606:4700:4700:)/i.test(ip);
 function publicIp(ip) {
   if (ip.split('.').some((o) => o.length > 1 && o.startsWith('0'))) return false; // '3.03.1.5' is SVG/number data, not an address
   const [a, b] = ip.split('.').map(Number);
@@ -288,14 +293,16 @@ for (const entry of files) {
     if (/@\d+(\.\d+)+$/.test(e)) continue;                                   // package@1.2.3
     add(rel, lineOf(text, m.index), 'email-address');
   }
-  // public IPv4 addresses (infra addresses and visitor IPs do not belong in a public repo)
+  // public addresses (infra addresses and visitor IPs do not belong in a public repo)
   IPV4.lastIndex = 0;
   while ((m = IPV4.exec(text))) {
-    if (!publicIp(m[1])) continue;
+    if (!publicIp(m[1].replaceAll('\\', ''))) continue;
     const before = text.slice(Math.max(0, m.index - 12), m.index);
-    if (/(?:\bv(?:ersion)?\s*[:=]?\s*["']?|[/@]|\b(?:mono|oid|chrome|safari|firefox|edge)\s)$/i.test(before)) continue; // version strings, UA tokens, OIDs
+    if (/(?:\bv(?:ersion)?\s*[:=]?\s*["']?|[a-z]\/|\b(?:mono|oid|chrome|safari|firefox|edge)\s)$/i.test(before)) continue; // version strings, UA tokens, OIDs
     add(rel, lineOf(text, m.index), LOGISH.test(rel) ? 'ip-in-log' : 'public-ip');
   }
+  IPV6.lastIndex = 0;
+  while ((m = IPV6.exec(text))) if (publicIp6(m[1])) add(rel, lineOf(text, m.index), LOGISH.test(rel) ? 'ip-in-log' : 'public-ip');
 }
 
 function lineOf(text, idx) {

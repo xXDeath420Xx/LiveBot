@@ -39,7 +39,7 @@ const MEMBER_PERMS = [
 ];
 
 const HELPER_PERMS = [
-    ...MEMBER_PERMS, 'CreatePrivateThreads', 'ManageMessages', 'ManageThreads',
+    ...MEMBER_PERMS, 'CreatePrivateThreads', 'ManageMessages', 'PinMessages', 'ManageThreads',
     'MuteMembers', 'DeafenMembers', 'MoveMembers',
 ];
 
@@ -50,7 +50,7 @@ const MODERATOR_PERMS = [
 
 const MANAGER_PERMS = [
     ...MODERATOR_PERMS, 'ManageRoles', 'ManageChannels', 'ManageGuild',
-    'ManageWebhooks', 'ManageEvents', 'CreateGuildExpressions', 'ManageGuildExpressions', 'MentionEveryone',
+    'ManageWebhooks', 'CreateEvents', 'ManageEvents', 'CreateGuildExpressions', 'ManageGuildExpressions', 'MentionEveryone',
 ];
 
 /**
@@ -86,7 +86,7 @@ export const PERMISSION_CATALOG = [
         group: 'General', perms: [
             'ViewChannel', 'ManageChannels', 'ManageRoles', 'CreateGuildExpressions', 'ManageGuildExpressions',
             'ViewAuditLog', 'ManageWebhooks', 'ManageGuild', 'CreateInstantInvite',
-            'ChangeNickname', 'ManageNicknames', 'ManageEvents', 'Administrator',
+            'ChangeNickname', 'ManageNicknames', 'CreateEvents', 'ManageEvents', 'Administrator',
         ],
     },
     {
@@ -96,7 +96,7 @@ export const PERMISSION_CATALOG = [
         group: 'Text', perms: [
             'SendMessages', 'SendMessagesInThreads', 'CreatePublicThreads', 'CreatePrivateThreads',
             'EmbedLinks', 'AttachFiles', 'AddReactions', 'UseExternalEmojis', 'UseExternalStickers',
-            'MentionEveryone', 'ManageMessages', 'ManageThreads', 'ReadMessageHistory',
+            'MentionEveryone', 'ManageMessages', 'PinMessages', 'ManageThreads', 'ReadMessageHistory',
             'SendTTSMessages', 'UseApplicationCommands', 'SendPolls',
         ],
     },

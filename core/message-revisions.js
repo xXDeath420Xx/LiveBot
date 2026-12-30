@@ -12,7 +12,7 @@
  * provokes those); a version identical to the stored one, ignoring URL signatures, is not recorded.
  *
  * Bots edit their own posts a lot (go-live embeds refresh their viewer count), so a bot- or webhook-authored message
- * keeps at most BOT_REVISION_CAP versions: past that, the newest row is replaced by the latest version (the first
+ * keeps at most BOT_REVISION_CAP versions (one of our own bots' OWN_BOT_REVISION_CAP): past that, the newest row is replaced by the latest version (the first
  * versions and the latest are kept). People's messages keep every version.
  *
  * Retention is message_logs' own: each row hangs off its message_logs row (ON DELETE CASCADE), so a server's shorter
@@ -32,6 +32,10 @@ let pool = realPool;
 export function _setDbForTests(next) { pool = next || realPool; }
 
 export const BOT_REVISION_CAP = 25;
+/** Our own bots refresh their live posts and counters all day: three quarters of all versions (8 MB a day) were theirs. */
+export const OWN_BOT_REVISION_CAP = 5;
+/** Asks for the bots of every process: a custom bot runs in a worker, its messages are seen everywhere. */
+export const isOwnBot = (id, botManager = global.botManager) => !!id && [...(botManager?.allClientEntries?.() || [])].some(([botId, c]) => botId === id || c?.user?.id === id);
 /** Without a stored copy to compare with, an edit older than this is Discord restating an old edit, not a new one. */
 export const EDIT_FRESHNESS_MS = 5 * 60_000;
 
@@ -123,6 +127,7 @@ export async function recordEdit(oldMessage, newMessage, { prior = null, rowId =
         const plan = planEditRevisions({
             prior, previous, next, messageId: newMessage.id,
             existing: Number(stat?.n || 0), latestVersionAt: stat?.latest == null ? null : Number(stat.latest), isBot,
+            cap: isOwnBot(newMessage.author?.id) ? OWN_BOT_REVISION_CAP : BOT_REVISION_CAP,
         });
         if (plan.skip) return plan.skip;
         const author = newMessage.author;

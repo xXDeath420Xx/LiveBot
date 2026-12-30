@@ -28,8 +28,8 @@ test('moved commands fold into their parent, aliases drop, others pass through',
 
 test('a child with subcommands becomes a group', () => {
     const tools = { name: 'tools', description: 't', options: [] };
-    const sprites = { name: 'sprites', description: 's', options: [{ type: 1, name: 'link', description: 'l' }] };
-    const [t] = buildDeployJson([mod(tools), mod(sprites)]);
+    const ping = { name: 'ping', description: 's', options: [{ type: 1, name: 'link', description: 'l' }] };
+    const [t] = buildDeployJson([mod(tools), mod(ping)]);
     assert.equal(t.options[0].type, 2);
     assert.equal(t.options[0].options[0].name, 'link');
 });

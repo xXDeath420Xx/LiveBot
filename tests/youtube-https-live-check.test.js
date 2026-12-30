@@ -15,8 +15,8 @@ const LIVE_SHELL = '<html><head><title> - YouTube</title><link rel="canonical" h
 
 test('fetchLivePage: a UC id 404s as @handle and is read from /channel/ (the browser check stopped at the 404 page)', async () => {
     const urls = [];
-    const page = await fetchLivePage('member71', { fetchImpl: async (u) => { urls.push(u); return u.includes('/@') ? res(404) : res(200, LIVE_SHELL); } });
-    assert.deepEqual(urls, ['https://www.youtube.com/@member71/live', 'https://www.youtube.com/channel/member71/live']);
+    const page = await fetchLivePage('UCmadeUp00000000000000aa', { fetchImpl: async (u) => { urls.push(u); return u.includes('/@') ? res(404) : res(200, LIVE_SHELL); } });
+    assert.deepEqual(urls, ['https://www.youtube.com/@UCmadeUp00000000000000aa/live', 'https://www.youtube.com/channel/UCmadeUp00000000000000aa/live']);
     assert.equal(page.html, LIVE_SHELL);
 });
 

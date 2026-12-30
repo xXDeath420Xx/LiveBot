@@ -12,16 +12,16 @@ import { COLUMNS } from '../migrations/490_auto_escalation.js';
  * core/auto-escalation.js: acting on its own on multi-channel waves and known scams. DB-free: every dependency
  * (settings, staff checks, enforce, labels, cards) is replaced, so nothing here reaches the database or Discord.
  *
- * The fixture is the 2026-11-22 incident in guild 1000000000008308203: one account, ten minutes after joining,
+ * The fixture is the 2026-11-22 incident in guild 1000000000000200010: one account, ten minutes after joining,
  * posted sports-betting "picks" scams in three channels within 27 s (05:04:40 → 05:05:07 UTC). AI moderation rated
  * them Scam / phishing 95% (qwen3.6, escalated; the third from the verdict cache) with cheap scores 8, 5 and 5,
  * and only posted review cards ("message left up"). Staff banned by hand.
  */
 
-const G = '1000000000008308203';
-const BOT = '1000000000016185159';
-const member70 = '1000000000021175754';
-const CH = ['1000000000017268986', '1000000000069118465', '1000000000042752822'];
+const G = '1000000000000200010';
+const BOT = '1565114540771770418';
+const SPAMMER = '1569720297215492266';
+const CH = ['1260454518928179323', '1261513681133371402', '1261513245890445403'];
 const T0 = Date.parse('2026-11-22T05:04:40Z');
 const POST1 = '# You can continue observing our 🍾🥳successful results, or you are welcome to join us and share in the benefits. The choice is yours. Join through the link in my Bio @everyone';
 const PICKS = '# SPORTS ANALYSIS & PICKS. NBA 🏀 | NFL 🏈 | SOCCER ⚽️ | More. Data-driven research • Sharp matchup  breakdowns • Daily plays.$50–$150 units turning into $5k–$10k runs. Want today’s full card? DM “PICKS”';
@@ -57,7 +57,7 @@ function world({ row = ON, staff = [], enforceOutcome = 'banned', knownText = nu
         priorSamples: async () => samples,
         countToday: async () => countToday,
     });
-    const message = ({ id, channel, at, text, author = member70 }) => ({
+    const message = ({ id, channel, at, text, author = SPAMMER }) => ({
         id, guild, channel: channels.get(channel), channelId: channel, author: { id: author, bot: false }, member: { id: author, guild },
         content: text, createdTimestamp: at, attachments: new Map(), webhookId: null, system: false,
     });
@@ -155,7 +155,7 @@ test('known signature: a near-copy of a scam staff confirmed in this server is a
     const confirmed = { guildId: G, detectionId: 32, category: 'scam', shingles: sampleShingles(PICKS.slice(0, 500)) };
     const w = world({ samples: [confirmed] });
     const variant = PICKS.replace('Daily plays.', 'Daily plays tonight.').replace('DM “PICKS”', 'DM me "PICKS" now');
-    const m = w.message({ id: '1573927100000000009', channel: CH[1], at: T0, text: variant, author: '1000000000004599540' });
+    const m = w.message({ id: '1573927100000000009', channel: CH[1], at: T0, text: variant, author: '1569720297215492543' });
     assert.equal(await esc.onMessage(m), true, 'removed');
     const d = w.calls.enforce[0];
     assert.equal(d.action, 'ban');
@@ -167,12 +167,12 @@ test('known signature: a near-copy of a scam staff confirmed in this server is a
 
 test('known signature: an exact confirmed text signature, but never on a short common phrase', async () => {
     const w = world({ knownText: { id: 3, category: 'scam', scope: G } });
-    const m = w.message({ id: '1573927100000000010', channel: CH[0], at: T0, text: PICKS, author: '1000000000090906685' });
+    const m = w.message({ id: '1573927100000000010', channel: CH[0], at: T0, text: PICKS, author: '1569720297215495528' });
     assert.equal(await esc.onMessage(m), true);
     assert.match(w.calls.enforce[0].reasons[0], /signature #3/);
 
     const w2 = world({ knownText: { id: 9, category: 'scam', scope: G } });
-    assert.equal(await esc.onMessage(w2.message({ id: '1573927100000000011', channel: CH[0], at: T0, text: 'join my server', author: '1000000000026730750' })), false);
+    assert.equal(await esc.onMessage(w2.message({ id: '1573927100000000011', channel: CH[0], at: T0, text: 'join my server', author: '1569720297215494417' })), false);
     assert.equal(w2.calls.enforce.length, 0);
     assert.equal(longEnoughForTextSignature('gm'), false);
     assert.equal(longEnoughForTextSignature(PICKS), true);
@@ -180,7 +180,7 @@ test('known signature: an exact confirmed text signature, but never on a short c
 
 test('known signature: phishing domains and blocklisted images act on the first post (detector already deleted it)', async () => {
     const w = world();
-    const m = w.message({ id: '1573927100000000012', channel: CH[0], at: T0, text: 'claim here https://steamcommunlty.example/gift', author: '1000000000022152410' });
+    const m = w.message({ id: '1573927100000000012', channel: CH[0], at: T0, text: 'claim here https://steamcommunlty.example/gift', author: '1569720297215493306' });
     const out = await esc.onFlag(m, { detector: 'phishing', strength: 'known', signature: 'a known phishing domain (steamcommunlty.example)', category: 'malicious_link', detectionId: 40, removed: true });
     assert.equal(out.acted, true);
     assert.equal(out.trigger, 'signature');
@@ -219,7 +219,7 @@ test('an unrelated message after a flagged one is not tied to it', () => {
 });
 
 test('staff (Manage Messages or above) and the automod whitelist are never escalated', async () => {
-    const w = world({ staff: [member70] });
+    const w = world({ staff: [SPAMMER] });
     const [p1, p2] = INCIDENT;
     const m1 = w.message(p1); const m2 = w.message(p2);
     await esc.onMessage(m1); await esc.onFlag(m1, aiFlag(p1));

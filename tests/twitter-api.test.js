@@ -17,13 +17,13 @@ process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test('an own post converts to the feed shape', () => {
     const t = fxStatusToTweet({
-        id: '2107216803294495034', url: 'https://x.com/member48/status/2107216803294495034', text: 'Fortnitemares glitch?',
-        author: { screen_name: 'member48', name: 'member48', avatar_url: 'https://pbs.twimg.com/a.jpg' },
+        id: '2107216803294495034', url: 'https://x.com/hazelwren/status/2107216803294495034', text: 'Fortnitemares glitch?',
+        author: { screen_name: 'hazelwren', name: 'Hazelwren', avatar_url: 'https://pbs.twimg.com/a.jpg' },
         created_timestamp: 1791234610, likes: 3, reposts: 1, replies: 2, replying_to: null, reposted_by: null,
         media: { photos: [{ url: 'https://pbs.twimg.com/media/x.jpg' }], videos: [{ url: 'https://video.twimg.com/v.mp4', thumbnail_url: 'https://pbs.twimg.com/t.jpg' }] },
-    }, 'member48');
+    }, 'hazelwren');
     assert.equal(t.id, '2107216803294495034');
-    assert.equal(t.author.username, 'member48');
+    assert.equal(t.author.username, 'hazelwren');
     assert.equal(t.created_at, new Date(1791234610 * 1000).toISOString());
     assert.deepEqual(t.media.map(m => m.type), ['photo', 'video']);
     assert.deepEqual([t.is_retweet, t.is_reply], [false, false]);
@@ -32,11 +32,11 @@ test('an own post converts to the feed shape', () => {
 
 test('a repost keeps the original author and is marked as a retweet; replies are marked too', () => {
     const rt = fxStatusToTweet({ id: '1', text: 'leak', author: { screen_name: 'HYPEX', name: 'HYPEX' }, created_timestamp: 1,
-        reposted_by: { screen_name: 'member48' } }, 'member48');
+        reposted_by: { screen_name: 'hazelwren' } }, 'hazelwren');
     assert.equal(rt.is_retweet, true);
     assert.equal(rt.author.username, 'HYPEX');
     assert.equal(rt.url, 'https://x.com/HYPEX/status/1');
-    const reply = fxStatusToTweet({ id: '2', text: '@x hi', author: { screen_name: 'member48' }, replying_to: { screen_name: 'x' } }, 'member48');
+    const reply = fxStatusToTweet({ id: '2', text: '@x hi', author: { screen_name: 'hazelwren' }, replying_to: { screen_name: 'x' } }, 'hazelwren');
     assert.equal(reply.is_reply, true);
     assert.deepEqual(reply.media, []);
 });

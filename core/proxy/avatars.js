@@ -5,6 +5,7 @@
  *
  *   saveAvatarFromUrl(userId, memberId, url)      → file name   (throws AvatarError)
  *   saveAvatarFromBuffer(userId, memberId, buf)   → file name   (the dashboard's upload)
+ *   avatarPng(buf)                                 → the 256 × 256 PNG of an uploaded picture (also the bot's own, Appearance page)
  *   avatarUrl(file)                                → https://…/uploads/<file> | null
  *   removeAvatarFile(file)                         deletes one of these files by its literal name (any other name is refused)
  */
@@ -27,16 +28,19 @@ export function avatarUrl(file, base = process.env.DASHBOARD_URL || 'https://cer
     return `${String(base).replace(/\/$/, '')}/uploads/${file}`;
 }
 
-export async function saveAvatarFromBuffer(userId, memberId, buf) {
+export async function avatarPng(buf) {
     if (!buf?.length) throw new AvatarError('empty', 'That image is empty.');
     if (buf.length > AVATAR_MAX_BYTES) throw new AvatarError('too_big', 'That image is over 8 MB.');
-    let png;
     try {
-        png = await sharp(buf, { animated: false, limitInputPixels: 40_000_000 })
+        return await sharp(buf, { animated: false, limitInputPixels: 40_000_000 })
             .rotate().resize(256, 256, { fit: 'cover', position: 'attention' }).png({ compressionLevel: 9 }).toBuffer();
     } catch {
         throw new AvatarError('not_image', 'That does not look like a picture CertiFried can read (PNG, JPEG, GIF or WebP).');
     }
+}
+
+export async function saveAvatarFromBuffer(userId, memberId, buf) {
+    const png = await avatarPng(buf);
     const file = `proxy_${String(userId).replace(/\D/g, '')}_${Number(memberId) || 0}_${Date.now()}.png`;
     await fs.mkdir(UPLOAD_DIR, { recursive: true });
     await fs.writeFile(path.join(UPLOAD_DIR, file), png);

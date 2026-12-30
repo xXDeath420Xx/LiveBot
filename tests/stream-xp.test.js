@@ -81,7 +81,7 @@ test('links: guesses never count; one Twitch account per member and per Twitch a
         { discord_user_id: D(2), twitch_user_id: '22', twitch_username: 'beta', link_source: 'guess', last_checked: '2026-12-20' },
         { discord_user_id: D(3), twitch_user_id: '11', twitch_username: 'alpha', link_source: 'oauth', last_checked: '2026-12-10' },
         { discord_user_id: D(4), twitch_user_id: '44', twitch_username: 'delta', link_source: 'confirmed', last_checked: '2026-11-01' },
-        { discord_user_id: 'member44', twitch_user_id: '55', twitch_username: 'x', link_source: 'oauth', last_checked: '2026-12-01' },
+        { discord_user_id: 'riverstone242', twitch_user_id: '55', twitch_username: 'x', link_source: 'oauth', last_checked: '2026-12-01' },
     ]);
     assert.equal(byTwitch.get('11'), D(3), 'the newer sign-in to the same Twitch account wins');
     assert.equal(byDiscord.has(D(1)), false);

@@ -87,7 +87,7 @@ test('every API route needs a session; the pages send a signed-out visitor to si
     for (const [m, u] of [['GET', '/stream/bot/api/effects'], ['PUT', '/stream/bot/api/effects/board'], ['PUT', '/stream/bot/api/effects/list'], ['POST', '/stream/bot/api/effects/control'],
         ['POST', '/stream/bot/api/effects/test/abcdefabcdef'], ['GET', '/stream/bot/api/effects/log'], ['POST', '/stream/bot/api/effects/requests/1/refund'], ['POST', '/stream/bot/api/effects/requests/1/replay'],
         ['POST', '/stream/bot/api/effects/abcdefabcdef/reward/twitch'], ['GET', '/stream/bot/api/rewards'], ['POST', '/stream/bot/api/rewards/twitch'], ['PATCH', '/stream/bot/api/rewards/twitch/r1'],
-        ['DELETE', '/stream/bot/api/rewards/twitch/r1'], ['PUT', '/stream/bot/api/rewards-rules'], ['POST', '/stream/bot/api/rewards-groups/boss'], ['GET', '/stream/bot/api/votes'],
+        ['DELETE', '/stream/bot/api/rewards/twitch/r1'], ['POST', '/stream/bot/api/rewards/twitch/r2/copy'], ['PUT', '/stream/bot/api/rewards-rules'], ['POST', '/stream/bot/api/rewards-groups/boss'], ['GET', '/stream/bot/api/votes'],
         ['POST', '/stream/bot/api/votes/game'], ['POST', '/stream/bot/api/votes/game/end'], ['POST', '/stream/bot/api/votes/youtube'], ['POST', '/stream/bot/api/votes/youtube/end'], ['GET', '/stream/bot/api/game-bridge']]) {
         assert.equal((await req(a, m, u, ['GET', 'DELETE'].includes(m) ? undefined : {})).status, 401, `${m} ${u}`);
     }
@@ -157,6 +157,11 @@ test('rewards: listed with which are locked; create and delete; a grant without 
     r = await req(a, 'DELETE', '/stream/bot/api/rewards/twitch/new-1');
     assert.equal(r.status, 200);
     assert.deepEqual(f.calls.filter((c) => ['create', 'delete'].includes(c[0])), [['create', 'Hydrate', 10], ['delete', 'new-1']]);
+    // Another app's reward: made again by CertiFried, one of its own is refused.
+    r = await req(a, 'POST', '/stream/bot/api/rewards/twitch/r2/copy');
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual([r.body.reward.title, r.body.automations], ['Old (copy)', 0]);
+    assert.equal((await req(a, 'POST', '/stream/bot/api/rewards/twitch/r1/copy')).status, 409);
     r = await req(a, 'POST', '/stream/bot/api/rewards/kick', { title: 'Hydrate', cost: 10 });
     assert.equal(r.status, 400);
     assert.match(r.body.message, /Link a Kick channel/);
@@ -165,6 +170,7 @@ test('rewards: listed with which are locked; create and delete; a grant without 
     r = await req(no.a, 'POST', '/stream/bot/api/rewards/twitch', { title: 'Hydrate', cost: 10 });
     assert.equal(r.status, 409);
     assert.equal(r.body.message, 'Reconnect Twitch to enable channel point rewards.');
+    assert.equal((await req(no.a, 'POST', '/stream/bot/api/rewards/twitch/r2/copy')).status, 409);
     assert.equal(r.body.reconnectHref, '/stream/bot/connections');
     r = await req(no.a, 'GET', '/stream/bot/api/rewards');
     assert.equal(r.body.abilities.twitch.message, 'Reconnect Twitch to enable channel point rewards.');

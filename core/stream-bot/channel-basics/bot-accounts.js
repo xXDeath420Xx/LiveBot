@@ -10,6 +10,9 @@
  *   (STREAM_BOT_SCOPES), which lets the bot post without being a moderator and shows the bot badge.
  * Kick: the bot account signs in through the Kick channel bot's existing callback (/tokes-bot/auth/kick/callback, the same trick)
  *   with user:read and chat:write, and sends with POST /public/v1/chat { type: 'user', broadcaster_user_id }.
+ *   The channel's OWN Kick account needs no sign-in here: its row holds no token, and it posts the same way with the Kick sign-in
+ *   the channel already has (Connections; chat:write). A second authorization of the same Kick app for the same account, renewed on
+ *   its own, could end the first one, so none is ever used. docs.kick.com/apis/chat: "as a Bot account or your User account".
  * Tokens are encrypted (utils/encryption.js, like the Stream bot grant) and never logged or sent to a page.
  *
  * Reply as the streamer (owner-approved 2026-12-10): the linked account may be the channel's OWN account (a "self" link, derived by
@@ -18,7 +21,8 @@
  * self link only the echoes of CertiFried's own sends are ignored (self-echo.js: the returned message id, or a short pending text
  * record made before the send, shared across processes on the cache bus), so the streamer's own lines still work.
  *
- *   createBotAccounts({ db, encryption, prefix, fetchImpl, now, twitchClient, kickClient, logger })
+ *   createBotAccounts({ db, encryption, prefix, fetchImpl, now, twitchClient, kickClient, kickSignIn, logger })
+ *     kickSignIn(channelId) → { token, scopes, accountId } | null   the channel's Kick sign-in (defender/channel-tokens.js)
  *     .link(profileId, platform, { userId, login, accessToken, refreshToken, expiresAt, scopes })
  *     .view(profileId)                → { twitch: { login, status, error, lastUsedAt, self, shared, otherChannels } | null, kick: … }
  *                                        (no tokens). self: it is the channel's own account and only that, so replies come from
@@ -38,6 +42,7 @@
  * Table: stream_bot_bot_accounts (migration 503). Tested in tests/wave-a-bot-accounts.test.js with a fake db and fetch.
  */
 import { selfEchoes, echoLine } from './self-echo.js';
+import { kickBotProblem, kickBotRejectedMessage } from '../kick-scopes.js';
 import { registerInvalidator, publishInvalidate } from '../../cache-bus.js';
 
 export const TWITCH_BOT_SCOPES = Object.freeze(['user:bot', 'user:read:chat', 'user:write:chat']);
@@ -48,7 +53,7 @@ const EARLY_MS = 5 * 60_000;
 export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_', fetchImpl = (...a) => fetch(...a), now = () => Date.now(),
     twitchClient = { id: process.env.TWITCH_CLIENT_ID, secret: process.env.TWITCH_CLIENT_SECRET },
     kickClient = { id: process.env.KICK_BOT_CLIENT_ID || process.env.KICK_CLIENT_ID, secret: process.env.KICK_BOT_CLIENT_SECRET || process.env.KICK_CLIENT_SECRET },
-    logger = null, echoes = selfEchoes, onChange = null } = {}) {
+    kickSignIn = null, logger = null, echoes = selfEchoes, onChange = null } = {}) {
     if (!/^[a-z0-9_]{1,30}$/.test(prefix)) throw new Error('bad table prefix');
     const T = `\`${prefix}bot_accounts\``;
     const C = `\`${prefix}channels\``;
@@ -58,8 +63,7 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBotOwnBot] ${msg}`, meta); } catch { /* ignore */ } };
     const own = new Set();                 // 'platform:userId'
     const selfOnly = new Set();            // the subset linked only as a channel's own account (reply as the streamer)
-    // Kick self links are refused (Twitch only for now), but one can still appear in reverse order: the own-bot Kick account
-    // linked first, that Kick channel later. Such a row is treated as not linked: never sent with, its chat never ignored.
+    // Rows that are one of the profile's own Kick channels: they post with that channel's Kick sign-in, whatever the row holds.
     const kickSelfRows = new Set();        // 'profileId:botUserId'
     const changed = () => { try { onChange?.(); } catch { /* other processes catch up within a minute */ } };
     const byChannel = new Map();           // 'platform:channelId' -> { at, row | null }
@@ -93,11 +97,8 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
         own.clear(); selfOnly.clear(); kickSelfRows.clear();
         for (const id of kickSelf) kickSelfRows.add(id);
         for (const [k, n] of total) {
-            const self = selfCount.get(k) || 0;
-            // Kick: only rows that are a separate bot somewhere count; a Kick account linked only as its own channel is not linked.
-            if (k.startsWith('kick:')) { if (n > self) own.add(k); continue; }
             own.add(k);
-            if (self >= n) selfOnly.add(k);
+            if ((selfCount.get(k) || 0) >= n) selfOnly.add(k);
         }
         loadedAt = now();
         return own.size;
@@ -161,11 +162,29 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
         });
     }
 
+    /** The channel's Kick sign-in for its own account: { token } or { error }. It is mended on Connections, so the row never counts as broken. */
+    async function channelToken(row) {
+        const s = kickSignIn ? await kickSignIn(String(row.bot_user_id)).catch(() => null) : null;
+        const problem = kickBotProblem(s, 'chat:write');
+        if (problem) return { error: problem.message };
+        // Never post as anybody else: the sign-in has to be this very account's.
+        if (s.accountId != null && String(s.accountId) !== String(row.bot_user_id)) return { error: 'the Kick sign-in on Connections belongs to another account' };
+        return { token: s.token };
+    }
+
     /** One send with the own bot. → { ok, messageId } or { ok: false, error, broken } */
     async function sendOwn(row, channelId, text, replyTo = null) {
+        const viaChannel = row.platform === 'kick' && (!row.access_token || kickSelfRows.has(`${row.profile_id}:${row.bot_user_id}`));
         let token;
-        try { token = await tokenOf(row); } catch (err) { return { ok: false, error: err.message, broken: err.code === 'needs_reauth' }; }
+        if (viaChannel) {
+            const t = await channelToken(row);
+            if (t.error) return { ok: false, error: t.error, broken: false };
+            token = t.token;
+        } else {
+            try { token = await tokenOf(row); } catch (err) { return { ok: false, error: err.message, broken: err.code === 'needs_reauth' }; }
+        }
         let res = await post(row, token, channelId, text, replyTo);
+        if (res.status === 401 && viaChannel) return { ok: false, error: kickBotRejectedMessage(), broken: false };
         if (res.status === 401) {
             try { token = await tokenOf(row, true); } catch (err) { return { ok: false, error: err.message, broken: err.code === 'needs_reauth' }; }
             res = await post(row, token, channelId, text, replyTo);
@@ -174,7 +193,7 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
         try { body = await res.json(); } catch { body = null; }
         const name = row.platform === 'twitch' ? 'Twitch' : 'Kick';
         if (res.status === 401) return { ok: false, error: `${name} refused the bot account's sign-in; link it again`, broken: true };
-        if (res.status === 403) return { ok: false, error: `${name} does not let the bot account post here (is it banned or blocked in this channel?)`, broken: true };
+        if (res.status === 403) return { ok: false, error: `${name} does not let the bot account post here (is it banned or blocked in this channel?)`, broken: !viaChannel };
         if (!res.ok) return { ok: false, error: `${name} answered HTTP ${res.status}${body?.message ? `: ${String(body.message).slice(0, 150)}` : ''}`, broken: false };
         const d = Array.isArray(body?.data) ? body.data[0] : body?.data;
         if (d && d.is_sent === false) return { ok: false, error: `${name} did not send it${d.drop_reason?.message ? `: ${String(d.drop_reason.message).slice(0, 150)}` : ''}`, broken: false };
@@ -200,7 +219,7 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
         /** True when this account is linked only as a channel's own account (reply as the streamer). */
         isSelf(platform, userId) { return userId != null && selfOnly.has(`${platform}:${userId}`); },
 
-        /** self: the caller checked that userId is the profile's own channel account on this platform. */
+        /** self: the caller checked that userId is the profile's own channel account on this platform. Kick, self: no tokens (see above). */
         async link(profileId, platform, { userId, login, accessToken, refreshToken = null, expiresAt = null, scopes = '', self = false }) {
             if (!['twitch', 'kick'].includes(platform)) throw new Error('bad platform');
             await q(`INSERT INTO ${T} (profile_id, platform, bot_user_id, bot_login, access_token, refresh_token, expires_at, scopes, status, last_error)
@@ -227,11 +246,9 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
                 const k = `${r.platform}:${r.bot_user_id}`;
                 const mine = chans.filter((c) => c.platform === r.platform);
                 const isChannel = mine.some((c) => String(c.platform_user_id) === String(r.bot_user_id));
-                const refused = isChannel && r.platform === 'kick';   // reverse order: linked before its Kick channel was (not used)
                 out[r.platform] = { login: r.bot_login, userId: String(r.bot_user_id), status: r.status, error: r.last_error || null,
                     lastUsedAt: r.last_used_at ? new Date(r.last_used_at).toISOString() : null, linkedAt: r.linked_at ? new Date(r.linked_at).toISOString() : null,
-                    self: !refused && isChannel && selfOnly.has(k), shared: !refused && isChannel && !selfOnly.has(k),
-                    ...(refused ? { refused: 'kick_bot_is_channel' } : {}),
+                    self: isChannel && selfOnly.has(k), shared: isChannel && !selfOnly.has(k),
                     otherChannels: isChannel ? mine.filter((c) => String(c.platform_user_id) !== String(r.bot_user_id)).map((c) => String(c.login || c.platform_user_id)) : [] };
             }
             return out;
@@ -284,10 +301,6 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
             let row = null;
             try { row = await rowForChannel(platform, channelId); } catch { row = null; }
             if (!row || row.status === 'needs_reauth') return viaShared(row ? row.last_error : null);
-            // A Kick account that is one of the profile's own Kick channels is never sent with (Kick self links are refused).
-            if (row.platform === 'kick' && (String(row.bot_user_id) === String(channelId) || kickSelfRows.has(`${row.profile_id}:${row.bot_user_id}`))) {
-                return viaShared('This is your Kick channel\'s own account; linking it is coming later. Remove it and link a separate bot account.');
-            }
             // Note the echo BEFORE the HTTP call (it can come back before the answer does). Every own-bot send, not only a self send
             // into its own channel: a self-linked account also posts into the profile's other channels, where its account is not
             // that channel's, and a separate bot's lines are ignored anyway. echo: false is the streamer typing (the Live page box).
@@ -330,7 +343,7 @@ export function getBotAccounts() {
     instance = (async () => {
         const [{ default: pool }, { default: encryption }, { default: logger }] = await Promise.all([
             import('../../../utils/db.js'), import('../../../utils/encryption.js'), import('../../../utils/logger.js')]);
-        const b = createBotAccounts({ db: pool, encryption, logger, onChange: () => { notifyReload(); publishInvalidate(RELOAD, []); } });
+        const b = createBotAccounts({ db: pool, encryption, logger, kickSignIn: async (id) => (await import('../../../services/certifried-bot/defender/channel-tokens.js')).resolveChannel(id), onChange: () => { notifyReload(); publishInvalidate(RELOAD, []); } });
         await b.load().catch(() => {});
         return b;
     })().catch((err) => { instance = null; throw err; });

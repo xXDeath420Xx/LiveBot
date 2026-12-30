@@ -1,6 +1,6 @@
 /*
- * Pure helpers for translated voice captions. No DB, no Discord client: the manager injects the
- * translate and detect functions, so everything here is testable on its own.
+ * Pure helpers for translated voice captions, and what people in the channel are told about them. No DB, no Discord
+ * client: the manager injects the translate and detect functions, so everything here is testable on its own.
  */
 
 import { escapeMarkdown } from 'discord.js';
@@ -21,6 +21,32 @@ export function captionContent(item) {
     }
     return lines.join('\n').slice(0, MAX_CAPTION);
 }
+
+// The bot's translator asks Google first (core/translate/translator.js), so every notice about translated captions says so.
+const GOES_TO_GOOGLE = 'Their text goes to Google Translate, not the audio and not who said it. To keep yours out of that, type `/tools translate opt-out`.';
+
+/** Posted in the voice channel and the caption channel when captions start. resumed: they go on after a restart of the bot. */
+export function startNotice({ channel, starter, sessionId, translated = false, summary = false, resumed = false }) {
+    const who = escapeMarkdown(String(starter ?? ''));
+    return `🔴 **This voice channel is being transcribed${resumed ? ' again' : ''}** (session #${sessionId}). `
+        + (resumed ? `The bot restarted, so the live captions ${who} started for ${channel} go on. ` : `${who} started live captions for ${channel}. `)
+        + 'What you say here is turned into text and posted to the server. Audio is not recorded or kept.\n'
+        + (translated ? `The captions are also translated. ${GOES_TO_GOOGLE}\n` : '')
+        + (summary ? 'After the end, our own language model writes a short summary of it.\n' : '')
+        + 'Don\'t want to be included? Use `/voice privacy opt-out` — it applies immediately, in every server.';
+}
+
+/** Posted once for each person who joins while captions run. */
+export function joinNotice({ name, optedOut = false, translated = false, summary = false }) {
+    const who = escapeMarkdown(String(name ?? ''));
+    if (optedOut) return `ℹ️ ${who}, this channel is being transcribed — you've opted out, so you won't be included.`;
+    return `🔴 ${who}, this voice channel is being transcribed. Use \`/voice privacy opt-out\` if you don't want to be included.`
+        + (translated ? ` The captions are also translated. ${GOES_TO_GOOGLE}` : '')
+        + (summary ? ' After the end, our own language model writes a short summary of it.' : '');
+}
+
+/** Posted when translated captions are switched on while captions already run: the notice at the start did not say it. */
+export const TRANSLATED_NOW_NOTICE = `The captions of this voice channel are translated from now on. ${GOES_TO_GOOGLE}`;
 
 /** Parakeet TDT 0.6B v3's languages, as whisper codes (our 'pb' is whisper's 'pt'). */
 export const PARAKEET_LANGUAGES = new Set(['bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de', 'el', 'hu', 'it', 'lv', 'lt', 'mt', 'pl', 'pt', 'ro', 'sk', 'sl', 'es', 'sv', 'ru', 'uk']);
@@ -56,7 +82,7 @@ export function phraseWhisper({ translating, savedLanguage, multiAvailable, mode
 /**
  * The languages a call's captions are translated into: the ones the people in the voice channel saved (that the
  * server offers), the server's first language when someone there saved none, and the read-aloud language. With
- * nobody's language known, all of the server's. Server 8 lists 8 languages and its call reads English and
+ * nobody's language known, all of the server's. One server lists 8 languages and its call reads English and
  * German: one translation a phrase instead of five, so captions arrive sooner and Google is asked a fifth as often.
  * @param {string[]} serverLanguages  the server's caption languages, in order
  * @param {(string|null)[]} saved     one entry per person in the call: their saved language, or null

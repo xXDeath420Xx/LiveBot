@@ -32,11 +32,13 @@
  *
  * Tested in tests/stream-bot-import.test.js.
  */
-import { validateActions, countSteps, LIMITS as ACTION_LIMITS, registerActionType } from '../actions.js';
+import { validateActions, countSteps, mapSteps, LIMITS as ACTION_LIMITS, registerActionType } from '../actions.js';
 import { registerYouTubeActions } from '../youtube/register.js';
 import { overlayActionDefs } from '../overlays/actions.js';
 import { LIGHT_ACTIONS } from '../devices/catalog.js';
 import { validateTrigger, validateConditions } from '../conditions.js';
+import { newHookKey } from '../extras/hooks.js';
+import { cleanOptions, describeOptions } from '../../../services/certifried-bot/command-options.js';
 import { toChannelCommand } from './variables.js';
 import { gapInfo, INTEGRATIONS } from './catalog.js';
 import { COMMANDS as MUSIC_COMMANDS } from '../music/text.js';
@@ -44,7 +46,7 @@ import { NAME_PREFIX as MUSIC_PREFIX } from '../music/seed.js';
 import { youtubeOnlyTrigger, dropRewardSteps } from '../youtube/policy.js';
 import { DEFAULT_COMMANDS, PLAIN_DEFAULTS, BASE_REPLY_VARS, TWITCH_ONLY_DEFAULTS, templateVars } from '../channel-basics/defaults.js';
 
-export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', pack: 'A pack' });
+export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list', pack: 'A pack' });
 
 // The overlay text and media steps (design doc §9) are registered when the stream bot starts; a command-line re-run or a
 // test validates imported steps without it, so register those two here (registerActionType leaves an existing type alone).
@@ -76,7 +78,7 @@ export function pendingWords(words) {
     return { list, dropped };
 }
 /** Steps whose absence makes the rest of the command misleading. */
-const PRIMARY_GAPS = new Set(['stream.clip', 'stream.title', 'stream.category', 'stream.raid', 'stream.ad', 'stream.shoutout', 'chat.clear', 'chat.delete', 'mod.timeout', 'currency.change']);
+const PRIMARY_GAPS = new Set(['mod.timeout', 'currency.change']);
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Automation name with the source in front ("Firebot: !dab+"), within the 100-character limit. */
@@ -117,6 +119,16 @@ function strip(actions) {
 
 function gapKeys(list) { return uniq((list || []).map((g) => g.gap)); }
 
+/** What an import leaves out, one line per feature: its name and what to do about it (catalog.js). A step with no match goes by its own name. */
+function leftOut(list, lead = 'Left out') {
+    return gapKeys(list).map((key) => {
+        const g = gapInfo(key);
+        const own = key === 'unknown.effect' ? uniq((list || []).filter((x) => x.gap === key).map((x) => x.what)) : [];
+        const name = own.length ? `${own.slice(0, 5).join(', ')}${own.length > 5 ? ` and ${own.length - 5} more` : ''} (no match in CertiFried)` : g.label;
+        return `${lead}: ${name}${/\.$/.test(name) ? '' : '.'}${g.todo ? ` ${g.todo}` : ''}`;
+    });
+}
+
 /** Chat trigger for a command's triggers. */
 function commandTrigger(cmd) {
     const triggers = (cmd.triggers || []).filter(Boolean);
@@ -126,10 +138,27 @@ function commandTrigger(cmd) {
     return re.length <= 200 ? { mode: 'regex', text: re, caseSensitive: false } : { mode: 'command', text: triggers[0], caseSensitive: false };
 }
 
-/** Command conditions: roles and cooldowns. */
-function commandConditions(cmd) {
+/** How a command answers and when it works ({ reply, when }), or null: StreamElements has the options channel commands have here. */
+const optionsOf = (cmd) => (cmd.options ? cleanOptions(cmd.options).value : null);
+
+/** The replies of a command that becomes an automation, sent the way the command answered. */
+function styledReplies(actions, style) {
+    if (!style || style === 'plain') return actions;
+    return actions.map((s) => {
+        if (s.type !== 'chat.send' || s._commandText) return s;
+        if (style === 'reply') return { type: 'chat.reply', text: s.text };
+        if (style === 'whisper') return { type: 'chat.whisper', to: '', message: s.text };
+        return /\{user\.name\}/.test(s.text) ? s : { ...s, text: `@{user.name} ${s.text}` };
+    });
+}
+
+/** Command conditions: who (roles, or the group "regulars"), only while live or offline, and cooldowns. */
+function commandConditions(cmd, regularsGroup = false) {
     const out = [];
-    if (cmd.roles?.length) out.push({ type: 'role', roles: uniq(cmd.roles), mode: 'any' });
+    if (regularsGroup) out.push({ type: 'group', group: 'regulars', op: 'in' });
+    else if (cmd.roles?.length) out.push({ type: 'role', roles: uniq(cmd.roles), mode: 'any' });
+    const when = optionsOf(cmd)?.when;
+    if (when === 'live' || when === 'offline') out.push({ type: 'stream.live', state: when });
     if (cmd.cooldown?.global > 0) out.push({ type: 'cooldown', scope: 'global', seconds: Math.min(86400, Math.round(cmd.cooldown.global)) });
     if (cmd.cooldown?.user > 0) out.push({ type: 'cooldown', scope: 'user', seconds: Math.min(86400, Math.round(cmd.cooldown.user)) });
     return out;
@@ -144,6 +173,7 @@ function channelCommandFit(cmd, ctx) {
     if (steps.length !== 1 || !['chat.send', 'stream.announce'].includes(steps[0].type)) return { ok: false, reason: 'not one reply' };
     if (steps[0].type === 'stream.announce') why.push('Its announcement is sent as a normal reply, so the command also works on Kick');
     const roles = new Set(cmd.roles || []);
+    if (cmd.regulars) return { ok: false, reason: 'regulars' };
     if (roles.has('vip') || roles.has('subscriber')) return { ok: false, reason: 'roles' };
     const names = [];
     for (const t of cmd.triggers || []) {
@@ -159,9 +189,10 @@ function channelCommandFit(cmd, ctx) {
     if (conv.text.length > RESPONSE_MAX) return { ok: false, reason: 'length' };
     if (names.length > 1) why.push(`Its aliases (${names.slice(1).map((n) => `!${n}`).join(', ')}) became separate commands with the same reply`);
     const cooldown = Math.max(cmd.cooldown?.global || 0, cmd.cooldown?.user || 0);
-    if (cmd.cooldown?.global > 0 && cmd.cooldown?.user > 0) why.push('Its two cooldowns became one (the longer)');
+    // A channel command's cooldown counts for each viewer on their own (command-handler.js isOnCooldown).
+    if (cmd.cooldown?.global > 0) why.push(cmd.cooldown?.user > 0 ? 'Its two cooldowns became one for each viewer (the longer)' : 'Its cooldown was for the whole chat; here it counts for each viewer');
     return {
-        ok: true, response: conv.text, names: uniq(names), modOnly: roles.has('moderator'), broadcasterOnly: roles.has('broadcaster') && !roles.has('moderator'),
+        ok: true, options: optionsOf(cmd), response: conv.text, names: uniq(names), modOnly: roles.has('moderator'), broadcasterOnly: roles.has('broadcaster') && !roles.has('moderator'),
         cooldown: Math.min(3600, Math.round(cooldown)), why,
     };
 }
@@ -188,7 +219,7 @@ const ROLE_WORDS = { broadcaster: 'the broadcaster', moderator: 'moderators', vi
  * anyone could use it (no roles, no `restricted` custom group, named viewers or followers from the parser). Every other built-in is skipped: its reply is filled in live by CertiFried, or it does more than reply
  * (alsoDoes). → { status, why, target }
  */
-function readyMadeFit(cmd, hit, ctx, why, gaps) {
+function readyMadeFit(cmd, hit, ctx, why) {
     const def = READY_BY_NAME.get(hit) || null;
     if (def && !PLAIN_KEYS.has(def.key) && def.alsoDoes) {
         return { status: 'skipped', why: [`CertiFried's ready-made !${def.key} also ${def.alsoDoes}, so the old text is not copied. Turn it on on your channel's Commands page if you want that.`], target: null };
@@ -200,6 +231,7 @@ function readyMadeFit(cmd, hit, ctx, why, gaps) {
     const label = `CertiFried's ready-made !${def.key}`;
     const no = (reason) => ({ status: 'skipped', target: null,
         why: uniq([`${reason}, so its reply was not copied. Turn ${label} on, or give it your own reply, on your channel's Commands page.`, ...why]) });
+    const gaps = gapKeys(cmd.gaps);
     if (gaps.includes('code') || gaps.some((g) => PRIMARY_GAPS.has(g))) return no('It did more than send a reply');
     const steps = cmd.actions || [];
     if (steps.length !== 1 || !['chat.send', 'stream.announce'].includes(steps[0].type)) return no('It does more than send one reply');
@@ -236,7 +268,8 @@ function readyMadeFit(cmd, hit, ctx, why, gaps) {
     // The channel bot reads Twitch and Kick chat; YouTube chat goes to the stream bot (channel-basics/defaults.js header).
     if (cmd.platforms?.includes('youtube')) notes.push(`It also answered on YouTube; ${label} answers on Twitch and Kick only`);
     if (steps[0].type === 'stream.announce') notes.push('Its announcement is sent as a normal reply');
-    return { status: 'changed', why: uniq([...notes, ...why, ...gaps.map((g) => `Left out: ${gapInfo(g).label}`)]),
+    if (optionsOf(cmd)) notes.push(`It ${describeOptions(optionsOf(cmd)).replace(/^only/, 'answered only').replace('answers', 'answered')} in ${SOURCE_LABEL[ctx.source] || 'the old bot'}: set that for !${def.key} on the Commands page`);
+    return { status: 'changed', why: uniq([...notes, ...why, ...leftOut(cmd.gaps)]),
         target: { system: 'readymade_reply', key: def.key, response, channels: bots.map((c) => ({ id: c.id, platform: c.platform })) } };
 }
 
@@ -247,7 +280,6 @@ export function checkAutomation(draft) {
     if (!trig.ok) errors.push(...trig.errors);
     const cond = validateConditions(draft.conditions || []);
     if (!cond.ok) errors.push(...cond.errors);
-    // automation.run steps point at automations that do not exist yet: validate with a placeholder id.
     const acts = validateActions(draft.actions || [], {});
     if (!acts.ok) errors.push(...acts.errors);
     if (countSteps(draft.actions) > ACTION_LIMITS.steps) errors.push('Too many steps');
@@ -263,6 +295,8 @@ export function buildPlan(bundles, ctx = {}) {
     const builtins = ctx.builtins || new Set();
     const covered = new Set(); // `${source}|${sourceId}` of items covered by song requests (no gap counted)
     const platformsLinked = new Set((ctx.channels || []).map((c) => c.platform));
+    // The viewer group "regulars": in this import, or already there. Without it, commands for regulars stay with moderators and VIPs.
+    const regularsGroup = !!ctx.regulars || (!ctx.withoutRegulars && bundles.some((b) => (b.regulars || []).some((r) => r.platform !== 'youtube')));
 
     // Every command trigger across all bundles, for linking "send !cmd to chat" steps to the imported command.
     const commandByTrigger = new Map();
@@ -291,7 +325,7 @@ export function buildPlan(bundles, ctx = {}) {
             if (blanked) why.push(blankedWhy);
             const hit = builtinHit(cmd, builtins);
             if (hit) {
-                const rm = readyMadeFit(cmd, hit, ctx, why, gaps);
+                const rm = readyMadeFit(cmd, hit, { ...ctx, source: b.source }, why);
                 items.push({ ...base, ...rm, gaps });
                 if (rm.target) commandItems.push({ cmd, item: items[items.length - 1] });
                 continue;
@@ -308,39 +342,42 @@ export function buildPlan(bundles, ctx = {}) {
                 continue;
             }
             if (!(cmd.actions || []).length) {
-                const reason = gaps.length ? gaps.map((g) => gapInfo(g).label).join('; ') : 'It does nothing CertiFried can run';
-                items.push({ ...base, status: 'skipped', why: [`Not supported yet: ${reason}`, ...why], gaps, target: null });
+                items.push({ ...base, status: 'skipped', why: [...(gaps.length ? leftOut(cmd.gaps, 'Nothing in it could be brought over') : ['It has no steps']), ...why], gaps, target: null });
                 continue;
             }
-            // The reply alone would be wrong when the step it reported on (a clip, a title change …) is not supported.
-            const primary = gaps.find((g) => PRIMARY_GAPS.has(g));
-            if (primary && (cmd.actions || []).every((s) => s.type === 'chat.send')) {
-                items.push({ ...base, status: 'skipped', why: [`Not supported yet: ${gapInfo(primary).label}. Its chat reply alone would say something happened when it did not`, ...why], gaps, target: null });
+            // The reply alone would be wrong when the step it reported on (a time-out, a points change) could not be brought over.
+            const primary = (cmd.gaps || []).filter((g) => PRIMARY_GAPS.has(g.gap));
+            if (primary.length && (cmd.actions || []).every((s) => s.type === 'chat.send')) {
+                items.push({ ...base, status: 'skipped', why: [...leftOut(primary, 'Not brought over'), 'Its chat reply alone would say something happened when it did not', ...why], gaps, target: null });
                 continue;
             }
             // A command that also answered on YouTube becomes an automation: CertiFried's channel bot does not serve YouTube (H-741).
             const fit = cmd.platforms?.includes('youtube') ? { ok: false, reason: 'youtube', why: [] } : channelCommandFit(cmd, ctx);
             if (fit.ok) {
-                const allWhy = [...why, ...fit.why, ...gaps.map((g) => `Left out: ${gapInfo(g).label}`)];
+                const allWhy = [...why, ...fit.why, ...leftOut(cmd.gaps)];
                 const bots = ctx.channelBots.filter((c) => !cmd.platforms || cmd.platforms.includes(c.platform));
                 if (bots.length) {
                     items.push({
                         ...base, status: allWhy.length ? 'changed' : 'as_is', why: allWhy, gaps,
-                        target: { system: 'channel_command', names: fit.names, response: fit.response, cooldown: fit.cooldown, modOnly: fit.modOnly,
+                        target: { system: 'channel_command', names: fit.names, response: fit.response, options: fit.options, cooldown: fit.cooldown, modOnly: fit.modOnly,
                             broadcasterOnly: fit.broadcasterOnly, channels: bots.map((c) => ({ id: c.id, platform: c.platform })) },
                     });
                     commandItems.push({ cmd, item: items[items.length - 1] });
                     continue;
                 }
             }
-            if (fit.reason === 'roles') gaps.push('command.roles');
             const draft = {
                 name: automationName(b.source, cmd.name), enabled: false, trigger_type: 'chat',
                 trigger_config: { match: commandTrigger(cmd), ...(cmd.platforms ? { platforms: cmd.platforms } : {}) },
-                conditions: commandConditions(cmd), actions: cmd.actions,
+                conditions: commandConditions(cmd, !!cmd.regulars && regularsGroup), actions: styledReplies(cmd.actions, optionsOf(cmd)?.reply),
             };
-            const allWhy = [...why, ...gaps.map((g) => `Left out: ${gapInfo(g).label}`)];
+            const allWhy = [...why, ...leftOut(cmd.gaps)];
             if (fit.reason && !['no channel bot', 'youtube'].includes(fit.reason)) allWhy.push(automationReason(fit.reason));
+            if (cmd.regulars) {
+                allWhy.push(regularsGroup ? 'It was for regulars and everyone above them: here it is for viewers in the group "regulars". Put your moderators and VIPs in it too if they should be able to use it (Viewer groups)'
+                    : `${SOURCE_LABEL[b.source] || b.source} regulars have no role on Twitch, so moderators and VIPs may use it here. To let your regulars use it, put them in a group (Viewer groups) and change the condition to "In a group"`);
+            }
+            if (optionsOf(cmd)?.reply === 'whisper') allWhy.push('Whispers work on Twitch only');
             if (fit.reason === 'youtube') allWhy.push('It also answers on YouTube, where CertiFried\'s channel bot is not, so it is an automation');
             items.push({ ...base, status: allWhy.length ? 'changed' : 'as_is', why: uniq(allWhy), gaps: uniq(gaps), target: { system: 'automation', draft } });
             commandItems.push({ cmd, item: items[items.length - 1] });
@@ -368,12 +405,13 @@ export function buildPlan(bundles, ctx = {}) {
                 continue;
             }
             if (!(a.actions || []).length) {
-                const reason = gaps.length ? gaps.map((g) => gapInfo(g).label).join('; ') : 'It has no steps CertiFried can run';
-                items.push({ ...base, status: 'skipped', why: [`Not supported yet: ${reason}`, ...why], gaps, target: null });
+                items.push({ ...base, status: 'skipped', why: [...(gaps.length ? leftOut(a.gaps, 'Nothing in it could be brought over') : ['It has no steps']), ...why], gaps, target: null });
                 continue;
             }
-            const draft = { name: automationName(b.source, a.name), enabled: false, trigger_type: a.trigger.type, trigger_config: a.trigger.config || {}, conditions: a.trigger.conditions || [], actions: a.actions };
-            const allWhy = [...why, ...gaps.filter((g) => !g.startsWith('trigger.')).map((g) => `Left out: ${gapInfo(g).label}`)];
+            // An action other actions run (streamerbot.js): it gets an address of its own that nobody is told, so nothing else starts it.
+            const config = a.trigger.type === 'webhook.in' ? { ...(a.trigger.config || {}), hook: { key: newHookKey() } } : a.trigger.config || {};
+            const draft = { name: automationName(b.source, a.name), enabled: false, trigger_type: a.trigger.type, trigger_config: config, conditions: a.trigger.conditions || [], actions: a.actions };
+            const allWhy = [...why, ...leftOut(a.gaps)];
             items.push({ ...base, status: allWhy.length || gaps.length ? 'changed' : 'as_is', why: uniq(allWhy), gaps, target: { system: 'automation', draft } });
         }
         for (const d of b.dropped || []) {
@@ -383,7 +421,7 @@ export function buildPlan(bundles, ctx = {}) {
                 continue;
             }
             items.push({ category: d.category, source: b.source, kind: 'dropped', sourceId: `dropped:${d.category}:${d.name}:${d.detail || ''}`, name: d.name, status: 'skipped',
-                why: [d.reason, ...(d.gap ? [gapInfo(d.gap).why] : [])].filter(Boolean), gaps: d.gap ? [d.gap] : [], target: null });
+                why: [d.reason, ...(d.gap ? [gapInfo(d.gap).todo] : [])].filter(Boolean), gaps: d.gap ? [d.gap] : [], target: null });
         }
     }
 
@@ -395,8 +433,9 @@ export function buildPlan(bundles, ctx = {}) {
             const gaps = gapKeys(t.gaps);
             const why = [...uniq(t.notes || [])];
             const acts = t.actions || [];
+            if (acts.length) why.push(...leftOut(t.gaps));
             if (!acts.length) {
-                items.push({ ...base, status: 'skipped', why: [`Not supported yet: ${gaps.map((g) => gapInfo(g).label).join('; ') || 'nothing to send'}`, ...why], gaps, target: null });
+                items.push({ ...base, status: 'skipped', why: [...(gaps.length ? leftOut(t.gaps, 'Nothing in it could be brought over') : ['It has nothing to send']), ...why], gaps, target: null });
                 continue;
             }
             if (!linked.length) {
@@ -413,8 +452,10 @@ export function buildPlan(bundles, ctx = {}) {
                 timer.messages = [acts[0].text];
             } else if (acts.length === 1 && acts[0].type === 'random' && acts[0].branches.every((br) => br.actions.length === 1 && isChat(br.actions[0])) && acts[0].branches.length <= 10) {
                 timer.messages = acts[0].branches.map((br) => br.actions[0].text);
-                timer.rotation = 'random';
-                why.push('Its random messages became one timer that picks a message at random');
+                if (!t.inTurn) {
+                    timer.rotation = 'random';
+                    why.push('Its random messages became one timer that picks a message at random');
+                }
             } else {
                 // More than one step per firing: an automation the timer runs (it can also be run with !timer-<name> by you).
                 const slug = String(t.name || 'timer').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'timer';
@@ -452,15 +493,55 @@ export function buildPlan(bundles, ctx = {}) {
         if (it.status === 'as_is') it.status = 'changed';
     }
 
-    // Link "send !cmd to chat" steps to what the command became.
-    const linkSteps = (actions, notes) => actions.map((s) => {
-        if (s.type === 'random') return { ...s, branches: s.branches.map((br) => ({ ...br, actions: linkSteps(br.actions, notes) })) };
-        if (s.type === 'automation.run' && s._link) {
-            const hit = commandItems.find((ci) => ci.item.source === s._link.source && ci.cmd.sourceId === s._link.sourceId);
-            if (hit?.item.target?.system === 'automation') return { type: 'automation.run', _ref: { source: hit.item.source, kind: 'command', sourceId: hit.cmd.sourceId } };
-            notes.push('A "run command" step pointed at a command that is not an automation here, so it was left out');
+    // What each Streamer.bot action became: "Run action" and "Set action state" steps point at the action, whatever its trigger was.
+    const actionItems = new Map();
+    for (const b of bundles) for (const [rows, kinds] of [[b.commands, ['command']], [b.automations, null], [b.timers, ['timer_action', 'timer']]]) for (const x of rows || []) {
+        if (x.actionId == null) continue;
+        const key = `${b.source}|${x.actionId}`;
+        const hits = items.filter((it) => it.source === b.source && String(it.sourceId) === String(x.sourceId) && (kinds ? kinds.includes(it.kind) : it.category === 'automations'));
+        actionItems.set(key, [...(actionItems.get(key) || []), ...hits.map((item) => ({ item, steps: x.actions || [] }))]);
+    }
+    const refTo = (it) => ({ source: it.source, kind: it.kind, sourceId: it.sourceId });
+    /** A step that points at another command or action of the old bot (_link) → the step that points at what it became, or null with a note. */
+    function linkOne(s, notes) {
+        const { _link: l, ...step } = s;
+        const named = l.name ? ` ("${String(l.name).slice(0, 60)}")` : '';
+        if (l.kind === 'command') {
+            const hit = commandItems.find((ci) => ci.item.source === l.source && ci.cmd.sourceId === l.sourceId);
+            const sys = hit?.item.target?.system;
+            if (sys === 'automation') return s.type === 'command.state' ? { type: 'automation.state', state: s.state, _ref: refTo(hit.item) } : { ...step, _ref: refTo(hit.item) };
+            if (sys === 'channel_command' && s.type === 'command.state') {
+                const names = hit.item.target.names;
+                if (names.length > 1) notes.push(`"Turn a channel command on or off" changes !${names[0]} only: its aliases are commands of their own here (add a step for each)`);
+                return { ...step, command: names[0] };
+            }
+            notes.push(s.type === 'command.state' ? `A step that turned a command on or off${named} pointed at one that was not brought over, so it was left out`
+                : 'A "run command" step pointed at a command that is not an automation here, so it was left out');
             return null;
         }
+        const became = (actionItems.get(`${l.source}|${l.sourceId}`) || []).filter((x) => x.item.target);
+        const hit = became.find((x) => x.item.target.system === 'automation')?.item;
+        if (hit) {
+            const conds = (hit.target.draft.conditions || []).map((c) => c.type);
+            if (s.type === 'automation.run' && conds.length) notes.push(`"${hit.target.draft.name}" also checks its own conditions (${uniq(conds).join(', ').replace(/_/g, ' ')}) when another automation runs it; Streamer.bot did not`);
+            return { ...step, _ref: refTo(hit) };
+        }
+        // It became a channel command or a timer of plain messages: there is nothing to run, so its one step is done here.
+        const plain = became.find((x) => x.steps.length === 1);
+        if (plain && s.type === 'automation.run') {
+            notes.push(`The action it ran${named} became a ${plain.item.target.system === 'bot_timer' ? 'timer' : 'channel command'} here, so what that says is sent by this step`);
+            return { ...plain.steps[0] };
+        }
+        const [sys, t] = [plain?.item.target.system, plain?.item.target];
+        if (sys === 'channel_command') return { type: 'command.state', command: t.names[0], platform: 'all', state: s.state };
+        if (sys === 'bot_timer') return { type: 'timer.state', timer: t.timer.name, state: s.state };
+        notes.push(`${s.type === 'automation.state' ? 'A step that turned an action on or off' : 'A "Run action" step'}${named} was left out, because that action was not brought over`);
+        return null;
+    }
+
+    // Link "send !cmd to chat" steps to what the command became.
+    const linkSteps = (actions, notes) => mapSteps(actions, (s) => {
+        if (s._link) return linkOne(s, notes);
         if ((s.type !== 'chat.send' && s.type !== 'stream.say') || !s._commandText) return s;
         const hit = commandByTrigger.get(s._commandText.toLowerCase());
         if (!hit) return s;
@@ -475,7 +556,7 @@ export function buildPlan(bundles, ctx = {}) {
             return { type: 'chat.send', platform: s.platform || 'twitch', text: hit.cmd.actions[0].text };
         }
         return s;
-    }).filter(Boolean);
+    });
     for (const it of items) {
         if (it.target?.system !== 'automation') continue;
         if (it.target.trusted) continue; // built here like the Music page builds it (musicCommandDraft)
@@ -490,28 +571,27 @@ export function buildPlan(bundles, ctx = {}) {
             }
         }
         if (notes.length) { it.why = uniq([...it.why, ...notes]); if (it.status === 'as_is') it.status = 'changed'; }
+        // The automations a step points at do not exist yet, and the check drops unknown fields: each _ref goes in as its number in
+        // this list and comes back out of the checked steps.
         const refs = [];
-        const collect = (acts) => acts.forEach((s) => { if (s._ref) refs.push(s._ref); if (s.type === 'random') s.branches.forEach((br) => collect(br.actions)); });
-        collect(it.target.draft.actions);
+        const numbered = mapSteps(it.target.draft.actions, ({ _ref, ...s }) => (_ref ? { ...s, automationId: refs.push(_ref) } : s));
         it.target.refs = refs;
-        const forCheck = JSON.parse(JSON.stringify(it.target.draft, (k, v) => (k === '_ref' ? undefined : v)));
-        const placeholder = (acts) => acts.forEach((s) => { if (s.type === 'automation.run' && !s.automationId) s.automationId = 1; if (s.type === 'random') s.branches.forEach((br) => placeholder(br.actions)); });
-        placeholder(forCheck.actions);
-        const check = checkAutomation(forCheck);
+        const check = checkAutomation({ ...it.target.draft, actions: numbered });
         if (!check.ok) {
             it.status = 'skipped';
             it.why = uniq([`It could not be converted: ${check.errors.slice(0, 3).join(' ')}`, ...it.why]);
             it.target = null;
             continue;
         }
-        it.target.draft = { ...check.value, actions: restoreRefs(check.value.actions, it.target.draft.actions), name: it.target.draft.name, enabled: false };
+        const actions = mapSteps(check.value.actions, (s) => (refs.length && 'automationId' in s ? { ...s, automationId: null, _ref: refs[s.automationId - 1] } : s));
+        it.target.draft = { ...check.value, actions, name: it.target.draft.name, enabled: false };
     }
 
     // ── counters ──
     for (const b of bundles) {
         for (const c of b.counters || []) {
             const gaps = gapKeys(c.gaps);
-            const why = gaps.map((g) => `Left out: ${gapInfo(g).label}`);
+            const why = leftOut(c.gaps);
             if (c.min != null || c.max != null) why.push('Its minimum and maximum are not kept');
             items.push({ category: 'counters', source: b.source, kind: 'counter', sourceId: c.sourceId, name: c.name, status: why.length ? 'changed' : 'as_is',
                 why: [`Use it as {sdb:get:${c.key}}`, ...why], gaps, target: { system: 'variable', key: c.key, value: String(c.value) } });
@@ -528,7 +608,7 @@ export function buildPlan(bundles, ctx = {}) {
             let item;
             if (r.kind === 'auto') item = { ...base, status: 'skipped', why: ['A Twitch built-in reward: nothing to import'], gaps: [], target: null };
             else if (r.kind === 'power_up') item = { ...base, status: 'changed', why: ['Saved with the import. Power-ups cannot be recreated by an app; automations for it match power-ups by its Bits cost'], gaps: [], target: { system: 'reward_definition', definition: r } };
-            else item = { ...base, status: 'changed', why: [`Saved with the import. It was made by ${r.createdBy}, so only that app can change it on Twitch; you can recreate it under CertiFried from this page`], gaps: ['rewards.manage'], target: { system: 'reward_definition', definition: r } };
+            else item = { ...base, status: 'changed', why: [`Saved with the import. It was made by ${r.createdBy}, so only that app can change it on Twitch; you can recreate it under CertiFried from this page`], gaps: [], target: { system: 'reward_definition', definition: r } };
             seenRewards.set(dupKey, item);
             items.push(item);
         }
@@ -547,14 +627,14 @@ export function buildPlan(bundles, ctx = {}) {
                 why.push(`${words.list.length} banned word${words.list.length === 1 ? '' : 's'}${m.bannedWordsOn ? ' (on in ' + (SOURCE_LABEL[b.source] || b.source) + ')' : ''}: saved as a pending list, not applied. Kick automod turns its word rule on as soon as it has words, so nothing is added until you press "Apply to Kick automod" on this page; Twitch blocked terms are not changed`);
             }
             if (words.dropped) why.push(`${words.dropped} banned word${words.dropped === 1 ? '' : 's'} with a comma left out: Kick automod's list is separated by commas`);
-            if (m.bannedRegex) { why.push(`${m.bannedRegex} banned patterns: not supported`); gaps.push('moderation.patterns'); }
-            if (m.urlModeration || m.urlAllowlist) { why.push('Link moderation with an allow-list: Kick automod can block all links, without an allow-list'); gaps.push('moderation.urls'); }
-            if (m.emoteLimit != null) { why.push(`Emote limit (${m.emoteLimit}): not supported`); gaps.push('moderation.emotes'); }
+            if (m.bannedRegex) { why.push(`${m.bannedRegex} banned pattern${m.bannedRegex === 1 ? '' : 's'} left out. ${gapInfo('moderation.patterns').todo}`); gaps.push('moderation.patterns'); }
+            if (m.urlModeration || m.urlAllowlist) { why.push(`The list of websites that may be linked was left out. ${gapInfo('moderation.urls').todo}`); gaps.push('moderation.urls'); }
+            if (m.emoteLimit != null) { why.push(`The emote limit (${m.emoteLimit}) was not set. ${gapInfo('moderation.emotes').todo}`); gaps.push('moderation.emotes'); }
             items.push({ category: 'moderation', source: b.source, kind: 'moderation', sourceId: 'moderation', name: 'Chat moderation', status: words.list.length ? 'changed' : 'skipped', why, gaps: uniq(gaps),
                 target: words.list.length ? { system: 'pending_words', words: words.list, wasOn: !!m.bannedWordsOn } : null, data: { bannedWords: m.bannedWords } });
         }
         for (const h of b.hotkeys || []) {
-            items.push({ category: 'hotkeys', source: b.source, kind: 'hotkey', sourceId: h.sourceId, name: h.name || h.keys, status: 'skipped', why: [gapInfo('trigger.hotkey').why], gaps: ['trigger.hotkey'], target: null });
+            items.push({ category: 'hotkeys', source: b.source, kind: 'hotkey', sourceId: h.sourceId, name: h.name || h.keys, status: 'skipped', why: [gapInfo('trigger.hotkey').todo], gaps: ['trigger.hotkey'], target: null });
         }
         // Wave H (gap #24): Nightbot regulars → the viewer group "regulars" (wave 4 groups; no special powers, automations use it).
         if (b.regulars?.length) {
@@ -627,9 +707,8 @@ export function buildPlan(bundles, ctx = {}) {
             bump(key, b.source, `${x.name} (${v})`);
         }
     }
-    for (const it of items) for (const g of it.gaps || []) {
-        if (['command.roles', 'rewards.manage', 'quotes', 'moderation.words', 'moderation.urls', 'moderation.emotes', 'trigger.hotkey'].includes(g)) bump(g, it.source, it.name);
-    }
+    // The parsers do not tag these: moderation settings and hotkeys.
+    for (const it of items) for (const g of it.gaps || []) if (it.kind === 'moderation' || it.kind === 'hotkey') bump(g, it.source, it.name);
 
     const counts = {};
     for (const it of items) {
@@ -644,22 +723,13 @@ function automationReason(reason) {
         case 'pattern trigger': return 'It is a stream bot automation because it is triggered by a pattern';
         case 'not one reply': return 'It is a stream bot automation because it does more than send one reply';
         case 'roles': return 'It is a stream bot automation because only VIPs or subscribers may use it';
+        case 'regulars': return 'It is a stream bot automation because only regulars may use it';
         case 'prefix': return 'It is a stream bot automation because it does not start with !';
         case 'name': return 'It is a stream bot automation because its name has characters channel commands do not allow';
         case 'variables': return 'It is a stream bot automation because it uses variables channel commands do not have';
         case 'length': return 'It is a stream bot automation because its reply is longer than 500 characters';
         default: return '';
     }
-}
-
-/** checkAutomation() drops unknown fields; put the _ref markers of automation.run steps back by position. */
-function restoreRefs(validated, original) {
-    return validated.map((s, i) => {
-        const o = original[i] || {};
-        if (s.type === 'automation.run' && o._ref) return { type: 'automation.run', automationId: null, _ref: o._ref };
-        if (s.type === 'random') return { ...s, branches: s.branches.map((br, j) => ({ ...br, actions: restoreRefs(br.actions, o.branches?.[j]?.actions || []) })) };
-        return s;
-    });
 }
 
 export { strip as stripPrivate };

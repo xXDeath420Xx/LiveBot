@@ -308,7 +308,7 @@ router.get('/api/schedule/:eventSlug/export', async (req, res) => {
         const { eventSlug } = req.params;
 
         const [[event]] = await pool.execute(
-            `SELECT * FROM schedule_events WHERE slug = ?`,
+            `SELECT id, name, slug, description, twitch_channel FROM schedule_events WHERE slug = ? AND is_active = 1`,
             [eventSlug]
         );
 
@@ -321,12 +321,13 @@ router.get('/api/schedule/:eventSlug/export', async (req, res) => {
             [event.id]
         );
 
-        const fullSchedules = await Promise.all(schedules.map(async (schedule) => {
+        // What the page shows. The notes on a run are for the hosts, and the secrets of a schedule for whoever set them.
+        const fullSchedules = await Promise.all(schedules.map(async ({ secret, hidden_secret, ...schedule }) => {
             const [items] = await pool.execute(
                 `SELECT * FROM schedule_items WHERE schedule_id = ? ORDER BY position`,
                 [schedule.id]
             );
-            return { ...schedule, items };
+            return { ...schedule, items: items.map(({ notes, custom_data, ...item }) => item) };
         }));
 
         res.json({

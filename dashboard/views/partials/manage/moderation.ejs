@@ -4,13 +4,15 @@
   automated ban log (core/ban-log.js, GET /api/guilds/:id/insight/ban-log, one-click Unban),
   /ban requests (GET/PUT /api/guilds/:id/moderation/ban-requests, core/ban-requests.js; shown only where
   /ban is available, `banAvailable`, core/guild-scoped-access.js) and
-  escalation rules (POST add-/remove-escalation-rule). Built on the settings-row kit
+  escalation rules (POST add-/remove-escalation-rule, escalation-spam), and erasing former members (_erase-members.ejs). Built on the settings-row kit
   (dashboard/public/css/cf-settings.css, partials/kit/); field names and ids are the ones the
   routes and the settings search (core/settings-index.js) already use.
 %>
 <%
 const modTone = { warn: 'is-warn', timeout: 'is-warn', mute: 'is-warn', kick: 'is-info', ban: 'is-bad' };
-const modType = (t) => { const s = String(t || ''); return s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : 'Unknown'; };
+// The words of the mod log (CASE_TYPE_LABEL in core/infraction-cases.js).
+const modRecords = { adaptivespam: 'Spam', antispam: 'Spam filter', raiddetection: 'Raid detection', selfbotdetection: 'Self-bot detection', clearinfractions: 'Clear infractions' };
+const modType = (t) => { const s = String(t || ''); return modRecords[s.toLowerCase()] || (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : 'Unknown'); };
 // Pickers: text channels only for the log (voice channels are text-based in discord.js too), and role
 // colours for the chips. The mute role is one the bot gives, so roles above the bot are marked.
 const modTextChannels = (channels || []).filter(c => !(c && typeof c.isVoiceBased === 'function' && c.isVoiceBased()));
@@ -37,7 +39,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
         <div>
             <div class="page-section-title">
                 <i class="fas fa-shield-alt"></i>
-                <span>Moderation</span>
+                <h1><%= locals.pageTitle || 'Moderation' %></h1>
             </div>
             <div class="page-section-subtitle">Settings every moderation command shares, and the record those commands leave.</div>
         </div>
@@ -68,7 +70,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
                     <p class="cf-row-desc" id="f-moderation-muted_role_id-desc">Given to members when they are muted and taken away when the mute ends.</p>
                 </div>
                 <div class="cf-row-control">
-                    <select id="f-moderation-muted_role_id" class="form-select" name="muted_role_id" aria-describedby="f-moderation-muted_role_id-desc">
+                    <select data-gives="everybody" data-kept-out="mute" id="f-moderation-muted_role_id" class="form-select" name="muted_role_id" aria-describedby="f-moderation-muted_role_id-desc">
                         <option value="">No mute role</option>
                         <% (roles || []).forEach(r => { const sel = settings && String(settings.muted_role_id) === String(r.id); const above = typeof r.position === 'number' && r.position >= modBotTop; %><option value="<%= r.id %>" data-kind="role" data-color="<%= modRoleColor(r) %>"<%= sel ? ' selected' : '' %><%= above && !sel ? ' disabled' : '' %>><%= r.name %><%= above ? ' (above the bot)' : '' %></option>
                         <% }) %>
@@ -195,14 +197,14 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mod-safety-title">Protected roles and default lengths</h2>
-                <p class="cf-section-desc">Applies to the bot's moderation commands, including the buttons on filtered-word reports.</p>
+                <p class="cf-section-desc">Applies to the bot's moderation commands, the buttons on filtered-word reports and the Mass actions page.</p>
             </div>
         </header>
         <div class="cf-rows">
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-moderation-protected_role_ids">Protected roles</label>
-                    <p class="cf-row-desc" id="f-moderation-protected_role_ids-desc">Members with any of these roles cannot be warned, muted, kicked or banned with bot commands.</p>
+                    <p class="cf-row-desc" id="f-moderation-protected_role_ids-desc">Members with any of these roles cannot be warned, muted, kicked, banned or quarantined with bot commands, and Mass actions leaves them out.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="f-moderation-protected_role_ids" class="form-select" name="protected_role_ids" multiple size="5" aria-describedby="f-moderation-protected_role_ids-desc">
@@ -374,6 +376,8 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
     })();
     </script>
 
+    <%- include('_short-reasons') %>
+
     <%# /ban requests (ban_request_config; core/ban-requests.js, H-657). Loaded and saved by the script below.
         /ban is per-server (guildScoped), so the section only shows where it is registered (H-712). %>
     <% if (typeof banAvailable !== 'undefined' && banAvailable === false) { %>
@@ -401,7 +405,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="cfk-mod-banreq-approvers">Approver roles</label>
-                    <p class="cf-row-desc" id="cfk-mod-banreq-approvers-desc">Members with these roles ban outright with <code>/ban</code> and can approve or decline requests, even without Ban Members.</p>
+                    <p class="cf-row-desc" id="cfk-mod-banreq-approvers-desc">Members with these roles ban outright with <code>/ban</code> and can approve or decline requests, even without Ban Members. Adding a role here takes Ban Members.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="cfk-mod-banreq-approvers" class="form-select" multiple size="5" aria-describedby="cfk-mod-banreq-approvers-desc">
@@ -413,7 +417,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="cfk-mod-banreq-requesters">Requester roles</label>
-                    <p class="cf-row-desc" id="cfk-mod-banreq-requesters-desc">Members with these roles can use <code>/ban</code> to kick and ask for a ban, even without Kick Members. Discord shows <code>/ban</code> only to members with Kick Members unless you change it under Server Settings, Integrations.</p>
+                    <p class="cf-row-desc" id="cfk-mod-banreq-requesters-desc">Members with these roles can use <code>/ban</code> to kick and ask for a ban, even without Kick Members. Adding a role here takes Kick Members. Discord shows <code>/ban</code> only to members with Kick Members unless you change it under Server Settings, Integrations.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="cfk-mod-banreq-requesters" class="form-select" multiple size="5" aria-describedby="cfk-mod-banreq-requesters-desc">
@@ -481,7 +485,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mod-infractions-title">Recent infractions</h2>
-                <p class="cf-section-desc">The latest warnings, timeouts, kicks and bans, by moderators and by the bot.</p>
+                <p class="cf-section-desc">The latest warnings, timeouts, kicks and bans, by moderators and by the bot. Select a case number to open the member: there you can change or remove a case and act on them. Anybody else is under <a href="/manage/<%= guild.id %>?page=role-manager&amp;tab=members">Roles, Members</a>.</p>
             </div>
             <% if (infractions && infractions.length) { %><div class="cf-section-actions"><span class="cf-pill"><%= infractions.length %> shown</span></div><% } %>
         </header>
@@ -495,7 +499,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
                     <tbody>
                         <% infractions.forEach(infraction => { const t = String(infraction.type || '').toLowerCase(); %>
                         <tr>
-                            <td data-label="Case"><span class="mod-date"><%= infraction.case_number ? infraction.case_number : '' %></span></td>
+                            <td data-label="Case"><a class="mod-date" href="/manage/<%= guild.id %>?page=role-manager&amp;member=<%= infraction.user_id %>" aria-label="Open the member of case <%= infraction.case_number || infraction.id %>"><%= infraction.case_number || `#${infraction.id}` %></a></td>
                             <td data-label="Member">
                                 <div class="mod-user-info">
                                     <%- include('_user-cell', { cfUser: infraction.user || null, cfUserId: infraction.user_id, cfUserName: infraction.user_tag || null }) %>
@@ -508,7 +512,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
                             </td>
                             <td data-label="Action"><span class="cf-pill <%= modTone[t] || '' %>"><%= modType(t) %></span></td>
                             <td data-label="Reason"><div class="mod-reason" title="<%= infraction.reason || 'No reason given' %>"><%= infraction.reason || 'No reason given' %></div></td>
-                            <td data-label="Date"><span class="mod-date"><%= new Date(infraction.created_at).toLocaleDateString() %></span></td>
+                            <td data-label="Date"><span class="mod-date"><%- cfTime(infraction.created_at, { day: true }) %></span></td>
                         </tr>
                         <% }) %>
                     </tbody>
@@ -586,11 +590,11 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
                 }
                 const action = el('td', { className: 'cf-cell-end' });
                 if (r.unbanned) {
-                    action.append(el('span', { className: 'mod-unbanned', textContent: 'Unbanned ' + new Date(r.unbannedAt).toLocaleDateString() }));
+                    action.append(el('span', { className: 'mod-unbanned', textContent: 'Unbanned ' + CFTime.text(r.unbannedAt, 'day') }));
                 } else {
                     const btn = el('button', { type: 'button', className: 'btn btn-sm btn-secondary', textContent: 'Unban' });
                     btn.addEventListener('click', async () => {
-                        if (!confirm('Unban ' + (window.CFUser && r.user ? CFUser.label(r.user) : (r.username || r.userId)) + '? They can rejoin straight away, and the rejoin limit counts from now.')) return;
+                        if (!await CFDialog.ask('Unban ' + (window.CFUser && r.user ? CFUser.label(r.user) : (r.username || r.userId)) + '?', 'Unban them', 'They can rejoin straight away, and the rejoin limit counts from now.')) return;
                         btn.disabled = true; btn.textContent = 'Unbanning...';
                         try {
                             const res = await fetch(base + '/ban-log/' + encodeURIComponent(r.userId) + '/unban', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } });
@@ -600,7 +604,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
                             render();
                         } catch (e) {
                             btn.disabled = false; btn.textContent = 'Unban';
-                            alert(e.message);
+                            CFDialog.say(e.message, 'error');
                         }
                     });
                     action.append(btn);
@@ -609,7 +613,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
                     el('td', { label: 'Member' }, who),
                     el('td', { label: 'Protection' }, prot),
                     el('td', { label: 'Reason' }, ev),
-                    el('td', { label: 'When' }, el('span', { className: 'mod-date', textContent: new Date(r.at).toLocaleString() })),
+                    el('td', { label: 'When' }, el('span', { className: 'mod-date', textContent: CFTime.text(r.at) })),
                     action);
             }));
         }
@@ -642,7 +646,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mod-escalation-title">Escalation rules</h2>
-                <p class="cf-section-desc">Stricter action, applied automatically, for members who keep breaking the rules. Warnings, timeouts, kicks and bans count, from moderators and from the automatic protections; actions taken by these rules and anything before a member's infractions were cleared do not. When several rules match, the one with the highest count acts.</p>
+                <p class="cf-section-desc">Stricter action, applied automatically, for members who keep breaking the rules. Warnings, timeouts, kicks and bans count, from moderators and from AutoMod rules. What spam protection records counts only if you switch it on below. What raid and self-bot protection record does not count, nor do the actions these rules take, nor anything from before a member's infractions were cleared. When several rules match, the one with the highest count acts.</p>
             </div>
             <div class="cf-section-actions"><span class="cf-pill<%= escalationRules && escalationRules.length ? ' is-ok' : '' %>"><%= (escalationRules && escalationRules.length) || 0 %> <%= escalationRules && escalationRules.length === 1 ? 'rule' : 'rules' %></span></div>
         </header>
@@ -667,6 +671,20 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
             <% } else { %>
             <%- include('../kit/_state', { kind: 'empty', title: 'No escalation rules', text: 'Add one below, for example a timeout after three infractions in a day.', id: null, boxed: false, compact: false }) %>
             <% } %>
+            <form action="/manage/<%= guild.id %>/escalation-spam" method="POST">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-moderation-escalation_counts_spam">Spam protection counts too</label>
+                        <p class="cf-row-desc" id="f-moderation-escalation_counts_spam-desc">Off: records by adaptive spam, by the spam limits and by a Message spam rule with longer and longer timeouts do not count here. On: they count like a warning, so somebody who keeps spamming meets these rules too. Records less than ten minutes apart are one, because one burst of spam often makes several.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input class="cf-switch" type="checkbox" role="switch" id="f-moderation-escalation_counts_spam" name="escalation_counts_spam" aria-describedby="f-moderation-escalation_counts_spam-desc" <%= settings && Number(settings.escalation_counts_spam || 0) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-section-foot">
+                    <button type="submit" class="btn btn-primary">Save</button>
+                </div>
+            </form>
             <form action="/manage/<%= guild.id %>/add-escalation-rule" method="POST">
                 <div class="cf-rows-head" id="mod-add-rule-head">Add a rule</div>
                 <div class="cf-row cf-row--stack">
@@ -700,4 +718,6 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
             </form>
         </div>
     </section>
+
+    <%- include('_erase-members') %>
 </div>

@@ -14,6 +14,7 @@ import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { getPreset, searchPresets, GAME_NEWS_PRESETS } from '../../../core/game-news-presets.js';
 import { PROVIDERS } from '../../../core/game-patch-watcher-manager.js';
+import { refusePingBy } from '../../../core/staff-rights.js';
 
 const CUSTOM_PROVIDERS = new Set(['rss', 'steam-news', 'twitter-rss']);
 
@@ -59,6 +60,8 @@ async function addWatcher(interaction) {
     const interval = interaction.options.getInteger('interval') ?? 15;
     const include = parseCsv(interaction.options.getString('only-if'));
     const exclude = parseCsv(interaction.options.getString('never-if'));
+    const no = role && await refusePingBy(interaction, role);
+    if (no) return interaction.editReply(no);
 
     // Verify the bot can actually post before recording a watcher that would fail silently.
     const me = interaction.guild.members.me;

@@ -161,6 +161,7 @@ function formatBytes(bytes) {
  * Format duration in milliseconds to human readable
  */
 function formatDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return String(ms);   // some log lines carry a duration that is text or empty ("30m", null)
   if (ms < 1000) return `${ms.toFixed(2)}ms`;
   if (ms < 60000) return `${(ms / 1000).toFixed(2)}s`;
   return `${(ms / 60000).toFixed(2)}m`;
@@ -169,9 +170,17 @@ function formatDuration(ms) {
 // ==================== CUSTOM FORMATS ====================
 
 /**
+ * A log line must never break the thing it reports on. winston throws whatever a format throws to the caller of logger.info(): a poll with an empty
+ * duration could not be made on the dashboard for months, because writing its log line failed. What cannot be formatted is written plainly instead.
+ */
+const lineFormat = (format) => winston.format.printf((info) => {
+  try { return format(info); } catch (err) { return `[${info.timestamp}] [${String(info.level).toUpperCase()}] ${info.message} | details left out: ${err.message}`; }
+});
+
+/**
  * Pretty print format for development
  */
-const prettyPrintFormat = winston.format.printf((info) => {
+const prettyPrintFormat = lineFormat((info) => {
   const { timestamp, level, message, stack, correlationId, requestId, duration, method, url, statusCode, userId, ...meta } = info;
 
   let output = '';
@@ -249,14 +258,14 @@ const prettyPrintFormat = winston.format.printf((info) => {
 /**
  * JSON format for structured logging
  */
-const jsonFormat = winston.format.printf((info) => {
+const jsonFormat = lineFormat((info) => {
   return safeStringify(info, null);
 });
 
 /**
  * File format (plain text, no colors)
  */
-const fileFormat = winston.format.printf((info) => {
+const fileFormat = lineFormat((info) => {
   const { timestamp, level, message, stack, correlationId, requestId, duration, method, url, statusCode, userId, ...meta } = info;
 
   let output = `[${timestamp}] [${level.toUpperCase()}]`;

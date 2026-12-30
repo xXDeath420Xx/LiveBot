@@ -102,7 +102,7 @@ export const SOCIAL_PLATFORMS = Object.freeze([
 // advertising, it stops people posting GIFs and screenshots at each other.
 export const MEDIA_HOSTS = Object.freeze([
   'cdn.discordapp.com', 'media.discordapp.net', 'discordapp.com', 'discord.com',
-  'tenor.com', 'giphy.com', 'gph.is', 'imgur.com', 'i.imgur.com',
+  'tenor.com', 'giphy.com', 'gph.is', 'klipy.com', 'imgur.com', 'i.imgur.com',   // klipy.com: Discord's own GIF picker
   'spotify.com', 'open.spotify.com', 'music.apple.com', 'soundcloud.com', 'bandcamp.com',
 ]);
 

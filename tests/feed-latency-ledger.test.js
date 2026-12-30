@@ -10,7 +10,7 @@ import {
 } from '../core/feeds/latency-ledger.js';
 
 test('decodes tweet, Discord and AT Protocol ids to times', () => {
-    // 2123588637648662648 is a real tweet id (member48, 2026-11-19)
+    // 2123588637648662648 is a real tweet id (hazelwren, 2026-11-19)
     const t = twitterIdToMs('2123588637648662648');
     assert.ok(t > Date.parse('2026-11-01') && t < Date.parse('2026-11-22'), new Date(t).toISOString());
     assert.equal(twitterIdToMs('12'), null);

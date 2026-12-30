@@ -9,6 +9,7 @@ import { buildShortcutJson, shortcutNamesByGuild } from '../core/guild-shortcuts
 import { buildDeployJson } from '../core/command-mounts.js';
 import { jellyfinGuildCommandData } from '../cf-jellyfin/cf-jellyfin-commands.js';
 import { seedGuild as seedInviteCache, isSeeded as isInviteCacheSeeded } from '../core/invite-cache.js';
+import { privateValue } from '../core/private-values.js';
 
 export default {
   name: Events.GuildCreate,
@@ -117,8 +118,8 @@ export default {
       }
     }
 
-    // Auto-post orientation message (skip YYZ Studio)
-    if (guild.id !== '100000000026385524') {
+    // Auto-post orientation message (not where the owner asked for none)
+    if (!privateValue('noOrientationServers', []).includes(guild.id)) {
       try {
         const channel = findSuitableChannel(guild);
         if (channel) {

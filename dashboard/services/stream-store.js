@@ -73,6 +73,12 @@ export async function getOrCreateDiscordKey(db, discordId) {
   return openKeyRow(created[0]);
 }
 
+/** The Discord user a stream key belongs to, or null (a guest's key, an unknown one). */
+export async function discordOwnerOfKey(db, plainKey) {
+  const rows = await db.query('SELECT owner_id FROM stream_keys WHERE stream_key_hash = ? AND owner_type = "discord" AND enabled = 1 LIMIT 1', [lookupHash(plainKey)]);
+  return rows[0] ? String(rows[0].owner_id) : null;
+}
+
 export async function createGuestKey(db, ttlHours = 6) {
   const key = generateStreamKey();
   const guestId = 'guest_' + crypto.randomBytes(6).toString('hex');

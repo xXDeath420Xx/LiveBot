@@ -117,7 +117,8 @@ function mockGuild(members, { roles = [] } = {}) {
     me.roles.highest = { position: 50 };
     return {
         id: 'G1', ownerId: OWNER, memberCount: members.length,
-        members: { cache, me, fetch: async () => cache, fetchMe: async () => me },
+        // The person who asks is an administrator; who may ask at all is in tests/activity-audit-rights.test.js.
+        members: { cache, me, fetch: async (id) => (id === ACTOR ? mockMember(ACTOR, { permissions: [PermissionFlagsBits.Administrator] }) : cache), fetchMe: async () => me },
         roles: { cache: new Map(roles.map(r => [r.id, r])) },
     };
 }

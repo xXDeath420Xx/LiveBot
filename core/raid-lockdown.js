@@ -39,6 +39,9 @@ import logger from '../utils/logger.js';
 import configCache from '../utils/configCache.js';
 import { protectionHold } from './protection-exempt.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
+import { postModNote } from './mod-log-notes.js';
+import { shutOut } from './quarantine.js';
+import { keptOutProblem } from './reward-roles.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { lockChannel, unlockChannel } from './lockdown-manager.js';
 import { formatDuration } from './protection-exempt-logic.js';
@@ -118,10 +121,25 @@ export async function raidProtectionState(guildId) {
 
 // ── active lockdown state ────────────────────────────────────────────────────
 
-// guildId -> { row|null, at }. Everything (bots + dashboard) is one process, so writes here keep it exact;
-// the TTL only covers a row changed by hand in the database.
+// guildId -> { row|null, at }, per process. The dashboard starts and ends lockdowns in its own process while the joins
+// arrive in a bot's, so every change is told to all of them (activeChanged); the TTL only covers a row changed by hand
+// in the database, or a lost message.
 const activeCache = new Map();
 const ACTIVE_TTL = 30_000;
+let activeEpoch = 0;   // grows with every change heard of: an answer asked for before it is not kept
+
+function forgetActiveInProcess(guildId) {
+    activeEpoch++;
+    activeCache.delete(guildId);
+}
+const ACTIVE_CHANGED = 'core/raid-lockdown.js#activeLockdown';
+registerInvalidator(ACTIVE_CHANGED, forgetActiveInProcess);
+/** A lockdown started, moved or ended here: this process knows `row` (null = none), every other one asks again. */
+function activeChanged(guildId, row = null) {
+    forgetActiveInProcess(guildId);
+    if (row) activeCache.set(guildId, { row, at: Date.now() });
+    publishInvalidate(ACTIVE_CHANGED, [guildId]);
+}
 // lockdown id -> Map(userId -> outcome): each joiner is acted on once, however many paths see them.
 const handledByLockdown = new Map();
 const dmsSent = new Map();
@@ -144,6 +162,7 @@ export async function getActive(guildId, { fresh = false } = {}) {
     if (!fresh && hit && Date.now() - hit.at < ACTIVE_TTL) {
         row = hit.row;
     } else {
+        const asked = activeEpoch;
         try {
             const [rows] = await pool.execute(
                 "SELECT * FROM raid_lockdowns WHERE guild_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1", [guildId]);
@@ -153,7 +172,7 @@ export async function getActive(guildId, { fresh = false } = {}) {
             logger.warn(`[RaidLockdown] active lookup failed for ${guildId}: ${err.message}`);
             return null;
         }
-        activeCache.set(guildId, { row, at: Date.now() });
+        if (asked === activeEpoch) activeCache.set(guildId, { row, at: Date.now() });
     }
     const state = lockdownState(row);
     if (state === 'expired') {
@@ -178,6 +197,14 @@ async function quarantineConfig(guildId) {
         const [[row]] = await pool.execute('SELECT is_enabled, quarantine_role_id FROM quarantine_config WHERE guild_id = ?', [guildId]);
         return row || null;
     } catch { return null; }
+}
+
+const toldAbout = new Set();   // `${guildId}:${roleId}` once in this process: a raid is many members and one wrong role
+async function sayRoleNotGiven(guild, role, problem) {
+    const key = `${guild.id}:${role.id}`;
+    if (toldAbout.has(key)) return;
+    toldAbout.add(key);
+    await postModNote(guild, { kind: 'warning', title: 'Quarantine role not given', description: `${problem.line} Members it was meant for get a timeout of 28 days instead.` }).catch(() => {});
 }
 
 /**
@@ -223,15 +250,18 @@ export async function actOnMember(member, action, { source, reason, timeoutUntil
                 const q = await quarantineConfig(guild.id);
                 const role = q?.is_enabled && q.quarantine_role_id ? guild.roles.cache.get(q.quarantine_role_id) : null;
                 if (!role) return { outcome: 'failed', problem: 'Quarantine is not set up (Quarantine page: quarantine role)' };
-                if ((cannot = whyCannot(guild, 'quarantine', { member, role }))) return manual('quarantine', cannot);
+                const instead = keptOutProblem(role, 'quarantine') ? 'timeout' : 'quarantine';   // a role with staff permissions is not given
+                if ((cannot = whyCannot(guild, instead, { member, role: instead === 'timeout' ? null : role }))) return manual(instead, cannot);
                 // Same record /admin mod quarantine keeps, so the normal release gives nothing back but works.
                 await pool.execute(
                     `INSERT INTO quarantined_users (guild_id, user_id, previous_roles, reason, quarantined_by)
                      VALUES (?, ?, '[]', ?, ?)
-                     ON DUPLICATE KEY UPDATE reason = VALUES(reason), quarantined_by = VALUES(quarantined_by)`,
+                     ON DUPLICATE KEY UPDATE reason = VALUES(reason), quarantined_by = VALUES(quarantined_by), quarantined_at = NOW()`,
                     [guild.id, member.id, why.slice(0, 255), guild.client.user?.id ?? null]);
-                await member.roles.add(role, why);
-                return { outcome: 'quarantined' };
+                const problem = await shutOut(member, role, why);
+                if (!problem) return { outcome: 'quarantined' };
+                await sayRoleNotGiven(guild, role, problem);
+                return { outcome: 'quarantined', note: problem.line };   // they are in quarantine all the same
             }
             default:
                 return { outcome: 'logged' };
@@ -344,7 +374,7 @@ export async function startLockdown(guild, opts = {}) {
             [guild.id, action, trigger, opts.triggerDetail?.slice(0, 255) ?? null, opts.reason?.slice(0, 255) ?? null,
                 opts.by?.id ?? null, now, ends, pauseInvites ? 1 : 0]);
         const [[row]] = await pool.execute('SELECT * FROM raid_lockdowns WHERE id = ?', [res.insertId]);
-        activeCache.set(guild.id, { row, at: Date.now() });
+        activeChanged(guild.id, row);
         logger.warn(`[RaidLockdown] STARTED #${row.id} in ${guild.id}: ${action} until ${ends.toISOString()} (${trigger}${opts.triggerDetail ? `: ${opts.triggerDetail}` : ''})`);
 
         // Invites: Discord's own pause, for the lockdown's length (renewed past 24h by the hourly sync).
@@ -407,11 +437,11 @@ export async function endLockdown(guild, { by = null, why = 'manual', id = null 
         ? await pool.execute("SELECT * FROM raid_lockdowns WHERE id = ? AND guild_id = ? AND status = 'active'", [id, guild.id])
         : await pool.execute("SELECT * FROM raid_lockdowns WHERE guild_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1", [guild.id]);
     const row = rows[0];
-    if (!row) { activeCache.delete(guild.id); return { ok: false, error: 'No lockdown is running.' }; }
+    if (!row) { activeChanged(guild.id); return { ok: false, error: 'No lockdown is running.' }; }
     const [res] = await pool.execute(
         "UPDATE raid_lockdowns SET status = 'ended', ended_at = ?, ended_by = ?, end_reason = ? WHERE id = ? AND status = 'active'",
         [new Date(), by?.id ?? null, why === 'expired' ? 'expired' : 'manual', row.id]);
-    activeCache.delete(guild.id);
+    activeChanged(guild.id);
     if (!res.affectedRows) return { ok: false, error: 'That lockdown has already ended.' };
     logger.warn(`[RaidLockdown] ENDED #${row.id} in ${guild.id} (${why})`);
 
@@ -448,7 +478,7 @@ export async function extendLockdown(guild, untilMs, by = null) {
     const ends = new Date(untilMs);
     await pool.execute("UPDATE raid_lockdowns SET ends_at = ? WHERE id = ? AND status = 'active'", [ends, row.id]);
     const updated = { ...row, ends_at: ends };
-    activeCache.set(guild.id, { row: updated, at: Date.now() });
+    activeChanged(guild.id, updated);
     if (row.pause_invites) await syncIncidents(guild, { why: 'lockdown extended' });
     void logFeatureEvent(() => (guild), 'moderation.raidLockdown', () => ({
         title: '⏱️ Lockdown Changed',
@@ -470,7 +500,11 @@ async function postAlert(guild, cfgRow, embed) {
 
 const unix = (d) => Math.floor(new Date(d).getTime() / 1000);
 
-async function announceStart(guild, cfgRow, row, { incidentNote, locked, lockProblems }) {
+/**
+ * @param {string|null} [test]  the line that marks a sample (core/test-alerts.js); it is in the card itself, because the server
+ *        log can post through a webhook. A sample waits for the server log and returns where it is there.
+ */
+export async function announceStart(guild, cfgRow, row, { incidentNote, locked, lockProblems }, test = null) {
     const fields = [
         ['Action on every join', ACTION_LABEL[row.action] || row.action],
         ['Ends', `<t:${unix(row.ends_at)}:F> (<t:${unix(row.ends_at)}:R>)`],
@@ -482,17 +516,18 @@ async function announceStart(guild, cfgRow, row, { incidentNote, locked, lockPro
         ['Channel problems', lockProblems.length ? lockProblems.join('\n').slice(0, 1000) : null, false],
     ];
     const embed = new EmbedBuilder().setColor(0xC0392B).setTitle(`🚨 Server Lockdown Started (#${row.id})`)
-        .setDescription(`Every new member is being ${START_VERB[row.action] || row.action} until it ends. `
+        .setDescription(`${test ? `${test}\n\n` : ''}Every new member is being ${START_VERB[row.action] || row.action} until it ends. `
             + 'Allowlisted users, bot managers and bots are exempt.')
         .addFields(fields.filter(([, v]) => v).map(([name, value, inline = true]) => ({ name, value: String(value).slice(0, 1024), inline })))
         .setTimestamp();
     const alertId = await postAlert(guild, cfgRow, embed);
-    void logFeatureEvent(() => (guild), 'moderation.raidLockdown', () => ({
+    const logged = logFeatureEvent(() => (guild), 'moderation.raidLockdown', () => ({
         title: `🚨 Server Lockdown Started (#${row.id})`,
         description: embed.data.description,
         fields,
         avoidChannelIds: [alertId],
     }));
+    return test ? logged : undefined;
 }
 
 async function announceEnd(guild, cfgRow, row, { by, why, incidentNote, unlocked }) {
@@ -632,7 +667,7 @@ export async function syncIncidents(guild, { why = 'sync', lift = {} } = {}) {
         if (plan.humanCleared.invites && s.keepInvitesDisabled) switchesOff.keep_invites_disabled = 0;
         if (plan.humanCleared.invites && lock?.pause_invites) {
             await pool.execute('UPDATE raid_lockdowns SET pause_invites = 0 WHERE id = ?', [lock.id]).catch(() => {});
-            activeCache.delete(guild.id);
+            activeChanged(guild.id);
         }
         if (plan.humanCleared.dms || plan.humanCleared.invites) {
             void logFeatureEvent(() => (guild), 'moderation.incidentActions', () => ({

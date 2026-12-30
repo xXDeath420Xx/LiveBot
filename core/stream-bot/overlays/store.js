@@ -5,11 +5,12 @@
  *     list(profileId) / get(profileId, id) / count(profileId)
  *     create(profileId, { type, name, config }) → { overlay, key }     the key is returned once here and kept encrypted
  *     update(profileId, id, { name, config })   setState(profileId, id, state)   remove(profileId, id)
+ *     copy(profileId, id) → { overlay, key } | null   the same settings and progress under another name, with its own key
  *     keyOf(profileId, id) → key | null          decrypted for the Overlays tab and CertiFried Studio (overlays.list)
  *     rotateKey(profileId, id) → key             the old key stops at once (its hash is gone)
  *     byKeyHash(hash) → overlay (with profileId) | null   only for an enabled profile
  *     touch(id)                                  last_seen_at, when a page connects
- *     widgets: lastStreamStart / eventsSince / latestEvent / biggestEvent / moderatorsSince   the event log, read only
+ *     widgets: streamMarks / lastStreamStart / eventsSince / countSince / latestEvent / biggestEvent / moderatorsSince   the event log, read only
  *     media: listMedia(profileId) / getMedia(profileId, fileId) / addMedia(profileId, row) / removeMedia(profileId, fileId)
  *     exportProfile(profileId) / deleteProfile(profileId)   /privacy (no key columns in the export)
  *
@@ -19,6 +20,8 @@
 import crypto from 'node:crypto';
 import { newOverlayKey, keyHash, keyHint, isOverlayKeyShape } from './http.js';
 import { isOverlayType, withDefaults, LIMITS } from './config.js';
+import { copyName } from '../copy-name.js';
+import { streamsOf, STREAM_MARKS } from '../session.js';
 
 const parse = (v, d) => {
     if (v == null) return d;
@@ -66,6 +69,14 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
                 [profileId, type, cleanName(name) || 'Overlay', keyHash(key), enc(key), keyHint(key), JSON.stringify(withDefaults(type, config || {}))]);
             return { overlay: await store.get(profileId, r.insertId), key };
         },
+        async copy(profileId, id) {
+            const all = await store.list(profileId);
+            const o = all.find((x) => x.id === Number(id));
+            if (!o) return null;
+            const made = await store.create(profileId, { type: o.type, name: copyName(o.name, all.map((x) => x.name), LIMITS.name), config: o.config });
+            if (Object.keys(o.state).length) await store.setState(profileId, made.overlay.id, o.state);
+            return made;
+        },
         async update(profileId, id, { name, config } = {}) {
             const sets = [], params = [];
             if (name !== undefined) { sets.push('name = ?'); params.push(cleanName(name) || 'Overlay'); }
@@ -101,19 +112,26 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
         },
 
         // ── the event log, read for widgets (credits, labels, tip jar) ──
-        /** When this profile's stream last went live (any platform; test events skipped), or null. */
-        async lastStreamStart(profileId, notBefore = null) {
-            const r = (await q(`SELECT MAX(occurred_at) AS at FROM ${T('events')} WHERE profile_id = ? AND type = 'stream.online' AND is_test = 0${notBefore ? ' AND occurred_at >= ?' : ''}`,
-                notBefore ? [profileId, notBefore] : [profileId]))[0];
-            return r?.at ? new Date(r.at) : null;
+        /** The newest "went live" and "offline" events of every linked channel, for session.js streamsOf(). */
+        async streamMarks(profileId) {
+            return (await q(`SELECT type, platform, channel_id, occurred_at FROM ${T('events')} WHERE profile_id = ? AND is_test = 0 AND type IN (?) ORDER BY occurred_at DESC, id DESC LIMIT 200`,
+                [profileId, STREAM_MARKS])).reverse().map((r) => ({ type: r.type, platform: r.platform, channelId: r.channel_id, at: new Date(r.occurred_at) }));
         },
-        /** Events of these types since a time, oldest first: { type, platform, name, login, amount, currency, metadata, at }. */
+        /** When this stream began, or the last one (session.js streamsOf); null when there was none, or it ended before `notBefore`. */
+        async lastStreamStart(profileId, notBefore = null) {
+            const s = streamsOf(await store.streamMarks(profileId)).at(-1);
+            return s && (s.live || !notBefore || (s.end ?? s.start) >= new Date(notBefore).getTime()) ? new Date(s.start) : null;
+        },
+        async countSince(profileId, since, until, type) {
+            return Number((await q(`SELECT COUNT(*) AS n FROM ${T('events')} WHERE profile_id = ? AND type = ? AND is_test = 0 AND occurred_at >= ? AND occurred_at <= ?`, [profileId, type, since, until]))[0]?.n) || 0;
+        },
+        /** Events of these types since a time, oldest first: { type, platform, channelId, name, login, amount, currency, metadata, at }. */
         async eventsSince(profileId, since, types, limit = 2000) {
             if (!types.length) return [];
             const n = Math.min(5000, Math.max(1, Number(limit) || 2000));
-            const rows = await q(`SELECT type, platform, actor_name, actor_login, amount, currency, metadata, occurred_at FROM ${T('events')}
+            const rows = await q(`SELECT type, platform, channel_id, actor_name, actor_login, amount, currency, metadata, occurred_at FROM ${T('events')}
                 WHERE profile_id = ? AND occurred_at >= ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) ORDER BY occurred_at DESC, id DESC LIMIT ${n}`, [profileId, since, ...types]);
-            return rows.reverse().map((r) => ({ type: r.type, platform: r.platform, name: r.actor_name || null, login: r.actor_login || null,
+            return rows.reverse().map((r) => ({ type: r.type, platform: r.platform, channelId: r.channel_id ?? null, name: r.actor_name || null, login: r.actor_login || null,
                 amount: r.amount == null ? null : Number(r.amount), currency: r.currency || null, metadata: parse(r.metadata, {}) || {}, at: r.occurred_at }));
         },
         /** The newest event of one of these types (labels), or null. Backfilled rows with no viewer (counts only) are skipped. `where` filters on the row after reading. */
@@ -151,7 +169,7 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
             if (!types.length) return null;
             const r = (await q(`SELECT actor_name, currency, SUM(amount) AS total FROM ${T('events')}
                 WHERE profile_id = ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) AND actor_name IS NOT NULL AND amount > 0${since ? ' AND occurred_at >= ?' : ''}
-                GROUP BY actor_name, currency ORDER BY total DESC LIMIT 1`, [profileId, ...types, ...(since ? [since] : [])]))[0];
+                GROUP BY actor_name, currency, platform = 'youtube' ORDER BY total DESC LIMIT 1`, [profileId, ...types, ...(since ? [since] : [])]))[0];
             return r ? { name: String(r.actor_name).slice(0, 60), amount: Math.round(Number(r.total) * 100) / 100, currency: r.currency || null } : null;
         },
         /** The largest single event of a type (top cheer), since a time or ever. */

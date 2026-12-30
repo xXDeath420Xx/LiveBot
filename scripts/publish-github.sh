@@ -96,8 +96,10 @@ fi
 git --git-dir="$WORK/lister/.git" --work-tree="$SRC" -c core.excludesFile="$WORK/excludes.txt" \
     ls-files -z --others --exclude-standard > "$WORK/candidates.z"
 gd ls-files -z > "$WORK/tracked-before.z"
+# Scripts written for one server stay private: the bot's server list is refreshed every hour (refresh-guild-ids.sh).
+SERVER_IDS=(); [ -s "$SRC/data/guild-ids.json" ] && SERVER_IDS=(--server-ids "$SRC/data/guild-ids.json")
 node "$TOOLS/build-file-list.mjs" --src "$SRC" --tracked "$WORK/tracked-before.z" \
-    --out "$WORK/publish.z" --report "$WORK/file-list-report.json" < "$WORK/candidates.z" \
+    --out "$WORK/publish.z" --report "$WORK/file-list-report.json" "${SERVER_IDS[@]}" < "$WORK/candidates.z" \
     || die "building the file list failed"
 [ -s "$WORK/publish.z" ] || die "empty file list"
 

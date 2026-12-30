@@ -21,17 +21,30 @@ const presence = (await import('../events/presenceUpdate.js')).default;
 const { ActivityType } = await import('discord.js');
 
 // ── a tiny in-memory database ──
+// streamers.discord_user_id here is somebody who signed in to that account (core/streamer-links.js): it counts in every server.
 const db = { streamers: [], subs: [], blocklist: [], autoTrack: [], botMapping: new Set(), dupOnce: new Set(), seen: [] };
 let nextId = 1000;
 const flat = (q) => String(q).replace(/\s+/g, ' ').trim();
 const streamer = (id) => db.streamers.find(s => s.streamer_id === id);
 const subsWithStreamer = (guildId) => db.subs.filter(s => s.guild_id === guildId).map(s => ({ sub: s, st: streamer(s.streamer_id) || {} }));
 // tracking_origin defaults to 'unknown' in the real table, as here.
+const who = ({ sub, st }) => st.discord_user_id || sub.linked_user_id || null;
+const LINK = /COALESCE\(IF\((\w+)\.discord_link_source = 'signin', \1\.discord_user_id, NULL\), \w+\.linked_user_id, IF\(\1\.discord_link_source IS NULL, NULLIF\(\1\.discord_user_id, ''\), NULL\)\)/g;
 const handAdded = (sub) => (sub.tracking_origin ?? 'unknown') !== 'member' && !sub.team_subscription_id && !sub.departed_at;
 
 function answer(q, p = []) {
-    const s = flat(q);
+    const s = flat(q).replace(LINK, 'LINK');
     db.seen.push(s);
+    // core/streamer-links.js
+    if (/^SHOW COLUMNS FROM subscriptions LIKE 'linked_user_id'/.test(s)) return [[{ Field: 'linked_user_id' }]];
+    if (/FROM stream_platform_accounts/.test(s)) {
+        return [db.streamers.filter(r => r.discord_user_id && r.platform !== 'tiktok').map(r => ({ platform: r.platform, account_id: r.platform_user_id, login: r.username, user_id: r.discord_user_id }))];
+    }
+    if (/^SELECT LINK AS user_id/.test(s)) return [subsWithStreamer(p[0]).filter(({ sub }) => sub.streamer_id === p[1]).map(r => ({ user_id: who(r), source: r.st.discord_user_id ? 'signin' : r.sub.link_source }))];
+    if (/^UPDATE subscriptions SET linked_user_id = \?/.test(s)) {
+        for (const sub of db.subs) if (sub.guild_id === p[2] && sub.streamer_id === p[3]) Object.assign(sub, { linked_user_id: p[0], link_source: p[1] });
+        return [{ affectedRows: 1 }];
+    }
     if (/FROM guild_streamer_blocklist/.test(s)) return [db.blocklist];
     if (/SELECT bot_id FROM guild_bot_mapping/.test(s)) return [db.botMapping.has(p[0]) ? [{ bot_id: 'x' }] : []];
     if (/^SELECT \* FROM guild_streamer_auto_track WHERE guild_id = \?/.test(s)) return [db.autoTrack.filter(c => c.guild_id === p[0])];
@@ -42,22 +55,23 @@ function answer(q, p = []) {
     }
     if (/^INSERT INTO community_twitch_links/.test(s) || /^UPDATE streamers/.test(s)) return [{ affectedRows: 1 }];
     // utils/hand-added-subscription.js: set up by hand = not automatic ('member'), not a team's, not removed
-    if (/^SELECT sub\.subscription_id FROM subscriptions sub JOIN streamers s .* s\.discord_user_id = \? AND sub\.tracking_origin <> 'member'/.test(s)) {
-        return [subsWithStreamer(p[0]).filter(({ sub, st }) => st.discord_user_id === p[1] && handAdded(sub)).map(({ sub }) => sub)];
+    if (/^SELECT sub\.subscription_id FROM subscriptions sub JOIN streamers s .* LINK = \? AND sub\.tracking_origin <> 'member'/.test(s)) {
+        return [subsWithStreamer(p[0]).filter((r) => who(r) === p[1] && handAdded(r.sub)).map(({ sub }) => sub)];
     }
-    if (/^SELECT sub\.subscription_id FROM subscriptions sub JOIN streamers s .* s\.discord_user_id = \?/.test(s)) {
+    if (/^SELECT sub\.subscription_id FROM subscriptions sub JOIN streamers s .* LINK = \?/.test(s)) {
         const onlyTwitch = s.includes("s.platform = 'twitch' OR sub.team_subscription_id IS NOT NULL");
-        return [subsWithStreamer(p[0]).filter(({ sub, st }) => st.discord_user_id === p[1]
+        return [subsWithStreamer(p[0]).filter(({ sub, st }) => who({ sub, st }) === p[1]
             && (!onlyTwitch || st.platform === 'twitch' || sub.team_subscription_id)).map(({ sub }) => sub)];
     }
     if (/^SELECT sub\.subscription_id FROM subscriptions sub JOIN streamers s .* s\.platform = 'twitch' AND LOWER\(s\.username\) = \?/.test(s)) {
         return [subsWithStreamer(p[0]).filter(({ st }) => st.platform === 'twitch' && st.username.toLowerCase() === p[1]).map(({ sub }) => sub)];
     }
     // streamer-sync / self-promo-handler
-    if (/^SELECT DISTINCT platform, username, platform_user_id FROM streamers WHERE discord_user_id = \?/.test(s)) return [db.streamers.filter(r => r.discord_user_id === p[0])];
+    if (/^SELECT DISTINCT s\.platform, s\.username, s\.platform_user_id FROM subscriptions sub JOIN streamers s .* LINK = \?/.test(s)) return [subsWithStreamer(p[0]).filter(r => who(r) === p[1]).map(({ st }) => st)];
+    if (/^SELECT platform, username, platform_user_id FROM streamers WHERE platform_user_id IN \(\?\)/.test(s)) return [db.streamers.filter(r => p[0].includes(r.platform_user_id))];
     if (/FROM community_twitch_links/.test(s)) return [[]];
     if (/^SELECT DISTINCT st\.platform FROM subscriptions s JOIN streamers st/.test(s)) {
-        return [subsWithStreamer(p[0]).filter(({ st }) => st.discord_user_id === p[1]).map(({ st }) => ({ platform: st.platform }))];
+        return [subsWithStreamer(p[0]).filter(r => who(r) === p[1]).map(({ st }) => ({ platform: st.platform }))];
     }
     if (/^SELECT sub\.team_subscription_id FROM subscriptions/.test(s)) return [[]];
     if (/^SELECT COALESCE\(sub\.announcement_channel_id/.test(s)) {
@@ -68,7 +82,7 @@ function answer(q, p = []) {
     }
     if (/^INSERT INTO streamers/.test(s)) {
         const id = nextId++;
-        db.streamers.push({ streamer_id: id, platform: p[0], platform_user_id: p[1], username: p[2], discord_user_id: p[3] });
+        db.streamers.push({ streamer_id: id, platform: p[0], platform_user_id: p[1], username: p[2] });
         return [{ insertId: id }];
     }
     if (/^SELECT subscription_id, team_subscription_id FROM subscriptions WHERE guild_id = \? AND streamer_id = \?/.test(s)
@@ -85,11 +99,11 @@ function answer(q, p = []) {
         return [{ insertId: nextId }];
     }
     // Kick sweep
-    if (/^SELECT streamer_id, username, discord_user_id FROM streamers WHERE platform = 'kick'/.test(s)) return [db.streamers.filter(r => r.platform === 'kick' && r.discord_user_id)];
-    if (/^SELECT DISTINCT s\.discord_user_id FROM subscriptions sub JOIN streamers s/.test(s)) {
+    if (/^SELECT streamer_id, username, platform_user_id FROM streamers WHERE platform = 'kick' AND platform_user_id IN \(\?\)/.test(s)) return [db.streamers.filter(r => r.platform === 'kick' && p[0].includes(r.platform_user_id))];
+    if (/^SELECT DISTINCT LINK AS discord_user_id FROM subscriptions sub JOIN streamers s/.test(s)) {
         const alsoHandAdded = s.includes("sub.tracking_origin <> 'member' AND sub.departed_at IS NULL");
-        return [subsWithStreamer(p[0]).filter(({ sub, st }) => st.discord_user_id && (st.platform === 'kick' || sub.team_subscription_id
-            || (alsoHandAdded && (sub.tracking_origin ?? 'unknown') !== 'member' && !sub.departed_at))).map(({ st }) => ({ discord_user_id: st.discord_user_id }))];
+        return [subsWithStreamer(p[0]).filter(({ sub, st }) => who({ sub, st }) && (st.platform === 'kick' || sub.team_subscription_id
+            || (alsoHandAdded && (sub.tracking_origin ?? 'unknown') !== 'member' && !sub.departed_at))).map(r => ({ discord_user_id: who(r) }))];
     }
     if (/^SELECT DISTINCT streamer_id FROM subscriptions WHERE guild_id = \?/.test(s)) return [db.subs.filter(r => r.guild_id === p[0]).map(r => ({ streamer_id: r.streamer_id }))];
     if (/^SELECT platform, platform_user_id, username FROM streamers WHERE streamer_id = \?/.test(s)) return [db.streamers.filter(r => r.streamer_id === Number(p[0]))];
@@ -298,6 +312,6 @@ test('Kick sweep: the main bot leaves a custom-bot server alone', async () => {
     const before = db.seen.length;
     const created = await sweepLinkedKick(clientFor([guild], { isDefaultBot: true }), G_CUSTOM, [{ guild_id: G_CUSTOM, role_id: null, announcement_channel_id: CH, track_kick: 1 }]);
     assert.equal(created, 0);
-    assert.ok(!db.seen.slice(before).some(s => /platform = 'kick' AND discord_user_id/.test(s)), 'not even read');
+    assert.ok(!db.seen.slice(before).some(s => /FROM stream_platform_accounts|platform = 'kick' AND/.test(s)), 'not even read');
     assert.equal(await sweepLinkedKick(clientFor([guild], { isDefaultBot: false }), G_CUSTOM, [{ guild_id: G_CUSTOM, role_id: null, announcement_channel_id: CH, track_kick: 1 }]), 1, 'the custom bot itself sweeps it');
 });

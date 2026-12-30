@@ -12,7 +12,7 @@ import { goLivePasses, attachGoLiveFilters } from '../core/stream-alert-filters.
 test('feed content: nothing set sends what the posters always sent', () => {
     assert.deepEqual(buildFeedContent({ template: null, vars: {}, pingRoleId: null }), { content: undefined, allowedMentions: undefined });
     assert.deepEqual(buildFeedContent({ template: '  ', vars: {}, pingRoleId: '' }), { content: undefined, allowedMentions: undefined });
-    assert.equal(buildFeedContent({ template: 'Member72 just posted on X!', vars: { name: 'x' } }).content, 'Member72 just posted on X!');
+    assert.equal(buildFeedContent({ template: 'Maple just posted on X!', vars: { name: 'x' } }).content, 'Maple just posted on X!');
 });
 
 test('feed content: variables, ping in front, only that ping allowed, 2000-character cap', () => {

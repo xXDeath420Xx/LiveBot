@@ -9,6 +9,7 @@ import { getFlagHistory, getFirstFlaggedAt, getLastSeenCleanAt, FLAG_BITS } from
 import logger from '../../utils/logger.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
 
 export default {
     category: 'info',
@@ -111,17 +112,15 @@ export async function handleUserInfo(interaction) {
         : null;
     let crossGuild = null;
 
-    // If not in this guild, search all guilds the bot shares with this user
+    // Not in this guild: any other the bot shares with them, those in memory first, then ten servers at a time
     if (!member) {
-        for (const [, guild] of interaction.client.guilds.cache) {
-            if (interaction.guild && guild.id === interaction.guild.id) continue;
-            const found = await guild.members.fetch(targetUser.id).catch(() => null);
-            if (found) {
-                member = found;
-                crossGuild = guild;
-                break;
-            }
+        const others = [...interaction.client.guilds.cache.values()].filter((g) => g.id !== interaction.guild?.id);
+        member = others.map((g) => g.members.cache.get(targetUser.id)).find(Boolean) ?? null;
+        for (let i = 0; i < others.length && !member; i += 10) {
+            const found = await Promise.all(others.slice(i, i + 10).map((g) => g.members.fetch(targetUser.id).catch(() => null)));
+            member = found.find(Boolean) ?? null;
         }
+        crossGuild = member?.guild ?? null;
     }
 
     // If found as a member somewhere, show full card
@@ -387,14 +386,11 @@ async function handleEmojiStats(interaction, subcommand) {
             .setDescription('Users who love emojis the most!')
             .setTimestamp();
 
-        const userList = await Promise.all(
-            topUsers.map(async (userData, index) => {
-                const user = await interaction.client.users.fetch(userData.user_id).catch(() => null);
-                const username = displayNameFor(user, interaction.guild);
-                const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `**${index + 1}.**`;
-                return `${medal} **${username}**\n└ ${userData.total_emojis.toLocaleString()} emojis | ${userData.unique_emojis} different emojis`;
-            })
-        );
+        const name = await namesFor(interaction.guild, interaction.client, topUsers.map((u) => u.user_id));
+        const userList = topUsers.map((userData, index) => {
+            const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `**${index + 1}.**`;
+            return `${medal} **${name(userData.user_id)}**\n└ ${userData.total_emojis.toLocaleString()} emojis | ${userData.unique_emojis} different emojis`;
+        });
 
         embed.setDescription(userList.join('\n\n'));
         return interaction.editReply({ embeds: [embed] });

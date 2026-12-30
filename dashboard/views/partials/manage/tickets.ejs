@@ -19,9 +19,12 @@ const tkName = (id) => {
     const m = guild && guild.members && guild.members.cache ? guild.members.cache.get(String(id)) : null;
     return m ? (m.displayName || m.user.username) : 'Unknown member';
 };
-const tkWhen = (d) => { try { return new Date(d).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
 const tkWaiting = tkOpenTickets.filter(t => Number(t.awaiting_response)).length;
+// Who has to write next in an open ticket or modmail thread; nothing where nobody has written. answered() below changes it after a reply.
+const tkTurn = (t) => (Number(t.awaiting_response) ? '<span class="cf-pill is-warn tk-turn">Waiting on staff</span>'
+    : t.last_staff_reply_at ? '<span class="cf-pill tk-turn">Waiting on the member</span>' : '');
 const tkPosted = tkPanels.filter(p => p.panel_message_id).length;
+const tkRatings = (typeof ticketRatings !== 'undefined' && ticketRatings) || { count: 0, average: null, latest: [] };
 const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig.ticket_category_id);
 %>
 <div class="page-section" id="cfk-tk-page" data-guild-id="<%= guild.id %>">
@@ -29,7 +32,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         <div>
             <div class="page-section-title">
                 <i class="fas fa-ticket-alt"></i>
-                <span>Tickets</span>
+                <h1><%= locals.pageTitle || 'Tickets' %></h1>
             </div>
             <div class="page-section-subtitle">Panels, support roles and the open queue.</div>
         </div>
@@ -42,7 +45,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
     <dl class="cf-kpis" aria-label="Tickets at a glance">
         <div class="cf-kpi"><dt>Panels</dt><dd class="cf-kpi-value"><%= tkPanels.length %></dd><span class="cf-kpi-sub"><%= tkPosted %> posted</span></div>
         <div class="cf-kpi"><dt>Open tickets</dt><dd class="cf-kpi-value"><%= tkOpenTickets.length %></dd></div>
-        <div class="cf-kpi"><dt>Waiting on staff</dt><dd class="cf-kpi-value"><%= tkWaiting %></dd><span class="cf-kpi-sub">member replied last</span></div>
+        <div class="cf-kpi"><dt>Waiting on staff</dt><dd class="cf-kpi-value" id="cfk-tk-waiting"><%= tkWaiting %></dd><span class="cf-kpi-sub">member replied last</span></div>
         <div class="cf-kpi"><dt>Open modmail</dt><dd class="cf-kpi-value"><%= tkOpenModmail.length %></dd></div>
     </dl>
 
@@ -83,6 +86,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                             <span>Alerts: <%= alertChan ? '#' + alertChan.name : 'none' %></span>
                             <span>Transcripts <%= panel.save_transcripts === 0 ? 'off' : 'on' %></span>
                             <% if (panel.form_id) { %><span>Intake form attached</span><% } %>
+                            <% if (panel.open_hours) { %><span>Opening hours set</span><% } %>
                             <% if (panel.web_slug) { %><span>Web page: <a href="/apply/<%= panel.web_slug %>" target="_blank" rel="noopener">/apply/<%= panel.web_slug %></a> (<%= Number(panel.web_open) === 1 ? 'open' : 'closed, preview only' %>)</span><% } %>
                         </p>
                         <div class="tk-dc tk-dc--mini" aria-label="How the panel looks in Discord">
@@ -129,7 +133,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="tk-open-title">Open tickets <span class="tk-count"><%= tkOpenTickets.length %></span></h2>
-                <p class="cf-section-desc">Waiting on staff means the member wrote last. A reply here is posted in the ticket channel as the bot.</p>
+                <p class="cf-section-desc">Waiting on staff means the member wrote last; those come first. A reply here is posted in the ticket channel as the bot.</p>
             </div>
             <div class="cf-section-actions"<%= tkOpenTickets.length > 15 ? '' : ' hidden' %>>
                 <input type="search" id="ticketSearchInput" class="form-control tk-search" data-tk-filter="cfk-tk-ticket-list" placeholder="Search tickets" aria-label="Search open tickets">
@@ -145,12 +149,12 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                     <div class="cf-list-main">
                         <p class="cf-list-title">
                             <span><% if (t.ticket_number) { %>#<%= t.ticket_number %> <% } %><%= t.subject || 'Support ticket' %></span>
-                            <% if (Number(t.awaiting_response)) { %><span class="cf-pill is-warn">Waiting on staff</span><% } %>
+                            <%- tkTurn(t) %>
                             <% if (t.claimed_by_id) { %><span class="cf-pill is-info">Claimed by <%= claimer %></span><% } %>
                         </p>
                         <p class="cf-list-meta">
                             <span>Opened by <%= who %></span>
-                            <span><%= tkWhen(t.created_at) %></span>
+                            <span><%- cfTime(t.created_at) %></span>
                             <a href="https://discord.com/channels/<%= guild.id %>/<%= t.channel_id %>" target="_blank" rel="noopener">Open in Discord</a>
                         </p>
                         <form class="tk-reply cf-input-group" data-endpoint="/manage/<%= guild.id %>/ticket/<%= t.id %>/reply">
@@ -186,6 +190,45 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         </div>
     </section>
 
+    <section class="cf-section" aria-labelledby="tk-ratings-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="tk-ratings-title">Ratings</h2>
+                <p class="cf-section-desc">When a ticket closes, the member is asked by DM to rate the help from 1 to 5 stars and can add a comment.<% if (tkRatings.count > tkRatings.latest.length) { %> The latest <%= tkRatings.latest.length %> are shown.<% } %></p>
+            </div>
+            <% if (tkRatings.count) { %>
+            <div class="cf-section-actions"><span class="cf-pill is-info"><%= tkRatings.average %> of 5 on average, <%= tkRatings.count %> <%= tkRatings.count === 1 ? 'rating' : 'ratings' %></span></div>
+            <% } %>
+        </header>
+        <div class="cf-rows">
+            <% if (!tkRatings.latest.length) { %>
+            <div class="cf-state cf-state--compact"><p class="cf-state-text">No ratings yet.</p></div>
+            <% } else { %>
+            <div class="cf-list tk-ratings">
+                <% tkRatings.latest.forEach(r => { %>
+                <div class="cf-list-item cf-list-item--multi">
+                    <div class="cf-list-main">
+                        <p class="cf-list-title">
+                            <span class="cf-pill <%= r.rating >= 4 ? 'is-ok' : r.rating >= 3 ? 'is-warn' : 'is-bad' %>"><%= r.rating %> of 5</span>
+                            <span><% if (r.ticket_number) { %>#<%= r.ticket_number %> <% } %><%= r.subject || 'Support ticket' %></span>
+                        </p>
+                        <% if (r.comment) { %><p class="tk-rating-text"><%= r.comment %></p><% } %>
+                        <p class="cf-list-meta">
+                            <% if (Number(r.user_id)) { %><span>From <%- include('_user-cell', { cfUser: null, cfUserId: r.user_id, cfUserName: r.member, cfUserSize: 'sm' }) %></span><% } %>
+                            <% if (r.staff_id) { %><span>Helped by <%- include('_user-cell', { cfUser: null, cfUserId: r.staff_id, cfUserName: r.staff, cfUserSize: 'sm' }) %></span><% } %>
+                            <span><%- cfTime(r.submitted_at) %></span>
+                        </p>
+                    </div>
+                    <div class="cf-list-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" data-tk-view="<%= Number(r.id) || 0 %>" aria-label="Details for ticket <%= Number(r.ticket_number) || Number(r.id) || 0 %>">Details</button>
+                    </div>
+                </div>
+                <% }); %>
+            </div>
+            <% } %>
+        </div>
+    </section>
+
     <section class="cf-section" aria-labelledby="tk-modmail-title">
         <header class="cf-section-head">
             <div>
@@ -203,10 +246,10 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                     <div class="cf-list-main">
                         <p class="cf-list-title">
                             <span><%= who %></span>
-                            <% if (Number(m.awaiting_response)) { %><span class="cf-pill is-warn">Waiting on staff</span><% } %>
+                            <%- tkTurn(m) %>
                         </p>
                         <p class="cf-list-meta">
-                            <span>Opened <%= tkWhen(m.created_at) %></span>
+                            <span>Opened <%- cfTime(m.created_at) %></span>
                             <a href="https://discord.com/channels/<%= guild.id %>/<%= m.channel_id %>" target="_blank" rel="noopener">Open in Discord</a>
                         </p>
                         <form class="tk-reply cf-input-group" data-endpoint="/manage/<%= guild.id %>/modmail/<%= m.id %>/reply">
@@ -485,6 +528,24 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                                 <input type="checkbox" id="cfk-tk-confirm-close" class="cf-switch" role="switch">
                             </div>
                         </div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-ask-button">Ask to close button</label>
+                                <p class="cf-row-desc">Adds a button for staff to each new ticket. It asks the member if the ticket can be closed, and Yes closes it. <code>/support ticket ask-close</code> works either way.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-ask-button" class="cf-switch" role="switch">
+                            </div>
+                        </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-ask-hours">Close without an answer after (hours)</label>
+                                <p class="cf-row-desc" id="cfk-tk-ask-hours-desc">How long the member has to answer that question. No, or a message from them, keeps the ticket open. Leave empty to wait for an answer.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="number" id="cfk-tk-ask-hours" class="form-control" min="1" max="720" step="1" placeholder="Wait" aria-describedby="cfk-tk-ask-hours-desc">
+                            </div>
+                        </div>
                         <div class="cf-row">
                             <div class="cf-row-text">
                                 <label class="cf-row-label" for="cfk-tk-closed-category">Closed category</label>
@@ -521,6 +582,75 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                             </div>
                             <div class="cf-row-control">
                                 <input type="checkbox" id="cfk-tk-close-on-leave" class="cf-switch" role="switch">
+                            </div>
+                        </div>
+
+                        <div class="cf-rows-head">Quiet tickets</div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-remind-days">Remind staff after (days)</label>
+                                <p class="cf-row-desc" id="cfk-tk-remind-days-desc">When a member has waited this long for an answer, the staff roles are mentioned in the ticket, or whoever claimed it. Once for each wait. Leave empty for no reminder.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="number" id="cfk-tk-remind-days" class="form-control" min="1" max="365" step="1" placeholder="Off" aria-describedby="cfk-tk-remind-days-desc">
+                            </div>
+                        </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-close-days">Close quiet tickets after (days)</label>
+                                <p class="cf-row-desc" id="cfk-tk-close-days-desc">Closes a ticket when nobody has written in it for this long, 2 days or more. The member is told in the ticket a day before, and a message from anybody keeps it open. Leave empty to keep tickets open.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="number" id="cfk-tk-close-days" class="form-control" min="2" max="365" step="1" placeholder="Off" aria-describedby="cfk-tk-close-days-desc">
+                            </div>
+                        </div>
+
+                        <div class="cf-rows-head">Opening hours</div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-hours-on">Opening hours</label>
+                                <p class="cf-row-desc" id="cfk-tk-hours-on-desc">When members can open a ticket from this panel, in the server's time zone (<%= locals.ticketTimezone || 'UTC' %>, set on the Core settings page). In a ticket that is open they can always write.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-hours-on" class="cf-switch" role="switch" aria-describedby="cfk-tk-hours-on-desc" aria-controls="cfk-tk-hours">
+                            </div>
+                        </div>
+                        <div id="cfk-tk-hours" hidden>
+                            <div class="cf-row cf-row--stack cf-row--sub">
+                                <div class="cf-row-text">
+                                    <span class="cf-row-label" id="cfk-tk-days-title">Days</span>
+                                    <p class="cf-row-desc">Leave a day empty when it is closed. An end before the start is on the next day, and the same time twice means open all day.</p>
+                                </div>
+                                <div class="cf-row-control">
+                                    <div class="tk-hours" role="group" aria-labelledby="cfk-tk-days-title">
+                                        <% [['Monday', 1], ['Tuesday', 2], ['Wednesday', 3], ['Thursday', 4], ['Friday', 5], ['Saturday', 6], ['Sunday', 0]].forEach(([name, day]) => { %>
+                                        <span class="tk-day"><%= name %></span>
+                                        <input type="time" id="cfk-tk-from-<%= day %>" class="form-control" aria-label="<%= name %>, open from">
+                                        <input type="time" id="cfk-tk-to-<%= day %>" class="form-control" aria-label="<%= name %>, open until">
+                                        <% }); %>
+                                    </div>
+                                    <button type="button" class="btn btn-secondary btn-sm tk-hours-copy" id="cfk-tk-hours-copy">Use Monday for every day</button>
+                                </div>
+                            </div>
+                            <div class="cf-row cf-row--sub">
+                                <div class="cf-row-text">
+                                    <label class="cf-row-label" for="cfk-tk-closed-action">When it is closed</label>
+                                </div>
+                                <div class="cf-row-control">
+                                    <select id="cfk-tk-closed-action" class="form-select">
+                                        <option value="">No new tickets, only the text</option>
+                                        <option value="open">Open the ticket, with the text in it</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="cf-row cf-row--stack cf-row--sub">
+                                <div class="cf-row-text">
+                                    <label class="cf-row-label" for="cfk-tk-closed-text">Text for closed hours</label>
+                                    <p class="cf-row-desc" id="cfk-tk-closed-text-desc">When you open next is added under it, in each member's own time.</p>
+                                </div>
+                                <div class="cf-row-control">
+                                    <textarea id="cfk-tk-closed-text" class="form-control" rows="2" maxlength="1000" placeholder="The support team is not here right now." aria-describedby="cfk-tk-closed-text-desc"></textarea>
+                                </div>
                             </div>
                         </div>
 
@@ -661,6 +791,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                             <label class="tk-d-label" for="cfk-tk-d-reason">Close reason</label>
                             <input type="text" id="cfk-tk-d-reason" class="form-control" maxlength="500" placeholder="Optional" data-no-fieldkit>
                             <button type="button" class="btn btn-danger btn-sm tk-d-closebtn" id="cfk-tk-d-close">Close ticket</button>
+                            <button type="button" class="btn btn-secondary btn-sm tk-d-closebtn" id="cfk-tk-d-ask">Ask the member first</button>
                             <p class="tk-d-hint">Same as the Close button in Discord: the transcript is saved (if the panel keeps them), the member gets a DM, the log channel is told, and the channel is deleted.</p>
                         </div>
                     </div>
@@ -683,6 +814,9 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
 #cfk-tk-page .tk-tpl:hover { background: var(--cf-surface-3); }
 #cfk-tk-page .tk-tpl:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 1px; }
 #cfk-tk-page .tk-tpl-name { font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text); }
+#panelModal .tk-hours { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) minmax(0, 1fr); gap: var(--cf-2); align-items: center; max-width: 28rem; }
+#panelModal .tk-day { font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+#panelModal .tk-hours-copy { align-self: flex-start; }
 #cfk-tk-page .tk-tpl-desc { font-size: var(--cf-text-xs); color: var(--cf-text-3); line-height: 1.4; }
 
 /* A picture of Discord, so Discord's own colours (dark here, its light theme in Light and Sand below). */
@@ -737,6 +871,8 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
 #cfk-tk-detail .tk-d-noteform { display: grid; gap: var(--cf-2); justify-items: start; padding: var(--cf-3) var(--cf-4); border-top: 1px solid var(--cf-border); }
 #cfk-tk-detail .tk-d-noteform textarea { width: 100%; }
 #cfk-tk-detail #cfk-tk-d-status:empty { display: none; }
+#cfk-tk-page .tk-ratings { max-height: 32rem; overflow-y: auto; }
+#cfk-tk-page .tk-rating-text { margin: 0; font-size: var(--cf-text-sm); color: var(--cf-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 #cfk-tk-page #cfk-tk-closed-status:empty { display: none; }
 #cfk-tk-page #cfk-tk-closed-status { padding: var(--cf-3) var(--cf-5); }
 @media (max-width: 1000px) {
@@ -766,7 +902,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
     root.dataset.init = '1';
     const GUILD_ID = root.dataset.guildId;
     const base = `/manage/${GUILD_ID}/ticket-panels`;
-    const toast = (msg, kind) => (window.showToast ? window.showToast(msg, kind) : alert(msg));
+    const toast = (msg, kind) => CFDialog.say(msg, kind);
     const $ = (id) => document.getElementById(id);
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
@@ -830,12 +966,32 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         closed_category_id: 'cfk-tk-closed-category', closed_name_format: 'cfk-tk-closed-format', claimed_name_format: 'cfk-tk-claimed-format',
         number_padding: 'cfk-tk-padding', max_open_per_user: 'cfk-tk-max-open',
         web_slug: 'cfk-tk-web-slug',
+        remind_staff_days: 'cfk-tk-remind-days', close_quiet_days: 'cfk-tk-close-days',
+        ask_close_hours: 'cfk-tk-ask-hours', closed_text: 'cfk-tk-closed-text', closed_action: 'cfk-tk-closed-action',
     };
     const MORE_SWITCHES = {
         confirm_close: 'cfk-tk-confirm-close', claim_button: 'cfk-tk-claim-button', claim_locks_others: 'cfk-tk-claim-lock',
         dm_transcript_on_close: 'cfk-tk-dm-transcript', close_on_member_leave: 'cfk-tk-close-on-leave',
-        web_open: 'cfk-tk-web-open', web_twitch_required: 'cfk-tk-web-twitch',
+        web_open: 'cfk-tk-web-open', web_twitch_required: 'cfk-tk-web-twitch', ask_close_button: 'cfk-tk-ask-button',
     };
+    // Opening hours: a list from Sunday of ["09:00", "17:00"], or null for a closed day; no list = always open.
+    const hoursOn = $('cfk-tk-hours-on');
+    const dayInputs = [0, 1, 2, 3, 4, 5, 6].map((d) => [$('cfk-tk-from-' + d), $('cfk-tk-to-' + d)]);
+    const readHours = () => dayInputs.map((pair) => (pair.some((i) => i.value) ? pair.map((i) => i.value) : null));
+    function showHours(raw) {
+        let days = null;
+        try { days = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { days = null; }
+        hoursOn.checked = Array.isArray(days);
+        dayInputs.forEach((pair, d) => pair.forEach((input, i) => { input.value = (Array.isArray(days) && days[d] && days[d][i]) || ''; }));
+        $('cfk-tk-hours').hidden = !hoursOn.checked;
+    }
+    hoursOn.addEventListener('change', () => {
+        $('cfk-tk-hours').hidden = !hoursOn.checked;
+        if (hoursOn.checked && !readHours().some(Boolean)) for (const d of [1, 2, 3, 4, 5]) { dayInputs[d][0].value = '09:00'; dayInputs[d][1].value = '17:00'; }
+    });
+    $('cfk-tk-hours-copy').addEventListener('click', () => {
+        dayInputs.forEach((pair) => pair.forEach((input, i) => { input.value = dayInputs[1][i].value; }));
+    });
     const rolesSelect = $('cfk-tk-support-roles');
     function roleIdsOf(value) {
         if (Array.isArray(value)) return value.map(String);
@@ -856,7 +1012,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         btn.appendChild(document.createTextNode($('button_text').value.trim() || 'Create Ticket'));
         const width = Math.max(0, Math.min(10, parseInt($('cfk-tk-padding').value, 10) || 0));
         const number = '42'.padStart(width, '0');
-        const name = (format) => format.replace(/\{(username|user)\}/gi, 'kestrel').replace(/\{number\}/gi, number).replace(/\{id\}/gi, '100000000074915658')
+        const name = (format) => format.replace(/\{(username|user)\}/gi, 'kestrel').replace(/\{number\}/gi, number).replace(/\{id\}/gi, '311298654335926273')
             .replace(/\{[^{}]*\}/g, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 100);
         const fmt = $('ticket_name_format').value.trim() || DEFAULTS.ticket_name_format;
         const sample = name(fmt);
@@ -880,6 +1036,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         $('save_transcripts').checked = !(panel && panel.save_transcripts === 0);
         for (const [key, id] of Object.entries(MORE_FIELDS)) $(id).value = src[key] == null ? '' : src[key];
         for (const [key, id] of Object.entries(MORE_SWITCHES)) $(id).checked = Number(src[key]) === 1;
+        showHours(src.open_hours);
         const extra = roleIdsOf(src.support_role_ids);
         for (const opt of rolesSelect.options) opt.selected = extra.includes(opt.value);
         rolesSelect.dispatchEvent(new Event('change', { bubbles: true }));
@@ -911,6 +1068,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         body.save_transcripts = $('save_transcripts').checked;
         for (const [key, id] of Object.entries(MORE_FIELDS)) body[key] = $(id).value.trim();
         for (const [key, id] of Object.entries(MORE_SWITCHES)) body[key] = $(id).checked;
+        body.open_hours = hoursOn.checked ? readHours() : null;
         body.support_role_ids = Array.from(rolesSelect.selectedOptions).map((o) => o.value).filter(Boolean);
         const btn = $('cfk-tk-save');
         btn.disabled = true;
@@ -939,7 +1097,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         } catch (err) { toast(err.message || 'Could not load the panel.', 'error'); }
     };
     window.deployPanel = async (panelId, btn) => {
-        if (!confirm('Post this panel to its channel? If it was posted before, the old message is replaced.')) return;
+        if (!await CFDialog.ask('Post this panel to its channel?', 'Post it', 'If it was posted before, the old message is replaced.')) return;
         if (btn) btn.disabled = true;
         try {
             await call(`${base}/${encodeURIComponent(panelId)}/deploy`, 'POST');
@@ -948,7 +1106,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         } catch (err) { toast(err.message, 'error'); if (btn) btn.disabled = false; }
     };
     window.deletePanel = async (panelId, btn) => {
-        if (!confirm('Delete this panel? Its message is removed from Discord too. This cannot be undone.')) return;
+        if (!await CFDialog.ask('Delete this panel?', 'Delete the panel', 'Its message is removed from Discord too. It cannot be brought back.')) return;
         if (btn) btn.disabled = true;
         try {
             await call(`${base}/${encodeURIComponent(panelId)}`, 'DELETE');
@@ -958,6 +1116,24 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
     };
 
     // ── Inline replies to tickets and modmail ──
+    // After a reply the badge, the number at the top and the order are what a reload would show: waiting on staff first, then the newest.
+    function answered(item) {
+        const list = item.parentElement;
+        const waiting = (row) => !!row.querySelector('.tk-turn.is-warn');
+        const opened = (row) => row.querySelector('time')?.getAttribute('datetime') || '';
+        let turn = item.querySelector('.tk-turn');
+        if (!turn) { turn = el('span'); item.querySelector('.cf-list-title span').after(turn); }
+        turn.className = 'cf-pill tk-turn';
+        turn.textContent = 'Waiting on the member';
+        const next = [...list.children].find((row) => row !== item && !waiting(row) && opened(row) < opened(item)) || null;
+        if (next !== item.nextElementSibling) {
+            const focus = item.contains(document.activeElement) ? document.activeElement : null;
+            list.insertBefore(item, next);
+            if (focus) focus.focus({ preventScroll: true });
+            item.scrollIntoView({ block: 'nearest' });
+        }
+        if (list.id === 'cfk-tk-ticket-list') $('cfk-tk-waiting').textContent = [...list.children].filter(waiting).length;
+    }
     root.querySelectorAll('form.tk-reply').forEach((replyForm) => {
         replyForm.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -976,10 +1152,12 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                     body: JSON.stringify({ content }),
                 });
                 const data = await res.json().catch(() => ({}));
-                if (!res.ok || !data.ok) throw new Error(data.error || `Request failed (${res.status})`);
+                // A modmail reply can be taken and still not reach the member (DMs closed).
+                if (!res.ok || !data.ok || data.delivered === false) throw new Error(data.error || `Request failed (${res.status})`);
                 input.value = '';
                 status.className = 'cf-status-line tk-reply-status is-ok';
                 status.textContent = 'Sent.';
+                answered(replyForm.closest('.cf-list-item'));
             } catch (err) {
                 status.className = 'cf-status-line tk-reply-status is-bad';
                 status.textContent = 'Not sent: ' + err.message;
@@ -1012,11 +1190,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
     let current = null;      // { id, data }
     let dlgFocus = null;
     let dirty = false;       // something changed: reload the page when the dialog closes
-    const when = (s) => {
-        if (!s) return '';
-        const d = new Date(s);
-        return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-    };
+    const when = (s) => CFTime.text(s);
     const nameOf = (p) => (p ? (p.name || p.username || p.id) : '');
     const setLine = (node, text, kind) => { node.className = 'cf-status-line' + (kind ? ' is-' + kind : ''); node.textContent = text || ''; };
     const pill = (text, kind) => el('span', 'cf-pill' + (kind ? ' is-' + kind : ''), text);
@@ -1100,6 +1274,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
             } else fact(dl, 'Channel', 'Deleted');
             fact(dl, 'Member wrote', when(t.last_user_reply_at));
             fact(dl, 'Staff replied', when(t.last_staff_reply_at));
+            if (t.close_asked_at) fact(dl, 'Asked to close', when(t.close_asked_at) + (t.close_due_at ? ', closes ' + when(t.close_due_at) + ' without an answer' : ''));
         } else {
             fact(dl, 'Closed', when(t.closed_at));
             fact(dl, 'Closed by', personNode(data.closed_by));
@@ -1143,6 +1318,8 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         $('cfk-tk-d-reason').value = '';
         $('cfk-tk-d-assign').disabled = false;
         $('cfk-tk-d-close').disabled = false;
+        $('cfk-tk-d-ask').hidden = !data.opener || data.opener.id === '0' || !data.ticket.channel.exists;
+        $('cfk-tk-d-ask').disabled = false;
     }
 
     function render(data) {
@@ -1232,9 +1409,23 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         } finally { btn.disabled = false; }
     });
 
+    $('cfk-tk-d-ask').addEventListener('click', async () => {
+        if (!current) return;
+        const btn = $('cfk-tk-d-ask');
+        btn.disabled = true;
+        setLine(dStatus, 'Asking…', 'busy');
+        try {
+            const res = await call(`${api}/${encodeURIComponent(current.id)}/ask-close`, 'POST', {});
+            await loadTicket(current.id);
+            setLine(dStatus, res.closes_at ? `Asked. Without an answer the ticket closes ${when(res.closes_at)}.` : 'Asked. The ticket stays open until the member answers.', 'ok');
+        } catch (err) {
+            setLine(dStatus, err.message, 'bad');
+        } finally { btn.disabled = false; }
+    });
+
     $('cfk-tk-d-close').addEventListener('click', async () => {
         if (!current) return;
-        if (!confirm('Close this ticket? The channel is deleted after the transcript is saved. This cannot be undone.')) return;
+        if (!await CFDialog.ask('Close this ticket?', 'Close the ticket', { text: 'The channel is deleted after the transcript is saved. It cannot be opened again.', keep: 'Keep it open', danger: true })) return;
         const btn = $('cfk-tk-d-close');
         btn.disabled = true;
         $('cfk-tk-d-assign').disabled = true;

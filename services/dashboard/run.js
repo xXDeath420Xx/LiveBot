@@ -23,6 +23,8 @@ guardRest(REST);
 await (await import('../../core/rest-delete-hook.js')).installRestDeleteHook({ log: logger });
 
 await startCacheBus({ log: logger });
+// The servers' own embed colours: what a page posts looks like what the bot posts (kept current over the cache bus).
+await (await import('../../core/guild-theme.js')).loadThemes();
 // Viewer opt-outs (core/viewer-optouts.js): the stream bot and EventSub run here and leave those viewers out.
 await (await import('../../core/viewer-optouts.js')).startViewerOptOuts();
 
@@ -44,6 +46,8 @@ await (await import('../../core/viewer-optouts.js')).startViewerOptOuts();
         }
     }
     botManager.sharedCommands = commands;
+    // What can be typed and under which name: the public command list, "From Discord", shortcuts, names for custom commands.
+    (await import('../../core/universal-commands.js')).buildIndex({ commands });
     logger.info(`[cf-dashboard] ${commands.size} command(s) loaded`);
 }
 

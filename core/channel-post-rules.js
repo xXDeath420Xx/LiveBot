@@ -2,6 +2,9 @@ import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import configCache from '../utils/configCache.js';
+import { levelsEarned, LEVELS_OFF_NOTE } from './leveling-state.js';
+import { protectionHold } from './protection-exempt.js';
+import { effectiveAttachments, effectiveContent } from '../utils/message-effective-content.js';
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?|avif|heic)(\?|#|$)/i;
 const URL_RE = /https?:\/\/[^\s<>]+/gi;
@@ -17,7 +20,8 @@ function parseJsonArray(value, label) {
     }
 }
 
-async function getRule(guildId, channelId) {
+/** The rules of a channel that has them switched on, or null (cached). */
+export async function postRuleFor(guildId, channelId) {
     return configCache.get('channel_post_rules', `${guildId}:${channelId}`, async () => {
         const [rows] = await pool.execute(
             'SELECT * FROM channel_post_rules WHERE guild_id = ? AND channel_id = ? AND enabled = 1',
@@ -36,12 +40,12 @@ async function getRule(guildId, channelId) {
  * trying to block satisfy an "has an image" check.
  */
 function hasImage(message) {
-    for (const att of message.attachments.values()) {
+    for (const att of effectiveAttachments(message)) {   // those of a forwarded message too
         if (att.contentType?.startsWith('image/')) return true;
         if (IMAGE_EXT.test(att.name || att.url || '')) return true;
     }
     // A direct link to an image file counts — some people paste a CDN URL.
-    for (const url of message.content.match(URL_RE) || []) {
+    for (const url of effectiveContent(message).match(URL_RE) || []) {
         if (IMAGE_EXT.test(url)) return true;
     }
     return false;
@@ -49,7 +53,7 @@ function hasImage(message) {
 
 function blockedDomainHit(message, domains) {
     if (!domains.length) return null;
-    for (const url of message.content.match(URL_RE) || []) {
+    for (const url of effectiveContent(message).match(URL_RE) || []) {
         let host;
         try { host = new URL(url).hostname.toLowerCase().replace(/^www\./, ''); } catch { continue; }
         const hit = domains.find(d => {
@@ -86,7 +90,7 @@ export async function checkChannelPostRules(message) {
         return { allowed: true };
     }
 
-    const rule = await getRule(message.guild.id, message.channel.id);
+    const rule = await postRuleFor(message.guild.id, message.channel.id);
     if (!rule) return { allowed: true };
 
     const member = message.member ?? await message.guild.members.fetch(message.author.id).catch(() => null);
@@ -118,7 +122,8 @@ export async function checkChannelPostRules(message) {
         const rank = lm?.getUserRank ? await lm.getUserRank(message.guild.id, message.author.id).catch(() => null) : null;
         const level = Number(rank?.level) || 0;
         if (level < rule.min_level) {
-            reasons.push(`You need to be **level ${rule.min_level}+** to post here (you're level ${level}). Chat around the server to earn XP — check yours with \`/level\`.`);
+            const how = await levelsEarned(message.client, message.guild.id) ? 'Chat around the server to earn XP — check yours with `/level`.' : LEVELS_OFF_NOTE;
+            reasons.push(`You need to be **level ${rule.min_level}+** to post here (you're level ${level}). ${how}`);
         }
     }
 
@@ -236,6 +241,10 @@ export async function enforceChannelPostRules(message) {
 
     const { reasons, rule } = result;
 
+    // Unified allowlist / global pause (core/protection-exempt.js logs the skip): nothing removed, nobody told off.
+    const poster = message.member ?? { guild: message.guild, id: message.author.id, user: message.author };
+    if (await protectionHold(poster, rule.delete_violations ? 'delete' : 'warn', 'Channel post rules')) return false;
+
     if (rule.delete_violations) {
         await message.delete().catch(err => {
             logger.warn('[ChannelPostRules] Could not delete message', {
@@ -268,7 +277,7 @@ export async function enforceChannelPostRules(message) {
                         { name: 'Author', value: `<@${message.author.id}> (${message.author.id})` },
                         { name: 'Channel', value: `<#${message.channel.id}>` },
                         { name: 'Why', value: reasons.join('\n').slice(0, 1024) },
-                        { name: 'Content', value: (message.content || '*(no text)*').slice(0, 1024) },
+                        { name: 'Content', value: (effectiveContent(message) || '*(no text)*').slice(0, 1024) },
                     ],
                     timestamp: new Date().toISOString(),
                 }],

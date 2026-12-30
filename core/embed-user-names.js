@@ -15,15 +15,22 @@
  * (someone who left before a restart), core/user-lookup.js, which is cached and rate-capped.
  * An id nobody can name stays a mention, exactly as before.
  *
- * Only `<@id>` / `<@!id>` change. Role (`<@&id>`) and channel (`<#id>`) mentions always draw,
- * because every reader's app has the server's roles and channels.
+ * Role (`<@&id>`) and channel (`<#id>`) mentions draw as long as there is such a role or channel, because
+ * every reader's app has the server's own. A log is read later: with `{ places: true }` (core/log-manager.js)
+ * a channel is written as `[#general](link)`, which still says its name when the channel is gone, and what is
+ * gone already by its last name (core/gone-names.js).
  */
 import { escapeMarkdown } from 'discord.js';
 import { userBits } from './user-display.js';
 import userLookup from './user-lookup.js';
+import { goneName } from './gone-names.js';
+import { isHiddenChannel } from './hidden-channels.js';
 import logger from '../utils/logger.js';
 
 const USER_MENTION = /<@!?(\d{17,20})>/g;
+const CHANNEL_MENTION = /<#(\d{17,20})>/g;
+const ROLE_MENTION = /<@&(\d{17,20})>/g;
+const CATEGORY = 4;
 
 /** Discord's limits for the two embed texts that draw mentions. */
 export const DESCRIPTION_MAX = 4096;
@@ -78,6 +85,29 @@ export function nameUserMentions(text, names, max = Infinity) {
 }
 
 /**
+ * Channel mentions as names that stay, for texts that are read later: `[#general](link)` while there is such a channel, its last name when
+ * it is gone. The mention stays where nobody here knows a name (a channel the bot cannot see). A role is written by name only when it
+ * is gone. Too long for `max`: names without links, else the text as it was. Never throws.
+ */
+export function namePlaceMentions(text, guild, max = Infinity) {
+    if (typeof text !== 'string' || !/<(?:#|@&)\d/.test(text)) return text;
+    const write = (links) => text.replace(CHANNEL_MENTION, (mention, id) => {
+        const channel = guild?.channels?.cache?.get?.(id);
+        const name = channel ? !isHiddenChannel(channel) && channel.name : goneName(id);
+        if (!name) return mention;
+        const tag = `${channel?.type === CATEGORY ? '' : '#'}${linkText(name)}`;
+        return channel && links ? `[${tag}](https://discord.com/channels/${guild.id}/${id})` : `**${tag}**`;
+    }).replace(ROLE_MENTION, (mention, id) => {
+        const name = guild?.roles?.cache?.has?.(id) ? null : goneName(id);
+        return name ? `**@${linkText(name)}**` : mention;
+    });
+    const linked = write(true);
+    if (linked.length <= max) return linked;
+    const short = write(false);
+    return short.length <= max ? short : text;
+}
+
+/**
  * id -> name for the ids, from the guild's caches first and then (bounded by `waitMs`) Discord.
  * Ids nobody could name are left out. Never throws.
  *
@@ -118,21 +148,23 @@ export async function mentionNames(guild, ids, { lookup = userLookup, waitMs = L
  *
  * @param {import('discord.js').EmbedBuilder|object} embed
  * @param {object} guild
- * @param {object} [opts] passed to mentionNames
+ * @param {object} [opts] passed to mentionNames; `places: true` also names channels, and roles that are gone (namePlaceMentions)
  */
-export async function nameEmbedMentions(embed, guild, opts = {}) {
+export async function nameEmbedMentions(embed, guild, { places = false, ...opts } = {}) {
     try {
         const data = embed?.data ?? embed;
         if (!data || typeof data !== 'object') return embed;
         const fields = Array.isArray(data.fields) ? data.fields : [];
+        const rewrite = (write) => {
+            if (typeof data.description === 'string') data.description = write(data.description, DESCRIPTION_MAX);
+            for (const field of fields) if (field && typeof field.value === 'string') field.value = write(field.value, FIELD_VALUE_MAX);
+        };
+        if (places) rewrite((text, max) => namePlaceMentions(text, guild, max));   // before the wait below, while the names are there
         const ids = mentionedUserIds(data.description, ...fields.map((f) => f?.value));
         if (!ids.size) return embed;
         const names = await mentionNames(guild, ids, opts);
         if (!Object.keys(names).length) return embed;
-        if (typeof data.description === 'string') data.description = nameUserMentions(data.description, names, DESCRIPTION_MAX);
-        for (const field of fields) {
-            if (field && typeof field.value === 'string') field.value = nameUserMentions(field.value, names, FIELD_VALUE_MAX);
-        }
+        rewrite((text, max) => nameUserMentions(text, names, max));
     } catch (error) {
         logger.debug(`[EmbedUserNames] embed left as it was: ${error.message}`);
     }
@@ -158,4 +190,4 @@ export async function nameTextMentions(text, guild, { max = 2000, ...opts } = {}
     }
 }
 
-export default { nameEmbedMentions, nameTextMentions, nameUserMentions, mentionNames, mentionedUserIds, userLink, linkText, profileUrl };
+export default { nameEmbedMentions, nameTextMentions, nameUserMentions, namePlaceMentions, mentionNames, mentionedUserIds, userLink, linkText, profileUrl };

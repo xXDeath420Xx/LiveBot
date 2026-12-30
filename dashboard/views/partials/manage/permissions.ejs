@@ -28,7 +28,7 @@ const poRoleColour = (r) => { const h = r.hexColor || (r.color ? '#' + Number(r.
         <div>
             <div class="page-section-title">
                 <i class="fas fa-shield-alt"></i>
-                <span>Permission overrides</span>
+                <h1><%= locals.pageTitle || 'Permission overrides' %></h1>
             </div>
             <div class="page-section-subtitle">Every role and channel rule, across all commands. Each command's Settings on the Commands page edits the same rules.</div>
         </div>
@@ -92,7 +92,7 @@ const poRoleColour = (r) => { const h = r.hexColor || (r.color ? '#' + Number(r.
                             <td class="cf-cell-end">
                                 <div class="po-actions">
                                     <a class="btn btn-sm btn-secondary" href="/manage/<%= guild.id %>?page=commands&cmd=<%= encodeURIComponent(permission.command_name || '') %>">Edit</a>
-                                    <form action="/manage/<%= guild.id %>/delete-permission-override" method="POST" onsubmit="return confirm('Delete this permission override?')">
+                                    <form action="/manage/<%= guild.id %>/delete-permission-override" method="POST" data-ask="Delete this permission override?" data-ask-go="Delete it">
                                         <input type="hidden" name="overrideId" value="<%= permission.id %>">
                                         <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                                     </form>

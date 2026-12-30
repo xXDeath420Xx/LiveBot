@@ -2,7 +2,7 @@
   Setup checklist on the server overview: "N of M recommended setup steps done" with a link to the
   exact setting for each missing step (core/setup-checklist.js via GET /api/guilds/:id/insight/checklist).
   The first steps (kind "recommended") are the ones new servers set up first, in that order, and each
-  also links its guide on /docs/guides.
+  also links its guide on /docs/guides. While one of the four main protections is off, "Turn on the basics" (_basics.ejs) is on top.
   Hidden once everything is done, and per user per server with "Hide" (POST /api/me/preferences
   { hideChecklist }); Settings > Appearance brings hidden checklists back. Self-contained (markup,
   style, script) so both manage templates include it. Locals: guild, csrfToken.
@@ -16,6 +16,7 @@
         <div class="cf-checklist-progress" aria-hidden="true"><span id="cfChecklistBar"></span></div>
         <button type="button" class="cf-checklist-hide" id="cfChecklistHide" title="Hide the checklist on this server">Hide</button>
     </header>
+    <%- include('_basics', { guild: guild }) %>
     <ol class="cf-checklist-list" id="cfChecklistTodo"></ol>
     <p class="cf-checklist-note" id="cfChecklistNote" hidden>The steps with a guide come first, in the order most new servers set them up. Servers that set them up in their first week were more often still active a month later.</p>
     <details class="cf-checklist-done" id="cfChecklistDoneWrap" hidden>
@@ -137,6 +138,7 @@
         var t = document.getElementById('cfChecklistTodo');
         t.textContent = '';
         todo.forEach(function (i) { t.appendChild(row(i)); });
+        window.cfBasicsShow(todo.map(function (i) { return i.key; }));   // _basics.ejs
         document.getElementById('cfChecklistNote').hidden = !todo.some(function (i) { return i.kind === 'recommended'; });
         var wrap = document.getElementById('cfChecklistDoneWrap');
         var d = document.getElementById('cfChecklistDone');

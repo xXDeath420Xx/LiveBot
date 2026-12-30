@@ -1,10 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/css/fonts.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -102,7 +100,7 @@
             main { padding: 1.5rem 1rem 3rem; }
         }
     </style>
-<%- include('partials/site-head', { title: 'Windrose · CertiFried', description: 'CertiFried Windrose — server status, live sea chart, and how to join.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Windrose', description: 'CertiFried Windrose — server status, live sea chart, and how to join.', noindex: true }) %>
     <style>
         /* After cf-ui.css: the design system draws the header, buttons and cards; the
            brass accent stays only on Windrose-specific highlights (connect string, chips). */
@@ -116,7 +114,7 @@
 </head>
 <body>
 <%- include('partials/site-header', { user }) %>
-<%- include('partials/section-tabs', { label: 'Windrose', active: 'panel', tabNote: role ? 'Your access: ' + role : '', tabs: [['panel', '/windrose', 'Friend panel']].concat(canOwn ? [['manager', '/wrmanager', 'Manager']] : []).concat([['multicast', '/stream', 'Multicast']]) }) %>
+<%- include('partials/section-tabs', { label: 'Windrose', active: 'panel', tabNote: role ? 'Your access: ' + role : '', tabs: [['panel', '/windrose', 'Friend panel']].concat(canOwn ? [['manager', '/wrmanager', 'Manager']] : []).concat([['restream', '/stream', 'Restream']]) }) %>
 
 <main id="main-content" tabindex="-1">
     <div class="page-header">
@@ -225,7 +223,7 @@
         <div class="card-title"><i class="fas fa-terminal"></i> Console</div>
         <div class="feed" id="console-out" style="max-height:200px"><div>Ready. Commands take a few seconds — they round-trip through the game process.</div></div>
         <div class="console-row">
-            <input class="console-input" id="console-input" list="command-list" placeholder="wp.status" autocomplete="off" spellcheck="false">
+            <input class="console-input" id="console-input" aria-label="Console command" list="command-list" placeholder="wp.status" autocomplete="off" spellcheck="false">
             <datalist id="command-list"></datalist>
             <button class="btn" id="console-send">Run</button>
         </div>

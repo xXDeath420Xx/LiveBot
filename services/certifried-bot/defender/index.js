@@ -5,7 +5,7 @@
  */
 import { createEnforcer } from './enforcer.js';
 import { isOnBanlist, isOnUnbanlist } from './banlist.js';
-import { resolveChannel } from './channel-tokens.js';
+import { resolveDefendedChannel } from './channel-tokens.js';
 import { banUser, deleteMessage } from './kick-moderation.js';
 import { log } from './enforcement-log.js';
 import { findPhishingDomain, startDomainRefresh } from './phishing-domains.js';
@@ -18,7 +18,7 @@ startDomainRefresh();
 export const enforcer = createEnforcer({
     isOnBanlist,
     isOnUnbanlist,
-    resolveChannel,
+    resolveChannel: resolveDefendedChannel,
     banUser: (broadcasterId, userId, opts, token) => banUser(broadcasterId, userId, opts, token),
     deleteMessage: (messageId, token) => deleteMessage(messageId, token),
     log,

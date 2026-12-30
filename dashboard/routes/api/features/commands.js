@@ -21,12 +21,10 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
-import { invalidate as invalidateRestriction, MAX_AUTODELETE_SECONDS } from '../../../../core/command-restrictions.js';
+import { invalidate as invalidateRestriction, MAX_AUTODELETE_SECONDS, needsManageServer } from '../../../../core/command-restrictions.js';
 
 const router = express.Router({ mergeParams: true });
 
-// Same as events/interactionCreate.js: with no row, these categories are Mod only.
-const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
 const KEY_RE = /^[a-z0-9_-]{1,32}(:[a-z0-9_-]{1,32})?$/;
 const SNOWFLAKE = /^\d{15,25}$/;
 const MAX_LIST = 50;
@@ -52,8 +50,9 @@ function findCommand(client, key) {
     return cmd;
 }
 
+/** What a command is without a row, as events/interactionCreate.js reads it. */
 function categoryDefault(cmd) {
-    return ADMIN_CATEGORIES.has(cmd?.category) ? 'mod_only' : 'everyone';
+    return needsManageServer(cmd) ? 'mod_only' : 'everyone';
 }
 
 function accessOf(row) {

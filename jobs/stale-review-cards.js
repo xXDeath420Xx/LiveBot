@@ -17,7 +17,7 @@
  * (action automod.reviewsClosed). Nothing new in the database: the closed rows are the record.
  * Runs only in the bot process (index.js, with the other global schedulers). Tested in tests/stale-review-cards.test.js.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 
@@ -152,7 +152,7 @@ let tasks = [];
 export function startStaleReviewCards() {
     if (tasks.length || process.env.STALE_REVIEWS === '0') return;
     const run = (fn, what) => () => fn().catch(err => logger.warn(`${LOG} ${what} failed: ${err.message}`, { category: 'moderation' }));
-    tasks.push(cron.schedule('40 5 * * *', run(closeStaleReviews, 'daily close'), { timezone: 'UTC' }));
-    tasks.push(cron.schedule('30 9 * * 1', run(sendWeeklySummaries, 'weekly summary'), { timezone: 'UTC' }));
+    tasks.push(cron.schedule('40 5 * * *', run(closeStaleReviews, 'daily close'), { name: 'stale-reviews', timezone: 'UTC' }));
+    tasks.push(cron.schedule('30 9 * * 1', run(sendWeeklySummaries, 'weekly summary'), { name: 'stale-reviews-week', again: false, timezone: 'UTC' }));
 }
 export function stopStaleReviewCards() { for (const t of tasks) t.stop(); tasks = []; }

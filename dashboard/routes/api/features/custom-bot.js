@@ -2,6 +2,7 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import encryption from '../../../../utils/encryption.js';
 import logger from '../../../../utils/logger.js';
+import { channelIn } from '../../../../utils/guild-channel.js';
 import { testBotConnection } from '../../../../utils/bot-validator.js';
 
 const router = express.Router({ mergeParams: true });
@@ -152,7 +153,7 @@ router.post('/', async (req, res) => {
                 for (const ann of anns) {
                     try {
                         if (oldClient) {
-                            const ch = await oldClient.channels.fetch(ann.channel_id).catch(() => null);
+                            const ch = await channelIn(oldClient, guildId, ann.channel_id);
                             if (ch?.isTextBased()) {
                                 const msg = await ch.messages.fetch(ann.message_id).catch(() => null);
                                 if (msg) await msg.delete().catch(() => null);
@@ -293,7 +294,7 @@ router.delete('/', async (req, res) => {
             for (const ann of announcements) {
                 try {
                     if (oldBotClient) {
-                        const channel = await oldBotClient.channels.fetch(ann.channel_id).catch(() => null);
+                        const channel = await channelIn(oldBotClient, guildId, ann.channel_id);
                         if (channel?.isTextBased()) {
                             const msg = await channel.messages.fetch(ann.message_id).catch(() => null);
                             if (msg) await msg.delete().catch(() => null);

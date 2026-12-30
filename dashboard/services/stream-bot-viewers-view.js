@@ -46,7 +46,7 @@ export function rowView(r, settings) {
     return {
         id: r.id, name: r.name, login: r.login, platform: r.platform, platformLabel: PLATFORM_LABEL[r.platform] || r.platform,
         points: formatPoints(r.shownPoints ?? r.points), watch: formatWatch(r.watchMinutes), messages: formatPoints(r.messages),
-        rank: rank?.name || '', linked: !!r.personId, lastSeen: iso(r.lastSeenAt), lastSeenText: whenText(r.lastSeenAt),
+        rank: rank?.name || '', linked: !!r.personId, lastSeen: iso(r.lastSeenAt),
     };
 }
 
@@ -56,11 +56,12 @@ const HISTORY_KIND = Object.freeze({ bonus: 'Bonus', give: 'Given', gamble: 'Gam
 export function personView(person, settings, history = []) {
     const t = person.totals;
     const rank = rankFor(settings, { watchMinutes: t.watchMinutes, points: person.points });
-    const tips = Object.entries(t.tipAmounts || {}).map(([c, n]) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c === 'other' ? '(other currency)' : c}`);
+    const tipList = (amounts) => Object.entries(amounts || {}).map(([c, n]) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c === 'other' ? '(other currency)' : c}`);
+    const tips = tipList(t.tipAmounts), y = person.youtube;
     return {
         id: person.primary.id, name: person.primary.name, currency: settings.currency,
         points: formatPoints(person.points), pointsRaw: person.points, watch: formatWatch(t.watchMinutes), messages: formatPoints(t.messages),
-        rank: rank?.name || '', firstSeen: iso(t.firstSeenAt), firstSeenText: whenText(t.firstSeenAt), lastSeen: iso(t.lastSeenAt), lastSeenText: whenText(t.lastSeenAt),
+        rank: rank?.name || '', firstSeen: iso(t.firstSeenAt), lastSeen: iso(t.lastSeenAt),
         accounts: person.rows.map((r) => ({
             id: r.id, platform: r.platform, platformLabel: PLATFORM_LABEL[r.platform] || r.platform, name: r.name, login: r.login, platformUserId: r.platformUserId,
             primary: r.id === person.primary.id, watch: formatWatch(r.watchMinutes), messages: formatPoints(r.messages), importedFrom: r.importedFrom,
@@ -77,10 +78,12 @@ export function personView(person, settings, history = []) {
             ['Bits', t.bits ? `${formatPoints(t.bits)}${t.cheers ? ` in ${formatPoints(t.cheers)} cheer${t.cheers === 1 ? '' : 's'}` : ''}` : '0'],
             ['Raids', t.raids ? `${formatPoints(t.raids)} (${formatPoints(t.raidViewers)} viewers)` : '0'],
             ['Tips', t.tips ? `${formatPoints(t.tips)}${tips.length ? ` (${tips.join(', ')})` : ''}` : '0'],
+            // In none of the numbers above (core/stream-bot/youtube/policy.js)
+            ...(y ? [['On YouTube', [y.subs && `${formatPoints(y.subs)} memberships`, y.giftedSubs && `${formatPoints(y.giftedSubs)} gifted`, y.tips && `tips: ${formatPoints(y.tips)}${y.tips && tipList(y.tipAmounts).length ? ` (${tipList(y.tipAmounts).join(', ')})` : ''}`].filter(Boolean).join(', ') || '0']] : []),
         ],
         history: history.map((h) => ({
             id: h.id, kind: HISTORY_KIND[h.kind] || h.kind, change: h.delta == null ? '' : `${h.delta > 0 ? '+' : ''}${formatPoints(h.delta)}`,
-            balance: h.balance == null ? '' : formatPoints(h.balance), note: h.note || '', by: actorLabel(h.actor), at: iso(h.createdAt), atText: h.createdAt ? new Date(h.createdAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '',
+            balance: h.balance == null ? '' : formatPoints(h.balance), note: h.note || '', by: actorLabel(h.actor), at: iso(h.createdAt),
         })),
     };
 }

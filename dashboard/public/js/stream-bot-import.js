@@ -1,5 +1,5 @@
 /*
- * /stream/bot/import (views/stream-bot/import.ejs): upload, preview, import, recreate a saved reward.
+ * /stream/bot/import (views/stream-bot/import.ejs): upload, a pasted list of commands, preview, import, recreate a saved reward.
  * Every element is built with createElement and textContent; page data is read from <script id="sbi-data"> as text.
  * /js/csrf.js (loaded first) adds the CSRF header to every state-changing fetch.
  */
@@ -49,9 +49,8 @@
     var data = readData();
     var categories = data.categories || [];
     var preview = data.preview || null;
-    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot' };
-    var KIND = { 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export', 'nightbot-json': 'Nightbot export', 'streamelements-json': 'StreamElements export', 'nightbot-public': 'Nightbot public command list', 'streamelements-public': 'StreamElements public command list', 'moobot-public': 'Moobot public command list', 'loyalty-csv': 'Points and watch time (CSV)' };
-    var PHASE = { '2b': 'CertiFried Studio update', '3': 'Phase 3 (overlays)', '4': 'Phase 4 (chat and stream tools)', '5': 'Phase 5 (lights)', '6': 'Phase 6', never: 'Not planned', done: 'Available now', importer: 'Available, not imported yet', '-': 'Under review' };
+    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list' };
+    var KIND = { 'typed-list': 'One command per line', 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export', 'nightbot-json': 'Nightbot export', 'streamelements-json': 'StreamElements export', 'nightbot-public': 'Nightbot public command list', 'streamelements-public': 'StreamElements public command list', 'moobot-public': 'Moobot public command list', 'loyalty-csv': 'Points and watch time (CSV)' };
 
     function item(title, meta, body) {
         var main2 = el('div', { className: 'cf-list-main' }, [el('p', { className: 'cf-list-title', text: title })]);
@@ -130,18 +129,22 @@
             });
         });
 
+        // What the import left out: things CertiFried has (add them by hand) and things it does not have.
         var gaps = rep.gaps || [];
-        var gd = $('sbi-gaps');
-        gd.hidden = !gaps.length;
-        gd.querySelector('summary').textContent = 'Not in CertiFried yet (' + gaps.length + ')';
-        var gb = gd.querySelector('tbody');
-        clear(gb);
-        gaps.forEach(function (g) {
-            gb.appendChild(el('tr', {}, [
-                el('td', { className: 'sb-wrap' }, [el('span', { className: 'cf-em', text: g.label }), el('br'), el('span', { className: 'cf-muted', text: (g.examples || []).join(', ') })]),
-                el('td', { text: plural(g.count, 'time') }),
-                el('td', { text: PHASE[g.phase] || g.phase }),
-            ]));
+        [['sbi-byhand', true, 'Add these by hand'], ['sbi-gaps', false, 'Not in CertiFried']].forEach(function (g) {
+            var rows = gaps.filter(function (x) { return !!x.have === g[1]; });
+            var d = $(g[0]);
+            d.hidden = !rows.length;
+            d.querySelector('summary').textContent = g[2] + ' (' + rows.length + ')';
+            var body = d.querySelector('tbody');
+            clear(body);
+            rows.forEach(function (x) {
+                body.appendChild(el('tr', {}, [
+                    el('td', { className: 'sb-wrap' }, [el('span', { className: 'cf-em', text: x.label }), el('br'), el('span', { className: 'cf-muted', text: (x.examples || []).join(', ') })]),
+                    el('td', { text: plural(x.count, 'time').replace(' ', '\u00a0') }),
+                    el('td', { className: 'sb-wrap', text: x.todo || '' }),
+                ]));
+            });
         });
 
         var cd = $('sbi-connect');
@@ -156,7 +159,7 @@
             if (c.service === 'obs' && obs.length) {
                 body.push('Your OBS websocket: ' + obs.map(function (o) { return (o.host === 'localhost' ? '127.0.0.1' : o.host) + ':' + o.port + ' (from ' + SRC[o.source] + ')'; }).join(', ') + '. The password was not imported.');
             }
-            cl.appendChild(item(c.label, ['Used in ' + (c.from || []).join(' and '), c.have ? 'Available' : 'Not available yet'], body));
+            cl.appendChild(item(c.label, ['Used in ' + (c.from || []).join(' and '), c.have === 'instead' ? 'Done another way' : c.have ? 'Available' : 'Not available'], body));
         });
 
         var md = $('sbi-media');
@@ -254,6 +257,30 @@
         return Array.prototype.map.call(document.querySelectorAll('#sbi-counts input[data-cat]:checked'), function (b) { return b.getAttribute('data-cat'); });
     }
 
+    /** Send something to read; the preview follows. done runs when it could be read. */
+    function read(form, status, query, body, type, fallback, done) {
+        var btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        setStatus(status, 'Reading…', 'busy');
+        send('POST', '/stream/bot/api/import/upload?' + query, body, type).then(function (r) {
+            btn.disabled = false;
+            if (!r.ok) { setStatus(status, errorText(r, fallback), 'bad'); return; }
+            setStatus(status, 'Read. Check the preview below.', 'ok');
+            done();
+            renderPreview(r.data.preview);
+            $('sbi-preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+    }
+
+    var listForm = $('sbi-list-form');
+    listForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var text = $('sbi-list').value;
+        if (!text.trim()) { setStatus($('sbi-list-status'), 'Type or paste your commands first.', 'bad'); return; }
+        // The list stays in its box: a line that could not be read can be corrected and read again.
+        read(listForm, $('sbi-list-status'), 'as=list&name=', new Blob([text], { type: 'text/plain' }), 'text/plain', 'That list could not be read.', function () {});
+    });
+
     var form = $('sbi-form');
     form.addEventListener('submit', function (e) {
         e.preventDefault();
@@ -262,18 +289,9 @@
         var text = $('sbi-text').value.trim();
         if (!file && !text) { setStatus(status, 'Choose a file or paste an import string.', 'bad'); return; }
         var name = file ? file.name : 'import-string.sb';
-        setStatus(status, 'Reading…', 'busy');
-        var btn = form.querySelector('button[type="submit"]');
-        btn.disabled = true;
-        var body = file || new Blob([text], { type: 'text/plain' });
-        send('POST', '/stream/bot/api/import/upload?name=' + encodeURIComponent(name), body, file ? 'application/octet-stream' : 'text/plain').then(function (r) {
-            btn.disabled = false;
-            if (!r.ok) { setStatus(status, errorText(r, 'That file could not be read.'), 'bad'); return; }
-            setStatus(status, 'Read. Check the preview below.', 'ok');
+        read(form, status, 'name=' + encodeURIComponent(name), file || new Blob([text], { type: 'text/plain' }), file ? 'application/octet-stream' : 'text/plain', 'That file could not be read.', function () {
             $('sbi-file').value = '';
             $('sbi-text').value = '';
-            renderPreview(r.data.preview);
-            $('sbi-preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
     });
 
@@ -298,20 +316,23 @@
             setStatus(status, '');
             renderPreview(null);
             showResults(r.data.results || []);
+            openImport(r.data.importId);
         });
     });
 
     var RESULT = { created: 'Created, switched off', updated: 'Updated, switched off', already: 'Already imported', skipped: 'Not created', failed: 'Failed' };
-    function showResults(results) {
+    function showResults(results, title) {
         var sec = $('sbi-result');
         var list = $('sbi-results');
         clear(list);
         sec.hidden = false;
+        $('sbi-res-title').textContent = title || 'Imported';
+        $('sbi-undo').hidden = true;
         var made = results.filter(function (x) { return x.result === 'created'; }).length;
         list.appendChild(item(plural(made, 'item') + ' created', [plural(results.filter(function (x) { return x.result === 'already'; }).length, 'item') + ' already there']));
         results.forEach(function (x) {
-            var row = item(x.name, [SRC[x.source] || x.source, RESULT[x.result] || x.result], x.detail && x.detail !== RESULT[x.result] ? [x.detail] : []);
-            if (x.links && x.links.length) {
+            var row = item(x.name, [SRC[x.source] || x.source, x.removed ? 'Removed again' : RESULT[x.result] || x.result], !x.removed && x.detail && x.detail !== RESULT[x.result] ? [x.detail] : []);
+            if (!x.removed && x.links && x.links.length) {
                 var acts = el('div', { className: 'cf-list-actions' });
                 x.links.forEach(function (l) { if (/^\/[a-z]/.test(l.href)) acts.appendChild(el('a', { className: 'btn btn-secondary btn-sm', text: l.label, attrs: { href: l.href } })); });
                 row.appendChild(acts);
@@ -321,11 +342,48 @@
         sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
+    // ── a past import: what it did, and "Remove what this import added" ───────────────────────
+    var opened = null;
+    function nameOf(imp) {
+        var from = String(imp.sources || '').split(',').filter(Boolean).map(function (s) { return SRC[s] || s; }).join(' and ');
+        var d = new Date(imp.createdAt);
+        return 'Import from ' + from + (isNaN(d.getTime()) ? '' : ', ' + d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
+    }
+    function openImport(id) {
+        setStatus($('sbi-res-status'), '');
+        return send('GET', '/stream/bot/api/import/history/' + encodeURIComponent(id)).then(function (r) {
+            if (!r.ok) { $('sbi-result').hidden = false; $('sbi-undo').hidden = true; setStatus($('sbi-res-status'), errorText(r, 'That import could not be opened.'), 'bad'); return; }
+            var imp = r.data.import;
+            opened = { id: imp.id, remove: (r.data.removal || {}).remove || 0 };
+            showResults((imp.report || {}).results || [], nameOf(imp));
+            $('sbi-undo').hidden = !opened.remove;
+        });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-open-import]'), function (a) {
+        a.addEventListener('click', function (e) { e.preventDefault(); openImport(a.getAttribute('data-open-import')); });
+    });
+    $('sbi-remove').addEventListener('click', async function () {
+        if (!opened || !await CFDialog.ask('Remove ' + plural(opened.remove, 'thing') + ' this import added?', 'Remove them', { text: 'Only what you have not turned on, used or changed. You can import the same file again later.', keep: 'Keep them' })) return;
+        var btn = $('sbi-remove');
+        var status = $('sbi-res-status');
+        btn.disabled = true;
+        setStatus(status, 'Removing…', 'busy');
+        send('DELETE', '/stream/bot/api/import/history/' + encodeURIComponent(opened.id)).then(function (r) {
+            btn.disabled = false;
+            if (!r.ok) { setStatus(status, errorText(r, 'It could not be removed. Try again.'), 'bad'); return; }
+            var left = r.data.left || [];
+            showResults(r.data.results || [], $('sbi-res-title').textContent);
+            setStatus(status, plural(r.data.removed || 0, 'thing') + ' removed.' + (left.length ? ' Left as they are: ' + left.slice(0, 8).map(function (x) { return x.name + ' (' + String(x.why).charAt(0).toLowerCase() + String(x.why).slice(1) + ')'; }).join(', ') + (left.length > 8 ? ' and ' + (left.length - 8) + ' more' : '') + '.' : ''), 'ok');
+        });
+    });
+    var wanted = /[?&]open=(\d{1,15})(?:&|$)/.exec(window.location.search || '');
+    if (wanted) openImport(wanted[1]);
+
     // ── saved rewards ─────────────────────────────────────────────────────────────────────────
     Array.prototype.forEach.call(document.querySelectorAll('[data-recreate]'), function (b) {
-        b.addEventListener('click', function () {
+        b.addEventListener('click', async function () {
             var name = b.getAttribute('data-name') || 'this reward';
-            if (!window.confirm('Create "' + name + '" on your Twitch channel as a CertiFried reward, switched off? Delete or rename the old one first; two rewards cannot share a title.')) return;
+            if (!await CFDialog.ask('Create "' + name + '" on your Twitch channel?', 'Create the reward', 'It becomes a CertiFried reward and is switched off. Delete or rename the old one first: two rewards cannot share a title.')) return;
             b.disabled = true;
             var status = $('sbi-rw-status');
             setStatus(status, 'Creating on Twitch…', 'busy');
@@ -340,10 +398,10 @@
 
     // ── saved banned words (H-742): applied to a Kick channel's automod only when the owner presses Apply ──
     Array.prototype.forEach.call(document.querySelectorAll('[data-apply-words]'), function (b) {
-        b.addEventListener('click', function () {
+        b.addEventListener('click', async function () {
             var name = b.getAttribute('data-name') || 'this channel';
             var count = Number(b.getAttribute('data-count')) || 0;
-            if (!window.confirm('Add ' + plural(count, 'banned word') + ' to ' + name + "'s Kick automod? The word rule starts removing messages with these words straight away. You can edit or remove words on the Kick channel page.")) return;
+            if (!await CFDialog.ask('Add ' + plural(count, 'banned word') + ' to ' + name + "'s Kick automod?", 'Add the words', 'The word rule starts removing messages with these words straight away. You can edit or remove words on the Kick channel page.')) return;
             b.disabled = true;
             var status = $('sbi-words-status');
             setStatus(status, 'Applying…', 'busy');
@@ -358,9 +416,9 @@
 
     // ── saved banned words → Twitch blocked terms (H-763): only when the owner presses the button and confirms ──
     Array.prototype.forEach.call(document.querySelectorAll('[data-twitch-terms]'), function (b) {
-        b.addEventListener('click', function () {
+        b.addEventListener('click', async function () {
             var count = Number(b.getAttribute('data-count')) || 0;
-            if (!window.confirm('Add ' + plural(count, 'banned word') + " to your Twitch channel's blocked terms? Twitch starts holding back messages with these words straight away. Words already there are skipped; nothing is removed. You can remove terms on Twitch (Creator Dashboard, Settings, Moderation, Blocked terms).")) return;
+            if (!await CFDialog.ask('Add ' + plural(count, 'banned word') + " to your Twitch channel's blocked terms?", 'Add the words', 'Twitch starts holding back messages with these words straight away. Words already there are skipped; nothing is removed. You can remove terms on Twitch (Creator Dashboard, Settings, Moderation, Blocked terms).')) return;
             b.disabled = true;
             var status = $('sbi-words-status');
             setStatus(status, 'Sending to Twitch…', 'busy');
@@ -375,11 +433,6 @@
                 b.disabled = !!(!d.failed);
             });
         });
-    });
-
-    Array.prototype.forEach.call(document.querySelectorAll('main time[datetime]'), function (t) {
-        var d = new Date(t.getAttribute('datetime'));
-        if (!isNaN(d.getTime())) { try { t.textContent = d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch (e) { /* keep UTC */ } }
     });
 
     renderPreview(preview);

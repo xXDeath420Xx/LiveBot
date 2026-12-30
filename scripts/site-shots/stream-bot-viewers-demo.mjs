@@ -13,7 +13,7 @@ export async function viewersDemo({ root }) {
     const imp = (rel) => import(pathToFileURL(path.join(root, rel)).href);
     const [V, S] = await Promise.all([imp('dashboard/services/stream-bot-viewers-view.js'), imp('core/stream-bot/viewers/settings.js')]);
     const settings = S.withDefaults({
-        currency: 'Leaves', earn: { minutes: 10, points: 10, subMultiplier: 1.5, follow: 50, sub: 250, giftPerSub: 100, bitsPer100: 10, raid: 100 },
+        currency: 'Leaves', earn: { minutes: 10, points: 10, subMultiplier: 1.5, follow: 50, sub: 250, giftPerSub: 100, bitsPer100: 10, kicksPer100: 10, raid: 100 },
         ranks: { basis: 'watch', list: [{ name: 'Seedling', min: 0 }, { name: 'Sapling', min: 600 }, { name: 'Oak', min: 3000 }, { name: 'Old growth', min: 12000 }] },
         gamble: { enabled: false, min: 10, max: 5000, winChance: 45 },
     });

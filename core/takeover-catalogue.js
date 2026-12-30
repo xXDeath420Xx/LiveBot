@@ -25,9 +25,10 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { backupBeforeTakeover } from '../utils/backup-utils.js';
 
 /** Write a single flag on a per-guild config table. The workhorse. */
-const enable = (table, column = 'enabled', extra = {}) => async (guild) => {
+export const enable = (table, column = 'enabled', extra = {}) => async (guild) => {
   const cols = ['guild_id', column, ...Object.keys(extra)];
   const vals = [guild.id, 1, ...Object.values(extra)];
   const updates = [column, ...Object.keys(extra)].map(c => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
@@ -60,7 +61,7 @@ const CATEGORY_HINTS = Object.freeze({
   stats:     /stat|info|counter/i,
 });
 
-function findCategory(guild, kind) {
+export function findCategory(guild, kind) {
   const re = CATEGORY_HINTS[kind];
   if (!re) return null;
   return [...guild.channels.cache.values()].find(c => c.type === 4 && re.test(String(c.name))) ?? null;
@@ -107,7 +108,8 @@ async function ensureRole(guild, { name, colour = null, permissions = [], reason
 export const CATALOGUE_SETUP = Object.freeze({
   // ── Safety. All flags; nothing appears in the server. ──────────────────────
   feat_antinuke: { label: 'Anti-nuke', kind: 'config',
-    done: isOn('anti_nuke_config'), apply: enable('anti_nuke_config') },
+    done: isOn('anti_nuke_config'),
+    apply: async (guild) => { await (await import('./anti-nuke-settings.js')).enableAntiNuke(guild, { where: 'Replace other bots' }); return 'anti_nuke_config.enabled = on'; } },
   // The raid system's own switch (core/raid-lockdown.js; the old anti_raid_config was never enforced).
   feat_antiraid: { label: 'Raid protection', kind: 'config',
     done: async (guild) => (await (await import('./raid-lockdown.js')).raidProtectionState(guild.id)).on,
@@ -356,11 +358,11 @@ export const CATALOGUE_SETUP = Object.freeze({
 
   // ── Genuinely a conversation. We will not guess these. ─────────────────────
   feat_vcguard: { label: 'Locked voice channels', kind: 'needs-input',
-    note: '/voice guard — which channel, and who is allowed in it' },
+    note: 'which channel, and who is allowed in it' },
   feat_socialfeeds: { label: 'Social feeds', kind: 'needs-input',
-    note: '/social add — which account, on which platform, into which channel' },
+    note: 'the Social feeds page — which account, on which platform, into which channel' },
   feat_twitchsched: { label: 'Twitch schedule', kind: 'needs-input',
-    note: '/schedule twitch — whose schedule, and where to mirror it' },
+    note: '/integrations twitch add — whose schedule, and where to mirror it' },
   feat_gamepatch: { label: 'Game update watcher', kind: 'needs-input',
     note: '/alerts gamenews — which games you follow' },
 });
@@ -393,9 +395,10 @@ export async function catalogueWork(guild, decisions) {
  * is not ours. Each failure is caught and reported against its own item — one feature that cannot be
  * set up must never stop the other twenty.
  */
-export async function applyCatalogue(guild, decisions, { only = null } = {}) {
+export async function applyCatalogue(guild, decisions, { only = null, userId = null } = {}) {
   const work = await catalogueWork(guild, decisions);
   const results = [];
+  let saved = false;
 
   for (const item of work) {
     if (only && !only.includes(item.key)) continue;
@@ -413,6 +416,7 @@ export async function applyCatalogue(guild, decisions, { only = null } = {}) {
       results.push({ ...item, outcome: 'already on' });
       continue;
     }
+    if (!saved) { await backupBeforeTakeover(guild, userId); saved = true; }
     try {
       const detail = await spec.apply(guild);
       results.push({ ...item, outcome: 'set up', detail });

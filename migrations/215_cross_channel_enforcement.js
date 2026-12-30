@@ -8,7 +8,7 @@
  *   2. The cluster could not carry a decision on its own. It contributes `min(40, channels * 10)`
  *      to a score that needs 80 to act, and that cap means a 4-channel spread and a 10-channel
  *      spread score identically. A member spamming ten channels in twenty-three seconds — the
- *      August 30 and 31 incidents in guild 100000000026385524 — topped out at 40 and was never
+ *      incidents of August 30 and 31 — topped out at 40 and was never
  *      actioned. Both were banned by hand.
  *
  * `decisive_channel_count` is the spread at which the cluster is enough by itself. It is separate

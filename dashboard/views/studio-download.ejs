@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Download CertiFried Studio · CertiFried', description: 'Download CertiFried Studio for Windows: the Studio App with OBS built in, or CertiFried Studio for the OBS you already use. Free apps for the CertiFried stream bot.', path: '/downloads/studio' }) %>
+<%- include('partials/site-head', { title: 'Download CertiFried Studio', description: 'Download CertiFried Studio for Windows: the Studio App with OBS built in, or CertiFried Studio for the OBS you already use. Free apps for the CertiFried stream bot.', path: '/downloads/studio' }) %>
     <link rel="stylesheet" href="/css/cf-studio-pages.css">
     <style>
         .dl-builds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cf-3); }
@@ -32,7 +32,6 @@
 <%- include('partials/site-header', { active: '', user: locals.user || null, returnTo: '/downloads/studio' }) %>
 <%
   const _size = (n) => (n / 1048576).toFixed(1) + ' MB';
-  const _date = (iso) => iso ? new Date(iso).toISOString().slice(0, 10) : '';
   const _rel = locals.release || null;
   const _app = locals.appRelease || null;
   const _appPage = locals.appReleasesPage || 'https://github.com/xXDeath420Xx/certifried-studio-app/releases';
@@ -49,7 +48,7 @@
 
         <section class="cfs-section" aria-labelledby="dl-get-h">
             <h2 id="dl-get-h">Download</h2>
-            <p>There are two apps. Both do everything Studio does: automations, OBS control, sounds, hotkeys, voice commands, song requests, lights, Voicemeeter and the Stream Deck plugin. They use the same pairing, so you can switch between them at any time, and only one of them runs at a time on a PC.</p>
+            <p>There are two apps. Both do everything Studio does: automations, OBS control, sounds, hotkeys, voice commands, control of the PC by voice, song requests, lights, Voicemeeter and the Stream Deck plugin. They use the same pairing, so you can switch between them at any time, and only one of them runs at a time on a PC.</p>
             <div class="dl-pick">
                 <a href="#studio-app"><strong>CertiFried Studio App</strong><span>OBS built in. One app for streaming and recording, with Studio inside it.</span></a>
                 <a href="#studio-classic"><strong>CertiFried Studio</strong><span>For the OBS you already use. A smaller app that runs next to it.</span></a>
@@ -60,7 +59,7 @@
             <h2 id="dl-app-h">CertiFried Studio App: OBS built in</h2>
             <p class="dl-app-intro">OBS Studio with Studio built in as a dock, so you have one app instead of two. It adds a performance check that suggests the best settings for your PC, updates you can roll back, and the Veyra source. The first time it starts, it copies your OBS Studio scenes, profiles and plugins, and brings over Studio's settings and pairing; OBS Studio itself is not changed.</p>
             <% if (_app) { %>
-            <p class="cfs-meta">Version <%= _app.version %><% if (_app.releaseDate) { %>, released <time datetime="<%= _app.releaseDate %>"><%= _date(_app.releaseDate) %></time><% } %>. The files are on GitHub.</p>
+            <p class="cfs-meta">Version <%= _app.version %><% if (_app.releaseDate) { %>, released <%- cfTime(_app.releaseDate, { day: true }) %><% } %>. The files are on GitHub.</p>
             <div class="dl-builds">
                 <div class="dl-build">
                     <h3>Installer</h3>
@@ -90,7 +89,7 @@
             <% if (!_rel) { %>
             <div class="cfs-note"><p>The download is not published yet. Check back soon.</p></div>
             <% } else { %>
-            <p class="cfs-meta">Version <%= _rel.version %><% if (_rel.releaseDate) { %>, released <time datetime="<%= _rel.releaseDate %>"><%= _date(_rel.releaseDate) %></time><% } %>.</p>
+            <p class="cfs-meta">Version <%= _rel.version %><% if (_rel.releaseDate) { %>, released <%- cfTime(_rel.releaseDate, { day: true }) %><% } %>.</p>
             <div class="dl-builds">
                 <% _rel.builds.forEach((b) => { %>
                 <div class="dl-build">
@@ -124,6 +123,7 @@
         <section class="cfs-section" aria-labelledby="dl-ld-h" id="loupedeck">
             <h2 id="dl-ld-h">Loupedeck plugin</h2>
             <p>Buttons and a dial for the Logi Plugin Service (Loupedeck CT, Live, Live S and MX Creative Console): skip, pause, resume, mute, clear and replay text to speech, and turn its volume. It talks only to CertiFried Studio or the Studio App on the same PC; turn it on in Studio (Tools), which also installs it for you.</p>
+            <p>For anything else, use a hotkey: on the Hotkeys page of Studio, give an automation, a sound or an OBS action a key combination such as Ctrl+Alt+F5, then put that combination as a keyboard shortcut on a button in the Loupedeck software or Logi Options+. Studio reacts to it while it runs. Logitech's plugin kit does not let a button keep a setting of its own yet, which is why the plugin has fixed buttons only.</p>
             <a class="btn btn-secondary" href="/downloads/studio/<%= encodeURIComponent(_rel.loupedeck.file) %>" download>Download the Loupedeck plugin</a>
             <p class="dl-hash"><%= _rel.loupedeck.file %>, <%= _size(_rel.loupedeck.size) %><% if (_rel.loupedeck.sha256) { %><br>SHA-256 <code><%= _rel.loupedeck.sha256 %></code><% } %></p>
         </section>

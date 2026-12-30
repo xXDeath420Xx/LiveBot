@@ -1,0 +1,36 @@
+<%# Who anti-nuke never counts (anti_nuke_whitelist): GET, POST and DELETE /api/guilds/:id/protection-settings/trusted, core/anti-nuke-settings.js.
+    Part of Join gate and anti-nuke. The same list as /protection antinuke whitelist. %>
+<%- include('_list-kit') %>
+<section class="cf-section" aria-labelledby="cfk-trusted-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-trusted-title">Trusted by anti-nuke</h2>
+            <p class="cf-section-desc">Anti-nuke never counts what these people and bots do, so a stolen account on this list is not stopped. Only for somebody who has to delete channels or remove many members. The server owner and our own bots are never counted anyway. Every change is posted with your name.</p>
+        </div>
+    </header>
+    <div class="cf-rows" id="cfk-trusted-rows"></div>
+</section>
+<script>
+(function () {
+    const { el, when, button, call, state, person, item, line, run, findPerson } = window.cfKit;
+    const guildId = '<%= guild.id %>';
+    const api = '/api/guilds/' + guildId + '/protection-settings/trusted';
+    const box = document.getElementById('cfk-trusted-rows');
+    const status = line();
+
+    async function load() {
+        let d;
+        try { d = await call(api); } catch (err) { box.replaceChildren(state('error', 'The list could not be loaded', err.message)); return; }
+        const rows = d.users.map((u) => item(person(u), {
+            meta: u.addedAt ? 'Since ' + when(u.addedAt) : null,
+            actions: d.canChange ? [button('Remove', (e) => run(e.currentTarget, status, () => call(api + '/' + u.id, 'DELETE'), load), { 'aria-label': 'Remove ' + (u.displayName || u.username || u.id) + ' from the trusted list' })] : [],
+        }));
+        box.replaceChildren(...[
+            rows.length ? el('div', { className: 'cf-list' }, rows) : state('empty', 'Nobody is on the list', 'Anti-nuke counts everybody except the server owner and our own bots.'),
+            d.canChange && findPerson({ guildId, label: 'Somebody to trust', action: 'Trust', status, pick: async (u) => { const r = await call(api, 'POST', { id: u.id }); await load(); return r; } }),
+        ].filter(Boolean));
+    }
+    box.replaceChildren(state('loading', 'Loading the list'));
+    load();
+})();
+</script>

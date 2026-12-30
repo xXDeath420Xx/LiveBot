@@ -1,22 +1,36 @@
-import { Events, AuditLogEvent, EmbedBuilder } from 'discord.js';
+import { Events, AuditLogEvent, EmbedBuilder, escapeMarkdown } from 'discord.js';
 import logger from '../utils/logger.js';
-import { sendLogEmbed } from '../core/log-manager.js';
+import { sendLogEmbed, resolveLogTarget } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import pool from '../utils/db.js';
 import { themeColor } from '../core/guild-theme.js';
 import { recordEntry } from '../utils/audit-log-correlator.js';
 import { handleAuditEntry, priorityEmbed, highRiskOn } from '../core/high-risk-alerts.js';
+import { isHiddenChannel } from '../core/hidden-channels.js';
+import { goneName } from '../core/gone-names.js';
 
-// Audit log action IDs added by Discord in 2026 that discord.js hasn't exported
-// as named enum members. Picked up directly from the gateway payload.
-const VOICE_CHANNEL_STATUS_UPDATE = 192;
+// Somebody set or cleared the status line of a voice channel. discord.js does not know these two yet and leaves out
+// what comes with them, the channel and the text, so the gateway packet is read too: it arrives just before the event.
+const VOICE_CHANNEL_STATUS_CREATE = 192;
 const VOICE_CHANNEL_STATUS_DELETE = 193;
+const isVoiceStatus = (action) => action === VOICE_CHANNEL_STATUS_CREATE || action === VOICE_CHANNEL_STATUS_DELETE;
+const statusOptions = new Map();   // entry id -> { channel_id, status }, the last hundred
+function keepStatusOptions(packet) {
+  if (!isVoiceStatus(packet?.action_type)) return;
+  statusOptions.set(packet.id, packet.options || {});
+  if (statusOptions.size > 100) statusOptions.delete(statusOptions.keys().next().value);
+}
+// Since 29 October 2026: one entry when somebody reorders channels or roles, however many moved with it.
+const CHANNEL_POSITION_UPDATE = 16;
+const ROLE_POSITION_UPDATE = 33;
 
 // Audit-log actions anti-nuke counts from this event (the rest arrive through their own gateway events).
-const NUKE_COUNTED = new Set([AuditLogEvent.MemberKick, AuditLogEvent.WebhookCreate, AuditLogEvent.MessageBulkDelete, AuditLogEvent.MessageDelete]);
+const NUKE_COUNTED = new Set([AuditLogEvent.MemberKick, AuditLogEvent.WebhookCreate, AuditLogEvent.MessageBulkDelete, AuditLogEvent.MessageDelete,
+  AuditLogEvent.ChannelCreate, AuditLogEvent.RoleCreate]);
 
 export default {
   name: Events.GuildAuditLogEntryCreate,
+  packets: { GUILD_AUDIT_LOG_ENTRY_CREATE: keepStatusOptions },
   async execute(auditLogEntry, guild) {
     // Make every entry available to the gateway-event handlers that would
     // otherwise fetchAuditLogs to find the executor. Done BEFORE the ignore-guild
@@ -26,8 +40,8 @@ export default {
     // Only the default bot should ignore guilds with custom bots
     if (guild.client.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
 
-    // Anti-nuke (core/anti-nuke-manager.js): kicks, webhook creations and message deletions (anti-purge) only arrive
-    // here; channel and role deletions and bans are tracked by their own events. The entry's executor is null when
+    // Anti-nuke (core/anti-nuke-manager.js): kicks, webhook creations, message deletions (anti-purge) and who created a
+    // channel or a role only arrive here; channel and role deletions and bans are tracked by their own events. The entry's executor is null when
     // that user is not cached, so it is fetched for the actions counted here.
     try {
       const nuke = guild.client.antiNukeManager;
@@ -39,6 +53,10 @@ export default {
             await nuke.trackKick(guild, auditLogEntry.target, executor);
           } else if (auditLogEntry.action === AuditLogEvent.WebhookCreate) {
             await nuke.trackWebhookCreate(guild, auditLogEntry.target, executor);
+          } else if (auditLogEntry.action === AuditLogEvent.ChannelCreate) {
+            await nuke.trackChannelCreate(guild, executor);
+          } else if (auditLogEntry.action === AuditLogEvent.RoleCreate) {
+            await nuke.trackRoleCreate(guild, executor);
           } else if (auditLogEntry.action === AuditLogEvent.MessageBulkDelete) {
             await nuke.trackMessageDeletes(guild, executor, auditLogEntry.extra?.count);
           } else if (auditLogEntry.action === AuditLogEvent.MessageDelete) {
@@ -75,13 +93,12 @@ export default {
       else if (auditLogEntry.action === AuditLogEvent.MemberPrune) {
         await logMemberPrune(auditLogEntry, guild);
       }
-      // Voice channel status (the "set status" feature in VC) — new Discord action
-      // IDs 192/193. Logged as a lightweight embed in the voice channel modlog.
-      else if (auditLogEntry.action === VOICE_CHANNEL_STATUS_UPDATE) {
-        await logVoiceChannelStatusUpdate(auditLogEntry, guild);
+      else if (isVoiceStatus(auditLogEntry.action)) {
+        // The bot's own are the song under a voice channel or a room's topic (core/voice-status.js): not an entry per song.
+        if (auditLogEntry.executorId !== guild.client.user?.id) await logVoiceChannelStatus(auditLogEntry, guild);
       }
-      else if (auditLogEntry.action === VOICE_CHANNEL_STATUS_DELETE) {
-        await logVoiceChannelStatusDelete(auditLogEntry, guild);
+      else if (auditLogEntry.action === CHANNEL_POSITION_UPDATE || auditLogEntry.action === ROLE_POSITION_UPDATE) {
+        await logReorder(auditLogEntry, guild);
       }
     } catch (error) {
       logger.error('[GuildAuditLogEntryCreate] Error processing audit log', {
@@ -94,17 +111,32 @@ export default {
   }
 };
 
+/** "#general"; the mention when the bot has no name for it (it cannot see the channel, or the channel is gone). */
+async function channelText(guild, channelId, missing) {
+  if (!channelId) return missing;
+  const channel = await guild.channels.fetch(channelId).catch(() => null);
+  if (isHiddenChannel(channel)) return `a private channel (<#${channelId}>)`;
+  const name = channel?.name ?? goneName(channelId);
+  return name ? `#${name}` : `<#${channelId}>`;
+}
+
+/** The person or bot behind an entry. Discord sends the id only; whoever the bot does not have in memory is looked up. */
+async function fullUser(user, id, guild) {
+  if (user?.username) return user;
+  const userId = user?.id || id;
+  return userId ? guild.client.users.fetch(userId).catch(() => user ?? null) : null;
+}
+const executorOf = (entry, guild) => fullUser(entry.executor, entry.executorId, guild);
+/** "name (id)"; the id alone when Discord does not say who it is. */
+const userText = (user, id) => (user?.username ? `${user.tag} (${user.id})` : user?.id || id || 'Unknown');
+/** The same as a mention, for the priority cards. */
+const userMention = (user, id) => (user?.id || id ? `<@${user?.id || id}>${user?.username ? ` (${user.tag})` : ''}${user?.bot ? ' · bot' : ''}` : 'Unknown');
+
 async function logWebhookCreate(entry, guild) {
-  const executor = entry.executor;
+  const executor = await executorOf(entry, guild);
   const target = entry.target;
 
-  let channelName = 'Unknown Channel';
-  let channelId = target?.channelId || target?.channel_id;
-
-  if (channelId) {
-    const channel = await guild.channels.fetch(channelId).catch(() => null);
-    channelName = channel ? `#${channel.name}` : `<#${channelId}>`;
-  }
+  const channelName = await channelText(guild, target?.channelId || target?.channel_id, 'Unknown Channel');
 
   const embed = new EmbedBuilder()
     .setColor(themeColor(guild?.id, 'success')) // Green
@@ -112,7 +144,7 @@ async function logWebhookCreate(entry, guild) {
     .setDescription(`A webhook was created in ${channelName}`)
     .addFields(
       { name: 'Webhook Name', value: target?.name || 'Unknown', inline: true },
-      { name: 'Created By', value: executor ? `${executor.tag} (${executor.id})` : 'Unknown', inline: true }
+      { name: 'Created By', value: userText(executor, entry.executorId), inline: true }
     );
 
   if (channelName !== 'Unknown Channel') {
@@ -123,16 +155,16 @@ async function logWebhookCreate(entry, guild) {
 
   // A webhook made by a person or another bot is a priority card (core/high-risk-alerts.js): anyone with its URL can
   // post as anything, including @everyone pings. Ours (stream announcements and the like) stay ordinary log lines.
-  const ours = executor?.id && guild.client.antiNukeManager?._ourBotIds
-    ? (await guild.client.antiNukeManager._ourBotIds().catch(() => new Set())).has(executor.id)
-    : executor?.id === guild.client.user?.id;
+  const ours = entry.executorId && guild.client.antiNukeManager?._ourBotIds
+    ? (await guild.client.antiNukeManager._ourBotIds().catch(() => new Set())).has(entry.executorId)
+    : entry.executorId === guild.client.user?.id;
   if (!ours && await highRiskOn(guild.id)) {
     const card = priorityEmbed(guild, {
       title: 'New webhook',
       description: `A webhook was created in ${channelName}. Anyone with its URL can post there under any name. If nobody on your team made it, delete it in Server Settings, Integrations.`,
       fields: [
         ['Webhook name', target?.name || 'Unknown'],
-        ['Created by', executor ? `<@${executor.id}> (${executor.tag})${executor.bot ? ' · bot' : ''}` : 'Unknown'],
+        ['Created by', userMention(executor, entry.executorId)],
         ['Channel', channelName],
       ],
     });
@@ -144,12 +176,11 @@ async function logWebhookCreate(entry, guild) {
 }
 
 async function logWebhookUpdate(entry, guild) {
-  const executor = entry.executor;
+  const executor = await executorOf(entry, guild);
   const target = entry.target;
   const changes = entry.changes;
 
   // Try multiple ways to get channel
-  let channelName = 'Unknown Channel';
   let channelId = target?.channelId || target?.channel_id;
 
   // Check if channelId is in the changes
@@ -160,10 +191,7 @@ async function logWebhookUpdate(entry, guild) {
     }
   }
 
-  if (channelId) {
-    const channel = await guild.channels.fetch(channelId).catch(() => null);
-    channelName = channel ? `#${channel.name}` : `<#${channelId}>`;
-  }
+  const channelName = await channelText(guild, channelId, 'Unknown Channel');
 
   const embed = new EmbedBuilder()
     .setColor(0xFEE75C) // Yellow
@@ -171,7 +199,7 @@ async function logWebhookUpdate(entry, guild) {
     .setDescription(`A webhook was modified in ${channelName}`)
     .addFields(
       { name: 'Webhook Name', value: target?.name || 'Unknown', inline: true },
-      { name: 'Modified By', value: executor ? `${executor.tag} (${executor.id})` : 'Unknown', inline: true }
+      { name: 'Modified By', value: userText(executor, entry.executorId), inline: true }
     );
 
   if (channelName !== 'Unknown Channel') {
@@ -210,16 +238,10 @@ async function logWebhookUpdate(entry, guild) {
 }
 
 async function logWebhookDelete(entry, guild) {
-  const executor = entry.executor;
+  const executor = await executorOf(entry, guild);
   const target = entry.target;
 
-  let channelName = 'Unknown Channel';
-  let channelId = target?.channelId || target?.channel_id;
-
-  if (channelId) {
-    const channel = await guild.channels.fetch(channelId).catch(() => null);
-    channelName = channel ? `#${channel.name}` : `<#${channelId}>`;
-  }
+  const channelName = await channelText(guild, target?.channelId || target?.channel_id, 'Unknown Channel');
 
   const embed = new EmbedBuilder()
     .setColor(themeColor(guild?.id, 'danger')) // Red
@@ -227,7 +249,7 @@ async function logWebhookDelete(entry, guild) {
     .setDescription(`A webhook was deleted from ${channelName}`)
     .addFields(
       { name: 'Webhook Name', value: target?.name || 'Unknown', inline: true },
-      { name: 'Deleted By', value: executor ? `${executor.tag} (${executor.id})` : 'Unknown', inline: true }
+      { name: 'Deleted By', value: userText(executor, entry.executorId), inline: true }
     );
 
   if (channelName !== 'Unknown Channel') {
@@ -240,8 +262,8 @@ async function logWebhookDelete(entry, guild) {
 }
 
 async function logBotAdd(entry, guild) {
-  const executor = entry.executor;
-  const target = entry.target;
+  const executor = await executorOf(entry, guild);
+  const target = await fullUser(entry.target, entry.targetId, guild);
 
   // Trusted-bot check — does the admin pre-approve this bot ID?
   // Reads protection_allowlist kind='bot', target_id=<bot id>. Migration 338 extended the
@@ -269,8 +291,8 @@ async function logBotAdd(entry, guild) {
       ? 'A bot on this server\'s trusted list was added.'
       : 'A bot was added that is NOT on this server\'s trusted-bot list. Review the addition and either (a) add it to the trusted list, or (b) remove the bot.')
     .addFields(
-      { name: 'Bot', value: target ? `${target.tag} (${target.id})` : 'Unknown', inline: true },
-      { name: 'Added By', value: executor ? `${executor.tag} (${executor.id})` : 'Unknown', inline: true },
+      { name: 'Bot', value: userText(target, entry.targetId), inline: true },
+      { name: 'Added By', value: userText(executor, entry.executorId), inline: true },
       { name: 'Trust Status', value: trusted ? 'Pre-approved' : 'Not on trusted list', inline: true },
     )
     .setTimestamp();
@@ -285,8 +307,8 @@ async function logBotAdd(entry, guild) {
         ? "A bot on this server's trusted list was added."
         : "A bot that is NOT on this server's trusted-bot list was added. Check who added it and what it can do, then add it to the trusted list or remove it.",
       fields: [
-        ['Bot', target ? `${target.tag} (${target.id})` : 'Unknown'],
-        ['Added by', executor ? `<@${executor.id}> (${executor.tag})` : 'Unknown'],
+        ['Bot', userText(target, entry.targetId)],
+        ['Added by', userMention(executor, entry.executorId)],
         ['Trust status', trusted ? 'Pre-approved' : 'Not on trusted list'],
         ['Administrator', perms ? (perms.has('Administrator') ? 'Yes' : 'No') : null],
       ],
@@ -309,7 +331,7 @@ async function logBotAdd(entry, guild) {
  * before and after. `entry.reason` carries whatever the admin typed when they confirmed.
  */
 async function logMemberPrune(entry, guild) {
-  const executor = entry.executor;
+  const executor = await executorOf(entry, guild);
   const extra = entry.extra || {};
   const removed = Number(extra.removed) || Number(extra.membersRemoved) || 0;
   const days = Number(extra.days) || Number(extra.pruneDays) || null;
@@ -328,71 +350,57 @@ async function logMemberPrune(entry, guild) {
     .addFields(
       { name: 'Removed', value: String(removed), inline: true },
       { name: 'Inactive For', value: days ? `${days} day${days === 1 ? '' : 's'}` : 'Unknown', inline: true },
-      { name: 'Executor', value: executor ? `${executor.tag} (${executor.id})` : 'Unknown', inline: true },
+      { name: 'Executor', value: userText(executor, entry.executorId), inline: true },
     )
     .setTimestamp();
   if (reason) embed.addFields({ name: 'Reason', value: String(reason).slice(0, 1024), inline: false });
 
-  await sendLogEmbed(guild, 'memberRemove', embed);
+  await sendLogEmbed(guild, 'memberPrune', embed, isLarge ? 'memberPrune.large' : 'memberPrune.done');
 }
 
 /**
- * Voice channel status update (action 192). Fires when a member with
- * `SetVoiceChannelStatus` sets or changes the status line on a VC. The audit
- * entry's `target` is the channel; `extra` may include the raw status string
- * on newer Discords, otherwise it sits in `changes[].new`.
+ * Somebody set (action 192) or cleared (193) the status line of a voice channel. Its text comes from a member, so it is
+ * shown as text: no link and no formatting out of it.
  */
-async function logVoiceChannelStatusUpdate(entry, guild) {
-  const executor = entry.executor;
-  const channelId = entry.target?.id || entry.targetId;
-  let channelName = channelId ? `<#${channelId}>` : 'Unknown channel';
-  if (channelId) {
-    const ch = await guild.channels.fetch(channelId).catch(() => null);
-    if (ch) channelName = `#${ch.name}`;
-  }
-
-  // Pull the new status text from whichever shape Discord sent.
-  let newStatus = null;
-  if (entry.extra?.status) newStatus = String(entry.extra.status);
-  if (!newStatus && Array.isArray(entry.changes)) {
-    const c = entry.changes.find(c => c.key === 'status' || c.key === 'voice_channel_status');
-    if (c) newStatus = String(c.new ?? c.old ?? '');
-  }
+async function logVoiceChannelStatus(entry, guild) {
+  // Statuses change often: nobody is looked up for a line that is not wanted.
+  if (!await resolveLogTarget(guild.id, 'voiceChannelStatus')) return;
+  const cleared = entry.action === VOICE_CHANNEL_STATUS_DELETE;
+  const options = statusOptions.get(entry.id) || {};
+  const executor = await executorOf(entry, guild);
+  const channelName = await channelText(guild, options.channel_id || entry.targetId, 'Unknown channel');
 
   const embed = new EmbedBuilder()
-    .setColor(themeColor(guild?.id, 'primary'))
-    .setTitle('🔊 Voice Channel Status Set')
-    .setDescription(`Status updated on ${channelName}.`)
+    .setColor(themeColor(guild.id, cleared ? 'danger' : 'primary'))
+    .setTitle(cleared ? 'Voice channel status cleared' : 'Voice channel status set')
     .addFields(
-      { name: 'Set By', value: executor ? `${executor.tag} (${executor.id})` : 'Unknown', inline: true },
-      { name: 'Status', value: newStatus ? newStatus.slice(0, 1024) : '*(cleared or hidden)*', inline: false },
+      { name: 'Channel', value: channelName, inline: true },
+      { name: cleared ? 'Cleared By' : 'Set By', value: userText(executor, entry.executorId), inline: true },
     )
     .setTimestamp();
+  if (options.status) embed.addFields({ name: 'Status', value: escapeMarkdown(String(options.status), { maskedLink: true }).slice(0, 1024) });
 
-  await sendLogEmbed(guild, 'voiceChannelStatus', embed, 'voiceChannelStatus.update');
+  await sendLogEmbed(guild, 'voiceChannelStatus', embed, cleared ? 'voiceChannelStatus.delete' : 'voiceChannelStatus.update');
 }
 
 /**
- * Voice channel status cleared (action 193). Companion to the update above.
+ * Somebody reordered the channels (action 16) or the roles (action 33). Discord says who did it, not what moved; a role
+ * that moves up can be used on more roles. What this bot reorders itself is not logged here: its own features say it.
  */
-async function logVoiceChannelStatusDelete(entry, guild) {
-  const executor = entry.executor;
-  const channelId = entry.target?.id || entry.targetId;
-  let channelName = channelId ? `<#${channelId}>` : 'Unknown channel';
-  if (channelId) {
-    const ch = await guild.channels.fetch(channelId).catch(() => null);
-    if (ch) channelName = `#${ch.name}`;
-  }
+async function logReorder(entry, guild) {
+  if (entry.executorId && entry.executorId === guild.client.user?.id) return;
+  const roles = entry.action === ROLE_POSITION_UPDATE;
+  const executor = await executorOf(entry, guild);
 
   const embed = new EmbedBuilder()
-    .setColor(themeColor(guild?.id, 'danger'))
-    .setTitle('🔇 Voice Channel Status Cleared')
-    .setDescription(`Status cleared on ${channelName}.`)
-    .addFields(
-      { name: 'Cleared By', value: executor ? `${executor.tag} (${executor.id})` : 'Unknown', inline: true },
-    )
+    .setColor('#5865F2')
+    .setTitle(roles ? 'Roles reordered' : 'Channels reordered')
+    .setDescription(roles
+      ? 'A role that moved up now stands above more roles, and its members can manage those if they have Manage Roles. The order is in Server Settings, Roles.'
+      : 'The order of the channels was changed.')
+    .addFields({ name: 'Reordered By', value: userText(executor, entry.executorId), inline: true })
     .setTimestamp();
+  if (entry.reason) embed.addFields({ name: 'Reason', value: String(entry.reason).slice(0, 1024) });
 
-  await sendLogEmbed(guild, 'voiceChannelStatus', embed, 'voiceChannelStatus.delete');
+  await sendLogEmbed(guild, roles ? 'roleReorder' : 'channelReorder', embed);
 }
-

@@ -11,10 +11,17 @@ import { buildTreeMessage } from '../../core/growtree/display.js';
 import { getNextLevelRequiredXp, getTreeHeight } from '../../core/growtree/formulas.js';
 import { getBook, getCoins, compost, compostBonus, BUGS } from '../../core/growtree/critters.js';
 import { displayNameFor } from '../../utils/display-name.js';
+import { askFirst } from '../../interactions/buttons/are_you_sure.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 const GREEN = 0x3E8E41;
 const medal = i => ['🥇', '🥈', '🥉'][i] || `\`${String(i + 1).padStart(2)}\``;
+
+/** The "yes" to /tree chop (interactions/buttons/are_you_sure.js) */
+export async function chopForSure(interaction) {
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return 'You need **Manage Server** for that. Nothing was changed.';
+  return await removeTree(interaction.guildId) ? 'The tree is gone, along with its contributor history.' : 'There is no tree here.';
+}
 
 export default {
   category: 'games',
@@ -103,11 +110,9 @@ export default {
 
     if (sub === 'chop') {
       if (!isAdmin()) return needAdmin();
-      const gone = await removeTree(guildId);
-      return interaction.reply({
-        content: gone ? '🪓 The tree is gone, along with its contributor history.' : 'There was no tree here.',
-        ...EPHEMERAL,
-      });
+      const tree = await getTree(guildId);
+      if (!tree) return interaction.reply({ content: 'There is no tree here.', ...EPHEMERAL });
+      return askFirst(interaction, 'tree', `Chop down **${tree.name}** (${tree.size} ft)? Everybody's waterings go with it, and this cannot be undone.`, { yes: 'Chop it down' });
     }
 
     if (sub === 'book') {

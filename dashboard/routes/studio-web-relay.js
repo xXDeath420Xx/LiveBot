@@ -3,7 +3,8 @@
  *
  *   GET /studio/web/relay           the page (signed in); /js/studio-web/relay.js reads the API below
  *   GET /stream/bot/api/relay       { settings, routes, platforms (linked or not), stats, youtubeToday, note }
- *   PUT /stream/bot/api/relay       save the settings (relay/settings.js cleanRelay); the Discord server must be one the user manages
+ *   PUT /stream/bot/api/relay       save the settings (relay/settings.js cleanRelay). With a Discord route on, the channel must be one the
+ *                                   user can read in Discord, in a server they manage: asked live, not of the sign-in's server list
  * The Discord picker uses the existing /stream/bot/api/guilds and /stream/bot/api/guilds/:id/channels (dashboard/routes/stream-bot.js).
  * Session on every API route (401 JSON without one); CSRF on the save through the site's middleware and /js/csrf.js. Rate limits per
  * user: reads 60 a minute, saves 20. Literal paths only; no router.use. Off by default. Tested in tests/wave-h-relay.test.js.
@@ -13,7 +14,6 @@ import rateLimit from 'express-rate-limit';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { relayOf, cleanRelay, ROUTES, RELAY_PLATFORMS, PLATFORM_NAMES, YOUTUBE_NOTE, LIMITS } from '../../core/stream-bot/relay/settings.js';
-import { managedGuilds } from '../services/stream-bot-view.js';
 
 const LOG = '[StudioWebRelay]';
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
@@ -69,8 +69,9 @@ export function createRelayRouter({ getSb = getStreamBot, limits = {} } = {}) {
     router.put('/stream/bot/api/relay', needApi, saveLimiter, express.json({ limit: '16kb' }), route(async (req, res, { sb, profile }) => {
         const v = cleanRelay(req.body || {});
         if (!v.ok) return res.status(400).json({ ok: false, error: 'invalid', message: v.errors[0], errors: v.errors });
-        if (v.value.discord.guildId && !managedGuilds(req.user).some((g) => g.id === v.value.discord.guildId)) {
-            return res.status(403).json({ ok: false, error: 'not_manager', message: 'Pick a Discord server you manage.' });
+        const usesDiscord = v.value.enabled && Object.entries(v.value.routes).some(([k, on]) => on && k.includes('discord'));
+        if (usesDiscord && !(await sb.io.mayReadDiscord({ ownerId: String(req.user.id), ...v.value.discord }))) {
+            return res.status(403).json({ ok: false, error: 'not_manager', message: 'Pick a channel you can read in Discord yourself, in a server you manage.' });
         }
         await sb.store.setSettingsKey(profile.id, 'relay', v.value);
         sb.relay?.clearCache?.(profile.id);

@@ -7,7 +7,7 @@
  * source_message_id). Re-use returns a "already highlighted" ephemeral reply.
  *
  * Config: set the destination channel via `/moderation highlight channel #name` (see
- * commands/community/highlight.js) OR via Dashboard → Logging later.
+ * commands/admin/highlight.js) or on the dashboard, Context Menus.
  */
 import { ApplicationCommandType, ContextMenuCommandBuilder, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
@@ -32,7 +32,7 @@ async function execute(interaction) {
     const dest = cfg?.highlight_channel_id ? guild.channels.cache.get(cfg.highlight_channel_id) : null;
     if (!dest) {
         return interaction.reply({
-            content: 'No highlight channel set. An admin runs `/moderation highlight channel #name` first.',
+            content: 'No highlight channel is chosen. An admin can choose one on the dashboard under Context Menus, or with `/moderation highlight channel`.',
             ephemeral: true,
         });
     }

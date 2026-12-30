@@ -6,8 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
 import * as demo from '../scripts/site-shots/demo-data.mjs';
+import { vodNotice } from '../core/stream-bot/community/media.js';
 import { gamesWithDefaults, mediaWithDefaults, ttsWithDefaults, HEIST_TARGETS, HEIST_LABEL, APPROVAL, APPROVAL_LABEL, LIMITS } from '../core/stream-bot/community/settings.js';
 import { commandDrafts } from '../core/stream-bot/community/seed.js';
+import { DELIVERY_LABEL, REDEMPTION_LABEL } from '../core/stream-bot/community/shop.js';
 
 /*
  * The Community tab (dashboard/routes/stream-bot-community.js, views/stream-bot/community*.ejs, mediashare-overlay.ejs,
@@ -45,13 +47,13 @@ const PAGES = {
     store: ['stream-bot/community-store', { active: 'community', section: 'store', ready: true, currency: 'leaves',
         items: [{ id: 1, name: 'Hydrate', description: 'Drink some water', cost: 500, stock: 3, perUserLimit: 1, limitWindow: 'day', cooldownSec: 60, automationId: 9, enabled: true }, { id: 2, name: 'Free hug', description: '', cost: 0, stock: null, perUserLimit: null, limitWindow: 'day', cooldownSec: 0, automationId: null, enabled: false }],
         redemptions: [{ id: 5, itemName: 'Hydrate', platform: 'twitch', viewerName: 'Wren_Reads', cost: 500, status: 'done', createdAt: when }, { id: 4, itemName: 'Hydrate', platform: 'kick', viewerName: 'Pip', cost: 500, status: 'refunded', createdAt: when }],
-        automations: [{ id: 9, name: 'Store: hydrate text', enabled: false }], windows: [{ value: 'day', label: 'in 24 hours' }, { value: 'ever', label: 'ever' }], commands: cmds('store') }],
+        automations: [{ id: 9, name: 'Store: hydrate text', enabled: false }], windows: [{ value: 'day', label: 'in 24 hours' }, { value: 'ever', label: 'ever' }], commands: cmds('store'), delivery: DELIVERY_LABEL, states: REDEMPTION_LABEL }],
     quotes: ['stream-bot/community-quotes', { active: 'community', section: 'quotes', ready: true, q: '',
         quotes: [{ id: 1, number: 1, text: 'one more try </script><b>x</b>', saidBy: 'MapleFan_88', game: 'Celeste', enabled: true, importedFrom: null, line: '' }, { id: 2, number: 2, text: 'the floor is lava', saidBy: 'Wren_Reads', game: 'Minecraft', enabled: false, importedFrom: 'firebot', line: '' }],
         counts: { total: 2, off: 1 }, commands: cmds('quotes', 3) }],
     media: ['stream-bot/community-media', { active: 'community', section: 'media', ready: true, running: true, media: mediaWithDefaults({ open: true }), tts: ttsWithDefaults({ words: ['noob*'] }),
         approval: APPROVAL.map((k) => ({ value: k, label: APPROVAL_LABEL[k] })), voices: [{ value: 'ryan', label: 'Ryan (medium, male) · US English' }, { value: 'alan', label: 'Alan (medium, male) · British English' }], builtIn: 33, limits: LIMITS,
-        pageUrl: 'https://certifriedmultitool.com/stream/bot/overlay/mediashare/sbs_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', status: { pages: 1, previews: 0, gate: { vodSafe: false, reason: 'Studio is not connected.' } }, musicRunning: true,
+        pageUrl: 'https://certifriedmultitool.com/stream/bot/overlay/mediashare/sbs_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', status: { pages: 1, previews: 0, gate: { vodSafe: false, reason: 'Studio is not connected.' } }, vod: vodNotice({ musicRunning: true, gate: { vodSafe: false, reason: 'Studio is not connected.' } }),
         queue: [{ id: 3, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Cat video', channel: 'Cats Ltd', viewerName: 'MapleFan_88', durationMs: 95_000, status: 'pending' }, { id: 4, url: 'https://www.youtube.com/watch?v=abcdefghijk', title: 'Dog video', channel: '', viewerName: 'Pip', durationMs: 61_000, status: 'playing' }],
         history: [{ title: 'Old one', url: 'https://www.youtube.com/watch?v=zzzzzzzzzzz', viewerName: 'Wren_Reads', status: 'played' }],
         commands: cmds('media'), ttsCommands: cmds('tts'), currency: 'leaves' }],
@@ -155,7 +157,7 @@ test('routes: session on pages and API, literal paths first, mounted after the o
 test('line-up API: keyed actions through the serialised apply; the panel server must be one the user manages', () => {
     const src = read('dashboard/routes/stream-bot-community.js');
     for (const p of ["'/stream/bot/api/community/lineup/panel'"]) assert.ok(src.includes(`router.get(${p}`) && src.includes(`router.post(${p}`) && src.includes(`router.delete(${p}`));
-    assert.match(src, /postableGuilds\(req\.user\)/, 'the panel server must be one the user manages and CertiFried is in');
+    assert.match(src, /await managesNow\(req\.user, guildId\)/, 'the panel server must be one the user manages and CertiFried is in');
     assert.match(src, /postableChannels\(/, 'the channel must be one CertiFried can post in');
     assert.match(src, /lineup\.apply\(profile, req\.body/, 'every line-up action goes through the serialised apply');
     assert.doesNotMatch(src, /Number\(req\.body\?\.index\)/, 'no list indexes from the page');

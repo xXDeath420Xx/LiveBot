@@ -10,6 +10,7 @@ function keyHash(streamKey) {
 
 // db: { query(sql, params) -> rows[] }
 async function validateStreamKey(db, streamKey, now = Date.now()) {
+  if (isSealedKey(streamKey)) return { ok: false, reason: 'not_found' };   // what lies in the database is not the key
   const rows = await db.query(
     'SELECT * FROM stream_keys WHERE stream_key_hash = ? OR stream_key = ? LIMIT 1',
     [keyHash(streamKey), String(streamKey || '')]

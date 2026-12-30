@@ -126,7 +126,7 @@
                         <td class="cf-nowrap"><%= r.points %></td>
                         <td class="cf-nowrap"><%= r.watch %></td>
                         <td class="cf-nowrap"><%= r.messages %></td>
-                        <td class="cf-nowrap cf-cell-muted"><time datetime="<%= r.lastSeen %>"><%= r.lastSeenText %></time></td>
+                        <td class="cf-nowrap cf-cell-muted"><%- cfTime(r.lastSeen, { day: true }) %></td>
                         <td><%= r.rank %></td>
                     </tr>
                     <% }) %>

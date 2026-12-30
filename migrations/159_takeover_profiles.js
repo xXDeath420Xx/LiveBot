@@ -4,7 +4,7 @@
 // its Nightbot answers. None of it is guessable and all of it is meaningless in another server.
 //
 // It used to be hardcoded in core/takeover-manager.js, which meant (a) taking over a second server
-// was a code change, and (b) one guild's data could be applied to another — plan() offered member30's
+// was a code change, and (b) one guild's data could be applied to another — plan() offered one server's
 // streamer to every guild with Pingcord, and apply() would have written it there.
 //
 // Now it is derived per guild and stored here. Two states, and the gap between them is the point:

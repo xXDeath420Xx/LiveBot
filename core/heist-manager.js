@@ -24,7 +24,7 @@ import db from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
 import {
-    getEconomyConfig, getOrCreateUserEconomy, logTransaction, formatMoney,
+    getEconomyConfig, getOrCreateUserEconomy, changeBalance, logTransaction, formatMoney,
     economyStatus, noteEarnings, ECONOMY_DISABLED_MESSAGE,
 } from './economy-manager.js';
 import {
@@ -47,6 +47,17 @@ async function safeLog(...args) {
     } catch (error) {
         logger.error('[Heist] Failed to log economy transaction', { error: error.message, guildId: args[0], userId: args[1], amount: args[3] });
     }
+}
+
+/** Move a stake out of the wallet into escrow, as part of the heist's transaction. Returns the wallet before it. */
+async function takeStake(conn, guildId, userId, stake, config) {
+    const { before } = await changeBalance(guildId, userId, (row) => {
+        if (row.wallet < stake) {
+            throw new HeistError(`You don't have enough ${config.currency_name} in your wallet for that stake (you have ${formatMoney(row.wallet, config)}).`);
+        }
+        return { wallet: -stake };
+    }, conn);
+    return before;
 }
 
 async function assertEconomyOn(guildId) {
@@ -171,14 +182,7 @@ export async function startHeist({ guildId, channelId, hostId, targetKey, stake,
         );
         if (active.length) throw new HeistError('A heist is already being planned here — join it instead (`/economy heist status`).');
 
-        const [walletRows] = await conn.execute(
-            'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-            [guildId, hostId]
-        );
-        walletBefore = Number(walletRows[0]?.wallet ?? 0);
-        if (walletBefore < stake) {
-            throw new HeistError(`You don't have enough ${config.currency_name} in your wallet for that stake (you have ${formatMoney(walletBefore, config)}).`);
-        }
+        walletBefore = await takeStake(conn, guildId, hostId, stake, config);
 
         const [ins] = await conn.execute(
             `INSERT INTO heists (guild_id, channel_id, host_id, target_name, difficulty, min_bet, recommended_total,
@@ -193,11 +197,6 @@ export async function startHeist({ guildId, channelId, hostId, targetKey, stake,
             'INSERT INTO heist_participants (heist_id, user_id, contribution) VALUES (?, ?, ?)',
             [heistId, hostId, stake]
         );
-        const [debit] = await conn.execute(
-            'UPDATE user_economy SET wallet = wallet - ? WHERE guild_id = ? AND user_id = ? AND wallet >= ?',
-            [stake, guildId, hostId, stake]
-        );
-        if (debit.affectedRows === 0) throw new HeistError('Your wallet no longer covers that stake.');
 
         await conn.commit();
     } catch (error) {
@@ -253,24 +252,12 @@ export async function joinHeist({ guildId, heistId, userId, stake }) {
         if (members.some(m => m.user_id === userId)) throw new HeistError('You are already in this crew.');
         if (members.length >= Number(locked.max_crew)) throw new HeistError('This crew is full.');
 
-        const [walletRows] = await conn.execute(
-            'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-            [guildId, userId]
-        );
-        walletBefore = Number(walletRows[0]?.wallet ?? 0);
-        if (walletBefore < stake) {
-            throw new HeistError(`You don't have enough ${config.currency_name} in your wallet for that stake (you have ${formatMoney(walletBefore, config)}).`);
-        }
+        walletBefore = await takeStake(conn, guildId, userId, stake, config);
 
         await conn.execute(
             'INSERT INTO heist_participants (heist_id, user_id, contribution) VALUES (?, ?, ?)',
             [heistId, userId, stake]
         );
-        const [debit] = await conn.execute(
-            'UPDATE user_economy SET wallet = wallet - ? WHERE guild_id = ? AND user_id = ? AND wallet >= ?',
-            [stake, guildId, userId, stake]
-        );
-        if (debit.affectedRows === 0) throw new HeistError('Your wallet no longer covers that stake.');
         await conn.execute(
             'UPDATE heists SET total_contribution = total_contribution + ? WHERE id = ?',
             [stake, heistId]
@@ -339,21 +326,7 @@ export async function refundParticipants(heist) {
                 [p.id]
             );
             if (claim.affectedRows === 1) {
-                const [w] = await conn.execute(
-                    'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-                    [heist.guild_id, p.user_id]
-                );
-                if (!w.length) {
-                    await conn.execute(
-                        'INSERT IGNORE INTO user_economy (guild_id, user_id, wallet, bank) VALUES (?, ?, 0, 0)',
-                        [heist.guild_id, p.user_id]
-                    );
-                }
-                walletBefore = Number(w[0]?.wallet ?? 0);
-                await conn.execute(
-                    'UPDATE user_economy SET wallet = wallet + ? WHERE guild_id = ? AND user_id = ?',
-                    [p.contribution, heist.guild_id, p.user_id]
-                );
+                ({ before: walletBefore } = await changeBalance(heist.guild_id, p.user_id, { wallet: p.contribution }, conn));
             }
             await conn.commit();
         } catch (error) {
@@ -388,21 +361,7 @@ async function settleParticipant(heist, p, success, multiplier) {
         if (claim.affectedRows === 1) {
             settled = true;
             if (payout > 0) {
-                const [w] = await conn.execute(
-                    'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-                    [heist.guild_id, p.user_id]
-                );
-                if (!w.length) {
-                    await conn.execute(
-                        'INSERT IGNORE INTO user_economy (guild_id, user_id, wallet, bank) VALUES (?, ?, 0, 0)',
-                        [heist.guild_id, p.user_id]
-                    );
-                }
-                walletBefore = Number(w[0]?.wallet ?? 0);
-                await conn.execute(
-                    'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-                    [payout, Math.max(0, profit), heist.guild_id, p.user_id]
-                );
+                ({ before: walletBefore } = await changeBalance(heist.guild_id, p.user_id, { wallet: payout, earned: Math.max(0, profit) }, conn));
             }
             await conn.execute(
                 `INSERT INTO heist_results (guild_id, user_id, bet_amount, payout, success, heist_id)

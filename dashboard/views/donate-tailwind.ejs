@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Donate · CertiFried', description: 'CertiFried is free for every server. Donations are voluntary and help pay for hosting, APIs and development.', path: '/donate' }) %>
+<%- include('partials/site-head', { title: 'Donate', description: 'CertiFried is free for every server. Donations are voluntary and help pay for hosting, APIs and development.', path: '/donate' }) %>
     <style>
         .dn-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cf-3); }
         @media (max-width: 640px) { .dn-methods { grid-template-columns: minmax(0, 1fr); } }

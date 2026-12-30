@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { siteTitle } from './names.js';
 
 // Read at call time, not import time, like the other BOT_ENCRYPTION_KEY users.
 function getKey() {
@@ -159,7 +160,7 @@ export function transcriptPage(transcript, { guildName = '', title = '', guildId
   <section class="tr-list" aria-label="Messages">${items || '<div class="cfs-empty cfs-panel"><p>This transcript has no messages.</p></div>'}</section>
 </main>`;
     return {
-        title: `${heading} · ${kindLabel} · CertiFried`,
+        title: `${heading} · ${kindLabel}`,
         description: `${kindLabel} from ${guildName || 'a Discord server'}.`,
         noindex: true,
         headHtml: stylesheet,
@@ -175,7 +176,7 @@ export function transcriptPage(transcript, { guildName = '', title = '', guildId
 export function renderTranscriptHtml(transcript, { guildName = '', title = '' } = {}) {
     const page = transcriptPage(transcript, { guildName, title });
     return `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(page.title)}</title><meta name="robots" content="noindex">
+<title>${escapeHtml(siteTitle(page.title))}</title><meta name="robots" content="noindex">
 <link rel="stylesheet" href="/css/cf-ui.css"><link rel="stylesheet" href="/css/cf-site.css">${page.headHtml}</head>
 <body class="cfs-body">${page.bodyHtml}</body></html>`;
 }

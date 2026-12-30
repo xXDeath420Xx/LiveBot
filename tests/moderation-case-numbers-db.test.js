@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 const DB_NAME = String(process.env.DB_NAME || '');
 const UNSAFE = /^cert_|prod|staging|certifried/i.test(DB_NAME)
     ? `refusing: DB_NAME "${DB_NAME}" looks like a real database`
-    : (process.env.CF_CI_SCRATCH_DB !== '1' || DB_NAME !== 'cf_ci')
+    : (process.env.CF_CI_SCRATCH_DB !== '1' || !/^cf_ci(_\d+)?$/.test(DB_NAME))
         ? 'needs the CI throwaway database (CF_CI_SCRATCH_DB=1 and DB_NAME=cf_ci)'
         : null;
 
@@ -60,7 +60,7 @@ async function suite() {
 
     test.before(async () => {
         const [[{ db }]] = await pool.query('SELECT DATABASE() AS db');
-        if (db !== 'cf_ci') throw new Error(`connected to ${db}, not the throwaway cf_ci; nothing was changed`);
+        if (!/^cf_ci(_\d+)?$/.test(db)) throw new Error(`connected to ${db}, not the throwaway cf_ci; nothing was changed`);
         await up(pool); await up(pool);
         await down(pool); await up(pool);
         await cleanup();

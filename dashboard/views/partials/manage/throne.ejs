@@ -40,7 +40,7 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
         <div>
             <div class="page-section-title">
                 <i class="fas fa-crown" aria-hidden="true"></i>
-                <span>Throne</span>
+                <h1><%= locals.pageTitle || 'Throne' %></h1>
             </div>
             <div class="page-section-subtitle">Wishlist, gift and contribution alerts for the creators you track.</div>
         </div>
@@ -201,6 +201,7 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
                     </select>
                 </div>
             </div>
+            <%- include('../kit/_post-preview', { pp: { feature: 'throne', fields: Object.fromEntries(['notify_item_added', 'notify_item_removed', 'notify_gift_received', 'notify_contribution', 'notify_milestone', 'notify_price_change', 'notification_channel_id'].map(k => [k, 'cfk-th-set-' + k])) } }) %>
             <div class="cf-section-foot">
                 <span class="cf-status-line" data-th-status role="status" aria-live="polite"></span>
             </div>
@@ -329,12 +330,12 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
                     <div class="cf-field">
                         <label for="cfk-throne-wh-creator">Creator (optional)</label>
                         <input type="text" id="cfk-throne-wh-creator" class="form-control" maxlength="100" placeholder="Throne username" autocomplete="off">
-                        <span class="cf-field-hint">Only a label, so you can tell the URLs apart.</span>
+                        <span class="cf-field-hint">Only gifts for this account are posted. Left empty, the gifts of every account that uses the URL are.</span>
                     </div>
                 </div>
                 <div id="cfk-throne-wh-fresh" hidden>
                     <p class="cf-row-desc">Give this URL to the creator. Anyone holding it can send events to the bot, so share it privately.</p>
-                    <code class="th-url" id="cfk-throne-wh-url"></code>
+                    <input type="password" class="form-control th-url" id="cfk-throne-wh-url" readonly aria-label="Webhook URL" data-secret>
                 </div>
             </div>
             <div class="cf-section-foot">
@@ -396,13 +397,13 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
         }
     };
     window.removeThroneTracking = async function (name) {
-        if (!confirm('Stop tracking ' + name + '? Alerts for them stop right away.')) return;
+        if (!await CFDialog.ask('Stop tracking ' + name + '?', 'Stop tracking', { text: 'Alerts for them stop right away.', keep: 'Keep tracking them' })) return;
         try {
             await call('DELETE', '/notifications/' + encodeURIComponent(name));
             const row = [...root.querySelectorAll('[data-th-row]')].find(r => r.getAttribute('data-th-row') === name);
             if (row) row.remove();
         } catch (err) {
-            alert(err.message);
+            CFDialog.say(err.message, 'error');
         }
     };
 
@@ -452,21 +453,42 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
     const list = $('cfk-throne-wh-list');
     function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
     function stateBox(text) { const s = el('div', 'cf-state cf-state--compact'); s.appendChild(el('p', 'cf-state-text', text)); return s; }
+    // Gifts for another Throne account than the one this URL is for: kept until an admin decides.
+    function waitingBox(sub, w) {
+        const box = el('div', 'th-waiting');
+        box.appendChild(el('p', 'cf-status-line is-warn', (w.gifts === 1 ? 'A gift' : w.gifts + ' gifts') + ' for ' + w.name + ' arrived at the address of ' + sub.throne_username + '. Not posted yet.'));
+        box.appendChild(el('p', 'cf-row-desc', 'If ' + sub.throne_username + ' is called ' + w.name + ' on Throne now, accept it: the URL is then for ' + w.name + ', and what is waiting is posted.'));
+        const answer = (label, accept) => {
+            const b = el('button', 'btn btn-sm btn-secondary', label);
+            b.type = 'button';
+            b.addEventListener('click', async () => {
+                b.disabled = true;
+                try { await call('POST', '/webhooks/' + encodeURIComponent(sub.id) + '/waiting', { name: w.name, accept }); }
+                catch (err) { CFDialog.say(err.message, 'error'); }
+                loadHooks();
+            });
+            box.append(b, ' ');
+        };
+        answer('Accept ' + w.name + ' from now on', true);
+        answer('Leave it out', false);
+        return box;
+    }
     function whRow(sub) {
         const row = el('div', 'cf-list-item');
         const main = el('div', 'cf-list-main');
         main.appendChild(el('span', 'th-name', sub.throne_username || 'Unlabelled URL'));
         const last = sub.last_event_at ? new Date(sub.last_event_at).toLocaleString() : 'never';
         main.appendChild(el('span', 'th-meta', 'Posts in ' + chName(sub.channel_id) + ' · ' + sub.event_count + ' event' + (sub.event_count === 1 ? '' : 's') + ' · last ' + last));
+        (sub.waiting || []).forEach((w) => main.appendChild(waitingBox(sub, w)));
         row.appendChild(main);
         const actions = el('div', 'cf-list-actions');
         const rm = el('button', 'btn btn-sm btn-danger', 'Remove');
         rm.type = 'button';
         rm.addEventListener('click', async () => {
-            if (!confirm('Remove this webhook URL? It stops accepting events right away.')) return;
+            if (!await CFDialog.ask('Remove this webhook URL?', 'Remove it', 'It stops accepting events right away.')) return;
             rm.disabled = true;
             try { await call('DELETE', '/webhooks/' + encodeURIComponent(sub.id)); loadHooks(); }
-            catch (err) { rm.disabled = false; alert(err.message); }
+            catch (err) { rm.disabled = false; CFDialog.say(err.message, 'error'); }
         });
         actions.appendChild(rm);
         row.appendChild(actions);
@@ -489,7 +511,7 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
         $('cfk-throne-wh-create').disabled = true;
         try {
             const d = await call('POST', '/webhooks', { channel_id, throne_username: $('cfk-throne-wh-creator').value.trim().toLowerCase() || undefined });
-            $('cfk-throne-wh-url').textContent = d.url;
+            $('cfk-throne-wh-url').value = d.url;
             $('cfk-throne-wh-fresh').hidden = false;
             $('cfk-throne-wh-copy').hidden = false;
             status(out, 'Created', 'is-ok');
@@ -499,7 +521,7 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
         } finally { $('cfk-throne-wh-create').disabled = false; }
     });
     $('cfk-throne-wh-copy').addEventListener('click', () => {
-        navigator.clipboard?.writeText($('cfk-throne-wh-url').textContent);
+        navigator.clipboard?.writeText($('cfk-throne-wh-url').value);
         status($('cfk-throne-wh-status'), 'Copied', 'is-ok');
     });
     loadHooks();

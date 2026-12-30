@@ -26,7 +26,7 @@ import { kickBotProblem, KICK_BOT_SIGNIN_PATH } from '../../core/stream-bot/kick
 import { KICK_BAN_SCOPE } from '../../core/stream-bot/kick-api.js';
 
 /**
- * Can the chat filters time viewers out on this Kick channel? The Kick channel bot sign-in (resolveChannel; Kick Defender on)
+ * Can the chat filters time viewers out on this Kick channel? The Kick channel bot sign-in (resolveChannel)
  * must carry moderation:ban (Studio Web gaps part 3). { ok, message, href }.
  */
 export async function kickTimeoutStatus(channelId, resolve = resolveChannel) {
@@ -128,9 +128,9 @@ router.get('/kick/channel/:channelId/commands', requireKickAuth, async (req, res
         const userId = req.session.tokesUser.id;
         const owned = await resolveOwnedChannel(userId, req.params.channelId);
         if (!owned) return kickPage(req, res, 404, 'Channel not found', 'That channel is not one of yours, or it was removed.');
-        const { channel, commands, channelCommands, customCommands } = await commandsPageData(pool, owned.id);
+        const { channel, commands, customCommands } = await commandsPageData(pool, owned.id);
         res.render('kick/channel-commands', {
-            user: req.session.tokesUser, channel, commands, channelCommands, customCommands,
+            user: req.session.tokesUser, channel, commands, customCommands,
             csrfToken: req.csrfToken ? req.csrfToken() : (res.locals.csrfToken || '')
         });
     } catch (error) {
@@ -140,8 +140,7 @@ router.get('/kick/channel/:channelId/commands', requireKickAuth, async (req, res
 });
 
 // ── API: toggle a built-in command ──────────────────────────────────────────
-// Built-in commands, your own commands and auto-responders: shared with the stream bot's Twitch commands page
-// (dashboard/routes/channel-bot-commands.js). Same routes, same checks as before.
+// Built-in commands, your own commands and keyword replies (dashboard/routes/channel-bot-commands.js; Studio Web shares the replies).
 mountChannelCommandRoutes(router, {
     base: '/kick/api/channel', guard: requireKickAuth, label: '[Kick Channel]',
     resolve: (req) => resolveOwnedChannel(req.session.tokesUser.id, req.params.channelId),
@@ -385,15 +384,15 @@ router.post('/kick/api/channel/:channelId/copy-config', requireKickAuth, async (
         // Replace per-channel rows table by table.
         await pool.execute('DELETE FROM tokes_channel_commands WHERE channel_id = ?', [target.id]);
         await pool.execute(
-            `INSERT INTO tokes_channel_commands (channel_id, command_key, is_enabled, custom_aliases, custom_response, cooldown_override, mod_only)
-             SELECT ?, command_key, is_enabled, custom_aliases, custom_response, cooldown_override, mod_only
+            `INSERT INTO tokes_channel_commands (channel_id, command_key, custom_name, is_enabled, custom_aliases, custom_response, cooldown_override, mod_only, broadcaster_only, cmd_options)
+             SELECT ?, command_key, custom_name, is_enabled, custom_aliases, custom_response, cooldown_override, mod_only, broadcaster_only, cmd_options
              FROM tokes_channel_commands WHERE channel_id = ?`,
             [target.id, source.id]
         );
         await pool.execute('DELETE FROM tokes_custom_commands WHERE channel_id = ?', [target.id]);
         await pool.execute(
-            `INSERT INTO tokes_custom_commands (channel_id, command_name, response, cooldown, mod_only, is_enabled, created_by)
-             SELECT ?, command_name, response, cooldown, mod_only, is_enabled, created_by
+            `INSERT INTO tokes_custom_commands (channel_id, command_name, response, cooldown, mod_only, broadcaster_only, is_enabled, created_by, cmd_options)
+             SELECT ?, command_name, response, cooldown, mod_only, broadcaster_only, is_enabled, created_by, cmd_options
              FROM tokes_custom_commands WHERE channel_id = ?`,
             [target.id, source.id]
         );

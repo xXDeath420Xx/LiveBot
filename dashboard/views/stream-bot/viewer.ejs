@@ -1,6 +1,6 @@
 <%#
   GET /stream/bot/viewers/:id (dashboard/routes/stream-bot-viewers.js). Locals: viewer (personView: the person, both linked accounts,
-  totals, support tallies, history). Edit points, link, unlink and delete run in /js/stream-bot-viewers.js (createElement and
+  totals, support tallies, history), balances [{ viewerId, platform, key, name, balance }] (own currencies). Edit points and balances, link, unlink and delete run in /js/stream-bot-viewers.js (createElement and
   textContent only); the page data is in #sbv-data.
 %>
 <%- include('_head', { pageTitle: viewer.name, active: 'viewers', sbPage: 'viewer' }) %>
@@ -8,7 +8,7 @@
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title"><%= viewer.name %></h1>
-        <p class="cf-page-sub"><% viewer.accounts.forEach((a, i) => { %><%= i ? ' and ' : '' %><%= a.platformLabel %><% if (a.login && a.login !== a.name.toLowerCase()) { %> (<%= a.login %>)<% } %><% }) %>. First seen <time datetime="<%= viewer.firstSeen %>"><%= viewer.firstSeenText %></time>, last seen <time datetime="<%= viewer.lastSeen %>"><%= viewer.lastSeenText %></time>.</p>
+        <p class="cf-page-sub"><% viewer.accounts.forEach((a, i) => { %><%= i ? ' and ' : '' %><%= a.platformLabel %><% if (a.login && a.login !== a.name.toLowerCase()) { %> (<%= a.login %>)<% } %><% }) %>. First seen <%- cfTime(viewer.firstSeen, { day: true }) %>, last seen <%- cfTime(viewer.lastSeen, { day: true }) %>.</p>
     </div>
     <div class="cf-page-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/viewers">All viewers</a></div>
 </div>
@@ -52,6 +52,22 @@
             </div>
         </div>
     </form>
+</section>
+<% } %>
+
+<% const _bal = locals.balances || []; if (_bal.length) { %>
+<section class="cf-section" aria-labelledby="sbv-cur-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbv-cur-title">Your own currencies</h2>
+        <p class="cf-section-desc">What they have of the currencies you made under <a href="/stream/bot/community/more">More games</a>. Change a number and save it.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbv-cur-status" role="status" aria-live="polite"></span></div></header>
+    <div class="cf-rows">
+        <% _bal.forEach((b, i) => { %>
+        <form data-balance="<%= b.key %>" data-id="<%= b.viewerId %>" data-from="<%= b.balance %>" data-name="<%= b.name %>" novalidate><div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="sbv-bal-<%= i %>"><%= b.name %><% if (viewer.accounts.length > 1) { %> (<%= b.platform === 'kick' ? 'Kick' : 'Twitch' %>)<% } %></label><p class="cf-row-desc"><code>!<%= b.key %></code></p></div>
+            <div class="cf-row-control cf-input-group"><input type="number" id="sbv-bal-<%= i %>" min="0" max="999999999999" step="1" inputmode="numeric" value="<%= b.balance %>"><button type="submit" class="btn btn-secondary btn-sm">Save</button></div>
+        </div></form>
+        <% }) %>
+    </div>
 </section>
 <% } %>
 
@@ -102,7 +118,7 @@
                 <thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col">Change</th><th scope="col">Balance</th><th scope="col">Note</th><th scope="col">By</th></tr></thead>
                 <tbody>
                     <% viewer.history.forEach((h) => { %>
-                    <tr><td class="cf-nowrap cf-cell-muted"><time datetime="<%= h.at %>"><%= h.atText %></time></td><td><%= h.kind %></td><td class="cf-nowrap"><%= h.change %></td><td class="cf-nowrap"><%= h.balance %></td><td class="sb-wrap"><%= h.note %></td><td><%= h.by %></td></tr>
+                    <tr><td class="cf-nowrap cf-cell-muted"><%- cfTime(h.at) %></td><td><%= h.kind %></td><td class="cf-nowrap"><%= h.change %></td><td class="cf-nowrap"><%= h.balance %></td><td class="sb-wrap"><%= h.note %></td><td><%= h.by %></td></tr>
                     <% }) %>
                 </tbody>
             </table>

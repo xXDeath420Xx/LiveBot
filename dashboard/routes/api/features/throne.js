@@ -2,6 +2,9 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import crypto from 'node:crypto';
+import { guildChannel } from '../../../../utils/guild-channel.js';
+import { normalizeThroneUsername } from '../../../../utils/scrapers/throne-scraper.js';
+import { dispatchEvent, OTHER_CREATOR } from '../../webhooks/throne.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -14,8 +17,8 @@ function throneTextChannel(req, id) {
 }
 
 const THRONE_BOOL_SETTINGS = ['notify_item_added', 'notify_item_removed', 'notify_gift_received',
-    'notify_contribution', 'notify_price_change', 'notify_milestone', 'notify_gift_thankyou',
-    'auto_embed_links', 'birthday_reminder', 'monthly_spotlight', 'wishlist_role_enabled'];
+    'notify_contribution', 'notify_price_change', 'notify_milestone',
+    'auto_embed_links', 'birthday_reminder', 'monthly_spotlight'];
 const THRONE_CHANNEL_SETTINGS = ['notification_channel_id', 'birthday_channel_id', 'spotlight_channel_id'];
 const THRONE_RANGE_SETTINGS = { birthday_reminder_days: [1, 14, 3], price_change_threshold: [1, 50, 10] };
 
@@ -161,9 +164,9 @@ router.put('/settings', async (req, res) => {
         const fields = [
             'notify_item_added', 'notify_item_removed', 'notify_gift_received',
             'notify_contribution', 'notify_price_change', 'notify_milestone',
-            'notify_gift_thankyou', 'auto_embed_links', 'birthday_reminder',
-            'monthly_spotlight', 'wishlist_role_enabled', 'notification_channel_id',
-            'birthday_channel_id', 'spotlight_channel_id', 'wishlist_role_id',
+            'auto_embed_links', 'birthday_reminder',
+            'monthly_spotlight', 'notification_channel_id',
+            'birthday_channel_id', 'spotlight_channel_id',
             'birthday_reminder_days', 'price_change_threshold'
         ];
 
@@ -181,8 +184,6 @@ router.put('/settings', async (req, res) => {
                 const [min, max, dflt] = THRONE_RANGE_SETTINGS[field];
                 const n = parseInt(v, 10);
                 updates[field] = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dflt;
-            } else if (field === 'wishlist_role_id') {
-                updates[field] = /^\d{15,25}$/.test(String(v || '')) ? String(v) : null;
             }
         }
 
@@ -247,6 +248,19 @@ router.get('/log', async (req, res) => {
 // The receiver route at /webhooks/throne/:token handles delivery + signature verification;
 // these endpoints manage the per-guild subscription registry.
 
+/** Gifts that came to these URLs for another Throne account than the one they are for: kept, not posted. Oldest first. */
+async function waitingGifts(ids) {
+    if (!ids.length) return [];
+    const [rows] = await pool.query('SELECT id, subscription_id, event_id, body, received_at FROM throne_webhook_events WHERE subscription_id IN (?) AND posted_discord = 0 AND error = ? ORDER BY id', [ids, OTHER_CREATOR]);
+    return rows.flatMap((r) => {
+        try {
+            const event = JSON.parse(r.body);
+            const name = normalizeThroneUsername(event.data.creator_username);
+            return name ? [{ id: r.id, sub: r.subscription_id, eventId: r.event_id, at: new Date(r.received_at), name, event }] : [];
+        } catch { return []; }
+    });
+}
+
 router.get('/webhooks', async (req, res) => {
     try {
         const [rows] = await pool.execute(
@@ -256,7 +270,9 @@ router.get('/webhooks', async (req, res) => {
               WHERE guild_id = ?
               ORDER BY created_at DESC`,
             [req.guildObject.id]);
-        res.json({ ok: true, subscriptions: rows });
+        const waiting = await waitingGifts(rows.map((r) => r.id));
+        res.json({ ok: true, subscriptions: rows.map((r) => ({ ...r, waiting: [...new Set(waiting.filter((w) => w.sub === r.id).map((w) => w.name))]
+            .map((name) => ({ name, gifts: waiting.filter((w) => w.sub === r.id && w.name === name).length })) })) });
     } catch (err) {
         logger.error('[API throne] list webhooks failed', { err: err.message });
         res.status(500).json({ error: 'Could not load webhook subscriptions.' });
@@ -265,7 +281,7 @@ router.get('/webhooks', async (req, res) => {
 
 router.post('/webhooks', async (req, res) => {
     const channelId = String(req.body?.channel_id ?? '').trim();
-    const throneUsername = String(req.body?.throne_username ?? '').trim().toLowerCase() || null;
+    const throneUsername = normalizeThroneUsername(req.body?.throne_username)?.slice(0, 100) || null;
     if (!/^[0-9]{17,20}$/.test(channelId)) {
         return res.status(400).json({ error: 'Pick a valid channel.' });
     }
@@ -288,6 +304,41 @@ router.post('/webhooks', async (req, res) => {
     } catch (err) {
         logger.error('[API throne] create webhook failed', { err: err.message });
         res.status(500).json({ error: 'Could not create the webhook subscription.' });
+    }
+});
+
+/** { name, accept }: the URL is for this account from now on and its kept gifts are posted, or they are left out. Only a name that has gifts waiting. */
+router.post('/webhooks/:id/waiting', async (req, res) => {
+    try {
+        const [[sub]] = await pool.execute('SELECT id, guild_id, channel_id, throne_username FROM throne_webhook_subscriptions WHERE id = ? AND guild_id = ?', [Number(req.params.id) || 0, req.guildObject.id]);
+        const name = normalizeThroneUsername(req.body?.name);
+        const gifts = sub && name ? (await waitingGifts([sub.id])).filter((w) => w.name === name) : [];
+        if (!gifts.length) return res.status(404).json({ error: 'No gift is waiting for that name any more. Reload the page.' });
+        if (req.body?.accept !== true) {
+            await pool.query('UPDATE throne_webhook_events SET error = ? WHERE id IN (?) AND error = ?', [`${OTHER_CREATOR}_left_out`, gifts.map((g) => g.id), OTHER_CREATOR]);
+            return res.json({ ok: true, posted: 0 });
+        }
+        const channel = await guildChannel(req.guildObject, sub.channel_id);
+        if (!channel) return res.status(409).json({ error: 'The bot cannot see the channel this URL posts in. Let it see the channel, or make a new URL.' });
+        await pool.execute('UPDATE throne_webhook_subscriptions SET throne_username = ? WHERE id = ?', [name, sub.id]);
+        let posted = 0;
+        for (const g of gifts) {
+            // Whoever takes the row posts the gift: two clicks or two admins never post it twice.
+            const [took] = await pool.execute('UPDATE throne_webhook_events SET error = NULL, processed_at = CURRENT_TIMESTAMP WHERE id = ? AND error = ?', [g.id, OTHER_CREATOR]);
+            if (!took.affectedRows) continue;
+            try {
+                const r = await dispatchEvent({ ...sub, throne_username: name }, g.event, g.eventId, { target: channel, at: g.at });
+                if (r.posted) { posted++; await pool.execute('UPDATE throne_webhook_events SET posted_discord = 1 WHERE id = ?', [g.id]); }
+            } catch (err) {
+                logger.warn('[API throne] kept gift not posted', { err: err.message, subId: sub.id });
+                await pool.execute('UPDATE throne_webhook_events SET error = ? WHERE id = ?', [OTHER_CREATOR, g.id]);
+                return res.status(502).json({ error: 'Saved, but Discord did not take the post. Check that the bot may send messages and embeds there, then try again.' });
+            }
+        }
+        return res.json({ ok: true, posted });
+    } catch (err) {
+        logger.error('[API throne] waiting gifts failed', { err: err.message });
+        return res.status(500).json({ error: 'Could not save it. Try again.' });
     }
 });
 

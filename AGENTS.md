@@ -37,7 +37,8 @@ git -C $P worktree add /home/death/scratch/NAME -b NAME origin/main && cd /home/
 # 2. take the ship lock (mkdir /home/death/cf-deploy/agent-ship.lock + an owner file), then:
 git fetch -q origin main && git rebase origin/main && git push origin HEAD:main
 # 3. production: pull --ff-only, wait for CI, staging, promote (quiet window, migration guard):
-$P/scripts/deploy.sh land "$(git rev-parse HEAD)"     # or leave it to the next train (every 30 min)
+$P/scripts/deploy.sh land "$(git rev-parse HEAD)"     # or leave it to the next train (every 10 min)
+#    "is queued: live from HH:MM UTC" = tested, NOT live yet: bot restarts are batched, 50 min apart. Urgent: land SHA --now
 # if production misbehaves after a promote:
 $P/scripts/deploy.sh rollback        # back to the previous prod-* tag at once
 $P/scripts/deploy.sh status          # where production, HEAD, CI, staging and the locks are
@@ -56,7 +57,8 @@ $P/scripts/deploy.sh status          # where production, HEAD, CI, staging and t
   (`need_quiet && cf_quiet`: the owner is not live).
 - `promote` restarts only the affected apps (main bot, greenhouse-tycoon, certifried-stream,
   cf-jellyfin-fed), runs `npm ci` first when a `package-lock.json` changed, then waits for
-  `/api/health`: healthy, main bot + all custom bots connected (44 bots), DB ok.
+  `/api/health`: healthy, main bot + all custom bots connected (44 bots), DB ok. The details are for this
+  machine only (`curl 127.0.0.1:3001/api/health`); from outside it says up or down and the time.
 - `rollback` writes a forward commit on `main` that restores the previous tag's tree, restarts,
   tags it `prod-...-rollback` and waits for health. Fix forward afterwards from a worktree, then `land`.
   Migrations are forward-only: a rollback across a migration rolls back the code only.
@@ -98,6 +100,8 @@ $P/scripts/deploy.sh status          # where production, HEAD, CI, staging and t
   and an nft egress guard for uid `cfstaging` allows only MariaDB, DNS and its own ports.
   Do not add tokens to staging; a separate test bot would be the owner's decision.
 - Use `127.0.0.1`, never `localhost`. Use they/them for people. Never touch CannaFriend code.
+- A job that runs at set times uses `core/schedule.js`: the same call as `node-cron` plus a `name`. Never `node-cron` itself, which
+  loses a run when the process is busy in that second (no server got its weekly backup on 2026-12-13). `tests/schedule.test.js` checks it.
 
 ## Production processes
 
@@ -169,7 +173,9 @@ Staging: `sudo -n systemctl restart cf-staging.target` (allowed for death), logs
 - `scripts/renovate/run.sh` (death's crontab, daily 04:10 UTC) runs self-hosted Renovate as the Forgejo user
   `renovate-bot` on this repo (including `desktop/studio`) and `yourmafia-v3`. Policy in
   `scripts/renovate/config.cjs`: exact pins, releases at least 14 days old, minor+patch grouped weekly
-  (Mondays), each major in its own PR, nothing auto-merges.
+  (Mondays), each major in its own PR. Renovate merges nothing. Small updates of harmless packages go to main by themselves:
+  cron runs `scripts/deploy.sh small-updates` on Monday mornings (on since 30 December 2026, the owner's decision). It takes
+  `agent-ship.lock` for a moment and pushes to main, so fetch before you push. All of it: docs/dependencies.md.
 - To take a Renovate PR: wait for green CI, run `scripts/deploy.sh staging <PR head sha>` (posts
   `staging/smoke`), merge it in Forgejo (branch protection needs both). The next `ship` fast-forwards the
   working copy; production changes only with `promote`, which runs `npm ci` when a lockfile changed.

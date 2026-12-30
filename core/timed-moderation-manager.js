@@ -248,6 +248,16 @@ export async function grantTempRole({ member, role, moderator, seconds, reason }
     return { ok: true, extended: !!active };
 }
 
+/** Take a role back after `seconds` that somebody has already and is not to keep, such as one Discord gave them for opening a guest link. */
+export async function endRoleIn({ guildId, userId, roleId, by, seconds, reason }) {
+    if (await getActiveTempRole(guildId, userId, roleId)) return;   // its time is running already
+    await pool.execute(
+        `INSERT INTO temp_roles (guild_id, user_id, role_id, assigned_by, expires_at, reason)
+         VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? SECOND), ?)`,
+        [guildId, userId, roleId, by, Math.floor(seconds), reason]
+    );
+}
+
 /** Stop the timer but leave the role where it is. */
 export async function cancelTempRole(guildId, userId, roleId, note) {
     const [res] = await pool.execute(

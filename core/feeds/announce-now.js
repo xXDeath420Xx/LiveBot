@@ -6,8 +6,8 @@
  * that read, so its server only got the post when the Stream Check Scheduler's per-bot pass next reached the server's
  * bot: up to one whole cycle (2-3 min, 45 bots). That is what auto-track does on every go-live of a member nobody added
  * by hand: Discord's "Streaming" status (events/presenceUpdate.js) often arrives AFTER EventSub. Incident 2026-11-29:
- * member65 (streamer 7374) went live 04:13:22 UTC, EventSub 04:13:42 posted the one server that already tracked
- * her within 0.4 s, TMC's auto-track subscribed her at 04:13:53 (cf-bots worker), and TMC got the post from the
+ * moonfern369 (streamer 7374) went live 04:13:22 UTC, EventSub 04:13:42 posted the one server that already tracked
+ * her within 0.4 s, that server's auto-track subscribed her at 04:13:53 (cf-bots worker), and that server got the post from the
  * scheduler pass at 04:16:06 (ledger 7374:1795925602, send_ms 144732).
  *
  * So whoever creates such a subscription asks for a targeted check of that streamer in those servers. The check runs

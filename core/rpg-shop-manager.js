@@ -1,5 +1,6 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { payOut } from './rpg-character-manager.js';
 
 /**
  * RPG Shop Manager - Handles shop and trading
@@ -123,19 +124,17 @@ class RPGShopManager {
                 throw new Error(`Not enough gold. Need ${totalCost}, have ${character.gold}`);
             }
 
-            // Deduct gold
-            await this.characterManager.removeGold(characterId, totalCost);
-
-            // Add item to inventory
-            await this.characterManager.addItem(characterId, itemId, quantity);
-
-            // Update shop stock (if limited)
-            if (shopItem.stock !== -1) {
-                await pool.execute(
-                    'UPDATE dnd_shops SET stock = stock - ? WHERE shop_id = ?',
-                    [quantity, shopItem.shop_id]
-                );
-            }
+            // Stock, gold and item change together or not at all
+            const limited = shopItem.stock !== -1;
+            await payOut(characterId, async (db) => {
+                if (limited) {
+                    const [kept] = await db.execute(
+                        'UPDATE dnd_shops SET stock = stock - ? WHERE shop_id = ? AND stock >= ?', [quantity, shopItem.shop_id, quantity]);
+                    if (!kept.affectedRows) throw new Error('Somebody else bought the last ones just now.');
+                }
+                await this.characterManager.removeGold(characterId, totalCost, db);
+                return { items: [[itemId, quantity]] };
+            });
 
             logger.info(`[RPGShopManager] Character ${characterId} bought ${quantity}x ${shopItem.item_name} for ${totalCost} gold`);
 
@@ -186,11 +185,11 @@ class RPGShopManager {
             const sellPrice = Math.floor(item.value * 0.5);
             const totalGold = sellPrice * quantity;
 
-            // Remove item from inventory
-            await this.characterManager.removeItem(characterId, itemId, quantity);
-
-            // Add gold
-            await this.characterManager.addGold(characterId, totalGold);
+            // Item and gold change together or not at all
+            await payOut(characterId, async (db) => {
+                await this.characterManager.removeItem(characterId, itemId, quantity, db);
+                return { gold: totalGold };
+            });
 
             logger.info(`[RPGShopManager] Character ${characterId} sold ${quantity}x ${item.item_name} for ${totalGold} gold`);
 

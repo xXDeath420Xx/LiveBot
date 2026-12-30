@@ -1,0 +1,166 @@
+<%#
+  Invite links that give a role: a section of the Utilities page, under Autoroles (core/role-invites.js, /api/guilds/:id/role-invites).
+  The list comes from Discord, so it loads after the page.
+%>
+<%
+const riChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ? channels : []).filter(c => c && [0, 2, 5, 13].includes(c.type));
+// The choices Discord itself has, the same as LIFETIMES in core/role-invites.js.
+const riLifetimes = [[1800, '30 minutes'], [3600, '1 hour'], [21600, '6 hours'], [43200, '12 hours'], [86400, '1 day'], [604800, '7 days'], [0, 'Never']];
+%>
+        <section class="cf-section" id="cfk-ri" aria-labelledby="cfk-ri-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="cfk-ri-title">Invite links that give a role</h2>
+                    <p class="cf-section-desc">Whoever accepts such a link gets the role from Discord at once, also somebody who is in the server already. It does not wait for Verification or the server rules, and the role stays when the link ends. The bot needs <strong>Create Invite</strong>, <strong>Manage Roles</strong> and <strong>Manage Server</strong>.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <div id="cfk-ri-list" aria-live="polite">
+                    <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc">Loading the links from Discord.</p></div></div>
+                </div>
+                <div class="cf-rows-head" id="cfk-ri-new-head">Make a link</div>
+                <form id="cfk-ri-form" aria-labelledby="cfk-ri-new-head" data-no-savebar>
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-ri-roles">Roles to give</label>
+                            <p class="cf-row-desc" id="cfk-ri-roles-desc">You can only choose roles you could give by hand, and none with Administrator or Manage Server.</p>
+                        </div>
+                        <div class="cf-row-control">
+                            <select class="form-select" id="cfk-ri-roles" name="role_ids" multiple size="5" aria-describedby="cfk-ri-roles-desc">
+                                <%- include('../kit/_options', { items: roles, selected: [], prefix: '', kind: 'role', assign: true }) %>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-ri-channel">Channel people land in</label>
+                        </div>
+                        <div class="cf-row-control">
+                            <select class="form-select" id="cfk-ri-channel" name="channel_id" required>
+                                <option value="">Choose a channel</option>
+                                <% riChannels.forEach(function (c) { %><option value="<%= c.id %>"><%= (c.type === 2 || c.type === 13 ? '' : '#') + c.name %></option>
+                                <% }); %>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-ri-ends">The link ends after</label>
+                        </div>
+                        <div class="cf-row-control">
+                            <select class="form-select" id="cfk-ri-ends" name="max_age">
+                                <% riLifetimes.forEach(function (l) { %><option value="<%= l[0] %>" <%= l[0] === 604800 ? 'selected' : '' %>><%= l[1] %></option>
+                                <% }); %>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-ri-uses">How often it can be used</label>
+                            <p class="cf-row-desc" id="cfk-ri-uses-desc">1 to 100 times, which is the most Discord allows, or 0 for no limit.</p>
+                        </div>
+                        <div class="cf-row-control">
+                            <input class="form-control" type="number" id="cfk-ri-uses" name="max_uses" min="0" max="100" step="1" value="0" aria-describedby="cfk-ri-uses-desc">
+                        </div>
+                    </div>
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-ri-label">What it is for</label>
+                            <p class="cf-row-desc" id="cfk-ri-label-desc">Optional, and only shown here.</p>
+                        </div>
+                        <div class="cf-row-control">
+                            <input class="form-control" type="text" id="cfk-ri-label" name="label" maxlength="80" placeholder="Stream viewers" autocomplete="off" aria-describedby="cfk-ri-label-desc">
+                        </div>
+                    </div>
+                    <div class="cf-section-foot">
+                        <p class="cf-foot-note" id="cfk-ri-status" role="status"></p>
+                        <button type="submit" class="btn btn-primary">Make the link</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+        <script>
+        (function () {
+            const API = '/api/guilds/<%= guild.id %>/role-invites';
+            const list = document.getElementById('cfk-ri-list'), form = document.getElementById('cfk-ri-form'), status = document.getElementById('cfk-ri-status');
+            const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+            const many = (n, one, more) => `${n.toLocaleString()} ${n === 1 ? one : more}`;
+            async function ask(url, options) {
+                const r = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, ...options }).catch(() => null);
+                const d = await r?.json().catch(() => null);
+                if (!d?.success) throw new Error(d?.error || 'Could not reach the dashboard. Try again.');
+                return d;
+            }
+
+            function told(link) {
+                // Discord no longer knows how often a link was used once it has ended (uses: null).
+                const used = link.ended ? '' : link.maxUses ? `Used ${link.uses} of ${many(link.maxUses, 'time', 'times')}` : `Used ${many(link.uses, 'time', 'times')}`;
+                const ends = link.endsAt ? `ends ${new Date(link.endsAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : 'never ends';
+                return [
+                    `Gives ${link.roles.map((r) => '@' + r.name).join(', ')}${link.channel ? ` and leads to ${link.channel}` : ''}.`,
+                    link.ended ? 'It has ended.' : `${used}, ${ends}.`,
+                    link.joined ? `${many(link.joined, 'member', 'members')} joined with it${link.here === null ? '' : `, ${link.here} still here`}.` : '',
+                    link.madeBy ? `Made in Discord by ${link.madeBy}.` : '',
+                ].filter(Boolean).join(' ');
+            }
+            function button(text, run) {
+                const b = el('button', 'btn btn-secondary', text);
+                b.type = 'button';
+                b.addEventListener('click', () => run(b));
+                return b;
+            }
+            function row(link) {
+                const name = link.label || link.url.replace('https://', '');
+                const line = el('div', 'cf-row'), text = el('div', 'cf-row-text'), control = el('div', 'cf-row-control');
+                text.append(el('span', 'cf-row-label', name), el('p', 'cf-row-desc', told(link)));
+                if (link.label && !link.ended) { const p = el('p', 'cf-row-desc'); p.append(el('code', null, link.url)); text.append(p); }
+                if (!link.ended) {
+                    control.append(button('Copy link', async (b) => {
+                        try { await navigator.clipboard.writeText(link.url); b.textContent = 'Copied'; } catch { b.textContent = link.url; }
+                    }));
+                }
+                const remove = button(link.ended ? 'Remove from the list' : 'Delete the link', async (b) => {
+                    if (!link.ended && !await CFDialog.ask(`Delete the link "${name}"?`, 'Delete the link', 'Nobody can join with it any more. Members keep the role.')) return;
+                    b.disabled = true;
+                    try { await ask(`${API}/${encodeURIComponent(link.code)}`, { method: 'DELETE' }); await load(); } catch (e) { b.disabled = false; status.textContent = e.message; }
+                });
+                remove.setAttribute('aria-label', `${remove.textContent}: ${name}`);
+                control.append(remove);
+                line.append(text, control);
+                return line;
+            }
+            function note(text, warn) {
+                if (warn) { const n = el('div', 'cf-notice is-warn'); n.setAttribute('role', 'status'); n.append(el('span', 'cf-notice-body', text)); return n; }
+                const line = el('div', 'cf-row'), box = el('div', 'cf-row-text');
+                box.append(el('p', 'cf-row-desc', text));
+                line.append(box);
+                return line;
+            }
+            async function load() {
+                try {
+                    const { links, problem, paused } = await ask(API);
+                    list.replaceChildren(...[
+                        problem && note(problem, true),
+                        paused && note('Invites are paused in this server, so no link works until somebody turns them on again in Discord.', true),
+                        ...links.map(row),
+                        !links.length && !problem && note('No link gives a role yet.'),
+                    ].filter(Boolean));
+                } catch (e) { list.replaceChildren(note(e.message, true)); }
+            }
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const send = form.querySelector('[type="submit"]'), value = (name) => form.elements[name].value;
+                const role_ids = [...form.elements.role_ids.selectedOptions].map((o) => o.value);
+                send.disabled = true;
+                status.textContent = 'Making the link.';
+                try {
+                    const { link } = await ask(API, { method: 'POST', body: JSON.stringify({ role_ids, channel_id: value('channel_id'), max_age: value('max_age'), max_uses: value('max_uses'), label: value('label') }) });
+                    status.textContent = `Made: ${link.url}`;
+                    form.elements.label.value = '';
+                    await load();
+                } catch (err) { status.textContent = err.message; }
+                send.disabled = false;
+            });
+            load();
+        })();
+        </script>

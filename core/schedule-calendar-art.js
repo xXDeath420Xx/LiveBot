@@ -1,6 +1,6 @@
 /*
  * Month poster: a peach Sun–Sat calendar with the owner's art down the left, drawn from the
- * November 2026 poster member38 makes by hand. Cell, border and page colours were sampled from
+ * November 2026 poster one streamer makes by hand. Cell, border and page colours were sampled from
  * it. Every string is fitted to its cell, because owners write what they like there.
  */
 import logger from '../utils/logger.js';

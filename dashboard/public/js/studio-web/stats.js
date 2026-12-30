@@ -17,6 +17,10 @@
 
     function svg(tag, attrs) { var n = document.createElementNS(SVGNS, tag); Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); }); return n; }
     function tipsText(tips) { return (tips || []).length ? tips.map(function (t) { return S.money(t.total, t.currency); }).join(' + ') : '0'; }
+    // YouTube's numbers are in no other one: they stand beside it (core/stream-bot/youtube/policy.js).
+    function beside(node, text) { if (text) node.appendChild(S.el('span', 'sw-beside', 'YouTube ' + text)); return node; }
+    function some(n) { return n ? S.num(n) : ''; }
+    function valueOf(day, metric) { var p = metric.split('.'); return Number(p.length > 1 ? (day[p[0]] || {})[p[1]] : day[metric]) || 0; }
     function dayLabel(day, long) {
         var d = new Date(day + 'T12:00:00Z');
         return d.toLocaleDateString(undefined, long ? { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' } : { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -28,12 +32,12 @@
     }
 
     function drawChart() {
-        var metric = document.getElementById('sws-metric').value;
+        var metric = document.getElementById('sws-metric').value, isMoney = /tips$/.test(metric);
         var days = (data && data.days) || [];
         chart.textContent = '';
         if (!days.length) return;
         var W = Math.max(320, Math.round(chart.clientWidth || 760)), H = 240, padL = 44, padB = 26, padT = 10;   // drawn at its real width, so the text stays 11px
-        var max = Math.max.apply(null, days.map(function (d) { return Number(d[metric]) || 0; }).concat([1]));
+        var max = Math.max.apply(null, days.map(function (d) { return valueOf(d, metric); }).concat([1]));
         var step = Math.pow(10, Math.floor(Math.log10(max)));
         var top = Math.ceil(max / step) * step;
         var root = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'sw-chart-svg', role: 'img', 'aria-label': document.getElementById('sws-metric').selectedOptions[0].textContent + ' per day' });
@@ -41,7 +45,7 @@
             var y = padT + (H - padT - padB) * (1 - f);
             root.appendChild(svg('line', { x1: padL, x2: W, y1: y, y2: y, class: f === 0 ? 'sw-axis' : 'sw-grid' }));
             var t = svg('text', { x: padL - 6, y: y + 4, class: 'sw-tick', 'text-anchor': 'end' });
-            t.textContent = metric === 'tips' ? S.money(top * f, '') : S.num(top * f);
+            t.textContent = isMoney ? S.money(top * f, '') : S.num(top * f);
             root.appendChild(t);
         });
         var slot = (W - padL) / days.length;
@@ -49,10 +53,10 @@
         var tip = document.getElementById('sws-tip') || S.el('div', 'sw-tooltip');
         tip.id = 'sws-tip'; tip.hidden = true; tip.setAttribute('role', 'status');
         days.forEach(function (d, i) {
-            var v = Number(d[metric]) || 0;
+            var v = valueOf(d, metric);
             var h = (H - padT - padB) * (v / top);
             var x = padL + i * slot + 1;
-            var g = svg('g', { class: 'sw-bar', tabindex: '0', 'aria-label': dayLabel(d.day, true) + ': ' + (metric === 'tips' ? S.money(v, data.dayCurrency) : S.num(v)) });
+            var g = svg('g', { class: 'sw-bar', tabindex: '0', 'aria-label': dayLabel(d.day, true) + ': ' + (isMoney ? S.money(v, data.dayCurrency) : S.num(v)) });
             g.appendChild(svg('rect', { x: padL + i * slot, y: padT, width: slot, height: H - padT - padB, class: 'sw-hit' }));   // a hit target bigger than the bar
             if (h > 0) {
                 var r = Math.min(4, bw / 2, h);
@@ -102,11 +106,13 @@
 
     function draw(d) {
         data = d;
-        var c = d.counts || {};
+        var c = d.counts || {}, y = d.youtube || {};
         document.querySelectorAll('[data-kpi]').forEach(function (n) {
             var k = n.getAttribute('data-kpi');
             n.textContent = k === 'tips' ? tipsText(d.tips) : S.num(c[k]);
+            beside(n, k === 'followers' ? some(y.followers) : k === 'subs' ? some(y.members) : k === 'tips' && (y.tips || []).length ? tipsText(y.tips) : '');
         });
+        document.getElementById('sws-youtube').hidden = !d.youtube;
         document.getElementById('sws-live').hidden = !d.live;
         document.getElementById('sws-truncated').hidden = !d.truncated;
         S.status('sws-since', d.since ? 'Since ' + S.when(d.since) : '');
@@ -116,11 +122,15 @@
         document.getElementById('sws-tips-head').textContent = d.dayCurrency ? 'Tips (' + d.dayCurrency + ')' : 'Tips';
         var rows = document.getElementById('sws-day-rows');
         rows.textContent = '';
+        var picks = document.getElementById('sws-metric-youtube');
+        picks.hidden = picks.disabled = !(d.days || []).some(function (x) { return x.youtube; });
+        if (picks.disabled && /^youtube/.test(document.getElementById('sws-metric').value)) document.getElementById('sws-metric').value = 'followers';
         (d.days || []).slice().reverse().forEach(function (x) {
             var tr = S.el('tr');
             tr.appendChild(S.el('td', null, dayLabel(x.day, true)));
-            [x.followers, x.subs, x.bits].forEach(function (v) { tr.appendChild(S.el('td', 'is-num', S.num(v))); });
-            tr.appendChild(S.el('td', 'is-num', S.money(x.tips, '')));
+            var yt = x.youtube || {};
+            [[x.followers, yt.followers], [x.subs, yt.members], [x.bits]].forEach(function (v) { tr.appendChild(beside(S.el('td', 'is-num', S.num(v[0])), some(v[1]))); });
+            tr.appendChild(beside(S.el('td', 'is-num', S.money(x.tips, '')), yt.tips ? S.money(yt.tips, '') : ''));
             rows.appendChild(tr);
         });
         drawChart();
@@ -137,8 +147,9 @@
             var tr = S.el('tr');
             tr.appendChild(S.el('td', null, S.when(s.start)));
             tr.appendChild(S.el('td', 'is-num', length(s)));
-            [s.counts.followers, s.counts.subs, s.counts.bits].forEach(function (v) { tr.appendChild(S.el('td', 'is-num', S.num(v))); });
-            tr.appendChild(S.el('td', null, tipsText(s.tips)));
+            var yt = s.youtube || {};
+            [[s.counts.followers, yt.followers], [s.counts.subs, yt.members], [s.counts.bits]].forEach(function (v) { tr.appendChild(beside(S.el('td', 'is-num', S.num(v[0])), some(v[1]))); });
+            tr.appendChild(beside(S.el('td', null, tipsText(s.tips)), (yt.tips || []).length ? tipsText(yt.tips) : ''));
             body.appendChild(tr);
         });
     }

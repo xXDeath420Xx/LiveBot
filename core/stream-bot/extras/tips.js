@@ -4,7 +4,8 @@
  *   DonorDrive (Extra Life and other DonorDrive charity sites): a public, keyless JSON API, polled once a minute
  *     GET https://<host>/api/participants/<id>/donations?limit=20     (or /api/teams/<id>/donations)
  *     → [{ donationID, displayName, amount, message, createdDateUTC, recipientName }]; each new one is a "Charity donation"
- *     event (platform donordrive). The first read of a source only records what is there.
+ *     event (platform donordrive). The first read of a source only records what is there; the time of its newest donation stays
+ *     with the source (seen_until, migration 590), and after a restart the first read goes on from there.
  *   Patreon and Shopify: webhooks into dashboard/routes/stream-bot-hooks.js (signatures checked there), normalised in events.js.
  *
  *   parseDonorDriveRef(text) → { host, kind, id, ref } | null     a pasted page link or 'host/participants/123' (pure)
@@ -12,7 +13,7 @@
  *
  * Hosts are limited to DonorDrive's own domains (DONORDRIVE_HOSTS and *.donordrive.com), so a saved source cannot make the
  * server fetch anything else. Not built: Pally.gg and TreatStream have no public API for alerts to read.
- * Tested in tests/stream-bot-wave3.test.js.
+ * Tested in tests/stream-bot-wave3.test.js and tests/stream-bot-donordrive.test.js.
  */
 export const DONORDRIVE_HOSTS = Object.freeze(['www.extra-life.org', 'extra-life.org', 'www.childrensmiraclenetworkhospitals.org']);
 const ID = /^\d{1,12}$/;
@@ -43,6 +44,8 @@ export function parseDonorDriveRef(text) {
 
 export function createDonorDrivePoller({ store, ingest, fetchImpl = globalThis.fetch, now = () => Date.now(), everyMs = 60_000, logger = null, timeoutMs = 8000 } = {}) {
     const seen = new Map();   // source id → Set<donationID>
+    const until = new Map();  // source id → the time last kept with it
+    let resuming = null;      // the sources that were on when this process started: they go on where they were left off
     let timer = null;
     let busy = false;
 
@@ -53,7 +56,8 @@ export function createDonorDrivePoller({ store, ingest, fetchImpl = globalThis.f
         try {
             const rows = await store.pollTipSources('donordrive');
             const live = new Set(rows.map((r) => r.id));
-            for (const id of seen.keys()) if (!live.has(id)) seen.delete(id);
+            resuming ||= new Set(live);
+            for (const m of [seen, until, resuming]) for (const id of m.keys()) if (!live.has(id)) m.delete(id);
             for (const row of rows) {
                 const p = parseDonorDriveRef(row.ref);
                 if (!p) { store.setTipSourceStatus(row.id, 'error', 'Not a DonorDrive participant or team link').catch(() => {}); continue; }
@@ -70,12 +74,20 @@ export function createDonorDrivePoller({ store, ingest, fetchImpl = globalThis.f
                 if (!Array.isArray(list)) continue;
                 const ids = list.map((d) => String(d?.donationID || '')).filter(Boolean);
                 const before = seen.get(row.id);
+                const leftOff = resuming.delete(row.id) ? Date.parse(row.seenUntil || '') : NaN;
+                const made = (d) => Date.parse(d?.createdDateUTC || '');
                 seen.set(row.id, new Set([...(before || []), ...ids].slice(-500)));
-                if (!before) { store.setTipSourceStatus(row.id, 'listening').catch(() => {}); continue; }
+                if (!before) store.setTipSourceStatus(row.id, 'listening').catch(() => {});
                 for (const d of [...list].reverse()) {
-                    if (!d?.donationID || before.has(String(d.donationID))) continue;
+                    if (!d?.donationID || !(before ? !before.has(String(d.donationID)) : made(d) > leftOff)) continue;
                     raised++;
                     await ingest.tipForSource(row, d);
+                }
+                const newest = Math.max(0, ...list.map(made).filter(Number.isFinite));
+                const at = until.get(row.id) || row.seenUntil;
+                if (!at || newest > Date.parse(at)) {
+                    until.set(row.id, new Date(newest).toISOString());
+                    await store.setTipSourceSeen(row.id, until.get(row.id)).catch(() => {});   // before migration 590: as it was
                 }
             }
         } catch (err) {

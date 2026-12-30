@@ -2,7 +2,8 @@
  * Departed-server data purge (2026-11-22, privacy): the second pass after core/departed-message-purge.js. Once the LAST
  * of our bots has been out of a server for DEPARTED_DATA_GRACE_DAYS (30), everything CertiFried stored for that server
  * goes: its settings and every guild-scoped table (levels, economy, achievements, activity statistics, tickets, forms,
- * feeds, games...). The privacy page promises "server configurations: until bot removal" and this makes it true.
+ * feeds, games...), and before them the tables that only belong to a row of one (core/child-tables.js). The privacy page
+ * promises "server configurations: until bot removal" and this makes it true.
  *
  * Kept (KEEP_AFTER_DEPARTURE, and every moderation / safety table core/privacy-tables.js lists): the global ban list and
  * its action log, cross-server spam / scam / phishing detections and the server's own moderation records, which each
@@ -20,6 +21,7 @@ import logger from '../utils/logger.js';
 import { departedMessagePurgePlan } from './guild-presence-logic.js';
 import { SAFETY_TABLES, SAFETY_NAME } from './privacy-tables.js';
 import { presenceFromBotManager, MAX_GUILDS_PER_RUN } from './departed-message-purge.js';
+import { CHILD_TABLES, countChildrenSql, deleteChildrenSql } from './child-tables.js';
 
 let pool = realPool;
 /** Tests: use a fake pool (query), or the real one again with no argument. */
@@ -79,15 +81,21 @@ export async function loadDataCandidates({ graceMs = DEPARTED_DATA_GRACE_MS, now
         .map((g) => ({ ...g, guild_id: String(g.guild_id) }));
 }
 
+/** The tables without a server id that belong to rows of these tables. */
+const childTables = (tables) => Object.keys(CHILD_TABLES).filter((t) => tables.includes(CHILD_TABLES[t][1]));
+
 /** Row counts per purged table for one server (only tables with rows). */
 export async function dataCountsFor(guildId, tables = null) {
     const out = {};
-    for (const t of tables || await guildTables()) {
+    const all = tables || await guildTables();
+    const count = async (t, sql) => {
         try {
-            const [[r]] = await pool.query(`SELECT COUNT(*) AS n FROM \`${t}\` WHERE guild_id = ?`, [guildId]);
+            const [[r]] = await pool.query(sql, [guildId]);
             if (Number(r?.n)) out[t] = Number(r.n);
         } catch (e) { if (!tableMissing(e)) throw e; }
-    }
+    };
+    for (const t of childTables(all)) await count(t, countChildrenSql(t));
+    for (const t of all) await count(t, `SELECT COUNT(*) AS n FROM \`${t}\` WHERE guild_id = ?`);
     return out;
 }
 
@@ -103,6 +111,13 @@ async function purgeGuildData(guildId, tables) {
         }
         if (n) deleted[t] = (deleted[t] || 0) + n;
     };
+    // First what only belongs to a row of this server: without that row nothing would lead to it any more.
+    for (const t of childTables(tables)) {
+        try {
+            const [r] = await pool.query(deleteChildrenSql(t), [guildId]);
+            if (r.affectedRows) deleted[t] = r.affectedRows;
+        } catch (e) { if (!tableMissing(e)) throw e; }
+    }
     for (const t of tables) {
         try { await run(t); } catch (e) {
             if (tableMissing(e)) continue;

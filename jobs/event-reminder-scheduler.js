@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { runTick } from '../core/event-reminder-manager.js';
 
@@ -28,7 +28,7 @@ async function tick(client) {
 
 export function startEventReminderScheduler(client) {
     if (task) return;
-    task = cron.schedule('* * * * *', () => tick(client));
+    task = cron.schedule('* * * * *', () => tick(client), { name: 'event-reminders' });
     // Catch up shortly after boot instead of waiting for the first full minute.
     setTimeout(() => tick(client), 45_000);
     logger.info('[EventReminders] Scheduler started (every minute)');

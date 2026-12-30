@@ -1,7 +1,4 @@
-import {
-    ModalBuilder, TextInputBuilder, TextInputStyle, LabelBuilder,
-    StringSelectMenuBuilder,
-} from 'discord.js';
+import { modalForm } from '../../core/modal-form.js';
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
@@ -18,36 +15,10 @@ const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
  * time.
  */
 export async function handleBirthdayOpen(interaction) {
-    const modal = new ModalBuilder()
-        .setCustomId('bday:modal:self')
-        .setTitle('Set your birthday');
-
-    const month = new LabelBuilder()
-        .setLabel('Birth month')
-        .setStringSelectMenuComponent(new StringSelectMenuBuilder()
-            .setCustomId('month')
-            .setPlaceholder('Select your birth month')
-            .setRequired(true)
-            .setMinValues(1).setMaxValues(1)
-            .addOptions(MONTH_NAMES.map((name, i) => ({ label: name, value: String(i + 1) }))));
-
-    const day = new LabelBuilder()
-        .setLabel('Day (1-31)')
-        .setTextInputComponent(new TextInputBuilder()
-            .setCustomId('day')
-            .setStyle(TextInputStyle.Short)
-            .setMinLength(1).setMaxLength(2).setRequired(true)
-            .setPlaceholder('e.g. 15'));
-
-    const year = new LabelBuilder()
-        .setLabel('Birth year (optional)')
-        .setDescription('Shows your age on your birthday')
-        .setTextInputComponent(new TextInputBuilder()
-            .setCustomId('year')
-            .setStyle(TextInputStyle.Short)
-            .setMinLength(0).setMaxLength(4).setRequired(false)
-            .setPlaceholder('e.g. 1998'));
-
-    modal.addLabelComponents(month, day, year);
-    await interaction.showModal(modal);
+    await interaction.showModal(modalForm('bday:modal:self', 'Set your birthday', [
+        { id: 'month', label: 'Birth month', type: 'select', placeholder: 'Select your birth month',
+            options: MONTH_NAMES.map((name, i) => ({ label: name, value: i + 1 })) },
+        { id: 'day', label: 'Day (1-31)', placeholder: 'e.g. 15', min: 1, max: 2 },
+        { id: 'year', label: 'Birth year (optional)', help: 'Shows your age on your birthday', required: false, placeholder: 'e.g. 1998', max: 4 },
+    ]));
 }

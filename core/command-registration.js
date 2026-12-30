@@ -24,6 +24,8 @@
  *  - every subcommand of every module is reachable as slash or as text.
  */
 
+import { LASTFM_WORKS } from './lastfm-status.js';
+
 // Top-level commands served only as text. Moved commands (core/command-mounts.js) are listed under
 // their own name: `cc` is listed because it is the command; `/tools cc` only ever existed as a mount.
 export const TEXT_COMMANDS = new Set([
@@ -48,8 +50,9 @@ export const SLASH_PATHS = Object.freeze({
 
 // Paths served only as text inside a slash command: deep lookups of big features.
 export const TEXT_PATHS = Object.freeze({
-    music: ['lastfm nowplaying', 'lastfm recent', 'lastfm topartists', 'lastfm toptracks',
-        'lastfm topalbums', 'lastfm compare', 'lastfm profile'],
+    // While Last.fm refuses us only `/lastfm unlink` is left, and that is not worth a place in Discord's list.
+    music: LASTFM_WORKS ? ['lastfm nowplaying', 'lastfm recent', 'lastfm topartists', 'lastfm toptracks',
+        'lastfm topalbums', 'lastfm compare', 'lastfm profile'] : ['lastfm unlink'],
 });
 
 // Text trees folded into another one: `/owo shards` runs /owo2 shards, `/owo profile view` runs
@@ -84,36 +87,105 @@ export const TEXT_ALIASES = Object.freeze({
     charts: 'stats',
     hunt: 'owo hunt',
     zoo: 'owo zoo',
-    // /voice join (pin the bot to a voice channel). Member72's server also has it as a per-server slash
+    // /voice join (pin the bot to a voice channel). Maple's server also has it as a per-server slash
     // shortcut (core/guild-shortcuts.js SHORTCUTS.joinvc); typed as a message it works in every server.
     joinvc: 'voice join',
 });
 
-// Run as text, these paths send their private (ephemeral) replies by DM instead of in the channel.
+/**
+ * Other names of a command. Jokes, memes, facts, tarot and trivia were there two to four times, each with another answer. One of each is left, and
+ * lists show only that one; the old path still runs it, typed as it always was:
+ *   run     the command it leads to
+ *   takes   the options the old path had, where they differ: [its name, the command's name for it, { choice: value }]
+ *   with    what the old name stood for
+ */
+export const OTHER_NAMES = Object.freeze({
+    'knowledge jokes dad': { run: 'fun dadjoke' },
+    'knowledge jokes programming': { run: 'fun joke', takes: [], with: { category: 'Programming' } },
+    'knowledge jokes general': { run: 'fun joke', takes: [] },
+    'fun creative meme': { run: 'fun creatememe', takes: [['template', 'template'], ['text1', 'top_text'], ['text2', 'bottom_text'], ['text3', 'last_text']] },
+    'knowledge inspire fact': { run: 'fun fact' },
+    'knowledge facts random': { run: 'fun fact', takes: [['type', 'category', { Trivia: 'number', Math: 'number', Date: 'date', Year: 'year' }]] },
+    'fun random fact': { run: 'fun fact', takes: [['category', 'category', { 'Random Number': 'number', 'Random Date': 'date', 'Random Year': 'year' }]] },
+    'knowledge facts date': { run: 'knowledge knowledge onthisday' },
+    'knowledge fortune tarot': { run: 'fun astrology tarot' },
+    'knowledge fortune horoscope': { run: 'fun astrology horoscope' },
+    'fun partygames wouldyourather': { run: 'fun wouldyourather' },
+    // One question, as there; it comes from the big collection now, with buttons to answer.
+    'fun games trivia': { run: 'arcade trivia start', with: { questions: '1' },
+        takes: [['category', 'category', { 'General Knowledge': 'general', Science: 'science', History: 'history', Geography: 'geography', 'Pop Culture': 'entertainment' }]] },
+    'fun partygames trivia': { run: 'arcade trivia start', with: { questions: '1' }, takes: [['difficulty', 'difficulty']] },
+});
+
+// Run as text, these paths send their private (ephemeral) replies by DM instead of in the channel. The bridge runs
+// slash commands typed as `!command` too, so they are listed as well. A path belongs here when the menu shows its answer
+// to one person BECAUSE of what it says: a password, a sign-in link, an address that works like a password, somebody's
+// own data. An answer that is only private to keep a channel tidy ("Saved.") stays in the channel.
 export const PRIVATE_TEXT_PATHS = new Set([
     'tools generate password',
     'arcade greenhouse link',   // a link code joins another sign-in to the save
     'tools translate my-language',   // member translation prefs: confirmations stay private
     'tools translate opt-out',
     'tools translate opt-in',
+    'windrose join',            // the password of the game server
+    'windrose rcon',            // what the game server's admin console answers
+    'kofi setup',               // the webhook address: whoever has it can post payments
+    'kofi url',
+    'kofi link',                // the code that ties a Ko-fi account to this member
+    'kofi status',              // what somebody gave
+    'spotify link',             // a sign-in link made for this member
+    'spotify finish',
+    'steam me',                 // the member's Steam account
+    'weather check setlocation',   // where the member lives
+    'weather check location',
+    'notes remind list',        // every reminder, the ones set to arrive by DM included
+    'grow reminder list',
+    'grow timer status',
+    'voice privacy status',     // the member's own privacy choices
+    'voice privacy opt-out',
+    'voice privacy opt-in',
 ]);
 
 // Every path under these commands, too. Self-care (/habit, /tasks, /challenges, /wellness typed as text) answers
 // privately when the server keeps its replies private (Self-Care page, H-718); only replies the command marks
 // private go by DM, so with that setting off its progress posts stay in the channel.
-// /redeems (channel point counts per viewer) always answers privately, so typed as text it answers by DM.
-export const PRIVATE_TEXT_COMMANDS = new Set(['selfcare', 'redeems']);
+// /redeems (channel point counts per viewer) and /words (the words a member follows) always answer privately, so typed
+// as text they answer by DM.
+// /privacy answers with the member's own data (its export attaches the whole file when their DMs are closed), and
+// /proxy with a system its owner may have set to private.
+export const PRIVATE_TEXT_COMMANDS = new Set(['selfcare', 'redeems', 'words', 'privacy', 'proxy']);
 
-/** Does this text path send its private replies by DM? */
-export function isPrivateTextPath(path) {
+// Private only when the member asks for it with this yes/no option: { path: option name }.
+export const PRIVATE_TEXT_OPTIONS = Object.freeze({
+    'imagine generate': 'private',
+});
+
+/**
+ * Does this text path send its private replies by DM?
+ * `args` are the typed options as the bridge parsed them (a yes/no option is 'true' or 'false').
+ */
+export function isPrivateTextPath(path, args = null) {
     const p = String(path || '').trim();
-    return PRIVATE_TEXT_PATHS.has(p) || PRIVATE_TEXT_COMMANDS.has(p.split(' ')[0]);
+    if (PRIVATE_TEXT_PATHS.has(p) || PRIVATE_TEXT_COMMANDS.has(p.split(' ')[0])) return true;
+    const option = PRIVATE_TEXT_OPTIONS[p];
+    return !!option && String(args?.[option] ?? '').toLowerCase() === 'true';
 }
 
 // Discord's own slash commands. The client handles these itself; a text command must never use one.
 export const BUILTIN_NAMES = new Set(['shrug', 'tableflip', 'unflip', 'me', 'spoiler', 'nick', 'tts', 'giphy', 'thread']);
 
 const SUB = 1, GROUP = 2;
+
+/**
+ * What a file under commands/ is, from its exports: a command, a helper that a command imports (it describes no command),
+ * or a command that cannot run because it has no execute. Only the last one deserves a warning at startup.
+ * @returns {'command' | 'helper' | 'broken'}
+ */
+export function commandModuleKind(mod) {
+    const c = mod?.default;
+    if (c?.data && c.execute) return 'command';
+    return c?.data || mod?.data ? 'broken' : 'helper';
+}
 
 function moduleOverride(cmd) {
     const r = cmd?.registration;

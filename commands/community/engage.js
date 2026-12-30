@@ -3,6 +3,7 @@ import * as achievementHandlers from './engage-achievement-handler.js';
 import * as birthdayHandlers from './engage-birthday-handler.js';
 import * as eventsHandlers from './engage-events-handler.js';
 import * as reportHandlers from './engage-report-handler.js';
+import { SCAM_TYPES } from '../../core/scam-reports.js';
 import * as suggestHandlers from './engage-suggest-handler.js';
 import * as tagsHandlers from './engage-tags-handler.js';
 import * as tradeHandlers from './engage-trade-handler.js';
@@ -145,7 +146,7 @@ export default {
                             opt.setName('role').setDescription('Birthday role (optional, granted for 24 hours)').setRequired(false)
                         )
                         .addStringOption(opt =>
-                            opt.setName('message').setDescription('Custom birthday message template').setRequired(false)
+                            opt.setName('message').setDescription('Custom birthday message template').setMaxLength(2000).setRequired(false)
                         )
                 )
                 .addSubcommand(sub =>
@@ -167,22 +168,14 @@ export default {
                         )
                         .addStringOption(opt =>
                             opt.setName('type').setDescription('Type of scam').setRequired(true)
-                                .addChoices(
-                                    { name: 'Fake Seeds/Clones', value: 'fake_seeds' },
-                                    { name: 'Payment Scam (Never Shipped)', value: 'payment_scam' },
-                                    { name: 'Bad Seed Bank/Vendor', value: 'bad_vendor' },
-                                    { name: 'Trade Scam', value: 'trade_scam' },
-                                    { name: 'Identity Theft/Impersonation', value: 'impersonation' },
-                                    { name: 'Phishing/Malicious Links', value: 'phishing' },
-                                    { name: 'Other', value: 'other' }
-                                )
+                                .addChoices(...Object.entries(SCAM_TYPES).map(([value, name]) => ({ name, value })))
                         )
                 )
                 .addSubcommand(sub =>
                     sub.setName('vendor')
-                        .setDescription('Report a bad seed bank or vendor')
+                        .setDescription('Report a bad shop or seller')
                         .addStringOption(opt =>
-                            opt.setName('name').setDescription('Name of the vendor/seed bank').setRequired(true)
+                            opt.setName('name').setDescription('Name of the shop or seller').setRequired(true)
                         )
                         .addStringOption(opt =>
                             opt.setName('website').setDescription('Website URL if known').setRequired(false)
@@ -231,7 +224,7 @@ export default {
                     sub.setName('view')
                         .setDescription('View a specific suggestion')
                         .addIntegerOption(opt =>
-                            opt.setName('id').setDescription('Suggestion ID').setRequired(true)
+                            opt.setName('id').setDescription('Suggestion number').setRequired(true)
                         )
                 )
                 .addSubcommand(sub =>
@@ -241,6 +234,7 @@ export default {
                             opt.setName('status').setDescription('Filter by status').setRequired(false)
                                 .addChoices(
                                     { name: 'Pending', value: 'pending' },
+                                    { name: 'Open for votes', value: 'open' },
                                     { name: 'Under Review', value: 'under_review' },
                                     { name: 'Approved', value: 'approved' },
                                     { name: 'Rejected', value: 'rejected' },
@@ -257,7 +251,7 @@ export default {
                 .addSubcommand(sub =>
                     sub.setName('tag')
                         .setDescription('Tag or untag a suggestion (Staff)')
-                        .addIntegerOption(opt => opt.setName('id').setDescription('Suggestion ID').setRequired(true))
+                        .addIntegerOption(opt => opt.setName('id').setDescription('Suggestion number').setRequired(true))
                         .addStringOption(opt => opt.setName('tag').setDescription('Tag').setRequired(true).setAutocomplete(true))
                         .addBooleanOption(opt => opt.setName('remove').setDescription('Remove the tag instead').setRequired(false))
                 )
@@ -282,7 +276,7 @@ export default {
                     sub.setName('approve')
                         .setDescription('Approve a suggestion (Staff only)')
                         .addIntegerOption(opt =>
-                            opt.setName('id').setDescription('Suggestion ID').setRequired(true)
+                            opt.setName('id').setDescription('Suggestion number').setRequired(true)
                         )
                         .addStringOption(opt =>
                             opt.setName('response').setDescription('Staff response/comment').setRequired(false)
@@ -292,7 +286,7 @@ export default {
                     sub.setName('reject')
                         .setDescription('Reject a suggestion (Staff only)')
                         .addIntegerOption(opt =>
-                            opt.setName('id').setDescription('Suggestion ID').setRequired(true)
+                            opt.setName('id').setDescription('Suggestion number').setRequired(true)
                         )
                         .addStringOption(opt =>
                             opt.setName('reason').setDescription('Reason for rejection').setRequired(true)
@@ -302,17 +296,17 @@ export default {
                     sub.setName('implement')
                         .setDescription('Mark suggestion as implemented (Staff only)')
                         .addIntegerOption(opt =>
-                            opt.setName('id').setDescription('Suggestion ID').setRequired(true)
+                            opt.setName('id').setDescription('Suggestion number').setRequired(true)
                         )
                 )
                 .addSubcommand(sub =>
                     sub.setName('duplicate')
                         .setDescription('Mark suggestion as duplicate (Staff only)')
                         .addIntegerOption(opt =>
-                            opt.setName('id').setDescription('Suggestion ID').setRequired(true)
+                            opt.setName('id').setDescription('Suggestion number').setRequired(true)
                         )
                         .addIntegerOption(opt =>
-                            opt.setName('original_id').setDescription('Original suggestion ID').setRequired(true)
+                            opt.setName('original_id').setDescription('Number of the original suggestion').setRequired(true)
                         )
                 )
                 .addSubcommand(sub =>
@@ -577,7 +571,7 @@ export default {
                                     { name: 'Weekly', value: 'weekly' }
                                 )
                         )
-                        .addStringOption(opt => opt.setName('time').setDescription('Start time (HH:MM, 24h UTC) — leave blank for "Time TBD"').setRequired(false))
+                        .addStringOption(opt => opt.setName('time').setDescription("Start time (HH:MM, 24-hour, in the server's time zone). Leave out if not known yet").setRequired(false))
                         .addStringOption(opt => opt.setName('date').setDescription('Date for one-off events (MM-DD)').setRequired(false))
                         .addStringOption(opt =>
                             opt.setName('day').setDescription('Day of week for weekly events').setRequired(false)

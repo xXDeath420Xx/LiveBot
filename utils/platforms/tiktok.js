@@ -1,7 +1,10 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import logger from '../logger.js';
 import { TikTokLiveConnection } from 'tiktok-live-connector';
 import axios from 'axios';
 import { resolverGroups, resolverSecret } from '../music-resolver-config.js';
+import { ProcessPool } from '../processPool.js';
 import puppeteer from 'puppeteer-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 
@@ -12,7 +15,7 @@ puppeteer.use(StealthPlugin());
 const liveStatusCache = new Map();
 const CACHE_DURATION = 60 * 1000; // 1 minute
 const liveCheckWarnedAt = new Map(); // username -> ms; rate-limits the failed-lookup log per user
-// The connector needs the lowercase handle: "member40" finds no room, "member40" does.
+// The connector needs the lowercase handle: "Northrekkr" finds no room, "northrekkr" does.
 const liveUniqueId = (username) => String(username).trim().replace(/^@/, '').toLowerCase();
 
 // Cache for access tokens (official API)
@@ -142,7 +145,7 @@ async function getStreamDetails(username) {
         return {
             title: roomInfo.title || `${username} is live on TikTok!`,
             viewer_count: roomInfo.user_count || 0,
-            thumbnail: roomInfo.cover?.url_list?.[0] || null,
+            thumbnail_url: roomInfo.cover?.url_list?.[0] || null,   // the name every platform uses (core/stream-manager.js)
             started_at: roomInfo.create_time ? new Date(roomInfo.create_time * 1000).toISOString() : new Date().toISOString(),
             stream_url: `https://www.tiktok.com/@${username}/live`
         };
@@ -1111,77 +1114,33 @@ async function getUserVideosWithPuppeteer(username, limit = 10) {
     }
 }
 
+// One download at a time, and apart from the pool that looks up songs.
+const downloads = new ProcessPool({ maxConcurrent: 1, timeout: 120_000 });
+const VIDEO_URL_RE = /^https:\/\/www\.tiktok\.com\/@[\w.-]+\/video\/(\d+)$/;
+
 /**
- * Download TikTok video file using TikWM API
- * Returns the video buffer for uploading to Discord
+ * The file of a video, for uploading it to Discord: { buffer, size }, or null. The address comes out of the answers of other services
+ * (TikWM, EnsembleData, TikTok's own page), so only a video's address is taken, and it never goes through a shell.
  */
 async function downloadTikTokVideo(videoUrl) {
-    const { exec } = await import('child_process');
-    const { promisify } = await import('util');
-    const fs = await import('fs');
-    const pathModule = await import('path');
-    const execAsync = promisify(exec);
-
+    const id = String(videoUrl).match(VIDEO_URL_RE)?.[1];
+    if (!id) {
+        logger.warn(`[TikTok API] Not the address of a video: ${String(videoUrl).slice(0, 200)}`);
+        return null;
+    }
+    const file = path.join(process.env.YTDLP_CACHE_DIR || './temp_audio', `tiktok_${id}.mp4`);
     try {
-        logger.info(`[TikTok API] Downloading video from ${videoUrl}`);
-
-        // Create temp directory if it doesn't exist
-        const tempDir = process.env.YTDLP_CACHE_DIR || './temp_audio';
-        if (!fs.default.existsSync(tempDir)) {
-            fs.default.mkdirSync(tempDir, { recursive: true });
-        }
-
-        // Generate unique filename
-        const videoId = videoUrl.match(/video\/(\d+)/)?.[1] || Date.now();
-        const outputPath = pathModule.default.join(tempDir, `tiktok_${videoId}.mp4`);
-
-        // Use yt-dlp to download the video (no watermark)
-        const ytdlpCmd = `yt-dlp -f "best[ext=mp4]/best" --no-warnings -o "${outputPath}" "${videoUrl}"`;
-
-        logger.info(`[TikTok API] Running yt-dlp for video download...`);
-
-        await execAsync(ytdlpCmd, { timeout: 120000 }); // 2 minute timeout
-
-        // Check if file exists and read it
-        if (fs.default.existsSync(outputPath)) {
-            const stats = fs.default.statSync(outputPath);
-            const buffer = fs.default.readFileSync(outputPath);
-
-            // Clean up temp file
-            fs.default.unlinkSync(outputPath);
-
-            logger.info(`[TikTok API] Downloaded video via yt-dlp: ${(stats.size / 1024 / 1024).toFixed(2)}MB`);
-
-            return {
-                buffer: buffer,
-                size: stats.size
-            };
-        }
-
-        logger.error('[TikTok API] yt-dlp completed but file not found');
-        return null;
-
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const r = await downloads.execute(['-f', 'best[ext=mp4]/best', '--no-warnings', '--no-part', '-o', file, '--', videoUrl]);
+        if (r.code !== 0) throw new Error(r.stderr.trim().slice(0, 300) || `yt-dlp ended with ${r.code}`);
+        const buffer = await fs.readFile(file);
+        logger.info(`[TikTok API] Downloaded video ${id}: ${(buffer.length / 1024 / 1024).toFixed(2)}MB`);
+        return { buffer, size: buffer.length };
     } catch (error) {
-        logger.error(`[TikTok API] Failed to download video:`, {
-            error: error.message,
-            url: videoUrl
-        });
-
-        // Clean up any partial downloads
-        try {
-            const tempDir = process.env.YTDLP_CACHE_DIR || './temp_audio';
-            const videoId = videoUrl.match(/video\/(\d+)/)?.[1];
-            if (videoId) {
-                const outputPath = `${tempDir}/tiktok_${videoId}.mp4`;
-                if (fs.default.existsSync(outputPath)) {
-                    fs.default.unlinkSync(outputPath);
-                }
-            }
-        } catch (cleanupError) {
-            // Ignore cleanup errors
-        }
-
+        logger.error('[TikTok API] Failed to download video:', { error: error.message, url: videoUrl });
         return null;
+    } finally {
+        await fs.rm(file, { force: true });
     }
 }
 

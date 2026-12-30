@@ -16,6 +16,7 @@ import {
 import { classifyTemplate } from '../core/takeover-classifier.js';
 import { PAGES } from '../core/manage-nav.js';
 import { FEATURE_SPECS } from '../core/feature-config-spec.js';
+import { MOUNTS, slashPath } from '../core/command-mounts.js';
 import { isPollText, isVoteOnly, storedPanelIsPoll, rolePanels } from '../core/takeover-profile.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
@@ -48,7 +49,9 @@ test('every slash path a replacement names is a real command path', () => {
   const named = (src, word) => new RegExp(`setName\\(\\s*['"\`]${word.replace(/[-]/g, '\\-')}['"\`]`).test(src);
   for (const [key, f] of Object.entries(FEATURES)) {
     for (const m of f.replacement.matchAll(/(?:^|[\s(,])\/([a-z][a-z0-9-]*(?: [a-z0-9-]+){0,2})/g)) {
-      const words = m[1].split(' ').filter(w => /^[a-z0-9-]+$/.test(w));
+      // `/manage logs-setup` is where the / menu lists the command logs-setup.
+      const moved = Object.keys(MOUNTS).find(c => !MOUNTS[c].drop && `${m[1]} `.startsWith(`${slashPath(c)} `));
+      const words = (moved ? m[1].replace(slashPath(moved), moved) : m[1]).split(' ').filter(w => /^[a-z0-9-]+$/.test(w));
       // Words after the path are prose ("/music (24/7 with …)"); only the leading command words count.
       const [top, ...after] = words;
       const stop = after.findIndex(w => ['and', 'or', 'with', 'the'].includes(w));

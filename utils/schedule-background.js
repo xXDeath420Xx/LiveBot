@@ -228,6 +228,7 @@ export async function pickTemplate(cfg, pool) {
         if (bag.length > 1 && bag[0] === cfg.last_template_id) bag.push(bag.shift());
     }
     const chosenId = bag.shift();
+    if (cfg.forShow) return rows.find((r) => r.id === chosenId) || rows[0];   // only looked at: the bag stays as it is
     await pool.execute(
         'UPDATE twitch_schedule_sync_config SET template_bag = ?, last_template_id = ? WHERE guild_id = ?',
         [JSON.stringify(bag), chosenId, cfg.guild_id]).catch(() => {});
@@ -236,6 +237,8 @@ export async function pickTemplate(cfg, pool) {
 
 export async function resolveBackground(cfg, pool = null) {
     const mode = cfg?.background_mode || 'default';
+    // Making artwork costs something and is kept: a look at the schedule (cfg.forShow) does without what is not made yet.
+    const unmade = { buffer: null, mode: 'default', cacheUrl: null, unmade: true };
     try {
         /* Templates, when the guild has uploaded any, replace the single
            background entirely — the rotation is the point of having them. */
@@ -249,6 +252,7 @@ export async function resolveBackground(cfg, pool = null) {
                 if (tpl.mode === 'upload') {
                     return { buffer: await download(tpl.source_url), mode: 'upload', template: tpl };
                 }
+                if (cfg.forShow) return unmade;
                 const source = await download(tpl.source_url);
                 const { url, buffer } = await fromExample(source, tpl.prompt || cfg.background_prompt || '',
                     cfg.layout);
@@ -272,6 +276,7 @@ export async function resolveBackground(cfg, pool = null) {
                     logger.info(`[ScheduleBg] cached art expired, regenerating: ${e.message}`, { category: 'twitch' });
                 }
             }
+            if (cfg.forShow) return unmade;
             const source = await download(cfg.background_url);
             const { url, buffer } = await fromExample(source, cfg.background_prompt || '', cfg.layout);
             return { buffer, mode, cacheUrl: url };
@@ -285,6 +290,7 @@ export async function resolveBackground(cfg, pool = null) {
                     logger.info(`[ScheduleBg] cached art expired, regenerating: ${e.message}`, { category: 'twitch' });
                 }
             }
+            if (cfg.forShow) return unmade;
             const { url, buffer } = await generateBackground(cfg.background_prompt,
                 { layout: cfg.layout });
             return { buffer, mode, cacheUrl: url };

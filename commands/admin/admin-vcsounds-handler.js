@@ -3,6 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { volumePercent } from '../../core/vc-sound-manager.js';
+import { saveFromAttachment, ALLOWED_EXT } from '../../core/soundboard-manager.js';
+import { markClip } from '../../core/voice-clips.js';
 import { themeColor } from '../../core/guild-theme.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -243,44 +245,17 @@ export async function handleUnblacklist(interaction) {
 }
 
 export async function handleAddsound(interaction) {
-    const mgr = getManager(interaction);
-    if (!mgr) return;
-
     await interaction.deferReply();
 
-    const guildId = interaction.guild.id;
-    const name = interaction.options.getString('name').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+    // The same library, formats and size as /soundboard upload and the dashboard (core/soundboard-manager.js).
     const attachment = interaction.options.getAttachment('file');
-
-    const ext = path.extname(attachment.name).toLowerCase();
-    if (!['.mp3', '.wav', '.ogg', '.flac'].includes(ext)) {
-        return interaction.editReply('Invalid file type. Supported: .mp3, .wav, .ogg, .flac');
-    }
-
-    if (attachment.size > 5 * 1024 * 1024) {
-        return interaction.editReply('File too large. Maximum size is 5MB.');
-    }
-
-    const guildSoundsDir = path.join(SOUNDS_DIR, guildId);
-    if (!fs.existsSync(guildSoundsDir)) {
-        fs.mkdirSync(guildSoundsDir, { recursive: true });
-    }
-
-    const filePath = path.join(guildSoundsDir, `${name}${ext}`);
-    try {
-        const response = await fetch(attachment.url);
-        const buffer = Buffer.from(await response.arrayBuffer());
-        fs.writeFileSync(filePath, buffer);
-    } catch (error) {
-        return interaction.editReply('Failed to download the file. Please try again.');
-    }
-
-    await mgr.addSound(guildId, name, filePath, interaction.user.id);
+    const saved = await saveFromAttachment(interaction.guild.id, interaction.options.getString('name'), attachment, interaction.member);
+    if (!saved.ok) return interaction.editReply(saved.reason);
 
     return interaction.editReply({
         embeds: [new EmbedBuilder()
             .setTitle('Sound Added')
-            .setDescription(`Sound **${name}** has been added successfully.`)
+            .setDescription(`Sound **${saved.sound.name}** has been added successfully.`)
             .addFields(
                 { name: 'File', value: attachment.name, inline: true },
                 { name: 'Size', value: `${(attachment.size / 1024).toFixed(1)} KB`, inline: true }
@@ -304,7 +279,7 @@ export async function handleRemovesound(interaction) {
     }
 
     const guildSoundsDir = path.join(SOUNDS_DIR, guildId);
-    for (const ext of ['.mp3', '.wav', '.ogg', '.flac']) {
+    for (const ext of ALLOWED_EXT) {
         const filePath = path.join(guildSoundsDir, `${name}${ext}`);
         if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
     }
@@ -389,7 +364,7 @@ export async function handleTest(interaction) {
     await interaction.deferReply();
 
     try {
-        await player.play(voiceChannel, sound.file_path, {
+        const { track } = await player.play(voiceChannel, sound.file_path, {
             nodeOptions: {
                 metadata: {
                     channelId: interaction.channelId,
@@ -400,6 +375,7 @@ export async function handleTest(interaction) {
                 leaveOnEndCooldown: 5000
             }
         });
+        markClip(track);   // /soundboard stop ends it
 
         return interaction.editReply({
             embeds: [new EmbedBuilder()

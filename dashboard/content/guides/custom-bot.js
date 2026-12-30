@@ -14,10 +14,18 @@ export default {
         caption: 'The Custom bot panel once your bot is connected: its name and ID, Online, Active, who set it up and when.',
     },
     before: [
-        'You need **Manage Server**. It is on the dashboard under **Bot & server setup**, then **Bot appearance**, at the bottom of the page.',
+        'You need **Manage Server**. It is on the dashboard under **Settings**, then **Bot appearance**, at the bottom of the page.',
         'You also need a bot application of your own, made in the Discord Developer Portal at `discord.com/developers/applications`. The steps below cover it.',
     ],
     steps: [
+        {
+            title: 'Only want another name or picture? You can stop here',
+            text: [
+                'You do not need a bot of your own for that. On **Bot appearance**, **Nickname** and **Profile in this server** give the shared bot its own name, avatar, banner and bio in your server. Other servers are not affected.',
+                '**Embed theme** sets the colours of the bot\'s posts by meaning, such as success and warning, and a footer. About half of its posts follow them; platform colours such as Twitch purple stay as they are.',
+                '**Webhooks** lists the webhooks the bot made here. Go-live posts use one, so that they carry the streamer\'s name and picture. With **Allow the bot to create webhooks** off, they are posted as the bot.',
+            ],
+        },
         {
             title: 'Create the bot in the Developer Portal',
             text: [

@@ -14,6 +14,7 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
+import { cutText, embedsOf, messagesOf } from './long-text.js';
 
 /** Parse the stored dm_user_ids blob into an array of snowflakes. */
 export function parseRecipients(raw) {
@@ -47,19 +48,19 @@ export function describeDmError(error) {
 }
 
 /**
- * Build the DM embed for one submission.
+ * One submission with every answer in full, as embeds: long answers need more than one (core/long-text.js messagesOf() for posting them).
  * Says which server and which form up front — a recipient may own several, and a DM carries no
- * channel context of its own to infer it from.
+ * channel context of its own to infer it from. `note`: { name, value } for whoever reads it, under the answers.
  */
-export function buildResponseEmbed({ guild, formName, answers, submitter, guildId }) {
+export function buildResponseEmbeds({ guild, formName, answers, submitter, guildId, note = null }) {
     const embed = new EmbedBuilder()
         .setColor(themeColor(guildId, 'primary'))
-        .setTitle(`New response: ${formName}`.slice(0, 256))
+        .setTitle(cutText(`New response: ${formName}`, 256))
         .setTimestamp();
 
     if (guild?.name) {
         embed.setAuthor({
-            name: guild.name.slice(0, 256),
+            name: cutText(guild.name, 256),
             iconURL: guild.iconURL?.({ size: 64 }) || undefined
         });
     }
@@ -73,22 +74,18 @@ export function buildResponseEmbed({ guild, formName, answers, submitter, guildI
         embed.setFooter({ text: `User ID: ${submitter.id}` });
     }
 
-    for (const [question, answer] of Object.entries(answers || {})) {
-        embed.addFields({
-            name: String(question).slice(0, 256),
-            value: (answer && String(answer).slice(0, 1024)) || '*No answer*'
-        });
-    }
-    return embed;
+    const rows = Object.entries(answers || {}).map(([name, answer]) => ({ name, value: String(answer || '').trim() || '*No answer*' }));
+    return embedsOf(embed, note ? [...rows, note] : rows, () => new EmbedBuilder().setColor(themeColor(guildId, 'primary')));
 }
 
 /**
- * DM every recipient, recording each outcome.
+ * DM every recipient, recording each outcome. `after(user)`: something to send once theirs has arrived.
  * @returns {Promise<{sent: string[], failed: {userId: string, reason: string}[]}>}
  */
-export async function deliverToRecipients(client, { recipients, embed, components = [], formId, guildId, submissionId = null }) {
+export async function deliverToRecipients(client, { recipients, embeds, components = [], after = null, formId, guildId, submissionId = null }) {
     const sent = [];
     const failed = [];
+    const messages = messagesOf(embeds);
 
     for (const userId of recipients) {
         let status = 'sent';
@@ -97,8 +94,9 @@ export async function deliverToRecipients(client, { recipients, embed, component
             const user = await client.users.fetch(userId);
             // `components` carries the reply controls. They are attached to the notification
             // itself so answering somebody never requires going and finding them first.
-            await user.send({ embeds: [embed], components });
+            for (const [n, part] of messages.entries()) await user.send({ embeds: part, components: n === messages.length - 1 ? components : [] });
             sent.push(userId);
+            if (after) await after(user).catch(error => logger.warn('[Form DM] The files did not follow', { formId, userId, error: error.message }));
         } catch (error) {
             status = 'failed';
             reason = describeDmError(error);

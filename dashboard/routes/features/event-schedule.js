@@ -2,8 +2,41 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { DEFAULT_CATEGORIES } from '../../../migrations/117_event_schedules.js';
+import { eventColumns, eventForm, saveEvent, zoneOf } from '../../../core/event-schedule-helpers.js';
+import { getGuildTimezone } from '../../../utils/guild-timezone.js';
 
 const router = express.Router({ mergeParams: true });
+
+/** Post the timetable again with what was just saved. Not awaited: the page need not wait for the picture. */
+const refresh = (guildId) => import('../../../jobs/event-schedule-checker.js').then((m) => m.refreshEventSchedule(guildId))
+  .catch((e) => logger.warn(`[Dashboard] event schedule refresh failed: ${e.message}`, { guildId }));
+
+/**
+ * What staff typed in for an event: { error } or the fields core/event-schedule-helpers.js eventColumns() takes.
+ * Lengths are the database's; an event lasts at most a week, the span of the picture.
+ */
+export function readEventInput(body = {}) {
+  const title = String(body.title ?? '').trim().slice(0, 120);
+  if (!title) return { error: 'Give the event a title.' };
+  let time = null;
+  if (String(body.time ?? '').trim()) {
+    const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(body.time).trim());
+    if (!m) return { error: 'Give the time as HH:MM on a 24-hour clock, or leave it empty.' };
+    time = { hh: Number(m[1]), mm: Number(m[2]) };
+  }
+  const minutes = time ? Number(body.minutes) : 60;
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) return { error: 'The length must be between 1 minute and 7 days (10080 minutes).' };
+  const out = { title, emoji: String(body.emoji ?? '').trim().slice(0, 64) || null, category: Number(body.category_id) || null, weekly: !!body.weekly, dow: null, date: null, time, minutes };
+  if (out.weekly) {
+    if (!/^[0-6]$/.test(String(body.dow))) return { error: 'Choose a day of the week.' };
+    out.dow = Number(body.dow);
+  } else {
+    const [year, month, day] = (/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(body.date ?? '')) || []).slice(1).map(Number);
+    if (!year || new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10) !== body.date) return { error: 'Choose a date.' };
+    out.date = { year, month, day };
+  }
+  return out;
+}
 
 /**
  * Best-effort resolution of Discord display names for a set of user IDs in a
@@ -68,10 +101,13 @@ router.get('/event-schedule', async (req, res) => {
 
     // Resolve owner display names best-effort; fall back to raw user_id.
     const names = await resolveUsernames(guildId, events.map(e => e.user_id));
-    const decorated = events.map(e => ({ ...e, username: names.get(e.user_id) || null }));
+    // `form`: day, time and length on the server's clock, as the page shows and edits them.
+    const timezone = zoneOf(await getGuildTimezone(guildId));
+    const decorated = events.map(e => ({ ...e, username: names.get(e.user_id) || null, form: eventForm(e, timezone) }));
 
     res.json({
       config: config || null,
+      timezone,
       categories,
       events: decorated
     });
@@ -95,6 +131,10 @@ router.post('/event-schedule/config', async (req, res) => {
       return res.status(400).json({ error: 'That channel is not a text channel in this server.' });
     }
     const channel_id = rawChannel || null;
+    // On with no channel posts nothing (it used to save and say Saved).
+    if (is_enabled && !channel_id) {
+      return res.status(400).json({ error: 'Choose a channel for the calendar before switching it on.' });
+    }
     // Older clients did not send the message; keep the saved one rather than wiping it.
     let custom_message;
     if (Object.prototype.hasOwnProperty.call(req.body, 'custom_message')) {
@@ -138,6 +178,7 @@ router.post('/event-schedule/config', async (req, res) => {
       }
     }
 
+    refresh(guildId);
     res.json({ success: true });
   } catch (error) {
     logger.error('[Dashboard] Error saving event-schedule config', { error: error.message });
@@ -182,10 +223,45 @@ router.delete('/event-schedule/category/:id', async (req, res) => {
       [guildId, id]
     );
 
+    refresh(guildId);
     res.json({ success: true });
   } catch (error) {
     logger.error('[Dashboard] Error deleting event-schedule category', { error: error.message });
     res.status(500).json({ error: 'Failed to delete category' });
+  }
+});
+
+// Change a member's event. Events from Twitch are changed there: the member's next sync would put the old values back.
+router.put('/event-schedule/event/:id', async (req, res) => {
+  try {
+    const { guildId } = req.params;
+    const id = Number(req.params.id) || 0;
+    const input = readEventInput(req.body);
+    if (input.error) return res.status(400).json({ error: input.error });
+    const [[event]] = await pool.execute('SELECT id, source FROM event_schedule_events WHERE id = ? AND guild_id = ?', [id, guildId]);
+    if (!event) return res.status(404).json({ error: 'That event is no longer there.' });
+    if (event.source === 'twitch') return res.status(400).json({ error: 'This event comes from the member\'s Twitch schedule. It is changed on Twitch.' });
+    const [[category]] = await pool.execute('SELECT id FROM event_schedule_categories WHERE id = ? AND guild_id = ?', [input.category || 0, guildId]);
+    const tz = zoneOf(await getGuildTimezone(guildId));
+    await saveEvent(pool, { id, guildId, title: input.title, emoji: input.emoji, category_id: category?.id ?? null, ...eventColumns(input, tz) });
+    refresh(guildId);
+    res.json({ success: true });
+  } catch (error) {
+    logger.error('[Dashboard] Error changing an event', { error: error.message });
+    res.status(500).json({ error: 'Could not save the event' });
+  }
+});
+
+// Remove a member's event
+router.delete('/event-schedule/event/:id', async (req, res) => {
+  try {
+    const { guildId, id } = req.params;
+    const [r] = await pool.execute('DELETE FROM event_schedule_events WHERE guild_id = ? AND id = ?', [guildId, Number(id) || 0]);
+    if (r.affectedRows) refresh(guildId);
+    res.json({ success: true });
+  } catch (error) {
+    logger.error('[Dashboard] Error removing an event', { error: error.message });
+    res.status(500).json({ error: 'Could not remove the event' });
   }
 });
 

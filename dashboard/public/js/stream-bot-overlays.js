@@ -48,9 +48,19 @@
             });
         });
     }
-    document.querySelectorAll('[data-delete-overlay]').forEach(function (b) {
+    document.querySelectorAll('[data-copy-overlay]').forEach(function (b) {
         b.addEventListener('click', function () {
-            if (!window.confirm('Delete ' + b.getAttribute('data-name') + '? Its address stops working at once.')) return;
+            b.disabled = true;
+            call('POST', '/stream/bot/api/overlays/' + encodeURIComponent(b.getAttribute('data-copy-overlay')) + '/copy').then(function (r) {
+                if (r.ok) { window.location.href = '/stream/bot/overlays/' + encodeURIComponent(r.data.id); return; }
+                b.disabled = false;
+                notice(errorOf(r, 'Could not copy it.'));
+            });
+        });
+    });
+    document.querySelectorAll('[data-delete-overlay]').forEach(function (b) {
+        b.addEventListener('click', async function () {
+            if (!await CFDialog.ask('Delete ' + b.getAttribute('data-name') + '?', 'Delete the overlay', 'Its address stops working at once.')) return;
             call('DELETE', '/stream/bot/api/overlays/' + encodeURIComponent(b.getAttribute('data-delete-overlay'))).then(function (r) {
                 if (r.ok) window.location.reload(); else notice(errorOf(r, 'Could not delete it.'));
             });
@@ -86,8 +96,8 @@
         });
     }
     document.querySelectorAll('[data-delete-media]').forEach(function (b) {
-        b.addEventListener('click', function () {
-            if (!window.confirm('Delete ' + b.getAttribute('data-name') + '? Alerts that use it will show no image.')) return;
+        b.addEventListener('click', async function () {
+            if (!await CFDialog.ask('Delete ' + b.getAttribute('data-name') + '?', 'Delete the file', 'Alerts that use it will show no image.')) return;
             call('DELETE', '/stream/bot/api/overlays/media/' + encodeURIComponent(b.getAttribute('data-delete-media'))).then(function (r) {
                 if (r.ok) window.location.reload(); else say('sbo-media-status', errorOf(r, 'Could not delete it.'), 'bad');
             });
@@ -144,8 +154,8 @@
         (navigator.clipboard ? navigator.clipboard.writeText(urlIn.value) : Promise.reject()).then(function () { notice('Address copied.'); }).catch(function () { document.execCommand('copy'); notice('Address copied.'); });
     });
     var rotBtn = document.getElementById('sbo-rotate');
-    if (rotBtn) rotBtn.addEventListener('click', function () {
-        if (!window.confirm('Make a new address? The current one stops working at once, so OBS needs the new one.')) return;
+    if (rotBtn) rotBtn.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Make a new address?', 'Make a new address', { text: 'The current one stops working at once, so OBS needs the new one.', keep: 'Keep this one', danger: true })) return;
         call('POST', api + '/key').then(function (r) {
             if (!r.ok) { notice(errorOf(r, 'Could not make a new address.')); return; }
             urlIn.value = r.data.url;
@@ -191,8 +201,8 @@
         }).then(function () { codePrevBtn.disabled = false; }, function () { codePrevBtn.disabled = false; });
     });
     var exampleBtn = document.getElementById('sbo-code-example');
-    if (exampleBtn) exampleBtn.addEventListener('click', function () {
-        if (!window.confirm('Replace the HTML, CSS and JavaScript with the example? Your own code here is lost unless you copy it first.')) return;
+    if (exampleBtn) exampleBtn.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Replace your code with the example?', 'Use the example', { text: 'Your own HTML, CSS and JavaScript here are lost unless you copy them first.', keep: 'Keep mine', danger: true })) return;
         var ex = {};
         try { ex = JSON.parse(document.getElementById('sbo-code-example-data').textContent) || {}; } catch (e) { ex = {}; }
         ['html', 'css', 'js'].forEach(function (k) { var n = document.getElementById('sbo-code-' + k); if (n && typeof ex[k] === 'string') n.value = ex[k]; });
@@ -226,8 +236,8 @@
 
     // tip jar
     var jr = document.getElementById('sbo-jar-reset');
-    if (jr) jr.addEventListener('click', function () {
-        if (!window.confirm('Empty the tip jar? It starts again at 0.')) return;
+    if (jr) jr.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Empty the tip jar?', 'Empty the jar', { text: 'It starts again at 0.', keep: 'Leave it' })) return;
         say('sbo-jar-status', 'Emptying…');
         call('POST', api + '/tipjar', { mode: 'reset' }).then(function (r) { say('sbo-jar-status', r.ok ? 'Empty.' : errorOf(r, 'Could not empty it.'), r.ok ? 'ok' : 'bad'); });
     });
@@ -238,13 +248,52 @@
         call('POST', api + '/goal', { mode: mode, value: value }).then(function (r) {
             if (!r.ok) { say('sbo-goal-status', errorOf(r, 'Could not change it.'), 'bad'); return; }
             document.getElementById('sbo-goal-value').value = r.data.current;
+            document.getElementById('sbo-goal-youtube').textContent = r.data.youtube ? ' On YouTube: ' + r.data.youtube + '.' : '';
             say('sbo-goal-status', 'Now ' + r.data.current + ' of ' + r.data.target + '.', 'ok');
         });
     }
     var gs = document.getElementById('sbo-goal-set');
     if (gs) gs.addEventListener('click', function () { goal('set', document.getElementById('sbo-goal-value').value); });
     var gr = document.getElementById('sbo-goal-reset');
-    if (gr) gr.addEventListener('click', function () { if (window.confirm('Start the goal again at 0?')) goal('set', 0); });
+    if (gr) gr.addEventListener('click', async function () { if (await CFDialog.ask('Start the goal again at 0?', 'Start again', { keep: 'Keep the number', danger: true })) goal('set', 0); });
+    // a goal that shows a real number: what each platform said and when (GET …/goal), instead of the field to set it by hand
+    var kindSel = document.getElementById('sbo-metric');
+    var parts = document.getElementById('sbo-goal-parts');
+    var kindOf = function (name) { return kindSel.querySelector('option[value="' + kindSel.value + '"]').getAttribute('data-' + name); };
+    function goalRow(name, value, note, warn) {
+        var el = function (parent, tag, cls, text) { var n = document.createElement(tag); n.className = cls; if (text) n.textContent = text; parent.appendChild(n); return n; };
+        var row = el(parts, 'div', 'cf-row');
+        var side = el(row, 'div', 'cf-row-text');
+        el(side, 'span', 'cf-row-label', name);
+        if (note) el(side, 'div', warn ? 'cf-status-line is-warn' : 'cf-row-desc', note);
+        el(el(row, 'div', 'cf-row-control'), 'strong', '', value);
+    }
+    var num = function (n) { return n == null ? 'Not known' : Number(n).toLocaleString('en-US'); };
+    function readGoal(fresh) {
+        say('sbo-goal-status', 'Reading…');
+        call('GET', api + '/goal' + (fresh ? '?fresh=1' : '')).then(function (r) {
+            if (!r.ok) { say('sbo-goal-status', errorOf(r, 'Could not read it.'), 'bad'); return; }
+            say('sbo-goal-status', '');
+            parts.textContent = '';
+            goalRow('On the overlay', r.data.current == null ? 'Nothing' : num(r.data.current) + ' of ' + num(r.data.target), r.data.current == null ? 'The goal shows as soon as its number is known.' : '', false);
+            r.data.parts.forEach(function (p) {
+                var at = p.at ? 'Read ' + new Date(p.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.' : '';
+                goalRow(p.name, num(p.value), [p.why, at && p.why ? 'Last r' + at.slice(1) : at].filter(Boolean).join(' '), !!p.why);
+            });
+        });
+    }
+    /** After the page opened and after a save: the part of the page that fits what the goal counts. */
+    function showGoal() {
+        if (!parts) return;
+        var reads = !!kindOf('reads');
+        document.getElementById('sbo-goal-note').textContent = kindOf('note');
+        parts.hidden = document.getElementById('sbo-goal-again').hidden = !reads;
+        document.getElementById('sbo-goal-count').hidden = reads;
+        if (reads) readGoal(false);
+    }
+    if (kindSel) kindSel.addEventListener('change', function () { document.getElementById('sbo-target-row').hidden = kindOf('reads') === 'goal'; });
+    if (parts) document.getElementById('sbo-goal-again').addEventListener('click', function () { readGoal(true); });
+    showGoal();
 
     // variations
     var seq = 0;
@@ -370,6 +419,7 @@
         call('PUT', api, { name: document.getElementById('sbo-name').value, config: collect() }).then(function (r) {
             if (!r.ok) { say('sbo-save-status', errorOf(r, 'Could not save.'), 'bad'); return; }
             say('sbo-save-status', 'Saved. Open overlays show it now.', 'ok');
+            showGoal();
             document.querySelectorAll('[data-alert]').forEach(function (body) {
                 var key = body.getAttribute('data-alert');
                 var on = body.querySelector('[data-cfg="alerts.' + key + '.enabled"]');
@@ -381,8 +431,8 @@
     });
 
     var del = document.getElementById('sbo-delete');
-    if (del) del.addEventListener('click', function () {
-        if (!window.confirm('Delete ' + del.getAttribute('data-name') + '? Its address stops working at once.')) return;
+    if (del) del.addEventListener('click', async function () {
+        if (!await CFDialog.ask('Delete ' + del.getAttribute('data-name') + '?', 'Delete the overlay', 'Its address stops working at once.')) return;
         call('DELETE', api).then(function (r) { if (r.ok) window.location.href = '/stream/bot/overlays'; else notice(errorOf(r, 'Could not delete it.')); });
     });
 })();

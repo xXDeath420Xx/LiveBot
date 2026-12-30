@@ -3,11 +3,15 @@ const NodeMediaServer = require('node-media-server');
 const { config } = require('./config');
 const { validateStreamKey, isSealedKey } = require('./keys');
 const { createSession, endSession } = require('./sessions');
-const { resolveWithFailures } = require('./resolver-client');
+const { resolveWithFailures, reportProblem } = require('./resolver-client');
+const { createProblemReports } = require('./problems');
 const { createTargetTracker, redactError, uniqueNames } = require('./targets');
 const { checkDestinationUrl } = require('./dest-guard');
+const { checkRunning } = require('./running');
 
-// db: { query }, registry: StatusRegistry, makeMultistreamer: (onState) => Multistreamer
+const CHECK_MS = 15_000;   // how soon a change on the page reaches a stream that is running
+
+// db: { query }, registry: StatusRegistry, makeMultistreamer: (onState, refresh) => Multistreamer
 // node-media-server 2.x calls server.listen(port, cb) without a host, i.e. on every interface. Wrap the listen of the
 // server it creates so it binds to the configured host (null = all interfaces, the NMS default).
 function bindListen(server, host) {
@@ -46,7 +50,7 @@ function createRelay({ db, registry, makeMultistreamer }) {
     auth: { play: true, secret: config.playSecret }
   });
 
-  // streamId -> { sessionId }
+  // streamId -> { sessionId, keyId, streamKey, ... }
   const sessions = new Map();
   // streamId -> Multistreamer instance
   const streamers = new Map();
@@ -120,7 +124,12 @@ function createRelay({ db, registry, makeMultistreamer }) {
 
     // Per-destination results (stream_session_targets), shown on the dashboard's /stream page.
     const targets = createTargetTracker(db, sessionId);
-    for (const f of failed) await targets.add(f, 'failed', f.error || 'Could not get a stream key for this destination');
+    const problems = createProblemReports({ send: (msg) => reportProblem({ streamKey, ...msg }) });
+    for (const f of failed) {
+      const why = f.error || 'Could not get a stream key for this destination';
+      await targets.add(f, 'failed', why);
+      problems.failed(f.name || f.platform || 'Destination', f.platform, redactError(why));
+    }
     for (const d of destinations) await targets.add(d, 'connecting');
 
     if (destinations.length === 0) {
@@ -128,16 +137,24 @@ function createRelay({ db, registry, makeMultistreamer }) {
       if (sessionId) { try { await endSession(db, sessionId, 'error', 'No destination could start'); } catch {} }
       return;
     }
-    sessions.set(id, { sessionId, keyId, targets });
+    sessions.set(id, { sessionId, keyId, streamKey, targets, problems });
 
     registry.startStream(id, { keyId, startedAt: Date.now() });
     const inputUrl = `rtmp://127.0.0.1:${config.rtmpPort}${StreamPath}`;
 
+    // The destination as it is now, for a slow retry: a key corrected on the page, or null when it was removed or
+    // switched off. Throws when the dashboard does not answer (the retry then uses what it has).
+    const refresh = async (dest) => {
+      const now = (await resolveWithFailures(streamKey)).destinations.find((d) => d.id === dest.id);
+      return now && (await checkDestinationUrl(now.rtmp_url)).ok ? { ...now, name: dest.name } : null;
+    };
+    const platformOf = new Map(destinations.map((d) => [d.name, d.platform]));
     const ms = makeMultistreamer((name, patch) => {
       const clean = patch.lastError ? { ...patch, lastError: redactError(patch.lastError) } : patch;
       registry.setDestination(id, name, clean);
       targets.update(name, clean);
-    });
+      problems.state(name, clean, platformOf.get(name));
+    }, refresh);
     streamers.set(id, ms);
     ms.start(id, inputUrl, destinations);
     console.log(`[relay] fan-out started: ${destinations.length} destinations (key ${keyId})`);
@@ -147,13 +164,20 @@ function createRelay({ db, registry, makeMultistreamer }) {
     const ms = streamers.get(id); if (ms) ms.stop(id); streamers.delete(id);
     registry.endStream(id);
     const meta = sessions.get(id);
+    if (meta && meta.problems) meta.problems.stop();
     if (meta && meta.targets) await meta.targets.endAll();
     if (meta && meta.sessionId) { try { await endSession(db, meta.sessionId, 'ended'); } catch {} }
     sessions.delete(id);
     console.log(`[relay] stream ${id} ended`);
   });
 
-  return { nms, run: () => nms.run() };
+  let checking = false;
+  const check = async () => {
+    if (checking) return;
+    checking = true;
+    try { await checkRunning({ db, sessions, streamers, end: (id) => nms.getSession(id)?.reject() }); } finally { checking = false; }
+  };
+  return { nms, run: () => { nms.run(); setInterval(check, CHECK_MS).unref(); } };
 }
 
 module.exports = { createRelay, bindListen, patchNmsHosts };

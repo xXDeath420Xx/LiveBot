@@ -77,7 +77,7 @@ export default {
                 )
         )
 
-        // ─── servers group (3 subcmds) ───
+        // ─── servers group (4 subcmds) ───
         .addSubcommandGroup(group =>
             group
                 .setName('servers')
@@ -87,7 +87,7 @@ export default {
                         .addStringOption(opt => opt.setName('ip').setDescription('Server IP address').setRequired(true))
                 )
                 .addSubcommand(sub =>
-                    sub.setName('add').setDescription('Add a server to track')
+                    sub.setName('add').setDescription('Add a game server to the list (Manage Server)')
                         .addStringOption(opt => opt.setName('name').setDescription('Server name').setRequired(true))
                         .addStringOption(opt =>
                             opt.setName('type').setDescription('Server type').setRequired(true)
@@ -99,7 +99,11 @@ export default {
                                 ))
                         .addStringOption(opt => opt.setName('ip').setDescription('Server IP:Port').setRequired(true))
                 )
-                .addSubcommand(sub => sub.setName('list').setDescription('List tracked servers'))
+                .addSubcommand(sub =>
+                    sub.setName('remove').setDescription('Take a game server off the list (Manage Server)')
+                        .addStringOption(opt => opt.setName('name').setDescription('Its name in the list').setRequired(true))
+                )
+                .addSubcommand(sub => sub.setName('list').setDescription('Show the listed game servers; Minecraft ones with their status'))
         )
 
         // ─── hangman group (4 subcmds) ───
@@ -171,9 +175,9 @@ export default {
         .addSubcommandGroup(group =>
             group
                 .setName('musicquiz')
-                .setDescription('Music trivia quiz game')
+                .setDescription('Guess the song: played in your voice channel, or from written hints')
                 .addSubcommand(sub =>
-                    sub.setName('start').setDescription('Start a music quiz session')
+                    sub.setName('start').setDescription('Start a quiz; be in a voice channel to hear the songs')
                         .addIntegerOption(opt => opt.setName('rounds').setDescription('Number of rounds (default: set on the dashboard, else 5)').setRequired(false).setMinValue(1).setMaxValue(10))
                 )
                 .addSubcommand(sub => sub.setName('leaderboard').setDescription('View music quiz leaderboard'))
@@ -346,6 +350,7 @@ export default {
                 switch (subcommand) {
                     case 'minecraft': return serversHandler.handleMinecraft(interaction);
                     case 'add': return serversHandler.handleAdd(interaction);
+                    case 'remove': return serversHandler.handleRemove(interaction);
                     case 'list': return serversHandler.handleListServers(interaction);
                 }
                 break;

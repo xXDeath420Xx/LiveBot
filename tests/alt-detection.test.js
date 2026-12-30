@@ -133,7 +133,7 @@ test('the ban-list backfill adds banned accounts and drops bans lifted while nob
     const del = db.sql.find((s) => s.sql.startsWith("DELETE FROM alt_watchlist WHERE guild_id = ? AND source = 'ban' AND user_id IN (?)"));
     assert.deepEqual(del.params, [g, ['700000000000000099']]);
     assert.ok(db.sql.some((s) => s.sql === 'UPDATE join_gate_config SET alt_backfilled_at = NOW() WHERE guild_id = ?'));
-    assert.equal(alt.backfillStatus(g).done, 3);
+    assert.equal((await alt.backfillStatus(g)).done, 3);
 });
 
 // ── the join gate ────────────────────────────────────────────────────────────

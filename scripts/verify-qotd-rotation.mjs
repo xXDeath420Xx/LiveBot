@@ -37,7 +37,7 @@ try {
     for (let d = 0; d < DAYS; d++) {
         perDay.set(d, new Map());
         for (const channel of channels) {
-            const { question, tier } = await selectLibraryQuestion(channel, { dayOffset: d });
+            const { question, tier } = await selectLibraryQuestion(channel, { at: new Date(Date.now() + d * 86_400_000) });
             tiers[tier] = (tiers[tier] || 0) + 1;
             if (!question) { console.log(`day ${d} ${channel.guild_id}: NO QUESTION (${tier})`); continue; }
 

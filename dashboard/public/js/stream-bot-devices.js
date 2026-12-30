@@ -41,7 +41,7 @@
     function reloadSoon() { setTimeout(function () { window.location.reload(); }, 700); }
 
     // ── tests and checks ──
-    document.addEventListener('click', function (e) {
+    document.addEventListener('click', async function (e) {
         var t = e.target.closest('[data-light-test]');
         if (t) {
             busy(t, true);
@@ -83,7 +83,7 @@
         }
         var rm = e.target.closest('[data-cloud-remove]');
         if (rm) {
-            if (!window.confirm('Remove your ' + rm.getAttribute('data-name') + ' key? Automations using those lights stop changing them.')) return;
+            if (!await CFDialog.ask('Remove your ' + rm.getAttribute('data-name') + ' key?', 'Remove the key', 'Automations using those lights stop changing them.')) return;
             busy(rm, true);
             call('DELETE', '/stream/bot/api/lights/cloud/' + rm.getAttribute('data-cloud-remove')).then(function (r) {
                 busy(rm, false);
@@ -202,7 +202,7 @@
     }
     var newBtn = document.querySelector('[data-preset-new]');
     if (newBtn) newBtn.addEventListener('click', function () { openForm(null); });
-    document.addEventListener('click', function (e) {
+    document.addEventListener('click', async function (e) {
         var a = e.target.closest('[data-preset-addrow]');
         if (a) { addRow(); return; }
         if (e.target.closest('[data-preset-cancel]')) { form.hidden = true; return; }
@@ -219,7 +219,7 @@
         }
         var del = e.target.closest('[data-preset-delete]');
         if (del) {
-            if (!window.confirm('Delete the preset ' + del.getAttribute('data-name') + '? Automations that apply it will fail until you pick another.')) return;
+            if (!await CFDialog.ask('Delete the preset ' + del.getAttribute('data-name') + '?', 'Delete the preset', 'Automations that apply it will fail until you pick another.')) return;
             call('DELETE', '/stream/bot/api/lights/presets/' + del.getAttribute('data-preset-delete')).then(function (r) {
                 if (r.ok) reloadSoon(); else say(statusNode, errorText(r, 'Could not delete it.'), 'bad');
             });

@@ -1,0 +1,31 @@
+<%#
+  What an editor sees on a page of the channel they work on that was not shared with them (core/stream-bot/activity/editors.js), so
+  they never land on their own channel's page by mistake. Locals: text, areas [{ label, href }] they were given.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Not shared · Studio Web · CertiFried', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page is-narrow">
+    <div class="cf-page-head"><div>
+        <h1 class="cf-page-title">This page is not shared with you</h1>
+        <p class="cf-page-sub"><%= text %></p>
+    </div></div>
+    <section class="cf-section" aria-label="Where to go">
+        <div class="cf-rows">
+            <% if (areas.length) { %><div class="cf-list">
+                <% areas.forEach(function (a) { %><div class="cf-list-item"><div class="cf-list-main"><p class="cf-list-title"><%= a.label %></p></div><div class="cf-list-actions"><a class="btn btn-secondary btn-sm" href="<%= a.href %>">Open</a></div></div><% }) %>
+            </div><% } %>
+            <div class="cf-section-foot"><a class="btn btn-primary btn-sm" href="/studio/web/editors">Open Editors to switch back</a></div>
+        </div>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

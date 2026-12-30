@@ -4,6 +4,41 @@ import { displayNameFor } from '../utils/display-name.js';
 import { EmbedBuilder } from 'discord.js';
 import { themeColor } from './guild-theme.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
+import { drawWinners, earlierWinners } from './giveaway-draw.js';
+
+// What a giveaway posts, from its start to its end. The Giveaways page shows the same (core/post-previews/giveaways.js).
+
+/** The giveaway itself. `host`: the member who starts it. */
+export function giveawayPost(guildId, { prize, winnerCount, endsAt, host, description }) {
+  const embed = new EmbedBuilder()
+    .setColor(themeColor(guildId, 'primary'))
+    .setTitle('🎉 GIVEAWAY 🎉')
+    .setDescription(`Prize: **${prize}**\nWinners: **${winnerCount}**\nReact with 🎉 to enter!`)
+    .addFields({ name: 'Ends', value: `<t:${Math.floor(endsAt.getTime() / 1000)}:R>` })
+    .setFooter({ text: `Hosted by ${displayNameFor(host)}`, iconURL: host.user.displayAvatarURL() })
+    .setTimestamp();
+  const details = typeof description === 'string' ? description.trim().slice(0, 1000) : '';
+  if (details) embed.spliceFields(0, 0, { name: 'Details', value: details });
+  return { embeds: [embed] };
+}
+
+/** What the winners are told under it. */
+export const winnersText = (prize, winners, isReroll = false) => (isReroll
+  ? `A new winner has been drawn! Congratulations ${winners}!`
+  : `Congratulations ${winners}! You won the **${prize}**!`);
+
+/** What is said when there is nobody to win. */
+export const noWinnerText = (prize, entries) => (entries
+  ? `The giveaway for **${prize}** has ended. Nobody who entered is still in the server, so there is no winner.`
+  : `The giveaway for **${prize}** ended with no entries.`);
+
+/** What the giveaway itself is changed into. */
+export function endedPost(embed, winners) {
+  return {
+    embeds: [EmbedBuilder.from(embed).setColor('#95A5A6').setDescription(`Giveaway has ended.\n\n**Winner(s):** ${winners}`).setFields([])],   // the old fields go
+    components: [],
+  };
+}
 
 class GiveawayManager {
   constructor(client) {
@@ -15,6 +50,8 @@ class GiveawayManager {
   }
 
   async checkGiveaways() {
+    if (this.checking) return;   // a draw with very many entries takes longer than the 15 s between two checks
+    this.checking = true;
     try {
       // Cleanup stale giveaways that no bot could end (e.g., bot left guild)
       await pool.execute(
@@ -42,6 +79,8 @@ class GiveawayManager {
       logger.error('[GiveawayManager] Error checking for giveaways to end.', {
         error: error.stack
       });
+    } finally {
+      this.checking = false;
     }
   }
 
@@ -75,7 +114,10 @@ class GiveawayManager {
   }
 
   /**
+   * End a giveaway and draw its winners, or draw new ones for one that has ended.
    * @param {Object|null} [actor=null] who ended/rerolled it (User/GuildMember/id) — null = the scheduler ('Automatic')
+   * @returns {Promise<{ winners: string[], problem?: 'noEntries'|'nobodyLeft'|'unavailable'|'drawnAlready' }>} the winners' ids; a reroll
+   *          that finds nobody changes nothing and posts nothing (core/giveaway-draw.js DRAW_PROBLEMS has the words)
    */
   async endGiveaway(giveaway, isReroll, actor = null) {
     const guildId = giveaway.guild_id;
@@ -86,7 +128,7 @@ class GiveawayManager {
       if (!guild) {
         logger.debug(`[GiveawayManager] Guild ${guildId} not in cache for bot — skipping giveaway ${giveaway.id}`);
         this.deferRetry(giveaway.id);
-        return; // Don't mark inactive — another bot may handle this guild
+        return { winners: [], problem: 'unavailable' }; // Don't mark inactive — another bot may handle this guild
       }
 
       let channelError = null;
@@ -96,89 +138,68 @@ class GiveawayManager {
         // Unknown Channel from the server's own bot: it was deleted, and the giveaway can never be drawn.
         if (channelError?.code === 10003 && this.ownedGuildIds().includes(guildId)) {
           await this.closeUnendable(giveaway, 'Its channel was deleted, so no winner could be drawn.');
-          return;
+          return { winners: [], problem: 'unavailable' };
         }
         logger.debug(`[GiveawayManager] Channel not found for giveaway ${giveaway.id} in guild ${guildId} — skipping`);
         this.deferRetry(giveaway.id);
-        return; // a temporary failure: retried later
+        return { winners: [], problem: 'unavailable' }; // a temporary failure: retried later
       }
 
       let messageError = null;
       const message = await channel.messages.fetch(giveaway.message_id).catch((e) => { messageError = e; return null; });
 
       if (!message) {
-        // Unknown Message: the giveaway post was deleted (2026-11-20, giveaway 20 in Growth Guild was retried
+        // Unknown Message: the giveaway post was deleted (2026-11-20, giveaway 20 in one server was retried
         // every 15 s by every bot for days). Close it and show why on the dashboard; nothing is posted.
         if (messageError?.code === 10008 && this.ownedGuildIds().includes(guildId)) {
           await this.closeUnendable(giveaway, 'Its message was deleted, so no winner could be drawn.');
-          return;
+          return { winners: [], problem: 'unavailable' };
         }
         logger.debug(`[GiveawayManager] Message not found for giveaway ${giveaway.id} in guild ${guildId} — skipping`);
         this.deferRetry(giveaway.id);
-        return; // a temporary failure: retried later
+        return { winners: [], problem: 'unavailable' }; // a temporary failure: retried later
       }
 
-      const reaction = message.reactions.cache.get('🎉');
+      const earlier = isReroll ? earlierWinners(giveaway) : [];
+      const { winners: winnersArray, entries } = await drawWinners(guild, message.reactions.cache.get('🎉'), giveaway.winner_count, earlier);
 
-      if (!reaction) {
-        await channel.send(`The giveaway for **${giveaway.prize}** ended with no entries.`);
-        await pool.execute('UPDATE giveaways SET is_active = 0 WHERE id = ?', [giveaway.id]);
-        logger.info(`[GiveawayManager] Giveaway ${giveaway.id} ended with no reactions.`, {
+      const problem = winnersArray.length ? undefined : entries ? 'nobodyLeft' : 'noEntries';
+      if (isReroll && problem) return { winners: [], problem };
+
+      // Written down before anybody is told, and by one only of those who draw in the same moment (the check, "End now", another reroll).
+      const winnerIds = winnersArray.map(u => u.id);
+      if (!await this.saveDraw(giveaway, winnerIds, isReroll && { earlier, actor })) return { winners: [], problem: 'drawnAlready' };
+      const tell = (post) => channel.send(post).catch(async (err) => {
+        // Nobody knows yet: as if nothing had been drawn, so that it can be tried again.
+        await this.takeBack(giveaway, isReroll).catch((e) => logger.error(`[GiveawayManager] The draw of giveaway ${giveaway.id} was saved but could not be posted: ${e.message}`, { guildId }));
+        if (!isReroll) this.deferRetry(giveaway.id);
+        throw err;
+      });
+
+      if (problem) {
+        await tell(noWinnerText(giveaway.prize, entries));
+        logger.info(`[GiveawayManager] Giveaway ${giveaway.id} ended without a winner (${entries} entries).`, {
           guildId
         });
         void logFeatureEvent(() => (guild), 'giveaway.noEntries', () => ({
           title: '🎉 Giveaway Ended (No Entries)',
-          fields: [['Prize', giveaway.prize], ['Channel', `<#${channel.id}>`], [isReroll ? 'Rerolled By' : 'Ended By', userLabel(actor)]],
+          fields: [['Prize', giveaway.prize], ['Channel', `<#${channel.id}>`], ['Ended By', userLabel(actor)]],
           url: message.url,
           avoidChannelIds: [channel.id],
         }));
-        return;
+        return { winners: [], problem };
       }
 
-      const users = await reaction.users.fetch();
-      const entrants = users.filter(user => !user.bot);
-
-      if (entrants.size === 0) {
-        await channel.send(`The giveaway for **${giveaway.prize}** ended with no entries.`);
-        await pool.execute('UPDATE giveaways SET is_active = 0 WHERE id = ?', [giveaway.id]);
-        logger.info(`[GiveawayManager] Giveaway ${giveaway.id} ended with no valid entries.`, {
-          guildId
-        });
-        void logFeatureEvent(() => (guild), 'giveaway.noEntries', () => ({
-          title: '🎉 Giveaway Ended (No Entries)',
-          fields: [['Prize', giveaway.prize], ['Channel', `<#${channel.id}>`], [isReroll ? 'Rerolled By' : 'Ended By', userLabel(actor)]],
-          url: message.url,
-          avoidChannelIds: [channel.id],
-        }));
-        return;
-      }
-
-      const winners = entrants.random(giveaway.winner_count);
-      const winnersArray = Array.isArray(winners) ? winners : [winners];
       const winnerMentions = winnersArray.map(u => u.toString()).join(', ');
 
-      const resultMessage = isReroll
-        ? `A new winner has been drawn! Congratulations ${winnerMentions}!`
-        : `Congratulations ${winnerMentions}! You won the **${giveaway.prize}**!`;
-
-      await channel.send({
-        content: resultMessage,
+      await tell({
+        content: winnersText(giveaway.prize, winnerMentions, isReroll),
         reply: { messageReference: message }
       });
 
       // Update the original giveaway embed
-      const endedEmbed = EmbedBuilder.from(message.embeds[0])
-        .setColor('#95A5A6')
-        .setDescription(`Giveaway has ended.\n\n**Winner(s):** ${winnerMentions}`)
-        .setFields([]); // Clear old fields
-
-      await message.edit({ embeds: [endedEmbed], components: [] });
-
-      // Update the database
-      await pool.execute(
-        'UPDATE giveaways SET is_active = 0, winners = ? WHERE id = ?',
-        [JSON.stringify(winnersArray.map(u => u.id)), giveaway.id]
-      );
+      await message.edit(endedPost(message.embeds[0], winnerMentions))
+        .catch((err) => logger.warn(`[GiveawayManager] The post of giveaway ${giveaway.id} still shows it as running: ${err.message}`, { guildId }));
 
       logger.info(`[GiveawayManager] ${isReroll ? 'Rerolled' : 'Ended'} giveaway ${giveaway.id}. Winners: ${winnersArray.map(u => u.tag).join(', ')}`, {
         guildId
@@ -188,18 +209,48 @@ class GiveawayManager {
         title: isReroll ? '🔄 Giveaway Rerolled' : '🏆 Giveaway Ended',
         fields: [
           ['Prize', giveaway.prize], [winnersArray.length === 1 ? 'Winner' : 'Winners', winnerMentions],
-          ['Entries', entrants.size], ['Channel', `<#${channel.id}>`], [isReroll ? 'Rerolled By' : 'Ended By', userLabel(actor)],
+          ['Entries', entries], ['Channel', `<#${channel.id}>`], [isReroll ? 'Rerolled By' : 'Ended By', userLabel(actor)],
         ],
         url: message.url,
         avoidChannelIds: [channel.id],
       }));
+      return { winners: winnerIds };
 
     } catch (error) {
       logger.error(`[GiveawayManager] Error ending giveaway ${giveaway.id}.`, {
         guildId,
         error: error.stack
       });
+      return { winners: [], problem: 'unavailable' };
     }
+  }
+
+  /**
+   * Save who has won; for a reroll also everybody who had won before them, and who asked for it. Only while the giveaway is as it was read:
+   * false when somebody else has ended it or drawn again since.
+   */
+  async saveDraw(giveaway, winnerIds, reroll) {
+    const winners = winnerIds.length ? JSON.stringify(winnerIds) : null;
+    if (!reroll) {
+      const [ended] = await pool.execute('UPDATE giveaways SET is_active = 0, winners = ? WHERE id = ? AND is_active = 1', [winners, giveaway.id]);
+      return ended.affectedRows > 0;
+    }
+    const by = typeof reroll.actor === 'string' ? reroll.actor : reroll.actor?.id ?? null;
+    const save = (column, values) => pool.execute(
+      `UPDATE giveaways SET is_active = 0, winners = ?${column}, rerolled_count = rerolled_count + 1, last_rerolled_at = NOW(), last_rerolled_by = ? WHERE id = ? AND rerolled_count = ?`,
+      [winners, ...values, by, giveaway.id, giveaway.rerolled_count || 0]);
+    const [drawn] = await save(', earlier_winners = ?', [JSON.stringify(reroll.earlier)]).catch((err) => {
+      if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;   // before migration 611
+      return save('', []);
+    });
+    return drawn.affectedRows > 0;
+  }
+
+  /** Undo saveDraw(). */
+  takeBack(giveaway, isReroll) {
+    return isReroll
+      ? pool.execute('UPDATE giveaways SET winners = ?, earlier_winners = ?, rerolled_count = ? WHERE id = ?', [giveaway.winners ?? null, giveaway.earlier_winners ?? null, giveaway.rerolled_count || 0, giveaway.id])
+      : pool.execute('UPDATE giveaways SET is_active = 1, winners = NULL WHERE id = ?', [giveaway.id]);
   }
 
   /**
@@ -217,17 +268,7 @@ class GiveawayManager {
       const endsAt = new Date(Date.now() + duration * 1000);
       const host = await guild.members.fetch(hostId);
 
-      const embed = new EmbedBuilder()
-        .setColor(themeColor(guildId, 'primary'))
-        .setTitle('🎉 GIVEAWAY 🎉')
-        .setDescription(`Prize: **${prize}**\nWinners: **${winnerCount}**\nReact with 🎉 to enter!`)
-        .addFields({ name: 'Ends', value: `<t:${Math.floor(endsAt.getTime() / 1000)}:R>` })
-        .setFooter({ text: `Hosted by ${displayNameFor(host)}`, iconURL: host.user.displayAvatarURL() })
-        .setTimestamp();
-      const details = typeof options?.description === 'string' ? options.description.trim().slice(0, 1000) : '';
-      if (details) embed.spliceFields(0, 0, { name: 'Details', value: details });
-
-      const message = await channel.send({ embeds: [embed] });
+      const message = await channel.send(giveawayPost(guildId, { prize, winnerCount, endsAt, host, description: options?.description }));
       await message.react('🎉');
 
       const [result] = await pool.execute(

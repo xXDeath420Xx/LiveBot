@@ -41,9 +41,9 @@ test.before(async () => {
     const ins = (k, row) => pool.query(`INSERT INTO \`${tables[k]}\` SET ?`, [row]);
     await ins('sessions', { id: 1, broadcaster_id: BID, started_at: new Date('2026-11-05T22:56:59Z'), ended_at: new Date('2026-11-06T01:45:00Z'), duration_minutes: 168, peak_viewers: 2, avg_viewers: 1.07, title_at_start: 'OOT' });
     await ins('follows', { id: 1, broadcaster_id: BID, user_id: '888914772', user_login: 'reuben712', user_name: 'Reuben712', change_type: 'add', observed_at: new Date('2026-11-17T01:03:44Z'), followed_at: new Date('2026-11-17T00:56:49Z') });
-    await ins('bits', { id: 1, broadcaster_id: BID, user_id: '400713709', user_login: 'member38', bits: 30, usage_type: 'power_up', power_up_type: 'gigantify_an_emote', message_text: 'x', occurred_at: new Date('2026-11-06T01:34:55Z') });
-    await ins('raids', { id: 1, broadcaster_id: BID, direction: 'in', other_user_id: '412729734', other_user_login: 'member26', viewers: 21, occurred_at: new Date('2026-11-05T23:11:30Z') });
-    await ins('redemptions', { id: 1, broadcaster_id: BID, reward_id: 'r1', reward_title: 'Lizard', reward_cost: 500, redeemer_user_login: 'member69', redeemer_user_id: '555', redeemer_user_name: 'Ginger', status: 'unfulfilled', redeemed_at: new Date('2026-11-06T01:43:57Z'), redemption_id: 'red-1', reward_kind: 'custom' });
+    await ins('bits', { id: 1, broadcaster_id: BID, user_id: '400713709', user_login: 'owlmother_x', bits: 30, usage_type: 'power_up', power_up_type: 'gigantify_an_emote', message_text: 'x', occurred_at: new Date('2026-11-06T01:34:55Z') });
+    await ins('raids', { id: 1, broadcaster_id: BID, direction: 'in', other_user_id: '412729734', other_user_login: 'fernhollow', viewers: 21, occurred_at: new Date('2026-11-05T23:11:30Z') });
+    await ins('redemptions', { id: 1, broadcaster_id: BID, reward_id: 'r1', reward_title: 'Lizard', reward_cost: 500, redeemer_user_login: 'therealpinemarten', redeemer_user_id: '555', redeemer_user_name: 'Ginger', status: 'unfulfilled', redeemed_at: new Date('2026-11-06T01:43:57Z'), redemption_id: 'red-1', reward_kind: 'custom' });
     await ins('snapshots', { broadcaster_id: BID, recorded_at: new Date('2026-11-06T01:38:00Z'), follow_count: 0, sub_count: 1, gift_sub_count: 0, bit_count: 0, raid_in_count: 0 });
     await ins('snapshots', { broadcaster_id: BID, recorded_at: new Date('2026-11-06T01:35:00Z'), follow_count: 0, sub_count: 0, gift_sub_count: 0, bit_count: 30, raid_in_count: 0 });
     // after the link: the live path has these, so they are not copied
@@ -86,7 +86,7 @@ test('Newest by time, not by id: the event list, the live state and the labels',
     const ostore = createOverlayStore({ db: pool, prefix: T.prefix });
     assert.equal(await ostore.latestEvent(profile.id, ['sub', 'resub', 'gift_sub', 'membership']), null, 'the nameless backfilled sub is not "Anonymous"');
     assert.equal((await ostore.latestEvent(profile.id, ['follow'])).name, 'Reuben712');
-    assert.equal((await ostore.latestEvent(profile.id, ['raid'])).name, 'member26');
+    assert.equal((await ostore.latestEvent(profile.id, ['raid'])).name, 'fernhollow');
     const early = await ostore.earliestByPlatform(profile.id, ['stream.online', 'stream.offline', 'raid']);
     assert.equal(+early.twitch, +new Date('2026-11-05T22:56:59Z'));
     const since = await ostore.eventsSince(profile.id, new Date('2026-11-01T00:00:00Z'), ['sub', 'follow', 'bits.used', 'raid', 'redemption']);

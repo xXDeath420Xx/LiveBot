@@ -13,7 +13,7 @@ export default {
         caption: 'A member mentions a time and the bot replies with it in each zone on the server\'s zone board.',
     },
     before: [
-        '**Weather** and **Utilities** are on the dashboard under **Scheduling & automation** and need **Manage Server**. `/timezone server` and the zone board need **Manage Server** too. Members set their own weather location and time zone.',
+        '**Weather** and **Utilities** are on the dashboard under **Automation** and need **Manage Server**. `/timezone server` and the zone board need **Manage Server** too. Members set their own weather location and time zone.',
     ],
     steps: [
         {

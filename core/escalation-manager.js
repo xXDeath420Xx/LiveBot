@@ -5,33 +5,62 @@ import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { themeColor } from './guild-theme.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold } from './protection-exempt.js';
-import { sendModerationDm } from './moderation-manager.js';
-import { insertInfraction, caseTitle } from './infraction-cases.js';
+import { describeMinutes, getModerationSettings, sendModerationDm } from './moderation-manager.js';
+import { insertInfraction, caseTitle, adaptiveSpamReason, MESSAGE_SPAM_REASON } from './infraction-cases.js';
 
 /**
  * The infractions an escalation rule counts: warnings, timeouts, kicks and bans (H-658). Not reversals
  * (Unmute, Unban), not the ClearInfractions marker, and not the raid / self-bot / spam detector rows,
- * which record a detection rather than a moderation action.
+ * which record a detection rather than a moderation action. A server can have its spam rows counted too.
  */
 export const ESCALATION_COUNTED_TYPES = Object.freeze(['Warn', 'Mute', 'Kick', 'Ban']);
 
+/** What spam protection records: the longer and longer timeouts of a Message spam rule, the spam limits, adaptive spam. */
+export const SPAM_CASE_TYPES = Object.freeze(['AntiSpam', 'AdaptiveSpam']);
+/** One burst of spam often makes several cases: two filters notice it, or one of them twice. This close together they are one. */
+export const SAME_BURST_MS = 10 * 60_000;
+
 /** The reason every escalation-made infraction carries; those rows are the punishment, not an offence. */
 const ESCALATION_REASON_PREFIX = 'Automatic action:';
+const byRule = (r) => String(r.reason || '').startsWith(ESCALATION_REASON_PREFIX);
+const at = (r) => new Date(r.created_at).getTime();
 
 /**
- * How many infractions count towards a rule: the counted types created at or after `sinceMs`, after the
+ * The infractions that count towards a rule: the counted types created at or after `sinceMs`, after the
  * member's last ClearInfractions row (/admin mod clearinfractions wipes the history, then writes that row),
  * leaving out the rows escalation itself recorded.
  * @param {Array<{ id:number, type:string, reason?:string|null, created_at:Date|string }>} rows  the member's rows
  * @param {number} sinceMs  start of the rule's window
+ * @param {{ spam?: boolean }} [options]  spam: the server also counts what spam protection records (Moderation page, "Spam
+ *        protection counts too"): one for each burst, and none where adaptive spam only alerted staff
  */
-export function countTowardEscalation(rows, sinceMs) {
+export function countedInfractions(rows, sinceMs, { spam = false } = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const lastClear = list.reduce((max, r) => (r.type === 'ClearInfractions' && Number(r.id) > max ? Number(r.id) : max), 0);
-  return list.filter((r) => ESCALATION_COUNTED_TYPES.includes(r.type)
-    && Number(r.id) > lastClear
-    && new Date(r.created_at).getTime() >= sinceMs
-    && !String(r.reason || '').startsWith(ESCALATION_REASON_PREFIX)).length;
+  const inWindow = list.filter((r) => Number(r.id) > lastClear && at(r) >= sinceMs && !byRule(r));
+  const counted = inWindow.filter((r) => ESCALATION_COUNTED_TYPES.includes(r.type));
+  if (!spam) return counted;
+
+  // A Message spam rule set to warn, time out, kick or ban is among these already; the other filters may have seen the same burst.
+  const bursts = counted.filter((r) => r.reason === MESSAGE_SPAM_REASON).map(at);
+  const cases = inWindow.filter((r) => SPAM_CASE_TYPES.includes(r.type) && r.reason !== adaptiveSpamReason('alert'));
+  for (const r of cases.sort((a, b) => at(a) - at(b) || a.id - b.id)) {
+    if (bursts.some((t) => Math.abs(at(r) - t) < SAME_BURST_MS)) continue;
+    bursts.push(at(r));
+    counted.push(r);
+  }
+  return counted;
+}
+export const countTowardEscalation = (rows, sinceMs, options) => countedInfractions(rows, sinceMs, options).length;
+
+/**
+ * Is there something to do for the spam case `id`: it counts, and no rule has acted on its burst yet. The cases of one burst can
+ * arrive at the same moment, so the one that counts need not be the one asked about.
+ */
+export function newSpamToActOn(id, counted, history) {
+  const it = history.find((r) => Number(r.id) === Number(id));
+  const burst = it ? counted.filter((r) => SPAM_CASE_TYPES.includes(r.type) && Math.abs(at(r) - at(it)) < SAME_BURST_MS) : [];
+  return burst.length > 0 && !history.some((r) => byRule(r) && at(r) >= Math.min(...burst.map(at)));
 }
 
 /**
@@ -61,13 +90,28 @@ export const DEFAULT_ESCALATION_MUTE_MINUTES = 60;
 /** Discord refuses timeouts longer than 28 days. */
 const MAX_TIMEOUT_MINUTES = 28 * 24 * 60;
 
+/** A rule in words, as on the Moderation page: "After 3 infractions within 24 hours: timeout for 1 hour". */
+export function describeRule(rule) {
+  const type = ACTION_INFRACTION_TYPE[String(rule.action || '').toLowerCase()];
+  const counted = (n, one) => `${n} ${one}${Number(n) === 1 ? '' : 's'}`;
+  const what = type === 'Mute' ? `timeout for ${describeMinutes(rule.action_duration_minutes) || describeMinutes(DEFAULT_ESCALATION_MUTE_MINUTES)}`
+    : type?.toLowerCase() || String(rule.action);
+  return `After ${counted(rule.infraction_count, 'infraction')} within ${counted(rule.time_period_hours, 'hour')}: ${what}`;
+}
+
 /**
  * Check if a user has met escalation criteria and apply automatic actions
  * @param {Guild} guild - The guild where the escalation check is happening
  * @param {User} user - The user to check for escalations
+ * @param {{ spamCase?: number|null, kicked?: boolean }} [options]  spamCase: the id of a case spam protection has just recorded. A
+ *        rule acts on it only where the server counts such cases, and once for each burst.
+ *        kicked: the filter has just removed them, so of the rules only a ban is left to do.
  */
-export async function checkEscalations(guild, user) {
+export async function checkEscalations(guild, user, { spamCase = null, kicked = false } = {}) {
   try {
+    const { escalationCountsSpam: spam } = await getModerationSettings(guild.id);
+    if (spamCase && !spam) return;
+
     // Get all escalation rules for this guild, ordered by highest count first
     const [rules] = await pool.execute(
       'SELECT * FROM escalation_rules WHERE guild_id = ? ORDER BY infraction_count DESC',
@@ -82,8 +126,8 @@ export async function checkEscalations(guild, user) {
     }
 
     // Fetch the member
-    const member = await guild.members.fetch(user.id).catch(() => null);
-    if (!member) {
+    const member = kicked ? null : await guild.members.fetch(user.id).catch(() => null);
+    if (!member && !kicked) {
       logger.debug('[EscalationManager] Member not found in guild', {
         userId: user.id,
         guildId: guild.id
@@ -91,7 +135,7 @@ export async function checkEscalations(guild, user) {
       return;
     }
 
-    if (!member.moderatable) {
+    if (member && !member.moderatable) {
       logger.debug('[EscalationManager] Member not moderatable (higher role or owner)', {
         userId: user.id,
         guildId: guild.id
@@ -99,7 +143,7 @@ export async function checkEscalations(guild, user) {
       return;
     }
 
-    // The member's record in this server, read once and counted per rule (countTowardEscalation).
+    // The member's record in this server, read once and counted per rule (countedInfractions).
     const [history] = await pool.execute(
       'SELECT id, type, reason, created_at FROM infractions WHERE guild_id = ? AND user_id = ?',
       [guild.id, user.id]
@@ -108,9 +152,11 @@ export async function checkEscalations(guild, user) {
     // Check each rule (highest count first)
     for (const rule of rules) {
       const sinceMs = Date.now() - rule.time_period_hours * 60 * 60 * 1000;
-      const infractionCount = countTowardEscalation(history, sinceMs);
+      const counted = countedInfractions(history, sinceMs, { spam });
+      const infractionCount = counted.length;
 
-      if (infractionCount >= rule.infraction_count) {
+      if (infractionCount >= rule.infraction_count && (!spamCase || newSpamToActOn(spamCase, counted, history))) {
+        if (!member && String(rule.action).toLowerCase() !== 'ban') return;
         // Escalation triggered - apply action and stop checking
         logger.info('[EscalationManager] Escalation triggered', {
           guildId: guild.id,
@@ -138,7 +184,7 @@ export async function checkEscalations(guild, user) {
 /**
  * Apply an automatic escalation action
  * @param {Guild} guild - The guild
- * @param {GuildMember} member - The member to moderate
+ * @param {GuildMember|null} member - The member to moderate; null when a spam filter has just kicked them (then the rule is a ban)
  * @param {User} user - The user
  * @param {Object} rule - The escalation rule
  */
@@ -222,7 +268,7 @@ async function applyAction(guild, member, user, rule) {
         await member.timeout(durationMinutes * 60 * 1000, reason);
         logger.info('[EscalationManager] User muted (escalation)', {
           userId: user.id,
-          duration: durationMinutes
+          durationMinutes
         });
         break;
 
@@ -232,7 +278,7 @@ async function applyAction(guild, member, user, rule) {
         break;
 
       case 'Ban':
-        await member.ban({ reason });
+        await (member ? member.ban({ reason }) : guild.members.ban(user.id, { reason }));
         logger.info('[EscalationManager] User banned (escalation)', { userId: user.id });
         break;
 
@@ -256,7 +302,7 @@ async function applyAction(guild, member, user, rule) {
       fields: [
         ['Member', userLabel(user)],
         ['Action', rule.action.toUpperCase()],
-        ['Duration', durationMinutes ? `${durationMinutes} minutes` : null],
+        ['Duration', describeMinutes(durationMinutes) || null],
         ['Rule', `${rule.infraction_count} infractions in ${rule.time_period_hours} hours`],
         ['Case', String(caseNumber)],
         ['Moderator', userLabel(botUser)],
@@ -277,7 +323,7 @@ async function applyAction(guild, member, user, rule) {
     }
 
     const logEmbed = new EmbedBuilder()
-      .setColor(themeColor(member.guild?.id, 'danger'))
+      .setColor(themeColor(guild.id, 'danger'))
       .setAuthor({ name: 'Automated Moderation · Escalation rule triggered' })
       .setTitle(caseTitle(caseNumber, infractionType, user.tag || user.username))
       .addFields(

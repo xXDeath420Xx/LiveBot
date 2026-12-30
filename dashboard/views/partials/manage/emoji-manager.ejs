@@ -64,7 +64,7 @@
 .em-preview-area img { max-width: 128px; max-height: 128px; border-radius: var(--cf-radius); border: 1px solid var(--cf-border); }
 .em-preview-area.sticker-preview img { max-width: 160px; max-height: 160px; }
 
-.em-toast { position: fixed; right: var(--cf-5); bottom: var(--cf-5); z-index: 10003; max-width: min(28rem, calc(100vw - 2 * var(--cf-4)));
+.em-toast { position: fixed; right: var(--cf-5); bottom: calc(var(--cfs-bar-h, 0px) + var(--cf-5)); z-index: 10003; max-width: min(28rem, calc(100vw - 2 * var(--cf-4)));
     padding: var(--cf-3) var(--cf-4); border: 1px solid var(--cf-border-strong); border-left: 3px solid var(--cf-text-3);
     border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); font-size: var(--cf-text-sm);
     animation: emSlideIn 0.2s var(--cf-ease); }
@@ -85,11 +85,13 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-icons"></i>
-                <span>Emoji and stickers</span>
+                <h1><%= locals.pageTitle || 'Emoji and stickers' %></h1>
             </div>
             <div class="page-section-subtitle">Tools to draw, split and animate new emoji are below the lists.</div>
         </div>
     </div>
+
+    <p class="cf-notice is-warn" id="em-permission-hint" role="note" hidden></p>
 
     <dl class="cf-kpis" id="emStatsGrid" aria-label="Slots used">
         <div class="cf-kpi">
@@ -418,6 +420,9 @@
             const data = await resp.json();
             if (!data.success) throw new Error(data.error);
 
+            var missing = document.getElementById('em-permission-hint');
+            missing.textContent = data.missing || '';
+            missing.hidden = !data.missing;
             renderStats(data.limits);
             renderEmojis('emStaticGrid', data.emojis.static);
             fillAnimSources(data.emojis.static);

@@ -71,7 +71,7 @@ router.get('/manage/:guildId/achievements', async (req, res) => {
 
     // Get all achievements
     const [achievements] = await pool.execute(
-      'SELECT * FROM achievements ORDER BY category, achievement_key'
+      'SELECT * FROM achievements WHERE is_hidden = 0 ORDER BY category, achievement_key'
     );
 
     // Get top users by achievement count

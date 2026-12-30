@@ -55,12 +55,14 @@ export async function getTournament(guildId, id) {
     return rows[0] || null;
 }
 
+/** `players`: how many signed up. */
 export async function listTournaments(guildId, { includeFinished = false, limit = 25 } = {}) {
     const [rows] = await pool.execute(
-        `SELECT ${T_COLS} FROM tournaments WHERE guild_id = ?
+        `SELECT ${T_COLS}, (SELECT COUNT(*) FROM tournament_participants p WHERE p.tournament_id = tournaments.id) AS players
+           FROM tournaments WHERE guild_id = ?
             ${includeFinished ? '' : "AND status IN ('registration', 'active')"}
           ORDER BY FIELD(status, 'active', 'registration', 'completed', 'cancelled'), id DESC
-          LIMIT ${Math.max(1, Math.min(25, Number(limit) || 25))}`,
+          LIMIT ${Math.max(1, Math.min(100, Number(limit) || 25))}`,
         [guildId]);
     return rows;
 }
@@ -305,12 +307,24 @@ export async function isStaff(member, t = null) {
 
 // ── Registration ────────────────────────────────────────────────────────────────────────────
 
+const YEAR_MS = 366 * 86_400_000;
+
+/** Why sign-ups cannot close at that moment (milliseconds), or null. */
+function badStart(startsAt) {
+    if (!(startsAt > Date.now())) return 'The start has to be in the future.';
+    return startsAt > Date.now() + YEAR_MS ? 'The start can be a year from now at most.' : null;
+}
+
+/** When it starts by itself: at `startsAt` in milliseconds (the page), or after `signupMinutes` (the command); null for both: when staff start it. */
 export async function createTournament({
-    guild, organizerId, name, game = null, format = 'single', maxParticipants = 16, signupMinutes = 60,
+    guild, organizerId, name, game = null, format = 'single', maxParticipants = 16, signupMinutes = 60, startsAt = null,
     seeding = 'random', prizeCoins = 0, prizePool = null, rules = null, channel,
 }) {
+    if (!String(name ?? '').trim()) return { ok: false, error: 'Give the tournament a name.' };
     if (!B.FORMATS.includes(format)) return { ok: false, error: 'Unknown format.' };
     if (!SEEDING_LABELS[seeding]) return { ok: false, error: 'Unknown seeding.' };
+    const no = startsAt === null ? null : badStart(startsAt);
+    if (no) return { ok: false, error: no };
     if (!channel?.isTextBased?.()) return { ok: false, error: 'Pick a text channel for the tournament post.' };
     const me = guild.members.me;
     const perms = channel.permissionsFor(me);
@@ -318,7 +332,7 @@ export async function createTournament({
         return { ok: false, error: `I need **View Channel**, **Send Messages** and **Embed Links** in ${channel}.` };
     }
     const max = Math.max(2, Math.min(B.MAX_ENTRANTS[format], Math.floor(Number(maxParticipants) || 16)));
-    const minutes = Math.max(0, Math.min(10_080, Math.floor(Number(signupMinutes) || 0)));
+    const minutes = startsAt === null ? Math.max(0, Math.min(10_080, Math.floor(Number(signupMinutes) || 0))) : 0;
     const prize = Math.max(0, Math.min(MAX_PRIZE, Math.floor(Number(prizeCoins) || 0)));
 
     const [[cnt]] = await pool.execute(
@@ -328,10 +342,10 @@ export async function createTournament({
     const [res] = await pool.execute(
         `INSERT INTO tournaments (guild_id, name, game, organizer_id, bracket_type, max_participants, status, prize_pool, rules,
                 start_time, channel_id, seeding, prize_coins, prize_paid)
-         VALUES (?, ?, ?, ?, ?, ?, 'registration', ?, ?, ${minutes ? 'NOW() + INTERVAL ? MINUTE' : 'NULL'}, ?, ?, ?, 0)`,
-        [guild.id, String(name).slice(0, 255), game ? String(game).slice(0, 100) : null, organizerId, format, max,
+         VALUES (?, ?, ?, ?, ?, ?, 'registration', ?, ?, ${minutes ? 'NOW() + INTERVAL ? MINUTE' : startsAt === null ? 'NULL' : 'FROM_UNIXTIME(?)'}, ?, ?, ?, 0)`,
+        [guild.id, String(name).trim().slice(0, 255), game ? String(game).slice(0, 100) : null, organizerId, format, max,
             prizePool ? String(prizePool).slice(0, 500) : null, rules ? String(rules).slice(0, 1500) : null,
-            ...(minutes ? [minutes] : []), channel.id, seeding, prize]);
+            ...(minutes ? [minutes] : startsAt === null ? [] : [Math.floor(startsAt / 1000)]), channel.id, seeding, prize]);
     const t = await getTournament(guild.id, res.insertId);
 
     const s = await getSettings('tournaments', guild.id);
@@ -345,8 +359,65 @@ export async function createTournament({
         await pool.execute('UPDATE tournaments SET message_id = ? WHERE id = ?', [msg.id, t.id]);
         t.message_id = msg.id;
     }
-    logger.info('[Tournament] Created', { guildId: guild.id, tournamentId: t.id, format, max, minutes, prize });
+    logger.info('[Tournament] Created', { guildId: guild.id, tournamentId: t.id, format, max, startsAt: t.start_ms, prize });
     return { ok: true, tournament: t, message: msg };
+}
+
+/**
+ * Change a tournament that is open or running. The words on its post and the prize can change until it is over; how many may join, the
+ * seeding and the start only while people sign up. The format and the channel stay. A prize that was paid cannot change any more.
+ * @returns {Promise<{ok:true, tournament:object}|{ok:false, error:string}>}
+ */
+export async function updateTournament(guild, id, {
+    name, game = null, maxParticipants, startsAt, seeding, prizeCoins = 0, prizePool = null, rules = null,
+}, by) {
+    const t = await getTournament(guild.id, id);
+    if (!t || !['registration', 'active'].includes(t.status)) return { ok: false, error: 'That tournament is over, so it cannot be changed.' };
+    if (!String(name ?? '').trim()) return { ok: false, error: 'Give the tournament a name.' };
+    const set = {
+        name: String(name).trim().slice(0, 255), game: game ? String(game).slice(0, 100) : null,
+        prize_coins: Math.max(0, Math.min(MAX_PRIZE, Math.floor(Number(prizeCoins) || 0))),
+        prize_pool: prizePool ? String(prizePool).slice(0, 500) : null, rules: rules ? String(rules).slice(0, 1500) : null,
+    };
+    const args = Object.values(set);
+    const cols = Object.keys(set).map((c) => `${c} = ?`);
+
+    if (t.status === 'registration') {
+        const most = B.MAX_ENTRANTS[t.bracket_type];
+        const max = Math.floor(Number(maxParticipants));
+        if (!(max >= 2 && max <= most)) return { ok: false, error: `${FORMAT_LABELS[t.bracket_type]} takes 2 to ${most} players.` };
+        const signedUp = (await getParticipants(t.id)).length;
+        if (max < signedUp) return { ok: false, error: `${signedUp} players have signed up already.` };
+        if (!SEEDING_LABELS[seeding]) return { ok: false, error: 'Unknown seeding.' };
+        cols.push('max_participants = ?', 'seeding = ?');
+        args.push(max, seeding);
+        const sameStart = startsAt !== null && t.start_ms && Math.abs(startsAt - Number(t.start_ms)) < 60_000;
+        if (!sameStart) {
+            const no = startsAt === null ? null : badStart(startsAt);
+            if (no) return { ok: false, error: no };
+            cols.push(`start_time = ${startsAt === null ? 'NULL' : 'FROM_UNIXTIME(?)'}`);
+            if (startsAt !== null) args.push(Math.floor(startsAt / 1000));
+        }
+    }
+    // The state it was read in: a bracket that started meanwhile keeps its seeding and its players.
+    const [upd] = await pool.execute(`UPDATE tournaments SET ${cols.join(', ')} WHERE guild_id = ? AND id = ? AND status = ?`, [...args, guild.id, t.id, t.status]);
+    if (!upd.affectedRows) return { ok: false, error: 'The tournament moved on while you were changing it. Look at it again.' };
+    const fresh = await getTournament(guild.id, t.id);
+    await refreshPost(guild, fresh);
+    logger.info('[Tournament] Changed', { guildId: guild.id, tournamentId: t.id, by });
+    return { ok: true, tournament: fresh };
+}
+
+/** Take a tournament that is over off the list, with its players and matches. One whose prize is still to be paid stays until it is. */
+export async function removeTournament(guildId, id) {
+    const [del] = await pool.execute(
+        `DELETE FROM tournaments WHERE guild_id = ? AND id = ? AND status IN ('completed', 'cancelled')
+            AND NOT (status = 'completed' AND prize_coins > 0 AND prize_paid = 0 AND winner_id IS NOT NULL)`, [guildId, id]);
+    if (!del.affectedRows) return false;
+    await pool.execute('DELETE FROM tournament_matches WHERE tournament_id = ?', [id]);
+    await pool.execute('DELETE FROM tournament_participants WHERE tournament_id = ?', [id]);
+    logger.info('[Tournament] Removed', { guildId, tournamentId: id });
+    return true;
 }
 
 export async function join(guild, t, member, teamName = null) {
@@ -412,10 +483,10 @@ function shuffle(arr) {
 }
 
 /**
- * Close sign-ups and generate the bracket. Cancels instead with fewer than two players.
+ * Close sign-ups and generate the bracket. Cancels instead with fewer than two players; with `orCancel: false` it stays open.
  * @returns {Promise<{ok:boolean, error?:string, cancelled?:boolean}>}
  */
-export async function startTournament(guild, tournamentId, actorId = 'auto') {
+export async function startTournament(guild, tournamentId, actorId = 'auto', { orCancel = true } = {}) {
     let t, parts, rows;
     const conn = await pool.getConnection();
     try {
@@ -425,6 +496,10 @@ export async function startTournament(guild, tournamentId, actorId = 'auto') {
         t = locked;
         const [ps] = await conn.execute(
             `SELECT ${P_COLS} FROM tournament_participants WHERE tournament_id = ? ORDER BY registered_at, id`, [t.id]);
+        if (ps.length < 2 && !orCancel) {
+            await conn.rollback();
+            return { ok: false, error: `It needs two players to start, and ${ps.length ? 'one has' : 'nobody has'} signed up yet.` };
+        }
         if (ps.length < 2) {
             await conn.execute("UPDATE tournaments SET status = 'cancelled', completed_at = NOW() WHERE id = ?", [t.id]);
             await conn.commit();
@@ -609,7 +684,8 @@ async function announceReady(guild, t, parts, rows, ready, lead = null) {
     }
     if (!lines.length) return;
     const head = `${lead ? `${lead}\n` : ''}**${t.name}** — next up:`;
-    const foot = '\nPlay your match, then the winner (or loser) reports it with `/tournament report`.';
+    // Typed: it is not in Discord's menu (core/command-registration.js).
+    const foot = `\nPlay your match. Then one of you types \`/tournament report ${ready[0].id} won\` as a message, with the number of your match and \`won\` or \`lost\`, and the other confirms.`;
     // Split into ≤ 2000-character messages.
     let buf = head;
     const flush = async () => {
@@ -786,7 +862,7 @@ export async function disputeReport(guild, t, match, userId, reason = null, { st
     const staffPing = s.organizer_role_id ? `<@&${s.organizer_role_id}>` : `<@${t.organizer_id}>`;
     await post(guild, t, {
         content: `⚠️ **${t.name}** · Match #${match.id} is disputed by <@${userId}>${reason ? ` — ${reason}` : ''}.\n`
-            + `${staffPing}, please decide it with \`/tournament setwinner match:${match.id}\`.`,
+            + `${staffPing}, please decide it by typing \`/tournament setwinner ${match.id} @winner\` as a message.`,
         allowedMentions: { roles: s.organizer_role_id ? [s.organizer_role_id] : [], users: s.organizer_role_id ? [] : [t.organizer_id] },
     });
     await refreshPost(guild, t);

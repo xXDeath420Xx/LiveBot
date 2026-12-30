@@ -1,5 +1,5 @@
 /*
- * Both of these got a real scam post through on 2026-11-02 (guild 100000000026385524), and neither shows
+ * Both of these got a real scam post through on 2026-11-02 (guild 100000000000020029), and neither shows
  * up in any single file. The images scored seven signal groups when replayed; nothing read them.
  *
  * 1. checkBlockedImage runs first on every image post and cached { enabled } under the configCache key

@@ -1,15 +1,16 @@
 /**
  * Decides whether a live announcement may be edited right now (H-311).
  *
- * Two jobs edit the same live posts: the stream checker (every 1-3 min, embeds every 5th cycle) and
- * the announcement updater (every 5 min). Announcements in the 'twitch' preview style were edited
- * by both on every pass, whether or not anything had changed. On 2026-11-17 from 22:02 every
- * Discord request for member33 Utility's announcement channel (guild 100000000032566637, channel
- * 1000000000046562708) sat in discord.js's per-route queue for 60-200 s; abandoned edits were not
+ * The stream check redraws every live post about every five minutes. In November 2026 two jobs edited the
+ * same posts, and announcements in the 'twitch' preview style were edited by both on every pass, whether
+ * or not anything had changed. On 2026-11-17 from 22:02 every
+ * Discord request for one busy server's announcement channel sat in discord.js's per-route queue for 60-200 s; abandoned edits were not
  * cancelled, each pass queued 3-8 more behind them plus re-posts for messages the checker had
  * already deleted, and the queue never drained until a restart at about 09:00 (374 timeouts).
  *
  * Rules, in order (an edit of an existing message only; new posts are never held back):
+ *   0. not when Discord refused the last maxRefused edits of this message (its webhook was deleted, a permission is gone):
+ *      it stays as it is until the stream ends;
  *   1. one edit per message at a time (the edit already running will land);
  *   2. one edit per channel at a time, so a slow channel cannot build a queue;
  *   3. not while Discord has told us this channel (or the bot) is rate limited;
@@ -23,6 +24,7 @@ export const DEFAULTS = Object.freeze({
     minRefreshMs: 4 * 60_000,
     channelWindowMs: 60_000,
     channelMaxEdits: 6,
+    maxRefused: 3,
     staleInFlightMs: 10 * 60_000,
     rateLimitSlackMs: 3_000,
     fingerprintTtlMs: 12 * 60 * 60_000,
@@ -37,6 +39,7 @@ export function createEditGovernor(options = {}) {
     const applied = new Map();           // messageId -> { major, minor, at }
     const recentEdits = new Map();       // channelKey -> [timestamps]
     const blockedUntil = new Map();      // `${botKey}:${channelId}` or `${botKey}:global` -> ms
+    const refused = new Map();           // messageId -> edits refused in a row
 
     const channelKey = (botKey, channelId) => `${botKey || 'bot'}:${channelId}`;
 
@@ -47,6 +50,7 @@ export function createEditGovernor(options = {}) {
         if (blockedUntil.size > 2000) {
             for (const [k, until] of blockedUntil) if (until < t) blockedUntil.delete(k);
         }
+        if (refused.size > 5000) refused.clear();
     }
 
     /**
@@ -61,6 +65,8 @@ export function createEditGovernor(options = {}) {
     function check({ messageId, channelId, botKey, major, minor = '' }) {
         const t = now();
         const ck = channelKey(botKey, channelId);
+
+        if ((refused.get(messageId) || 0) >= opt.maxRefused) return { ok: false, reason: 'cannot-edit' };
 
         const mine = inFlightByMessage.get(messageId);
         if (mine && t - mine < opt.staleInFlightMs) return { ok: false, reason: 'message-in-flight', waitMs: t - mine };
@@ -104,11 +110,20 @@ export function createEditGovernor(options = {}) {
     function recordApplied(messageId, { major, minor = '' }) {
         const t = now();
         applied.set(messageId, { major, minor, at: t });
+        refused.delete(messageId);
         prune(t);
+    }
+
+    /** Discord said no to an edit of this message (not: did not answer). True when that was the last try. */
+    function recordRefused(messageId) {
+        const n = (refused.get(messageId) || 0) + 1;
+        refused.set(messageId, n);
+        return n === opt.maxRefused;
     }
 
     function forget(messageId) {
         applied.delete(messageId);
+        refused.delete(messageId);
     }
 
     /** Discord said wait: from discord.js 'rateLimited' or an unexpected 429 (restDebug). */
@@ -135,7 +150,7 @@ export function createEditGovernor(options = {}) {
         return parts.join('; ');
     }
 
-    return { check, begin, end, recordApplied, forget, noteRateLimit, describe, _state: { inFlightByMessage, inFlightByChannel, applied, recentEdits, blockedUntil } };
+    return { check, begin, end, recordApplied, recordRefused, forget, noteRateLimit, describe, _state: { inFlightByMessage, inFlightByChannel, applied, recentEdits, blockedUntil } };
 }
 
 /**

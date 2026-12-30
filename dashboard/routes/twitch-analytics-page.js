@@ -22,7 +22,6 @@ import { checkAuth, checkGuildAdmin } from '../middleware/auth.js';
 import { isSuperAdmin } from '../../utils/constants.js';
 import { sqlNotBot } from '../../utils/twitch-chat-bots.js';
 import { getBackfillSummary, runBackfillFromConfig } from '../../core/twitch-backfill.js';
-import { init as initAnalyticsCron } from '../../core/twitch-analytics-cron.js';
 import * as twitchWrite from '../../core/twitch-write.js';
 import * as twitchAI from '../../core/twitch-ai.js';
 import * as peerInsights from '../../core/twitch-peer-insights.js';
@@ -32,10 +31,8 @@ import { buildIntegrityReport, buildKnownBotList, renderIntegrityFiles, alertCha
 import { getBrowser, closeBrowser } from '../../utils/browserManager.js';
 import { followsOf } from '../../core/twitch-follows-archive.js';
 import { createRedemptionCounts, periodDays } from '../../core/twitch-redemption-counts.js';
-
-// Self-boot the analytics cron (nightly backfill + weekly digest + milestones) when this
-// route module is first imported — same pattern other core managers follow.
-initAnalyticsCron();
+import { saveAlertSettings, channelChoices } from '../services/twitch-alert-settings.js';
+import { fromThisMachine } from '../../utils/local-request.js';
 
 const router = express.Router();
 const redemptionCounts = createRedemptionCounts({ db: pool });
@@ -63,11 +60,11 @@ async function renderAnalytics(req, res, opts = {}) {
     try {
         // Resolve broadcaster for this guild. We pull created_at + role sync columns so the
         // view can show (a) a "just connected" banner on brand-new OAuth links, and (b) a
-        // "role sync not configured" prompt when the three Discord role IDs are all null.
+        // "role sync not configured" prompt when both Discord role IDs are null.
         const [cfgRows] = await pool.execute(
             `SELECT broadcaster_twitch_id, broadcaster_twitch_username, token_scopes,
                     created_at AS connected_at, last_synced,
-                    vip_role_id, mod_role_id, sub_role_id,
+                    vip_role_id, mod_role_id,
                     tier_b_token IS NOT NULL AS tier_b_granted,
                     tier_b_scopes, tier_b_granted_at,
                     broadcaster_token_status, tier_b_token_status
@@ -97,14 +94,13 @@ async function renderAnalytics(req, res, opts = {}) {
             // "Just connected" banner fires inside the first hour — long enough for the first
             // backfill to land and for EventSub webhooks to start arriving.
             just_connected: connectionAgeMs !== null && connectionAgeMs < 60 * 60 * 1000,
-            role_sync_configured: !!(cfg.vip_role_id || cfg.mod_role_id || cfg.sub_role_id),
+            role_sync_configured: !!(cfg.vip_role_id || cfg.mod_role_id),
             // Set by the hourly token check (core/twitch-token-validator.js) when Twitch refuses the token and its refresh.
             needs_reauth: cfg.broadcaster_token_status === 'needs_reauth',
             write_needs_reauth: !!cfg.tier_b_granted && cfg.tier_b_token_status === 'needs_reauth',
             role_sync: {
                 vip_role_id: cfg.vip_role_id || null,
                 mod_role_id: cfg.mod_role_id || null,
-                sub_role_id: cfg.sub_role_id || null,
             },
             tier_b_granted: !!cfg.tier_b_granted,
             tier_b_scopes: String(cfg.tier_b_scopes || '').split(/[\s,]+/).filter(Boolean),
@@ -715,6 +711,7 @@ async function renderAnalytics(req, res, opts = {}) {
         const followerAgeHistogram = followerAgeRow[0] || null;
         const bannedSummary = bannedRow[0] || null;
         const alertsConfig = alertsCfgRow[0] || null;
+        const moodCheck = alertsConfig?.ai_enabled && alertsConfig.ai_auto_sentiment ? await twitchAI.moodCheckStatus(bid).catch(() => null) : null;
         const knownBotBans = await import('../../core/twitch-known-bot-bans.js')
             .then(m => m.recentKnownBotBans(bid)).catch(() => null);
         const kbdActions = await import('../../core/twitch-kbd-defender.js')
@@ -918,6 +915,7 @@ async function renderAnalytics(req, res, opts = {}) {
             customRewards: customRewardsRows,
             backfillHistory: backfillHistoryRows,
             alertsConfig,
+            moodCheck,
             knownBotBans,
             kbdActions,
             shareTokens: shareTokensRows,
@@ -965,6 +963,7 @@ async function renderAnalytics(req, res, opts = {}) {
             user: req.user, guildId, guildName: req.guildObject?.name || guildId,
             range: rangeKey, ranges: RANGES, broadcaster, data,
             backfillStatus,
+            channels: opts.shareMode ? [] : channelChoices(guildOf(req), [data?.alertsConfig?.alert_channel_id, data?.alertsConfig?.unfollow_channel_id]),
             isSuperAdmin: !!req.isSuperAdmin, shareMode: !!opts.shareMode,
         });
 
@@ -1150,71 +1149,26 @@ router.get('/manage/:guildId/twitch-analytics/schedule.ics', checkAuth, checkGui
     }
 });
 
+/** This server as its bot sees it, for the channel pickers and to check what is saved. Null while no bot is connected. */
+const guildOf = (req) => req.guildObject?.channels ? req.guildObject
+    : global.botManager?.getClientForGuild?.(req.params.guildId)?.guilds.cache.get(req.params.guildId) || null;
+
 /**
- * Alert config POST — save which analytics events trigger a Discord notification. Scoped
- * by guild_id; broadcaster_id is denormalized from role_sync_config at save time so the
- * alert dispatcher can look up by broadcaster.
+ * Save "Alerts and tools" (dashboard/services/twitch-alert-settings.js says who may change what). broadcaster_id is kept
+ * on the row so the alert dispatcher can look it up by channel.
  */
 router.post('/manage/:guildId/twitch-analytics/alerts', checkAuth, checkGuildAdmin, async (req, res) => {
     const guildId = req.params.guildId;
+    const back = (result) => res.redirect(`/manage/${guildId}/twitch-analytics?range=${RANGES[req.query.range] ? req.query.range : '7d'}&alerts=${result}#admin`);
     try {
-        const [[cfg]] = await pool.execute(
-            `SELECT broadcaster_twitch_id FROM twitch_role_sync_config WHERE guild_id = ? AND enabled = 1 LIMIT 1`,
-            [guildId],
-        );
+        const cfg = await resolveBroadcaster(guildId);
         const bid = cfg ? String(cfg.broadcaster_twitch_id) : null;
-        const channelId = String(req.body.alert_channel_id || '').replace(/[^\d]/g, '').slice(0, 20) || null;
-        const unfollowChannelId = String(req.body.unfollow_channel_id || '').replace(/[^\d]/g, '').slice(0, 20) || null;
-        const dmUserId = String(req.body.weekly_digest_dm_user_id || '').replace(/[^\d]/g, '').slice(0, 20) || null;
-        const streamerbotUrl = String(req.body.streamerbot_bridge_url || '').slice(0, 500) || null;
-        const aiOllamaUrl = String(req.body.ai_ollama_url || '').slice(0, 500) || null;
-        const aiOllamaModel = String(req.body.ai_ollama_model || '').slice(0, 100) || null;
-        // 'ollama' (local only) is the default; Gemini is used only with ai_cloud_consent (saved below).
-        const aiProviderPref = ['gemini', 'ollama', 'fallback_chain'].includes(req.body.ai_provider_preference)
-            ? req.body.ai_provider_preference : 'ollama';
-        const aiDailyCap = Math.max(10, Math.min(10000, Number(req.body.ai_daily_call_cap) || 200));
-        const flags = ['notify_hype_train','notify_record_peak','notify_anomaly_critical',
-                       'notify_first_time_chatter','notify_goal_reached','notify_charity_milestone',
-                       'notify_raid_in','weekly_digest_enabled',
-                       'streamerbot_bridge_enabled','chat_sampling_enabled','chatter_identities_enabled',
-                       'notify_chatter_watch',
-                       'ai_enabled','ai_auto_recap','ai_auto_sentiment',
-                       'ai_auto_clip_hype','ai_chat_mod_enabled','ai_prediction_commentary','ai_pii_redaction',
-                       'known_bot_autoban_enabled'];
-        const vals = flags.map(f => req.body[f] ? 1 : 0);
-        await pool.execute(
-            `INSERT INTO twitch_analytics_alerts_config
-             (guild_id, broadcaster_id, alert_channel_id, unfollow_channel_id, weekly_digest_dm_user_id, streamerbot_bridge_url,
-              ai_provider_preference, ai_ollama_url, ai_ollama_model, ai_daily_call_cap, ${flags.join(', ')})
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${flags.map(() => '?').join(', ')})
-             ON DUPLICATE KEY UPDATE
-                 broadcaster_id = VALUES(broadcaster_id),
-                 alert_channel_id = VALUES(alert_channel_id),
-                 unfollow_channel_id = VALUES(unfollow_channel_id),
-                 weekly_digest_dm_user_id = VALUES(weekly_digest_dm_user_id),
-                 streamerbot_bridge_url = VALUES(streamerbot_bridge_url),
-                 ai_provider_preference = VALUES(ai_provider_preference),
-                 ai_ollama_url = VALUES(ai_ollama_url),
-                 ai_ollama_model = VALUES(ai_ollama_model),
-                 ai_daily_call_cap = VALUES(ai_daily_call_cap),
-                 ${flags.map(f => `${f} = VALUES(${f})`).join(', ')}`,
-            [guildId, bid, channelId, unfollowChannelId, dmUserId, streamerbotUrl,
-             aiProviderPref, aiOllamaUrl, aiOllamaModel, aiDailyCap, ...vals],
-        );
-        // KumaBot Defender mode: separate from the 0/1 flags above. Anything unexpected means 'off'.
-        const kbdMode = ['off', 'detect', 'enforce'].includes(req.body.kbd_mode) ? req.body.kbd_mode : 'off';
-        await pool.execute('UPDATE twitch_analytics_alerts_config SET kbd_mode = ? WHERE guild_id = ?', [kbdMode, guildId]);
+        const result = await saveAlertSettings({ db: pool, guildId, broadcasterId: bid, body: req.body, owner: !!req.isSuperAdmin, guild: guildOf(req) });
         await import('../../core/twitch-kbd-defender.js').then(m => m.invalidateKbdMode(bid)).catch(() => {});
-        // Consent to send chat text and stream data to Google Gemini (migration 500). Separate statement so a save
-        // before the migration still stores everything else; off unless the box is ticked.
-        await pool.execute('UPDATE twitch_analytics_alerts_config SET ai_cloud_consent = ? WHERE guild_id = ?',
-            [req.body.ai_cloud_consent ? 1 : 0, guildId]).catch((e) => {
-            if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
-        });
-        res.redirect(`/manage/${guildId}/twitch-analytics?range=${req.query.range || '7d'}#admin`);
+        back(result);
     } catch (err) {
         logger.error(`[TwitchAnalyticsPage] alerts save failed: ${err.message}`, { guildId, err: err.message });
-        res.redirect(`/manage/${guildId}/twitch-analytics?range=${req.query.range || '7d'}&alerts=fail#admin`);
+        back('fail');
     }
 });
 
@@ -1244,6 +1198,18 @@ router.post('/manage/:guildId/twitch-analytics/share', checkAuth, checkGuildAdmi
         logger.error(`[TwitchAnalyticsPage] share create failed: ${err.message}`, { guildId, err: err.message });
         res.redirect(`/manage/${guildId}/twitch-analytics?share=fail#admin`);
     }
+});
+
+/** Take a share link back: the page, its overlays and its JSON stop answering at once. */
+router.post('/manage/:guildId/twitch-analytics/share/:token/revoke', checkAuth, checkGuildAdmin, async (req, res) => {
+    const guildId = req.params.guildId;
+    const token = String(req.params.token || '').replace(/[^a-f0-9]/gi, '').slice(0, 64);
+    let done = false;
+    try {
+        const [r] = await pool.execute('UPDATE twitch_analytics_share_tokens SET revoked_at = NOW() WHERE token = ? AND guild_id = ? AND revoked_at IS NULL', [token, guildId]);
+        done = r.affectedRows > 0;
+    } catch (err) { logger.error(`[TwitchAnalyticsPage] share revoke failed: ${err.message}`, { guildId }); }
+    res.redirect(`/manage/${guildId}/twitch-analytics?range=${RANGES[req.query.range] ? req.query.range : '7d'}&share=${done ? 'revoked' : 'revoke_fail'}#admin-share`);
 });
 
 /**
@@ -1451,9 +1417,11 @@ router.get('/manage/:guildId/twitch-analytics/recap.md', checkAuth, checkGuildAd
 
 /**
  * Prometheus-format /metrics scrape endpoint for self-hosted monitoring. One text-exposition
- * block per connected broadcaster + aggregate counters.
+ * block per connected broadcaster + aggregate counters. For a collector on this machine only: it holds the
+ * subscriber and bits numbers of every connected channel.
  */
-router.get('/metrics/twitch-analytics', async (req, res) => {
+router.get('/metrics/twitch-analytics', async (req, res, next) => {
+    if (!fromThisMachine(req)) return next();
     try {
         // Collation hint: role_sync_config and backfill tables were created with different
         // charsets (ci vs unicode_ci) because of historical reasons; the explicit COLLATE on
@@ -2190,6 +2158,7 @@ router.get('/manage/:guildId/twitch-analytics/mod-queue', checkAuth, checkGuildA
             broadcasterLogin: cfg.broadcaster_twitch_username, queue,
             isSuperAdmin: !!req.isSuperAdmin,
             result: op ? { op, ok: req.query.result === 'ok' } : null,
+            check: await twitchAI.chatCheckStatus(cfg.broadcaster_twitch_id).catch(() => null),
         });
     } catch (err) {
         logger.error(`[TwitchAnalyticsPage] mod-queue failed: ${err.message}`, { err: err.message });

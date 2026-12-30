@@ -42,7 +42,7 @@ async function pageHtml() {
             roles: [],
             data: {
                 items: [{ id: 1, channel_id: CH, message_id: MSG, template_key: 'welcome.joined', feature: 'welcome', last_edited_at: null, created_at: '2026-11-30T10:00:00Z', lock: null }],
-                total: 1, features: [], filter: '', q: '', page: 1, pages: 1, pageSize: 50, everything: 1, botName: 'Member75', botAvatar: '',
+                total: 1, features: [], filter: '', q: '', page: 1, pages: 1, pageSize: 50, everything: 1, botName: 'Foxglove', botAvatar: '',
             },
         });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -99,7 +99,7 @@ spec('Edit opens the editor for that message, filled with what Discord has, and 
     assert.match(t.$('#bmEditBody').textContent, /Mentions in the text do not notify anyone/);
     const last = t.previews.at(-1);
     assert.equal(last.content, 'Welcome to the server');
-    assert.equal(last.username, 'Member75');
+    assert.equal(last.username, 'Foxglove');
     assert.equal(last.embeds[0].title, 'Rules');
     assert.deepEqual(JSON.parse(JSON.stringify(last.attachments)), [{ placeholder: 'card.png' }], 'the attachment shows as a placeholder (compared across the script realm)');
 

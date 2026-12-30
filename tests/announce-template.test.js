@@ -8,7 +8,7 @@ import {
     suggestPlaceholder, braceProblem, unknownTokens, looksLikeUrl, firstTodayFor,
 } from '../utils/announce-template.js';
 
-const VARS = { username: 'Kara', streamer: 'Kara', platform: 'Twitch', url: 'https://twitch.tv/member32', title: 'Chill', game: 'Minecraft', everyone: '@everyone' };
+const VARS = { username: 'Kara', streamer: 'Kara', platform: 'Twitch', url: 'https://twitch.tv/juniper420', title: 'Chill', game: 'Minecraft', everyone: '@everyone' };
 
 test('the placeholder list is the one the announcer fills', () => {
     assert.deepEqual(ANNOUNCE_PLACEHOLDERS.map(p => p.key), ['streamer', 'username', 'platform', 'url', 'title', 'game', 'everyone']);
@@ -23,14 +23,14 @@ test('valid templates pass, empty is fine', () => {
     assert.equal(validateAnnounceTemplate('{description}').ok, false);
 });
 
-test('the member27 template is rejected with a "did you mean" for both tokens', () => {
-    const r = validateAnnounceTemplate('{member27} is Flying High! {https://twitch.tv/member27}');
+test('the falconone0 template is rejected with a "did you mean" for both tokens', () => {
+    const r = validateAnnounceTemplate('{falconone0} is Flying High! {https://twitch.tv/falconone0}');
     assert.equal(r.ok, false);
     assert.deepEqual(r.problems, [
-        { token: 'member27', suggestion: 'streamer' },
-        { token: 'https://twitch.tv/member27', suggestion: 'url' },
+        { token: 'falconone0', suggestion: 'streamer' },
+        { token: 'https://twitch.tv/falconone0', suggestion: 'url' },
     ]);
-    assert.match(r.error, /`\{member27\}` isn't a placeholder\. Did you mean `\{streamer\}`\?/);
+    assert.match(r.error, /`\{falconone0\}` isn't a placeholder\. Did you mean `\{streamer\}`\?/);
     assert.match(r.error, /Did you mean `\{url\}`\?/);
     assert.match(r.error, /Valid placeholders: \{streamer\}, \{username\}, \{platform\}, \{url\}, \{title\}, \{game\}, \{everyone\}\./);
 });
@@ -46,7 +46,7 @@ test('suggestions: aliases, links, typos, names', () => {
     assert.equal(suggestPlaceholder('@SomeChannel_99'), 'streamer');
     assert.equal(suggestPlaceholder('two words here!'), null);
     assert.equal(looksLikeUrl('https://x.y/z'), true);
-    assert.equal(looksLikeUrl('member27'), false);
+    assert.equal(looksLikeUrl('falconone0'), false);
 });
 
 test('unbalanced and nested braces are rejected', () => {
@@ -63,7 +63,7 @@ test('unbalanced and nested braces are rejected', () => {
 });
 
 test('render fills placeholders case-insensitively and does not rescan values', () => {
-    assert.equal(renderAnnounceTemplate('{streamer} on {PLATFORM}: { url }', VARS), 'Kara on Twitch: https://twitch.tv/member32');
+    assert.equal(renderAnnounceTemplate('{streamer} on {PLATFORM}: { url }', VARS), 'Kara on Twitch: https://twitch.tv/juniper420');
     // A title containing a placeholder or a $& pattern is inserted as typed.
     assert.equal(renderAnnounceTemplate('{title}', { ...VARS, title: '{url} $& $1' }), '{url} $& $1');
     assert.equal(renderAnnounceTemplate('', VARS), '');
@@ -72,9 +72,9 @@ test('render fills placeholders case-insensitively and does not rescan values', 
 
 test('render safety net: a link token becomes {url}, other unknown tokens lose their braces, reported once', () => {
     const seen = [];
-    const out = renderAnnounceTemplate('{member27} is Flying High! {https://twitch.tv/member27}', VARS, { onUnknown: t => seen.push(t) });
-    assert.equal(out, 'member27 is Flying High! https://twitch.tv/member32');
-    assert.deepEqual(seen, [['member27', 'https://twitch.tv/member27']]);
+    const out = renderAnnounceTemplate('{falconone0} is Flying High! {https://twitch.tv/falconone0}', VARS, { onUnknown: t => seen.push(t) });
+    assert.equal(out, 'falconone0 is Flying High! https://twitch.tv/juniper420');
+    assert.deepEqual(seen, [['falconone0', 'https://twitch.tv/falconone0']]);
     assert.equal(renderAnnounceTemplate('{streamer} live', VARS, { onUnknown: () => { throw new Error('x'); } }), 'Kara live');
     assert.equal(renderAnnounceTemplate('hi {oops}', VARS, { onUnknown: () => { throw new Error('hook errors are swallowed'); } }), 'hi oops');
 });
@@ -89,15 +89,15 @@ test('firstTodayFor: once per key per UTC day', () => {
 
 test('every renderer and save site uses the shared module (no private replace chains)', () => {
     const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
-    for (const p of ['utils/announcer.js', 'jobs/tiktok-video-checker.js', 'dashboard/routes/api/features/streaming.js']) {
+    for (const p of ['utils/announcer.js', 'jobs/tiktok-video-checker.js']) {
         const src = read(p);
         assert.match(src, /renderAnnounceTemplate\(/, `${p} renders with the shared module`);
         assert.doesNotMatch(src, /\.replace\(\/\{(streamer|username|url)\}\/g/, `${p} has no private replace chain`);
     }
     const server = read('dashboard/server.js');
-    assert.ok((server.match(/validateAnnounceTemplate\(/g) || []).length >= 7, 'dashboard/server.js checks every template save');
-    for (const p of ['dashboard/routes/api/features/streaming.js', 'dashboard/routes/features/streaming.js', 'commands/admin/shoutout.js',
-        'commands/community/rumble.js', 'commands/community/social-streamer-handler.js']) {
+    assert.ok((server.match(/validateAnnounceTemplate\(/g) || []).length >= 6, 'dashboard/server.js checks every template save');   // six since /edit-team, which no page used, is gone
+    for (const p of ['dashboard/routes/api/features/streaming.js', 'dashboard/routes/features/streaming.js', 'core/shoutout-list.js',
+        'commands/community/social-streamer-handler.js']) {
         assert.match(read(p), /validateAnnounceTemplate\(/, `${p} checks the template before saving`);
     }
     assert.match(server, /app\.get\('\/js\/announce-template\.js'/, 'the dashboard serves the module to the browser');

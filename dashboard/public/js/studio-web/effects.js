@@ -97,17 +97,17 @@
         });
     }
 
-    function control(what, confirmText) {
-        if (confirmText && !window.confirm(confirmText)) return;
+    async function control(what, question) {
+        if (question && !await CFDialog.ask(...question)) return;
         S.status('fx-control-status', 'Working…');
         S.call('POST', '/stream/bot/api/effects/control', { what: what }).then(function (r) {
             S.status('fx-control-status', r.ok ? r.data.message : S.errorOf(r, 'That did not work.'), r.ok ? 'ok' : 'bad');
             load(false);
         });
     }
-    $('fx-open').addEventListener('click', function () { if (data.board.on) control('close', 'Close the board? Requests still waiting are refunded.'); else control('open'); });
+    $('fx-open').addEventListener('click', function () { if (data.board.on) control('close', ['Close the board?', 'Close the board', { text: 'Requests still waiting are refunded.', keep: 'Keep it open' }]); else control('open'); });
     $('fx-pause').addEventListener('click', function () { control(data.board.paused ? 'resume' : 'pause'); });
-    $('fx-clear').addEventListener('click', function () { control('clear', 'Refund every request that is waiting?'); });
+    $('fx-clear').addEventListener('click', function () { control('clear', ['Refund every request that is waiting?', 'Refund them all']); });
 
     function refund(id) {
         S.call('POST', '/stream/bot/api/effects/requests/' + encodeURIComponent(id) + '/refund', {}).then(function (r) {
@@ -121,16 +121,16 @@
             load(false);
         });
     }
-    function test(e) {
-        var option = e.options.length ? window.prompt('Which choice? (' + e.options.join(', ') + ')', e.options[0]) : '';
+    async function test(e) {
+        var option = e.options.length ? await CFDialog.field('Test ' + e.name, 'Run the test', { label: 'Choice', options: e.options.map(function (o) { return [o, o]; }) }) : '';
         if (option === null) return;
         S.call('POST', '/stream/bot/api/effects/test/' + e.id, { option: option, quantity: 1 }).then(function (r) {
             S.notice(r.ok ? e.name + ' is queued as a test (free).' : S.errorOf(r, 'The test did not start.'));
             load(false);
         });
     }
-    function makeReward(e, platform) {
-        var cost = window.prompt('Channel points it costs on ' + (platform === 'kick' ? 'Kick' : 'Twitch') + ':', String(Math.max(1, e.price || 100)));
+    async function makeReward(e, platform) {
+        var cost = await CFDialog.field('A reward for ' + e.name + ' on ' + (platform === 'kick' ? 'Kick' : 'Twitch'), 'Make the reward', { label: 'Channel points it costs', type: 'number', min: 1, value: Math.max(1, e.price || 100) });
         if (cost === null) return;
         S.call('POST', '/stream/bot/api/effects/' + e.id + '/reward/' + platform, { cost: Number(cost) }).then(function (r) {
             S.notice(r.ok ? 'Reward made and linked. It is on; manage it on Channel point rewards.' : S.errorOf(r, 'The reward could not be made.'));
@@ -145,8 +145,8 @@
             return r.ok;
         });
     }
-    function remove(e) {
-        if (!window.confirm('Remove ' + e.name + '? Its automation and any linked reward stay.')) return;
+    async function remove(e) {
+        if (!await CFDialog.ask('Remove ' + e.name + '?', 'Remove the effect', 'Its automation and any linked reward stay.')) return;
         saveList(data.effects.filter(function (x) { return x.id !== e.id; }));
     }
 

@@ -1,5 +1,5 @@
 /*
- * Studio Web, Timer groups (views/studio-web-timers.ejs; wave A): /stream/bot/api/basics/timers and /timer-groups
+ * Timer groups on the Timers page (views/partials/timer-groups.ejs; wave A): /stream/bot/api/basics/timers and /timer-groups
  * (dashboard/routes/studio-web-basics.js). Server text is only written with textContent.
  */
 (function () {
@@ -12,27 +12,49 @@
 
     function timerName(t) { return t.name || (t.messages && t.messages[0] ? t.messages[0].slice(0, 60) : (t.automationId ? 'Runs automation ' + t.automationId : 'Timer ' + t.id)); }
 
+    /** Under each timer of the page that is in a group: the group decides when it posts, and nothing of its own does. */
+    function noteRows() {
+        document.querySelectorAll('[data-group-note]').forEach(function (n) { n.remove(); });
+        data.groups.forEach(function (g) {
+            g.timerIds.forEach(function (id) {
+                var edit = document.querySelector('[data-edit-timer="' + Number(id) + '"]');
+                var main = edit && edit.closest('.cf-list-item').querySelector('.cf-list-main');
+                if (!main) return;
+                var n = S.el(g.enabled ? 'p' : 'div', g.enabled ? 'cf-list-body' : 'cf-status-line is-warn', g.enabled
+                    ? 'In the group "' + g.name + '": it takes its turn there, and the interval and options of the group count.'
+                    : 'In the group "' + g.name + '", which is switched off, so this timer does not post.');
+                n.setAttribute('data-group-note', '');
+                main.appendChild(n);
+            });
+        });
+    }
+
     function drawList() {
         var box = document.getElementById('swg-list');
         box.textContent = '';
+        noteRows();
         if (data.ready === false) { S.state(box, 'Timer groups start after the next CertiFried update.'); return; }
         if (!data.groups.length) { S.state(box, 'No groups yet.', data.timers.length ? 'Make one and pick the timers that should take turns.' : 'Make some timers first.'); return; }
+        var list = S.el('div', 'cf-list');
+        box.appendChild(list);
         data.groups.forEach(function (g) {
-            var r = S.el('div', 'cf-row');
-            var t = S.el('div', 'cf-row-text');
-            t.appendChild(S.el('p', 'cf-row-label', g.name + (g.enabled ? '' : ' (off)')));
-            var names = g.timerIds.map(function (id) { var x = data.timers.find(function (y) { return y.id === id; }); return x ? timerName(x) : null; }).filter(Boolean);
-            t.appendChild(S.el('p', 'cf-row-desc', 'One every ' + g.intervalMin + ' min' + (g.onlyLive ? ' while live' : '') + (g.minChatLines ? ', after ' + g.minChatLines + ' chat lines' : '') + ', ' + (data.where[g.platforms] || g.platforms) + '. ' + (names.length ? names.length + ' timers: ' + names.join(', ') : 'No timers in it.')));
+            var r = S.el('div', 'cf-list-item cf-list-item--multi');
+            var t = S.el('div', 'cf-list-main');
+            t.appendChild(S.el('p', 'cf-list-title', g.name + (g.enabled ? '' : ' (off)')));
+            var mine = g.timerIds.map(function (id) { return data.timers.find(function (y) { return y.id === id; }); }).filter(Boolean);
+            var names = mine.map(timerName);
+            t.appendChild(S.el('p', 'cf-list-body', 'One every ' + g.intervalMin + ' min' + (g.onlyLive ? ' while live' : '') + (g.minChatLines ? ', after ' + g.minChatLines + ' chat lines' : '') + ', ' + (data.where[g.platforms] || g.platforms) + '. ' + (names.length ? names.length + (names.length === 1 ? ' timer: ' : ' timers: ') + names.join(', ') : 'No timers in it.')));
+            mine.forEach(function (x) { if (x.enabled && x.problem) t.appendChild(S.el('p', 'cf-list-body', 'Left out of the turns: ' + timerName(x) + '. ' + x.problem)); });
             r.appendChild(t);
-            var c = S.el('div', 'cf-row-control');
+            var c = S.el('div', 'cf-list-actions');
             var ed = S.el('button', 'btn btn-secondary btn-sm', 'Edit'); ed.type = 'button'; ed.addEventListener('click', function () { open(g); });
             var rm = S.el('button', 'btn btn-secondary btn-sm', 'Remove'); rm.type = 'button';
-            rm.addEventListener('click', function () {
-                if (!window.confirm('Remove this group? Its timers run on their own again.')) return;
-                S.call('DELETE', '/stream/bot/api/basics/timer-groups/' + g.id).then(function (res) { S.notice(res.ok ? res.data.message : S.errorOf(res, 'Not removed.')); if (res.ok) { data.groups = res.data.groups; data.timers = res.data.timers; drawList(); } });
+            rm.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Remove this group?', 'Remove the group', 'Its timers run on their own again.')) return;
+                S.call('DELETE', '/stream/bot/api/basics/timer-groups/' + g.id).then(function (res) { S.status('swg-said', res.ok ? res.data.message : S.errorOf(res, 'Not removed.'), res.ok ? 'ok' : 'bad'); if (res.ok) { data.groups = res.data.groups; data.timers = res.data.timers; drawList(); } });
             });
             c.appendChild(ed); c.appendChild(rm); r.appendChild(c);
-            box.appendChild(r);
+            list.appendChild(r);
         });
     }
 
@@ -56,7 +78,7 @@
             var lab = S.el('label', 'swb-check');
             var cb = S.el('input'); cb.type = 'checkbox'; cb.value = t.id; cb.checked = !!(g && t.groupId === g.id);
             lab.appendChild(cb);
-            lab.appendChild(S.el('span', null, timerName(t) + (t.enabled ? '' : ' (off)') + (inOther ? ' (moves from another group)' : '')));
+            lab.appendChild(S.el('span', null, timerName(t) + (t.enabled ? (t.problem ? ' (cannot post)' : '') : ' (off)') + (inOther ? ' (moves from another group)' : '')));
             box.appendChild(lab);
         });
         form.hidden = false;
@@ -85,7 +107,7 @@
             if (!r.ok) { S.status('swg-status', S.errorOf(r, 'Not saved.'), 'bad'); return; }
             data.groups = r.data.groups; data.timers = r.data.timers;
             form.hidden = true; editing = null;
-            S.notice(r.data.message);
+            S.status('swg-said', r.data.message, 'ok');
             drawList();
         });
     });

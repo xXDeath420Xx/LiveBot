@@ -4,6 +4,8 @@
  */
 import { SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
+import { refusePostBy } from '../../core/staff-rights.js';
+import { invalidate } from '../../core/feature-config.js';
 
 const data = new SlashCommandBuilder()
     .setName('highlight')
@@ -22,16 +24,20 @@ async function execute(interaction) {
 
     if (sub === 'channel') {
         const channel = interaction.options.getChannel('channel');
+        const no = await refusePostBy(interaction, channel);
+        if (no) return interaction.reply({ content: no, ephemeral: true });
         await pool.execute(
             `INSERT INTO guild_settings (guild_id, highlight_channel_id) VALUES (?, ?)
              ON DUPLICATE KEY UPDATE highlight_channel_id = VALUES(highlight_channel_id)`,
             [guildId, channel.id]);
+        invalidate('highlights', guildId);
         return interaction.reply({ content: `Highlight feed → ${channel}. Right-click any message → Apps → **Highlight Message** to pin one.`, ephemeral: true });
     }
 
     if (sub === 'disable') {
         await pool.execute(
             `UPDATE guild_settings SET highlight_channel_id = NULL WHERE guild_id = ?`, [guildId]);
+        invalidate('highlights', guildId);
         return interaction.reply({ content: 'Highlight feed disabled. Existing history kept (`/moderation highlight status` still shows it).', ephemeral: true });
     }
 

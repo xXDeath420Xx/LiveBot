@@ -1,9 +1,8 @@
 <%#
   Edit streamer dialog (POST edit-consolidated-streamer). The script below fills in one block per
-  subscription when the dialog opens: where it posts, roles, the message with a live preview and a
-  test post (POST /api/guilds/:id/streaming/test-alert), the go-live filters and the stream-end
-  choice. Field names are unchanged. Everything from the database is put in with
-  createElement/textContent. Delete posts to delete-subscription (a JSON call, not a nested form).
+  subscription when the dialog opens: where it posts, roles, the message with what gets posted
+  (kit/_post-preview, one copy per block), the go-live filters and the stream-end choice. Field names are unchanged. Everything from the database is put in with
+  createElement/textContent. Remove posts to delete-subscription (a JSON call, not a nested form).
   Block / Unblock add or remove this person's accounts on the server's Blocked streamers list
   (/api/guilds/:id/streamer-blocklist, core/streamer-blocklist.js); their subscriptions are kept.
 %>
@@ -11,16 +10,11 @@
 const esmSettings = (typeof settings !== 'undefined' && settings) || {};
 const esmDefaultMsg = (esmSettings.announcement_message || '').trim() === '{streamer} is now live on {platform}! {url}' ? '' : (esmSettings.announcement_message || '');
 const esmCanGive = (r) => { try { return r.editable !== false; } catch (e) { return true; } };
-let esmBotName = 'Bot', esmBotAvatar = '';
-try { esmBotName = guild.members.me.displayName || esmBotName; esmBotAvatar = guild.members.me.displayAvatarURL({ size: 64 }) || ''; } catch (e) { /* bot member not cached */ }
 const esmData = {
     guildId: guild.id,
     channels: (channels || []).map(c => ({ id: c.id, name: c.name })),
     roles: (roles || []).map(r => ({ id: r.id, name: r.name, color: r.hexColor && r.hexColor !== '#000000' ? r.hexColor : '', assignable: esmCanGive(r) })),
     defaultMessage: esmDefaultMsg,
-    defaultPersona: esmSettings.use_webhook_persona === 1,
-    botName: esmBotName,
-    botAvatar: esmBotAvatar,
 };
 %>
 <style>
@@ -41,7 +35,6 @@ const esmData = {
 #edit-streamer-modal .st-add-platform { padding: var(--cf-4); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); }
 #edit-streamer-modal .st-danger-zone { margin-top: var(--cf-5); padding: var(--cf-4); border: 1px solid color-mix(in srgb, var(--cf-danger) 45%, var(--cf-border)); border-radius: var(--cf-radius); }
 #edit-streamer-modal .st-danger-zone .st-modal-section { margin-top: 0; padding-top: 0; border-top: 0; color: var(--cf-danger); }
-#edit-streamer-modal .esm-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2); margin-top: var(--cf-2); }
 #edit-streamer-modal .esm-plat i { width: 1em; text-align: center; }
 #edit-streamer-modal .esm-plat-twitch i { color: #9146ff; } #edit-streamer-modal .esm-plat-youtube i { color: #ff3b3b; } #edit-streamer-modal .esm-plat-rumble i { color: #85c742; }
 #edit-streamer-modal .esm-kick { display: inline-flex; align-items: center; justify-content: center; width: 1.1em; height: 1.1em; border-radius: 3px; background: #53fc18; color: #0b0e0f; font-size: 0.7em; font-weight: 800; line-height: 1; }
@@ -64,7 +57,7 @@ const esmData = {
                     <div class="mb-3">
                         <label for="discord-user-id" class="form-label">Discord member</label>
                         <input type="text" class="form-control" id="discord-user-id" name="discord_user_id" inputmode="numeric" pattern="\d{17,20}" placeholder="Discord user ID, such as 123456789012345678" aria-describedby="discord-user-id-desc">
-                        <small class="form-text" id="discord-user-id-desc">Optional. The live role goes to this member, and self-promo recognises them.</small>
+                        <small class="form-text" id="discord-user-id-desc">Optional. The live role goes to this member, and self-promo recognises them. This counts in this server only.</small>
                     </div>
 
                     <h6 class="st-modal-section">Announcements</h6>
@@ -82,7 +75,6 @@ const esmData = {
                                 <option value="youtube">YouTube</option>
                                 <option value="kick">Kick</option>
                                 <option value="tiktok">TikTok</option>
-                                <option value="rumble">Rumble</option>
                             </select>
                         </div>
                         <div class="col-md-4">
@@ -119,16 +111,16 @@ const esmData = {
     </div>
 </div>
 
+<template id="cfk-esm-post-preview"><%- include('../kit/_post-preview', { pp: { feature: 'go-live', form: '.subscription-card', label: 'Go-live post', open: true, plain: true, scripts: false } }) %></template>
 <script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
     const editStreamerModal = document.getElementById('edit-streamer-modal');
     if (!editStreamerModal) return;
 
     const ESM = <%- (JSON.stringify(esmData) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
-    const CTX = { channels: ESM.channels, roles: ESM.roles };
     const PLATFORM = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo' };
-    const COLOR = { twitch: '#9146FF', youtube: '#FF0000', kick: '#52E252', tiktok: '#00f2ea' };
     const ICON = { twitch: 'fab fa-twitch', youtube: 'fab fa-youtube', tiktok: 'fab fa-tiktok', rumble: 'fas fa-play', trovo: 'fas fa-tv' };
     const subscriptionsContainer = document.getElementById('subscriptions-container');
     const blacklistControls = document.getElementById('blacklist-controls');
@@ -145,6 +137,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const col = (cls) => el('div', cls);
     const label = (forId, text) => { const l = el('label', 'form-label', text); l.htmlFor = forId; return l; };
     const hint = (text, id) => { const h = el('small', 'form-text', text); if (id) h.id = id; return h; };
+    const gives = (s) => { s.dataset.gives = 'some'; return s; };   // the bot gives this role: cf-given-roles.js says what that means
     const select = (id, name, options) => { const s = el('select', 'form-select'); s.id = id; s.name = name; options.forEach(o => s.appendChild(o)); return s; };
     const channelOptions = (selected, emptyText) => [opt('', emptyText, !selected), ...ESM.channels.map(c => opt(c.id, '#' + c.name, String(selected) === String(c.id)))];
     const roleOptions = (selected, { gate = false } = {}) => ESM.roles.map(r => {
@@ -191,43 +184,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return frag;
     };
 
-    // The go-live post as Discord will show it, drawn from the fields of one block.
-    const drawPreview = (card, sub, streamerName) => {
-        const frame = card.querySelector('[data-esm-preview]');
-        if (!frame || !window.CFMsgPreview) return;
-        const subId = sub.subscription_id;
-        const platform = String(sub.platform || '').toLowerCase();
-        const pname = PLATFORM[platform] || sub.platform;
-        const user = sub.platform_username || streamerName;
-        const message = document.getElementById(`sub-message-${subId}`).value;
-        const postAs = document.getElementById(`sub-post-as-${subId}`).value;
-        const asStreamer = postAs === '1' || (postAs === '' && ESM.defaultPersona);
-        const nick = document.getElementById(`sub-webhook-name-${subId}`).value.trim();
-        const avatar = document.getElementById(`sub-webhook-avatar-${subId}`).value.trim();
-        const url = { twitch: `https://twitch.tv/${user}`, kick: `https://kick.com/${user}`, tiktok: `https://tiktok.com/@${user}` }[platform] || `https://${platform}.com/${user}`;
-        const vars = { username: user, streamer: user, platform: pname, url, title: 'Sample stream title', game: 'Just Chatting', description: 'Sample video description', everyone: '@everyone' };
-        CFMsgPreview.render(frame, {
-            username: asStreamer ? (nick || user) : ESM.botName,
-            avatarUrl: asStreamer ? avatar : ESM.botAvatar,
-            content: window.CFAnnounceTemplate ? CFAnnounceTemplate.render(message || ESM.defaultMessage, vars) : CFMsgPreview.fill(message || ESM.defaultMessage, vars),
-            embeds: [{
-                color: COLOR[platform] || '#36393f',
-                author: { name: `${user} is LIVE on ${pname}!` },
-                title: vars.title, url,
-                fields: [{ name: 'Playing', value: vars.game, inline: true }, { name: 'Viewers', value: '123', inline: true }],
-                thumbnail: { placeholder: '' },
-                image: { placeholder: 'Live stream preview' },
-                timestamp: true,
-            }],
-        }, CTX);
-        const ping = document.getElementById(`sub-ping-${subId}`).value;
-        const pingNote = card.querySelector('[data-esm-ping-note]');
-        const role = ESM.roles.find(r => r.id === ping);
-        pingNote.textContent = ping === 'everyone' ? 'Pings @everyone in a separate message just before the post.'
-            : role ? `Pings @${role.name} in a separate message just before the post.` : '';
-        pingNote.hidden = !pingNote.textContent;
-    };
-
     const buildSubscriptionCard = (sub, streamer) => {
         const subId = sub.subscription_id;
         const platform = String(sub.platform || '').toLowerCase();
@@ -256,8 +212,18 @@ document.addEventListener('DOMContentLoaded', () => {
         title.appendChild(el('span', 'esm-meta',
             `Posts in ${channelName ? '#' + channelName : 'the server default channel'} · ${sub.last_announced_at ? 'last notified ' + ago(sub.last_announced_at) : 'not notified yet'}`));
         const actions = el('div', 'esm-head-actions');
-        if (sub.is_live) actions.appendChild(el('span', 'cf-pill is-ok', 'Live now'));
-        const del = el('button', 'btn btn-sm btn-danger', 'Delete');
+        if (sub.is_live && !sub.pause) actions.appendChild(el('span', 'cf-pill is-ok', 'Live now'));
+        if (sub.pause) {
+            title.appendChild(el('span', 'esm-meta', sub.pause.text));
+            actions.appendChild(el('span', 'cf-pill is-warn', sub.pause.kind === 'gone' ? 'Account not found' : 'Paused'));
+            if (sub.pause.canRestart) {
+                const again = el('button', 'btn btn-sm btn-secondary', 'Start again');
+                again.type = 'button';
+                again.dataset.stRestart = String(subId);   // handled in streaming.ejs
+                actions.appendChild(again);
+            }
+        }
+        const del = el('button', 'btn btn-sm btn-danger', 'Remove');
         del.type = 'button';
         del.dataset.subId = subId;
         del.dataset.esmRemove = '';
@@ -299,7 +265,7 @@ document.addEventListener('DOMContentLoaded', () => {
         grid.appendChild(c);
         c = col('col-md-6');
         c.append(label(`sub-role-${subId}`, 'Live role'),
-            select(`sub-role-${subId}`, `subscriptions[${subId}][live_role_id]`, [opt('', 'None', !sub.live_role_id), ...roleOptions(sub.live_role_id, { gate: true })]),
+            gives(select(`sub-role-${subId}`, `subscriptions[${subId}][live_role_id]`, [opt('', 'None', !sub.live_role_id), ...roleOptions(sub.live_role_id, { gate: true })])),
             hint('Given to the linked Discord member while live.'));
         grid.appendChild(c);
         c = col('col-md-6');
@@ -332,20 +298,10 @@ document.addEventListener('DOMContentLoaded', () => {
             hint(ESM.defaultMessage ? 'Leave empty to use the server default message.' : 'Leave empty to post the live card on its own.', `sub-message-hint-${subId}`));
         grid.appendChild(c);
         c = col('col-lg-6');
-        const frame = el('div', 'cf-mp-frame');
-        frame.dataset.esmPreview = '';
-        const pingNote = el('p', 'form-text');
-        pingNote.dataset.esmPingNote = '';
-        pingNote.hidden = true;
-        const pa = el('div', 'esm-preview-actions');
-        const testBtn = el('button', 'btn btn-sm btn-secondary', 'Send test');
-        testBtn.type = 'button';
-        testBtn.dataset.esmTest = subId;
-        const testStatus = el('span', 'cf-status-line');
-        testStatus.setAttribute('aria-live', 'polite');
-        pa.append(testBtn, testStatus);
-        const plabel = el('span', 'form-label', 'Preview');
-        c.append(plabel, frame, pingNote, pa);
+        // What gets posted, with this block's fields as they stand. CFPostPreview.start() below wakes it up.
+        const preview = document.getElementById('cfk-esm-post-preview').content.firstElementChild.cloneNode(true);
+        preview.setAttribute('data-pp-id', subId);
+        c.append(preview);
         grid.appendChild(c);
 
         // Webhook identity
@@ -380,10 +336,13 @@ document.addEventListener('DOMContentLoaded', () => {
             c = col('col-12');
             const vsw = el('div', 'form-check form-switch');
             const nv = el('input', 'form-check-input');
-            nv.type = 'checkbox'; nv.id = `sub-notify-videos-${subId}`; nv.name = `subscriptions[${subId}][notify_videos]`; nv.checked = !!sub.notify_videos;
+            nv.type = 'checkbox'; nv.id = `sub-notify-videos-${subId}`; nv.name = `subscriptions[${subId}][tiktok_vod_notifications]`; nv.value = '1'; nv.checked = !!sub.tiktok_vod_notifications;
+            // Sent as well, so that "off" arrives too: an unticked box sends nothing.
+            const nvOff = el('input');
+            nvOff.type = 'hidden'; nvOff.name = nv.name; nvOff.value = '0';
             const nvl = el('label', 'form-check-label', 'Announce new videos');
             nvl.htmlFor = nv.id;
-            vsw.append(nv, nvl);
+            vsw.append(nvOff, nv, nvl);
             c.append(vsw, hint('Checked every 5 minutes. Only videos from the last 24 hours are announced; older ones are recorded without a post.'));
             grid.appendChild(c);
             c = col('col-12');
@@ -397,10 +356,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         card.appendChild(grid);
 
-        const redraw = () => drawPreview(card, sub, streamer.name);
-        card.addEventListener('input', redraw);
-        card.addEventListener('change', redraw);
-        return { card, redraw };
+        return card;
     };
 
     editStreamerModal.addEventListener('show.bs.modal', event => {
@@ -413,7 +369,14 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('edit-streamer-form').action = '/manage/<%= guild.id %>/edit-consolidated-streamer';
         document.getElementById('edit-streamer-name').textContent = streamer.name;
         document.getElementById('consolidated-streamer-id').value = streamer.id;
-        document.getElementById('discord-user-id').value = streamer.discord_user_id || '';
+        // Somebody who signed in to the account themselves is that streamer in every server (core/streamer-links.js).
+        const member = document.getElementById('discord-user-id');
+        member.value = streamer.discord_user_id || '';
+        member.readOnly = streamer.link_source === 'signin';
+        document.getElementById('discord-user-id-desc').textContent = member.readOnly
+            ? 'This member signed in to the account themselves, so it cannot be changed here.'
+            : 'Optional. The live role goes to this member, and self-promo recognises them. This counts in this server only.'
+                + (streamer.link_source === 'name' ? ' The bot filled this in because the names match: please check it.' : '');
         editStreamerModal.setAttribute('data-current-streamer', JSON.stringify(streamer));
 
         subscriptionsContainer.replaceChildren();
@@ -424,10 +387,9 @@ document.addEventListener('DOMContentLoaded', () => {
             subscriptionsContainer.appendChild(st);
         } else {
             subs.forEach(sub => {
-                const { card, redraw } = buildSubscriptionCard(sub, streamer);
-                subscriptionsContainer.appendChild(card);
-                redraw();
+                subscriptionsContainer.appendChild(buildSubscriptionCard(sub, streamer));
             });
+            CFPostPreview.start(subscriptionsContainer);
         }
 
         // Block / unblock: each of this person's accounts goes on (or comes off) the server's Blocked
@@ -460,7 +422,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 return j;
             };
             b.addEventListener('click', async () => {
-                if (!blocked && !confirm(`Block ${streamer.name}? None of their streams will be announced in this server and automatic tracking will not add them again. Their settings are kept, so you can unblock them at any time.`)) return;
+                if (!blocked && !await CFDialog.ask(`Block ${streamer.name}?`, 'Block them', 'None of their streams are announced in this server, and automatic tracking does not add them again. Their settings are kept, so you can unblock them at any time.')) return;
                 b.disabled = true;
                 blockStatus.textContent = blocked ? 'Unblocking...' : 'Blocking...';
                 try {
@@ -481,7 +443,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // Delete a subscription.
+    // Remove a subscription.
     subscriptionsContainer.addEventListener('click', async (e) => {
         // Change a username (the account renamed on the platform).
         const rnOpen = e.target.closest('[data-esm-rename]');
@@ -523,9 +485,8 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
         const del = e.target.closest('[data-esm-remove]');
-        const test = e.target.closest('[data-esm-test]');
         if (del) {
-            if (!confirm('Delete this announcement? This cannot be undone.')) return;
+            if (!await CFDialog.ask('Take this account off the list?', 'Take it off', { text: 'Nothing is announced for it any more. It stays under Recently removed for 30 days, with its settings.', keep: 'Keep it', danger: true })) return;
             del.disabled = true;
             try {
                 const r = await fetch('/manage/<%= guild.id %>/delete-subscription', {
@@ -547,32 +508,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 editStreamerModal.dataset.changed = '1';
             } catch (err) {
                 del.disabled = false;
-                alert('Could not delete it: ' + err.message);
-            }
-        } else if (test) {
-            const subId = test.dataset.esmTest;
-            const status = test.nextElementSibling;
-            const channelId = document.getElementById(`sub-channel-${subId}`).value;
-            test.disabled = true;
-            setStatus(status, 'Sending', '');
-            try {
-                const msg = document.getElementById(`sub-message-${subId}`).value;
-                const r = await fetch(`/api/guilds/${ESM.guildId}/streaming/test-alert`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        subscription_id: subId,
-                        channel_id: channelId || undefined,
-                        message: msg || ESM.defaultMessage,
-                        ping_role_id: document.getElementById(`sub-ping-${subId}`).value,
-                    }),
-                });
-                const j = await r.json().catch(() => ({}));
-                if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
-                setStatus(status, `Test posted in #${j.channel}. Nobody was pinged.`, 'ok');
-            } catch (err) {
-                setStatus(status, err.message, 'bad');
-            } finally {
-                test.disabled = false;
+                CFDialog.say('Could not remove it: ' + err.message, 'error');
             }
         }
     });

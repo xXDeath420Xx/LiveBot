@@ -1,5 +1,7 @@
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { formatTimeInZone } from '../utils/guild-timezone.js';
+import { leaderboardOptOutClause } from './privacy-settings.js';
 
 /**
  * Server Statistics Manager - Track and analyze server metrics
@@ -44,10 +46,10 @@ class ServerStatsManager {
         [guildId]
       );
 
-      // Update peak activity hours
+      // Update peak activity hours, kept per UTC weekday and hour (peakTime shows them on the server's own clock)
       const now = new Date();
-      const hour = now.getHours();
-      const dayOfWeek = now.getDay();
+      const hour = now.getUTCHours();
+      const dayOfWeek = now.getUTCDay();
 
       await pool.execute(
         `INSERT INTO peak_activity_hours (guild_id, hour_of_day, day_of_week, message_count, active_users)
@@ -167,23 +169,52 @@ class ServerStatsManager {
       );
 
       logger.info(`[ServerStatsManager] Took snapshot for guild ${guildId}`);
+      await this.fillMissingDays(guildId, { members: members.size, bots });
     } catch (error) {
       logger.error(`[ServerStatsManager] Error taking snapshot: ${error.message}`);
     }
   }
 
   /**
-   * Take snapshots for all guilds
+   * Days without a count since the last one (the bot was away, or this server was not counted), up to a year back: the members are
+   * worked back from today's count with the recorded joins and leaves, right to within a few members over months. What else a
+   * snapshot holds is not known for those days and stays empty.
+   * @returns {Promise<number>} how many days were filled in
    */
-  async takeAllSnapshots() {
-    try {
-      for (const [guildId, guild] of this.client.guilds.cache) {
-        await this.takeSnapshot(guild);
-      }
-      logger.info(`[ServerStatsManager] Took snapshots for ${this.client.guilds.cache.size} guilds`);
-    } catch (error) {
-      logger.error(`[ServerStatsManager] Error taking all snapshots: ${error.message}`);
+  async fillMissingDays(guildId, { members, bots }) {
+    const [[gap]] = await pool.execute(
+      `SELECT DATEDIFF(CURDATE(), GREATEST(
+                COALESCE((SELECT MAX(snapshot_date) FROM server_stats_snapshots WHERE guild_id = ? AND snapshot_date < CURDATE()) + INTERVAL 1 DAY, '1970-01-01'),
+                (SELECT MIN(stat_date) FROM activity_stats WHERE guild_id = ?),
+                CURDATE() - INTERVAL 365 DAY)) AS days`,
+      [guildId, guildId]
+    );
+    const days = Number(gap?.days) || 0;
+    if (days <= 0) return 0;
+    const [changes] = await pool.execute(
+      `SELECT DATEDIFF(CURDATE(), stat_date) AS ago, CAST(members_joined AS SIGNED) - CAST(members_left AS SIGNED) AS net
+       FROM activity_stats WHERE guild_id = ? AND stat_date >= CURDATE() - INTERVAL ? DAY AND stat_date < CURDATE()`,
+      [guildId, days]
+    );
+    const net = new Map(changes.map(c => [Number(c.ago), Number(c.net)]));
+    const rows = [];
+    let count = members;
+    for (let ago = 1; ago <= days; ago++) {
+      count = Math.max(bots, count - (net.get(ago) ?? 0));   // before that day's joins and leaves
+      rows.push([guildId, ago, count, bots, count - bots]);
     }
+    for (let i = 0; i < rows.length; i += 100) {
+      const part = rows.slice(i, i + 100);
+      await pool.query(
+        `INSERT IGNORE INTO server_stats_snapshots
+         (guild_id, snapshot_date, member_count, bot_count, human_count, online_count, role_count, channel_count, text_channel_count,
+          voice_channel_count, category_count, emoji_count, sticker_count, boost_level, boost_count)
+         VALUES ${part.map(() => '(?, CURDATE() - INTERVAL ? DAY, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)').join(', ')}`,
+        part.flat()
+      );
+    }
+    logger.info(`[ServerStatsManager] Filled in ${days} missing day(s) for guild ${guildId}`);
+    return days;
   }
 
   /**
@@ -225,7 +256,7 @@ class ServerStatsManager {
   }
 
   /**
-   * Get top users by messages
+   * Get top users by messages (without members who hid themselves from leaderboards)
    */
   async getTopMessageUsers(guildId, days = 7, limit = 10) {
     try {
@@ -233,6 +264,7 @@ class ServerStatsManager {
         `SELECT user_id, SUM(message_count) as total_messages, SUM(word_count) as total_words
          FROM message_stats
          WHERE guild_id = ? AND stat_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+           AND ${leaderboardOptOutClause()}
          GROUP BY user_id
          ORDER BY total_messages DESC
          LIMIT ?`,
@@ -289,21 +321,11 @@ class ServerStatsManager {
     }
   }
 
-  /**
-   * Format day of week
-   */
-  formatDayOfWeek(day) {
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    return days[day] || 'Unknown';
-  }
-
-  /**
-   * Format hour with AM/PM
-   */
-  formatHour(hour) {
-    const ampm = hour >= 12 ? 'PM' : 'AM';
-    const displayHour = hour % 12 || 12;
-    return `${displayHour}:00 ${ampm}`;
+  /** "Mondays at 5:00 PM" in the time zone `tz`: when this UTC weekday and hour falls there this week. */
+  peakTime(peak, tz, now = new Date()) {
+    const at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(),
+      now.getUTCDate() - now.getUTCDay() + Number(peak.day_of_week), Number(peak.hour_of_day)));
+    return `${formatTimeInZone(at, tz, { weekday: 'long' })}s at ${formatTimeInZone(at, tz, { hour: 'numeric', minute: '2-digit' })}`;
   }
 }
 

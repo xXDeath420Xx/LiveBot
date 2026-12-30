@@ -7,7 +7,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-microchip"></i>
-                <span>AI moderation</span>
+                <h1><%= locals.pageTitle || 'AI moderation' %></h1>
             </div>
             <div class="page-section-subtitle">A second look at messages the other filters let through. The AI is only asked when cheap checks are unsure, and every category starts as a mod card, never a punishment.</div>
         </div>
@@ -166,7 +166,7 @@
             </div>
             <div class="cf-row" data-wave>
                 <div class="cf-row-text">
-                    <label class="cf-row-label" for="amWaveWindow">Within</label>
+                    <label class="cf-row-label" for="amWaveWindow">Posted within</label>
                     <p class="cf-row-desc">How close together their posts have to be.</p>
                 </div>
                 <div class="cf-row-control"><div class="cf-input-unit"><input id="amWaveWindow" type="number" min="1" max="30" class="form-control"><span class="cf-unit">minutes</span></div></div>
@@ -187,7 +187,7 @@
             </div>
             <div class="cf-row" data-wave>
                 <div class="cf-row-text">
-                    <label class="cf-row-label" for="amWaveGuardMin">For</label>
+                    <label class="cf-row-label" for="amWaveGuardMin">Slow mode or lock lasts</label>
                     <p class="cf-row-desc">How long the slow mode or lock lasts.</p>
                 </div>
                 <div class="cf-row-control"><div class="cf-input-unit"><input id="amWaveGuardMin" type="number" min="1" max="60" class="form-control"><span class="cf-unit">minutes</span></div></div>
@@ -331,7 +331,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const pct = (v) => (v == null ? '–' : `${Math.round(v * 100)}%`);
@@ -520,10 +520,10 @@
       const c = r.ai?.classification;
       out.replaceChildren(
         el('div', {}, el('strong', { text: r.decision?.catch ? `Would catch: ${state.categories.find(x => x.id === r.decision.category)?.label} (${pct(r.decision.confidence)}), action ${state.actions.find(a => a.id === r.decision.action)?.label}` : 'Would not catch' })),
-        r.decision?.belowBanGate ? el('div', { class: 'am-reason', text: `Set to ban when certain: ${r.decision.why}.` }) : null,
+        r.decision?.belowBanGate ? el('div', { class: 'am-reason', text: `Set to ban when certain: ${r.decision.why}.` }) : '',
         el('div', { class: 'am-muted', text: `Warning-sign score ${r.score} (${r.band}). ${c ? `AI: ${c.labels.length ? c.labels.map(l => `${l.category} ${pct(l.confidence)}`).join(', ') : 'nothing found'}${r.ai.model ? ` · ${r.ai.model}` : ''}` : `AI: no answer (${r.ai?.status})`}` }),
-        c?.reason ? el('div', { class: 'am-reason', text: c.reason }) : null,
-        r.signals?.length ? el('div', { class: 'cf-chips' }, r.signals.map(s => el('span', { class: 'cf-chip', text: s.id.replace(/_/g, ' ') }))) : null,
+        c?.reason ? el('div', { class: 'am-reason', text: c.reason }) : '',
+        r.signals?.length ? el('div', { class: 'cf-chips' }, r.signals.map(s => el('span', { class: 'cf-chip', text: s.id.replace(/_/g, ' ') }))) : '',
         el('div', { class: 'am-muted', text: `Read as: ${r.folded}` }),
       );
     } catch (err) { out.replaceChildren(); showError(err.message); }

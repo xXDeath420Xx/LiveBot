@@ -14,7 +14,7 @@ import { fileURLToPath } from 'url';
 
 const root = path.resolve(process.env.CF_CHECK_DEPS_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
 const PACKAGES = ['.', 'dashboard', 'stream-relay', 'cf-jellyfin'];
-const SKIP = /(^|\/)(node_modules|public|frontend|desktop|docs|cinema|windrose-agent|services\/certifried-extension|vendor|dist|build)\//;
+const SKIP = /(^|\/)(node_modules|public|frontend|desktop|docs|cinema|windrose-agent|vendor|dist|build)\//;
 const builtins = new Set(builtinModules.flatMap((m) => [m, `node:${m}`]));
 
 function globRe(glob) { // ** = any path, * = one path segment

@@ -119,7 +119,7 @@ async function test(interaction, guild) {
 }
 
 async function scan(interaction, guild) {
-    const out = nsfw.startScan(guild, interaction.user.id);
+    const out = await nsfw.startScan(guild, interaction.user.id);
     return interaction.reply({
         content: out.ok ? `Scan started. It never acts: finds go to the NSFW review queue (it stops at today's cap). ${dash(guild.id)}` : out.error,
         ...EPHEMERAL,

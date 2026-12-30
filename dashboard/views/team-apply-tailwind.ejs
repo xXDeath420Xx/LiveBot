@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: (locals.pageTitle ? locals.pageTitle + ' · Apply' : 'Apply') + ' · CertiFried', description: locals.pageDescription || 'Send an application. It opens a private ticket in the Discord server that the team reviews.', path: '/apply/' + slug, noindex: true }) %>
+<%- include('partials/site-head', { title: (locals.pageTitle ? locals.pageTitle + ' · Apply' : 'Apply'), description: locals.pageDescription || 'Send an application. It opens a private ticket in the Discord server that the team reviews.', path: '/apply/' + slug, noindex: true }) %>
     <script src="/js/csrf.js"></script>
     <% if (locals.turnstileSiteKey) { %><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><% } %>
     <style>
@@ -112,7 +112,8 @@
                 field.className = 'field';
                 const id = 'q-' + q.question_id;
                 const choices = Array.isArray(q.question_options) ? q.question_options : [];
-                const isChecks = q.question_type === 'multiselect' && choices.length;
+                const isRadio = q.question_type === 'radio' && choices.length;
+                const isChecks = isRadio || (q.question_type === 'multiselect' && choices.length);
 
                 const label = document.createElement(isChecks ? 'p' : 'label');
                 label.className = 'field-label';
@@ -126,19 +127,19 @@
                 }
                 field.appendChild(label);
 
-                // A multi-select becomes checkboxes; the member/role/channel pickers have no meaning
-                // outside Discord, so they degrade to a text box.
+                // A multi-select becomes checkboxes and "Pick One" radio buttons; the member/role/channel pickers have
+                // no meaning outside Discord, so they degrade to a text box, and a file is asked for as a link.
                 let inputEl;
                 if (isChecks) {
                     inputEl = document.createElement('div');
                     inputEl.className = 'ap-checks';
-                    inputEl.setAttribute('role', 'group');
+                    inputEl.setAttribute('role', isRadio ? 'radiogroup' : 'group');
                     inputEl.setAttribute('aria-labelledby', id + '-label');
                     choices.forEach((choice, i) => {
                         const row = document.createElement('label');
                         row.className = 'ap-check';
                         const box = document.createElement('input');
-                        box.type = 'checkbox';
+                        box.type = isRadio ? 'radio' : 'checkbox';
                         box.value = choice;
                         box.name = id;
                         if (i === 0) box.id = id;
@@ -159,7 +160,8 @@
                     inputEl.className = 'form-input';
                     inputEl.type = q.question_type === 'number' ? 'number' : 'text';
                     inputEl.maxLength = 300;
-                    if (/twitch/i.test(q.question_text || '')) inputEl.placeholder = twitchRequired ? 'twitch.tv/yourname' : 'twitch.tv/yourname (leave blank if you do not stream yet)';
+                    if (q.question_type === 'file') inputEl.placeholder = 'Paste a link to your picture or file';
+                    else if (/twitch/i.test(q.question_text || '')) inputEl.placeholder = twitchRequired ? 'twitch.tv/yourname' : 'twitch.tv/yourname (leave blank if you do not stream yet)';
                 }
                 if (!isChecks) inputEl.id = id;
                 field.appendChild(inputEl);
@@ -171,6 +173,8 @@
             const id = 'q-' + q.question_id;
             const boxes = document.querySelectorAll('input[type="checkbox"][name="' + id + '"]');
             if (boxes.length) return Array.from(boxes).filter(b => b.checked).map(b => b.value);
+            const radios = document.querySelectorAll('input[type="radio"][name="' + id + '"]');
+            if (radios.length) return (Array.from(radios).find(b => b.checked) || { value: '' }).value;
             const el = $(id);
             return ((el && el.value) || '').trim();
         }
@@ -181,7 +185,7 @@
                 const data = await r.json().catch(() => ({}));
                 hide('loading');
                 if (!data.exists) { show('missing'); return; }
-                if (data.title) { $('ap-title').textContent = data.title; document.title = data.title + ' · Apply · CertiFried'; }
+                if (data.title) { $('ap-title').textContent = data.title; document.title = data.title + ' · Apply' + document.title.slice(document.title.lastIndexOf(' · ')); }
                 if (data.guildName) { $('ap-server').textContent = 'From ' + data.guildName; $('ap-server').hidden = false; }
                 if (!data.open && !data.preview) { show('closed'); return; }
                 questions = data.questions || [];

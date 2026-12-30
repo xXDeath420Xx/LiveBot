@@ -33,8 +33,8 @@
     $('deck-theme').value = document.documentElement.getAttribute('data-theme') || 'dark';
     $('deck-theme').addEventListener('change', function () { document.documentElement.setAttribute('data-theme', this.value); try { localStorage.setItem(THEME, this.value); } catch (e) { /* ignore */ } });
     $('deck-menu-btn').addEventListener('click', function () { var menu = $('deck-menu'); menu.hidden = !menu.hidden; this.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true'); });
-    $('deck-forget').addEventListener('click', function () {
-        if (!current || !window.confirm('Forget this deck on this phone? You need the link again to open it.')) return;
+    $('deck-forget').addEventListener('click', async function () {
+        if (!current || !await CFDialog.ask('Forget this deck on this phone?', 'Forget it', 'You need the link again to open it.')) return;
         keys = keys.filter(function (x) { return x.key !== current; }); save(keys);
         current = keys.length ? keys[0].key : null;
         history.replaceState(null, '', location.pathname + location.search);
@@ -83,11 +83,11 @@
             .catch(function () { return { ok: false, status: 0, data: { message: 'No connection. Check the phone is online.' } }; });
     }
 
-    var last = '';
+    var last = '', siteEnd = document.title.slice(document.title.lastIndexOf(' · '));   // the site's name, as the page has it
     function draw(d) {
         $('deck-state').hidden = true;
         $('deck-title').textContent = d.deck.name;
-        document.title = d.deck.name + ' · CertiFried';
+        document.title = d.deck.name + siteEnd;
         var s = d.studio.connected ? (d.studio.obs ? 'Studio and OBS connected' + (d.studio.scene ? ': ' + d.studio.scene : '') : 'Studio connected, OBS is not') : 'CertiFried Studio is not connected';
         $('deck-sub').textContent = s + (d.key.limited ? ' · ' + d.key.label : '');
         var entry = keys.filter(function (x) { return x.key === current; })[0];

@@ -16,6 +16,7 @@
  *   stream-actions.js clips, title, category, ads, raids, polls, predictions, announcements, shoutouts, chat clear/delete
  *   counters.js    Counter changed events (observed variable store)          timers.js / timer-job.js  timers (tokes_timers)
  *   overlays/      Phase 3: OBS overlays and alerts (alert box, chat, events, goal, counter, now playing, text and media)
+ *   session.js / stream-numbers.js   what one stream is, its numbers, {session.*} and the "Stream is over" trigger
  *   devices/       Phase 5: lights (Studio's and Govee / LIFX cloud), Voicemeeter and Stream Deck actions and requests
  *   viewers/       viewer stats and loyalty points (H-747): records, watch time, points, ranks, the points commands
  *   youtube/       YouTube Live (H-741): live detection, chat through streamList, Super Chats, memberships, quota guard
@@ -50,9 +51,11 @@ import { createHelix } from './helix.js';
 import { createKickApi } from './kick-api.js';
 import { createStreamInfo, pickInfoChannel, twitchAppStreamInfo } from './stream-info.js';
 import { createStreamActions } from './stream-actions.js';
+import { createChannelTotals } from './channel-totals.js';
 import { observeVariables, variableChangedEvent } from './counters.js';
 import { noteChatLine } from './timers.js';
 import { createRedemptionCounts, countForEvent } from '../twitch-redemption-counts.js';
+import { saveOnStop } from '../shutdown.js';
 
 let building = null;
 let started = false;
@@ -100,6 +103,7 @@ async function build() {
     const kick = createKickApi();
     const streamInfo = createStreamInfo({ fetchers: { twitch: ({ channelId }) => twitchAppStreamInfo(channelId), kick: ({ channelId }) => kick.streamInfo(channelId),
         youtube: (c) => box.youtube?.service?.streamInfo(c) || null } });   // YouTube: the service's own state, no API call
+    const totals = createChannelTotals({ store, helix, kick, youtube: (pid) => box.youtube?.service?.subscriberCount(pid) });   // followers and subs as the platforms say them
     const streamActions = createStreamActions({ helix, kick, streamInfo, sendChat: (m) => io.sendChat(m) });
     io.streamAction = (step, ctx) => streamActions.run(step, ctx);
     io.streamInfo = async (profileId, ev) => {
@@ -108,13 +112,13 @@ async function build() {
     };
     const engine = createEngine({ store, render, io, logger });
     const ingest = createIngest({ store, engine, feed, hub, logger, ignoreLogins, onChatLine: noteChatLine,
-        isOwnBot: (p, id, line) => ownBotSync(p, id, line), optouts: viewerOptOuts });
+        isOwnBot: (p, id, line) => ownBotSync(p, id, line), optouts: viewerOptOuts, runsServer: io.runsServer });
     const sounds = createSoundLibrary({ store });
     const studio = createStudioServices({ store, engine, ingest, sounds, logger });
     // Studio's music.* requests (music.overlay: the "CertiFried Music" source URL) go to song requests; the rest as before.
     let onRequest = (conn, method, params) => (String(method).startsWith('music.') && box.music ? box.music.service.onStudioRequest(conn, method, params) : studio.onRequest(conn, method, params));
     hub.use({ onState: studio.onState, onEvent: studio.onEvent, onRequest, onConnect: studio.onConnect });
-    Object.assign(box, { io, engine, ingest, sounds, studio, auth, helix, kick, streamInfo, streamActions });
+    Object.assign(box, { io, engine, ingest, sounds, studio, auth, helix, kick, streamInfo, totals, streamActions });
     // One-off Studio jobs (studio-jobs.js, 2026-11-20): run when the streamer's Studio is connected, new enough and they are not live.
     try {
         const { ownerLiveCheck } = await import('./studio-jobs.js');
@@ -179,6 +183,21 @@ async function build() {
         box.overlays = await attachOverlays(box, { onRequest });
     } catch (err) {
         logger.warn?.(`[StreamBot] overlays did not load: ${err?.message}`);
+    }
+    // This stream's numbers (stream-numbers.js): {session.*} and the "Stream is over" trigger. After the overlays: their store reads
+    // the event log.
+    try {
+        const { attachStreamNumbers } = await import('./stream-numbers.js');
+        box.numbers = await attachStreamNumbers(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] stream numbers did not load: ${err?.message}`);
+    }
+    // Bluesky (core/stream-bot/bluesky): the live badge and posts on a streamer's own account, with an app password they connect.
+    try {
+        const { attachBluesky } = await import('./bluesky/index.js');
+        box.bluesky = await attachBluesky(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] Bluesky did not load: ${err?.message}`);
     }
     // Collab partners (2026-12-14; core/stream-bot/collab): {collab.text} {collab.names} {collab.links} {collab.channels} {collab.count} from Twitch
     // Shared Chat (the stored shared_chat events) and the @names in the stream title, without the profile's own channels.
@@ -354,6 +373,8 @@ export async function startStreamBot(server) {
     sb.viewers?.service.start();                           // viewer watch time: a sample every 5 minutes while a channel is live
     sb.youtube?.service?.start();                          // YouTube Live: live checks and the chat reader (only when set up)
     sb.control?.service.start();                           // viewer count steps and upcoming ads (only for profiles that use them)
+    sb.numbers?.start();                                   // this stream's viewers once a minute, and "Stream is over"
+    sb.bluesky?.start().catch((err) => sb.logger?.warn?.(`[StreamBot] Bluesky did not start: ${err?.message}`));   // live badges and posts under way
     sb.extras?.start();                                    // 7TV / BetterTTV emote changes and DonorDrive (only sources and automations that use them)
     sb.highlights?.start();                                // highlights: the minute flush, the ranking tick and the PC audio job API
     sb.wave4?.start();                                     // the minute ticker: On a schedule automations and values that expire
@@ -370,6 +391,7 @@ export async function startStreamBot(server) {
     sb.tipFeeds = createTipFeeds({ store: sb.store, ingest: sb.ingest, logger: sb.logger });
     sb.tipFeeds.start().catch((err) => sb.logger.warn?.(`[StreamBot] tip feeds did not start: ${err.message}`));
     sb.logger.info?.(`[StreamBot] realtime endpoint on ${WS_PATH}; tip feeds started`);
+    saveOnStop('stream bot', () => Promise.all([sb.music?.service.close(), sb.highlights?.stop(), sb.youtube?.service?.stop()]));
 }
 
 const fire = (fn) => { getStreamBot().then(fn).catch(() => { /* the stream bot never breaks a receiver */ }); };

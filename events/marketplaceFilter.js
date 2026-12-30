@@ -7,13 +7,14 @@ import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { themeColor } from '../core/guild-theme.js';
-import { isIgnoredChannel } from '../core/protection-exempt.js';
+import { isIgnoredChannel, protectionHold } from '../core/protection-exempt.js';
+import { alertChannel, namedLogChannel } from '../core/protection-alert.js';
 
 // Minimum account age in days
 const MIN_ACCOUNT_AGE_DAYS = 7;
 
-// Marketplace channel keywords to match
-const MARKETPLACE_KEYWORDS = ['marketplace', 'market', 'trading', 'buy-sell', 'for-sale', 'wtb', 'wts', 'seed-exchange'];
+// Whole words in the name of a marketplace channel: #marketing and #newtbot are not one.
+const MARKETPLACE_NAME = /(?:^|[^a-z0-9])(?:marketplaces?|markets?|trading|buy-sell|for-sale|wtb|wts|seed-exchange)(?![a-z0-9])/;
 
 export default {
     name: 'messageCreate',
@@ -22,10 +23,7 @@ export default {
         if (message.author.bot || !message.guild) return;
 
         // Check if this is a marketplace channel
-        const channelName = message.channel.name?.toLowerCase() || '';
-        const isMarketplace = MARKETPLACE_KEYWORDS.some(keyword => channelName.includes(keyword));
-
-        if (!isMarketplace) return;
+        if (!MARKETPLACE_NAME.test(message.channel.name?.toLowerCase() || '')) return;
 
         // Channels and categories on the protection ignore list (core/protection-exempt.js).
         if (await isIgnoredChannel(message.channel)) return;
@@ -64,6 +62,9 @@ export default {
         const accountAgeDays = (Date.now() - accountCreated.getTime()) / (1000 * 60 * 60 * 24);
 
         if (accountAgeDays < minAgeDays) {
+            // Unified allowlist / global pause (core/protection-exempt.js logs the skip).
+            if (await protectionHold(message.member ?? { guild: message.guild, id: message.author.id, user: message.author }, 'delete', 'Marketplace account age')) return;
+
             // Delete the message
             await message.delete().catch(() => {});
 
@@ -100,10 +101,8 @@ export default {
                 channelId: message.channel.id
             });
 
-            // Log to mod-logs if exists
-            const modLogChannel = message.guild.channels.cache.find(c =>
-                c.name.includes('mod-log') || c.name.includes('modlog')
-            );
+            // The server's mod log or server log, else a channel called mod-log
+            const modLogChannel = await alertChannel(message.guild) ?? namedLogChannel(message.guild);
 
             if (modLogChannel) {
                 const logEmbed = new EmbedBuilder()

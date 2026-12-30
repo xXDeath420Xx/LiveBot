@@ -19,12 +19,14 @@
  *   isIgnored         channel / category ignore decision (categories cover channels created later)
  *   settings.nsfw     the NSFW chat-image stage's settings (nsfw_img_* columns, migration 330; rules in
  *                     core/nsfw-logic.js, live side core/nsfw-protection.js)
+ *   settings.marks    what to do about pictures Discord marked (discord_marks_* columns, migration 652; same files)
  */
 import { analyzeMessage, techniqueLabel } from './obfuscated-url.js';
 import { cannotAct } from './manual-action-logic.js';
 import { validatePattern, matchPattern, compilePattern, REGEX_TIMEOUT_MS } from './automod-patterns.js';
-import { imageSettingsFrom, IMAGE_ACTIONS as NSFW_IMAGE_ACTIONS, MIN_REVIEW as NSFW_MIN, MAX_THRESHOLD as NSFW_MAX, MIN_CAP as NSFW_MIN_CAP, MAX_CAP as NSFW_MAX_CAP } from './nsfw-logic.js';
+import { imageSettingsFrom, markSettingsFrom, MARKS, IMAGE_ACTIONS as NSFW_IMAGE_ACTIONS, MIN_REVIEW as NSFW_MIN, MAX_THRESHOLD as NSFW_MAX, MIN_CAP as NSFW_MIN_CAP, MAX_CAP as NSFW_MAX_CAP } from './nsfw-logic.js';
 import { autoEscFrom, AUTO_ACTIONS, LIMITS as AUTO_LIMITS, WAVE_GUARDS, WAVE_LIMITS } from './auto-escalation-logic.js';
+import { PHISHING_SETTINGS, settingName } from './setting-changes.js';
 
 export const OBF_ACTIONS = Object.freeze(['ban', 'timeout', 'delete', 'flag', 'log']);
 export const ESC_ACTIONS = Object.freeze(['ban', 'flag']);
@@ -68,7 +70,10 @@ const minutes = (value, fallback, min = 0) => {
 };
 const ids = (value) => (Array.isArray(value) ? value : json(value, [])).map(String).filter(id => /^\d{15,25}$/.test(id));
 
-/** phishing_config row (or null) → settings. Missing columns (migration not run) read as off. */
+/** Whoever posts known scam pictures in three channels within two hours is banned (core/image-blocklist.js). On until a server switches it off (migration 571). */
+export const pictureBanOn = (row) => !!Number(row?.scam_picture_ban ?? 1);
+
+/** phishing_config row (or null) → settings. Missing columns (migration not run) read as off, but scamWords as on. */
 export function settingsFrom(row) {
     const r = row || {};
     return {
@@ -78,6 +83,8 @@ export function settingsFrom(row) {
         threatChannelId: r.threat_channel_id || null,
         // Pinged on every review alert (a card waiting for Ban / Dismiss); migration 535, empty = nobody.
         reviewPing: { roles: ids(r.review_ping_roles).slice(0, MAX_REVIEW_PINGS), users: ids(r.review_ping_users).slice(0, MAX_REVIEW_PINGS) },
+        // events/antiScamDetection.js (migration 576): on until a server switches it off.
+        scamWords: { enabled: !!Number(r.scam_words_alert ?? 1) },
         obf: {
             enabled: !!Number(r.obf_enabled ?? 0),
             action: pick(r.obf_action, OBF_ACTIONS, 'ban'),
@@ -109,12 +116,15 @@ export function settingsFrom(row) {
             trippedAt: r.breaker_tripped_at ? new Date(r.breaker_tripped_at).toISOString() : null,
         },
         nsfw: imageSettingsFrom(r),
+        marks: markSettingsFrom(r),
         // Automatic escalation (core/auto-escalation.js, migration 490): multiple channels / known signature, off by default.
         autoEsc: autoEscFrom(row),
     };
 }
 
-const SETTING_COLUMNS = {
+/** Everything cleanSettingsPatch lets through; each one needs a label in core/setting-changes.js. */
+export const SETTING_COLUMNS = {
+    scam_words_alert: 'bool',
     obf_enabled: 'bool', obf_action: OBF_ACTIONS, obf_timeout_minutes: 'minutes', obf_review_alerts: 'bool',
     everyone_enabled: 'bool', everyone_timeout_minutes: 'minutes0', everyone_strict: 'bool', everyone_allowed_roles: 'ids',
     everyone_webhooks: WEBHOOK_MODES,
@@ -126,6 +136,7 @@ const SETTING_COLUMNS = {
     review_ping_roles: 'pingIds', review_ping_users: 'pingIds',
     nsfw_img_enabled: 'bool', nsfw_img_action: NSFW_IMAGE_ACTIONS, nsfw_img_timeout_minutes: 'minutes',
     nsfw_img_act_threshold: 'score', nsfw_img_review_threshold: 'score', nsfw_img_review_alerts: 'bool', nsfw_img_daily_cap: 'count',
+    ...Object.fromEntries(Object.values(MARKS).map((m) => [m.column, m.actions])),
     esc_multichannel_enabled: 'bool', esc_signature_enabled: 'bool', esc_auto_action: AUTO_ACTIONS,
     esc_auto_window_seconds: { range: AUTO_LIMITS.windowSeconds, what: 'The window', unit: 'seconds' },
     esc_auto_min_channels: { range: AUTO_LIMITS.minChannels, what: 'The number of channels', unit: '' },
@@ -151,7 +162,7 @@ export function cleanSettingsPatch(patch) {
         else if (kind === 'minutes' || kind === 'minutes0') {
             const n = Math.round(Number(v));
             const min = kind === 'minutes0' ? 0 : 1;
-            if (!Number.isFinite(n) || n < min || n > 40320) return { ok: false, error: `${col.replace(/_/g, ' ')} must be ${min}-40320 minutes.` };
+            if (!Number.isFinite(n) || n < min || n > 40320) return { ok: false, error: `${settingName(PHISHING_SETTINGS, col)} must be from ${min} to 40320 minutes.` };
             values[col] = n;
         } else if (kind === 'ids' || kind === 'pingIds') {
             const list = [...new Set((Array.isArray(v) ? v : []).map(String).filter(id => /^\d{15,25}$/.test(id)))];
@@ -160,7 +171,7 @@ export function cleanSettingsPatch(patch) {
         } else if (kind === 'score' || kind === 'count') {
             const n = Number(v);
             const [lo, hi] = kind === 'score' ? [NSFW_MIN, NSFW_MAX] : [NSFW_MIN_CAP, NSFW_MAX_CAP];
-            if (!Number.isFinite(n) || n < lo || n > hi) return { ok: false, error: `${col.replace(/_/g, ' ')} must be ${lo}-${hi}.` };
+            if (!Number.isFinite(n) || n < lo || n > hi) return { ok: false, error: `${settingName(PHISHING_SETTINGS, col)} must be from ${lo} to ${hi}.` };
             values[col] = kind === 'count' ? Math.round(n) : Math.round(n * 1000) / 1000;
         } else if (kind === 'channel') {
             if (v && !/^\d{15,25}$/.test(String(v))) return { ok: false, error: 'Pick a channel from the list.' };
@@ -171,7 +182,7 @@ export function cleanSettingsPatch(patch) {
             if (!Number.isFinite(n) || n < lo || n > hi) return { ok: false, error: `${kind.what} must be between ${lo} and ${hi}${kind.unit ? ` ${kind.unit}` : ''}.` };
             values[col] = n;
         } else if (Array.isArray(kind)) {
-            if (!kind.includes(String(v))) return { ok: false, error: `${col.replace(/_/g, ' ')} must be one of ${kind.join(', ')}.` };
+            if (!kind.includes(String(v))) return { ok: false, error: `${settingName(PHISHING_SETTINGS, col)} must be one of ${kind.join(', ')}.` };
             values[col] = String(v);
         }
     }
@@ -310,7 +321,7 @@ export function qrDecision(qr, found) {
  * @param {object} p.analysis             analyzeMessage(input)
  * @returns {{ verdict:'malicious'|'suspicious'|'safe'|'unknown', title:string, reasons:string[] }}
  */
-export function explainUrl({ input, host, listed = false, listedAs = null, safe = false, safeOverride = false, policy = null, guildAllowed = false, analysis = null }) {
+export function explainUrl({ input, host, listed = false, listedAs = null, shared = null, available = true, safe = false, safeOverride = false, policy = null, guildAllowed = false, analysis = null }) {
     const reasons = [];
     const a = analysis || analyzeMessage(input);
     if (!host) {
@@ -320,6 +331,8 @@ export function explainUrl({ input, host, listed = false, listedAs = null, safe 
     else if (safe) reasons.push(`${host} is on the built-in never-flag list (platforms and embed fixers that bulk lists get wrong).`);
     if (guildAllowed) reasons.push(`${host} is on this server's phishing allowlist.`);
     if (listed) reasons.push(`${listedAs || host} is on the phishing / scam domain list (community feeds, refreshed every 4 hours).`);
+    if (shared) reasons.push(`${shared} is a site where anybody can publish a page. The scam lists name the whole site because of some pages, which says nothing about this one, so links to it are not removed for that alone.`);
+    if (!available) reasons.push('The scam list cannot be read right now, so this link was not checked against it. Try again in a minute.');
     if (a.obfuscated) reasons.push(`The link is obfuscated: ${a.techniques.map(techniqueLabel).join(', ') || 'disguised'}.`);
     if (a.defanged && !a.obfuscated) reasons.push('The link is defanged (written so it cannot be clicked); that alone is not treated as malicious.');
     if (policy) {
@@ -332,9 +345,9 @@ export function explainUrl({ input, host, listed = false, listedAs = null, safe 
     else if (a.verdict === 'confirmed') verdict = 'malicious';
     else if (a.obfuscated || policy?.verdict === 'block') verdict = 'suspicious';
     else if (safe || guildAllowed || policy?.verdict === 'allow') verdict = 'safe';
-    if (verdict === 'unknown') reasons.push('Not on any list we hold. Unknown is not the same as safe: check where it really goes before trusting it.');
+    if (verdict === 'unknown' && available) reasons.push(`${shared ? 'We cannot tell from the address alone.' : 'Not on any list we hold.'} Unknown is not the same as safe: check where it really goes before trusting it.`);
 
-    const title = {
+    const title = verdict === 'unknown' && !available ? `Cannot check right now: ${host}` : {
         malicious: `Malicious: ${host}`,
         suspicious: `Suspicious: ${host}`,
         safe: `No problems found: ${host}`,

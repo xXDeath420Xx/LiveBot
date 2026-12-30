@@ -71,3 +71,16 @@ test('home page scam count: read from the table (plus the Kick list) and cached 
     await scamDomainCount(fake, 1_000_000 + 11 * 60 * 1000);
     assert.equal(n, 4, 're-read after 10 minutes');
 });
+
+test('a domain already marked this week is not written again', async () => {
+    const { SEEN_REFRESH_DAYS } = await import('../jobs/phishing-list-updater.js');
+    const base = MANIFEST.slice(0, MANIFEST.lastIndexOf('/') + 1);
+    stubFetch({ [MANIFEST]: 'p1.txt\n', [base + 'p1.txt']: 'bad-one.example\n' });
+    calls.length = 0;
+    await updateLists();
+    const sql = calls.find((c) => /INSERT INTO phishing_domains/.test(c.sql)).sql.replace(/\s+/g, ' ');
+    assert.ok(SEEN_REFRESH_DAYS >= 1 && SEEN_REFRESH_DAYS <= 15, 'well inside the 30-day prune');
+    assert.match(sql, /last_seen_at = IF\(last_seen_at >= NOW\(\) - INTERVAL 7 DAY, last_seen_at, NOW\(\)\)/);
+    // MariaDB applies these in order, so source has to be decided while last_seen_at still holds the old mark.
+    assert.ok(sql.indexOf('source = IF(') < sql.indexOf('last_seen_at = IF('));
+});

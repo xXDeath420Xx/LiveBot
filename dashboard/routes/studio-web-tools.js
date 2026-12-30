@@ -10,13 +10,16 @@
  *     POST /stream/bot/api/chat-filters/:channelId/try          { text, role, repeat }  what the saved filters would do with a message
  *     Part 3 (2026-11-22): automod.punish per rule (delete | timeout | escalate; services/certifried-bot/filter-punish.js). The
  *     list says per channel whether timeouts can run (`timeouts`, core/stream-bot/channel-grant.js: the streamer's Stream bot
- *     grant with moderator:manage:banned_users); a save that times out without it is refused with the reason (409).
+ *     grant with moderator:manage:banned_users); a save that times out without it is refused with the reason (409). It also
+ *     says whether that grant may remove messages (`removal`) and the last caught message nobody could remove (`trouble`).
  *   Giveaways (!join; services/certifried-bot/giveaway.js, tables tokes_giveaways / tokes_giveaway_entries)
- *     GET  /stream/bot/api/giveaways                            ?channel=<Twitch id>  the channels, the latest giveaway, history
+ *     GET  /stream/bot/api/giveaways                            ?channel=<key>  the channels, the latest giveaway, history
+ *                                                               key: the Twitch channel id, or kick-<Kick channel id>; in :channelId too.
+ *                                                               Kick has everything but the follow rules (its API does not say who follows)
  *     POST /stream/bot/api/giveaways/:channelId/open            { title, keyword, rules }  rules.followersOnly needs the grant's
  *                                                               moderator:read:followers (`followGate` in the GET); refused (409) without it
  *     POST /stream/bot/api/giveaways/:channelId/:id/close       stop entries
- *     POST /stream/bot/api/giveaways/:channelId/:id/draw        { announce }  pick a winner (again); announce posts it in chat as you
+ *     POST /stream/bot/api/giveaways/:channelId/:id/draw        { announce }  pick a winner (again); announce posts it in that chat
  *     Wave G modes (rules.mode keyword | chatters | number, dropInactive, claimSeconds, vipLuck, regularLuck): the same routes
  *   Stats and labels (the stream bot's event log; core/stream-bot/session.js)
  *     GET  /stream/bot/api/stats                                ?range=stream|7d|30d|90d&tz=   counts, tips, leaders, per day, streams
@@ -40,13 +43,15 @@ import realPool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { twitchChannelBots } from './stream-bot-channel.js';
+import { channelBots } from './studio-web-basics.js';
 import { cleanAutomodSettings, evaluateMessage, isExempt } from '../../services/certifried-bot/kick-automod.js';
 import { makeGiveaways, cleanGiveaway, giveaways as liveGiveaways } from '../../services/certifried-bot/giveaway.js';
 import { summarise, daily, streamsFrom, SESSION_TYPES } from '../../core/stream-bot/session.js';
+import { youtubeAmong } from '../../core/stream-bot/youtube/policy.js';
 import { cleanTipLinks, publicView, chatLine, TIP_SERVICES, TIP_LINK_LIMITS } from '../../core/stream-bot/tip-links.js';
 import { createLiveTools } from '../../core/stream-bot/live-tools.js';
 import { grantFor } from '../../core/stream-bot/channel-grant.js';
-import { usesTimeouts, decidePunishment, punishText, RULE_LABELS, PUNISH_LIMITS } from '../../services/certifried-bot/filter-punish.js';
+import { usesTimeouts, decidePunishment, punishText, RULE_LABELS, PUNISH_LIMITS, DELETE_SCOPE } from '../../services/certifried-bot/filter-punish.js';
 
 const TIMEOUT_SCOPE = 'moderator:manage:banned_users';
 const FOLLOW_SCOPE = 'moderator:read:followers';
@@ -111,6 +116,12 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
         if (!/^\d{1,20}$/.test(String(channelId || ''))) return null;
         return (await channelsOf(sb, req)).find((c) => c.channelId === String(channelId)) || null;
     };
+    // Giveaways run on Kick too; its channels have their own key, because a Twitch and a Kick id can be the same number.
+    const keyOf = (c) => (c.platform === 'kick' ? `kick-${c.channelId}` : c.channelId);
+    const giveawayChannels = async (sb, req) => (await channelBots({ store: sb.store, db, ownerId: req.user.id })).map((c) => ({ ...c, key: keyOf(c) }));
+    const ownGiveawayChannel = async (sb, req) => (await giveawayChannels(sb, req)).find((c) => c.key === String(req.params.channelId)) || null;
+    const notYourChannel = (res) => res.status(404).json({ ok: false, error: 'not_found', message: 'That channel is not linked to your stream bot, or CertiFried\'s chat bot does not serve it.' });
+    const KICK_FOLLOWS = Object.freeze({ ok: false, state: 'kick', message: 'Kick does not tell apps who follows a channel, so a giveaway there cannot be for followers only.' });
     const notYours = (res) => res.status(404).json({ ok: false, error: 'not_found', message: 'That Twitch channel is not linked to your stream bot, or CertiFried\'s chat bot does not serve it.' });
     async function featuresOf(rowId) {
         const [[row]] = await db.execute('SELECT channel_name, features_enabled FROM tokes_channels WHERE id = ?', [rowId]);
@@ -126,7 +137,9 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
         const list = await channelsOf(sb, req);
         const channels = [];
         for (const c of list) {
-            channels.push({ channelId: c.channelId, name: c.name, ...filtersView((await featuresOf(c.id)).features),
+            const { features } = await featuresOf(c.id);
+            channels.push({ channelId: c.channelId, name: c.name, ...filtersView(features), trouble: features.filter_trouble || null,
+                removal: await grantFor({ store: sb.store, broadcasterId: c.channelId, scope: DELETE_SCOPE }),
                 timeouts: await grantFor({ store: sb.store, broadcasterId: c.channelId, scope: TIMEOUT_SCOPE }) });
         }
         res.json({ ok: true, channels, rules: RULE_LABELS, timeoutLimits: PUNISH_LIMITS.twitch });
@@ -175,24 +188,24 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
 
     // ── giveaways ──
     router.get('/stream/bot/api/giveaways', needApi, readLimiter, route(async (req, res, { sb }) => {
-        const list = await channelsOf(sb, req);
-        const want = list.find((c) => c.channelId === String(req.query.channel || '')) || list[0] || null;
+        const list = await giveawayChannels(sb, req);
+        const want = list.find((c) => c.key === String(req.query.channel || '')) || list[0] || null;
         if (!want) return res.json({ ok: true, channels: [], channel: null, current: null, history: [] });
         const [current, history] = await Promise.all([G.current(want.id), G.history(want.id)]);
         const { features } = await featuresOf(want.id);
-        const followGate = await grantFor({ store: sb.store, broadcasterId: want.channelId, scope: FOLLOW_SCOPE });
-        return res.json({ ok: true, channels: list.map((c) => ({ channelId: c.channelId, name: c.name })), channel: want.channelId, current, history,
+        const followGate = want.platform === 'kick' ? KICK_FOLLOWS : await grantFor({ store: sb.store, broadcasterId: want.channelId, scope: FOLLOW_SCOPE });
+        return res.json({ ok: true, channels: list.map((c) => ({ channelId: c.key, name: c.name, platform: c.platform })), channel: want.key, platform: want.platform, current, history,
             prefix: '!', commandsOn: features.commands === true, followGate });
     }));
 
     router.post('/stream/bot/api/giveaways/:channelId/open', needApi, drawLimiter, express.json({ limit: '4kb' }), route(async (req, res, { sb }) => {
-        const owned = await ownChannel(sb, req, req.params.channelId);
-        if (!owned) return notYours(res);
+        const owned = await ownGiveawayChannel(sb, req);
+        if (!owned) return notYourChannel(res);
         const v = cleanGiveaway(req.body || {});
         if (!v.ok) return res.status(400).json({ ok: false, error: 'invalid', errors: v.errors, message: v.errors[0] });
         if (v.value.rules.followersOnly) {
             // Refuse rather than let everyone in: without the scope no follow can be checked.
-            const g = await grantFor({ store: sb.store, broadcasterId: owned.channelId, scope: FOLLOW_SCOPE });
+            const g = owned.platform === 'kick' ? KICK_FOLLOWS : await grantFor({ store: sb.store, broadcasterId: owned.channelId, scope: FOLLOW_SCOPE });
             if (!g.ok) return res.status(409).json({ ok: false, error: 'follow_check_unavailable', followGate: g, reconnectHref: g.reconnectHref, message: `Not opened: ${g.message}` });
         }
         const r = await G.open(owned.id, v.value, req.user.id);
@@ -206,8 +219,8 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
     }));
 
     router.post('/stream/bot/api/giveaways/:channelId/:id/close', needApi, drawLimiter, route(async (req, res, { sb }) => {
-        const owned = await ownChannel(sb, req, req.params.channelId);
-        if (!owned) return notYours(res);
+        const owned = await ownGiveawayChannel(sb, req);
+        if (!owned) return notYourChannel(res);
         const id = /^\d{1,10}$/.test(String(req.params.id)) ? Number(req.params.id) : null;
         const r = id ? await G.close(owned.id, id) : { ok: false };
         if (!r.ok) return res.status(404).json({ ok: false, error: 'not_open', message: 'That giveaway is not open.' });
@@ -215,8 +228,8 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
     }));
 
     router.post('/stream/bot/api/giveaways/:channelId/:id/draw', needApi, drawLimiter, express.json({ limit: '1kb' }), route(async (req, res, { sb, profile }) => {
-        const owned = await ownChannel(sb, req, req.params.channelId);
-        if (!owned) return notYours(res);
+        const owned = await ownGiveawayChannel(sb, req);
+        if (!owned) return notYourChannel(res);
         const id = /^\d{1,10}$/.test(String(req.params.id)) ? Number(req.params.id) : null;
         const r = id ? await G.draw(owned.id, id) : { ok: false, error: 'not_found' };
         if (!r.ok) {
@@ -229,13 +242,13 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
             const g = await G.get(owned.id, id);
             try {
                 const tools = createLiveTools({ store: sb.store, helix: sb.helix, kick: sb.kick, streamInfo: sb.streamInfo, sendChat: (m) => sb.io.sendChat(m) });
-                await tools.say(profile, { platform: 'twitch', text: `@${r.winner.name} won the giveaway: ${g?.title || 'the prize'}. ${r.claimSeconds ? `Say something in chat within ${r.claimSeconds} seconds to claim it!` : 'Congratulations!'}` });
+                await tools.say(profile, { platform: owned.platform, text: `@${r.winner.name} won the giveaway: ${g?.title || 'the prize'}. ${r.claimSeconds ? `Say something in chat within ${r.claimSeconds} seconds to claim it!` : 'Congratulations!'}` });
                 announced = true;
             } catch (err) { announced = false; logger.warn(`${LOG} winner announcement failed`, { error: err?.message }); }
         }
         logger.info(`${LOG} giveaway drawn`, { channelRow: owned.id, id, entries: r.entries });
         return res.json({ ok: true, winner: r.winner, announced, current: await G.detail(owned.id, id),
-            message: `Winner: ${r.winner.name}.${r.claimSeconds ? ` They have ${r.claimSeconds} seconds to say something in chat, or it is drawn again.` : ''}${r.skipped ? ` ${r.skipped} entrant(s) who had not chatted recently were skipped.` : ''}${announced === false ? ' It could not be posted in chat (Reconnect Twitch on Connections lets CertiFried send chat as you).' : ''}` });
+            message: `Winner: ${r.winner.name}.${r.claimSeconds ? ` They have ${r.claimSeconds} seconds to say something in chat, or it is drawn again.` : ''}${r.skipped ? ` ${r.skipped} entrant(s) who had not chatted recently were skipped.` : ''}${announced === false ? (owned.platform === 'kick' ? ' It could not be posted in your Kick chat.' : ' It could not be posted in chat (Reconnect Twitch on Connections lets CertiFried send chat as you).') : ''}` });
     }));
 
     // ── stats ──
@@ -261,12 +274,13 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
             ostore.earliestByPlatform ? ostore.earliestByPlatform(profile.id, [...SESSION_TYPES, 'stream.online', 'stream.offline']).catch(() => ({})) : {},
             sb.store.listChannels ? sb.store.listChannels(profile.id).catch(() => []) : [],
         ]);
-        const sum = summarise(events, { since });
-        const currency = sum.tips[0]?.currency || '';
+        const alone = youtubeAmong(channels) === 'alone';
+        const sum = summarise(events, { since, alone });
+        const currency = (sum.tips[0] || sum.youtube?.tips[0])?.currency || '';
         res.json({
             ok: true, range, timeZone: tz, live, streamStart: streamStart ? streamStart.toISOString() : null, ...sum, truncated: events.length >= 5000,
-            days: range === 'stream' ? [] : daily(events, { since, until: new Date(t), timeZone: tz, currency }), dayCurrency: currency,
-            streams: streamsFrom(marks, events, { now: t }).slice(0, 30),
+            days: range === 'stream' ? [] : daily(events, { since, until: new Date(t), timeZone: tz, currency, alone }), dayCurrency: currency,
+            streams: streamsFrom(marks, events, { now: t, alone }).slice(0, 30),
             countedSince: countedSince(since, channels, earliest),
         });
     }));

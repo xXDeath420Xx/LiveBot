@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import encryption from '../utils/encryption.js';
@@ -66,8 +66,8 @@ async function drainUndelivered() {
                 await pool.execute(`DELETE FROM fourthwall_undelivered_events WHERE id = ?`, [row.id]);
                 continue;
             }
-            const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
-            await client.fourthwallManager.handleEvent(row.event_type, payload, conn);
+            const event = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
+            await client.fourthwallManager.handleEvent(event, { id: conn.id, guild_id: conn.guild_id });
             await pool.execute(`DELETE FROM fourthwall_undelivered_events WHERE id = ?`, [row.id]);
             logger.info('[FW Cleanup] undelivered event drained', {
                 connectionId: row.connection_id, eventType: row.event_type
@@ -83,15 +83,11 @@ async function drainUndelivered() {
 
 export function startFourthwallCleanup() {
     if (!dailyTask) {
-        dailyTask = cron.schedule('0 4 * * *', () => {
-            runDaily().catch(err => logger.error('[FW Cleanup] daily failed', { err: err.message }));
-        });
+        dailyTask = cron.schedule('0 4 * * *', () => runDaily().catch(err => logger.error('[FW Cleanup] daily failed', { err: err.message })), { name: 'fourthwall-cleanup' });
         logger.info('[FW Cleanup] daily scheduled at 04:00');
     }
     if (!drainTask) {
-        drainTask = cron.schedule('*/5 * * * *', () => {
-            drainUndelivered().catch(err => logger.error('[FW Cleanup] drain failed', { err: err.message }));
-        });
+        drainTask = cron.schedule('*/5 * * * *', () => drainUndelivered().catch(err => logger.error('[FW Cleanup] drain failed', { err: err.message })), { name: 'fourthwall-undelivered' });
         logger.info('[FW Cleanup] undelivered drain scheduled every 5 min');
     }
 }

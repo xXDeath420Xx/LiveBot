@@ -25,6 +25,7 @@ const logCategories = [
     { key: 'memberUpdate', label: 'Member updated (roles, nickname)', category: 'Members' },
     { key: 'memberLeave', label: 'Member left', category: 'Members' },
     { key: 'memberKick', label: 'Member kicked', category: 'Members' },
+    { key: 'memberPrune', label: 'Inactive members pruned (who did it)', category: 'Members' },
     { key: 'memberTimeout', label: 'Member timed out', category: 'Members' },
 
     // Voice Events
@@ -35,6 +36,7 @@ const logCategories = [
     { key: 'voiceStream', label: 'Stream started or stopped', category: 'Voice' },
     { key: 'voiceVideo', label: 'Camera on or off', category: 'Voice' },
     { key: 'voiceChannelEffect', label: 'Voice effects and soundboard plays', category: 'Voice' },
+    { key: 'voiceChannelStatus', label: 'Voice channel status set or cleared', category: 'Voice' },
     { key: 'stageInstanceCreate', label: 'Stage started', category: 'Voice' },
     { key: 'stageInstanceUpdate', label: 'Stage updated', category: 'Voice' },
     { key: 'stageInstanceDelete', label: 'Stage ended', category: 'Voice' },
@@ -43,6 +45,7 @@ const logCategories = [
     { key: 'channelCreate', label: 'Channel created', category: 'Channels' },
     { key: 'channelDelete', label: 'Channel deleted', category: 'Channels' },
     { key: 'channelUpdate', label: 'Channel updated', category: 'Channels' },
+    { key: 'channelReorder', label: 'Channels reordered (who did it)', category: 'Channels' },
 
     // Thread Events
     { key: 'threadCreate', label: 'Thread created', category: 'Threads' },
@@ -71,6 +74,7 @@ const logCategories = [
     { key: 'roleCreate', label: 'Role created', category: 'Roles' },
     { key: 'roleDelete', label: 'Role deleted', category: 'Roles' },
     { key: 'roleUpdate', label: 'Role updated', category: 'Roles' },
+    { key: 'roleReorder', label: 'Roles reordered (who did it)', category: 'Roles' },
 
     // Critters (the /owo game) events
     { key: 'owoRareCatch', label: 'Critters rare catch (epic, mythical, legendary or fabled)', category: 'Critters' },
@@ -172,7 +176,7 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
         <div>
             <div class="page-section-title">
                 <i class="fas fa-clipboard-list"></i>
-                <span>Logging</span>
+                <h1><%= locals.pageTitle || 'Logging' %></h1>
             </div>
             <div class="page-section-subtitle">Which server events are recorded, and in which channels.</div>
         </div>
@@ -410,13 +414,102 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
         </script>
     </section>
 
+    <%# "Who pinged me?" (core/deleted-pings.js; GET/PUT /api/guilds/:id/logging/deleted-pings). %>
+    <section class="cf-section" id="cfk-dp-section" aria-labelledby="cfk-dp-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="cfk-dp-title">Deleted pings</h2>
+                <p class="cf-section-desc">Somebody gets a ping, opens the channel and finds nothing. With this on, the bot says in that channel who wrote the message and whom it pinged. Nobody is pinged again.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-dp-on">Say who pinged when the message is deleted</label>
+                    <p class="cf-row-desc" id="cfk-dp-on-desc">For pings of a person, a role or everyone. Not when a moderator or this bot removed the message, and never in tickets or in channels your members cannot read. The ignored channels and roles below count here too.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input type="checkbox" class="cf-switch" role="switch" id="cfk-dp-on" aria-describedby="cfk-dp-on-desc">
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-dp-minutes">Deleted within</label>
+                    <p class="cf-row-desc" id="cfk-dp-minutes-desc">From 1 to 30. After half an hour the bot no longer knows whom a message pinged.</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-unit">
+                        <input class="form-control" type="number" id="cfk-dp-minutes" min="1" max="30" value="5" aria-describedby="cfk-dp-minutes-desc">
+                        <span class="cf-unit">minutes</span>
+                    </div>
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-dp-text">Show what it said</label>
+                    <p class="cf-row-desc" id="cfk-dp-text-desc">Adds the text of the message, for everybody in the channel to read. Never for members who opted out of message logging with <code>/privacy</code>.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input type="checkbox" class="cf-switch" role="switch" id="cfk-dp-text" aria-describedby="cfk-dp-text-desc">
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-dp-role">Role your members have</label>
+                    <p class="cf-row-desc" id="cfk-dp-role-desc">Only when members see your channels through a role this bot does not give them. The roles from Verification and Auto roles count already.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select class="form-select" id="cfk-dp-role" aria-describedby="cfk-dp-role-desc">
+                        <option value="">None</option>
+                        <% (locals.roles || []).forEach(r => { %><option value="<%= r.id %>" data-kind="role"<% if (roleHex(r)) { %> data-color="<%= roleHex(r) %>"<% } %>><%= r.name %></option><% }) %>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <span id="cfk-dp-status" class="cf-foot-note" role="status" aria-live="polite">Loading...</span>
+                <button type="button" class="btn btn-primary" id="cfk-dp-save" disabled>Save</button>
+            </div>
+        </div>
+        <script>
+        (function () {
+            const url = '/api/guilds/<%= guild.id %>/logging/deleted-pings';
+            const $ = (id) => document.getElementById('cfk-dp-' + id);
+            const say = (cls, text) => { $('status').className = 'cf-foot-note cf-status-line' + (cls ? ' ' + cls : ''); $('status').textContent = text; };
+            const NO_AUDIT_LOG = 'The bot needs View Audit Log to tell a moderator\'s delete from the author\'s. Until it has that, it says nothing.';
+            const show = (d, saved) => {
+                $('on').checked = d.enabled; $('minutes').value = d.minutes; $('text').checked = d.showText; $('role').value = d.roleId || '';
+                $('role').dispatchEvent(new Event('change', { bubbles: true }));   // the picker (cf-picker.js) shows the value
+                if (d.enabled && !d.canTell) say('is-warn', (saved ? 'Saved. ' : '') + NO_AUDIT_LOG);
+                else say(saved ? 'is-ok' : '', saved ? 'Saved' : '');
+            };
+            const call = async (options) => {
+                const res = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...options });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(d.error || ('Request failed (' + res.status + ')'));
+                return d;
+            };
+            call().then(d => { show(d); $('save').disabled = false; }).catch(() => say('is-bad', 'Could not load this setting. Reload the page to try again.'));
+            $('save').addEventListener('click', async () => {
+                $('save').disabled = true;
+                say('is-busy', 'Saving');
+                try {
+                    show(await call({ method: 'PUT', body: JSON.stringify({ enabled: $('on').checked, minutes: Number($('minutes').value), showText: $('text').checked, roleId: $('role').value || null }) }), true);
+                } catch (e) { say('is-bad', e.message); }
+                $('save').disabled = false;
+            });
+        })();
+        </script>
+    </section>
+
     <%# Ignore lists (logging_config, migration 420; GET/PUT /api/guilds/:id/logging/ignores), applied in
-        core/log-manager.js sendLogEmbed. They hide member activity only; moderation and server logs always post. %>
+        core/log-manager.js sendLogEmbed. They hide member activity only; moderation and server logs always post. The last
+        two switches are for the server logs that are left out: renames of counter channels (core/counter-channels.js), and what
+        happens to temporary voice channels (core/voice-rooms.js). %>
     <section class="cf-section" id="logIgnoreSection" aria-labelledby="lg-ignore-title">
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="lg-ignore-title">Ignored channels, roles and bots</h2>
-                <p class="cf-section-desc">Leave out message, reaction, poll, pin, voice, member update and command logs for these. Bans, kicks, timeouts, AutoMod and server changes are always logged.</p>
+                <p class="cf-section-desc">Leave out message, reaction, poll, pin, voice, member update and command logs for these. Bans, kicks, timeouts, AutoMod and server changes are always logged, except for counter channels and temporary voice channels.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -452,6 +545,24 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
                     <input type="checkbox" class="cf-switch" role="switch" id="lg-ign-bots" name="ignore_bots" aria-describedby="lg-ign-bots-desc">
                 </div>
             </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-lg-counters">Also log counter channels</label>
+                    <p class="cf-row-desc" id="cfk-lg-counters-desc">Some bots put a member count, the time or a status in a channel name and change it every few minutes. Those renames fill the log, so they are left out. A name changed by a person is always logged.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input type="checkbox" class="cf-switch" role="switch" id="cfk-lg-counters" name="log_counter_channels" aria-describedby="cfk-lg-counters-desc">
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-lg-rooms">Also log temporary voice channels</label>
+                    <p class="cf-row-desc" id="cfk-lg-rooms-desc">The bot makes one when somebody joins the channel for it, and deletes it when it is empty. When one is made, changed by its owner or deleted, the log leaves that out. Who joined, moved and left is always logged, and so is what anybody else does to one.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input type="checkbox" class="cf-switch" role="switch" id="cfk-lg-rooms" name="log_voice_rooms" aria-describedby="cfk-lg-rooms-desc">
+                </div>
+            </div>
             <div class="cf-section-foot">
                 <span id="lg-ign-status" class="cf-foot-note" role="status" aria-live="polite">Loading...</span>
                 <button type="button" class="btn btn-primary" id="lg-ign-save" disabled>Save</button>
@@ -463,12 +574,14 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
             const channelsEl = document.getElementById('lg-ign-channels');
             const rolesEl = document.getElementById('lg-ign-roles');
             const botsEl = document.getElementById('lg-ign-bots');
+            const countersEl = document.getElementById('cfk-lg-counters');
+            const roomsEl = document.getElementById('cfk-lg-rooms');
             const status = document.getElementById('lg-ign-status');
             const save = document.getElementById('lg-ign-save');
             const select = (el, ids) => { const want = new Set(ids || []); for (const o of el.options) o.selected = want.has(o.value); };
             const picked = (el) => Array.from(el.selectedOptions, o => o.value);
             const show = (d) => {
-                select(channelsEl, d.channels); select(rolesEl, d.roles); botsEl.checked = !!d.ignoreBots;
+                select(channelsEl, d.channels); select(rolesEl, d.roles); botsEl.checked = !!d.ignoreBots; countersEl.checked = !!d.counterChannels; roomsEl.checked = !!d.voiceRooms;
                 // Tell the chip picker (cf-picker.js) the selection changed under it.
                 [channelsEl, rolesEl].forEach(el => el.dispatchEvent(new Event('change', { bubbles: true })));
             };
@@ -482,7 +595,7 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
                 say('is-busy', 'Saving');
                 try {
                     const res = await fetch(url, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ channels: picked(channelsEl), roles: picked(rolesEl), ignoreBots: botsEl.checked }) });
+                        body: JSON.stringify({ channels: picked(channelsEl), roles: picked(rolesEl), ignoreBots: botsEl.checked, counterChannels: countersEl.checked, voiceRooms: roomsEl.checked }) });
                     const d = await res.json().catch(() => ({}));
                     if (!res.ok) throw new Error(d.error || ('Request failed (' + res.status + ')'));
                     show(d);
@@ -501,7 +614,7 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="lg-hooks-title">Webhook overrides</h2>
-                <p class="cf-section-desc">Post to a channel through a webhook you created, instead of one the bot creates. Leave a channel empty to let the bot manage it.</p>
+                <p class="cf-section-desc">Post to a channel through a webhook you created, instead of one the bot creates. Leave a channel empty to let the bot manage it. Anyone with such an address can post there, so they are covered.</p>
             </div>
             <div class="cf-section-actions lg-hooks-actions"></div>
         </header>
@@ -514,7 +627,7 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
                     <span class="cf-row-label">#<%= channel.name %></span>
                 </div>
                 <div class="cf-row-control">
-                    <input type="url" class="form-control" name="channel_webhooks[<%= channel.id %>]" value="<%= cs.webhook_url || '' %>" placeholder="https://discord.com/api/webhooks/..." pattern="https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/.+" title="A Discord webhook URL" aria-label="Webhook URL for #<%= channel.name %>">
+                    <input type="password" data-secret class="form-control" name="channel_webhooks[<%= channel.id %>]" value="<%= cs.webhook_url || '' %>" placeholder="https://discord.com/api/webhooks/..." pattern="https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/.+" title="A Discord webhook URL" aria-label="Webhook URL for #<%= channel.name %>">
                 </div>
             </div>
             <% }) %>

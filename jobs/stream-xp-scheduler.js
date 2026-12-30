@@ -11,6 +11,7 @@ import tmi from 'tmi.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { createStreamXp, REFRESH_MS, SAMPLE_MS } from '../core/stream-xp/service.js';
+import { everyone } from '../core/all-members.js';
 
 let service = null;
 let refreshTimer = null;
@@ -49,28 +50,32 @@ function localClient(guildId) {
 const USERNAMES_TTL_MS = 10 * 60_000;
 const FULL_FETCH_EVERY_MS = 6 * 60 * 60_000;
 const usernameCache = new Map();   // guildId -> { at, map }
-const fullFetchAt = new Map();     // guildId -> ms
+const fullFetch = new Map();       // guildId -> { at, map }
 
 /**
  * Map<lower-case Discord username, discordId> of a server's members (bots left out), for name matching
- * (core/stream-xp/rules.js nameMatch). Kept in memory only, 10 minutes. When the member cache is clearly
- * incomplete, fetches the full list (at most every 6 hours per server).
+ * (core/stream-xp/rules.js nameMatch). Kept in memory only, 10 minutes. The bot has a sample of a larger server's
+ * members in memory, so there the full list is fetched, at most every 6 hours, and the names in it are kept.
  */
 async function usernamesOf(guildId) {
     const hit = usernameCache.get(guildId);
     if (hit && Date.now() - hit.at < USERNAMES_TTL_MS) return hit.map;
     const guild = localClient(guildId)?.guilds?.cache?.get(guildId);
     if (!guild) return new Map();
-    if (guild.members.cache.size < (guild.memberCount || 0) * 0.9 && Date.now() - (fullFetchAt.get(guildId) || 0) > FULL_FETCH_EVERY_MS) {
-        fullFetchAt.set(guildId, Date.now());
-        await guild.members.fetch({ time: 60_000 }).catch((err) => logger.debug(`[StreamXP] member list ${guildId}: ${err.message}`));
+    const names = (members) => {
+        const map = new Map();
+        for (const m of members.values()) {
+            if (m.user?.bot) continue;
+            const u = String(m.user?.username || '').toLowerCase();
+            if (u) map.set(u, String(m.id));
+        }
+        return map;
+    };
+    if (guild.members.cache.size < (guild.memberCount || 0) * 0.9 && Date.now() - (fullFetch.get(guildId)?.at || 0) > FULL_FETCH_EVERY_MS) {
+        const { members, complete } = await everyone(guild, { timeMs: 60_000 });
+        fullFetch.set(guildId, { at: Date.now(), map: complete ? names(members) : new Map() });
     }
-    const map = new Map();
-    for (const m of guild.members.cache.values()) {
-        if (m.user?.bot) continue;
-        const u = String(m.user?.username || '').toLowerCase();
-        if (u) map.set(u, String(m.id));
-    }
+    const map = new Map([...(fullFetch.get(guildId)?.map || []), ...names(guild.members.cache)]);
     usernameCache.set(guildId, { at: Date.now(), map });
     return map;
 }

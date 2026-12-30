@@ -1,17 +1,22 @@
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { themeColor } from './guild-theme.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
-import { getOrCreateUserEconomy, getEconomyConfig, logTransaction, formatMoney, economyStatus, ECONOMY_DISABLED_MESSAGE } from './economy-manager.js';
+import { getOrCreateUserEconomy, changeBalance, getEconomyConfig, logTransaction, formatMoney, economyStatus, ECONOMY_DISABLED_MESSAGE } from './economy-manager.js';
 import { pickWinner, settleBets as settleBetMath, betError, HOUSE_RAKE } from './poll-bet-math.js';
 import { toEndDate } from './poll-end-time.js';
+import { applyVote, optionCount } from './poll-votes.js';
+import { modalForm, fieldText } from './modal-form.js';
 
 const ENDS_FIELD = '⏰ Ends';
 // Betting polls carry one field with the limits and the live pot. Older polls used the second name.
 const BET_FIELD = '💰 Betting';
 const OLD_BET_FIELD = '💰 Betting Enabled';
 const NUMBER_EMOJIS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+
+/** The reason under the result of a poll that ended by itself. */
+export const TIME_UP = 'Poll duration expired';
 
 class PollsManager {
   constructor(client) {
@@ -59,7 +64,7 @@ class PollsManager {
       if (mine.length) {
         logger.info(`[PollsManager] Found ${mine.length} expired polls`);
         for (const poll of mine) {
-          await this.endPoll(poll.id, 'Poll duration expired');
+          await this.endPoll(poll.id, poll.guild_id, TIME_UP);
         }
       }
     } catch (error) {
@@ -88,6 +93,24 @@ class PollsManager {
     } catch (error) {
       logger.error(`[PollsManager] Error settling unsettled poll bets: ${error.message}`);
     }
+  }
+
+  /** The poll itself; also what the Polls page shows before it is started (core/post-previews/polls.js). `by`: who made it. */
+  async pollPost(guildId, by, { question, options, endsAt = null, allowMultiple = false, anonymous = false, allowWriteIn = false, hideResults = false, bettingEnabled = false, minBet = 0, maxBet = 0 }) {
+    const embed = new EmbedBuilder()
+      .setColor(themeColor(guildId, 'primary'))
+      .setTitle('📊 ' + question)
+      .setDescription(hideResults ? this.formatHiddenPollOptions(options) : this.formatPollOptions(options, {}))
+      .setFooter({ text: `Created by ${by}` });
+
+    if (allowMultiple) embed.addFields({ name: 'ℹ️ Voting', value: 'You can select multiple options' });
+    if (anonymous) embed.addFields({ name: '🕵️ Privacy', value: 'Votes are anonymous' });
+    if (hideResults) embed.addFields({ name: '🔒 Results', value: 'Hidden until the poll ends' });
+    if (allowWriteIn) embed.addFields({ name: '✍️ Write-In', value: 'You can submit your own custom answer' });
+    this.setEndsField(embed, endsAt);
+    if (bettingEnabled) this.setBetField(embed, { min_bet: minBet, max_bet: maxBet, status: 'active' }, { bets: 0, pot: 0 }, await getEconomyConfig(guildId));
+
+    return { embeds: [embed], components: this.createPollButtons(options, allowWriteIn, bettingEnabled) };
   }
 
   async createPoll(guildId, channelId, creatorId, question, options, duration = null, allowMultiple = false, anonymous = false, allowWriteIn = false, bettingEnabled = false, minBet = 10, maxBet = 1000, hideResults = false) {
@@ -135,43 +158,9 @@ class PollsManager {
         duration_minutes: duration ? (duration / 60) : null
       });
 
-      // Create embed
-      const embed = new EmbedBuilder()
-        .setColor(themeColor(guildId, 'primary'))
-        .setTitle('📊 ' + question)
-        .setDescription(hideResults ? this.formatHiddenPollOptions(options) : this.formatPollOptions(options, {}))
-        .setFooter({
-          text: `Created by ${(await guild.members.fetch(creatorId)).user.tag}`
-        });
-
-      if (allowMultiple) {
-        embed.addFields({ name: 'ℹ️ Voting', value: 'You can select multiple options' });
-      }
-
-      if (anonymous) {
-        embed.addFields({ name: '🕵️ Privacy', value: 'Votes are anonymous' });
-      }
-
-      if (hideResults) {
-        embed.addFields({ name: '🔒 Results', value: 'Hidden until the poll ends' });
-      }
-
-      if (allowWriteIn) {
-        embed.addFields({ name: '✍️ Write-In', value: 'You can submit your own custom answer' });
-      }
-
-      this.setEndsField(embed, endsAt);
-
-      if (bettingEnabled) {
-        const economyConfig = await getEconomyConfig(guildId);
-        this.setBetField(embed, { min_bet: minBet, max_bet: maxBet, status: 'active' }, { bets: 0, pot: 0 }, economyConfig);
-      }
-
-      // Create buttons
-      const rows = this.createPollButtons(options, allowWriteIn, bettingEnabled);
-
-      // Send poll message
-      const message = await channel.send({ embeds: [embed], components: rows });
+      const message = await channel.send(await this.pollPost(guildId, (await guild.members.fetch(creatorId)).user.tag, {
+        question, options, endsAt, allowMultiple, anonymous, allowWriteIn, hideResults, bettingEnabled, minBet, maxBet,
+      }));
 
       // Save to database
       const [result] = await pool.execute(`
@@ -297,6 +286,33 @@ class PollsManager {
     return rows;
   }
 
+  /**
+   * Change one active poll under a row lock: `change(row)` returns the columns to save, or null to leave it as it is.
+   * Members who press in the same moment are handled one after the other, whichever process their press lands in, so
+   * nobody's vote or answer is overwritten.
+   * @param {'id'|'message_id'} column
+   * @returns {Promise<Object|null>} the poll as it is afterwards; null when there is no such active poll
+   */
+  async changeActivePoll(column, value, change) {
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [[row]] = await connection.execute(`SELECT * FROM polls WHERE ${column} = ? AND status = "active" FOR UPDATE`, [value]);
+      const saved = row ? change(row) : null;
+      if (saved) {
+        const columns = Object.keys(saved);
+        await connection.execute(`UPDATE polls SET ${columns.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, [...Object.values(saved), row.id]);
+      }
+      await connection.commit();
+      return row ? { ...row, ...saved } : null;
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
   async handleVote(interaction) {
     // The "Place a Bet" button reaches us through the same fallback as the vote buttons.
     if (interaction.customId === 'poll_bet') return this.showBetModal(interaction);
@@ -305,54 +321,42 @@ class PollsManager {
     try {
       await interaction.deferReply({ ephemeral: true });
 
-      const optionIndex = parseInt(interaction.customId.replace('poll_vote_', ''));
-
-      const [[poll]] = await pool.execute(
-        'SELECT * FROM polls WHERE message_id = ? AND status = "active"',
-        [interaction.message.id]
-      );
+      const optionIndex = parseInt(interaction.customId.replace('poll_vote_', ''), 10);
+      const userId = interaction.user.id;
+      let vote = null;
+      const poll = await this.changeActivePoll('message_id', interaction.message.id, (row) => {
+        if (!(optionIndex >= 0 && optionIndex < optionCount(row))) return null;
+        const votes = row.votes ? JSON.parse(row.votes) : {};
+        vote = applyVote(votes[userId], optionIndex, !!row.allow_multiple);
+        if (vote.action === 'same') return null;
+        if (vote.votes.length) votes[userId] = vote.votes; else delete votes[userId];
+        return { votes: JSON.stringify(votes) };
+      });
 
       if (!poll) {
-        await interaction.editReply('❌ This poll is no longer active.');
+        await interaction.editReply('This poll has ended, so your vote was not counted.');
+        return true;
+      }
+      if (!vote) {
+        await interaction.editReply('That answer is not in this poll any more, so your vote was not counted. Please press again.');
         return true;
       }
 
-      // Parse votes
-      const votes = poll.votes ? JSON.parse(poll.votes) : {};
-      const userVotes = [].concat(votes[interaction.user.id] ?? []);
+      if (vote.action !== 'same') await this.updatePollDisplay(poll, JSON.parse(poll.votes));
 
-      // Check if already voted for this option
-      if (userVotes.includes(optionIndex)) {
-        await interaction.editReply('❌ You have already voted for this option!');
-        return true;
-      }
-
-      // Handle single vs multiple choice
-      if (!poll.allow_multiple && userVotes.length > 0) {
-        await interaction.editReply('❌ You have already voted! This poll allows only one choice.');
-        return true;
-      }
-
-      // Add vote
-      userVotes.push(optionIndex);
-      votes[interaction.user.id] = userVotes;
-
-      // Update database
-      await pool.execute(
-        'UPDATE polls SET votes = ? WHERE id = ?',
-        [JSON.stringify(votes), poll.id]
-      );
-
-      // Update poll display
-      await this.updatePollDisplay(poll, votes);
-
-      await interaction.editReply('✅ Your vote has been recorded!');
-
-      logger.info(`[PollsManager] User ${interaction.user.tag} voted in poll ${poll.id}`, {
-        guildId: poll.guild_id,
-        pollId: poll.id,
-        optionIndex
+      const name = (i) => `**${this.optionLabel(poll, i)}**`;
+      await interaction.editReply({
+        content: {
+          added: `Your vote for ${name(optionIndex)} is counted. ${poll.allow_multiple ? 'Press it again to take it back.' : 'Press another option to change it.'}`,
+          changed: `Your vote is now ${name(optionIndex)} instead of ${name(vote.from)}.`,
+          removed: `Your vote for ${name(optionIndex)} is taken back.`,
+          same: `You already voted for ${name(optionIndex)}. Press another option to change your vote.`,
+        }[vote.action],
+        allowedMentions: { parse: [] },
       });
+
+      // Who voted for what is not written to the log: the poll may promise that votes are anonymous.
+      logger.info(`[PollsManager] Vote ${vote.action} in poll ${poll.id}`, { guildId: poll.guild_id, pollId: poll.id });
 
       return true;
     } catch (error) {
@@ -431,16 +435,59 @@ class PollsManager {
     return { votes, voteCounts, winnerIndex: pickWinner(voteCounts), totalVotes: Object.keys(votes).length };
   }
 
+  /** The bars and counts of every option and write-in answer, as /manage poll results and peek show them. */
+  resultsText(poll) {
+    const options = JSON.parse(poll.options);
+    const writeIns = poll.write_in_answers ? JSON.parse(poll.write_in_answers) : [];
+    const { voteCounts, totalVotes } = this.tally(poll);
+    let text = this.formatPollOptions(options, voteCounts, totalVotes);
+    if (writeIns.length) {
+      text += '\n\n**✍️ Write-In Answers:**\n\n' + writeIns.map((w, i) => {
+        const count = voteCounts[options.length + i];
+        const percentage = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+        return `🔹 **${w.answer}**\n${this.createProgressBar(percentage)} ${percentage}% (${count} ${count === 1 ? 'vote' : 'votes'})`;
+      }).join('\n\n');
+    }
+    return { text, totalVotes };
+  }
+
+  /** What is posted when a poll ends; also what the Polls page shows (core/post-previews/polls.js). */
+  resultPost(poll, reason) {
+    const { voteCounts, winnerIndex } = this.tally(poll);
+    let resultLine;
+    if (winnerIndex !== null) {
+      const n = voteCounts[winnerIndex];
+      resultLine = `🏆 **Winner:** ${this.optionLabel(poll, winnerIndex)} (${n} ${n === 1 ? 'vote' : 'votes'})`;
+    } else {
+      const max = Math.max(0, ...voteCounts);
+      if (max === 0) {
+        resultLine = '🤷 **No votes were cast.**';
+      } else {
+        const tied = voteCounts.map((n, i) => (n === max ? this.optionLabel(poll, i) : null)).filter(Boolean);
+        resultLine = `🤝 **Tie** between ${tied.join(', ')} (${max} ${max === 1 ? 'vote' : 'votes'} each)`;
+      }
+    }
+
+    const embed = new EmbedBuilder()
+      .setColor(themeColor(poll.guild_id, 'success'))
+      .setTitle('📊 Poll Ended')
+      .setDescription(`**${poll.question}**\n\n${resultLine}`)
+      .addFields({ name: 'Reason', value: reason })
+      .setTimestamp();
+    return { embeds: [embed] };
+  }
+
   /**
+   * @param {string} guildId the server the poll has to be in: the number comes from a page or a command
    * @param {Object|null} [actor=null] who ended it (User/GuildMember/id); null = the scheduler ('Automatic')
    */
-  async endPoll(pollId, reason = 'Manually ended', actor = null) {
+  async endPoll(pollId, guildId, reason = 'Manually ended', actor = null) {
     try {
       // Claim the poll: of two concurrent enders (the minute check on two bots, a moderator and the
       // timer) exactly one gets affectedRows = 1, so results and bet payouts happen once.
       const [claim] = await pool.execute(
-        'UPDATE polls SET status = "ended", is_active = 0 WHERE id = ? AND status = "active"',
-        [pollId]
+        'UPDATE polls SET status = "ended", is_active = 0 WHERE id = ? AND guild_id = ? AND status = "active"',
+        [pollId, guildId]
       );
       if (claim.affectedRows === 0) return false;
 
@@ -456,28 +503,7 @@ class PollsManager {
       const guild = this.client.guilds.cache.get(poll.guild_id);
       const channel = guild?.channels.cache.get(poll.channel_id);
       if (channel) {
-        let resultLine;
-        if (winnerIndex !== null) {
-          const n = voteCounts[winnerIndex];
-          resultLine = `🏆 **Winner:** ${this.optionLabel(poll, winnerIndex)} (${n} ${n === 1 ? 'vote' : 'votes'})`;
-        } else {
-          const max = Math.max(0, ...voteCounts);
-          if (max === 0) {
-            resultLine = '🤷 **No votes were cast.**';
-          } else {
-            const tied = voteCounts.map((n, i) => (n === max ? this.optionLabel(poll, i) : null)).filter(Boolean);
-            resultLine = `🤝 **Tie** between ${tied.join(', ')} (${max} ${max === 1 ? 'vote' : 'votes'} each)`;
-          }
-        }
-
-        const embed = new EmbedBuilder()
-          .setColor(themeColor(guild?.id, 'success'))
-          .setTitle('📊 Poll Ended')
-          .setDescription(`**${poll.question}**\n\n${resultLine}`)
-          .addFields({ name: 'Reason', value: reason })
-          .setTimestamp();
-
-        await channel.send({ embeds: [embed] }).catch(error =>
+        await channel.send(this.resultPost(poll, reason)).catch(error =>
           logger.warn(`[PollsManager] Could not post results for poll ${pollId}: ${error.message}`));
       }
 
@@ -508,11 +534,11 @@ class PollsManager {
     }
   }
 
-  async getActivePoll(messageId) {
+  async getActivePoll(messageId, guildId) {
     try {
       const [[poll]] = await pool.execute(
-        'SELECT * FROM polls WHERE message_id = ? AND status = "active"',
-        [messageId]
+        'SELECT * FROM polls WHERE message_id = ? AND guild_id = ? AND status = "active"',
+        [messageId, guildId]
       );
       return poll || null;
     } catch (error) {
@@ -654,7 +680,8 @@ class PollsManager {
    * Redraw a poll message: title, option list with write-ins, vote count, end time and every
    * vote button. The one renderer for votes, edits and write-in submissions — separate ones
    * drifted, and a vote redraw dropped write-ins from the list while their buttons stayed.
-   * Other embed fields (voting mode, privacy, betting) are kept as they are.
+   * Other embed fields (voting mode, privacy, betting) are kept as they are. A write-in answer names its author,
+   * except on an anonymous poll.
    */
   async renderPoll(poll, votes, writeIns = poll.write_in_answers ? JSON.parse(poll.write_in_answers) : []) {
     const channel = this.client.guilds.cache.get(poll.guild_id)?.channels.cache.get(poll.channel_id);
@@ -668,13 +695,16 @@ class PollsManager {
     // Hidden-results polls conceal tallies while active; once ended, the full result is revealed.
     const concealTally = !!poll.hide_results && active;
 
+    const authorOf = async (w) => (w.user_id && !Number(poll.anonymous)
+      ? Promise.resolve(this.client.users?.fetch(w.user_id)).catch(() => null) : null);
+
     let description;
     if (concealTally) {
       description = this.formatHiddenPollOptions(options);
       if (writeIns.length) {
         // Show the write-in TEXT so people see what was submitted; conceal the vote count.
         const lines = await Promise.all(writeIns.map(async (w) => {
-          const author = w.user_id ? await Promise.resolve(this.client.users?.fetch(w.user_id)).catch(() => null) : null;
+          const author = await authorOf(w);
           return `🔹 **${w.answer}**${author ? ` *(by ${author.username})*` : ''}\n${'░'.repeat(10)} 🔒 hidden`;
         }));
         description += '\n\n**✍️ Write-In Answers:**\n\n' + lines.join('\n\n');
@@ -685,7 +715,7 @@ class PollsManager {
         const lines = await Promise.all(writeIns.map(async (w, i) => {
           const count = voteCounts[options.length + i];
           const percentage = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
-          const author = w.user_id ? await Promise.resolve(this.client.users?.fetch(w.user_id)).catch(() => null) : null;
+          const author = await authorOf(w);
           return `🔹 **${w.answer}**${author ? ` *(by ${author.username})*` : ''}\n${this.createProgressBar(percentage)} ${percentage}% (${count} ${count === 1 ? 'vote' : 'votes'})`;
         }));
         description += '\n\n**✍️ Write-In Answers:**\n\n' + lines.join('\n\n');
@@ -744,11 +774,11 @@ class PollsManager {
    * that also locks the poll row — endPoll's claim takes the same lock, so a bet can never land on a
    * poll after it ended. poll_bets has UNIQUE (poll_id, user_id): one bet per member per poll.
    */
-  async placeBet(pollId, userId, optionIndex, betAmount) {
+  async placeBet(pollId, userId, optionIndex, betAmount, guildId) {
     try {
       const [[poll]] = await pool.execute('SELECT * FROM polls WHERE id = ?', [pollId]);
 
-      if (!poll || poll.status !== 'active') {
+      if (!poll || poll.status !== 'active' || poll.guild_id !== guildId) {
         return { success: false, error: 'This poll is no longer active.' };
       }
 
@@ -760,9 +790,8 @@ class PollsManager {
         return { success: false, error: ECONOMY_DISABLED_MESSAGE };
       }
 
-      const optionCount = JSON.parse(poll.options).length + (poll.write_in_answers ? JSON.parse(poll.write_in_answers).length : 0);
       const invalid = betError({
-        optionIndex, amount: betAmount, optionCount,
+        optionIndex, amount: betAmount, optionCount: optionCount(poll),
         minBet: Number(poll.min_bet) || 1, maxBet: Number(poll.max_bet) || 1,
       });
       if (invalid) return { success: false, error: invalid };
@@ -790,21 +819,15 @@ class PollsManager {
           return { success: false, error: 'This poll just ended.' };
         }
 
-        const [walletRows] = await connection.execute(
-          'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-          [poll.guild_id, userId]
-        );
-        walletBefore = Number(walletRows[0]?.wallet ?? 0);
-
-        if (walletBefore < betAmount) {
+        let short = null;
+        ({ before: walletBefore } = await changeBalance(poll.guild_id, userId, (row) => {
+          if (row.wallet < betAmount) { short = row; return null; }
+          return { wallet: -betAmount, spent: betAmount };
+        }, connection));
+        if (short) {
           await connection.rollback();
-          return { success: false, error: `You only have ${formatMoney(walletBefore, economyConfig)} in your wallet.` };
+          return { success: false, error: `You only have ${formatMoney(short.wallet, economyConfig)} in your wallet.` };
         }
-
-        await connection.execute(
-          'UPDATE user_economy SET wallet = wallet - ?, total_spent = total_spent + ? WHERE guild_id = ? AND user_id = ?',
-          [betAmount, betAmount, poll.guild_id, userId]
-        );
 
         await connection.execute(
           'INSERT INTO poll_bets (poll_id, user_id, option_index, bet_amount) VALUES (?, ?, ?, ?)',
@@ -860,7 +883,7 @@ class PollsManager {
    */
   async showBetModal(interaction) {
     try {
-      const poll = await this.getActivePoll(interaction.message.id);
+      const poll = await this.getActivePoll(interaction.message.id, interaction.guildId);
       if (!poll || !poll.betting_enabled) {
         await interaction.reply({ content: '❌ This poll is not taking bets any more.', ephemeral: true });
         return true;
@@ -886,27 +909,12 @@ class PollsManager {
       const all = [...options, ...writeIns.map(w => w.answer)];
       const legend = all.map((o, i) => `${i + 1} ${o}`).join(' · ');
 
-      const modal = new ModalBuilder()
-        .setCustomId(`poll_bet_modal:${poll.id}`)
-        .setTitle('Place a bet');
-      const optionInput = new TextInputBuilder()
-        .setCustomId('option')
-        .setLabel(`Option number (1-${all.length})`)
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true)
-        .setMaxLength(3)
-        .setPlaceholder(legend.slice(0, 100));
-      const amountInput = new TextInputBuilder()
-        .setCustomId('amount')
-        .setLabel('Bet amount')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true)
-        .setMaxLength(12)
-        .setPlaceholder(`${Number(poll.min_bet).toLocaleString()} - ${Number(poll.max_bet).toLocaleString()}`);
-      modal.addComponents(
-        new ActionRowBuilder().addComponents(optionInput),
-        new ActionRowBuilder().addComponents(amountInput)
-      );
+      const modal = modalForm(`poll_bet_modal:${poll.id}`, 'Place a bet', [
+        { id: 'option', label: all.length > 25 ? `Option number (1-${all.length})` : 'What you bet on', type: all.length > 25 ? 'text' : 'select',
+          options: all.map((o, i) => ({ label: o, value: i + 1 })), placeholder: all.length > 25 ? legend : null, max: all.length > 25 ? 3 : 1 },
+        { id: 'amount', label: 'Bet amount', help: `From ${Number(poll.min_bet).toLocaleString()} to ${Number(poll.max_bet).toLocaleString()}.`,
+          max: 12 },
+      ]);
       await interaction.showModal(modal);
       return true;
     } catch (error) {
@@ -923,7 +931,7 @@ class PollsManager {
    */
   async handleBetModal(interaction) {
     const pollId = parseInt(interaction.customId.split(':')[1], 10);
-    const optionRaw = String(interaction.fields.getTextInputValue('option') || '').trim();
+    const optionRaw = String(fieldText(interaction, 'option') || '').trim();
     const amountRaw = String(interaction.fields.getTextInputValue('amount') || '').replace(/[,\s]/g, '');
     const optionNumber = /^\d+$/.test(optionRaw) ? parseInt(optionRaw, 10) : NaN;
     const amount = /^\d+$/.test(amountRaw) ? parseInt(amountRaw, 10) : NaN;
@@ -932,10 +940,10 @@ class PollsManager {
       return interaction.reply({ content: '❌ That bet form is no longer valid.', ephemeral: true });
     }
     if (!Number.isInteger(optionNumber) || !Number.isSafeInteger(amount)) {
-      return interaction.reply({ content: '❌ Type the option as a number (e.g. 2) and the bet as a whole number (e.g. 100).', ephemeral: true });
+      return interaction.reply({ content: '❌ Type the bet as a whole number (e.g. 100), and the option as its number where it is not a list.', ephemeral: true });
     }
 
-    const result = await this.placeBet(pollId, interaction.user.id, optionNumber - 1, amount);
+    const result = await this.placeBet(pollId, interaction.user.id, optionNumber - 1, amount, interaction.guildId);
     if (!result.success) {
       return interaction.reply({ content: `❌ ${result.error}`, ephemeral: true });
     }
@@ -1024,22 +1032,8 @@ class PollsManager {
       );
       claimed = claim.affectedRows === 1;
       if (claimed && payout > 0) {
-        const [w] = await connection.execute(
-          'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-          [poll.guild_id, bet.user_id]
-        );
-        if (!w.length) {
-          await connection.execute(
-            'INSERT IGNORE INTO user_economy (guild_id, user_id, wallet, bank) VALUES (?, ?, 0, 0)',
-            [poll.guild_id, bet.user_id]
-          );
-        }
-        before = Number(w[0]?.wallet ?? 0);
         const profit = outcome.status === 'won' ? Math.max(0, payout - stake) : 0;
-        await connection.execute(
-          'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-          [payout, profit, poll.guild_id, bet.user_id]
-        );
+        ({ before } = await changeBalance(poll.guild_id, bet.user_id, { wallet: payout, earned: profit }, connection));
       }
       await connection.commit();
     } catch (error) {

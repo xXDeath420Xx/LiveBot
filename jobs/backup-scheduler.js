@@ -1,137 +1,150 @@
 /**
- * Auto-Backup Scheduler
- * Creates v5 backups for all guilds on a weekly schedule (Sunday 4:00 AM UTC)
- * Keeps the last 4 weekly backups per guild (rolling 1-month window)
+ * Automatic backups (utils/backup-utils.js snapshots, creator 'auto-scheduler').
+ *
+ *   weekly   every server once a week, from Sunday 04:00 UTC on; the newest 4 of a server are kept
+ *   first    a server the bot has just joined: one a few minutes later, before anything is changed there; always kept
+ *
+ * There is no fixed moment to miss: every few minutes this looks which servers have no automatic backup yet for the
+ * running week, and makes those. It used to be one cron line for Sunday 04:00. On 29 November 2026 a deploy restarted
+ * the bot 54 seconds into the run, so 19 servers got a backup and nobody else; on 13 December nobody did, because
+ * node-cron looks once a second and skips a run whose second the process spent busy (it was blocked for 1.1 s then).
  */
-
-import cron from 'node-cron';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { createSnapshot, saveBackup } from '../utils/backup-utils.js';
+import { backupFacts, backupGaps } from '../core/backup-facts.js';
 import { logFeatureEvent } from '../core/feature-log.js';
 
-let schedulerTask = null;
-let isRunning = false;
+const LOG = '[BackupScheduler]';
+const CREATOR = 'auto-scheduler';
+const MINUTE = 60_000;
+const WEEK = 7 * 24 * 60 * MINUTE;
+const KEEP_WEEKLY = 4;
+const TICK_MS = 5 * MINUTE;
+const SETTLE_MS = 3 * MINUTE;    // after joining: give Discord time to send the server's roles and channels
+const RETRY_MS = 60 * MINUTE;    // after a failed backup of a server
+const PACE_MS = 2000;            // between servers, to go easy on Discord
 
-const MAX_AUTO_BACKUPS = 4; // Keep last 4 weekly backups per guild
+let timer = null;
+let running = false;
+const failures = new Map();      // guildId -> { at, week }
 
-export function startBackupScheduler(client) {
-    if (schedulerTask) {
-        logger.info('[BackupScheduler] Already running');
-        return;
-    }
-
-    // Weekly: Sunday at 4:00 AM UTC
-    schedulerTask = cron.schedule('0 4 * * 0', async () => {
-        if (isRunning) {
-            logger.warn('[BackupScheduler] Previous backup cycle still running, skipping');
-            return;
-        }
-        isRunning = true;
-        logger.info('[BackupScheduler] Starting weekly auto-backup cycle');
-
-        try {
-            await runBackupCycle(client);
-        } catch (error) {
-            logger.error('[BackupScheduler] Error in backup cycle:', { error: error.message });
-        }
-
-        isRunning = false;
-    });
-
-    schedulerTask.start();
-    logger.info('[BackupScheduler] Started — weekly backups every Sunday 4:00 AM UTC');
+/** The Sunday 04:00 UTC the week of `now` began with. */
+export function weekStart(now) {
+    const d = new Date(now);
+    const sunday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - d.getUTCDay(), 4);
+    return sunday <= now ? sunday : sunday - WEEK;
 }
 
-export function stopBackupScheduler() {
-    if (schedulerTask) {
-        schedulerTask.stop();
-        schedulerTask = null;
-        logger.info('[BackupScheduler] Stopped');
-    }
+/**
+ * Which automatic backup a server needs now.
+ * @param {{ now: number, joinedAt?: number|null, lastAt?: number|null }} p  lastAt: its newest automatic backup
+ * @returns {'first'|'weekly'|null}
+ */
+export function dueBackup({ now, joinedAt = null, lastAt = null }) {
+    if (joinedAt && now - joinedAt < SETTLE_MS) return null;
+    if (joinedAt && now - joinedAt < WEEK && (lastAt || 0) < joinedAt) return 'first';
+    return (lastAt || 0) < weekStart(now) ? 'weekly' : null;
 }
 
-async function runBackupCycle(client) {
-    const botManager = global.botManager;
-    if (!botManager) {
-        logger.warn('[BackupScheduler] No botManager available');
-        return;
-    }
+async function pruneWeekly(db, guild) {
+    const [weekly] = await db.execute(
+        "SELECT id FROM server_backups WHERE guild_id = ? AND snapshot_name LIKE 'Auto Weekly%' ORDER BY created_at DESC", [guild.id]);
+    const old = weekly.slice(KEEP_WEEKLY).map(b => b.id);
+    if (!old.length) return;
+    await db.execute(`DELETE FROM server_backups WHERE id IN (${old.map(() => '?').join(',')})`, old);
+    logger.info(`${LOG} Pruned ${old.length} old auto-backups for ${guild.name}`);
+    void logFeatureEvent(() => (guild), 'backup.pruned', () => ({
+        title: '🧹 Old Auto Backups Pruned',
+        description: `${old.length} older weekly backup(s) were deleted to keep the newest ${KEEP_WEEKLY}.`,
+        fields: [['Deleted', old.length], ['Kept', KEEP_WEEKLY]],
+    }));
+}
 
-    const date = new Date().toISOString().split('T')[0];
-    const snapshotName = `Auto Weekly — ${date}`;
-    let success = 0;
+/** Make every automatic backup that is due. Returns { made, failed }. */
+export async function runDueBackups({ botManager = global.botManager, db = pool, now = Date.now(), snapshotOf = createSnapshot, save = saveBackup, paceMs = PACE_MS } = {}) {
+    if (!botManager) { logger.warn(`${LOG} No botManager available`); return { made: 0, failed: 0 }; }
+    if (botManager.isStarting?.()) return { made: 0, failed: 0 };   // some bots are not online yet
+
+    const [rows] = await db.execute(
+        'SELECT guild_id, UNIX_TIMESTAMP(MAX(created_at)) AS last_s FROM server_backups WHERE created_by_id = ? GROUP BY guild_id', [CREATOR]);
+    const lastAt = new Map(rows.map(r => [String(r.guild_id), Number(r.last_s) * 1000]));
+    const due = new Map();   // guildId -> [guild, kind]
+    for (const [, client] of (botManager.allClientEntries?.() || botManager.clients)) {
+        if (!client.isReady()) continue;
+        for (const [guildId, listed] of client.guilds.cache) {
+            if (due.has(guildId)) continue;
+            // The bot that serves the server, not whichever client lists it first: it sees the most there.
+            const guild = botManager.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || listed;
+            const kind = guild.available === false ? null : dueBackup({ now, joinedAt: guild.joinedTimestamp, lastAt: lastAt.get(guildId) });
+            if (kind && !(now - (failures.get(guildId)?.at ?? -Infinity) < RETRY_MS)) due.set(guildId, [guild, kind]);
+        }
+    }
+    if (!due.size) return { made: 0, failed: 0 };
+
+    logger.info(`${LOG} Backing up ${due.size} guilds`);
+    const date = new Date(now).toISOString().slice(0, 10);
+    let made = 0;
     let failed = 0;
-    let skipped = 0;
-
-    // Collect all guilds from all bot clients
-    const guildMap = new Map(); // guildId -> guild object
-    for (const [, botClient] of (botManager.allClientEntries?.() || botManager.clients)) {
-        if (!botClient.isReady()) continue;
-        for (const [guildId, guild] of botClient.guilds.cache) {
-            if (!guildMap.has(guildId)) guildMap.set(guildId, guild);
-        }
-    }
-
-    logger.info(`[BackupScheduler] Backing up ${guildMap.size} guilds`);
-
-    for (const [guildId, guild] of guildMap) {
-        // Post through the bot that serves the server, not whichever client listed it first.
-        const logGuild = botManager.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || guild;
+    for (const [guildId, [guild, kind]] of due) {
+        const name = kind === 'first' ? `First backup — ${date}` : `Auto Weekly — ${date}`;
         try {
-            const snapshot = await createSnapshot(guild);
-            await saveBackup(guildId, snapshotName, snapshot, 'auto-scheduler');
-            success++;
+            const snapshot = await snapshotOf(guild);
+            await save(guildId, name, snapshot, CREATOR);
+            made++;
+            failures.delete(guildId);
             const m = snapshot.meta || {};
-            void logFeatureEvent(() => (logGuild), 'backup.autoCreated', () => ({
-                title: '🗓️ Weekly Backup Created',
-                description: `The weekly automatic backup **${snapshotName}** was saved. The last ${MAX_AUTO_BACKUPS} weekly backups are kept.`,
+            void logFeatureEvent(() => (guild), 'backup.autoCreated', () => ({
+                title: kind === 'first' ? 'First backup created' : '🗓️ Weekly Backup Created',
+                description: kind === 'first'
+                    ? `The server as it was when the bot joined was saved as **${name}**. A backup follows every week.`
+                    : `The weekly automatic backup **${name}** was saved. The last ${KEEP_WEEKLY} weekly backups are kept.`,
                 fields: [
-                    ['Name', snapshotName],
+                    ['Name', name],
                     ['Roles', m.roleCount],
                     ['Channels', m.channelCount],
                     ['Emojis', m.emojiCount],
                     ['Members', snapshot.discord?.members?.length],
                     ['Bot settings', m.configTablesCount != null ? `${m.configTablesCount} tables (${m.configRowsCount} rows)` : null],
+                    ['Not complete', backupGaps(backupFacts(snapshot)).join('\n') || null, false],
                 ],
             }));
-
-            // Prune old auto-backups beyond MAX_AUTO_BACKUPS
-            try {
-                const [autoBackups] = await pool.execute(
-                    "SELECT id FROM server_backups WHERE guild_id = ? AND snapshot_name LIKE 'Auto Weekly%' ORDER BY created_at DESC",
-                    [guildId]
-                );
-                if (autoBackups.length > MAX_AUTO_BACKUPS) {
-                    const toDelete = autoBackups.slice(MAX_AUTO_BACKUPS).map(b => b.id);
-                    await pool.execute(
-                        `DELETE FROM server_backups WHERE id IN (${toDelete.map(() => '?').join(',')})`,
-                        toDelete
-                    );
-                    logger.info(`[BackupScheduler] Pruned ${toDelete.length} old auto-backups for ${guild.name}`);
-                    void logFeatureEvent(() => (logGuild), 'backup.pruned', () => ({
-                        title: '🧹 Old Auto Backups Pruned',
-                        description: `${toDelete.length} older weekly backup(s) were deleted to keep the newest ${MAX_AUTO_BACKUPS}.`,
-                        fields: [['Deleted', toDelete.length], ['Kept', MAX_AUTO_BACKUPS]],
-                    }));
-                }
-            } catch { /* prune is best-effort */ }
-
-            // Small delay between guilds to avoid hammering Discord API
-            await new Promise(r => setTimeout(r, 2000));
+            await pruneWeekly(db, guild).catch(() => { /* prune is best-effort */ });
         } catch (error) {
             failed++;
-            logger.error(`[BackupScheduler] Failed backup for ${guild.name} (${guildId}):`, { error: error.message });
-            void logFeatureEvent(() => (logGuild), 'backup.failed', () => ({
+            const week = weekStart(now);
+            const told = failures.get(guildId)?.week === week;
+            failures.set(guildId, { at: now, week });
+            logger.error(`${LOG} Failed backup for ${guild.name} (${guildId}):`, { error: error.message });
+            // Said once a week per server; the hourly attempts after it are quiet.
+            if (!told) void logFeatureEvent(() => (guild), 'backup.failed', () => ({
                 title: '❌ Backup Failed',
-                description: 'This week\'s automatic backup could not be saved. It will be tried again next week, or create one now from the dashboard.',
-                fields: [['Action', 'Weekly automatic backup'], ['Why', String(error.message || 'Unknown error').slice(0, 300), false]],
+                description: 'This week\'s automatic backup could not be saved. It is tried again every hour, or create one now from the dashboard.',
+                fields: [['Action', 'Automatic backup'], ['Why', String(error.message || 'Unknown error').slice(0, 300), false]],
             }));
         }
+        if (paceMs) await new Promise(r => setTimeout(r, paceMs));
     }
-
-    logger.info(`[BackupScheduler] Cycle complete — ${success} success, ${failed} failed, ${skipped} skipped out of ${guildMap.size} guilds`);
+    logger.info(`${LOG} Cycle complete — ${made} success, ${failed} failed out of ${due.size} guilds`);
+    return { made, failed };
 }
 
-// Export for manual trigger
-export { runBackupCycle };
+export function startBackupScheduler() {
+    if (timer) { logger.info(`${LOG} Already running`); return; }
+    if (process.env.CF_OFFLINE_MODE === '1') return;   // staging has no servers to back up
+    timer = setInterval(async () => {
+        if (running) return;
+        running = true;
+        try { await runDueBackups(); } catch (error) { logger.error(`${LOG} Error in backup cycle:`, { error: error.message }); }
+        running = false;
+    }, TICK_MS);
+    timer.unref?.();
+    logger.info(`${LOG} Started — weekly backups from Sunday 4:00 AM UTC, a first one after joining a server`);
+}
+
+export function stopBackupScheduler() {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = null;
+    logger.info(`${LOG} Stopped`);
+}

@@ -1,32 +1,59 @@
 <%#
   Action log: changes made through the bot and this dashboard, loaded page by page from
-  GET /manage/:id/audit-logs (dashboard/routes/features/statistics.js; type, user, days, page,
-  limit) by the script below. Each row opens to show the full before / after values. CSV export
-  pages through the same endpoint. Built on the settings-row kit (cf-settings.css); ids and the
+  GET /manage/:id/audit-logs (dashboard/routes/features/statistics.js; type, user, by, days, page,
+  limit) by the script below. A row reads like a sentence: who, what, where or whom, details, when; the
+  words come with each row (core/audit-words.js), and Show, the page and the CSV use the same ones. The CSV
+  export pages through the same endpoint. Built on the settings-row kit (cf-settings.css); ids and the
   loadAuditLogs handler are unchanged. Rows are built with createElement/textContent.
 %>
 <style>
-    .al-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.8fr) auto; gap: var(--cf-3); align-items: end; }
-    .al-filters > .cf-field:last-child { align-self: end; }
+    .al-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: var(--cf-3); align-items: start; }
+    .al-filters > .cf-field:last-child .btn { justify-content: center; }
+    .al-filters > .cf-field:last-child { align-self: start; margin-top: calc(var(--cf-text-sm) * 1.5 + 6px); }
     .al-pager { display: flex; justify-content: space-between; align-items: center; gap: var(--cf-3); flex-wrap: wrap; }
     .al-pager-info { font-size: var(--cf-text-xs); color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
+    .al-table { table-layout: fixed; }
+    .al-table th:nth-child(1) { width: 21%; }
+    .al-table th:nth-child(2) { width: 17%; }
+    .al-table th:nth-child(3) { width: 20%; }
+    .al-table th:nth-child(5) { width: 11rem; }
     #al-body td { overflow-wrap: anywhere; vertical-align: top; }
     #al-body td.al-when { white-space: nowrap; color: var(--cf-text-3); }
-    #al-body td.al-detail-cell { max-width: 22rem; color: var(--cf-text-2); }
-    #al-body .al-detail-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22rem; }
+    /* What happened, with a dot in its colour. Its words are the message; the colour only helps to find it. */
+    #al-body .al-what { display: flex; gap: 8px; align-items: baseline; }
+    #al-body .al-what::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--al-tone, var(--cf-text-3)); }
+    #al-body .al-what.is-ok { --al-tone: var(--cf-success); }
+    #al-body .al-what.is-warn { --al-tone: var(--cf-warning); }
+    #al-body .al-what.is-bad { --al-tone: var(--cf-danger); }
+    #al-body .al-what.is-info { --al-tone: var(--cf-info); }
+    #al-body .al-note { display: block; font-size: var(--cf-text-xs); color: var(--cf-text-3); margin-top: 2px; }
+    #al-body .al-nobody { color: var(--cf-text-3); }
+    #al-body td.al-detail-cell { color: var(--cf-text-2); }
+    #al-body td.al-detail-cell .al-cell { display: flex; gap: var(--cf-3); justify-content: space-between; align-items: flex-start; }
+    #al-body .al-lines { flex: 1 1 auto; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+    #al-body .al-lines > span { display: block; }
     #al-body tr.al-more > td { background: color-mix(in srgb, var(--cf-surface-2) 55%, transparent); }
-    #al-body .al-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--cf-3); }
+    #al-body .al-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--cf-3); width: 100%; }
     #al-body .al-diff h4 { margin: 0 0 4px; font-size: var(--cf-text-xs); font-weight: 600; color: var(--cf-text-3); }
-    #al-body .al-diff pre { margin: 0; padding: var(--cf-2) var(--cf-3); max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
-        font-family: var(--cf-mono); font-size: var(--cf-text-xs); color: var(--cf-text); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); }
-    #al-body .al-toggle { padding: 0 8px; min-height: 26px; font-size: var(--cf-text-xs); }
+    #al-body .al-diff div > :is(ul, p) { margin: 0; padding: var(--cf-2) var(--cf-3); max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; list-style: none;
+        font-size: var(--cf-text-sm); color: var(--cf-text); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); }
+    #al-body .al-diff .al-ids { font-family: var(--cf-mono); font-size: var(--cf-text-xs); }
+    #al-body .al-toggle { flex: none; margin-left: auto; padding: 0 8px; min-height: 26px; font-size: var(--cf-text-xs); }
     #al-body td.al-state { text-align: center; padding: var(--cf-6) var(--cf-4) !important; color: var(--cf-text-3); }
     #al-body td.al-state.is-bad { color: var(--cf-danger); }
-    @media (max-width: 900px) { .al-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+    @media (max-width: 1100px) { .al-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .al-filters > .cf-field:last-child { margin-top: 0; } }
     @media (max-width: 640px) {
         .al-filters { grid-template-columns: minmax(0, 1fr); }
         .al-pager-info { order: -1; flex-basis: 100%; text-align: center; }
         .al-pager .btn { flex: 1 1 0; }
+        /* Stacked rows: everything of a cell sits next to its label, and a hidden row stays hidden. */
+        #al-body td { align-items: flex-start !important; }
+        #al-body td > .al-cell { flex: 1 1 0 !important; }
+        #al-body tr[hidden] { display: none; }
+        #al-body tr.al-more { border-top: 0; padding-top: 0; }
+        #al-body td.al-state { justify-content: center; }
+        #al-body td.al-detail-cell .al-cell { flex-direction: column; gap: 6px; }
+        #al-body .al-toggle { min-height: 36px; padding: 0 12px; margin-left: 0; }
     }
 </style>
 
@@ -35,9 +62,9 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-history"></i>
-                <span>Action log</span>
+                <h1><%= locals.pageTitle || 'Action log' %></h1>
             </div>
-            <div class="page-section-subtitle">Server events and moderation actions, newest first.</div>
+            <div class="page-section-subtitle">Who did what in this server, newest first.</div>
         </div>
     </div>
 
@@ -51,7 +78,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="al-events-title">Events</h2>
-                <p class="cf-section-desc">Filter by event type, member and time. Open a row for the full before and after values.</p>
+                <p class="cf-section-desc">Who did it comes from Discord's audit log. "Not known" means that Discord did not say, for example when somebody picked their own role, or that the event is older than this column. Show has everything the log knows about a row.</p>
             </div>
             <div class="cf-section-actions">
                 <span id="cfk-al-csv-status" class="cf-status-line" role="status" aria-live="polite"></span>
@@ -62,15 +89,24 @@
             <div class="cf-row cf-row--stack">
                 <div class="al-filters cf-fields">
                     <div class="cf-field">
-                        <label for="al-type-filter">Event type</label>
+                        <label for="al-type-filter">What happened</label>
                         <select id="al-type-filter" class="form-select">
-                            <option value="">All event types</option>
+                            <option value="">Everything</option>
                         </select>
                     </div>
                     <div class="cf-field">
                         <label for="al-user-filter">Member</label>
-                        <input type="text" id="al-user-filter" class="form-control" placeholder="User ID or mention" inputmode="numeric" autocomplete="off" aria-describedby="al-user-filter-error">
+                        <input type="text" id="al-user-filter" class="form-control" list="cfk-al-user-list" placeholder="Name or user ID" autocomplete="off" aria-describedby="cfk-al-user-hint al-user-filter-error">
+                        <datalist id="cfk-al-user-list"></datalist>
+                        <p class="cf-field-hint" id="cfk-al-user-hint">What they did and what was done to them.</p>
                         <p class="cf-field-error" id="al-user-filter-error" hidden></p>
+                    </div>
+                    <div class="cf-field">
+                        <label for="cfk-al-by">Done by</label>
+                        <input type="text" id="cfk-al-by" class="form-control" list="cfk-al-by-list" placeholder="Name or user ID" autocomplete="off" aria-describedby="cfk-al-by-hint cfk-al-by-error">
+                        <datalist id="cfk-al-by-list"></datalist>
+                        <p class="cf-field-hint" id="cfk-al-by-hint">Only what they did, or had the bot do.</p>
+                        <p class="cf-field-error" id="cfk-al-by-error" hidden></p>
                     </div>
                     <div class="cf-field">
                         <label for="cfk-al-days">When</label>
@@ -88,19 +124,18 @@
                 </div>
             </div>
             <div class="cf-table-wrap">
-                <table class="cf-table">
+                <table class="cf-table cf-table--stack al-table">
                     <thead>
                         <tr>
-                            <th scope="col">Event</th>
-                            <th scope="col">Action</th>
-                            <th scope="col">User</th>
-                            <th scope="col">Target</th>
+                            <th scope="col">Who</th>
+                            <th scope="col">What</th>
+                            <th scope="col">Where or whom</th>
                             <th scope="col">Details</th>
                             <th scope="col">When</th>
                         </tr>
                     </thead>
                     <tbody id="al-body">
-                        <tr><td colspan="6" class="cf-cell-muted al-state">Loading</td></tr>
+                        <tr><td colspan="5" class="cf-cell-muted al-state">Loading</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -120,6 +155,7 @@
     var totalPages = 1;
     window.currentPage = currentPage;
 
+    function $(id) { return document.getElementById(id); }
     function el(tag, cls, text) {
         var n = document.createElement(tag);
         if (cls) n.className = cls;
@@ -129,37 +165,74 @@
     function stateRow(text, bad) {
         var tr = el('tr');
         var td = el('td', 'al-state' + (bad ? ' is-bad' : ''), text);
-        td.colSpan = 6;
+        td.colSpan = 5;
         tr.appendChild(td);
         return tr;
     }
 
-    // "123", "<@123>" or "<@!123>" -> "123"; anything else is an error.
-    function userFilter() {
-        var input = document.getElementById('al-user-filter');
-        var err = document.getElementById('al-user-filter-error');
+    // ── the two member filters: a name from the list that opens while typing, a user ID or a mention ──
+    var FILTERS = {
+        user: { input: $('al-user-filter'), error: $('al-user-filter-error'), list: $('cfk-al-user-list') },
+        by: { input: $('cfk-al-by'), error: $('cfk-al-by-error'), list: $('cfk-al-by-list') },
+    };
+    var picked = {};   // what the list shows for somebody -> their ID
+    function memberId(which) {
+        var input = FILTERS[which].input;
+        var err = FILTERS[which].error;
         var raw = input.value.trim();
         var m = raw.match(/^<@!?(\d{15,22})>$/) || raw.match(/^(\d{15,22})$/);
-        var bad = raw && !m;
-        input.setAttribute('aria-invalid', bad ? 'true' : 'false');
-        err.textContent = bad ? 'Enter a user ID (15 to 22 digits) or a mention like <@123...>.' : '';
-        err.hidden = !bad;
-        return bad ? null : (m ? m[1] : '');
+        var id = !raw ? '' : m ? m[1] : picked[raw] || null;
+        input.setAttribute('aria-invalid', id === null ? 'true' : 'false');
+        err.textContent = id === null ? 'Pick somebody from the list while you type, or enter their user ID (15 to 22 digits).' : '';
+        err.hidden = id !== null;
+        return id;
     }
+    ['user', 'by'].forEach(function(which) {
+        var input = FILTERS[which].input;
+        var list = FILTERS[which].list;
+        var timer = null;
+        input.addEventListener('input', function() {
+            clearTimeout(timer);
+            var q = input.value.trim();
+            if (q.length < 2 || picked[q] || /^[<\d]/.test(q)) return;
+            timer = setTimeout(async function() {
+                try {
+                    var resp = await fetch('/api/guilds/' + GUILD_ID + '/role-manager/members/search?q=' + encodeURIComponent(q), { credentials: 'include' });
+                    var data = resp.ok ? await resp.json() : {};
+                    list.replaceChildren.apply(list, (data.members || []).map(function(p) {
+                        var name = p.displayName && p.displayName !== p.username ? p.displayName + ' (@' + p.username + ')' : '@' + p.username;
+                        picked[name] = p.id;
+                        var opt = el('option');
+                        opt.value = name;
+                        return opt;
+                    }));
+                } catch (e) { /* no suggestions: an ID still works */ }
+            }, 250);
+        });
+        input.addEventListener('change', function() { if (!input.value.trim() || picked[input.value.trim()]) loadAuditLogs(1); });
+        input.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); loadAuditLogs(1); } });
+    });
 
     function query(page, limit) {
-        var typeFilter = document.getElementById('al-type-filter').value;
-        var user = userFilter();
-        if (user === null) return null;
-        var days = document.getElementById('cfk-al-days').value;
+        var user = memberId('user');
+        var by = memberId('by');
+        if (user === null || by === null) return null;
+        var type = $('al-type-filter').value;
+        var days = $('cfk-al-days').value;
         var url = '/manage/' + GUILD_ID + '/audit-logs?page=' + page + '&limit=' + limit;
-        if (typeFilter) url += '&type=' + encodeURIComponent(typeFilter);
+        if (type) url += '&type=' + encodeURIComponent(type);
         if (user) url += '&user=' + encodeURIComponent(user);
+        if (by) url += '&by=' + encodeURIComponent(by);
         if (days && days !== '0') url += '&days=' + encodeURIComponent(days);
         return url;
     }
 
-    window.loadAuditLogs = async function(page) {
+    // cf-user.js, which draws people (their picture, the mark of a bot), is loaded with defer: it is there once the page is.
+    var ready = document.readyState === 'loading'
+        ? new Promise(function(done) { document.addEventListener('DOMContentLoaded', done, { once: true }); }) : null;
+
+    window.loadAuditLogs = loadAuditLogs;
+    async function loadAuditLogs(page) {
         if (page < 1) return;
         var url = query(page, 50);
         if (!url) return;
@@ -170,144 +243,178 @@
             var resp = await fetch(url, { credentials: 'include' });
             var data = await resp.json();
             if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            await ready;
 
-            document.getElementById('al-total').textContent = Number(data.total || 0).toLocaleString();
-            document.getElementById('al-types').textContent = (data.eventTypes || []).length;
-            document.getElementById('al-page').textContent = data.totalPages ? data.page + '/' + data.totalPages : '-';
+            $('al-total').textContent = Number(data.total || 0).toLocaleString();
+            $('al-types').textContent = (data.eventTypes || []).length;
+            $('al-page').textContent = data.totalPages ? data.page + '/' + data.totalPages : '-';
             totalPages = data.totalPages || 1;
 
             // The type list is the server's full list; fill it once.
-            var select = document.getElementById('al-type-filter');
+            var select = $('al-type-filter');
             if (select.options.length <= 1 && (data.eventTypes || []).length) {
-                data.eventTypes.forEach(function(t) {
-                    var opt = document.createElement('option');
-                    opt.value = t; opt.textContent = String(t).replace(/_/g, ' ').toLowerCase();
-                    select.appendChild(opt);
-                });
+                var names = data.typeNames || {};
+                data.eventTypes.map(function(t) { return [t, names[t] || String(t).replace(/_/g, ' ').toLowerCase()]; })
+                    .sort(function(a, b) { return a[1].localeCompare(b[1]); })
+                    .forEach(function(t) {
+                        var opt = el('option', null, t[1]);
+                        opt.value = t[0];
+                        select.appendChild(opt);
+                    });
             }
 
             renderLogs(data.logs || []);
 
-            document.getElementById('al-prev').disabled = page <= 1;
-            document.getElementById('al-next').disabled = page >= totalPages;
-            document.getElementById('al-page-info').textContent = 'Page ' + page + ' of ' + Math.max(1, totalPages) + ' (' + Number(data.total || 0).toLocaleString() + ' events)';
+            $('al-prev').disabled = page <= 1;
+            $('al-next').disabled = page >= totalPages;
+            $('al-page-info').textContent = 'Page ' + page + ' of ' + Math.max(1, totalPages) + ' (' + Number(data.total || 0).toLocaleString() + ' events)';
         } catch (err) {
-            document.getElementById('al-body').replaceChildren(stateRow('Could not load the log: ' + err.message, true));
+            $('al-body').replaceChildren(stateRow('Could not load the log: ' + err.message, true));
         }
-    };
+    }
 
     // Colour by what happened: removals and bans red, additions green, edits blue.
     function tone(type) {
         var t = String(type || '').toUpperCase();
-        if (/BAN_ADD|KICK|DELETE|REMOVED|TIMEOUT|BAN$/.test(t)) return ' is-bad';
-        if (/BAN_REMOVE|UNBAN|CREATE|ADDED|JOIN/.test(t)) return ' is-ok';
-        if (/UPDATE|EDIT|CHANGE/.test(t)) return ' is-info';
+        if (/TIMEOUT_REMOVE|BAN_REMOVE|UNLOCK/.test(t)) return ' is-ok';
+        if (/BAN_ADD|KICK|DELETE|REMOVED|TIMEOUT|_LOCK/.test(t)) return ' is-bad';
+        if (/CREATE|ADDED|JOIN|_ADD$/.test(t)) return ' is-ok';
+        if (/UPDATE|EDIT|CHANGE|ADJUSTED/.test(t)) return ' is-info';
         if (/LEAVE/.test(t)) return ' is-warn';
         return '';
     }
-    // Pretty-print JSON values; anything else as it is.
-    function pretty(v) {
-        if (v == null || v === '') return '';
-        var s = String(v);
-        try { var j = JSON.parse(s); if (j && typeof j === 'object') return JSON.stringify(j, null, 2); } catch (e) { /* plain text */ }
-        return s;
+
+    function when(d) {
+        return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })
+            + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
     }
-    function summary(log) {
-        if (log.old_value || log.new_value) {
-            var o = log.old_value ? String(log.old_value) : '', n = log.new_value ? String(log.new_value) : '';
-            return (o ? 'From ' + o.substring(0, 40) + (o.length > 40 ? '...' : '') : '') + (o && n ? ' ' : '') + (n ? (o ? 'to ' : 'To ') + n.substring(0, 40) + (n.length > 40 ? '...' : '') : '');
-        }
-        return log.reason || '-';
+    // A line may hold a time as Discord writes it (<t:1767096000:f>): shown in the reader's own time.
+    function line(text) {
+        return String(text).replace(/<t:(\d{1,12})(?::[a-zA-Z])?>/g, function(all, s) { return when(new Date(s * 1000)); });
+    }
+    function words(log) { return log.words || { who: null, what: String(log.action || log.event_type || ''), details: [] }; }
+
+    function cell(label, cls) {
+        var td = el('td', cls || null);
+        td.setAttribute('data-label', label);
+        td.box = el('div', 'al-cell');
+        td.appendChild(td.box);
+        return td;
+    }
+    function person(bits, name) {
+        return bits && bits.id && window.CFUser ? window.CFUser.cell(bits, { size: 'sm', storedName: name }) : document.createTextNode(name);
     }
 
-    document.getElementById('al-type-filter').addEventListener('change', function() { loadAuditLogs(1); });
-    document.getElementById('cfk-al-days').addEventListener('change', function() { loadAuditLogs(1); });
-    document.getElementById('al-user-filter').addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); loadAuditLogs(1); } });
+    $('al-type-filter').addEventListener('change', function() { loadAuditLogs(1); });
+    $('cfk-al-days').addEventListener('change', function() { loadAuditLogs(1); });
 
-    // First load, now that window.loadAuditLogs exists.
     loadAuditLogs(1);
 
+    // Everything the log has about a row, for Show: every line of what changed, the reason, who and the ids.
+    function everything(log, w) {
+        var people = log.people || {};
+        var ids = [['Who', (people.who || {}).id], ['For', (people['for'] || {}).id], ['About', (people.whom || {}).id || log.target_id], ['Channel', log.channel_id !== log.target_id ? log.channel_id : null], ['Event', log.event_type]]
+            .filter(function(p) { return p[1]; }).map(function(p) { return p[0] + ': ' + p[1]; });
+        return [['Details', w.details.map(line)], ['Reason', w.reason ? [w.reason] : []], ['Done by', w.whoNote ? [(w.who || 'Not known') + ' (' + w.whoNote + ')'] : []], ['IDs', ids]]
+            .filter(function(p) { return p[1].length; });
+    }
+
     function renderLogs(logs) {
-        var tbody = document.getElementById('al-body');
+        var tbody = $('al-body');
         if (!logs.length) {
             tbody.replaceChildren(stateRow('No events match these filters.'));
             return;
         }
         var rows = [];
-        logs.forEach(function(log, i) {
+        logs.forEach(function(log) {
+            var w = words(log);
+            var people = log.people || {};
             var tr = el('tr');
 
-            var td1 = el('td');
-            td1.appendChild(el('span', 'cf-pill' + tone(log.event_type), String(log.event_type || 'event').replace(/_/g, ' ').toLowerCase()));
-
-            var td2 = el('td', null, log.action ? String(log.action).replace(/_/g, ' ') : '-');
-
-            var td3 = el('td');
-            if (log.user_id && window.CFUser) td3.appendChild(CFUser.cell(log.user || log.user_id, { size: 'sm', storedName: log.userName }));
-            else td3.textContent = log.userName || log.user_id || '-';
-
-            // A target is a person only when it resolved to one (it can be a channel or role id).
-            var td4 = el('td');
-            if (log.target && window.CFUser) td4.appendChild(CFUser.cell(log.target, { size: 'sm' }));
-            else td4.textContent = log.targetName || log.target_id || '-';
-
-            var td5 = el('td', 'al-detail-cell');
-            var text = summary(log);
-            var span = el('span', 'al-detail-text', text);
-            span.title = text;
-            td5.appendChild(span);
-            var full = [['Before', pretty(log.old_value)], ['After', pretty(log.new_value)], ['Reason', log.reason || ''], ['More', pretty(log.metadata)]]
-                .filter(function(p) { return p[1]; });
-            var more = null;
-            if (full.length) {
-                var btn = el('button', 'btn btn-secondary btn-sm al-toggle', 'Show');
-                btn.type = 'button';
-                btn.setAttribute('aria-expanded', 'false');
-                more = el('tr', 'al-more');
-                more.hidden = true;
-                var cell = el('td');
-                cell.colSpan = 6;
-                var grid = el('div', 'al-diff');
-                full.forEach(function(p) {
-                    var box = el('div');
-                    box.appendChild(el('h4', null, p[0]));
-                    box.appendChild(el('pre', null, p[1]));
-                    grid.appendChild(box);
-                });
-                cell.appendChild(grid);
-                more.appendChild(cell);
-                btn.addEventListener('click', function() {
-                    var open = more.hidden;
-                    more.hidden = !open;
-                    btn.setAttribute('aria-expanded', String(open));
-                    btn.textContent = open ? 'Hide' : 'Show';
-                });
-                td5.appendChild(btn);
+            var who = cell('Who');
+            if (w.who) who.box.appendChild(person(people.who, w.who));
+            else {
+                var nobody = el('span', 'al-nobody', 'Not known');
+                nobody.title = 'Discord did not say who did this.';
+                who.box.appendChild(nobody);
             }
+            if (w.whoNote) who.box.appendChild(el('span', 'al-note', w.whoNote));
 
-            var td6 = el('td', 'al-when');
+            var what = cell('What');
+            what.box.appendChild(el('span', 'al-what' + tone(log.event_type), w.what));
+
+            var whom = cell('Where or whom');
+            if (w.whom) whom.box.appendChild(person(people.whom, w.whom));
+            else if (w.where) whom.box.textContent = w.where;
+            else whom.box.textContent = '-';
+            if (w.whom && w.where) whom.box.appendChild(el('span', 'al-note', 'in ' + w.where));
+
+            var details = cell('Details', 'al-detail-cell');
+            var lines = w.details.map(line).concat(w.reason ? ['Reason: ' + w.reason] : []);
+            if (lines.length) {
+                var box = el('div', 'al-lines');
+                lines.slice(0, 3).forEach(function(text) { box.appendChild(el('span', null, text)); });
+                details.box.appendChild(box);
+            }
+            var btn = el('button', 'btn btn-secondary btn-sm al-toggle', 'Show');
+            btn.type = 'button';
+            btn.setAttribute('aria-expanded', 'false');
+            btn.setAttribute('aria-label', 'Show everything about: ' + [w.who || 'Not known', w.what, w.whom || w.where].filter(Boolean).join(' '));
+            details.box.appendChild(btn);
+
+            var more = el('tr', 'al-more');
+            more.hidden = true;
+            var full = el('td');
+            full.colSpan = 5;
+            var grid = el('div', 'al-diff');
+            everything(log, w).forEach(function(p) {
+                var part = el('div');
+                part.appendChild(el('h4', null, p[0]));
+                var list = el('ul', p[0] === 'IDs' ? 'al-ids' : null);
+                p[1].forEach(function(text) { list.appendChild(el('li', null, text)); });
+                part.appendChild(list);
+                grid.appendChild(part);
+            });
+            if (w.messageId && log.channel_id) {
+                var link = el('a', null, 'Open the message in Discord');
+                link.href = 'https://discord.com/channels/' + GUILD_ID + '/' + log.channel_id + '/' + w.messageId;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                var place = el('div');
+                place.appendChild(link);
+                grid.appendChild(place);
+            }
+            full.appendChild(grid);
+            more.appendChild(full);
+            btn.addEventListener('click', function() {
+                var open = more.hidden;
+                more.hidden = !open;
+                btn.setAttribute('aria-expanded', String(open));
+                btn.textContent = open ? 'Hide' : 'Show';
+            });
+
+            var at = cell('When', 'al-when');
             var d = new Date(log.timestamp);
-            td6.textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })
-                + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-            td6.title = d.toISOString();
+            at.box.textContent = when(d);
+            at.title = d.toISOString();
 
-            [td1, td2, td3, td4, td5, td6].forEach(function(td) { tr.appendChild(td); });
-            rows.push(tr);
-            if (more) rows.push(more);
+            [who, what, whom, details, at].forEach(function(td) { tr.appendChild(td); });
+            rows.push(tr, more);
         });
         tbody.replaceChildren.apply(tbody, rows);
     }
 
-    // CSV of everything that matches the filters (up to 5,000 rows, 200 a request).
-    var csvBtn = document.getElementById('cfk-al-csv');
-    var csvStatus = document.getElementById('cfk-al-csv-status');
+    // CSV of everything that matches the filters (up to 5,000 rows, 200 a request), in the words of the page.
+    var csvBtn = $('cfk-al-csv');
+    var csvStatus = $('cfk-al-csv-status');
     csvBtn.addEventListener('click', async function() {
         if (query(1, 200) === null) return;
         csvBtn.disabled = true;
         csvStatus.className = 'cf-status-line is-busy';
         csvStatus.textContent = 'Preparing';
-        var q = function(v) { var s = v == null ? '' : String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-        var lines = [['time_utc', 'event_type', 'action', 'user_id', 'user', 'target_id', 'target', 'moderator_id', 'reason', 'old_value', 'new_value'].join(',')];
+        // A cell that starts like a formula would be run by a spreadsheet: a quote in front keeps it text.
+        var q = function(v) { var s = v == null ? '' : String(v); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+        var lines = [['time_utc', 'who', 'for', 'what', 'where_or_whom', 'channel', 'details', 'reason', 'event_type', 'who_id', 'for_id', 'target_id', 'channel_id'].join(',')];
         try {
             for (var page = 1, pages = 1; page <= pages && page <= 25; page++) {
                 var resp = await fetch(query(page, 200), { credentials: 'include' });
@@ -315,7 +422,9 @@
                 if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
                 pages = data.totalPages || 1;
                 (data.logs || []).forEach(function(l) {
-                    lines.push([new Date(l.timestamp).toISOString(), l.event_type, l.action, l.user_id, l.userName, l.target_id, l.targetName, l.moderator_id, l.reason, l.old_value, l.new_value].map(q).join(','));
+                    var w = words(l), people = l.people || {};
+                    lines.push([new Date(l.timestamp).toISOString(), w.who, w.whoNote, w.what, w.whom || w.where, w.whom ? w.where : null, w.details.map(line).join('; '), w.reason,
+                        l.event_type, (people.who || {}).id, (people['for'] || {}).id, l.target_id, l.channel_id].map(q).join(','));
                 });
                 csvStatus.textContent = 'Preparing (' + (lines.length - 1) + ' rows)';
             }

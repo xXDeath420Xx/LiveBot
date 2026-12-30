@@ -135,20 +135,18 @@ test('replay: only an event from your own log, never a chat line, and why nothin
     assert.match(closed.body.message, /No alert box is open/);
 });
 
-test('session: counts and top supporters since the stream went live', async () => {
+test('session: this stream\'s numbers, the same ones as in {session.*}; before the first stream the last 12 hours', async () => {
     const f = fakeSb();
+    f.sb.numbers = { of: async (pid) => ({ live: true, start: f.start.getTime(), end: null, minutes: 95, newChatters: 4, viewers: { max: 40, avg: 21.4 }, pid,
+        sum: summarise([{ type: 'follow', name: 'Wren' }, { type: 'tip', name: 'Hazel', amount: 5, currency: 'USD' }], { since: f.start }) }) };
     const r = await req(app(f), 'GET', '/stream/bot/api/session');
-    assert.equal(r.status, 200);
-    assert.equal(r.body.live, true);
-    assert.equal(r.body.streamStart, f.start.toISOString());
-    assert.equal(r.body.counts.followers, 1);
-    assert.equal(r.body.counts.bits, 500);
-    assert.deepEqual(r.body.tips, [{ currency: 'USD', total: 5 }]);
-    assert.deepEqual(r.body.top.tipper, { name: 'Hazel', amount: 5, currency: 'USD' });
-    assert.deepEqual(f.calls.find((c) => c[0] === 'since'), ['since', 7, SESSION_TYPES.length]);
-    // went offline after it started: not live
-    const off = fakeSb({ events: { offline: { type: 'stream.offline', occurredAt: new Date().toISOString() } } });
-    assert.equal((await req(app(off), 'GET', '/stream/bot/api/session')).body.live, false);
+    assert.deepEqual([r.status, r.body.live, r.body.streamStart, r.body.minutes, r.body.newChatters, r.body.viewers.max], [200, true, f.start.toISOString(), 95, 4, 40]);
+    assert.deepEqual([r.body.counts.followers, r.body.tips, r.body.top.tipper], [1, [{ currency: 'USD', total: 5 }], { name: 'Hazel', amount: 5, currency: 'USD' }]);
+    const none = fakeSb();
+    none.sb.numbers = { of: async () => null };
+    const first = await req(app(none), 'GET', '/stream/bot/api/session');
+    assert.deepEqual([first.body.live, first.body.streamStart, first.body.counts.bits], [false, null, 500]);
+    assert.deepEqual(none.calls.find((c) => c[0] === 'since'), ['since', 7, SESSION_TYPES.length]);
 });
 
 test('summarise: subs count gifts once, cheers once, tips per currency, YouTube memberships, top supporters', () => {

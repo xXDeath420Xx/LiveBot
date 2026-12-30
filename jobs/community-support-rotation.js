@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { EmbedBuilder } from 'discord.js';
@@ -7,6 +7,30 @@ import {
 } from '../core/community-support-manager.js';
 
 let rotationTask = null;
+
+/** The summary itself; also what the Community support page shows (core/post-previews/supporters.js). */
+export function summaryPost(entries, monthKey) {
+    const [year, month] = monthKey.split('-');
+    const monthName = new Date(year, parseInt(month) - 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+
+    const leaderLines = entries.map((e, i) => {
+        const medal = i === 0 ? '\uD83E\uDD47' : i === 1 ? '\uD83E\uDD48' : i === 2 ? '\uD83E\uDD49' : `**#${i + 1}**`;
+        const twitch = e.twitchUsername ? ` ([${e.twitchUsername}](https://twitch.tv/${e.twitchUsername}))` : '';
+        return `${medal} <@${e.userId}>${twitch} - **${e.totalPoints} points**`;
+    });
+
+    const embed = new EmbedBuilder()
+        .setColor(0xFFD700)
+        .setTitle(`\uD83C\uDFC6 Top Supporters - ${monthName}`)
+        .setDescription(
+            `These community members went above and beyond last month!\n\n${leaderLines.join('\n')}\n\n` +
+            `These users have been added to the **auto-shoutout rotation** for this month. ` +
+            `When they go live on Twitch, they'll be featured right here!`
+        )
+        .setFooter({ text: 'Community Support Tracker | Rankings reset on the 1st of each month' })
+        .setTimestamp();
+    return { embeds: [embed] };
+}
 
 /**
  * Post the monthly leaderboard summary to the shoutout channel
@@ -28,27 +52,7 @@ async function postLeaderboardSummary(client, guildId, shoutoutChannelId, entrie
         const channel = guild.channels.cache.get(shoutoutChannelId);
         if (!channel) return;
 
-        const [year, month] = monthKey.split('-');
-        const monthName = new Date(year, parseInt(month) - 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
-
-        const leaderLines = entries.map((e, i) => {
-            const medal = i === 0 ? '\uD83E\uDD47' : i === 1 ? '\uD83E\uDD48' : i === 2 ? '\uD83E\uDD49' : `**#${i + 1}**`;
-            const twitch = e.twitchUsername ? ` ([${e.twitchUsername}](https://twitch.tv/${e.twitchUsername}))` : '';
-            return `${medal} <@${e.userId}>${twitch} - **${e.totalPoints} points**`;
-        });
-
-        const embed = new EmbedBuilder()
-            .setColor(0xFFD700)
-            .setTitle(`\uD83C\uDFC6 Top Supporters - ${monthName}`)
-            .setDescription(
-                `These community members went above and beyond last month!\n\n${leaderLines.join('\n')}\n\n` +
-                `These users have been added to the **auto-shoutout rotation** for this month. ` +
-                `When they go live on Twitch, they'll be featured right here!`
-            )
-            .setFooter({ text: 'Community Support Tracker | Rankings reset on the 1st of each month' })
-            .setTimestamp();
-
-        await channel.send({ embeds: [embed] });
+        await channel.send(summaryPost(entries, monthKey));
         logger.info(`[CommunitySupport] Posted monthly leaderboard to ${shoutoutChannelId}`);
     } catch (error) {
         logger.error(`[CommunitySupport] Failed to post leaderboard summary:`, {
@@ -57,10 +61,18 @@ async function postLeaderboardSummary(client, guildId, shoutoutChannelId, entrie
     }
 }
 
+let running = null;
+
 /**
- * Run monthly rotation for all configured guilds
+ * Run monthly rotation for all configured guilds. One at a time: after a restart on the 1st the scheduler and the check at
+ * the start can come for it in the same moment, and a round is looked for first and written after that.
  */
-async function runMonthlyRotation(client) {
+function runMonthlyRotation(client) {
+    running ??= rotateAll(client).finally(() => { running = null; });
+    return running;
+}
+
+async function rotateAll(client) {
     try {
         logger.info('[CommunitySupport] Starting monthly rotation check');
 
@@ -113,7 +125,7 @@ export function startCommunityRotation(client) {
         if (defaultClient) {
             await runMonthlyRotation(defaultClient);
         }
-    });
+    }, { name: 'community-support-month' });
 
     logger.info('[CommunitySupport] Monthly rotation scheduler started (1st of each month at 00:05 UTC)');
 

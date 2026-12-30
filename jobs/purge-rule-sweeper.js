@@ -42,10 +42,11 @@
  * would starve every other feature. Per-cycle caps make a large backlog take
  * hours instead of taking the fleet down.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { channelIn } from '../utils/guild-channel.js';
 import {
     loadEnabledRules, compileCriteria, describeMessage, evaluateMessage,
     ruleNeedsRoles, snowflakeForTimestamp, formatDuration,
@@ -199,7 +200,7 @@ async function sweepRule(rule) {
     const client = clientFor(rule.guildId);
     if (!client) return null;
 
-    const channel = await client.channels.fetch(rule.channelId).catch(() => null);
+    const channel = await channelIn(client, rule.guildId, rule.channelId);
     if (!channel || !channel.isTextBased() || !channel.guild) {
         await pool.execute(
             'UPDATE channel_purge_rules SET last_error = ?, last_run_at = NOW() WHERE id = ?',
@@ -291,7 +292,7 @@ async function sweepRule(rule) {
 
 async function postLog(client, rule, channel, deleted, wouldDelete) {
     if (!rule.logChannelId) return;
-    const logChannel = await client.channels.fetch(rule.logChannelId).catch(() => null);
+    const logChannel = await channelIn(client, rule.guildId, rule.logChannelId);
     if (!logChannel?.isTextBased()) return;
 
     const embed = new EmbedBuilder()
@@ -348,7 +349,7 @@ export function startPurgeRuleSweeper(client) {
     }
     // Every 30s: the shortest TTL the dashboard allows is 60s, so a message is
     // never alive for more than ~1.5x its TTL.
-    task = cron.schedule('*/30 * * * * *', sweep);
+    task = cron.schedule('*/30 * * * * *', sweep, { name: 'purge-rules' });
     task.start();
     logger.info('[PurgeRules] Sweeper started (every 30s)');
 }

@@ -31,27 +31,17 @@ import {
 import { buildCertiFriedMegaPack, seed420PackIfMissing } from '../../core/cah-certifried-builder.js';
 import { isSuperAdmin } from '../../utils/constants.js';
 import logger from '../../utils/logger.js';
+import { channelIn } from '../../utils/guild-channel.js';
 import { cahErrorText, czarModeLabel } from '../../core/cah-text.js';
+import { compact, firstPacks, packsFor } from '../services/cah-packs.js';
+import { rowName } from '../../core/hidden-channels.js';
+import { liveMember, postableChannels } from '../services/member-channels.js';
 
 const router = express.Router();
 
 /** A failed answer with the player text next to the code (core/cah-text.js), so the page never shows a raw code. */
 export function failJson(res, status, reason, extra = {}) {
     return res.status(status).json({ ok: false, reason, ...extra, message: cahErrorText(reason, extra, { web: true }) });
-}
-
-/**
- * The member, fetched live from the bot (not the login snapshot), and the text channels they can both see and
- * post in that the bot can post in too (audit 2026-11-22 M3). Null member = not in the server any more.
- */
-async function liveMember(guild, userId) {
-    return guild.members.fetch(userId).catch(() => null);
-}
-function postableChannels(guild, member) {
-    const me = guild.members.me;
-    return guild.channels.cache.filter(ch => ch.isTextBased()
-        && ch.permissionsFor(me)?.has(['ViewChannel', 'SendMessages'])
-        && ch.permissionsFor(member)?.has(['ViewChannel', 'SendMessages']));
 }
 
 // Guild-tied games post a lobby into a Discord channel: at most 5 per user per 10 minutes.
@@ -71,8 +61,14 @@ router.get('/cah', optionalAuth, async (req, res) => {
     // Anonymous users: pass null for forUserId — they see public packs only,
     // never anybody's private custom decks. The "Host a Game" UI itself
     // checks for user and shows a "Sign in to play" CTA instead.
-    const decks = await listDecks({ limit: 10000, forUserId: req.user?.id || null, onlyWithCards: true });
-    res.render('cah-lobby', { user: req.user, lobbies, decks });
+    // The page brings the first few packs; the picker fetches the rest from /cah/packs.json when it is opened.
+    const packs = await packsFor(req.user?.id || null);
+    res.render('cah-lobby', { user: req.user, lobbies, packTotal: packs.length, firstPacks: firstPacks(packs, req.user?.id || null) });
+});
+
+router.get('/cah/packs.json', optionalAuth, async (req, res) => {
+    const packs = await packsFor(req.user?.id || null);
+    res.set('Cache-Control', 'private, max-age=300').json({ packs: packs.map(compact) });
 });
 
 // Guest identity setup — pick a username, get a session-scoped guest ID.
@@ -162,7 +158,7 @@ router.post('/cah/create', authOrGuest, async (req, res) => {
     if (guildId && channelId) {
         try {
             const client = global.botManager.getClientForGuild(guildId);
-            const ch = await client.channels.fetch(channelId).catch(() => null);
+            const ch = await channelIn(client, guildId, channelId);
             if (ch) {
                 const { attachDiscordAdapter } = await import('../../core/cah-discord-adapter.js');
                 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = await import('discord.js');
@@ -328,7 +324,7 @@ router.get('/cah/guild-channels/:guildId', checkAuth, async (req, res) => {
     if (!member) return failJson(res, 403, 'not_in_guild');
     // Only channels this member can see and post in (hidden staff channels are not listed).
     const channels = postableChannels(guild, member)
-        .map(ch => ({ id: ch.id, name: ch.name, type: ch.type, parentName: ch.parent?.name || null }))
+        .map(ch => ({ id: ch.id, name: ch.name, type: ch.type, parentName: rowName(ch.parent) }))
         .sort((a, b) => (a.parentName || '').localeCompare(b.parentName || '') || a.name.localeCompare(b.name));
     res.json({ ok: true, channels });
 });
@@ -343,7 +339,10 @@ router.get(`/cah/:gameId(${GAME_ID_RE})`, optionalAuth, async (req, res) => {
     // Anonymous viewers get the page as a spectator snapshot. Socket.io will
     // accept their connection but they can't act (cah:joinPlayer rejects on
     // missing userId). Game view shows a "Sign in to play" banner.
-    res.render('cah-game', { user: req.user, game: game.serialize() });
+    const snapshot = game.serialize();
+    // A game with a password shows itself only to its players and host; anybody else gets the lobby with the Join button.
+    if (!game.visibleTo(req.user?.id || req.session?.cahGuest?.id)) Object.assign(snapshot, { players: [], blackCard: null });
+    res.render('cah-game', { user: req.user, game: snapshot });
 });
 
 router.post(`/cah/:gameId(${GAME_ID_RE})/join`, authOrGuest, async (req, res) => {
@@ -605,16 +604,13 @@ router.get('/cah/packs', optionalAuth, async (req, res) => {
     const includeNsfw = req.query.nsfw === '1';
     const includeNonEn = req.query.lang === 'all';
 
-    const all = await listDecks({
-        limit: 10000, forUserId: req.user?.id || null, onlyWithCards: true,
-        language: includeNonEn ? 'all' : 'en'
-    });
-    let packs = all.filter(d =>
+    const all = await packsFor(req.user?.id || null, { language: includeNonEn ? 'all' : 'en' });
+    const matching = all.filter(d =>
         (!search || d.name?.toLowerCase().includes(search) || d.cast_id?.toLowerCase().includes(search))
-        && (includeNsfw || !d.nsfw)
         // Hide the Mega Pack from browse — it's a meta-aggregate, not a discovery target
         && !/Mega Pack/i.test(d.name || '')
     );
+    const packs = matching.filter(d => (includeNsfw || !d.nsfw));
     if (sort === 'name') packs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     else if (sort === 'size') packs.sort((a, b) => (b.white_count + b.black_count) - (a.white_count + a.black_count));
     // 'recent' is already the default order from listDecks
@@ -624,7 +620,7 @@ router.get('/cah/packs', optionalAuth, async (req, res) => {
     const page = Math.min(pageCount, Math.max(1, parseInt(req.query.page, 10) || 1));
     res.render('cah-packs', {
         user: req.user, packs: packs.slice((page - 1) * pageSize, page * pageSize), total: packs.length,
-        search, sort, includeNsfw, includeNonEn, page, pageCount, pageSize
+        search, sort, includeNsfw, includeNonEn, page, pageCount, pageSize, hiddenNsfw: matching.length - packs.length
     });
 });
 
@@ -686,12 +682,12 @@ router.post('/cah/decks/discover_all', checkAuth, async (req, res) => {
     const source = req.body.source === 'manydecks' ? 'manydecks' : 'cast';
     let r;
     if (source === 'manydecks') {
-        r = startManyDecksDiscovery({
+        r = await startManyDecksDiscovery({
             importedBy: req.user.id,
             language: req.body.language || null
         });
     } else {
-        r = startDiscoveryAndImport({
+        r = await startDiscoveryAndImport({
             importedBy: req.user.id,
             sort: req.body.sort || 'popular',
             sfw: req.body.sfw === true || req.body.sfw === 'true' ? false : (req.body.sfw === 'false' ? true : null)
@@ -792,8 +788,8 @@ router.post('/cah/decks/import_manydecks', checkAuth, async (req, res) => {
     return res.json(r);
 });
 
-router.get('/cah/decks/discover_status', checkAuth, (req, res) => {
-    return res.json({ ok: true, status: getDiscoveryStatus() });
+router.get('/cah/decks/discover_status', checkAuth, async (req, res) => {
+    return res.json({ ok: true, status: await getDiscoveryStatus() });
 });
 
 // Super-admin only: a bulk import skips the per-user import rate limit (the Discord command is admin-only too).

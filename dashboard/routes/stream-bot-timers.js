@@ -9,6 +9,7 @@
  *   POST   /stream/bot/api/timers                create a stream bot timer
  *   PUT    /stream/bot/api/timers/:id            update (yours, or a Kick channel page timer of a linked Kick channel)
  *   POST   /stream/bot/api/timers/:id/toggle     { enabled }
+ *   POST   /stream/bot/api/timers/:id/post       post it now, whatever it waits for (at most 10 a minute)
  *   DELETE /stream/bot/api/timers/:id
  *
  * Signed in only; every query is scoped to the signed-in user's profile (and, for Kick channel page timers, to the
@@ -16,11 +17,15 @@
  * Literal paths before /:param paths.
  */
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
-import { createTimerStore, validateTimer, timerView, TIMER_LIMITS } from '../../core/stream-bot/timers.js';
+import { createTimerStore, validateTimer, timerView, timerProblem, TIMER_LIMITS } from '../../core/stream-bot/timers.js';
+import { postNow } from '../../core/stream-bot/timer-job.js';
+import { sendChannelMessage } from '../../jobs/kick-timer-scheduler.js';
 import { youtubeBotConfig, QUOTA_COST, CHAT_MAX } from '../../core/stream-bot/youtube/config.js';
+import { mostPerChannel } from '../../core/stream-bot/youtube/quota.js';
 
 const router = express.Router();
 const LOG = '[StreamBotTimers]';
@@ -73,10 +78,10 @@ router.get('/stream/bot/timers', needPage, async (req, res) => {
         }
         const automations = (await sb.store.listAutomations(profile.id)).map((a) => ({ id: a.id, name: a.name, enabled: a.enabled }));
         const names = new Map(automations.map((a) => [a.id, a.name]));
-        const decorate = (t) => ({ ...t, automationName: t.automationId ? names.get(t.automationId) || 'a deleted automation' : null });
+        const decorate = (t) => ({ ...t, automationName: t.automationId ? names.get(t.automationId) || 'a deleted automation' : null, problem: timerProblem(t, automations) });
         res.render('stream-bot/timers', {
             user: req.user, active: 'timers', pageTitle: 'Timers', profile, schemaReady,
-            youtube: yt.enabled ? { dailyUnits: yt.dailyUnits, sendUnits: QUOTA_COST['liveChatMessages.insert'], chatMax: CHAT_MAX } : null,
+            youtube: yt.enabled ? { dailyUnits: yt.dailyUnits, sendUnits: QUOTA_COST['liveChatMessages.insert'], shareUnits: mostPerChannel(yt.dailyUnits), chatMax: CHAT_MAX } : null,
             own: list.own.map(decorate), kick: list.kick.map(decorate),
             pageData: {
                 own: list.own, kick: list.kick, automations, limits: TIMER_LIMITS,
@@ -135,6 +140,14 @@ router.post('/stream/bot/api/timers/:id/toggle', needApi, apiRoute(async (req, r
     if (!row) return res.status(404).json({ ok: false, error: 'That timer does not exist.' });
     await timers().setEnabled(id, !!req.body?.enabled);
     res.json({ ok: true, enabled: !!req.body?.enabled });
+}));
+
+const postLimiter = rateLimit({ windowMs: 60_000, max: 10, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => `u:${String(req.user?.id || 'anon')}`, message: { ok: false, error: 'That was 10 posts in a minute. Wait a moment.' } });
+router.post('/stream/bot/api/timers/:id/post', needApi, postLimiter, apiRoute(async (req, res) => {
+    const { sb, row } = await owned(req);
+    if (!row) return res.status(404).json({ ok: false, error: 'That timer does not exist.' });
+    const r = await postNow(row, { sb, store: timers(), sendKick: (channelId, text) => sendChannelMessage(String(channelId), text), logger });
+    return res.status(r.ok ? 200 : 409).json(r);
 }));
 
 router.delete('/stream/bot/api/timers/:id', needApi, apiRoute(async (req, res) => {

@@ -57,7 +57,7 @@ function fakeClient({ id = 'bot1', guildId = '111111111111111111', channels = ['
     const map = new Map([...channels.map((c) => [c, chan(c, guildId)]), ...otherGuildChannels.map((c) => [c, chan(c, '888888888888888888')])]);
     const client = {
         user: { id }, isReady: () => true,
-        guilds: { cache: new Map([[guildId, { id: guildId }]]) },
+        guilds: { cache: new Map([[guildId, { id: guildId, channels: { async fetch(cid) { const c = map.get(String(cid)); if (!c || c.guildId !== guildId) throw Object.assign(new Error('Unknown Channel'), { code: 10003 }); return c; } } }]]) },
         channels: { async fetch(cid) { const c = map.get(String(cid)); if (!c) throw Object.assign(new Error('Unknown Channel'), { code: 10003 }); return c; } },
         edits, attempts, sent, deleted,
         failNext(f) { fail = f; },
@@ -345,7 +345,7 @@ test('error back-off: a 4xx (50083) is not retried by the minute check but is on
 });
 
 test('post: checks the server is managed and the channel is in it; replaces the old message; records the posting bot', async () => {
-    const oldBot = fakeClient({ id: 'bot0', guildId: '777777777777777777', channels: ['222222222222222222'] });
+    const oldBot = fakeClient({ id: 'bot0', guildId: '111111111111111111', channels: ['222222222222222222'] });   // still in the server
     const newBot = fakeClient({ id: 'bot1', guildId: '111111111111111111', channels: ['222222222222222222', '333333333333333333'] });
     let manage = { ok: false };
     const seen = [];

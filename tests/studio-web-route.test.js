@@ -79,7 +79,7 @@ test('signed in: the page renders, Dark by default, with page data and nothing s
     const r = await get(app(user), '/studio/web');
     assert.equal(r.status, 200, r.body.slice(0, 300));
     const b = r.body;
-    assert.equal(b.includes('<title>Studio Web · CertiFried</title>'), true);
+    assert.equal(b.includes('<title>Studio Web</title>'), true);
     assert.equal(b.includes('data-theme="dark"'), true);
     assert.equal(b.includes('id="sw-obs-form"'), true);
     assert.equal(b.includes('id="sw-hr-pick"'), true);

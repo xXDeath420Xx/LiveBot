@@ -1,5 +1,5 @@
 /*
- * Stream XP: the rules (pure, no DB, no Discord, no Twitch). Owner request 2026-12-27, for Member72's server.
+ * Stream XP: the rules (pure, no DB, no Discord, no Twitch). Owner request 2026-12-27, for Maple's server.
  *
  * A server that switches Stream XP on (Leveling page, level_config.stream_xp_*) gives its members server XP for
  * supporting each other on Twitch:

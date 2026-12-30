@@ -12,10 +12,12 @@
  * Tested in tests/stream-bot-engine.test.js.
  */
 
-import { validateConditions } from './conditions.js';
+import { validateConditions, CONDITION_TYPES } from './conditions.js';
+import { fillConsole, fillJson, fillLine, fillUrl, urlProblem } from './safe-fill.js';
 
 export const LIMITS = Object.freeze({
-    steps: 25, nesting: 3, text: 500, template: 2000, delayMax: 600, delayTotal: 900, branches: 10, queueMax: 3600, queueDefault: 120,
+    // Automations per profile and steps per automation: only so that a script gone wrong cannot fill the table. No streamer comes near them.
+    automations: 2000, steps: 100, nesting: 3, text: 500, template: 2000, delayMax: 600, delayTotal: 900, branches: 10, queueMax: 3600, queueDefault: 120,
     // Wave 3 (W3.9): a Repeat step runs its steps at most loopMax times; one run carries out at most stepRuns steps in all.
     loopMax: 50, stepRuns: 300,
 });
@@ -122,7 +124,7 @@ export const ACTION_TYPES = [   // not frozen: registerActionType() adds feature
     { type: 'obs.text', label: 'OBS: set text source', target: 'studio', capability: 'obs', group: 'OBS', phase: 2,
         fields: [f('source', 'text', 'Text source', { suggest: 'textSources' }), f('text', 'template', 'Text')], templates: ['source', 'text'] },
     { type: 'obs.browser_url', label: 'OBS: change a browser source URL', target: 'studio', capability: 'obs', group: 'OBS', phase: 2,
-        fields: [f('source', 'text', 'Browser source', { suggest: 'browserSources' }), f('url', 'template', 'URL (http or https)')], templates: ['source', 'url'] },
+        fields: [f('source', 'text', 'Browser source', { suggest: 'browserSources' }), f('url', 'template', 'URL (http or https); variables can follow the name of the site', { fill: 'url' })], templates: ['source', 'url'] },
     { type: 'obs.browser_refresh', label: 'OBS: refresh a browser source', target: 'studio', capability: 'obs', group: 'OBS', phase: 2,
         fields: [f('source', 'text', 'Browser source', { suggest: 'browserSources' })], templates: ['source'] },
     { type: 'obs.hotkey', label: 'OBS: trigger a hotkey by name', target: 'studio', capability: 'obs', group: 'OBS', phase: 2,
@@ -137,10 +139,10 @@ export const ACTION_TYPES = [   // not frozen: registerActionType() adds feature
         // Phase 5: the device field is the light picker (Studio's lights and cloud lights; core/stream-bot/devices). More light actions register there.
         fields: [f('device', 'light', 'Light', { optional: true }), f('color', 'color', 'Colour', { default: '#9146ff' }), f('brightness', 'number', 'Brightness (0-100)', { min: 0, max: 100, default: 100 }), f('durationMs', 'number', 'For (ms, 0 = stay)', { min: 0, max: 600000, default: 0 })] },
     { type: 'overlay.alert', label: 'Show an overlay alert', target: 'overlay', capability: 'alert', group: 'Overlay', phase: 3,
-        // 2026-12-11 (Member72's "What Digimon are you?"): an optional picture above the text, chosen by name so a variable can
+        // 2026-12-11 (Maple's "What Digimon are you?"): an optional picture above the text, chosen by name so a variable can
         // pick it ({args.digimon}), words to colour, and which overlay shows it. On a Text and media overlay it sits at
         // `position`; on an alert box the box's own position is used. Old steps (no picture) are stored and shown as before.
-        fields: [f('title', 'template', 'Title'), f('message', 'template', 'Message', { optional: true }), f('durationMs', 'number', 'Show for (ms)', { min: 1000, max: 60000, default: 6000 }), f('style', 'text', 'Style', { optional: true, default: 'default' }),
+        fields: [f('title', 'template', 'Title'), f('message', 'template', 'Message', { optional: true }), f('durationMs', 'number', 'Show for (ms)', { min: 1000, max: 60000, default: 6000 }),
             f('media', 'text', 'Picture or video above the text (its name in your media, or a variable such as {args.digimon})', { optional: true, suggest: 'media' }),
             f('highlight', 'template', 'Words in the title to colour, such as {user.name}', { optional: true }),
             f('highlightColor', 'color', 'Colour for those words', { optional: true, default: '#f5d547' }),
@@ -172,6 +174,22 @@ export function childLists(s) {
     if (s?.type === 'switch') return [...(s.cases || []).map((c) => c?.actions || []), s.otherwise || []];
     return [];
 }
+/** A copy of a step list with fn(step) in place of every step, those inside other steps included. A step fn gives nothing for is left out. */
+export function mapSteps(list, fn) {
+    const inner = (l) => mapSteps(l || [], fn);
+    return (list || []).map((raw) => {
+        const s = fn(raw);
+        switch (s?.type) {
+            case 'random': return { ...s, branches: (s.branches || []).map((b) => ({ ...b, actions: inner(b?.actions) })) };
+            case 'if': return { ...s, then: inner(s.then), else: inner(s.else) };
+            case 'loop': return { ...s, do: inner(s.do) };
+            case 'switch': return { ...s, cases: (s.cases || []).map((c) => ({ ...c, actions: inner(c?.actions) })), otherwise: inner(s.otherwise) };
+            default: return s;
+        }
+    }).filter(Boolean);
+}
+/** Is there a step of this type in the list, steps inside other steps included? */
+export const hasStep = (list, type) => (list || []).some((s) => s?.type === type || childLists(s).some((inner) => hasStep(inner, type)));
 /** Steps the engine handles itself (they hold or steer other steps); not counted as work in a run's result. */
 export const FLOW_TYPES = Object.freeze(['random', 'if', 'loop', 'switch', 'flow.break', 'flow.continue']);
 
@@ -181,7 +199,7 @@ const KEY = /^[a-z0-9_.-]{1,64}$/;
 const ARG = /^[a-z0-9_]{1,32}$/;
 /**
  * 2026-12-10: a variable step's name may include {args.name} values set by earlier steps, such as digimon_{args.digimon},
- * so one step keeps a separate count for each value (Member72's "What Digimon are you?" redeem). Checked again when the
+ * so one step keeps a separate count for each value (Maple's "What Digimon are you?" redeem). Checked again when the
  * step runs: see resolveKey.
  */
 const KEY_TEMPLATE = /^(?:[a-z0-9_.-]|\{args\.[a-z0-9_]{1,32}\})+$/;
@@ -202,8 +220,8 @@ export function resolveKey(key, vars = {}) {
     });
     return !empty && KEY.test(k) ? k : '';
 }
-/** What an If step can check (the per-run conditions; cooldowns and rate limits belong to the automation). */
-export const IF_CHECKS = Object.freeze(['role', 'amount', 'text', 'metadata']);
+/** What an If or Repeat step can check: every condition, the registered ones too, except the two that count an automation's own runs. */
+export const ifChecks = () => CONDITION_TYPES.map((c) => c.type).filter((t) => t !== 'cooldown' && t !== 'rate_limit');
 const SNOWFLAKE = /^\d{17,20}$/;
 const COLOR = /^#[0-9a-f]{6}$/i;
 const num = (v) => (v === '' || v == null ? NaN : Number(v));
@@ -227,10 +245,10 @@ export function countSteps(list) {
  *                      (guild and automation checks are skipped when the set is not given)
  * @returns {{ ok, errors[], value[] }}
  */
-/** An If / Repeat-while check: one of IF_CHECKS, validated like a condition. */
+/** An If / Repeat-while check: one of ifChecks(), validated like a condition. */
 function validateCheck(raw, err) {
     const c = raw && typeof raw === 'object' ? raw : {};
-    if (!IF_CHECKS.includes(c.type)) { err('pick what to check: role, amount, text or an event detail.'); return { type: 'metadata', path: '', op: 'eq', value: '' }; }
+    if (!ifChecks().includes(c.type)) { err('pick what to check.'); return { type: 'metadata', path: '', op: 'eq', value: '' }; }
     const v = validateConditions([c]);
     for (const e of v.errors) err(e.charAt(0).toLowerCase() + e.slice(1));
     return v.value[0];
@@ -490,9 +508,8 @@ export function validateActions(list, ctx = {}, depth = 0, inLoop = false) {
                 out.source = txt(s.source, 200).trim();
                 out.url = txt(s.url, LIMITS.template).trim();
                 if (!out.source) err('enter the browser source name.');
-                // A template may build the URL; when it is plain text it must already be http(s).
                 if (!out.url) err('enter the URL.');
-                else if (!out.url.includes('{') && !/^https?:\/\/[^\s]+$/i.test(out.url)) err('the URL must start with http:// or https://.');
+                else { const bad = urlProblem(out.url); if (bad) err(bad); }
                 break;
             case 'obs.browser_refresh':
                 out.source = txt(s.source, 200).trim();
@@ -530,7 +547,6 @@ export function validateActions(list, ctx = {}, depth = 0, inLoop = false) {
                 out.message = txt(s.message, LIMITS.template);
                 const d = num(s.durationMs ?? 6000);
                 out.durationMs = Number.isFinite(d) ? Math.min(60000, Math.max(1000, Math.round(d))) : 6000;
-                out.style = /^[a-z0-9_-]{1,40}$/i.test(String(s.style || '')) ? String(s.style) : 'default';
                 if (!out.title) err('enter the title.');
                 // The picture, coloured words and overlay are kept only when set, so older steps keep their stored shape.
                 const media = txt(s.media, 200).trim();
@@ -561,13 +577,16 @@ export function validateActions(list, ctx = {}, depth = 0, inLoop = false) {
     return { ok: !errors.length, errors: [...new Set(errors)], value };
 }
 
-/** The params a client action sends (templates already rendered by the caller through `render`). */
+/** Fields a program reads instead of a person: the values go in so that they cannot change what the step does (safe-fill.js). */
+const FILL = Object.freeze({ json: fillJson, url: fillUrl, console: fillConsole, line: fillLine });
+/** The params a client action sends (templates are filled in through the caller's `render`). */
 export async function clientParams(step, render) {
     const def = BY_TYPE.get(step.type);
     const params = {};
     for (const fld of def?.fields || []) {
         if (step[fld.name] === undefined) continue;
-        params[fld.name] = (def.templates || []).includes(fld.name) ? await render(String(step[fld.name] ?? '')) : step[fld.name];
+        const v = step[fld.name];
+        params[fld.name] = !(def.templates || []).includes(fld.name) ? v : FILL[fld.fill] ? await FILL[fld.fill](v, render) : await render(String(v ?? ''));
     }
     return params;
 }
@@ -582,4 +601,4 @@ export function listItems(text, max = LIMITS.loopMax) {
     return items.map((x) => x.trim().slice(0, LIMITS.text)).filter(Boolean).slice(0, max);
 }
 
-export default { ACTION_TYPES, LIMITS, TARGET_LABEL, IF_CHECKS, FLOW_TYPES, actionType, isClientAction, isStreamAction, childLists, validateActions, countSteps, clientParams, listItems };
+export default { ACTION_TYPES, LIMITS, TARGET_LABEL, ifChecks, FLOW_TYPES, actionType, isClientAction, isStreamAction, childLists, validateActions, countSteps, clientParams, listItems };

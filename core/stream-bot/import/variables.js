@@ -10,12 +10,16 @@
  *
  *   translateFirebot(text, ctx)    → { text, unsupported: [name], changes: [note] }
  *   translateStreamerbot(text, ctx)→ same
+ *   translateNightbot, translateStreamElements, translateMoobot(text, ctx) → same
+ *   translateAny(text, ctx)        → same, for a text whose bot is not known (typed-list.js)
  *   toChannelCommand(template)     → { ok, text } | { ok: false, missing: [token] }
  * ctx: { counterKey(name) → key | null }   (Firebot $counter[Name] → {sdb:get:key})
  *
  * Unsupported variables stay in the text as written, so the streamer sees them, and are listed in the report.
  * Tested in tests/stream-bot-import.test.js.
  */
+
+import { bracketPairs } from '../../custom-command-vars.js';
 
 /** Firebot variable → CertiFried token (no arguments). */
 const FB_SIMPLE = Object.freeze({
@@ -61,6 +65,7 @@ export function translateFirebot(text, ctx = {}) {
     const src = String(text ?? '');
     const unsupported = new Set();
     const changes = new Set();
+    const closes = bracketPairs(src, '[', ']');
     let out = '';
     let i = 0;
     while (i < src.length) {
@@ -70,12 +75,8 @@ export function translateFirebot(text, ctx = {}) {
         let j = i + m[0].length;
         let args = null;
         if (src[j] === '[') {
-            let depth = 0, k = j;
-            for (; k < src.length; k++) {
-                if (src[k] === '[') depth++;
-                else if (src[k] === ']' && --depth === 0) break;
-            }
-            if (k < src.length) { args = src.slice(j + 1, k); j = k + 1; }
+            const k = closes[j];
+            if (k > 0) { args = src.slice(j + 1, k); j = k + 1; }
         }
         const whole = src.slice(i, j);
         const rep = firebotToken(name, args, ctx, changes);
@@ -124,12 +125,23 @@ function firebotToken(name, args, ctx, changes) {
     }
 }
 
-/** Streamer.bot arguments: %name%. */
+/**
+ * Streamer.bot arguments: %name%, and ~name~ for a saved global variable. ctx: args (Map: lower-case argument name → the token that shows
+ * it, for arguments set earlier in the same action), globals (Set of the storage keys of the globals the file uses: ~name~ is only
+ * read as one of those, so a decorative ~word~ stays as written).
+ */
 export function translateStreamerbot(text, ctx = {}) {
     const src = String(text ?? '');
     const unsupported = new Set();
     const changes = new Set();
-    const out = src.replace(/%([A-Za-z][A-Za-z0-9_.]{0,60})%/g, (whole, name) => {
+    const out = src.replace(/~([A-Za-z][A-Za-z0-9_. -]{0,60})~/g, (whole, name) => {
+        const key = slugKey(name);
+        if (!key || !ctx.globals?.has(key)) return whole;
+        changes.add('a Streamer.bot global became a channel value ({sdb:get:…})');
+        return `{sdb:get:${key}}`;
+    }).replace(/%([A-Za-z][A-Za-z0-9_.]{0,60})%/g, (whole, name) => {
+        const own = ctx.args?.get(name.toLowerCase());
+        if (own) return own;
         if (Object.hasOwn(SB_SIMPLE, name)) return SB_SIMPLE[name];
         const input = name.match(/^input([0-8])$/);
         if (input) return `{arg${Number(input[1]) + 1}}`;
@@ -163,13 +175,8 @@ const SE_SIMPLE = Object.freeze({
 });
 
 /** Find `open … )` (Nightbot) or `open … }` (StreamElements) with nesting; returns [inner, endIndex] or null. */
-function readBalanced(src, start, openCh, closeCh) {
-    let depth = 0;
-    for (let k = start; k < src.length; k++) {
-        if (src[k] === openCh) depth++;
-        else if (src[k] === closeCh && --depth === 0) return [src.slice(start + 1, k), k + 1];
-    }
-    return null;
+function readBalanced(src, start, closes) {
+    return closes[start] > 0 ? [src.slice(start + 1, closes[start]), closes[start] + 1] : null;
 }
 
 function nightbotToken(body, ctx, changes) {
@@ -227,11 +234,12 @@ function translateWith(text, opener, openCh, closeCh, tokenFn, prefix, ctx) {
     const src = String(text ?? '');
     const unsupported = new Set();
     const changes = new Set();
+    const closes = bracketPairs(src, openCh, closeCh);
     let out = '';
     let i = 0;
     while (i < src.length) {
         if (src[i] === opener && src[i + 1] === openCh) {
-            const hit = readBalanced(src, i + 1, openCh, closeCh);
+            const hit = readBalanced(src, i + 1, closes);
             if (hit) {
                 const [inner, end] = hit;
                 const rep = tokenFn(inner, ctx, changes);
@@ -266,6 +274,26 @@ export function translateMoobot(text) {
     return { text: out, unsupported: [...unsupported], changes: [] };
 }
 
+/**
+ * A text whose bot nobody told us: Nightbot's $(…), StreamElements' ${…}, Moobot's <user>, and the variables of Streamlabs Cloudbot that
+ * are not the same here ({user.name} and {channel.name} are). A <word> that is none of Moobot's is just text, so nothing is said about it.
+ */
+export function translateAny(text, ctx = {}) {
+    const nb = translateNightbot(text, ctx);
+    const se = translateStreamElements(nb.text, ctx);
+    const changes = new Set([...nb.changes, ...se.changes]);
+    const out = translateMoobot(se.text).text.replace(/\{\s{0,9}(touser\.name|uptime|getcount\s{1,9}[^{}]{1,60}?)\s{0,9}\}/gi, (whole, body) => {
+        const b = body.toLowerCase();
+        if (b === 'uptime') return '{stream.uptime}';
+        if (b === 'touser.name') { changes.add('{touser.name} became {touser}: the first name typed after the command, or whoever used it'); return '{touser}'; }
+        const key = slugKey(body.replace(/^getcount\s+/i, ''));
+        if (!key) return whole;
+        changes.add(`${whole} became the channel value "${key}" ({sdb:get:${key}}), which starts empty`);
+        return `{sdb:get:${key}}`;
+    });
+    return { text: out, unsupported: [...nb.unsupported, ...se.unsupported], changes: [...changes] };
+}
+
 /** A storage key for a name: lower case, [a-z0-9_.-], at most 64 characters. */
 export function slugKey(name) {
     const k = String(name ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().trim()
@@ -290,4 +318,4 @@ export function toChannelCommand(template) {
     return missing.length ? { ok: false, missing } : { ok: true, text };
 }
 
-export default { translateFirebot, translateStreamerbot, translateNightbot, translateStreamElements, translateMoobot, toChannelCommand, slugKey };
+export default { translateFirebot, translateStreamerbot, translateNightbot, translateStreamElements, translateMoobot, translateAny, toChannelCommand, slugKey };

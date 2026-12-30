@@ -1,7 +1,8 @@
 import express from 'express';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import { getLeaderboard } from '../../core/community-support-manager.js';
+import { TRUSTED_LINK_SOURCES } from '../../core/stream-xp/rules.js';
+import { getLeaderboard, repointRaids } from '../../core/community-support-manager.js';
 
 const router = express.Router();
 
@@ -260,7 +261,6 @@ router.post('/supporters/:guildId/rename-streamer', async (req, res) => {
     const { old_username, new_username, new_twitch_id, new_is_affiliate } = req.body;
 
     if (!req.user) return res.status(401).json({ error: 'Not logged in' });
-    if (!old_username || !new_username) return res.status(400).json({ error: 'Both old and new username required' });
 
     try {
         // Verify user is admin of this guild
@@ -277,6 +277,7 @@ router.post('/supporters/:guildId/rename-streamer', async (req, res) => {
         }
 
         if (!isAdmin) return res.status(403).json({ error: 'Not an admin of this server' });
+        if (!old_username || !new_username) return res.status(400).json({ error: 'Both old and new username required' });
 
         const cleanOld = old_username.trim().toLowerCase();
         const cleanNew = new_username.trim().toLowerCase();
@@ -298,20 +299,7 @@ router.post('/supporters/:guildId/rename-streamer', async (req, res) => {
             entryUpdates.push('target_is_affiliate = ?');
             entryValues.push(new_is_affiliate ? 1 : 0);
 
-            // Recalculate points — affiliate raids=5, non-affiliate raids=10, support=3
-            if (new_is_affiliate) {
-                // Changed TO affiliate: raid entries change from 10 → 5
-                await pool.execute(
-                    "UPDATE community_support_entries SET points_awarded = 5 WHERE guild_id = ? AND LOWER(target_username) = ? AND entry_type = 'raid' AND target_is_affiliate = 0",
-                    [guildId, cleanOld]
-                ).catch(() => {});
-            } else {
-                // Changed FROM affiliate: raid entries change from 5 → 10
-                await pool.execute(
-                    "UPDATE community_support_entries SET points_awarded = 10 WHERE guild_id = ? AND LOWER(target_username) = ? AND entry_type = 'raid' AND target_is_affiliate = 1",
-                    [guildId, cleanOld]
-                ).catch(() => {});
-            }
+            await repointRaids(guildId, cleanOld, !!new_is_affiliate).catch((e) => logger.warn(`[CommunitySupport] raid points not corrected: ${e.message}`, { guildId }));
         }
         entryValues.push(guildId, cleanOld);
 
@@ -320,7 +308,7 @@ router.post('/supporters/:guildId/rename-streamer', async (req, res) => {
             entryValues
         );
 
-        // Update community_twitch_links
+        // Guesses only: a link somebody signed in for or staff confirmed says who a member is, and role sync gives roles by it.
         const linkUpdates = ['twitch_username = ?'];
         const linkValues = [cleanNew];
         if (new_twitch_id !== undefined) {
@@ -331,9 +319,10 @@ router.post('/supporters/:guildId/rename-streamer', async (req, res) => {
             linkUpdates.push('is_affiliate = ?');
             linkValues.push(new_is_affiliate ? 1 : 0);
         }
-        linkValues.push(guildId, cleanOld);
+        linkValues.push(guildId, cleanOld, ...TRUSTED_LINK_SOURCES);
         await pool.execute(
-            `UPDATE community_twitch_links SET ${linkUpdates.join(', ')} WHERE guild_id = ? AND LOWER(twitch_username) = ?`,
+            `UPDATE community_twitch_links SET ${linkUpdates.join(', ')} WHERE guild_id = ? AND LOWER(twitch_username) = ?
+                AND (link_source IS NULL OR link_source NOT IN (${TRUSTED_LINK_SOURCES.map(() => '?').join(', ')}))`,
             linkValues
         ).catch(() => {});
 

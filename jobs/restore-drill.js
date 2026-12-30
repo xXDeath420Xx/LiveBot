@@ -35,7 +35,7 @@ import { spawn } from 'node:child_process';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 
 export const SCRATCH_DB = 'cert_restore_drill';
@@ -329,6 +329,6 @@ export function startRestoreDrill() {
         if (running) return;
         running = true;
         try { await runRestoreDrill(); } finally { running = false; }
-    }, { timezone: 'UTC' });
+    }, { name: 'restore-drill', timezone: 'UTC' });
 }
 export function stopRestoreDrill() { task?.stop(); task = null; }

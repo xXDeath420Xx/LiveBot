@@ -5,15 +5,18 @@ import { sendLogEmbed, saveAuditLog, resolveLogTarget, notStoredReason, isOwnLog
 import { getMessagesByIds, markMessagesDeleted, withheldAuthor, saveMessage } from '../utils/message-cache.js';
 import { attributeDeletion } from '../core/delete-attribution-live.js';
 import { describeDeleter } from '../core/delete-attribution.js';
+import { whoDeleted } from '../core/log-who.js';
 import { renderEmbedSummary, summarizeEmbeds } from '../utils/embed-summary.js';
 import { themeColor } from '../core/guild-theme.js';
 import { getEvidenceConfig, preserveBulkDeletedAttachments } from '../core/evidence-capture.js';
 import { redactSecrets } from '../core/secret-scan-logic.js';
 import { handleAutoTranslateDelete } from '../core/translate/auto-translate.js';
+import { postsGone } from '../core/post-threads.js';
 
 export default {
   name: Events.MessageBulkDelete,
   async execute(messages, channel) {
+    postsGone(channel, [...messages.keys()]);
     // Auto-translate: purged source messages take their translation replies with them (fire and forget, never
     // changes this event's flow).
     try {
@@ -169,11 +172,13 @@ export default {
         null,
         channel.id,
         null,
-        null,
+        channel.id,
         `${messageCount} messages bulk deleted`,
         null,
         null,
-        JSON.stringify({ messageCount, channelId: channel.id, deletedBy: attribution?.byId || null, deleteSource: attribution?.source || 'unknown', deleteFeature: attribution?.label || null })
+        JSON.stringify({ messageCount, channelId: channel.id, deletedBy: attribution?.byId || null, deleteSource: attribution?.source || 'unknown', deleteFeature: attribution?.label || null }),
+        {},
+        whoDeleted(attribution)
       );
 
       // Cached copies of purged messages become evidence rather than plain cache. Messages only discord.js held are

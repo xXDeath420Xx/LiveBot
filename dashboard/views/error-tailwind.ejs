@@ -1,17 +1,18 @@
 <%#
   The site's error page. Rendered as 'error-tailwind' and, through views/error.ejs, as 'error'.
-  Locals: error (the message shown), statusCode (optional), user (optional).
+  Locals: error (the message shown), statusCode (optional), user (optional), title and signInAgain (a sign-in that did not finish),
+  action (optional: { href, label }, the button that helps instead of the general one).
 %>
 <%
 const _msg = locals.error || locals.message || 'Something on our side failed while loading this page. Try again in a moment.';
 const _code = Number(locals.statusCode) || 0;
-const _title = _code === 404 ? 'Page not found' : _code === 403 ? 'You can\'t open this page' : 'This page could not be shown';
+const _title = locals.title || (_code === 404 ? 'Page not found' : _code === 403 ? 'You can\'t open this page' : 'This page could not be shown');
 %>
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: (_code === 404 ? 'Not found' : 'Error') + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: (locals.title || (_code === 404 ? 'Not found' : 'Error')), noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
 </head>
 <body class="cfs-body cf-site">
@@ -24,7 +25,11 @@ const _title = _code === 404 ? 'Page not found' : _code === 403 ? 'You can\'t op
         <h1 class="cf-error-title"><%= _title %></h1>
         <p class="cf-error-msg"><%= _msg %></p>
         <div class="cf-error-actions">
-            <% if (locals.user) { %>
+            <% if (locals.action) { %>
+            <a href="<%= action.href %>" class="btn btn-primary btn-sm"><%= action.label %></a>
+            <% } else if (locals.signInAgain) { %>
+            <a href="/auth/discord" class="btn btn-primary btn-sm">Sign in again</a>
+            <% } else if (locals.user) { %>
             <a href="/dashboard" class="btn btn-primary btn-sm">Your servers</a>
             <% } else { %>
             <a href="/" class="btn btn-primary btn-sm">Home</a>

@@ -37,7 +37,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-calendar-alt"></i>
-                <span>Schedules</span>
+                <h1><%= locals.pageTitle || 'Schedules' %></h1>
             </div>
             <div class="page-section-subtitle">Events, the days in each, and the runs on each day.</div>
         </div>
@@ -383,9 +383,7 @@ function schViewHead(title, button, sub) {
 // Feedback goes to the dashboard's own toast (manage-tailwind.ejs defines window.showToast after
 // this partial, so it is looked up when a message is shown, not when the script loads).
 function schNotify(message, type = 'info') {
-    const toast = typeof window !== 'undefined' ? window.showToast : null;
-    if (typeof toast === 'function') toast(message, type);
-    else if (type === 'error' && typeof alert === 'function') alert(message);
+    CFDialog.say(message, type);
 }
 // A slug from a name: "Day 1, Saturday" -> "day-1-saturday".
 function schSlugify(text) {
@@ -809,7 +807,7 @@ async function updateRun(e) {
 }
 
 async function deleteEvent(eventId) {
-    if (!confirm('Delete this event and all its schedules? This cannot be undone.')) return;
+    if (!await CFDialog.ask('Delete this event and all its schedules?', 'Delete the event', 'They cannot be brought back.')) return;
 
     try {
         const response = await fetch(`/manage/${guildId}/schedule/events/${eventId}`, {
@@ -830,7 +828,7 @@ async function deleteEvent(eventId) {
 }
 
 async function deleteSchedule(scheduleId) {
-    if (!confirm('Delete this schedule and all its runs? This cannot be undone.')) return;
+    if (!await CFDialog.ask('Delete this schedule and all its runs?', 'Delete the schedule', 'They cannot be brought back.')) return;
 
     try {
         const response = await fetch(`/manage/${guildId}/schedule/schedules/${scheduleId}`, {
@@ -851,7 +849,7 @@ async function deleteSchedule(scheduleId) {
 }
 
 async function deleteRun(itemId) {
-    if (!confirm('Delete this run?')) return;
+    if (!await CFDialog.ask('Delete this run?', 'Delete the run')) return;
 
     try {
         const response = await fetch(`/manage/${guildId}/schedule/items/${itemId}`, {

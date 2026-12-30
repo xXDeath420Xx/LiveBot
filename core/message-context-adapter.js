@@ -77,6 +77,7 @@ export class MessageContextAdapter {
         delete payload.flags;
         try {
             const dm = await this.user.send(payload);
+            this._privateReply ??= dm;
             if (!this._privateNoted) {
                 this._privateNoted = true;
                 this._replied = true;
@@ -116,8 +117,8 @@ export class MessageContextAdapter {
         if (this._deferred || this._replied) return;
         this._deferred = true;
         this._deferredPrivate = ephemeral === true || ((Number(flags) || 0) & 64) === 64;
-        // Show typing indicator as the "deferred" equivalent
-        await this.channel.sendTyping().catch(() => {});
+        // "is typing" stands in for "thinking". /run shows the real one already, and Discord would keep "is typing" up for ten seconds after its answer.
+        if (!this.message?.showsThinking) await this.channel.sendTyping().catch(() => {});
     }
 
     /**
@@ -205,6 +206,8 @@ export class MessageContextAdapter {
     }
 
     async deleteReply() {
+        // A private answer went by DM: that is the reply a command means ("this password deletes itself").
+        await this._privateReply?.delete?.().catch(() => {});
         if (this._replyMessage) {
             await this._replyMessage.delete().catch(() => {});
         }

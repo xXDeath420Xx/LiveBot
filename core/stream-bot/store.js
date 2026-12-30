@@ -292,17 +292,22 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
         async touchTipSource(id) {
             await q(`UPDATE ${T('tip_sources')} SET last_event_at = NOW(), status = 'ok', last_error = NULL WHERE id = ?`, [id]);
         },
-        /** Wave 3: a tip source by its webhook key (Patreon, Shopify: ref) with its decrypted signing secret, or null. */
+        /** A tip source by the key in its webhook address, with its decrypted signing secret, or null. Patreon and Shopify: ref is the key.
+         *  Throne: ref is '<key>/<Throne name>', because Throne signs for everybody alike and the name says whose gifts count here. */
         async tipSourceByHook(source, ref) {
-            const r = (await q(`SELECT s.id, s.profile_id, s.secret FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
-                                 WHERE s.source = ? AND s.ref = ? AND s.enabled = 1 AND p.enabled = 1`, [source, String(ref)]))[0];
-            return r ? { id: Number(r.id), profileId: Number(r.profile_id), secret: dec(r.secret) } : null;
+            const r = (await q(`SELECT s.id, s.profile_id, s.ref, s.secret FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
+                                 WHERE s.source = ? AND (s.ref = ? OR s.ref LIKE ?) AND s.enabled = 1 AND p.enabled = 1`, [source, String(ref), `${ref}/%`]))[0];
+            return r ? { id: Number(r.id), profileId: Number(r.profile_id), ref: String(r.ref), secret: dec(r.secret) } : null;
         },
-        /** Wave 3: enabled DonorDrive sources (ref 'host/participant id'), for the poller. */
+        /** Wave 3: enabled DonorDrive sources (ref 'host/participant id'), for the poller. seenUntil: null before migration 590. */
         async pollTipSources(source) {
-            return (await q(`SELECT s.id, s.profile_id, s.source, s.ref FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
+            return (await q(`SELECT s.* FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
                               WHERE s.source = ? AND s.enabled = 1 AND p.enabled = 1`, [source]))
-                .map((r) => ({ id: Number(r.id), profileId: Number(r.profile_id), source: r.source, ref: r.ref }));
+                .map((r) => ({ id: Number(r.id), profileId: Number(r.profile_id), source: r.source, ref: r.ref, seenUntil: r.seen_until || null }));
+        },
+        /** How far the poller got with a source (ISO time). */
+        async setTipSourceSeen(id, until) {
+            await q(`UPDATE ${T('tip_sources')} SET seen_until = ? WHERE id = ?`, [String(until).slice(0, 40), id]);
         },
         async bmacOwnersWithSource() {
             return (await q(`SELECT DISTINCT s.ref FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
@@ -388,7 +393,7 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
             return r ? { ...eventRow(r), raw: parseJson(r.raw, r.raw) } : null;
         },
         async eventCountsSince(profileId, since) {
-            return q(`SELECT type, COUNT(*) AS n, SUM(amount) AS total FROM ${T('events')} WHERE profile_id = ? AND created_at >= ? AND is_test = 0 GROUP BY type`, [profileId, since]);
+            return q(`SELECT type, platform = 'youtube' AS youtube, COUNT(*) AS n, SUM(amount) AS total FROM ${T('events')} WHERE profile_id = ? AND created_at >= ? AND is_test = 0 GROUP BY type, youtube`, [profileId, since]);
         },
 
         // ── automations ──
@@ -582,7 +587,10 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
             const id = p.id;
             const n = Math.max(1, Number(rowLimit) || 1000);
             const profile = profileRow(p);
-            if (profile.settings?.heart?.pulsoid?.secret) profile.settings.heart.pulsoid = { ...profile.settings.heart.pulsoid, secret: '(saved, not exported)' };   // the Pulsoid token
+            const hide = (o, key) => { if (o?.[key]) o[key] = '(saved, not exported)'; };
+            hide(profile.settings?.heart?.pulsoid, 'secret');   // the Pulsoid token
+            hide(profile.settings?.bluesky, 'secret');          // the Bluesky app password and sign-in
+            hide(profile.settings?.blueskyState, 'session');
             return {
                 profile,
                 channels: await q(`SELECT platform, platform_user_id, login, display_name, verified_via, linked_at FROM ${T('channels')} WHERE profile_id = ?`, [id]),

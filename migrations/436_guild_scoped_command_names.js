@@ -3,18 +3,17 @@
  *
  * guild_scoped_commands only said "on" per server, so scripts/deploy-guild-scoped-commands.js
  * registered every guildScoped command (the cannabis family, /grow, /ban, /modreason,
- * /weekly-recap) in every listed server. The KK row (1000000000008308203) is documented as
+ * /weekly-recap) in every listed server. One server's row is documented as
  * "/ban, /modreason, /weekly-recap only — cannabis commands excluded", but the next run of the
  * script would have added the cannabis commands there anyway (register H-140).
  *
  *   command_names  JSON array of command names for this server; NULL = all guildScoped commands
  *                  (the old behaviour, kept for the other rows)
  *
- * The KK row gets the list its note describes, only if it has no list yet.
- * Idempotent: the column is added only when missing; the row is updated only while NULL.
+ * (That server's row got the list its note describes with this migration; a new copy has no such row.)
+ * Idempotent: the column is added only when missing.
  */
 const TABLE = 'guild_scoped_commands';
-const KK = '1000000000008308203';
 
 async function hasColumn(db, table, column) {
     const [rows] = await db.query(
@@ -30,9 +29,6 @@ export async function up(db) {
     if (!(await hasColumn(db, TABLE, 'command_names'))) {
         await db.query(`ALTER TABLE ${TABLE} ADD COLUMN command_names TEXT NULL DEFAULT NULL AFTER enabled`);
     }
-    await db.query(
-        `UPDATE ${TABLE} SET command_names = ? WHERE guild_id = ? AND command_names IS NULL`,
-        [JSON.stringify(['ban', 'modreason', 'weekly-recap']), KK]);
 }
 
 export async function down(db) {

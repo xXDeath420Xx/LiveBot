@@ -10,11 +10,12 @@
  *   emotes.js    7TV, BTTV and FFZ emote lists for the profile's Twitch channel (read here, served through images.js)
  *   chat.js      Twitch / Kick / YouTube chat notifications → chat lines and removals (pure)
  *   images.js    chat emotes and badges served from this server
+ *   goal-numbers.js   goals that show a real number: all followers or subs, or the streamer's goal on Twitch
  *   actions.js   Show text on stream, Show an image or video on stream, Change a goal
  *   http.js      the overlay key and the SSE helper
  *   privacy.js   /privacy export and delete
  *
- *   attachOverlays(box, { onRequest }) → { service, ostore, media, images }
+ *   attachOverlays(box, { onRequest }) → { service, ostore, media, images, goals }
  *     Called once from core/stream-bot/index.js build(). It only wraps what is already there, so nothing else changes
  *     when overlays fail to load:
  *       hub.dispatch / hub.hasDevice   target 'overlay' goes to the overlay service (the engine's client-action path:
@@ -33,6 +34,7 @@ import { createOverlayService } from './service.js';
 import { createMediaLibrary } from './media.js';
 import { createImageProxy } from './images.js';
 import { registerOverlayActions } from './actions.js';
+import { createGoalNumbers } from './goal-numbers.js';
 import { createWatchStore } from '../watch/frames.js';
 import { registerWatchActions } from '../watch/steps.js';
 import { twitchChat, kickChat, youtubeChat } from './chat.js';
@@ -49,7 +51,7 @@ export function piperSynthesizer(logger = null) {
         // profile, after they opted in (core/stream-bot/community/speech.js ownVoiceViewerText); otherwise Ryan reads them.
         const owner = voice ? mod.getVoiceInfo?.(voice)?.ownerId : null;
         const v = voice && (!owner || await ownVoiceViewerText(voice, owner, profileOwnerId)) ? voice : 'ryan';
-        const file = await mod.synthesize(maskProfanity(String(text).slice(0, 200)), v);   // swear words and slurs read as "bleep" (W2.7)
+        const file = await mod.synthesize(maskProfanity(String(text).slice(0, 200)), v, { where: { place: 'alert', profileOwnerId } });   // swear words and slurs read as "bleep" (W2.7)
         if (!file) return null;
         try { return await fs.readFile(file); } finally { fs.unlink(file).catch(() => logger?.debug?.('[StreamBotOverlay] tts temp file left')); }
     };
@@ -73,17 +75,16 @@ export async function twitchFeatures({ store, pool, profileId }) {
     return new Set(coverage(grants).filter((f) => f.covered).map((f) => f.key));
 }
 
-/** Viewers on each linked platform now (stream-info.js, cached 60 s per channel): { live, total, platforms: { twitch: { live, viewers } … } }. */
+/** Viewers on each linked platform now (stream-info.js, cached 60 s per channel): { live, platforms: { twitch: { live, viewers } … } }. No total:
+ *  what may be added up is decided where it is drawn (youtube/policy.js). */
 export async function viewerCounts({ store, streamInfo, profileId }) {
-    const out = { live: false, total: 0, platforms: {} };
+    const out = { live: false, platforms: {} };
     if (!streamInfo) return out;
     for (const c of await store.listChannels(profileId)) {
         if (!['twitch', 'kick', 'youtube'].includes(c.platform) || out.platforms[c.platform]) continue;
         const info = await streamInfo.get({ profileId, platform: c.platform, channelId: String(c.platform_user_id) }).catch(() => null);
         const live = !!info?.live;
-        const viewers = live ? Math.max(0, Number(info.viewers) || 0) : 0;
-        out.platforms[c.platform] = { live, viewers };
-        out.total += viewers;
+        out.platforms[c.platform] = { live, viewers: live ? Math.max(0, Number(info.viewers) || 0) : 0 };
         out.live ||= live;
     }
     return out;
@@ -110,6 +111,8 @@ export async function attachOverlays(box, { onRequest = null } = {}) {
         chatPolls: () => box.control?.polls || null,   // core/stream-bot/control (attached after the overlays)
         heartView: (profileId) => box.heart?.service?.view(profileId) || null,   // core/stream-bot/heart (Studio 0.2.14)
     });
+    const goals = createGoalNumbers({ service, totals: box.totals, helix: box.helix, logger });
+    service.use(goals.plugin);
     const serviceRef = { current: service };
     registerOverlayActions(actionsMod, { serviceRef });
     // 2026-12-13: the Game watcher's "save the last seconds as examples" step (core/stream-bot/watch).
@@ -148,7 +151,7 @@ export async function attachOverlays(box, { onRequest = null } = {}) {
     if (onRequest) {
         hub.use({ onRequest: (conn, method, params) => (String(method).startsWith('overlays.') ? service.onStudioRequest(conn, method, params) : onRequest(conn, method, params)) });
     }
-    return { service, ostore, media, images, emotes };   // emotes: Wave D's emote rain reads the same 7TV / BTTV / FFZ lists
+    return { service, ostore, media, images, goals, emotes };   // emotes: Wave D's emote rain reads the same 7TV / BTTV / FFZ lists
 }
 
 export default { attachOverlays, piperSynthesizer };

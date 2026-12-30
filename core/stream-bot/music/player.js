@@ -18,6 +18,7 @@
  *                                  the session is busy, from the YouTube Music match. A live song's pause, resume and seek
  *                                  go to go-librespot too.
  *     .attachOverlay(profileId, keyHash, client)   client = { send(event, data), close() } (an SSE response); → detach()
+ *     .closeOverlays(profileId)                    the overlay has a new address: the pages open with the old one stop and close
  *     .report(profileId, report)                   from the overlay: { playId, event: ready|started|progress|paused|ended|error, positionMs, durationMs, error }
  *     .gateChanged(profileId)                      Studio's status or an overlay changed: start, hold or pause
  *     .start(profileId) / .stop(profileId)         the dashboard's Play and Stop; a queued request starts it too
@@ -97,6 +98,10 @@ export function createPlayer({
     };
     const listened = (cur) => Math.round(position(cur) / 1000);
 
+    /** The last page went away: the song waits where it is. */
+    function holdWithoutPage(profileId, s) {
+        if (!s.overlays.size && s.current) serial(profileId, async () => { if (s.current && !s.overlays.size) { s.current.positionMs = position(s.current); s.current.paused = true; s.current.reportedAt = now(); liveDo(s.current, 'pause'); } });
+    }
     async function gate(profileId) {
         const s = st(profileId);
         const g = await Promise.resolve(gateOf(profileId)).catch(() => ({ vodSafe: false, reason: 'studio_unknown' }));
@@ -359,6 +364,7 @@ export function createPlayer({
             s.overlays.set(keyHash, client);
             serial(profileId, async () => {
                 const settings = await settingsOf(profileId);
+                if (s.overlays.get(keyHash) !== client) return;   // closed in the meantime
                 client.send('hello', { card: settings.card !== false, volume: settings.volume });
                 const g = await gate(profileId);
                 // A pause from the streamer outlives the player reconnecting (an OBS source reload, a dropped SSE link):
@@ -371,8 +377,15 @@ export function createPlayer({
             return () => {
                 if (s.overlays.get(keyHash) !== client) return;
                 s.overlays.delete(keyHash);
-                if (!s.overlays.size && s.current) serial(profileId, async () => { if (s.current && !s.overlays.size) { s.current.positionMs = position(s.current); s.current.paused = true; s.current.reportedAt = now(); liveDo(s.current, 'pause'); } });
+                holdWithoutPage(profileId, s);
             };
+        },
+        closeOverlays(profileId) {
+            const s = st(profileId);
+            const open = [...s.overlays.values()];
+            s.overlays.clear();
+            for (const c of open) { try { c.send('stop', {}); c.close(); } catch { /* gone */ } }
+            holdWithoutPage(profileId, s);
         },
 
         report(profileId, r = {}) {

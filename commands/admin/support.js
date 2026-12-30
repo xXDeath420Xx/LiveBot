@@ -6,6 +6,9 @@ import logger from '../../utils/logger.js';
 
 export default {
     category: 'admin',
+    // Shown to whoever has Manage Messages. Each part asks for what it needs itself: one of the ticket's support roles to work on a
+    // ticket, Manage Server to set up tickets, forms and panels.
+    ownPermission: true,
     data: new SlashCommandBuilder()
         .setName('support')
         .setDescription('Manage support tickets, forms & ticket panels')
@@ -38,6 +41,7 @@ export default {
                     sub.setName('close')
                         .setDescription('Closes the current ticket and generates a transcript')
                         .addStringOption(opt => opt.setName('reason').setDescription('Reason for closing the ticket')))
+                .addSubcommand(sub => sub.setName('ask-close').setDescription('Ask the member if the current ticket can be closed'))
                 .addSubcommand(sub =>
                     sub.setName('add')
                         .setDescription('Add a user to the current ticket')
@@ -70,11 +74,13 @@ export default {
                                 { name: 'Paragraph (Multi-Line)', value: 'paragraph' },
                                 { name: 'Number', value: 'number' },
                                 { name: 'Dropdown (Pick One)', value: 'select' },
+                                { name: 'Pick One (Buttons, 2 to 10 Choices)', value: 'radio' },
                                 { name: 'Checkboxes (Pick Any)', value: 'multiselect' },
                                 { name: 'User Picker', value: 'user' },
                                 { name: 'Role Picker', value: 'role' },
-                                { name: 'Channel Picker', value: 'channel' }))
-                        .addStringOption(opt => opt.setName('choices').setDescription('For dropdown/checkboxes: the options, separated by |'))
+                                { name: 'Channel Picker', value: 'channel' },
+                                { name: 'Picture or File', value: 'file' }))
+                        .addStringOption(opt => opt.setName('choices').setDescription('For dropdown, pick one and checkboxes: the options, separated by |'))
                         .addBooleanOption(opt => opt.setName('required').setDescription('Must this be answered? (default: yes)')))
                 .addSubcommand(sub => sub.setName('list').setDescription('View all ticket forms')))
 
@@ -98,6 +104,8 @@ export default {
                         .addIntegerOption(opt => opt.setName('panel_id').setDescription('The panel ID to delete').setRequired(true)))),
 
     async autocomplete(interaction) {
+        // The only thing completed here are the names of the server's forms, for those who may set tickets up.
+        if (!interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild)) return interaction.respond([]);
         const group = interaction.options.getSubcommandGroup();
         if (group === 'ticket') {
             return await ticketAutocomplete(interaction);

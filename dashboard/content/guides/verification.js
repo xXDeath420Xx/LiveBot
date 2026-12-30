@@ -12,8 +12,8 @@ export default {
         caption: 'The verification panel in CAPTCHA mode. In I agree mode the button says I agree instead.',
     },
     before: [
-        'The dashboard page needs **Manage Server**, Administrator or a bot-manager role. It is under **Verification & joining**, then **Verification**. The `/systems verification` commands need Administrator.',
-        'The bot needs **Manage Roles**, and **Manage Channels** to create the channel and hide the others. Its own role must sit above the Verified and Unverified roles.',
+        'The dashboard page needs **Manage Server**, Administrator or a bot-manager role. It is under **Members**, then **Verification**. The `/systems verification` commands need Administrator.',
+        'The bot needs **Manage Roles**, and **Manage Channels** to create the channel and hide the others. Its own role must sit above the Verified and Unverified roles. To choose these roles you need to be able to give them in Discord, and roles with Administrator or Manage Server cannot be chosen: everybody who verifies would get them.',
     ],
     steps: [
         {

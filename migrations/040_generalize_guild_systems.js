@@ -3,8 +3,7 @@
  *
  * - Creates self_promo_config table (config-driven self-promo per guild)
  * - Adds edit_on_end column to subscriptions and live_announcements
- * - Seeds existing member42 self-promo config
- * - Sets edit_on_end=1 on member42 self-promo subscriptions
+ * (It also filled in one server's channel; that is done, and a new copy does not need it.)
  */
 
 export async function up(db) {
@@ -32,19 +31,6 @@ export async function up(db) {
     // 3. Add edit_on_end to live_announcements
     await db.execute(`
         ALTER TABLE live_announcements ADD COLUMN edit_on_end TINYINT(1) DEFAULT 0
-    `);
-
-    // 4. Seed member42 self-promo config
-    await db.execute(`
-        INSERT IGNORE INTO self_promo_config (guild_id, enabled, channel_id, allowed_platforms)
-        VALUES ('100000000006961696', 1, '1000000000040252152', '["twitch","kick","youtube"]')
-    `);
-
-    // 5. Set edit_on_end=1 on member42 self-promo subscriptions
-    await db.execute(`
-        UPDATE subscriptions SET edit_on_end = 1
-        WHERE guild_id = '100000000006961696'
-          AND announcement_channel_id = '1000000000040252152'
     `);
 
     console.log('[Migration 040] Generalized guild systems - self_promo_config created, edit_on_end added');

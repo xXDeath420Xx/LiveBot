@@ -4,18 +4,20 @@ import logger from '../utils/logger.js';
 import botManager from './bot-manager.js';
 import { themeColor } from './guild-theme.js';
 import { applyPanelEmbedExtras } from './reaction-role-embed.js';
+import { jobBoard } from './job-progress.js';
 
 const LOG_TAG = '[ServerTransfer]';
 const SEND_DELAY = 500; // ms between message sends to avoid rate limits
 
-// In-memory map of active transfers for fast status polling
-const activeTransfers = new Map();
+// The running move of each server, in whichever process it is (core/job-progress.js)
+const moves = jobBoard('server-move');
 
 /**
  * Get an active transfer's progress without hitting DB
  */
-export function getActiveTransfer(guildId) {
-    return activeTransfers.get(guildId) || null;
+export async function getActiveTransfer(guildId) {
+    const move = await moves.status(guildId);
+    return move?.running ? move : null;
 }
 
 /**
@@ -90,52 +92,46 @@ export async function validateTransfer(guildId, toBotId, fromBotId = null) {
  * Start the transfer (async — returns immediately, runs in background)
  */
 export async function startTransfer(guildId, toBotId, initiatedBy, fromBotId = null) {
-    // Check no active transfer
-    if (activeTransfers.has(guildId)) {
-        return { error: 'A transfer is already in progress for this server' };
-    }
-
     const mgr = global.botManager || botManager;
     const defaultClient = mgr.getDefaultClient?.() || [...mgr.clients.values()][0];
     const actualFromId = fromBotId || defaultClient.user.id;
 
-    // Create DB record
-    const [result] = await pool.execute(
-        'INSERT INTO server_transfers (guild_id, from_bot_id, to_bot_id, initiated_by, progress) VALUES (?, ?, ?, ?, ?)',
-        [guildId, actualFromId, toBotId, initiatedBy, JSON.stringify({ step: 'starting', items: {} })]
-    );
-    const transferId = result.insertId;
+    // One move at a time per server; the progress is what the page reads
+    const progress = await moves.start(guildId, { transferId: null, step: 'starting', items: {}, errors: [] });
+    if (!progress) return { error: 'A transfer is already in progress for this server' };
 
-    // Set up progress tracker
-    const progress = {
-        transferId,
-        step: 'starting',
-        items: {},
-        errors: [],
-        aborted: false,
-    };
-    activeTransfers.set(guildId, progress);
+    // Create DB record
+    let transferId;
+    try {
+        const [result] = await pool.execute(
+            'INSERT INTO server_transfers (guild_id, from_bot_id, to_bot_id, initiated_by, progress) VALUES (?, ?, ?, ?, ?)',
+            [guildId, actualFromId, toBotId, initiatedBy, JSON.stringify({ step: 'starting', items: {} })]
+        );
+        transferId = progress.transferId = result.insertId;
+    } catch (error) {
+        await moves.finish(guildId, progress);
+        throw error;
+    }
 
     // Run transfer in background
     runTransfer(guildId, toBotId, actualFromId, transferId, progress).catch(async (error) => {
         logger.error(`${LOG_TAG} Transfer failed for guild ${guildId}`, { error: error.message, stack: error.stack });
         progress.step = 'failed';
         progress.error = error.message;
-        await pool.execute('UPDATE server_transfers SET status = ?, error_message = ? WHERE id = ?', ['failed', error.message, transferId]);
-        activeTransfers.delete(guildId);
-    });
+        await pool.execute('UPDATE server_transfers SET status = ?, progress = ?, error_message = ? WHERE id = ?', ['failed', JSON.stringify(progress), error.message, transferId]);
+    }).catch((error) => logger.error(`${LOG_TAG} Could not close the transfer of ${guildId}: ${error.message}`))
+        .finally(() => moves.finish(guildId, progress));
 
     return { transferId, status: 'started' };
 }
 
 /**
- * Abort an active transfer
+ * Abort an active transfer. It may run in another process, so it is told through its row: it looks there between two steps.
  */
-export function abortTransfer(guildId) {
-    const progress = activeTransfers.get(guildId);
-    if (!progress) return false;
-    progress.aborted = true;
-    return true;
+export async function abortTransfer(guildId) {
+    const [result] = await pool.execute(
+        "UPDATE server_transfers SET status = 'aborted' WHERE guild_id = ? AND status IN ('pending', 'validating', 'transferring', 'cleaning')", [guildId]);
+    return result.affectedRows > 0;
 }
 
 // ─── Main Transfer Orchestrator ──────────────────────────────────
@@ -152,47 +148,48 @@ async function runTransfer(guildId, toBotId, fromBotId, transferId, progress) {
 
     const updateStatus = async (status, step) => {
         progress.step = step;
-        await pool.execute('UPDATE server_transfers SET status = ?, progress = ? WHERE id = ?',
+        await pool.execute("UPDATE server_transfers SET status = ?, progress = ? WHERE id = ? AND status <> 'aborted'",
             [status, JSON.stringify(progress), transferId]);
     };
 
-    const checkAbort = () => {
-        if (progress.aborted) throw new Error('Transfer aborted by user');
+    const checkAbort = async () => {
+        const [[row]] = await pool.execute('SELECT status FROM server_transfers WHERE id = ?', [transferId]);
+        if (row?.status === 'aborted') throw new Error('Transfer aborted by user');
     };
 
     try {
         // Step 1: Validate
         await updateStatus('validating', 'Validating...');
-        checkAbort();
+        await checkAbort();
 
         // Step 2: Position roles
         await updateStatus('validating', 'Positioning bot roles...');
         await positionBotRole(guild, fromClient, toClient);
-        checkAbort();
+        await checkAbort();
 
         // Step 3: Transfer content
         await updateStatus('transferring', 'Transferring content...');
 
         await transferReactionPanels(guildId, guild, toClient, progress);
-        checkAbort();
+        await checkAbort();
 
         await transferTicketPanels(guildId, guild, toClient, fromClient, progress);
-        checkAbort();
+        await checkAbort();
 
         await transferCustomEmbeds(guildId, guild, toClient, fromClient, progress);
-        checkAbort();
+        await checkAbort();
 
         await transferGiveaways(guildId, guild, toClient, fromClient, progress);
-        checkAbort();
+        await checkAbort();
 
         await transferPolls(guildId, guild, toClient, fromClient, progress);
-        checkAbort();
+        await checkAbort();
 
         await transferStickyMessages(guildId, guild, toClient, fromClient, progress);
-        checkAbort();
+        await checkAbort();
 
         await transferMusicPanels(guildId, guild, toClient, fromClient, progress);
-        checkAbort();
+        await checkAbort();
 
         // Step 4: Deploy commands & update mapping
         await updateStatus('cleaning', 'Deploying commands...');
@@ -218,7 +215,7 @@ async function runTransfer(guildId, toBotId, fromBotId, transferId, progress) {
             }
         }
 
-        checkAbort();
+        await checkAbort();
 
         // Step 5: Source bot leaves
         await updateStatus('cleaning', 'Removing source bot...');
@@ -243,8 +240,6 @@ async function runTransfer(guildId, toBotId, fromBotId, transferId, progress) {
         } else {
             throw error;
         }
-    } finally {
-        activeTransfers.delete(guildId);
     }
 }
 

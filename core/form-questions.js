@@ -10,23 +10,14 @@
  * open and collect the first five answers instead of failing shut. The dashboard warns about the
  * limit while the form is being built, which is the only place a human can actually act on it.
  */
-import {
-    ActionRowBuilder,
-    ChannelSelectMenuBuilder,
-    LabelBuilder,
-    ModalBuilder,
-    RoleSelectMenuBuilder,
-    StringSelectMenuBuilder,
-    StringSelectMenuOptionBuilder,
-    TextInputBuilder,
-    TextInputStyle,
-    UserSelectMenuBuilder
-} from 'discord.js';
+import { LIMITS, modalForm, shortName, uploadsOf } from './modal-form.js';
 
 /** Discord's hard cap on components in a single modal. */
-export const MODAL_FIELD_LIMIT = 5;
+export const MODAL_FIELD_LIMIT = LIMITS.fields;
 /** Discord's hard cap on options in a single select menu. */
-export const SELECT_OPTION_LIMIT = 25;
+export const SELECT_OPTION_LIMIT = LIMITS.options;
+/** Discord's hard cap on files in a single upload field. */
+export const FILE_LIMIT = LIMITS.files;
 
 /**
  * Discord's caps on the two pieces of text a modal field can show.
@@ -37,21 +28,8 @@ export const SELECT_OPTION_LIMIT = 25;
  * rather than silently cut at display time: a builder that accepts a 300-character question and
  * then shows the member half a sentence is lying to the author.
  */
-export const LABEL_LIMIT = 45;
-export const MAX_QUESTION_LENGTH = 100;
-
-/**
- * A select option inside a MODAL is capped at 45 characters of label — NOT the 100 a select in a
- * normal message gets. discord.js rejects the whole modal if any option label is longer, so an
- * innocuous-looking choice like "yes, I can provide detailed descriptions and logs if requested"
- * (62) makes the pop-up fail to open at all, with no clue as to which option was at fault.
- *
- * Options therefore render as a 45-character heading plus the full choice text in the option's
- * description (which does get 100), and the panel message lists every choice in full on top of
- * that. See buildChoiceOptions.
- */
-export const OPTION_LABEL_LIMIT = 45;
-export const OPTION_DESCRIPTION_LIMIT = 100;
+export const LABEL_LIMIT = LIMITS.label;
+export const MAX_QUESTION_LENGTH = LIMITS.help;
 
 /**
  * The heading Discord shows above a field.
@@ -68,15 +46,7 @@ export function headingFor(question) {
 }
 
 /** The word-boundary fallback, exported for the dashboard preview to mirror exactly. */
-export function labelFor(text) {
-    const full = String(text ?? '').trim();
-    if (full.length <= LABEL_LIMIT) return full;
-    const head = full.slice(0, LABEL_LIMIT);
-    const lastSpace = head.lastIndexOf(' ');
-    // Fall back to the hard cut only for a single unbroken 45+ character token.
-    const trimmed = (lastSpace > 12 ? head.slice(0, lastSpace) : head).replace(/[\s,;:.\-–—]+$/, '');
-    return trimmed || head;
-}
+export const labelFor = (text) => shortName(text);
 
 /**
  * Does the full question need to appear as the field's description?
@@ -115,16 +85,19 @@ export function optionTextFor(value, choices) {
  * Every answer format a question can use.
  *   needsOptions – the author must supply a choice list
  *   multi        – the answer is a list, so it renders joined
+ *   choices      – [fewest, most] choices, where Discord's own limits are tighter than a select menu's
  */
 export const TYPES = {
     text:        { label: 'Short Text',       hint: 'One line of free text',                   needsOptions: false, multi: false },
     paragraph:   { label: 'Paragraph',        hint: 'Multi-line free text',                    needsOptions: false, multi: false },
     number:      { label: 'Number',           hint: 'One line, must be numeric',               needsOptions: false, multi: false },
     select:      { label: 'Dropdown',         hint: 'Pick one of your choices',                needsOptions: true,  multi: false },
+    radio:       { label: 'Pick One',         hint: 'Every choice in view, one answer',        needsOptions: true,  multi: false, choices: [2, 10] },
     multiselect: { label: 'Checkboxes',       hint: 'Pick any number of your choices',         needsOptions: true,  multi: true  },
     user:        { label: 'User Picker',      hint: 'Pick a server member',                    needsOptions: false, multi: false },
     role:        { label: 'Role Picker',      hint: 'Pick a role',                             needsOptions: false, multi: false },
-    channel:     { label: 'Channel Picker',   hint: 'Pick a channel',                          needsOptions: false, multi: false }
+    channel:     { label: 'Channel Picker',   hint: 'Pick a channel',                          needsOptions: false, multi: false },
+    file:        { label: 'Picture or File',  hint: 'Up to 10 pictures or files',              needsOptions: false, multi: true  }
 };
 
 export const TYPE_KEYS = Object.keys(TYPES);
@@ -157,6 +130,16 @@ export function parseOptions(raw) {
         .slice(0, SELECT_OPTION_LIMIT);
 }
 
+/** Why this choice list does not work for this type, or null. */
+export function choicesProblem(type, raw) {
+    const { label, needsOptions, choices } = TYPES[type];
+    if (!needsOptions) return null;
+    const count = parseOptions(raw).length;
+    if (!count) return `"${label}" needs at least one choice.`;
+    if (!choices || (count >= choices[0] && count <= choices[1])) return null;
+    return `"${label}" takes ${choices[0]} to ${choices[1]} choices, which is Discord's limit.${count > choices[1] ? ` For more, use "${TYPES.select.label}".` : ''}`;
+}
+
 /** Serialise a choice list back to the stored form. Returns null when the type has no choices. */
 export function serialiseOptions(type, raw) {
     if (!TYPES[type]?.needsOptions) return null;
@@ -164,96 +147,42 @@ export function serialiseOptions(type, raw) {
     return list.length ? JSON.stringify(list) : null;
 }
 
-const truncate = (s, n) => (String(s ?? '').length > n ? String(s).slice(0, n - 1) + '…' : String(s ?? ''));
+export { uploadsOf };
+
+/** Is this answer, as a form in progress keeps it, a list of files? */
+export const areUploads = (answer) => Array.isArray(answer) && answer.length > 0 && answer.every(f => typeof f?.url === 'string');
+
+export const fileNames = (files) => files.map(f => f.name).join(', ');
 
 /**
- * Build one modal component for a question.
- * Short labels are a Discord constraint (45 chars); the full question text is carried in the
- * description so a long question is never silently cut down to something ambiguous.
+ * How a pop-up asks this question, which is also how its answer comes back. A choice question without choices is asked as text rather
+ * than thrown away, and one with too many choices to have them all in view as a dropdown.
  */
-function buildComponent(question) {
-    const id = `question_${question.question_id}`;
+function askedAs(question) {
     const type = isValidType(question.question_type) ? question.question_type : 'text';
-    const required = question.is_required === undefined ? true : Boolean(question.is_required);
+    if (!TYPES[type].needsOptions) return type;
+    if (!parseOptions(question.question_options).length) return 'text';
+    return choicesProblem(type, question.question_options) ? 'select' : type;
+}
+
+/**
+ * A question as a field of a pop-up form (core/modal-form.js). The name of a field is short (45 characters), so a question that does not
+ * fit there is carried whole by the help line under it and never cut down to something ambiguous.
+ */
+function fieldFor(question) {
+    const type = askedAs(question);
+    const typed = ['text', 'paragraph', 'number'].includes(type);
     const text = String(question.question_text || 'Question');
-
-    if (type === 'text' || type === 'paragraph' || type === 'number') {
-        // A question longer than the label cap gets a Label wrapper: a word-boundary heading on
-        // top, the question itself verbatim underneath. The inner input carries no label of its
-        // own there — inside a Label the component's own label is ignored, and setting both
-        // renders the question twice.
-        if (needsDescription(question)) {
-            const wrapped = new TextInputBuilder()
-                .setCustomId(id)
-                .setStyle(type === 'paragraph' ? TextInputStyle.Paragraph : TextInputStyle.Short)
-                .setRequired(required);
-            if (question.placeholder) wrapped.setPlaceholder(truncate(question.placeholder, 100));
-            else if (type === 'number') wrapped.setPlaceholder('Enter a number');
-            return new LabelBuilder()
-                .setLabel(headingFor(question))
-                .setDescription(truncate(text, MAX_QUESTION_LENGTH))
-                .setTextInputComponent(wrapped);
-        }
-
-        const input = new TextInputBuilder()
-            .setCustomId(id)
-            .setLabel(text)
-            .setStyle(type === 'paragraph' ? TextInputStyle.Paragraph : TextInputStyle.Short)
-            .setRequired(required);
-        if (question.placeholder) input.setPlaceholder(truncate(question.placeholder, 100));
-        else if (type === 'number') input.setPlaceholder('Enter a number');
-        return new ActionRowBuilder().addComponents(input);
-    }
-
-    const label = new LabelBuilder().setLabel(headingFor(question));
-    if (needsDescription(question)) {
-        label.setDescription(truncate(text, MAX_QUESTION_LENGTH));
-    } else if (question.placeholder) {
-        label.setDescription(truncate(question.placeholder, 100));
-    }
-
-    if (type === 'select' || type === 'multiselect') {
-        const options = parseOptions(question.question_options);
-        if (options.length === 0) {
-            // A choice question with no choices cannot render as a select. Fall back to free text
-            // rather than throwing away the question entirely.
-            return needsDescription(question)
-                ? new LabelBuilder()
-                    .setLabel(headingFor(question))
-                    .setDescription(truncate(text, MAX_QUESTION_LENGTH))
-                    .setTextInputComponent(new TextInputBuilder()
-                        .setCustomId(id).setStyle(TextInputStyle.Short).setRequired(required))
-                : new ActionRowBuilder().addComponents(new TextInputBuilder()
-                    .setCustomId(id).setLabel(text).setStyle(TextInputStyle.Short).setRequired(required));
-        }
-        const menu = new StringSelectMenuBuilder()
-            .setCustomId(id)
-            .setRequired(required)
-            .setMinValues(required ? 1 : 0)
-            .setMaxValues(type === 'multiselect' ? options.length : 1)
-            .addOptions(options.map((o, index) => {
-                const option = new StringSelectMenuOptionBuilder()
-                    .setLabel(labelFor(o))          // <= 45, word-boundary, no ellipsis
-                    .setValue(optionValue(index));  // positional: never truncated
-                // The full wording of a long choice goes in the description, which gets 100.
-                if (o.length > OPTION_LABEL_LIMIT) {
-                    option.setDescription(truncate(o, OPTION_DESCRIPTION_LIMIT));
-                }
-                return option;
-            }));
-        return label.setStringSelectMenuComponent(menu);
-    }
-
-    if (type === 'user') {
-        return label.setUserSelectMenuComponent(
-            new UserSelectMenuBuilder().setCustomId(id).setRequired(required).setMinValues(required ? 1 : 0).setMaxValues(1));
-    }
-    if (type === 'role') {
-        return label.setRoleSelectMenuComponent(
-            new RoleSelectMenuBuilder().setCustomId(id).setRequired(required).setMinValues(required ? 1 : 0).setMaxValues(1));
-    }
-    return label.setChannelSelectMenuComponent(
-        new ChannelSelectMenuBuilder().setCustomId(id).setRequired(required).setMinValues(required ? 1 : 0).setMaxValues(1));
+    const field = {
+        id: `question_${question.question_id}`,
+        label: headingFor(question) || text,
+        help: needsDescription(question) ? text : typed ? null : question.placeholder,
+        required: question.is_required === undefined ? true : Boolean(question.is_required)
+    };
+    if (typed) return { ...field, type: type === 'paragraph' ? type : 'text', placeholder: question.placeholder || (type === 'number' ? 'Enter a number' : null) };
+    if (!TYPES[type].needsOptions) return { ...field, type, max: type === 'file' ? FILE_LIMIT : 1 };
+    const options = parseOptions(question.question_options).map((o, index) => ({ label: o, value: optionValue(index) }));
+    return { ...field, type: type === 'radio' ? type : 'select', options, max: type === 'multiselect' ? options.length : 1 };
 }
 
 /**
@@ -262,15 +191,7 @@ function buildComponent(question) {
  * @param {string} customId the modal's custom id (the submit handler's routing key)
  * @param {string} title modal title (Discord caps it at 45 chars)
  */
-export function buildFormModal(questions, customId, title) {
-    const modal = new ModalBuilder()
-        .setCustomId(customId)
-        .setTitle(truncate(title || 'Form', 45));
-    for (const question of questions.slice(0, MODAL_FIELD_LIMIT)) {
-        modal.addComponents(buildComponent(question));
-    }
-    return modal;
-}
+export const buildFormModal = (questions, customId, title) => modalForm(customId, title || 'Form', questions.slice(0, MODAL_FIELD_LIMIT).map(fieldFor));
 
 /**
  * Read a submitted modal back into { questionText: answer }.
@@ -278,16 +199,22 @@ export function buildFormModal(questions, customId, title) {
  * mentions for pickers, comma-joined labels for multi-selects.
  *
  * A field that isn't present (optional and left blank) yields '' rather than throwing, which is
- * what makes optional questions actually optional.
+ * what makes optional questions actually optional. For files the answer is their names;
+ * collectFormFiles has the files themselves.
  */
 export function collectFormAnswers(interaction, questions) {
     const answers = {};
     for (const question of questions.slice(0, MODAL_FIELD_LIMIT)) {
         const id = `question_${question.question_id}`;
-        const type = isValidType(question.question_type) ? question.question_type : 'text';
+        const type = askedAs(question);
         let value = '';
         try {
-            if (type === 'select' || type === 'multiselect') {
+            if (type === 'file') {
+                value = fileNames(uploadsOf(interaction.fields.getUploadedFiles(id)));
+            } else if (type === 'radio') {
+                const picked = interaction.fields.getRadioGroup(id);
+                value = picked ? optionTextFor(picked, parseOptions(question.question_options)) : '';
+            } else if (type === 'select' || type === 'multiselect') {
                 const choices = parseOptions(question.question_options);
                 value = Array.from(interaction.fields.getStringSelectValues(id) || [])
                     .map(v => optionTextFor(v, choices))
@@ -308,6 +235,15 @@ export function collectFormAnswers(interaction, questions) {
         answers[question.question_text] = value;
     }
     return answers;
+}
+
+/** The files a submitted modal came with: [{ question, files }] for each question that got any (core/form-files.js). */
+export function collectFormFiles(interaction, questions) {
+    return questions.slice(0, MODAL_FIELD_LIMIT).filter(q => q.question_type === 'file').map(q => {
+        let files = [];
+        try { files = uploadsOf(interaction.fields.getUploadedFiles(`question_${q.question_id}`)); } catch { /* left empty */ }
+        return { question: q.question_text, files };
+    }).filter(u => u.files.length);
 }
 
 /**

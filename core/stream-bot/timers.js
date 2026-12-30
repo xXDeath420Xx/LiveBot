@@ -12,13 +12,16 @@
  * stream bot automation instead of a message (stream bot timers only), and the
  * stream bot template variables ({stream.title}, {stream.uptime}, {random:1-6}, {sdb:get:deaths} ...). The old
  * {{channel_name}} keeps working. Twitch messages are sent by the CertiFried bot account (as the chat action does);
- * Kick messages through the Kick Defender sign-in (sendChannelMessage).
+ * Kick messages through the Kick channel bot sign-in (sendChannelMessage).
  *
  *   noteChatLine / chatLinesSince / resetChatLines   per-channel chat line counts (ingest counts every viewer line;
  *                                                    memory only, so a restart starts every count at 0)
  *   validateTimer(body, ctx)                         → { ok, errors[], value }  (dashboard saves)
  *   pickMessage(timer, rng)                          → { text, index, nextIndex }
- *   fireTimer(timer, deps)                           → { sent, detail, nextIndex }  (one due timer; deps are injected)
+ *   fireTimer(timer, deps)                           → { sent, detail, nextIndex }  (one due timer; deps are injected). Not sent
+ *                                                    and nothing it waits for: cannotPost (this timer itself: its automation is off,
+ *                                                    it has no message) or refused (the platform did not take it)
+ *   timerProblem(timerView, automations)             why a timer can never post as it is saved, in words for the pages, or null
  *   createTimerStore({ db, table?, channelsTable? }) SQL for the Timers page and the job
  *
  * Tested in tests/stream-bot-timers.test.js.
@@ -27,7 +30,7 @@ import { renderTemplate } from '../custom-command-vars.js';
 import { streamValues } from './stream-info.js';
 import { compareValue } from './control/conditions.js';
 
-export const TIMER_LIMITS = Object.freeze({ perProfile: 50, messages: 10, messageMax: 500, intervalMin: 1, intervalMax: 1440, linesMax: 1000, nameMax: 100, categoryMax: 300 });
+export const TIMER_LIMITS = Object.freeze({ perProfile: 500, messages: 10, messageMax: 500, intervalMin: 1, intervalMax: 1440, linesMax: 1000, nameMax: 100, categoryMax: 300 });
 /** "Only while my category is" / "contains" (migration 532, only_category_op). */
 export const TIMER_CATEGORY_OPS = Object.freeze(['eq', 'contains']);
 /**
@@ -242,21 +245,30 @@ export async function fireTimer(t, deps) {
         const r = await deps.runAutomation(target).catch((err) => ({ status: 'failed', error: err?.message }));
         const ok = r && ['ok', 'partial', 'running'].includes(r.status);
         if (ok) for (const e of eligible) resetLines(e.target.platform, e.target.channelId);
-        return { sent: !!ok, detail: `automation ${t.automation_id}: ${r?.status || 'failed'}`, nextIndex: Number(t.next_index) || 0 };
+        return { sent: !!ok, detail: `automation ${t.automation_id}: ${r?.status || 'failed'}`, nextIndex: Number(t.next_index) || 0, ...(ok ? {} : { cannotPost: true }) };
     }
 
     const pick = pickMessage(t, deps.rng || Math.random);
-    if (!pick.text) return { sent: false, detail: 'no message', nextIndex: pick.nextIndex };
+    if (!pick.text) return { sent: false, detail: 'no message', nextIndex: pick.nextIndex, cannotPost: true };
     let sent = false;
+    let refused = false;
     for (const { target, info } of eligible) {
         let text = '';
         try { text = String(await deps.render(pick.text, target, info)).trim(); } catch { text = ''; }
         if (!text) { notes.push(`${target.platform}: the message came out empty`); continue; }
         const ok = await deps.send({ ...target, text: text.slice(0, 500) }).catch(() => false);
         if (ok) { sent = true; resetLines(target.platform, target.channelId); notes.push(`${target.platform}: sent`); }
-        else notes.push(`${target.platform}: not sent`);
+        else { refused = true; notes.push(`${target.platform}: not sent`); }
     }
-    return { sent, detail: notes.join('; '), nextIndex: sent ? pick.nextIndex : Number(t.next_index) || 0 };
+    return { sent, detail: notes.join('; '), nextIndex: sent ? pick.nextIndex : Number(t.next_index) || 0, ...(sent ? {} : refused ? { refused } : { cannotPost: true }) };
+}
+
+export function timerProblem(t, automations = []) {
+    if (t.defenderOff) return 'Timers made on the Kick page post only while Kick Defender is on, and it is off for this channel. Timers added here do not need it.';
+    if (t.automationId == null) return t.messages.length ? null : 'It has no message, so it posts nothing.';
+    const a = automations.find((x) => Number(x.id) === t.automationId);
+    if (!a) return 'The automation it runs was deleted, so it does nothing.';
+    return a.enabled ? null : 'The automation it runs is switched off, so it does nothing.';
 }
 
 // ── SQL ───────────────────────────────────────────────────────────────────────────────────────
@@ -271,6 +283,7 @@ export function timerView(r) {
         onlyLive: !!Number(r.only_live), minChatLines: Number(r.min_chat_lines) || 0,
         onlyCategory: cleanTimerCategory(r.only_category), onlyCategoryOp: r.only_category_op === 'contains' ? 'contains' : 'eq', automationId: r.automation_id == null ? null : Number(r.automation_id),
         platforms: r.platforms || (r.profile_id ? 'all' : 'kick'), channelName: r.channel_name || null,
+        defenderOff: r.defender_enabled != null && !Number(r.defender_enabled),   // a timer made on the Kick page; due() leaves it out meanwhile
         lastSentAt: r.last_sent_at ? new Date(r.last_sent_at).toISOString() : null, sendCount: Number(r.send_count) || 0,
     };
 }
@@ -293,7 +306,7 @@ export function createTimerStore({ db, table = 'tokes_timers', channelsTable = '
             const own = await q(`SELECT ${COLS} FROM ${T} t WHERE t.profile_id = ? ORDER BY t.id`, [profileId]);
             const pages = await kickPageChannels(kickIds);
             const kick = pages.length
-                ? await q(`SELECT ${COLS}, c.channel_name FROM ${T} t JOIN ${C} c ON c.id = t.channel_id WHERE t.profile_id IS NULL AND t.channel_id IN (?) ORDER BY t.id`, [pages.map((p) => p.id)])
+                ? await q(`SELECT ${COLS}, c.channel_name, c.defender_enabled FROM ${T} t JOIN ${C} c ON c.id = t.channel_id WHERE t.profile_id IS NULL AND t.channel_id IN (?) ORDER BY t.id`, [pages.map((p) => p.id)])
                 : [];
             return { own, kick };
         },
@@ -302,7 +315,7 @@ export function createTimerStore({ db, table = 'tokes_timers', channelsTable = '
         },
         /** One timer the profile may edit: its own, or a Kick page timer on one of its linked Kick channels. */
         async getForProfile(profileId, id, kickIds = []) {
-            const r = (await q(`SELECT ${COLS}, c.platform AS c_platform, c.channel_id AS c_channel_id, c.channel_name FROM ${T} t LEFT JOIN ${C} c ON c.id = t.channel_id WHERE t.id = ?`, [id]))[0];
+            const r = (await q(`SELECT ${COLS}, c.platform AS c_platform, c.channel_id AS c_channel_id, c.channel_name, c.defender_enabled FROM ${T} t LEFT JOIN ${C} c ON c.id = t.channel_id WHERE t.id = ?`, [id]))[0];
             if (!r) return null;
             if (r.profile_id != null) return Number(r.profile_id) === Number(profileId) ? r : null;
             return r.c_platform === 'kick' && kickIds.map(String).includes(String(r.c_channel_id)) ? r : null;

@@ -186,28 +186,5 @@ module.exports = {
             env: { NODE_ENV: 'production', CF_PROCESS_ROLE: 'worker', CF_WORKER_ID: 0, UV_THREADPOOL_SIZE: '16', LOG_DIR: '/home/death/CertiFriedUtility/logs/workers' },
             time: true,
         },
-        {
-            // CertiFried-Cinema (cinema/index.js): /movie and /watch stream Jellyfin titles into a voice channel. A
-            // separate process with its own cinema/.env (CINEMA_USER_TOKEN; gitignored, never in the main .env), a
-            // loopback control API for the bot (utils/cinema-client.js) on 127.0.0.1:8097. Not in deploy.sh's restart
-            // set: it restarts rarely and only by hand. First start (2026-11-22, after the 11-20 move left it behind):
-            // /home/death/migration/root-pending/cinema-restore.sh.
-            name: 'CertiFried-Cinema',
-            script: 'cinema/index.js',
-            cwd: '/home/death/CertiFriedUtility',
-            interpreter: NODE,
-            exec_mode: 'fork',
-            instances: 1,
-            autorestart: true,
-            min_uptime: '60s',
-            max_restarts: 10,
-            restart_delay: 10000,
-            exp_backoff_restart_delay: 2000,
-            max_memory_restart: '1500M',
-            kill_timeout: 10000,
-            watch: false,
-            env: { NODE_ENV: 'production', CINEMA_SERVICE_PORT: '8097' },
-            time: true,
-        },
     ],
 };

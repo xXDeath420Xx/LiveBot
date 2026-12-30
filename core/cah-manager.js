@@ -968,6 +968,11 @@ class CAHGame extends EventEmitter {
         }
     }
 
+    /** Anybody with the link may watch a game, unless it has a password: then only its players and its host see it. */
+    visibleTo(userId) {
+        return !this.passwordHash || (!!userId && (this.players.has(userId) || this.hostUserId === userId));
+    }
+
     serialize() {
         // Never leak joinPassword over the wire — only signal "needs password"
         const { joinPassword, ...safeSettings } = this.settings;
@@ -1122,6 +1127,9 @@ export async function createGame({ guildId, channelId, hostUserId, settings = {}
 export function getGame(gameId) {
     return activeGames.get(gameId);
 }
+
+/** Tests: a game as if it was running here, or (gone) not any more. */
+export function _putGameForTest(game, gone = false) { if (gone) activeGames.delete(game.id); else activeGames.set(game.id, game); }
 
 export function getGameByChannel(channelId) {
     const id = channelGameIndex.get(channelId);

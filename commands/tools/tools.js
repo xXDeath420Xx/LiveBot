@@ -4,7 +4,7 @@ import * as convertHandlers from './tools-convert-handler.js';
 import * as colorHandlers from './tools-color-handler.js';
 import * as qrHandlers from './tools-qr-handler.js';
 import * as translateHandlers from './tools-translate-handler.js';
-import * as translatePrefs from './tools-translate-prefs.js';
+import * as translatePrefs from './tools-translate-prefs-handler.js';
 import * as codeHandlers from './tools-code-handler.js';
 import * as ttsHandlers from './tools-tts-handler.js';
 import { themeColor } from '../../core/guild-theme.js';
@@ -280,49 +280,12 @@ export default {
                             opt.setName('text').setDescription('Text to translate').setRequired(true)
                         )
                         .addStringOption(opt =>
-                            opt.setName('to').setDescription('Target language').setRequired(true)
-                                .addChoices(
-                                    { name: 'Spanish', value: 'es' },
-                                    { name: 'French', value: 'fr' },
-                                    { name: 'German', value: 'de' },
-                                    { name: 'Italian', value: 'it' },
-                                    { name: 'Portuguese', value: 'pt' },
-                                    { name: 'Russian', value: 'ru' },
-                                    { name: 'Japanese', value: 'ja' },
-                                    { name: 'Korean', value: 'ko' },
-                                    { name: 'Chinese (Simplified)', value: 'zh' },
-                                    { name: 'Arabic', value: 'ar' },
-                                    { name: 'Hindi', value: 'hi' },
-                                    { name: 'Turkish', value: 'tr' },
-                                    { name: 'Dutch', value: 'nl' },
-                                    { name: 'Polish', value: 'pl' },
-                                    { name: 'Swedish', value: 'sv' },
-                                    { name: 'Norwegian', value: 'no' },
-                                    { name: 'Danish', value: 'da' },
-                                    { name: 'Finnish', value: 'fi' },
-                                    { name: 'Greek', value: 'el' },
-                                    { name: 'Czech', value: 'cs' },
-                                    { name: 'Vietnamese', value: 'vi' },
-                                    { name: 'Thai', value: 'th' },
-                                    { name: 'Indonesian', value: 'id' },
-                                    { name: 'English', value: 'en' }
-                                )
+                            opt.setName('to').setDescription('Any of 50 languages by name or code, e.g. French, Deutsch, pt-BR').setRequired(true)
+                                .setMaxLength(40)
                         )
                         .addStringOption(opt =>
-                            opt.setName('from').setDescription('Source language (auto-detect if not specified)')
-                                .addChoices(
-                                    { name: 'Auto Detect', value: 'auto' },
-                                    { name: 'English', value: 'en' },
-                                    { name: 'Spanish', value: 'es' },
-                                    { name: 'French', value: 'fr' },
-                                    { name: 'German', value: 'de' },
-                                    { name: 'Italian', value: 'it' },
-                                    { name: 'Portuguese', value: 'pt' },
-                                    { name: 'Russian', value: 'ru' },
-                                    { name: 'Japanese', value: 'ja' },
-                                    { name: 'Korean', value: 'ko' },
-                                    { name: 'Chinese (Simplified)', value: 'zh' }
-                                )
+                            opt.setName('from').setDescription('The language the text is in (found by itself when left out)')
+                                .setMaxLength(40)
                         )
                 )
                 .addSubcommand(sub =>
@@ -342,7 +305,7 @@ export default {
                 )
                 .addSubcommand(sub =>
                     sub.setName('opt-out')
-                        .setDescription('Stop your messages being translated or read aloud')
+                        .setDescription('Stop your messages being translated. The chat reader has its own: /voice privacy opt-out')
                 )
                 .addSubcommand(sub =>
                     sub.setName('opt-in')
@@ -475,12 +438,13 @@ export default {
                             .setColor(themeColor(interaction.guild?.id, colour))
                             .setTitle(`${icon} ${result.title}`.slice(0, 256))
                             .setDescription(result.reasons.map(r => `• ${r}`).join('\n').slice(0, 4000) || 'Nothing to report.')
-                            .setFooter({ text: result.listSize ? `Phishing list: ${result.listSize.toLocaleString()} domains` : 'Phishing list not loaded on this bot' });
+                            .setFooter({ text: result.available ? `Phishing list: ${result.listSize.toLocaleString()} domains` : 'The phishing list cannot be read right now' });
                         // Report a phishing link the list does not have yet, or dispute a block (core/domain-reports.js;
                         // the bot owner reviews them and the reporter is told the outcome by DM).
                         const components = [];
                         if (result.host && interaction.guild) {
-                            const token = rememberCheck(result.host, interaction.user.id);
+                            // On a shared host the report is about the page, so keep the whole link.
+                            const token = rememberCheck(result.sharedHost ? interaction.options.getString('url') : result.host, interaction.user.id);
                             const row = new ActionRowBuilder();
                             if (result.verdict === 'malicious' && result.listed) {
                                 row.addComponents(new ButtonBuilder().setCustomId(`domrep_dispute:${token}`).setLabel('Dispute this block').setEmoji('⚖️').setStyle(ButtonStyle.Secondary));
@@ -501,7 +465,7 @@ export default {
                         const guildId = interaction.guild.id;
 
                         if (!message) {
-                            const isAFK = afkManager.isAFK(userId);
+                            const isAFK = afkManager.isAFK(userId, guildId);
                             if (isAFK) {
                                 const success = await afkManager.removeAFK(userId, guildId, interaction.member);
                                 return interaction.editReply({ content: success ? '✅ Your AFK status has been removed.' : 'Failed to remove your AFK status. Please try again.' });

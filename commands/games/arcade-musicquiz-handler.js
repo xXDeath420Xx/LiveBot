@@ -3,21 +3,20 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
 import { updateChallengeProgress } from '../../core/daily-challenges-manager.js';
 import { getConfig as getFeatureConfig } from '../../core/feature-config.js';
+import { isPlainMove } from '../../core/game-move.js';
+import { MAX_ROUNDS, quizSongs, hintsFor, isCorrectAnswer } from '../../core/music-quiz-songs.js';
+import { quizVoiceFor, openQuizVoice, PIECE_SECONDS } from '../../core/music-quiz-voice.js';
 
-const QUIZ_SONGS = [
-    { artist: 'The Beatles', song: 'Hey Jude', hints: ['British band', '1968', 'Paul McCartney'] },
-    { artist: 'Queen', song: 'Bohemian Rhapsody', hints: ['6 minutes long', 'Freddie Mercury', 'Opera section'] },
-    { artist: 'Michael Jackson', song: 'Billie Jean', hints: ['Thriller album', 'Moonwalk', '1982'] },
-    { artist: 'Nirvana', song: 'Smells Like Teen Spirit', hints: ['Grunge', '1991', 'Seattle'] },
-    { artist: 'Led Zeppelin', song: 'Stairway to Heaven', hints: ['8 minutes', 'Jimmy Page', '1971'] },
-    { artist: 'Pink Floyd', song: 'Wish You Were Here', hints: ['1975', 'Progressive rock', 'Syd Barrett'] },
-    { artist: 'AC/DC', song: 'Back in Black', hints: ['1980', 'Hard rock', 'Brian Johnson'] },
-    { artist: 'Guns N Roses', song: 'Sweet Child O Mine', hints: ['Slash guitar solo', '1987', 'Appetite for Destruction'] },
-    { artist: 'Metallica', song: 'Enter Sandman', hints: ['Black Album', '1991', 'Thrash metal'] },
-    { artist: 'Radiohead', song: 'Creep', hints: ['1992', 'Alternative rock', 'Thom Yorke'] }
-];
+export { normalizeAnswer, isCorrectAnswer } from '../../core/music-quiz-songs.js';
+
+/*
+ * /arcade musicquiz. Whoever starts it from a voice channel hears the songs: the first seconds of each, played there
+ * (core/music-quiz-voice.js has what that takes). Otherwise it is a song title quiz, with written hints and no music, and
+ * says so. A round whose song cannot be played has its hints in the open, too. The songs: core/music-quiz-songs.js.
+ */
 
 const START_DELAY_MS = 5000;
 const ROUND_MS = 30000;
@@ -31,38 +30,6 @@ const MAX_SPEED_BONUS = 10;   // +1 for every full 3 seconds left on the round c
 const runningQuizzes = new Map();
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-
-function shuffle(items) {
-    for (let i = items.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [items[i], items[j]] = [items[j], items[i]];
-    }
-    return items;
-}
-
-/** Lower-case, strip accents/apostrophes/punctuation and collapse spaces, for answer matching. */
-export function normalizeAnswer(text) {
-    return String(text ?? '')
-        .toLowerCase()
-        .normalize('NFKD').replace(/[̀-ͯ]/g, '')
-        .replace(/['’`]/g, '')
-        .replace(/&/g, ' and ')
-        .replace(/[^a-z0-9]+/g, ' ')
-        .trim();
-}
-
-/**
- * True when a chat message names the song: the title on its own, or the title with a little
- * around it ("bohemian rhapsody by queen"). Case/punctuation-insensitive; whole words only, and a
- * message much longer than the title (a list of guesses) does not count.
- */
-export function isCorrectAnswer(guess, title) {
-    const answer = normalizeAnswer(title);
-    const said = normalizeAnswer(guess);
-    if (!answer || !said) return false;
-    if (said === answer) return true;
-    return said.length <= answer.length + 30 && ` ${said} `.includes(` ${answer} `);
-}
 
 /**
  * Close sessions still marked 'active' that no quiz in this process is running (left behind when
@@ -121,7 +88,8 @@ async function recordCorrectAnswer(sessionId, userId, points, elapsedMs) {
 function waitForAnswer(channel, title, timeMs, participants) {
     return new Promise(resolve => {
         let winner = null;
-        const collector = channel.createMessageCollector({ filter: m => !m.author.bot, time: timeMs });
+        // Words only: a title with a picture or a link next to it is no answer (core/game-move.js).
+        const collector = channel.createMessageCollector({ filter: m => !m.author.bot && isPlainMove(m), time: timeMs });
         collector.on('collect', message => {
             participants.add(message.author.id);
             if (!winner && isCorrectAnswer(message.content, title)) {
@@ -133,26 +101,38 @@ function waitForAnswer(channel, title, timeMs, participants) {
     });
 }
 
-async function runQuiz({ channel, guildId, hostId, sessionId, rounds }) {
-    const songs = shuffle([...QUIZ_SONGS]);
+const list = (hints, cover = '') => hints.map((h, i) => `${i + 1}. ${cover}${h}${cover}`).join('\n');
+
+/** What a round says: with sound the hints are covered until somebody taps them. */
+function roundText(song, sound, voice) {
+    const hints = hintsFor(song);
+    return sound
+        ? `**Which song is this?** Listen in <#${voice.channel.id}>.\n\nHints, tap one to read it:\n${list(hints, '||')}`
+        : `**Guess the song!**${voice ? ' This one comes without sound.' : ''}\n\nHints:\n${list(hints)}`;
+}
+
+async function runQuiz({ channel, guildId, hostId, sessionId, rounds, songs, voice }) {
     const tally = new Map(); // userId -> { score, correct, fastestMs }
     const participants = new Set([hostId]);
     let status = 'completed';
 
     try {
         for (let round = 1; round <= rounds; round++) {
-            const song = songs[(round - 1) % songs.length];
+            const song = songs[round - 1];
+            voice?.prepare(songs[round]);        // the next one, while this one is guessed
+            const sound = await voice?.play(song) ?? null;
 
             const roundEmbed = new EmbedBuilder()
                 .setColor('#FEE75C')
                 .setTitle(`🎵 Round ${round}/${rounds}`)
-                .setDescription(`**Guess the song!**\n\nHints:\n${song.hints.map((h, i) => `${i + 1}. ${h}`).join('\n')}`)
+                .setDescription(roundText(song, sound, voice))
                 .setFooter({ text: 'Type the song title in chat! (30 seconds)' });
 
-            await channel.send({ embeds: [roundEmbed] });
+            await channel.send({ embeds: [roundEmbed], allowedMentions: { parse: [] } });
             const roundStart = Date.now();
 
             const winner = await waitForAnswer(channel, song.song, ROUND_MS, participants);
+            sound?.stop();
 
             const answerEmbed = new EmbedBuilder()
                 .setColor(themeColor(guildId, 'success'))
@@ -194,6 +174,7 @@ async function runQuiz({ channel, guildId, hostId, sessionId, rounds }) {
         logger.error('[MusicQuiz] Quiz stopped early', { error: error.message, sessionId, guildId, channelId: channel.id });
     } finally {
         runningQuizzes.delete(channel.id);
+        await voice?.close().catch(err => logger.warn('[MusicQuiz] Leaving voice failed', { error: err.message, guildId }));
         await endSession(sessionId, status);
     }
 
@@ -212,7 +193,7 @@ async function runQuiz({ channel, guildId, hostId, sessionId, rounds }) {
     const standings = [...tally.entries()].sort((a, b) => b[1].score - a[1].score || b[1].correct - a[1].correct);
     const endEmbed = new EmbedBuilder()
         .setColor(themeColor(guildId, 'primary'))
-        .setTitle('🏁 Music Quiz Completed!')
+        .setTitle(voice ? '🏁 Music Quiz Completed!' : 'Song title quiz completed')
         .setFooter({ text: `${BASE_POINTS} points per correct answer + up to ${MAX_SPEED_BONUS} for speed` });
 
     if (standings.length === 0) {
@@ -228,10 +209,10 @@ async function runQuiz({ channel, guildId, hostId, sessionId, rounds }) {
         .catch(err => logger.warn('[MusicQuiz] Failed to post summary', { error: err.message, sessionId }));
 }
 
-/** The page's default rounds, within 1..QUIZ_SONGS.length (every round a different song). Pure. */
+/** The page's default rounds, within 1..MAX_ROUNDS (every round a different song). Pure. */
 export function defaultQuizRounds(cfg) {
     const n = Math.trunc(Number(cfg?.musicquiz_rounds));
-    return Number.isFinite(n) && n >= 1 ? Math.min(n, QUIZ_SONGS.length) : 5;
+    return Number.isFinite(n) && n >= 1 ? Math.min(n, MAX_ROUNDS) : 5;
 }
 
 /** The page's music quiz channel when it is set and the bot can run a quiz there (post + read chat). */
@@ -262,7 +243,7 @@ export async function handleStart(interaction) {
     }
     runningQuizzes.set(channel.id, null); // reserve the channel before any further await
 
-    let sessionId = null;
+    let sessionId = null, voice = null, songs = [];
     try {
         // Anything still 'active' for this channel was orphaned by a restart: nothing here runs it.
         await closeStaleMusicQuizSessions(guildId, channel.id);
@@ -276,31 +257,40 @@ export async function handleStart(interaction) {
         sessionId = result.insertId;
         runningQuizzes.set(channel.id, sessionId);
 
+        songs = await quizSongs.pick({ guildId, count: rounds });
+        const sound = await quizVoiceFor(interaction, { wanted: Number(cfg?.musicquiz_voice ?? 1) === 1 });
+        if (sound.channel) voice = openQuizVoice({ client: interaction.client, guild: interaction.guild, channel: sound.channel });
+        voice?.prepare(songs[0]);
+
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'danger'))
-            .setTitle('🎵 Music Quiz Starting!')
-            .setDescription(`Get ready for ${rounds} rounds of music trivia!\n\nType your answers in chat. First correct answer wins points!`)
+            .setTitle(voice ? '🎵 Music Quiz Starting!' : 'Song title quiz')
+            .setDescription(`${voice
+                ? `Get ready for ${rounds} rounds. I play the first ${PIECE_SECONDS} seconds of each song in <#${voice.channel.id}>.`
+                : `Get ready for ${rounds} rounds. Each song has written hints, no music is played.`}\n\nType your answers in chat. First correct answer wins points!`)
             .addFields(
                 { name: 'Rounds', value: rounds.toString(), inline: true },
                 { name: 'Host', value: displayNameFor(interaction.user, interaction.guild), inline: true }
             )
             .setFooter({ text: 'Quiz starting in 5 seconds...' });
+        if (sound.why) embed.addFields({ name: 'Why no music', value: sound.why });
 
         if (elsewhere) {
-            await channel.send({ embeds: [embed] });
-            await interaction.editReply({ content: `🎵 The music quiz is starting in <#${channel.id}>. Answer there!` });
+            await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+            await interaction.editReply({ content: `🎵 The ${voice ? 'music' : 'song title'} quiz is starting in <#${channel.id}>. Answer there!` });
         } else {
             await interaction.editReply({ embeds: [embed] });
         }
     } catch (error) {
         runningQuizzes.delete(channel.id);
+        voice?.close().catch(() => {});
         await endSession(sessionId, 'cancelled');
         logger.error('[MusicQuiz] Failed to start quiz', { error: error.message, guildId, channelId: channel.id });
         return interaction.editReply({ content: '❌ An error occurred with the music quiz.' }).catch(() => {});
     }
 
     setTimeout(() => {
-        runQuiz({ channel, guildId, hostId: interaction.user.id, sessionId, rounds })
+        runQuiz({ channel, guildId, hostId: interaction.user.id, sessionId, rounds, songs, voice })
             .catch(err => logger.error('[MusicQuiz] Quiz loop crashed', { error: err.message, sessionId }));
     }, START_DELAY_MS);
 }
@@ -328,15 +318,12 @@ export async function handleLeaderboard(interaction) {
             .setTitle('🏆 Music Quiz Leaderboard')
             .setTimestamp();
 
-        const leaderboardText = await Promise.all(
-            topPlayers.map(async (player, index) => {
-                const user = await interaction.client.users.fetch(player.user_id).catch(() => null);
-                const username = displayNameFor(user, interaction.guild);
-                const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `**${index + 1}.**`;
+        const name = await namesFor(interaction.guild, interaction.client, topPlayers.map((player) => player.user_id));
+        const leaderboardText = topPlayers.map((player, index) => {
+            const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `**${index + 1}.**`;
 
-                return `${medal} **${username}**\n└ ${Number(player.total_score)} points | ${Number(player.total_correct)} correct`;
-            })
-        );
+            return `${medal} **${name(player.user_id)}**\n└ ${Number(player.total_score)} points | ${Number(player.total_correct)} correct`;
+        });
 
         embed.setDescription(leaderboardText.join('\n\n'));
 

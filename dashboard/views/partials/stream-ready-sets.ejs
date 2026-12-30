@@ -1,0 +1,10 @@
+<%#
+  Ready-made sets (core/stream-bot/packs/library.js): offered on the empty Automations and Alerts pages and on the Packs page. Everything a
+  set adds is switched off. Filled by /js/studio-web/ready-sets.js, which needs /js/studio-web/common.js before it. Locals: later (hidden
+  until a script calls window.swReadySets(): the page finds out by itself whether it is empty).
+%>
+<section class="cf-section" id="swr" aria-labelledby="swr-title"<%= locals.later ? ' hidden' : '' %>>
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="swr-title">Ready-made sets</h2>
+        <p class="cf-section-desc">Made by CertiFried, for Twitch, Kick and YouTube. Look inside before you add one. Everything arrives switched off, and you can change all of it afterwards. The names and numbers in the examples are made up.</p></div></header>
+    <div class="cf-rows" id="swr-list"<%= locals.later ? ' data-later' : '' %>><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+</section>

@@ -84,7 +84,7 @@ async function getChannelFeatures(pool, broadcasterId) {
  * @param {string} eventType  Kick-Event-Type header (e.g. 'channel.followed')
  * @param {object} event      parsed event payload
  */
-export function makeHandleKickEvent({ pool, send = sendChannelMessage, allow = allowThankYou, onEvent = null }) {
+export function makeHandleKickEvent({ pool, send = sendChannelMessage, allow = allowThankYou, onEvent = null, onChat = async (line) => (await import('./command-handler.js')).handleMessage(line) }) {
     return async function handleKickEvent(eventType, event) {
         const broadcasterId = event?.broadcaster?.user_id ?? event?.broadcaster_user_id;
         if (broadcasterId == null) return 'ignored:no-broadcaster';
@@ -97,8 +97,7 @@ export function makeHandleKickEvent({ pool, send = sendChannelMessage, allow = a
         if (eventType === 'chat.message.sent') {
             const sender = event.sender || {};
             const badges = (sender.identity?.badges || []).map(b => String(b?.type || '').toLowerCase());
-            const { handleMessage } = await import('./command-handler.js');
-            await handleMessage({
+            await onChat({
                 platform: 'kick',
                 channelId: String(broadcasterId),
                 channelName: event.broadcaster?.channel_slug || event.broadcaster?.username || String(broadcasterId),
@@ -108,6 +107,8 @@ export function makeHandleKickEvent({ pool, send = sendChannelMessage, allow = a
                 messageId: event.message_id,
                 isBroadcaster: sender.user_id != null && String(sender.user_id) === String(broadcasterId),
                 isMod: badges.includes('moderator') || badges.includes('broadcaster') || badges.includes('staff'),
+                isVip: badges.includes('vip'),
+                isSubscriber: badges.includes('subscriber') || badges.includes('founder'),
                 reply: (text) => send(String(broadcasterId), text),
             });
             return 'chat_handled';

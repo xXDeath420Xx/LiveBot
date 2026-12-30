@@ -1,6 +1,20 @@
 import logger from '../utils/logger.js';
+import { leaderboardOptOutClause } from './privacy-settings.js';
 import pool from '../utils/db.js';
 import { updateChallengeProgress } from './daily-challenges-manager.js';
+import { HEARTBEAT_MS, reconcileSession, sessionTable } from './leveling-voice-sessions.js';
+import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { isBotState } from './voice-people.js';
+
+// Visits going on right now. They used to be in memory only, so every restart lost the visit of everybody in voice and
+// did not count the rest of it either. A finished visit is a voice_activity row, as before.
+const openVisits = sessionTable('voice_open_visits', 'VoiceActivityManager');
+// When the bot was away for longer than this, somebody in the same channel is taken to have come back, not stayed.
+const LONGEST_GAP_MS = 6 * 60 * 60 * 1000;
+const failed = (what, fallback) => (err) => {
+  if (err?.code !== 'ER_NO_SUCH_TABLE') logger.warn(`[VoiceActivityManager] ${what} an open visit failed: ${err.message}`);   // no table yet: migration 581 has not run
+  return fallback;
+};
 
 /**
  * Voice Activity Manager - Tracks voice channel usage and statistics
@@ -8,8 +22,17 @@ import { updateChallengeProgress } from './daily-challenges-manager.js';
 class VoiceActivityManager {
   constructor(client) {
     this.client = client;
-    this.activeSessions = new Map();
+    this.activeSessions = new Map();   // `${guildId}_${userId}` -> { joinedAt: Date, channelId }, a copy of voice_open_visits
+    this.leftMeanwhile = new Set();    // who left while restoreOpenVisits() was still reading: their leave records the visit
     logger.info('[VoiceActivityManager] Voice activity manager initialized');
+
+    // Mark the open visits as still going on, so after a restart a visit counts up to when the bot last saw it.
+    setInterval(() => openVisits.touch([...new Set([...this.activeSessions.keys()].map(k => k.split('_')[0]))]), HEARTBEAT_MS).unref?.();
+
+    // Pick up the visits of the last run once this client can see who is in voice.
+    const restore = () => this.restoreOpenVisits().catch(err => logger.error(`[VoiceActivityManager] Restoring open visits failed: ${err.message}`));
+    if (client?.isReady?.()) restore();
+    else client?.once?.('clientReady', restore);
   }
 
   /**
@@ -17,16 +40,90 @@ class VoiceActivityManager {
    */
   async handleVoiceJoin(guildId, userId, channelId) {
     try {
-      const key = `${guildId}_${userId}`;
-      this.activeSessions.set(key, {
-        joinedAt: new Date(),
-        channelId
-      });
+      const joinedAt = new Date();
+      this.activeSessions.set(`${guildId}_${userId}`, { joinedAt, channelId });
+      await openVisits.save(guildId, userId, channelId, joinedAt.getTime()).catch(failed('Storing'));
 
       logger.info(`[VoiceActivityManager] User ${userId} joined voice channel ${channelId}`, { guildId, userId, channelId });
     } catch (error) {
       logger.error(`[VoiceActivityManager] Voice join error: ${error.message}`, { guildId, userId });
     }
+  }
+
+  /** One finished visit: the row the statistics read, and what counts voice time as it happens. */
+  async recordVisit(guildId, userId, channelId, joinedAt, leftAt) {
+    const duration = Math.max(0, Math.floor((leftAt.getTime() - joinedAt.getTime()) / 1000));
+
+    await pool.execute(
+      'INSERT INTO voice_activity (guild_id, user_id, channel_id, joined_at, left_at, duration) VALUES (?, ?, ?, ?, ?, ?)',
+      [guildId, userId, channelId, joinedAt, leftAt, duration]
+    );
+    logger.info(`[VoiceActivityManager] Logged voice session for ${userId}: ${duration}s`, { guildId, userId });
+
+    // Track voice achievements
+    await this.trackVoiceAchievements(guildId, userId, duration);
+
+    // Daily challenges: minutes in voice count toward the voice and "be active" challenges
+    const minutes = Math.floor(duration / 60);
+    if (minutes > 0) {
+      for (const type of ['voice', 'activity']) {
+        updateChallengeProgress(guildId, userId, type, minutes)
+          .catch(err => logger.warn(`[DailyChallenges] ${type} progress failed`, { error: err.message }));
+      }
+    }
+  }
+
+  /**
+   * After a (re)start: the visits of people still in the same channel go on from when they joined, the others are
+   * recorded up to when the bot last saw them, and whoever is in voice without a stored visit counts from now.
+   */
+  async restoreOpenVisits() {
+    const guilds = this.client?.guilds?.cache;
+    if (!guilds?.size) return;
+    const now = Date.now();
+    // The main bot stands back where a custom bot serves the server, as for every voice event (events/voiceStateUpdate.js).
+    const owned = new Map();
+    for (const guild of guilds.values()) owned.set(guild.id, !(this.client.isDefaultBot && await shouldIgnoreGuild(guild.id).catch(() => false)));
+
+    const rows = await openVisits.list([...guilds.keys()].filter(id => owned.get(id))).catch(failed('Reading', []));
+    const seen = new Set();
+    let kept = 0, closed = 0, opened = 0;
+    const open = async (guildId, userId, channelId) => {
+      this.activeSessions.set(`${guildId}_${userId}`, { joinedAt: new Date(now), channelId });
+      await openVisits.save(guildId, userId, channelId, now).catch(failed('Storing'));
+      opened++;
+    };
+    for (const row of rows) {
+      const guild = guilds.get(row.guild_id);
+      const key = `${row.guild_id}_${row.user_id}`;
+      if (!guild || this.activeSessions.has(key) || this.leftMeanwhile.has(key)) continue;   // they came or went while this was reading: the event has it
+      seen.add(key);
+      const live = guild.voiceStates.cache.get(row.user_id)?.channelId || null;
+      const joinedAt = new Date(row.started_at);
+      const lastSeen = new Date(row.last_seen_at).getTime();
+      const plan = reconcileSession(row, live, now);
+      if (plan.keep && now - lastSeen <= LONGEST_GAP_MS) {
+        this.activeSessions.set(key, { joinedAt, channelId: row.channel_id });
+        kept++;
+        continue;
+      }
+      const until = plan.creditUntil ?? Math.max(joinedAt.getTime(), Math.min(lastSeen, now));
+      await openVisits.remove(row.guild_id, row.user_id).catch(failed('Removing'));
+      await this.recordVisit(row.guild_id, row.user_id, row.channel_id, joinedAt, new Date(until));
+      closed++;
+      if (live) await open(row.guild_id, row.user_id, live);
+    }
+    for (const guild of guilds.values()) {
+      if (!owned.get(guild.id)) continue;
+      for (const state of [...guild.voiceStates.cache.values()]) {
+        const key = `${guild.id}_${state.id}`;
+        if (!state.channelId || seen.has(key) || this.activeSessions.has(key)) continue;
+        if (isBotState(state, this.client)) continue;
+        await open(guild.id, state.id, state.channelId);
+      }
+    }
+    this.leftMeanwhile.clear();
+    if (kept || closed || opened) logger.info(`[VoiceActivityManager] Open visits after the start: ${kept} go on, ${closed} recorded, ${opened} counted from now`);
   }
 
   /**
@@ -35,32 +132,16 @@ class VoiceActivityManager {
   async handleVoiceLeave(guildId, userId, channelId) {
     try {
       const key = `${guildId}_${userId}`;
-      const session = this.activeSessions.get(key);
-
-      if (session) {
-        const leftAt = new Date();
-        const duration = Math.floor((leftAt.getTime() - session.joinedAt.getTime()) / 1000);
-
-        await pool.execute(
-          'INSERT INTO voice_activity (guild_id, user_id, channel_id, joined_at, left_at, duration) VALUES (?, ?, ?, ?, ?, ?)',
-          [guildId, userId, channelId, session.joinedAt, leftAt, duration]
-        );
-
-        this.activeSessions.delete(key);
-        logger.info(`[VoiceActivityManager] Logged voice session for ${userId}: ${duration}s`, { guildId, userId, duration });
-
-        // Track voice achievements
-        await this.trackVoiceAchievements(guildId, userId, duration);
-
-        // Daily challenges: minutes in voice count toward the voice and "be active" challenges
-        const minutes = Math.floor(duration / 60);
-        if (minutes > 0) {
-          for (const type of ['voice', 'activity']) {
-            updateChallengeProgress(guildId, userId, type, minutes)
-              .catch(err => logger.warn(`[DailyChallenges] ${type} progress failed`, { error: err.message }));
-          }
-        }
+      let session = this.activeSessions.get(key);
+      if (!session) {   // it began before a restart that restoreOpenVisits() has not dealt with yet
+        this.leftMeanwhile.add(key);
+        const row = await openVisits.load(guildId, userId).catch(failed('Reading', null));
+        if (row && String(row.channel_id) === String(channelId)) session = { joinedAt: new Date(row.started_at), channelId };
       }
+      if (!session) return;
+      this.activeSessions.delete(key);
+      await openVisits.remove(guildId, userId).catch(failed('Removing'));
+      await this.recordVisit(guildId, userId, channelId, session.joinedAt, new Date());
     } catch (error) {
       logger.error(`[VoiceActivityManager] Voice leave error: ${error.message}`, { guildId, userId });
     }
@@ -164,14 +245,14 @@ class VoiceActivityManager {
   }
 
   /**
-   * Get top voice users leaderboard
+   * Get top voice users leaderboard (without members who hid themselves from leaderboards)
    */
   async getTopVoiceUsers(guildId, limit = 10, period = 'all') {
     try {
       let query = `
         SELECT user_id, SUM(duration) as total_time, COUNT(*) as sessions
         FROM voice_activity
-        WHERE guild_id = ?
+        WHERE guild_id = ? AND ${leaderboardOptOutClause()}
       `;
       const params = [guildId];
       if (period === 'all') {
@@ -180,7 +261,7 @@ class VoiceActivityManager {
           `SELECT user_id, SUM(t) AS total_time, SUM(n) AS sessions FROM (
              SELECT user_id, SUM(duration) AS t, COUNT(*) AS n FROM voice_activity WHERE guild_id = ? AND user_id IS NOT NULL GROUP BY user_id
              UNION ALL SELECT user_id, voice_seconds AS t, voice_sessions AS n FROM member_activity_totals WHERE guild_id = ? AND voice_seconds > 0
-           ) x GROUP BY user_id ORDER BY total_time DESC LIMIT ?`, [guildId, guildId, limit]);
+           ) x WHERE ${leaderboardOptOutClause('x.user_id')} GROUP BY user_id ORDER BY total_time DESC LIMIT ?`, [guildId, guildId, limit]);
         return users;
       }
 

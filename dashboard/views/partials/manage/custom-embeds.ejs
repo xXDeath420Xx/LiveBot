@@ -58,7 +58,7 @@ const ceId = (i, emb, field) => i === 0 ? `f-custom-embeds-${field}` : `cfk-ce-$
         <div>
             <div class="page-section-title">
                 <i class="fas fa-newspaper"></i>
-                <span>Custom embeds</span>
+                <h1><%= locals.pageTitle || 'Custom embeds' %></h1>
             </div>
             <div class="page-section-subtitle">
                 Drafts stay here until you post them; a posted embed can be edited in place.
@@ -95,7 +95,7 @@ const ceId = (i, emb, field) => i === 0 ? `f-custom-embeds-${field}` : `cfk-ce-$
                                 <span>#<%= ch ? ch.name : emb.channel_id %></span>
                                 <% if (emb.message_id) { %><span class="cf-pill is-ok">Posted</span><% } else { %><span class="cf-pill is-warn">Draft</span><% } %>
                                 <% if (!ch) { %><span class="cf-pill is-bad">Channel not found</span><% } %>
-                                <span><%= new Date(emb.updated_at || emb.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) %></span>
+                                <span><%- cfTime(emb.updated_at || emb.created_at, { day: true }) %></span>
                             </span>
                         </div>
                     </div>
@@ -105,7 +105,7 @@ const ceId = (i, emb, field) => i === 0 ? `f-custom-embeds-${field}` : `cfk-ce-$
                         <button type="button" class="ce-post-btn btn btn-sm btn-primary" data-id="<%= emb.id %>" onclick="event.stopPropagation();"><i class="fas fa-paper-plane" aria-hidden="true"></i> Post</button>
                         <% } %>
                         <button type="button" class="ce-json-btn btn btn-sm btn-secondary" data-id="<%= emb.id %>" onclick="event.stopPropagation();">Copy JSON</button>
-                        <form action="/manage/<%= guild.id %>/delete-custom-embed" method="POST" onsubmit="event.stopPropagation(); return confirm('Delete this embed and its Discord message?')">
+                        <form action="/manage/<%= guild.id %>/delete-custom-embed" method="POST" data-ask="Delete this embed?" data-ask-go="Delete it" data-ask-text="Its message in Discord goes too.">
                             <input type="hidden" name="embedId" value="<%= emb.id %>">
                             <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                         </form>
@@ -413,7 +413,7 @@ const ceId = (i, emb, field) => i === 0 ? `f-custom-embeds-${field}` : `cfk-ce-$
             var text = JSON.stringify(out, null, 2);
             (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard')))
                 .then(function () { listStatus('Copied the embed JSON.', 'ok'); })
-                .catch(function () { window.prompt('Copy the embed JSON:', text); });
+                .catch(function () { CFDialog.tell('Copy the embed JSON', { text: 'Your browser did not allow the copy.', copy: text }); });
         });
     });
 

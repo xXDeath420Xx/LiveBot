@@ -9,7 +9,7 @@
  *                                (one batched call per page, see resolve) and the node is
  *                                filled in place; if nobody is found it shows the id in mono
  *                                with a copy button. `left: true` (someone the server confirmed
- *                                is no longer a member) adds a small "left" marker.
+ *                                is no longer a member) adds a small "left" marker, `bot: true` a "bot" one.
  *                                opts: { size: 'sm' | 'md', storedName, plain } (plain: no avatar)
  *   CFUser.resolve(ids)          Promise<{ [id]: bits }> via GET /api/guilds/:guildId/users/resolve,
  *                                cached per page, batched (100 per request). Ids the server is
@@ -20,7 +20,7 @@
  *                                Runs on DOMContentLoaded and again whenever such an element is
  *                                inserted later (a MutationObserver), so innerHTML-built lists only
  *                                emit <span data-user-id="..."> placeholders.
- *   CFUser.label(bits)           "Name (@user)" / "@user" / the id, for confirm() texts.
+ *   CFUser.label(bits)           "Name (@user)" / "@user" / the id, for questions.
  *
  * The guild comes from #cfNavData or the /manage/<id> path. DOM is built with
  * createElement/textContent only. Loaded with defer in the manage templates' <head>.
@@ -132,6 +132,7 @@
         if (name) {
             text.appendChild(el('span', 'cf-user-name', name));
             if (b.username && b.username !== name) text.appendChild(el('span', 'cf-user-handle', '@' + b.username));
+            if (b.bot) text.appendChild(el('span', 'cf-user-left', 'bot'));
             if (b.left) text.appendChild(el('span', 'cf-user-left', 'left'));
             node.title = (b.username ? '@' + b.username + ' · ' : '') + id + (b.left ? ' · left the server' : b.inServer === false ? ' · not in the server' : '');
         } else {
@@ -235,6 +236,8 @@
         var nodes = scope.querySelectorAll ? scope.querySelectorAll('[data-user-id]:not([data-user-cell]):not(button):not(input):not(option):not(tr):not(form)') : [];
         Array.prototype.forEach.call(nodes, function (n) {
             if (n.hasAttribute('data-user-keep')) return;   // ids used as hooks only
+            // A placeholder holds text at most, or is the one of _user-cell.ejs (class cf-user): this once replaced the whole Ko-fi page with a name.
+            if (n.firstElementChild && !n.classList.contains('cf-user')) return;
             var id = n.getAttribute('data-user-id');
             if (!SNOWFLAKE.test(id || '')) return;
             var c = cell({ id: id }, { storedName: n.getAttribute('data-user-name') || null, size: n.getAttribute('data-user-size') || null, plain: n.hasAttribute('data-user-plain') });

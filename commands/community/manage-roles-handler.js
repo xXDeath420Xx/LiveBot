@@ -2,6 +2,7 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { powerWarning, refuseReward } from '../../core/reward-roles.js';
 
 export async function handleCreatePanel(interaction) {
     const reactionRoleManager = interaction.client.reactionRoleManager;
@@ -83,7 +84,7 @@ export async function handleAddRole(interaction) {
     const description = interaction.options.getString('description');
     const style = interaction.options.getString('style') || 'primary';
 
-    const panel = await reactionRoleManager.getPanelWithRoles(messageId);
+    const panel = await reactionRoleManager.getPanelWithRoles(interaction.guild.id, messageId);
     if (!panel) {
         await interaction.editReply({ content: 'Panel not found. Please check the message ID and try again.' });
         return;
@@ -94,13 +95,15 @@ export async function handleAddRole(interaction) {
         return;
     }
 
-    const botMember = interaction.guild.members.cache.get(interaction.client.user.id);
-    if (role.position >= botMember.roles.highest.position) {
-        await interaction.editReply({ content: 'I cannot assign this role because it is higher than or equal to my highest role.' });
+    // Whoever can see the panel can take the role: only somebody who could give it in Discord can put it there.
+    const no = await refuseReward(interaction.guild, interaction.user.id, role.id);
+    if (no) {
+        await interaction.editReply({ content: no, allowedMentions: { parse: [] } });
         return;
     }
 
     const result = await reactionRoleManager.addRoleToPanel(
+        interaction.guild.id,
         messageId,
         role.id,
         emoji,
@@ -110,10 +113,12 @@ export async function handleAddRole(interaction) {
     );
 
     if (result.success) {
+        const power = powerWarning(role);
         await interaction.editReply({
             content: `Successfully added ${role} to the panel!\n\n` +
                 `**Emoji:** ${emoji}\n` +
-                `**Label:** ${label}`
+                `**Label:** ${label}` +
+                (power ? `\n\n${power}` : '')
         });
 
         if (panel.roles.length === 0) {
@@ -149,7 +154,7 @@ export async function handleRemoveRole(interaction) {
     const messageId = interaction.options.getString('message-id');
     const role = interaction.options.getRole('role');
 
-    const result = await reactionRoleManager.removeRoleFromPanel(messageId, role.id);
+    const result = await reactionRoleManager.removeRoleFromPanel(interaction.guild.id, messageId, role.id);
 
     if (result.success) {
         if (result.deleted) {
@@ -172,7 +177,7 @@ export async function handleDeletePanel(interaction) {
 
     const messageId = interaction.options.getString('message-id');
 
-    const success = await reactionRoleManager.deletePanel(messageId);
+    const success = await reactionRoleManager.deletePanel(interaction.guild.id, messageId);
 
     if (success) {
         await interaction.editReply({ content: 'Panel deleted successfully!' });

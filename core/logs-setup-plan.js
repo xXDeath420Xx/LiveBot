@@ -12,9 +12,32 @@
  * never leaves one unrouted. Emoji, sticker and soundboard changes are never logged (sendLogEmbed drops
  * them), so they get no channel.
  */
+import { PermissionFlagsBits } from 'discord.js';
 import { LOG_ACTIONS } from './log-actions.js';
 
 export const LOGS_CATEGORY_NAME = 'CF Logs';
+
+// Roles that moderate (and so read logs). Administrators see every channel anyway.
+const STAFF_PERMS = [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ModerateMembers, PermissionFlagsBits.KickMembers,
+    PermissionFlagsBits.BanMembers, PermissionFlagsBits.ManageMessages];
+const BOT_ALLOW = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
+    PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ReadMessageHistory];
+const STAFF_ALLOW = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
+const MAX_STAFF_ROLES = 20;
+
+/** A log channel only staff can see: hidden from @everyone; the bot and the server's moderator roles can read. */
+export function privateOverwrites(guild) {
+    const staff = guild.roles.cache
+        .filter(r => r.id !== guild.id && !r.managed && !r.permissions.has(PermissionFlagsBits.Administrator)
+            && STAFF_PERMS.some(p => r.permissions.has(p)))
+        .sort((a, b) => b.position - a.position)
+        .first(MAX_STAFF_ROLES);
+    return [
+        { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+        { id: guild.members.me.id, allow: BOT_ALLOW },
+        ...staff.map(r => ({ id: r.id, allow: STAFF_ALLOW })),
+    ];
+}
 
 /** The channel unlisted categories and the server-wide default use. */
 export const FALLBACK_CHANNEL = 'cf-system-log';
@@ -24,16 +47,16 @@ export const FALLBACK_CHANNEL = 'cf-system-log';
  * server that ran it keeps the same channels.
  */
 export const LOG_CHANNEL_GROUPS = Object.freeze({
-    'cf-mod-log': ['ban', 'unban', 'memberKick', 'memberTimeout', 'moderation', 'automod', 'automodAction',
+    'cf-mod-log': ['ban', 'unban', 'memberKick', 'memberPrune', 'memberTimeout', 'moderation', 'automod', 'automodAction',
         'automodRuleCreate', 'automodRuleUpdate', 'automodRuleDelete', 'join-gate'],
     'cf-member-log': ['memberJoin', 'memberLeave', 'memberUpdate', 'sticky-roles', 'autorole'],
     'cf-message-log': ['messageDelete', 'messageUpdate', 'channelPinsUpdate', 'reactionAdd', 'reactionRemove',
         'reactionRemoveAll', 'reactionRemoveEmoji', 'pollVoteAdd', 'pollVoteRemove', 'poll'],
     'cf-voice-log': ['voiceUpdate', 'voiceServerMute', 'voiceServerDeaf', 'voiceSelfMute', 'voiceStream', 'voiceVideo',
-        'voiceChannelEffect', 'stageInstanceCreate', 'stageInstanceUpdate', 'stageInstanceDelete', 'temp-channels'],
-    'cf-channel-log': ['channelCreate', 'channelDelete', 'channelUpdate', 'threadCreate', 'threadDelete', 'threadUpdate',
+        'voiceChannelEffect', 'voiceChannelStatus', 'stageInstanceCreate', 'stageInstanceUpdate', 'stageInstanceDelete', 'temp-channels'],
+    'cf-channel-log': ['channelCreate', 'channelDelete', 'channelUpdate', 'channelReorder', 'threadCreate', 'threadDelete', 'threadUpdate',
         'threadMembersUpdate', 'guildUpdate'],
-    'cf-role-log': ['roleCreate', 'roleDelete', 'roleUpdate'],
+    'cf-role-log': ['roleCreate', 'roleDelete', 'roleUpdate', 'roleReorder'],
     'cf-invite-log': ['inviteCreate', 'inviteDelete'],
     'cf-webhook-log': ['webhookUpdate', 'integrationUpdate'],
     'cf-event-log': ['scheduledEventCreate', 'scheduledEventUpdate', 'scheduledEventDelete', 'scheduledEventUserAdd',

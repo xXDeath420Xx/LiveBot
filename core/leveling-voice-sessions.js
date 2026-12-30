@@ -9,6 +9,9 @@
  * so after a restart a session whose member has gone is credited up to when the bot last saw it,
  * not up to the restart. A channel move ends the session in the old channel and starts one in the
  * new one, so no-XP channels and channel boosts apply to the time actually spent in each.
+ *
+ * The voice statistics keep their open visits the same way, for every server and in their own table
+ * (voice_open_visits, migration 581; core/voice-activity-manager.js): sessionTable() is that store.
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -53,44 +56,49 @@ export function reconcileSession(row, liveChannelId, nowMs) {
     };
 }
 
-export async function saveSession(guildId, userId, channelId, startedAtMs) {
-    const at = new Date(startedAtMs);
-    await pool.execute(
-        `INSERT INTO level_voice_sessions (guild_id, user_id, channel_id, started_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id), started_at = VALUES(started_at), last_seen_at = VALUES(last_seen_at)`,
-        [guildId, userId, channelId, at, at]
-    );
+/** Open sessions kept in `table` (guild_id, user_id, channel_id, started_at, last_seen_at): one row per member in voice. */
+export function sessionTable(table, label) {
+    return {
+        async save(guildId, userId, channelId, startedAtMs) {
+            const at = new Date(startedAtMs);
+            await pool.execute(
+                `INSERT INTO ${table} (guild_id, user_id, channel_id, started_at, last_seen_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id), started_at = VALUES(started_at), last_seen_at = VALUES(last_seen_at)`,
+                [guildId, userId, channelId, at, at]
+            );
+        },
+        async load(guildId, userId) {
+            const [rows] = await pool.execute(
+                `SELECT guild_id, user_id, channel_id, started_at, last_seen_at FROM ${table} WHERE guild_id = ? AND user_id = ?`,
+                [guildId, userId]
+            );
+            return rows[0] || null;
+        },
+        async remove(guildId, userId) {
+            await pool.execute(`DELETE FROM ${table} WHERE guild_id = ? AND user_id = ?`, [guildId, userId]);
+        },
+        /** Every stored session in these guilds. */
+        async list(guildIds) {
+            if (!guildIds?.length) return [];
+            const [rows] = await pool.query(
+                `SELECT guild_id, user_id, channel_id, started_at, last_seen_at FROM ${table} WHERE guild_id IN (?)`,
+                [guildIds]
+            );
+            return rows;
+        },
+        /** Mark these guilds' open sessions as still running. */
+        async touch(guildIds) {
+            if (!guildIds?.length) return;
+            try {
+                await pool.query(`UPDATE ${table} SET last_seen_at = NOW() WHERE guild_id IN (?)`, [guildIds]);
+            } catch (err) {
+                if (err?.code !== 'ER_NO_SUCH_TABLE') logger.warn(`[${label}] Voice session heartbeat failed: ${err.message}`);
+            }
+        },
+    };
 }
 
-export async function loadSession(guildId, userId) {
-    const [rows] = await pool.execute(
-        'SELECT guild_id, user_id, channel_id, started_at, last_seen_at FROM level_voice_sessions WHERE guild_id = ? AND user_id = ?',
-        [guildId, userId]
-    );
-    return rows[0] || null;
-}
-
-export async function deleteSession(guildId, userId) {
-    await pool.execute('DELETE FROM level_voice_sessions WHERE guild_id = ? AND user_id = ?', [guildId, userId]);
-}
-
-/** Every stored session in these guilds. */
-export async function listSessions(guildIds) {
-    if (!guildIds?.length) return [];
-    const [rows] = await pool.query(
-        'SELECT guild_id, user_id, channel_id, started_at, last_seen_at FROM level_voice_sessions WHERE guild_id IN (?)',
-        [guildIds]
-    );
-    return rows;
-}
-
-/** Mark these guilds' open sessions as still running. */
-export async function touchSessions(guildIds) {
-    if (!guildIds?.length) return;
-    try {
-        await pool.query('UPDATE level_voice_sessions SET last_seen_at = NOW() WHERE guild_id IN (?)', [guildIds]);
-    } catch (err) {
-        logger.warn(`[LevelingManager] Voice session heartbeat failed: ${err.message}`);
-    }
-}
+export const {
+    save: saveSession, load: loadSession, remove: deleteSession, list: listSessions, touch: touchSessions,
+} = sessionTable('level_voice_sessions', 'LevelingManager');

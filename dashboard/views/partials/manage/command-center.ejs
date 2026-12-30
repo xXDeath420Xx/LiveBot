@@ -45,7 +45,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-terminal"></i>
-                <span>Command center</span>
+                <h1><%= locals.pageTitle || 'Command center' %></h1>
             </div>
             <div class="page-section-subtitle">Every slash command also works from chat. Set your prefixes, browse the commands, add shortcuts and write your own commands.</div>
         </div>
@@ -465,7 +465,7 @@
       </div>`).join('') || '<div class="cc-list-empty">No custom commands yet. Start from a template above, or write one below.</div>';
 
     $('ccCustomList').querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', async () => {
-      if (!confirm('Delete this command?')) return;
+      if (!await CFDialog.ask('Delete this command?', 'Delete it')) return;
       try {
         await req(api(`/custom-commands/${btn.dataset.del}`), { method: 'DELETE' });
         customs = customs.filter(c => String(c.id) !== btn.dataset.del);

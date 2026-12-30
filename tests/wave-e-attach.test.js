@@ -47,7 +47,7 @@ async function fakeBox({ settings = {}, live = true, category = 'Elden Ring', do
             settings: () => ({ gate: { on: false }, bans: [{ platform: 'twitch', login: 'banned_viewer', features: ['ai'] }] }),
             rules: { gate: async () => ({ blocked: false }) },
             store: { addLog: async (pid, row) => { modLog.push(row); return 1; } },
-            modFor: () => ({
+            modFor: (p, o) => (calls.modFor = [...(calls.modFor || []), o]) && ({
                 delete: async (platform, channelId, messageId) => { calls.deleted.push({ platform, messageId }); return { ok: true }; },
                 timeout: async (platform, channelId, user, seconds) => { calls.timeouts.push({ platform, login: user.login, seconds }); return { ok: true }; },
             }),
@@ -186,6 +186,7 @@ test('spoiler detection with a mocked classifier: delete, warn and timeout handl
     f.chat('ranni is actually a doll btw', { login: 'spoilerguy' });
     await settle();
     assert.deepEqual(f.calls.deleted.map((d) => d.platform), ['twitch']);
+    assert.deepEqual(f.calls.modFor, [{ protection: true }]);
     assert.match(f.calls.chat[0].text, /^@spoilerguy no spoilers here, please\.$/);
     assert.equal(f.modLog[0].kind, 'ai_guard');
     assert.equal(f.modLog[0].detail.kind, 'spoilers');
@@ -256,6 +257,12 @@ test('YouTube: off on this server (the Google promise); when allowed, strict lim
     z.chat('!ask hi?', { platform: 'youtube' });
     await settle();
     assert.equal(z.calls.models.length, 0, 'not while the YouTube quota is past normal');
+    const w = await fakeBox({ settings: on({ platforms: { twitch: true, kick: true, youtube: true } }), youtubeAllowed: true });
+    const asked = [];
+    w.box.youtube.quota.allow = (method, pid) => { asked.push([method, pid]); return { ok: false, reason: 'share' }; };
+    w.chat('!ask hi?', { platform: 'youtube' });
+    await settle();
+    assert.deepEqual([w.calls.models.length, asked[0]], [0, ['liveChatMessages.insert', 7]], 'no model is asked for an answer that cannot be sent');
 });
 
 test('privacy: with names stripped (the default) no viewer name or id reaches any model, and Gemini never gets them', async () => {

@@ -43,7 +43,7 @@ export const defaultDeps = {
     async logWarn(msg) { (await import('../../utils/logger.js')).default.warn(msg); },
     async editReply(message, replyId, payload) { await message.channel.messages.edit(replyId, payload); },
     async deleteReply(message, entry) {
-        const channel = message.channel ?? await message.client.channels.fetch(entry.channelId);
+        const channel = message.channel ?? await (await import('../../utils/guild-channel.js')).fetchChannelIn(message.client, message.guildId, entry.channelId);
         await channel.messages.delete(entry.replyId);
     },
 };

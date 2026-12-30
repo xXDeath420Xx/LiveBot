@@ -7,6 +7,7 @@
  *                                  shared site frame: services/site-frame.js)
  *   GET /countdown/:slug.png     → 1200×630 PNG (OG image size), canvas-rendered
  *   GET /countdown/:slug.json    → JSON for other integrations
+ *   GET /countdown               → the list of all of them (as data: /countdown.json)
  *
  * No auth, rate-limited at the edge. The ?d=YYYY-MM-DD query param that the
  * share-link helper appends is purely a cache-buster for Discord's embed cache;
@@ -25,6 +26,7 @@ import {
 import logger from '../../../utils/logger.js';
 import { sendFramed } from '../../services/site-frame.js';
 import { stylesheetTag } from '../../services/framed-assets.js';
+import { siteTitle } from '../../../core/names.js';
 
 const LOG = '[PublicCountdown]';
 const router = express.Router();
@@ -139,7 +141,7 @@ export function countdownPage(info, { host, slug }) {
     // proxy does re-fetch over time, with the short Cache-Control on the PNG route below).
     const evergreenTitle = info.isToday
         ? `Today is ${info.label}`
-        : `${info.label} countdown · CertiFried`;
+        : siteTitle(`${info.label} countdown`);
     const evergreenDesc = `Live countdown to ${info.label}: how many days are left.`;
     const pal = paletteFor(info.slug);
     const hc = /^#[0-9a-f]{6}$/i.test(pal.accent) ? pal.accent : '';
@@ -164,7 +166,7 @@ export function countdownPage(info, { host, slug }) {
     <p class="cd-links">
       <a href="/countdown/${s}.json">JSON</a>
       <a href="/countdown/${s}.png">Share image</a>
-      <a href="/countdown.json">All countdowns as JSON</a>
+      <a href="/countdown">All countdowns</a>
     </p>
   </div>
   <section class="cfs-section cd-others" id="others-section" aria-labelledby="cd-others-h" hidden>
@@ -199,7 +201,7 @@ export function countdownPage(info, { host, slug }) {
 </script>`;
 
     return {
-        title: `${title} · CertiFried`,
+        title,
         description: evergreenDesc,
         path: `/countdown/${s}`,
         ogTitle: evergreenTitle,
@@ -212,16 +214,48 @@ export function countdownPage(info, { host, slug }) {
 /** The 404 page for a slug that is not in the catalogue. */
 export function unknownHolidayPage(slug) {
     return {
-        title: 'Unknown holiday · CertiFried',
+        title: 'Unknown holiday',
         description: 'That holiday is not in the CertiFried countdown catalogue.',
         noindex: true,
         headHtml: stylesheetTag('/css/cf-public-pages.css'),
         bodyHtml: `
 <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
   <div class="cfs-empty cfs-panel">
-    <h2>Unknown holiday</h2>
-    <p><code class="pp-code">${escapeHtml(slug)}</code> is not in our countdown catalogue. <a href="/countdown.json">See the list of holidays</a>.</p>
+    <h1>Unknown holiday</h1>
+    <p><code class="pp-code">${escapeHtml(slug)}</code> is not in our countdown catalogue. <a href="/countdown">See the list of holidays</a>.</p>
   </div>
+</main>`,
+        scriptsHtml: '',
+    };
+}
+
+/** Every holiday with its next date, the nearest first. */
+async function allCountdowns() {
+    const list = [];
+    for (const h of listCatalog()) { const info = await computeCountdown(h.slug); if (info) list.push(info); }
+    return list.sort((a, b) => a.daysRemaining - b.daysRemaining);
+}
+
+/** The list's site-frame locals. Pure. */
+export function countdownListPage(list) {
+    const days = (i) => (i.isToday ? 'Today' : `${i.daysRemaining} day${i.daysRemaining === 1 ? '' : 's'}`);
+    return {
+        title: 'Holiday countdowns',
+        description: 'How many days until Christmas, Halloween, Easter and other holidays. Each has a page to share.',
+        path: '/countdown',
+        headHtml: stylesheetTag('/css/cf-public-pages.css'),
+        bodyHtml: `
+<main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow cd-page">
+  <div class="cfs-pagehead">
+    <h1>Holiday countdowns</h1>
+    <p class="cfs-lede">The next date of every holiday the bot knows. Post the address of one in Discord and it shows how many days are left.</p>
+  </div>
+  <section class="cd-others" aria-label="Holidays, the nearest first">
+    <ul>${list.map((i) => `
+      <li><a href="/countdown/${encodeURIComponent(i.slug)}"><span class="d">${escapeHtml(days(i))}</span><span>${escapeHtml(i.label)}<br><small>${escapeHtml(formatHolidayDate(i.nextDate))}</small></span></a></li>`).join('')}
+    </ul>
+  </section>
+  <p class="pp-meta">The same as data: <a href="/countdown.json">countdown.json</a></p>
 </main>`,
         scriptsHtml: '',
     };
@@ -230,17 +264,12 @@ export function unknownHolidayPage(slug) {
 // Index/JSON — list of every holiday with its days-remaining.
 router.get('/countdown.json', async (_req, res) => {
     try {
-        const list = [];
-        for (const h of listCatalog()) {
-            const info = await computeCountdown(h.slug);
-            if (info) list.push({
-                slug: info.slug, label: info.label, emoji: info.emoji,
-                daysRemaining: info.daysRemaining, isToday: info.isToday,
-                nextDate: info.nextDate.toISOString().slice(0, 10),
-                year: info.year,
-            });
-        }
-        list.sort((a, b) => a.daysRemaining - b.daysRemaining);
+        const list = (await allCountdowns()).map((info) => ({
+            slug: info.slug, label: info.label, emoji: info.emoji,
+            daysRemaining: info.daysRemaining, isToday: info.isToday,
+            nextDate: info.nextDate.toISOString().slice(0, 10),
+            year: info.year,
+        }));
         res.set('Cache-Control', 'public, max-age=3600');
         res.json({ ok: true, countdowns: list });
     } catch (e) {
@@ -249,7 +278,16 @@ router.get('/countdown.json', async (_req, res) => {
     }
 });
 
-router.get('/countdown', (_req, res) => res.redirect(302, '/countdown.json'));
+router.get('/countdown', async (req, res) => {
+    try {
+        // private: the site header can carry the signed-in user's name and avatar.
+        res.set('Cache-Control', 'private, max-age=600');
+        await sendFramed(req, res, countdownListPage(await allCountdowns()));
+    } catch (e) {
+        logger.error(`${LOG} list page failed`, { err: e.message });
+        res.status(500).send('internal error');
+    }
+});
 
 // Per-slug PNG (checked BEFORE the HTML route since Express matches order).
 // The image is the one surface that stays live on already-posted Discord messages

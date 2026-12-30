@@ -1,6 +1,7 @@
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
+import { isPersonalUse } from './personal-install.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -160,12 +161,13 @@ export function applyThemeFooter(guildId, options) {
 
 /**
  * Put applyThemeFooter in front of a command's replies (a slash interaction, or the text-command adapter):
- * reply, editReply and followUp. Does nothing in a guild without footer text. Called once per command, before
- * it runs (events/interactionCreate.js, core/universal-commands.js).
+ * reply, editReply and followUp. Does nothing in a guild without footer text, and on somebody's own tools, which have
+ * nothing of the server in them (core/personal-install.js). Called once per command, before it runs
+ * (events/interactionCreate.js, core/universal-commands.js).
  */
 export function themeReplies(interaction) {
     const guildId = interaction?.guildId;
-    if (!guildId || interaction._themeReplies || !themeBranding(guildId).footerText) return false;
+    if (!guildId || interaction._themeReplies || isPersonalUse(interaction) || !themeBranding(guildId).footerText) return false;
     interaction._themeReplies = true;
     for (const method of ['reply', 'editReply', 'followUp']) {
         const original = interaction[method]?.bind(interaction);

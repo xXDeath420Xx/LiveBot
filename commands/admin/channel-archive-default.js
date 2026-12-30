@@ -4,17 +4,21 @@
  * unless the creator explicitly picks another.
  *
  * Discord enum (minutes): 60 · 1440 (1 day) · 4320 (3 days) · 10080 (1 week).
- * Guilds past boost tier 2 unlock the longer durations. Lower tiers get
- * silently capped by Discord — our validator doesn't preempt that.
+ *
+ * It is a setting of the channel, so Discord asks for Manage Channels (not Manage Threads), and so does this command: in the channel
+ * that is changed, where a rule of its own may give or take the permission.
  */
 import {
     SlashCommandBuilder,
     PermissionFlagsBits,
+    PermissionsBitField,
     MessageFlags,
     ChannelType,
     ThreadAutoArchiveDuration,
 } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { guildChannel } from '../../utils/guild-channel.js';
+import { actorIn, refuseAction } from '../../core/staff-rights.js';
 
 const DURATIONS = [
     { name: '1 hour',  value: ThreadAutoArchiveDuration.OneHour  },
@@ -25,6 +29,7 @@ const DURATIONS = [
 
 export default {
     category: 'admin',
+    ownPermission: true,
     data: new SlashCommandBuilder()
         .setName('channel-archive-default')
         .setDescription('Set the default thread auto-archive duration on a text or forum channel.')
@@ -46,22 +51,29 @@ export default {
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-        const channel = interaction.options.getChannel('channel', true);
+        const channel = await guildChannel(interaction.guild, interaction.options.getChannel('channel', true).id);
         const duration = interaction.options.getInteger('duration', true);
+        if (!channel) return interaction.editReply({ content: 'I cannot see that channel. Give me the View Channel and Manage Channels permissions there.' });
+
+        const there = channel.permissionsFor(interaction.member);
+        const permissions = there?.has(PermissionFlagsBits.ViewChannel) ? there : new PermissionsBitField();
+        if (refuseAction(await actorIn(interaction.guild, interaction.user.id, { member: interaction.member, permissions }), 'channel')) {
+            return interaction.editReply({ content: `You need the Manage Channels permission in ${channel} to change this.` });
+        }
 
         try {
             await channel.edit({ defaultAutoArchiveDuration: duration }, `Set by ${interaction.user.tag}`);
             const label = DURATIONS.find(d => d.value === duration)?.name ?? `${duration} min`;
             logger.info('[channel-archive-default] updated', {
                 guildId: interaction.guild.id, channelId: channel.id,
-                duration, by: interaction.user.id,
+                minutes: duration, by: interaction.user.id,
             });
             return interaction.editReply({
                 content: `${channel} — new threads will auto-archive after **${label}** of inactivity.`,
             });
         } catch (err) {
-            if (err?.code === 50013) return interaction.editReply({ content: 'Discord refused — bot missing Manage Channels on that channel.' });
-            if (err?.code === 50035) return interaction.editReply({ content: 'Server boost tier too low for that duration (3-day needs Tier 1+, 7-day Tier 2+).' });
+            if (err?.code === 50013) return interaction.editReply({ content: `I need the Manage Channels permission in ${channel} to change this.` });
+            if (err?.code === 50035) return interaction.editReply({ content: `Discord did not accept that length for ${channel}. Try another one.` });
             logger.error('[channel-archive-default] failed', { err: err.message });
             return interaction.editReply({ content: `Failed: ${err.message}` });
         }

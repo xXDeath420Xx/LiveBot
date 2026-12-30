@@ -17,6 +17,8 @@
  * known at departure only if discord.js has them cached; for an uncached member the latest
  * snapshot (snapshotMember, fed by guildMemberUpdate) is used instead, when one exists.
  *
+ * After a kick or a ban, roles with staff rights stay back too (core/back-after-removal.js); the log event says so.
+ *
  * Because a quarantined or muted member leaves holding only the quarantine/muted role, rejoining
  * does not shed it — sticky roles close that evasion route rather than opening one.
  */
@@ -25,6 +27,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { sendLogEmbed } from './log-manager.js';
 import { themeColor } from './guild-theme.js';
+import { staffRolesHeldBack } from './back-after-removal.js';
 import {
     retentionDays, parseRoleIdList, rolesToSave, partitionRestorable, describeSkipped, DEFAULT_RETENTION_DAYS,
 } from './sticky-roles-logic.js';
@@ -110,12 +113,16 @@ export async function restoreOnJoin(member) {
 
         const saved = parseRoleIdList(row.role_ids);
         const roles = new Map(guild.roles.cache.map(r => [r.id, { id: r.id, managed: r.managed, editable: r.editable }]));
-        const { restore, skipped } = partitionRestorable(saved, {
+        const { restore: possible, skipped } = partitionRestorable(saved, {
             guildId: guild.id,
             roles,
             memberRoleIds: new Set(member.roles.cache.keys()),
             excludeIds: settings.exclude,
         });
+        // The removal is written to the audit log in the same moment as the leaving is noticed: a minute covers both orders.
+        const { held, why } = await staffRolesHeldBack(guild, member.id, possible.map((id) => guild.roles.cache.get(id)), new Date(row.left_at).getTime() - 60_000);
+        const restore = possible.filter((id) => !held.includes(id));
+        Object.assign(skipped, { staff: held, staffWhy: why });
 
         if (restore.length) {
             try {

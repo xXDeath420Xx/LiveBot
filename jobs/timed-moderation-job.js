@@ -17,12 +17,13 @@
  *                keep it on (it can only be set 24 h ahead; renewed once under 12 h is left) or
  *                lift one we set that nothing wants any more (core/raid-lockdown.js).
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { processDueBans, processDueRoles } from '../core/timed-moderation-manager.js';
 import { purgeExpired as purgeStickyRoles } from '../core/sticky-roles-manager.js';
 import { sweepModmailChannels } from '../core/modmail-manager.js';
 import { pruneStaleLockdowns } from '../core/lockdown-manager.js';
+import { renewShutOuts } from '../core/quarantine.js';
 import { sweepExpiredLockdowns, renewIncidentActions } from '../core/raid-lockdown.js';
 
 let minuteTask = null;
@@ -69,6 +70,8 @@ export async function runModerationHousekeeping() {
             logger.error('[TimedModerationJob] Modmail channel sweep failed', { error: err.message, stack: err.stack }));
         await pruneStaleLockdowns().catch(err =>
             logger.error('[TimedModerationJob] Lockdown prune failed', { error: err.message }));
+        await renewShutOuts().catch(err =>
+            logger.error('[TimedModerationJob] Quarantine renewal failed', { error: err.message }));
         await renewIncidentActions().catch(err =>
             logger.error('[TimedModerationJob] Incident-action renewal failed', { error: err.message }));
     } finally {
@@ -80,13 +83,11 @@ export function startTimedModerationJob() {
     if (minuteTask) return;
     notBefore = Date.now() + 55_000;
 
-    minuteTask = cron.schedule('* * * * *', () => {
-        runTimedModerationSweep().catch(err => logger.error('[TimedModerationJob] sweep error', { error: err.message }));
-    }, { timezone: 'UTC' });
+    minuteTask = cron.schedule('* * * * *', () => runTimedModerationSweep()
+        .catch(err => logger.error('[TimedModerationJob] sweep error', { error: err.message })), { name: 'timed-moderation', timezone: 'UTC' });
 
-    hourlyTask = cron.schedule('17 * * * *', () => {
-        runModerationHousekeeping().catch(err => logger.error('[TimedModerationJob] housekeeping error', { error: err.message }));
-    }, { timezone: 'UTC' });
+    hourlyTask = cron.schedule('17 * * * *', () => runModerationHousekeeping()
+        .catch(err => logger.error('[TimedModerationJob] housekeeping error', { error: err.message })), { name: 'moderation-housekeeping', timezone: 'UTC' });
 
     // Catch up on anything that came due while the bot was down, once custom bots are logged in.
     bootTimer = setTimeout(() => {

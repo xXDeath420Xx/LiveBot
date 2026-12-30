@@ -47,7 +47,7 @@ export function redactText(value, max = MAX_MESSAGE) {
     return s;
 }
 
-/** /manage/1000000000008308203/feeds?x=1 -> /manage/:id/feeds (ids are not needed to group errors). */
+/** /manage/1260412009644556390/feeds?x=1 -> /manage/:id/feeds (ids are not needed to group errors). */
 export function scrubPath(p) {
     if (!p) return p;
     return String(p).split(/[?#]/)[0].replace(/\/\d{15,22}(?=\/|$)/g, '/:id').replace(/\/[A-Fa-f\d]{24,}(?=\/|$)/g, '/:hex').slice(0, 200);

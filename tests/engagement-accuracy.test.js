@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
-import { qotdSwitchOn } from '../core/qotd-poster.js';
+import { qotdSwitchOn } from '../core/qotd-channels.js';
 
 /*
  * Levels & engagement pages, accuracy pass 2026-11-19:
  *  - the Question of the Day page's Enabled switch was read by nothing; the scheduler now skips a
- *    server that turned it off (core/qotd-poster.js qotdSwitchOn / qotdEnabledFor, jobs/qotd-scheduler.js);
+ *    server that turned it off (core/qotd-channels.js qotdSwitchOn / qotdEnabledFor, jobs/qotd-scheduler.js);
  *  - a birthday card's subtitle colour picker was given '#ffffff99', which a colour input reads as
  *    black, so saving the card's options made an unset subtitle black. The picker now shows a valid
  *    colour and the save keeps the stored value when the picker was not changed.

@@ -4,14 +4,15 @@
  *
  *   Pages   GET /stream/bot                     overview: channels, devices online, today, latest events, live feed
  *           GET /stream/bot/events              event log (text, type, platform, before-cursor paging)
- *           GET /stream/bot/automations         list with on/off and last run
+ *           GET /stream/bot/automations         list with search, filters, on/off and last run (Test, Copy and Run now are in
+ *                                               stream-bot-automation-tools.js)
  *           GET /stream/bot/automations/new     editor (new)
  *           GET /stream/bot/automations/:id     editor (existing)
  *           GET /stream/bot/runs                run history (status and automation filters)
  *           GET /stream/bot/runs/:id            one run: checks, steps, dispatches
  *           GET /stream/bot/connections         channels, Twitch grant, coverage, tip sources, heart rate (Pulsoid), settings
  *           POST / DELETE /stream/bot/api/heart/pulsoid   save or remove the optional Pulsoid token (Studio 0.2.14)
- *           GET /stream/bot/devices             paired devices, pairing code, overlay token
+ *           GET /stream/bot/devices             paired devices, pairing code
  *           GET /stream/bot/sounds              the sound library CertiFried Studio syncs (Phase 2)
  *   API     /stream/bot/api/...                 see each route below; 401 JSON without a session
  *           POST /stream/bot/api/pair           the only session-less route (CSRF-exempt in server.js):
@@ -28,13 +29,18 @@ import rateLimit from 'express-rate-limit';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
-import { EVENT_TYPES, ROLES, PLATFORMS, TIP_SOURCES, eventType, isEventType, sampleEvent, publicEvent, describeEvent } from '../../core/stream-bot/events.js';
+import { EVENT_TYPES, PLATFORMS, TIP_SOURCES, eventType, isEventType, publicEvent, describeEvent } from '../../core/stream-bot/events.js';
 import { CONDITION_TYPES, validateTrigger, validateConditions } from '../../core/stream-bot/conditions.js';
 import { withOwnVoiceOption } from '../../core/voice-clone/policy.js';
-import { ACTION_TYPES, actionType, validateActions, childLists } from '../../core/stream-bot/actions.js';
+import { ACTION_TYPES, LIMITS, actionType, validateActions, childLists } from '../../core/stream-bot/actions.js';
+import { forEditor, fromEditor, notForEditor } from '../../core/stream-bot/activity/editor-view.js';
 import { reapproveNeeded } from '../../core/stream-bot/scopes.js';
 import { templateWarnings } from '../../core/stream-bot/render.js';
 import { linkableChannels, connectionHealth } from '../../core/stream-bot/live.js';
+import { readyList, readyFacts } from '../../core/stream-bot/ready.js';
+import { startParts } from '../../core/stream-bot/start-parts.js';
+import { ownChannelMenu } from '../../core/site-places.js';
+import { youtubeAmong } from '../../core/stream-bot/youtube/policy.js';
 import { unlinkChatChannel, forgetUnlinkedChatChannel } from '../../core/stream-bot/unlinked-chat-channels.js';
 import { normaliseAllowList } from '../../core/stream-bot/webhook-out.js';
 import { newPairingCode, newDeviceToken, hashSecret, tokenHint, normaliseCode, isTokenShape, CODE_TTL_MS } from '../../core/stream-bot/pairing.js';
@@ -42,13 +48,14 @@ import { SOUND_LIMITS } from '../../core/stream-bot/sounds.js';
 import { closeDockStreams } from '../../core/stream-bot/dock.js';
 import { teachFromDashboard, VoiceLearnError } from '../../core/stream-bot/voice-learn.js';
 import { pageVoiceLog } from '../../core/stream-bot/voice-log-page.js';
+import { alsoAnswers } from '../../core/stream-bot/chat-words.js';
 
 /** Phase 2c: connected Studios refresh their automation list and voice phrases. */
 const automationsChanged = (sb, profileId) => { try { sb.hub.notify(profileId, 'studio', { type: 'automations_changed' }); } catch { /* not attached */ } };
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {
-    PLATFORM_LABEL, TIP_LABEL, managedGuilds, postableGuilds, postableChannels, eventView, catalog, guildIdsIn, automationSummary, runView, dispatchView, deviceView,
+    PLATFORM_LABEL, TIP_LABEL, managedGuilds, managesNow, postableGuilds, guildsById, postableChannels, eventView, catalog, guildIdsIn, automationSummary, runView, dispatchView, deviceView,
     tipSourceView, throneHookStatus, connectionNotice, scopeRows, studioView, soundView, youtubePanel,
 } from '../services/stream-bot-view.js';
 import { youtubeGate } from '../../core/stream-bot/youtube/gate.js';
@@ -69,9 +76,7 @@ export const WS_URL = (() => {
     try { return `wss://${new URL(DASHBOARD_URL).host}/stream/bot/ws`; } catch { return 'wss://certifriedmultitool.com/stream/bot/ws'; }
 })();
 
-export const MAX_AUTOMATIONS = 200;
 const RUN_STATUSES = Object.freeze(['ok', 'partial', 'failed', 'skipped', 'running']);
-const TEST_WAIT_MS = 10_000;
 const SNOWFLAKE = /^\d{17,20}$/;
 const onlineOf = (sb, profileId) => ({ studio: sb.hub.hasDevice(profileId, 'studio'), overlay: sb.hub.hasDevice(profileId, 'overlay') });
 
@@ -115,13 +120,19 @@ async function load(req) {
     return { sb, profile };
 }
 
+/**
+ * The servers a Discord step may post in: those the streamer manages. An editor's sign-in lists the editor's own servers, so an
+ * editor gets the ones the streamer's automations post in already.
+ */
+export const serversFor = (req, automations) => (req.cfEditor ? guildsById(automations.flatMap((a) => [...guildIdsIn(a.actions)])) : postableGuilds(req.user));
+
 const idOf = (v) => (/^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null);
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
 
 // ── reads for the pages ─────────────────────────────────────────────────────────────────────
 
 /** Linked channels with the newest live / offline event from the log (test events left out). */
-async function liveState(store, profileId, channels) {
+export async function liveState(store, profileId, channels) {
     const [on, off] = await Promise.all([
         store.listEvents(profileId, { type: 'stream.online', limit: 50, includeTest: false }),
         store.listEvents(profileId, { type: 'stream.offline', limit: 50, includeTest: false }),
@@ -142,7 +153,7 @@ async function liveState(store, profileId, channels) {
 }
 
 /** Run a slow read with a time limit; null on timeout or error. */
-async function within(ms, promise) {
+export async function within(ms, promise) {
     let t;
     try {
         return await Promise.race([promise, new Promise((r) => { t = setTimeout(() => r(null), ms); t.unref?.(); })]);
@@ -207,6 +218,7 @@ router.get('/stream/bot', needPage, pageRoute(async (req, res) => {
     ]);
     const health = (await within(4000, connectionHealth(pool, store, profile))) || [];
     const okById = new Map(health.map((h) => [h.channel.id, h.ok]));
+    const talkById = new Map(health.map((h) => [h.channel.id, h.kickBot?.canTalk]));
     const withLive = await liveState(store, profile.id, channels);
     // Nudge towards the Import page: a Twitch channel and no import yet. A database read only, no outside request.
     let showImportNudge = false;
@@ -218,13 +230,20 @@ router.get('/stream/bot', needPage, pageRoute(async (req, res) => {
             showImportNudge = !(await createImportStore({ db: pool, prefix: store.prefix }).listImports(profile.id, 1)).length;
         } catch { showImportNudge = false; }
     }
+    // "Ready to go live?" (core/stream-bot/ready.js). This page runs in the bot process, which knows which overlays are open.
+    const overlays = await within(3000, (async () => {
+        const open = sb.overlays.service.status(profile.id);
+        return (await sb.overlays.ostore.list(profile.id)).map((o) => ({ online: open[o.id]?.online || 0, lastSeenAt: o.lastSeenAt }));
+    })());
+    const ready = readyList(await readyFacts({ db: pool, userId: req.user.id, overlays,
+        channels: channels.map((c) => ({ platform: c.platform, platformUserId: c.platform_user_id, name: c.display_name || c.login, ok: okById.has(c.id) ? okById.get(c.id) : null, canTalk: talkById.get(c.id) })) }));
     res.render('stream-bot/overview', {
-        showImportNudge,
+        showImportNudge, ready, parts: startParts(ownChannelMenu(res.locals)),
         user: req.user, active: 'overview', pageTitle: 'Overview', profile,
         channels: withLive.map((c) => ({ id: c.id, platform: c.platform, platformLabel: PLATFORM_LABEL[c.platform] || c.platform, login: c.login, displayName: c.display_name || c.login,
             live: c.live, liveSince: c.liveSince, ok: okById.has(c.id) ? okById.get(c.id) : null })),
         devicesOnline: sb.hub.connected(profile.id).map((d) => ({ ...d, connectedAt: d.connectedAt.toISOString() })),
-        counts: counts.map((c) => ({ type: c.type, label: eventType(c.type)?.label || c.type, n: Number(c.n), total: c.total == null ? null : Number(c.total) })),
+        counts: counts.map((c) => ({ type: c.type, label: `${eventType(c.type)?.label || c.type}${Number(c.youtube) && youtubeAmong(channels) === 'beside' ? ', YouTube' : ''}`, n: Number(c.n), total: c.total == null ? null : Number(c.total) })),
         events: events.map(eventView),
         automationCount: automations.length, enabledCount: automations.filter((a) => a.enabled).length,
         grant: grant ? { login: grant.twitch_login, status: grant.status } : null,
@@ -264,16 +283,20 @@ router.get('/stream/bot/automations', needPage, pageRoute(async (req, res) => {
     const online = onlineOf(sb, profile.id);
     res.render('stream-bot/automations', {
         user: req.user, active: 'automations', pageTitle: 'Automations', profile,
-        automations: list.map((a) => automationSummary(a, online)), max: MAX_AUTOMATIONS,
+        automations: list.map((a) => automationSummary(a, online)), max: LIMITS.automations,
         hasVoice: list.some((a) => a.trigger_type === 'voice.phrase'),
     });
 }));
 
-async function renderEditor(req, res, automation) {
+/** An automation as this person may see it: an editor does not get the addresses that work like keys (editor-view.js). */
+const shownTo = (req, automation) => (automation && req.cfEditor ? forEditor(automation) : automation);
+
+async function renderEditor(req, res, saved) {
+    const automation = shownTo(req, saved);
     const { sb, profile } = await load(req);
     const list = await sb.store.listAutomations(profile.id);
     const channels = await sb.store.listChannels(profile.id);
-    const guilds = postableGuilds(req.user);
+    const guilds = serversFor(req, list);
     const allowed = new Set(guilds.map((g) => g.id));
     const guildChannels = {};
     for (const gid of guildIdsIn(automation?.actions)) if (allowed.has(gid)) guildChannels[gid] = postableChannels(gid);
@@ -286,7 +309,7 @@ async function renderEditor(req, res, automation) {
             automations: list.map((a) => ({ id: a.id, name: a.name })),
             guilds: guilds.map(({ id, name }) => ({ id, name })), guildChannels,
             linkedPlatforms: [...new Set(channels.map((c) => c.platform))],
-            atLimit: !automation && list.length >= MAX_AUTOMATIONS, max: MAX_AUTOMATIONS,
+            atLimit: !automation && list.length >= LIMITS.automations, max: LIMITS.automations, hookHidden: !!req.cfEditor,
             studio: await studioSuggestions(sb, profile),
         },
     });
@@ -365,7 +388,7 @@ router.get('/stream/bot/runs/:id', needPage, pageRoute(async (req, res) => {
 
 async function refreshThroneSources(store, sources) {
     for (const t of sources) {
-        if (t.source !== 'throne' || !['new', 'setup', 'listening'].includes(t.status)) continue;
+        if (t.source !== 'throne' || String(t.ref).includes('/') || !['new', 'setup', 'listening'].includes(t.status)) continue;   // with an address of its own there is nothing to look up
         try {
             const next = await throneHookStatus(pool, t.ref);
             if (next.status !== t.status || (next.error || null) !== (t.last_error || null)) {
@@ -401,7 +424,7 @@ router.get('/stream/bot/connections', needPage, pageRoute(async (req, res) => {
                 health: h ? {
                     ok: h.ok, grants: h.grants || null, eventsub: h.eventsub ? { total: h.eventsub.total, enabled: h.eventsub.enabled, failing: h.eventsub.failing } : null,
                     coverage: h.coverage || null, webhook: h.webhook ? { known: h.webhook.known, chat: h.webhook.chat, missing: h.webhook.missing, error: h.webhook.error ? 'Kick did not answer' : null } : null,
-                    lastChatAt: h.lastChatAt ? new Date(h.lastChatAt).toISOString() : null, chatSend: h.chatSend ?? null, kickBot: h.kickBot ?? null, youtube: h.youtube ?? null,
+                    lastChatAt: h.lastChatAt ? new Date(h.lastChatAt).toISOString() : null, kickBot: h.kickBot ?? null, youtube: h.youtube ?? null,
                 } : null,
             };
         }),
@@ -414,6 +437,7 @@ router.get('/stream/bot/connections', needPage, pageRoute(async (req, res) => {
         tipOptions: options,
         // Heart rate (Studio 0.2.14): the Pulsoid fallback's state (never the token) and where the readings come from now.
         heart: { pulsoid: await store.heartPulsoidView(profile.id).catch(() => ({ configured: false })), source: sb.heart?.service.currentSource(profile.id) || null },
+        bluesky: await sb.bluesky?.view(profile.id).catch(() => null) || null,   // null: not loaded on this server
         botSettings: { storeChat: profile.storeChat, webhookAllowHosts: profile.webhookAllowHosts || [] },
         // YouTube Live (H-741): off and why, or live state and quota; canLink false while Google reviews the app (youtube/gate.js)
         youtube: youtubePanel(sb.youtube, profile.id, { canLink: await youtubeGate().then((g) => g.allows(req.user.id)).catch(() => false) }),
@@ -430,7 +454,7 @@ router.get('/stream/bot/devices', needPage, pageRoute(async (req, res) => {
     const hardware = sb.devices ? await sb.devices.service.pageData(profile.id).catch((err) => { logger.warn(`${LOG} hardware data failed`, { error: err?.message }); return null; }) : null;
     res.render('stream-bot/devices', {
         user: req.user, active: 'devices', pageTitle: 'Devices', profile,
-        devices: devices.map((d) => ({ ...deviceView(d, onlineIds), studio: studioView(live.get(d.id)) })), wsUrl: WS_URL, hardware,
+        devices: devices.map((d) => ({ ...deviceView(d, onlineIds), studio: studioView(live.get(d.id)) })), hardware,
     });
 }));
 
@@ -492,21 +516,22 @@ router.get('/stream/bot/api/catalog', needApi, apiRoute(async (req, res) => {
 // ── automations ──
 
 /** Validate a dashboard save. Returns { errors[], warnings[], value }. */
-async function checkAutomation(req, sb, profile, body, selfId = null) {
+async function checkAutomation(req, sb, profile, body, selfId = null, existing = null) {
     const errors = [];
-    const b = body && typeof body === 'object' ? body : {};
+    const b = req.cfEditor ? fromEditor(body, existing) : body && typeof body === 'object' ? body : {};
     const name = str(b.name, 200);
     if (!name || name.length > 100) errors.push('Give the automation a name of 1 to 100 characters.');
-    const trigger = validateTrigger(String(b.trigger_type || ''), b.trigger_config && typeof b.trigger_config === 'object' ? b.trigger_config : {});
+    const triggerType = typeof b.trigger_type === 'string' ? b.trigger_type : '';
+    const trigger = validateTrigger(triggerType, b.trigger_config && typeof b.trigger_config === 'object' ? b.trigger_config : {});
     errors.push(...trigger.errors);
     const conditions = validateConditions(Array.isArray(b.conditions) ? b.conditions : []);
     errors.push(...conditions.errors);
     const list = await sb.store.listAutomations(profile.id);
     const actions = validateActions(b.actions, {
         automationIds: new Set(list.map((a) => a.id)), selfId,
-        guildIds: new Set(managedGuilds(req.user).map((g) => g.id)), allowHosts: profile.webhookAllowHosts || [],
+        guildIds: new Set((req.cfEditor ? serversFor(req, list) : managedGuilds(req.user)).map((g) => g.id)), allowHosts: profile.webhookAllowHosts || [],
     });
-    errors.push(...actions.errors);
+    errors.push(...actions.errors, ...(req.cfEditor ? notForEditor(actions.value, list) : []));
     const warnings = [];
     (function walk(steps) {
         for (const s of steps || []) {
@@ -519,31 +544,41 @@ async function checkAutomation(req, sb, profile, body, selfId = null) {
     })(actions.value);
     return {
         errors: [...new Set(errors)], warnings: [...new Set(warnings)], count: list.length,
-        value: { name, enabled: b.enabled !== false, trigger_type: String(b.trigger_type || ''), trigger_config: trigger.value || {}, conditions: conditions.value, actions: actions.value },
+        value: { name, enabled: b.enabled !== false, trigger_type: triggerType, trigger_config: trigger.value || {}, conditions: conditions.value, actions: actions.value },
     };
 }
 
+/** What else answers this automation's word in chat, once it is on (core/stream-bot/chat-words.js). */
+const sameWord = (sb, profile, a) => (a?.enabled ? alsoAnswers({ db: pool, store: sb.store, profile }, { automation: a }) : []);
+
 router.get('/stream/bot/api/automations', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
-    res.json({ ok: true, automations: await sb.store.listAutomations(profile.id) });
+    res.json({ ok: true, automations: (await sb.store.listAutomations(profile.id)).map((a) => shownTo(req, a)) });
 }));
 
 router.post('/stream/bot/api/automations', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
     const r = await checkAutomation(req, sb, profile, req.body);
-    if (r.count >= MAX_AUTOMATIONS) r.errors.push(`You have ${MAX_AUTOMATIONS} automations, the most a profile can have. Delete one first.`);
+    if (r.count >= LIMITS.automations) r.errors.push(`You have ${LIMITS.automations} automations, the most a profile can have. Delete one first.`);
     if (r.errors.length) return res.status(400).json({ ok: false, errors: r.errors, warnings: r.warnings });
     const id = await sb.store.createAutomation(profile.id, r.value);
     automationsChanged(sb, profile.id);
     logger.info(`${LOG} automation created`, { profileId: profile.id, id, trigger: r.value.trigger_type });
-    res.json({ ok: true, id, warnings: r.warnings });
+    res.json({ ok: true, id, warnings: [...r.warnings, ...(await sameWord(sb, profile, { ...r.value, id }))] });
+}));
+
+// The rewards on the linked channels, for the channel points triggers. `problem`: why a platform's could not be read.
+router.get('/stream/bot/api/automations/rewards', needApi, apiRoute(async (req, res) => {
+    const { sb, profile } = await load(req);
+    const lists = Object.entries((await sb.effects?.rewards.list(profile)) || {}).filter(([, l]) => l);
+    res.json({ ok: true, rewards: lists.flatMap(([platform, l]) => (l.rewards || []).map((r) => ({ platform, id: String(r.id), title: r.title }))), problem: lists.map(([, l]) => l.message).find(Boolean) || null });
 }));
 
 router.get('/stream/bot/api/automations/:id', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
     const a = idOf(req.params.id) ? await sb.store.getAutomation(profile.id, idOf(req.params.id)) : null;
     if (!a) return res.status(404).json({ ok: false, error: 'That automation does not exist.' });
-    res.json({ ok: true, automation: a });
+    res.json({ ok: true, automation: shownTo(req, a) });
 }));
 
 router.put('/stream/bot/api/automations/:id', needApi, apiRoute(async (req, res) => {
@@ -551,7 +586,7 @@ router.put('/stream/bot/api/automations/:id', needApi, apiRoute(async (req, res)
     const { sb, profile } = await load(req);
     const existing = id ? await sb.store.getAutomation(profile.id, id) : null;
     if (!existing) return res.status(404).json({ ok: false, error: 'That automation does not exist.' });
-    const r = await checkAutomation(req, sb, profile, req.body, id);
+    const r = await checkAutomation(req, sb, profile, req.body, id, existing);
     if (r.errors.length) return res.status(400).json({ ok: false, errors: r.errors, warnings: r.warnings });
     // Studio 0.2.13: what Studio learned (aliases, "not a command" examples, when it was taught) is changed through
     // /stream/bot/api/voice/learn and /unlearn, so an editor save that does not send them keeps them.
@@ -561,7 +596,7 @@ router.put('/stream/bot/api/automations/:id', needApi, apiRoute(async (req, res)
     }
     await sb.store.updateAutomation(profile.id, id, r.value);
     automationsChanged(sb, profile.id);
-    res.json({ ok: true, id, warnings: r.warnings });
+    res.json({ ok: true, id, warnings: [...r.warnings, ...(await sameWord(sb, profile, { ...r.value, id }))] });
 }));
 
 router.delete('/stream/bot/api/automations/:id', needApi, apiRoute(async (req, res) => {
@@ -620,56 +655,7 @@ router.post('/stream/bot/api/automations/:id/toggle', needApi, apiRoute(async (r
     const ok = id ? await sb.store.setAutomationEnabled(profile.id, id, !!req.body?.enabled) : false;
     if (!ok) return res.status(404).json({ ok: false, error: 'That automation does not exist.' });
     automationsChanged(sb, profile.id);
-    res.json({ ok: true, enabled: !!req.body?.enabled });
-}));
-
-/** Test overrides from the editor: only these fields, cleaned. */
-function testOverrides(o) {
-    const out = {};
-    if (!o || typeof o !== 'object') return out;
-    if (o.amount !== undefined && o.amount !== '' && Number.isFinite(Number(o.amount))) out.amount = Number(o.amount);
-    if (typeof o.message === 'string') out.message = o.message.slice(0, 500);
-    if (typeof o.userName === 'string' && o.userName.trim()) out.userName = o.userName.trim().slice(0, 50);
-    if (Array.isArray(o.roles)) out.roles = o.roles.filter((r) => ROLES.includes(r));
-    return out;
-}
-
-router.post('/stream/bot/api/automations/:id/test', needApi, apiRoute(async (req, res) => {
-    const id = idOf(req.params.id);
-    const { sb, profile } = await load(req);
-    const a = id ? await sb.store.getAutomation(profile.id, id) : null;
-    if (!a) return res.status(404).json({ ok: false, error: 'That automation does not exist. Save it first.' });
-    const def = eventType(a.trigger_type);
-    if (!def) return res.status(400).json({ ok: false, error: 'This automation has no valid trigger.' });
-    const channels = await sb.store.listChannels(profile.id);
-    const filter = Array.isArray(a.trigger_config?.platforms) && a.trigger_config.platforms.length ? a.trigger_config.platforms : def.platforms;
-    let platform = null;
-    let channelId = null;
-    for (const p of filter) {
-        const c = channels.find((ch) => ch.platform === p);
-        if (c) { platform = p; channelId = String(c.platform_user_id); break; }
-    }
-    if (!platform) platform = filter[0] || def.platforms[0];
-    const overrides = testOverrides(req.body?.overrides);
-    const match = a.trigger_config?.match;
-    if (a.trigger_type === 'chat' && match?.text && match.mode !== 'regex' && overrides.message === undefined) {
-        overrides.message = match.mode === 'command' ? (match.text.startsWith('!') ? match.text : `!${match.text}`) : match.text;
-    }
-    const ev = sampleEvent(a.trigger_type, { platform, channelId, overrides });
-    if (!ev) return res.status(400).json({ ok: false, error: 'There is no sample event for this trigger.' });
-    const dryRun = !!req.body?.dryRun;
-    const eventId = await sb.ingest.recordTest(profile, ev);
-    const running = sb.engine.runAutomation(profile, a, ev, { source: 'test', eventId, test: true, dryRun, skipTrigger: true });
-    running.catch((err) => logger.warn(`${LOG} test run failed`, { profileId: profile.id, id, error: err?.message }));
-    let timer;
-    const result = await Promise.race([running, new Promise((r) => { timer = setTimeout(() => r(null), TEST_WAIT_MS); timer.unref?.(); })]);
-    clearTimeout(timer);
-    if (!result) return res.json({ ok: true, status: 'running', eventId });
-    const run = result.runId ? await sb.store.getRun(profile.id, result.runId) : null;
-    res.json({
-        ok: true, runId: result.runId, status: result.status, dryRun, eventId,
-        steps: run?.steps || result.steps || [], checks: run?.checks || [], skipReason: run?.skipReason || null, error: result.error ? 'The run stopped with an error.' : null,
-    });
+    res.json({ ok: true, enabled: !!req.body?.enabled, warnings: req.body?.enabled ? await sameWord(sb, profile, await sb.store.getAutomation(profile.id, id)) : [] });
 }));
 
 // ── runs ──
@@ -693,6 +679,10 @@ router.get('/stream/bot/api/runs/:id', needApi, apiRoute(async (req, res) => {
 }));
 
 // ── channels ──
+/** A Kick channel that was unlinked is linked again: its chat bot row comes back on, commands as they were. */
+async function resumeKick(channelId) {
+    try { await (await import('../../services/certifried-bot/chat-channels.js')).resumeChatChannel(pool, { platform: 'kick', channelId }); } catch (err) { logger.warn(`${LOG} Kick chat bot not switched back on`, { error: err?.message }); }
+}
 router.post('/stream/bot/api/channels/link', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
     const platform = String(req.body?.platform || '');
@@ -716,6 +706,7 @@ router.post('/stream/bot/api/channels/link', needApi, apiRoute(async (req, res) 
         const { ensureTwitchChatChannel } = await import('../../services/certifried-bot/chat-channels.js');
         await ensureTwitchChatChannel({ twitchUserId: c.id, login: c.login, displayName: c.displayName }, { reEnable: wasUnlinked });
     } else {
+        if (wasUnlinked) await resumeKick(c.id);
         try {
             const m = await import('../../services/certifried-bot/kick-event-subscriptions.js');
             const k = await m.ensureSubscribed(c.id);
@@ -767,6 +758,16 @@ router.delete('/stream/bot/api/channels/:id', needApi, apiRoute(async (req, res)
     res.json({ ok: true, ...(warning ? { warning } : {}) });
 }));
 
+// ── Kick: ask Kick again for the events a linked channel does not send yet ──
+router.post('/stream/bot/api/kick/subscribe', needApi, apiRoute(async (req, res) => {
+    const { sb, profile } = await load(req);
+    const mine = (await sb.store.listChannels(profile.id)).filter((c) => c.platform === 'kick');
+    const { ensureSubscribed } = await import('../../services/certifried-bot/kick-event-subscriptions.js');
+    const failed = (await Promise.all(mine.map((c) => ensureSubscribed(c.platform_user_id)))).find((r) => !r.ok);
+    if (!mine.length || failed) return res.status(409).json({ ok: false, error: failed?.error || 'No Kick channel is linked.' });
+    res.json({ ok: true });
+}));
+
 // ── YouTube Live (H-741): look for a live broadcast now (1 quota unit; once a minute per profile) ──
 const youtubeChecks = new Map();
 router.post('/stream/bot/api/youtube/check', needApi, apiRoute(async (req, res) => {
@@ -782,6 +783,32 @@ router.post('/stream/bot/api/youtube/check', needApi, apiRoute(async (req, res) 
 }));
 
 // ── tip sources ──
+/**
+ * How a streamer's Throne gifts get here: { ref, status } to store, { had: id } when that name is already there, or { error }.
+ * Usually an address of their own (ref '<key>/<Throne name>'), which they give to Throne. Throne speaks of "a subscriber URL", so
+ * one account may have room for one address only: when a server this person manages already gets these gifts ("Instant gift alerts",
+ * viaServer), they are taken from there (ref '<Throne name>') and nothing has to change on Throne.
+ * lookUp answers whether throne.com knows the name; Throne not answering is no reason to refuse.
+ */
+export async function throneAddress(store, profileId, typed, { lookUp = throneKnows, viaServer = async () => false } = {}) {
+    const { normalizeThroneUsername } = await import('../../utils/scrapers/throne-scraper.js');
+    const name = normalizeThroneUsername(typed);
+    if (!name || name.length > 60) return { error: 'Enter your Throne name: what follows throne.com/ in the address of your wishlist.' };
+    const mine = (await store.listTipSources(profileId)).filter((s) => s.source === 'throne');
+    const own = mine.find((s) => String(s.ref).endsWith(`/${name}`));
+    if (own) return { had: own.id };
+    const old = mine.find((s) => s.ref === name);   // over a server
+    if (old && ['listening', 'ok'].includes(old.status)) return { had: old.id };
+    if (await viaServer(name)) return { ref: name, status: 'listening' };
+    if (await lookUp(name) === false) return { error: `There is no throne.com/${name}. Check the name.` };
+    if (old) await store.deleteTipSource(profileId, old.id);   // it never got a gift: the new one takes its place
+    return { ref: `${crypto.randomBytes(16).toString('hex')}/${name}` };
+}
+/** true, false (no such name) or null: Throne did not say within six seconds. */
+async function throneKnows(name) {
+    const { fetchThroneProfile, ThroneUserNotFoundError } = await import('../../utils/scrapers/throne-scraper.js');
+    return within(6000, fetchThroneProfile(name).then(() => true, (err) => (err instanceof ThroneUserNotFoundError ? false : null)));
+}
 router.post('/stream/bot/api/tip-sources', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
     const source = String(req.body?.source || '');
@@ -790,6 +817,7 @@ router.post('/stream/bot/api/tip-sources', needApi, apiRoute(async (req, res) =>
     const wantRef = String(req.body?.ref ?? '').trim();
     let ref = '';
     let secret = null;
+    let status = null;   // null: 'new', waiting for the first event
     if (source === 'streamelements') {
         if (!JWT.test(token) || token.length > 2000) return res.status(400).json({ ok: false, error: 'Paste your StreamElements JWT token (three parts separated by dots).' });
         secret = token;
@@ -798,14 +826,18 @@ router.post('/stream/bot/api/tip-sources', needApi, apiRoute(async (req, res) =>
         secret = token;
     } else if (source === 'kofi' || source === 'fourthwall') {
         const options = await tipOptions(req.user);
-        if (!options[source].some((g) => g.id === wantRef)) {
+        if (!options[source].some((g) => g.id === wantRef) || !await managesNow(req.user, wantRef)) {
             return res.status(400).json({ ok: false, error: `Pick a server you manage that has ${TIP_LABEL[source]} set up.` });
         }
         ref = wantRef;
     } else if (source === 'throne') {
-        const options = await tipOptions(req.user);
-        if (!options.throne) return res.status(400).json({ ok: false, error: 'Link your Throne account first with /creator throne link in Discord.' });
-        ref = options.throne;
+        const servers = managedGuilds(req.user).map((g) => g.id);
+        const t = await throneAddress(sb.store, profile.id, wantRef,
+            { viaServer: async (name) => servers.length > 0 && (await throneHookStatus(pool, name, servers)).status === 'listening' });
+        if (t.error) return res.status(400).json({ ok: false, error: t.error });
+        if (t.had) { await sb.store.setTipSourceEnabled(profile.id, t.had, true); return res.json({ ok: true, id: t.had }); }
+        ref = t.ref;
+        status = t.status;
     } else if (source === 'bmac') {
         const options = await tipOptions(req.user);
         if (!options.bmac) return res.status(400).json({ ok: false, error: 'Link your Buy Me a Coffee account first on the Buy Me a Coffee page or with /creator buymeacoffee link.' });
@@ -828,10 +860,7 @@ router.post('/stream/bot/api/tip-sources', needApi, apiRoute(async (req, res) =>
         ref = crypto.randomBytes(16).toString('hex');
     }
     const id = await sb.store.addTipSource(profile.id, { source, ref: ref.toLowerCase(), secret });
-    if (source === 'throne' && id) {
-        const st = await throneHookStatus(pool, ref).catch(() => null);
-        if (st) await sb.store.setTipSourceStatus(id, st.status, st.error).catch(() => {});
-    }
+    if (status) await sb.store.setTipSourceStatus(id, status);
     if (source === 'streamelements' || source === 'streamlabs' || source === 'tipeee') sb.tipFeeds?.refresh?.()?.catch?.(() => {});
     logger.info(`${LOG} tip source added`, { profileId: profile.id, source });
     res.json({ ok: true, id, ...(source === 'patreon' || source === 'shopify' ? { hookUrl: `${(process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '')}/stream/bot/tips/${source}/${ref}` } : {}) });
@@ -853,6 +882,23 @@ router.delete('/stream/bot/api/heart/pulsoid', needApi, apiRoute(async (req, res
     await sb.store.clearHeartPulsoid(profile.id);
     sb.heart?.pulsoid.refresh().catch(() => {});
     logger.info(`${LOG} Pulsoid token removed`, { profileId: profile.id });
+    res.json({ ok: true });
+}));
+
+// ── Bluesky: the streamer's own account, for the live badge and posts (core/stream-bot/bluesky) ──
+const blueskyLimiter = rateLimit({ windowMs: 5 * 60_000, max: 10, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => `sb-bsky:${req.user?.id || 'anon'}`,
+    message: { ok: false, error: 'Too many tries. Wait five minutes.' } });
+router.post('/stream/bot/api/bluesky', needApi, blueskyLimiter, apiRoute(async (req, res) => {
+    const { sb, profile } = await load(req);
+    if (!sb.bluesky) return res.status(503).json({ ok: false, error: 'Bluesky is not loaded on this server right now.' });
+    const r = await sb.bluesky.connect(profile.id, { name: req.body?.name, password: req.body?.password });
+    if (r.ok) logger.info(`${LOG} Bluesky connected`, { profileId: profile.id });
+    res.status(r.ok ? 200 : 400).json(r);
+}));
+router.delete('/stream/bot/api/bluesky', needApi, apiRoute(async (req, res) => {
+    const { sb, profile } = await load(req);
+    await sb.bluesky?.disconnect(profile.id);
+    logger.info(`${LOG} Bluesky disconnected`, { profileId: profile.id });
     res.json({ ok: true });
 }));
 
@@ -961,11 +1007,12 @@ router.post('/stream/bot/api/devices/pairing-code', needApi, apiRoute(async (req
     res.json({ ok: true, code, expiresAt: expiresAt.toISOString() });
 }));
 
+// Studio Web's own device token (public/js/studio-web/app.js). Overlays need none: their address is their key.
 router.post('/stream/bot/api/devices/token', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
-    const kind = req.body?.kind === 'studio' ? 'studio' : req.body?.kind === 'overlay' ? 'overlay' : null;
-    if (!kind) return res.status(400).json({ ok: false, error: 'Pick overlay or studio.' });
-    const name = str(req.body?.name, 100) || (kind === 'overlay' ? 'Overlay' : 'CertiFried Studio');
+    const kind = 'studio';
+    if (req.body?.kind !== kind) return res.status(400).json({ ok: false, error: 'Only CertiFried Studio uses a token.' });
+    const name = str(req.body?.name, 100) || 'CertiFried Studio';
     const token = newDeviceToken();
     const deviceId = await sb.store.createDevice(profile.id, { kind, name, tokenHash: hashSecret(token), tokenHint: tokenHint(token), capabilities: [] });
     logger.info(`${LOG} device token made`, { profileId: profile.id, deviceId, kind });
@@ -997,13 +1044,19 @@ router.delete('/stream/bot/api/devices/:id', needApi, apiRoute(async (req, res) 
 }));
 
 // ── Discord post picker ──
+async function serversOf(req) {
+    if (!req.cfEditor) return serversFor(req, []);
+    const { sb, profile } = await load(req);
+    return serversFor(req, await sb.store.listAutomations(profile.id));
+}
 router.get('/stream/bot/api/guilds', needApi, apiRoute(async (req, res) => {
-    res.json({ ok: true, guilds: postableGuilds(req.user).map(({ id, name }) => ({ id, name })) });
+    res.json({ ok: true, guilds: (await serversOf(req)).map(({ id, name }) => ({ id, name })) });
 }));
 
 router.get('/stream/bot/api/guilds/:guildId/channels', needApi, apiRoute(async (req, res) => {
     const gid = String(req.params.guildId || '');
-    if (!SNOWFLAKE.test(gid) || !postableGuilds(req.user).some((g) => g.id === gid)) {
+    const allowed = SNOWFLAKE.test(gid) && (req.cfEditor ? (await serversOf(req)).some((g) => g.id === gid) : await managesNow(req.user, gid));
+    if (!allowed) {
         return res.status(404).json({ ok: false, error: 'You do not manage that server, or CertiFried is not in it.' });
     }
     res.json({ ok: true, channels: postableChannels(gid) });

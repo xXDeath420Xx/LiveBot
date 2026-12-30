@@ -2,7 +2,7 @@
 // plan, apply), core/guild-analyzer.js (scan depths), core/bot-retirement.js (removal checks, DATA_HOLDERS, 24h soak,
 // integration delete or kick), dashboard/routes/api/features/takeover.js (owner-only routes, typed confirmations),
 // dashboard/views/partials/manage/takeover.ejs, commands/admin/takeover.js, core/command-mounts.js (takeover under
-// /utilities), commands/admin/utilities.js, core/manage-nav.js.
+// /utilities), commands/admin/utilities.js, core/manage-nav.js, core/level-import.js.
 export default {
     slug: 'replace-bots',
     title: 'Replace other bots',
@@ -13,7 +13,7 @@ export default {
         caption: 'The reply to /utilities takeover bots: which bots CertiFried covers, and one to keep.',
     },
     before: [
-        'The page is on the dashboard under **Bot & server setup**, then **Replace other bots**. Anyone with **Manage Server** can scan and preview. Only the server owner can approve the profile, send the owner\'s questions, post panels and remove a bot, and only the owner can use `/utilities takeover`.',
+        'The page is on the dashboard under **Settings**, then **Replace other bots**. Anyone with **Manage Server** can scan and preview. Only the server owner can approve the profile, send the owner\'s questions, post panels and remove a bot, and only the owner can use `/utilities takeover`.',
     ],
     steps: [
         {
@@ -35,8 +35,16 @@ export default {
             text: [
                 '**Get the link** under **What the server owner wants** makes a private questionnaire for the server owner, who often has no dashboard login. Treat the link like a key; **Revoke link** turns it off.',
                 'Under **Apply feature parity**, press **Preview plan**, tick the steps you want and press **Apply selected**. This writes settings only, carrying live values across: a counting channel carries on from the old bot\'s last number. It never posts, edits or deletes a message and never removes a bot.',
+                'Before the first change the server is saved as a backup, "Before replacing other bots" with the date, on the **Backups** page. If that fails, nothing is changed.',
             ],
             command: '/utilities takeover plan',
+        },
+        {
+            title: 'Bring the levels over',
+            text: [
+                'Do this before the old bot leaves. Open **Leveling**, then **Levels from another bot**. For MEE6, select **Open your MEE6 board**, copy everything on that page and paste it back. For any other bot, write one member per line: an ID, a mention or a username, and then the level or the XP.',
+                '**Show what changes** lists every member with their level now and after. You choose whether the level, the XP or both stay as they were, and levels only go up unless you switch on **Replace what members have here**. Nothing is saved until you select **Save these levels**, and nobody gets a level-up post for it.',
+            ],
         },
         {
             title: 'Remove the old bots',
@@ -48,7 +56,7 @@ export default {
         },
     ],
     notes: [
-        'Some bots keep data that leaves with them: levels in MEE6 and Arcane, levels and currency in Tatsu, balances in UnbelievaBoat, reaction-role panels and tags in Carl-bot, and custom command scripts in YAGPDB. Removal stays blocked until the owner confirms the export with the **I exported** button.',
+        'Some bots keep data that leaves with them: levels in MEE6 and Arcane (bring them over first, see above), levels and currency in Tatsu, balances in UnbelievaBoat, reaction-role panels and tags in Carl-bot, and custom command scripts in YAGPDB. Removal stays blocked until the owner confirms the export with the **I exported** button.',
         'Jobs that need a person to choose a channel or a role, such as welcome messages and auto-roles, cannot be checked automatically. Set them up, then press **I set these up myself**.',
         'A removed bot\'s integration is deleted, which also clears its slash commands. If that fails, the bot is kicked.',
         '`/utilities takeover plan` shows the plan in Discord with an **Apply** button that works for 10 minutes. `/utilities takeover execute` is a dry run unless you add `confirm:` with the server name, and a real run needs a finished dashboard scan. As on the dashboard, the 24-hour wait is kept unless you add `waive-soak:True`.',

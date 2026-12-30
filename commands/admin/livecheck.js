@@ -20,15 +20,16 @@ const data = new SlashCommandBuilder()
 
 async function execute(interaction) {
     await interaction.deferReply({ flags: 64 });
-    const forceLive = interaction.options.getBoolean('force') ?? true;
+    const fresh = interaction.options.getBoolean('force') ?? true;
     try {
-        const result = await rescanGuildStreamers(interaction.guildId, { forceLive });
+        const result = await rescanGuildStreamers(interaction.guildId, { fresh });
         const embed = new EmbedBuilder()
             .setColor(result.announced ? 0x4fc38a : 0x7aa2f7)
             .setTitle(result.announced ? '✅ Rescan complete — found live streamers' : 'ℹ️ Rescan complete — nothing new')
             .setDescription([
                 `**${result.scope}** tracked streamer(s) scanned`,
                 result.announced ? `**${result.announced}** newly announced` : 'No streamers newly announced.',
+                result.noAnswer ? `${result.noAnswer} gave no answer; the bot asks them again every minute` : '',
                 result.errors ? `*${result.errors} error(s) during scan — see logs*` : '',
             ].filter(Boolean).join('\n'));
         if (result.newlyLive?.length) {

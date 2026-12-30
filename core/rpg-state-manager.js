@@ -4,11 +4,11 @@
  * Handles inventory, enemies, positions, conditions, and all game state
  */
 
-import { pool } from '../utils/db.js';
+import { pool, transaction } from '../utils/db.js';
 import logger from '../utils/logger.js';
 import RPGWorldMemory from './rpg-world-memory.js';
 import { isRealLocation, resolveZoneId } from './rpg-world-tags.js';
-import { syncCharacterProgression } from './rpg-character-manager.js';
+import { payOut, syncCharacterProgression } from './rpg-character-manager.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
 
 // In-memory session state cache. The world facts in it (location, NPCs met, time, weather) are
@@ -170,26 +170,9 @@ class RPGStateManager {
             }
 
             // Add to inventory
-            const [existing] = await pool.execute(
-                'SELECT * FROM dnd_inventory WHERE character_id = ? AND item_id = ?',
-                [characterId, itemId]
-            );
-
-            if (existing.length > 0) {
-                await pool.execute(
-                    'UPDATE dnd_inventory SET quantity = quantity + ? WHERE character_id = ? AND item_id = ?',
-                    [quantity, characterId, itemId]
-                );
-            } else {
-                await pool.execute(
-                    'INSERT INTO dnd_inventory (character_id, item_id, quantity, equipped) VALUES (?, ?, ?, FALSE)',
-                    [characterId, itemId, quantity]
-                );
-            }
+            await payOut(characterId, async () => ({ items: [[itemId, quantity]] }));
 
             logger.info('[RPG State] Added item to inventory', { characterId, itemId, itemName, quantity });
-            // Hoarder (distinct items owned)
-            RPGLeaderboardManager.trackAchievements(characterId);
             return { itemId, itemName, quantity };
 
         } catch (error) {
@@ -289,20 +272,12 @@ class RPGStateManager {
                 // Lifetime gold earned + wealth achievements (fire-and-forget)
                 RPGLeaderboardManager.trackStat(characterId, 'gold_earned', goldChange);
             } else {
-                // For spending, ensure they have enough
-                const [chars] = await pool.execute(
-                    'SELECT gold FROM dnd_characters WHERE character_id = ?',
-                    [characterId]
+                // Spending takes only what is there
+                const [paid] = await pool.execute(
+                    'UPDATE dnd_characters SET gold = gold - ? WHERE character_id = ? AND gold >= ?',
+                    [Math.abs(goldChange), characterId, Math.abs(goldChange)]
                 );
-
-                if (chars.length === 0 || chars[0].gold < Math.abs(goldChange)) {
-                    return false;
-                }
-
-                await pool.execute(
-                    'UPDATE dnd_characters SET gold = gold - ? WHERE character_id = ?',
-                    [Math.abs(goldChange), characterId]
-                );
+                if (!paid.affectedRows) return false;
             }
 
             logger.info('[RPG State] Updated character gold', { characterId, goldChange });
@@ -319,49 +294,33 @@ class RPGStateManager {
      */
     static async addCharacterXP(characterId, xpAmount) {
         try {
-            const [chars] = await pool.execute(
-                'SELECT level, experience FROM dnd_characters WHERE character_id = ?',
-                [characterId]
-            );
-
-            if (chars.length === 0) return null;
-
-            const char = chars[0];
-            const newXP = char.experience + xpAmount;
-            const xpNeeded = char.level * 100; // Simple leveling formula
-
-            let leveledUp = false;
-            let newLevel = char.level;
-
-            if (newXP >= xpNeeded) {
-                // Level up!
-                newLevel = char.level + 1;
-                const remainingXP = newXP - xpNeeded;
-
-                // Calculate HP increase based on class (using average hit die)
-                const hpIncrease = Math.floor(Math.random() * 6) + 5; // d10 average-ish
-
-                await pool.execute(
+            // Under the lock of the character: the reply can earn an achievement whose experience arrives in the same moment.
+            // A level in the story gives some health and no full rest, unlike payOut().
+            const result = await transaction(async (db) => {
+                const [[char]] = await db.execute('SELECT level, experience FROM dnd_characters WHERE character_id = ? FOR UPDATE', [characterId]);
+                if (!char) return null;
+                const newXP = (char.experience || 0) + xpAmount;
+                const xpNeeded = char.level * 100; // Simple leveling formula
+                const leveledUp = newXP >= xpNeeded;
+                const newLevel = char.level + (leveledUp ? 1 : 0);
+                const totalXP = leveledUp ? newXP - xpNeeded : newXP;
+                const hpIncrease = leveledUp ? Math.floor(Math.random() * 6) + 5 : 0; // d10 average-ish
+                await db.execute(
                     `UPDATE dnd_characters
                      SET level = ?, experience = ?, max_health = max_health + ?, health = health + ?
                      WHERE character_id = ?`,
-                    [newLevel, remainingXP, hpIncrease, hpIncrease, characterId]
+                    [newLevel, totalXP, hpIncrease, hpIncrease, characterId]
                 );
+                return { leveledUp, newLevel, xpGained: xpAmount, totalXP };
+            });
 
-                leveledUp = true;
-                logger.info('[RPG State] Character leveled up!', { characterId, newLevel, hpIncrease });
-
+            if (result?.leveledUp) {
+                logger.info('[RPG State] Character leveled up!', { characterId, newLevel: result.newLevel });
                 // New level -> new spell slots / resource pools; level achievements
                 await syncCharacterProgression(characterId);
                 RPGLeaderboardManager.trackAchievements(characterId);
-            } else {
-                await pool.execute(
-                    'UPDATE dnd_characters SET experience = ? WHERE character_id = ?',
-                    [newXP, characterId]
-                );
             }
-
-            return { leveledUp, newLevel, xpGained: xpAmount, totalXP: leveledUp ? (newXP - xpNeeded) : newXP };
+            return result;
 
         } catch (error) {
             logger.error('[RPG State] Error adding XP', { error: error.message });

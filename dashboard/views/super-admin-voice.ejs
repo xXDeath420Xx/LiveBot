@@ -1,12 +1,13 @@
 <%#
   GET /super-admin/voice (dashboard/routes/voice-clone.js): the owner console for Your voice (invite-only own voices).
-  Invites, voices (approve, allow training, suspend, delete), training jobs, the audit trail and the watermark detection tool.
+  Invites, voices (approve, allow training, suspend, delete), training jobs, the helpers on the owner's PC (core/pc-helpers.js),
+  the audit trail and the watermark detection tool.
   Data from GET /api/super-admin/voice. Locals: user, limits, gpu.
 %>
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Your voice · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Your voice · Owner console', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/voice-clone.css">
 </head>
@@ -43,6 +44,11 @@
 
     <section class="cf-section"><header class="cf-section-head"><div><h2 class="cf-section-title">Training jobs</h2></div></header>
         <div id="vc-jobs"></div>
+    </section>
+
+    <section class="cf-section"><header class="cf-section-head"><div><h2 class="cf-section-title">Helpers on your PC</h2>
+        <p class="cf-section-desc">When each of them last answered, and what stopped it last. They rest while you are live, record or play, so only a whole day of silence is marked.</p></div></header>
+        <div id="vc-helpers"></div>
     </section>
 
     <section class="cf-section"><header class="cf-section-head"><div><h2 class="cf-section-title">Is this clip ours?</h2>

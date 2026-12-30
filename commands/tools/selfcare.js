@@ -178,7 +178,7 @@ export default {
         // ── Tasks Group (from productivity) ──
         .addSubcommandGroup(group =>
             group.setName('tasks')
-                .setDescription('Task management and productivity tools')
+                .setDescription('Your own task list (a channel\'s shared list is /todo)')
                 .addSubcommand(sub =>
                     sub.setName('addtask')
                         .setDescription('Add a task to your todo list')

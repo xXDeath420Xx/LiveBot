@@ -34,6 +34,9 @@ import { getConfig as getJoinGateConfig } from '../../../../core/join-gate.js';
 import { readLog, logCounts } from '../../../../core/verification-log.js';
 import { parseLogQuery, matchMemberIds, toCsv, MAX_EXPORT } from '../../../../core/verification-log-logic.js';
 import { userBits } from '../../../../core/user-display.js';
+import { rowName } from '../../../../core/hidden-channels.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
+import { refuseGiven } from '../../../services/given-roles.js';
 
 const router = express.Router({ mergeParams: true });
 const SNOWFLAKE = /^\d{15,25}$/;
@@ -116,9 +119,9 @@ router.get('/', async (req, res) => {
             config: cfg ? { ...cfg, wizard: undefined } : null,
             describe: v.describeConfig(cfg),
             roles: cfg ? { verified: roleRow(guild, cfg.verifiedRoleId), unverified: roleRow(guild, cfg.unverifiedRoleId) } : null,
-            channel: cfg?.channelId ? (guild.channels.cache.get(cfg.channelId) ? { id: cfg.channelId, name: guild.channels.cache.get(cfg.channelId).name } : { id: cfg.channelId, deleted: true }) : null,
+            channel: cfg?.channelId ? (guild.channels.cache.get(cfg.channelId) ? { id: cfg.channelId, name: rowName(guild.channels.cache.get(cfg.channelId)) } : { id: cfg.channelId, deleted: true }) : null,
             wizard: wizardSummary(cfg?.wizard),
-            wizardJob: v.wizardProgress(guild.id),
+            wizardJob: await v.wizardProgress(guild.id),
             stats,
             prune: { ...pruneCfg, bypassRoles: pruneCfg.bypassRoleIds.map(id => roleRow(guild, id)) },
             inactivity: { ...inactive, exemptRoles: inactive.exemptRoleIds.map(id => roleRow(guild, id)), exemptUsers: (inactive.exemptUserIds || []).map(id => userBitsForInactivity(guild, id)) },
@@ -136,10 +139,7 @@ router.get('/', async (req, res) => {
                 .filter(r => r.id !== guild.id && !r.managed)
                 .sort((a, b) => b.position - a.position)
                 .map(r => ({ id: r.id, name: r.name, color: r.hexColor === '#000000' ? null : r.hexColor, members: r.members.size, position: r.position })),
-            textChannels: [...guild.channels.cache.values()]
-                .filter(c => c.type === ChannelType.GuildText)
-                .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
-                .map(c => ({ id: c.id, name: c.name })),
+            textChannels: (await pickerChannels(guild, c => c.type === ChannelType.GuildText)).map(c => ({ id: c.id, name: c.name })),
         });
     } catch (err) {
         fail(res, 'load verification', err);
@@ -167,7 +167,7 @@ function searchIds(guild, q) {
 }
 const withUser = (guild, r) => ({
     ...r, user: userBits(guild, r.userId),
-    ...(r.answer?.channelId ? { answer: { ...r.answer, channelName: guild.channels.cache.get(r.answer.channelId)?.name || null } } : {}),
+    ...(r.answer?.channelId ? { answer: { ...r.answer, channelName: rowName(guild.channels.cache.get(r.answer.channelId)) } } : {}),
 });
 /** Byte-order mark so Excel opens the UTF-8 CSV with names intact. */
 const BOM = String.fromCharCode(0xfeff);
@@ -248,6 +248,8 @@ router.post('/settings', async (req, res) => {
         if (!ch || ch.type !== ChannelType.GuildText) return res.status(400).json({ error: 'Pick a text channel in this server.' });
     }
     try {
+        const no = await refuseGiven(req, 'verified roles', { verified: patch.verified_role_id, unverified: patch.unverified_role_id }, { on: patch.enabled });
+        if (no) return res.status(400).json({ error: no });
         const cfg = await v.saveVerifyConfig(guild.id, patch);
         logger.info(`[API verification] ${req.user.username} saved verification settings in ${guild.id}`);
         void logFeatureEvent(() => (guild), 'join-gate.verifySettings', () => ({
@@ -265,6 +267,8 @@ router.post('/panel', async (req, res) => {
     if (!(await writer(req, res))) return;
     const channelId = req.body?.channelId && SNOWFLAKE.test(String(req.body.channelId)) ? String(req.body.channelId) : null;
     try {
+        const no = await refuseGiven(req, 'verified roles', {}, { anew: true });   // whoever sees it can press it
+        if (no) return res.status(400).json({ error: no });
         const msg = await v.postPanel(req.guildObject, { channelId });
         logger.info(`[API verification] ${req.user.username} posted the verification panel in ${req.guildObject.id}`);
         res.json({ ok: true, url: msg.url, channelId: msg.channelId });
@@ -308,8 +312,8 @@ router.post('/wizard/undo', async (req, res) => {
     }
 });
 
-router.get('/wizard/progress', (req, res) => {
-    res.json({ job: v.wizardProgress(req.guildObject.id) });
+router.get('/wizard/progress', async (req, res) => {
+    res.json({ job: await v.wizardProgress(req.guildObject.id) });
 });
 
 // ── queues ──────────────────────────────────────────────────────────────────

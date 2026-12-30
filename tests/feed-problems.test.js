@@ -15,8 +15,8 @@ test('a row becomes a line with a link to the page that fixes it', () => {
     const p = toProblem(yt, { id: 3, label: 'Maple Hollow', error: 'feed returned\n HTTP 404', fails: 4, suspended_until: null }, G);
     assert.deepEqual(p, { kind: 'YouTube channel', label: 'Maple Hollow', error: 'feed returned HTTP 404', fails: 4, suspended: false, href: `/manage/${G}?page=feeds`, fix: null });
     const ev = FEED_PROBLEM_SOURCES.find((s) => s.kind === 'Repeating event');
-    assert.equal(toProblem(ev, { id: 9, label: null, error: '' }, G).href, null);
-    assert.match(toProblem(ev, { id: 9, label: null, error: '' }, G).fix, /recurring-pause/);
+    assert.equal(toProblem(ev, { id: 9, label: null, error: '' }, G).href, `/manage/${G}?page=event-reminders`);
+    assert.match(toProblem(ev, { id: 9, label: null, error: '' }, G).fix, /press Resume/);
 });
 
 test('every source is asked for this server only; a source that errors is skipped', async () => {

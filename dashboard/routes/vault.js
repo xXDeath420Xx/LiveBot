@@ -25,6 +25,7 @@ import fsp from 'fs/promises';
 import rateLimit from 'express-rate-limit';
 import logger from '../../utils/logger.js';
 import vault from '../../core/vault-manager.js';
+import { resolvePeople } from '../../core/user-resolve.js';
 import { inbound } from '../../core/vault-inbound.js';
 
 const router = express.Router();
@@ -277,14 +278,8 @@ router.get('/vault/api/state', requireMemberApi, async (req, res) => {
 
         // Best-effort display names. A member who shares no guild with any bot simply shows
         // their id, which is still unambiguous.
-        const client = req.app.locals.client;
-        const named = await Promise.all(members.map(async (m) => {
-            let username = null;
-            try {
-                username = (await client?.users?.fetch(m.user_id))?.username || null;
-            } catch { /* unknown to us; the id stands on its own */ }
-            return { ...m, username };
-        }));
+        const { users } = await resolvePeople(null, req.app.locals.client, members.map((m) => m.user_id));
+        const named = members.map((m) => ({ ...m, username: users[m.user_id]?.username ?? null }));
 
         res.json({
             me: { id: req.user.id, username: req.user.username },
@@ -428,19 +423,9 @@ router.get('/vault/api/files/:id/downloads', requireMemberApi, async (req, res) 
     if (!vault.isValidId(req.params.id)) return res.status(400).json({ error: 'Bad id.' });
     try {
         const rows = await vault.fileDownloads(req.params.id);
-        const client = req.app.locals.client;
-        const names = new Map();
-        const entries = await Promise.all(rows.map(async (r) => {
-            if (r.actor_id && !names.has(r.actor_id)) {
-                let username = null;
-                try {
-                    username = (await client?.users?.fetch(r.actor_id))?.username || null;
-                } catch { /* not visible to any of our bots; the id stands alone */ }
-                names.set(r.actor_id, username);
-            }
-            return { ...r, username: r.actor_id ? names.get(r.actor_id) : null };
-        }));
-        res.json({ entries });
+        // Somebody none of our bots can see keeps their id.
+        const { users } = await resolvePeople(null, req.app.locals.client, rows.map((r) => r.actor_id).filter(Boolean));
+        res.json({ entries: rows.map((r) => ({ ...r, username: users[r.actor_id]?.username ?? null })) });
     } catch (err) {
         logger.error(`[Vault] download log failed: ${err.message}`);
         res.status(500).json({ error: 'Could not load the download log.' });
@@ -555,6 +540,12 @@ function isUnlocked(req, hash) {
     return typeof until === 'number' && until > Date.now();
 }
 
+/** Was this browser counted for a download of this link? Then the rest of the file is part of it, for a day. */
+function isCounted(req, hash) {
+    const until = req.session?.vaultCounted?.[hash];
+    return typeof until === 'number' && until > Date.now();
+}
+
 function renderGone(res, reason) {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     return res.status(reason === 'expired' || reason === 'exhausted' ? 410 : 404)
@@ -643,18 +634,19 @@ router.post('/vault/s/:token/unlock', unlockLimiter, async (req, res) => {
 
 router.get('/vault/s/:token/download', shareLimiter, async (req, res) => {
     try {
-        const out = await vault.resolveShareToken(req.params.token);
+        const out = await vault.resolveShareToken(req.params.token, { counted: (hash) => !!req.headers.range && isCounted(req, hash) });
         if (out.error) return renderGone(res, out.error);
 
         if (out.link.password_hash && !isUnlocked(req, out.link.token_hash)) {
             return res.redirect(`/vault/s/${encodeURIComponent(req.params.token)}`);
         }
 
-        // A ranged request is the browser resuming a download it already paid for; counting it
-        // again would burn a single-use link on the resume.
-        const isResume = !!req.headers.range && req.headers.range !== 'bytes=0-';
-        if (!isResume && !await vault.consumeShareDownload(out.link.token_hash)) {
-            return renderGone(res, 'exhausted');
+        // A browser that asks for a part goes on with the download it was counted for. The part alone proves nothing:
+        // whoever has the link can ask for all but the first byte. A HEAD fetches nothing.
+        const { token_hash: hash } = out.link;
+        if (req.method !== 'HEAD' && !(req.headers.range && isCounted(req, hash))) {
+            if (!await vault.consumeShareDownload(hash)) return renderGone(res, 'exhausted');
+            if (req.session) (req.session.vaultCounted ??= {})[hash] = Date.now() + 86400000;
         }
 
         const ctx = auditCtx(req);

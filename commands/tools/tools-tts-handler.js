@@ -1,15 +1,25 @@
 import { AttachmentBuilder, EmbedBuilder } from 'discord.js';
-import { synthesizeDetailed, getAvailableVoices, getVoicesByLanguage, getVoiceInfo } from '../../utils/piper-tts.js';
+import { synthesizeDetailed, getVoicesByLanguage, getVoiceInfo } from '../../utils/piper-tts.js';
+import { PLACES, mayVoiceSpeak, offeredVoices, refusalText } from '../../core/voice-clone/personal-voices.js';
 import { checkTTS, markUsed } from '../../core/tts-config.js';
 import { getUserVoice } from '../../core/voice-reader-manager.js';
+import { musicPlaying, playNow } from '../../core/soundboard-manager.js';
+import { checkMusicPermissions } from '../../utils/music_helpers.js';
 import logger from '../../utils/logger.js';
 import fs from 'fs';
 import { themeColor } from '../../core/guild-theme.js';
+import { peopleIn } from '../../core/voice-people.js';
+import { visibleChannels } from '../../core/hidden-channels.js';
+
+/** Speech over music is cut after this, so the song always goes on. */
+const SPOKEN_MAX_MS = 5 * 60_000;
 
 /** How a voice is named to people: "Michael (Kokoro, US)" for Kokoro, the id for Piper. */
 const shownName = (voice) => voice.displayName || voice.name;
 /** A voice someone may pick now (a Kokoro voice only while its model is installed). */
 const usable = (info) => !!info && info.installed !== false;
+/** Whose words these are: a voice made from a real person only ever says what that person typed. */
+const whereOf = (interaction) => ({ place: PLACES.COMMAND, speakerId: interaction.user.id, guild: interaction.guild });
 
 function createTTSEmbed(voiceInfo, text) {
   return new EmbedBuilder()
@@ -28,21 +38,39 @@ function createTTSEmbed(voiceInfo, text) {
 }
 
 /** Synthesize, and describe the voice that actually spoke (a Kokoro voice may have fallen back). */
-async function speak(text, voiceName) {
-  const out = await synthesizeDetailed(text, voiceName);
+async function speak(text, voiceName, where) {
+  const out = await synthesizeDetailed(text, voiceName, { where });
   return { audioPath: out.path, voiceInfo: getVoiceInfo(out.voice) || getVoiceInfo(voiceName) };
 }
 
-async function sendTTSFile(interaction, audioPath, voiceInfo, text) {
+async function sendTTSFile(interaction, audioPath, voiceInfo, text, content = '') {
   const attachment = new AttachmentBuilder(audioPath, {
     name: 'tts_output.wav',
     description: `TTS: ${text.substring(0, 100)}`
   });
   const embed = createTTSEmbed(voiceInfo, text);
   if (interaction.deferred || interaction.replied) {
-    await interaction.editReply({ embeds: [embed], files: [attachment] });
+    await interaction.editReply({ content, embeds: [embed], files: [attachment], allowedMentions: { parse: [] } });
   } else {
     await interaction.reply({ embeds: [embed], files: [attachment] });
+  }
+}
+
+/**
+ * Speak a finished audio file in a voice channel now. Over music the song is paused for it and goes on afterwards; that is
+ * controlling the music, so the DJ role counts. When it cannot be spoken, the file is posted with the reason.
+ */
+export async function speakInVoice(interaction, voiceChannel, audioPath, voiceInfo, text) {
+  const may = musicPlaying(interaction.client, interaction.guild.id) ? await checkMusicPermissions(interaction, { anyChannel: true }) : { permitted: true };
+  if (!may.permitted && !may.off) {
+    return sendTTSFile(interaction, audioPath, voiceInfo, text, 'Music is playing, and speaking over it needs the DJ role here, so this is the audio file.');
+  }
+  try {
+    await interaction.editReply({ content: `🔊 Playing TTS in ${voiceChannel.name}`, embeds: [createTTSEmbed(voiceInfo, text)] });
+    await playNow(interaction.client, voiceChannel, audioPath, { volume: 1, maxMs: SPOKEN_MAX_MS });
+  } catch (playerError) {
+    logger.warn(`[TTS] Could not play in ${voiceChannel.id}: ${playerError.message}`);
+    await sendTTSFile(interaction, audioPath, voiceInfo, text, `Not played in the voice channel: ${playerError.message} This is the audio file.`);
   }
 }
 
@@ -60,12 +88,17 @@ export async function handleSpeak(interaction) {
   }
 
   // Voice: the one picked for this message, else the member's own voice (/voice reader my-voice, the
-  // same Piper/Kokoro voices), else the server default. A saved voice that no longer exists is skipped.
+  // same Piper/Kokoro voices), else the server default. A saved voice that no longer exists, or that
+  // belongs to somebody else, is skipped.
+  const where = whereOf(interaction);
   const picked = interaction.options.getString('voice');
-  const ownVoice = await getUserVoice(interaction.user.id).catch(() => null);
-  const voiceName = picked
-    || (ownVoice && getVoiceInfo(ownVoice) ? ownVoice : null)
-    || gate.config.default_voice || 'ryan';
+  let voiceName = picked;
+  if (!picked) {
+    for (const saved of [await getUserVoice(interaction.user.id).catch(() => null), gate.config.default_voice]) {
+      if (saved && getVoiceInfo(saved) && (await mayVoiceSpeak(saved, where)).ok) { voiceName = saved; break; }
+    }
+    voiceName ||= 'ryan';
+  }
 
   const chosenInfo = getVoiceInfo(voiceName);
   if (!chosenInfo || (picked && !usable(chosenInfo))) {
@@ -73,11 +106,13 @@ export async function handleSpeak(interaction) {
       content: `❌ Voice "${voiceName}" not found. Use \`/tools tts voices\` to see available voices.`
     });
   }
+  const may = await mayVoiceSpeak(voiceName, where);
+  if (!may.ok) return await interaction.editReply({ content: refusalText(may.reason) });
 
   logger.info(`[TTS] Synthesizing ${text.length} chars for ${interaction.user.id} using voice: ${voiceName}`);
 
   try {
-    const { audioPath, voiceInfo } = await speak(text, voiceName);
+    const { audioPath, voiceInfo } = await speak(text, voiceName, where);
 
     // Start the cooldown only once synthesis actually succeeded — a failed attempt should not
     // cost the user their next turn.
@@ -88,8 +123,8 @@ export async function handleSpeak(interaction) {
       let voiceChannel = member?.voice?.channel;
 
       if (!voiceChannel && interaction.user.id === process.env.BOT_OWNER_ID) {
-        const availableChannels = interaction.guild.channels.cache.filter(
-          channel => channel.isVoiceBased() && channel.members.size > 0
+        const availableChannels = visibleChannels(interaction.guild).filter(
+          channel => channel.isVoiceBased() && peopleIn(interaction.guild, channel.id).length > 0
         );
         if (availableChannels.size > 0) {
           voiceChannel = availableChannels.first();
@@ -105,25 +140,7 @@ export async function handleSpeak(interaction) {
         return;
       }
 
-      try {
-        const player = interaction.client.player;
-        if (!player) throw new Error('Music player not initialized for this bot');
-
-        await player.play(voiceChannel, audioPath, {
-          nodeOptions: {
-            metadata: { channel: interaction.channel, client: interaction.client, requestedBy: interaction.user }
-          }
-        });
-
-        await interaction.editReply({
-          content: `🔊 Playing TTS in ${voiceChannel.name}`,
-          embeds: [createTTSEmbed(voiceInfo, text)]
-        });
-      } catch (playerError) {
-        logger.error('[TTS] Voice playback error:', playerError);
-        await sendTTSFile(interaction, audioPath, voiceInfo, text);
-        await interaction.followUp({ content: '⚠️ Could not play in voice channel, sending audio file instead.', ephemeral: true });
-      }
+      await speakInVoice(interaction, voiceChannel, audioPath, voiceInfo, text);
     } else {
       await sendTTSFile(interaction, audioPath, voiceInfo, text);
     }
@@ -139,7 +156,8 @@ export async function handleSpeak(interaction) {
 
 export async function handleVoices(interaction) {
   const languageFilter = interaction.options.getString('language');
-  const voicesByLang = getVoicesByLanguage();
+  const offered = await offeredVoices(whereOf(interaction));
+  const voicesByLang = getVoicesByLanguage(offered);
 
   const embed = new EmbedBuilder()
     .setColor(themeColor(interaction.guildId, 'primary'))
@@ -167,7 +185,7 @@ export async function handleVoices(interaction) {
       .map(([locale, voices]) => `${voices[0]?.flag || ''} **${locale}**: ${voices.length} voice${voices.length > 1 ? 's' : ''}`)
       .join('\n');
     embed.setDescription(
-      `**${Object.keys(voicesByLang).length} languages with ${getAvailableVoices().length} total voices**\n\n` +
+      `**${Object.keys(voicesByLang).length} languages with ${offered.length} total voices**\n\n` +
       languageSummary + '\n\n*Use the language filter to see specific voices*'
     );
   }
@@ -184,6 +202,9 @@ export async function handlePreview(interaction) {
   if (!usable(chosenInfo)) {
     return await interaction.editReply({ content: `❌ Voice "${voiceName}" not found. Use \`/tools tts voices\` to see available voices.` });
   }
+  const where = whereOf(interaction);
+  const may = await mayVoiceSpeak(voiceName, where);
+  if (!may.ok) return await interaction.editReply({ content: refusalText(may.reason) });
 
   const sampleTexts = {
     en_US: 'Hello! This is a sample of my voice. How do I sound?',
@@ -211,7 +232,7 @@ export async function handlePreview(interaction) {
   const sampleText = sampleTexts[chosenInfo.locale] || sampleTexts.en_US;
 
   try {
-    const { audioPath, voiceInfo } = await speak(sampleText, voiceName);
+    const { audioPath, voiceInfo } = await speak(sampleText, voiceName, where);
     await sendTTSFile(interaction, audioPath, voiceInfo, sampleText);
     setTimeout(() => {
       if (fs.existsSync(audioPath)) fs.unlinkSync(audioPath);
@@ -222,11 +243,12 @@ export async function handlePreview(interaction) {
   }
 }
 
-export async function handleAutocomplete(interaction) {
+/** `where`: which voices to offer (core/voice-clone/personal-voices.js); /voice reader passes its own. */
+export async function handleAutocomplete(interaction, where = whereOf(interaction)) {
   const focusedOption = interaction.options.getFocused(true);
 
   if (focusedOption.name === 'voice') {
-    const voices = getAvailableVoices();
+    const voices = await offeredVoices(where);
     const searchTerm = focusedOption.value.toLowerCase();
     const priorityLocales = ['en_US', 'en_GB', 'de_DE', 'fr_FR', 'es_ES', 'it_IT', 'pt_BR', 'ru_RU', 'ja_JP', 'zh_CN'];
     const piper = voices.filter(v => v.engine !== 'kokoro');

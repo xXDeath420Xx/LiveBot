@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'YouTube review · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'YouTube review · Owner console', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
 </head>
 <body class="cfs-body cf-site">
@@ -16,7 +16,7 @@
     <%- include('partials/site/_owner-nav', { ownerActive: 'youtube-review' }) %>
     <div class="cf-page-head"><div>
         <h1 class="cf-page-title">YouTube review</h1>
-        <p class="cf-page-sub">While Google reviews CertiFried's YouTube access, only you (<%= ownerId %>) and the accounts below can link a YouTube channel, on the stream bot or for multicast. Everyone else sees: &ldquo;<%= inReviewText %>&rdquo;. The Your viewer data page's YouTube sign-in stays open.</p>
+        <p class="cf-page-sub">While Google reviews CertiFried's YouTube access, only you (<%= ownerId %>) and the accounts below can link a YouTube channel, on the stream bot or on the Restream page. Everyone else sees: &ldquo;<%= inReviewText %>&rdquo;. The Your viewer data page's YouTube sign-in stays open.</p>
     </div></div>
     <% if (notice) { %><div class="cf-notice <%= notice.tone === 'ok' ? 'is-ok' : 'is-bad' %>" role="status"><div class="cf-notice-body"><%= notice.text %></div></div><% } %>
     <% if (!state.stored) { %><div class="cf-notice is-warn" role="status"><div class="cf-notice-body">Nothing is saved yet, so linking is closed to everyone but you.</div></div><% } %>
@@ -28,7 +28,7 @@
             <input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text"><label class="cf-row-label" for="ytr-open">Open YouTube linking to everyone</label>
-                    <p class="cf-row-desc" id="ytr-open-desc">Now: <strong><%= state.open ? 'open to everyone' : 'you and the reviewers only' %></strong><% if (state.updatedAt) { %>, changed <time datetime="<%= state.updatedAt %>"><%= state.updatedAt.slice(0, 16).replace('T', ' ') %> UTC</time><% } %>.</p></div>
+                    <p class="cf-row-desc" id="ytr-open-desc">Now: <strong><%= state.open ? 'open to everyone' : 'you and the reviewers only' %></strong><% if (state.updatedAt) { %>, changed <%- cfTime(state.updatedAt) %><% } %>.</p></div>
                 <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="ytr-open" name="open" aria-describedby="ytr-open-desc"<%= state.open ? ' checked' : '' %>></div>
             </div>
             <div class="cf-section-foot"><button type="submit" class="btn btn-primary btn-sm">Save</button></div>

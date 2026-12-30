@@ -5,7 +5,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import logger from '../utils/logger.js';
 import { assertPublicUrl } from '../utils/safe-fetch.js';
-import ytdlpPool from '../utils/processPool.js';
+import ytdlpPool, { asAddress, isYouTubeTarget } from '../utils/processPool.js';
 import { notifyCookieRotation } from '../utils/cookie-health-monitor.js';
 import { resolverGroups, resolverSecret } from '../utils/music-resolver-config.js';
 import { tunnelProbeOk, playbackProbeOk } from './music-health-monitor.js';
@@ -189,6 +189,7 @@ export const pickFor = (searchQuery) => lastPicks.get(searchQuery) || null;
 
 async function tryLocalResolver(payload) {
     const data = await callResolver('/resolve', payload, payload.url || payload.searchQuery);
+    if (payload.url) rememberLength(payload.url, data?.audioUrl);
     const p = data?.picked;
     if (p && payload.searchQuery) {
         lastPicks.set(payload.searchQuery, p);
@@ -211,15 +212,28 @@ async function tryResolverInfo(target, flat) {
     return Array.isArray(data?.entries) && data.entries.length ? data.entries : null;
 }
 
+/** What YouTube finds for a name, for a list to choose from. Asks our own resolvers only; empty when none answers. */
+export async function youtubeSearch(query, limit = 8) {
+    const entries = await tryResolverInfo(`ytsearch${limit}:${query}`, true).catch(() => null);
+    return (entries ?? []).map((e) => ({
+        title: e.title || '', author: e.uploader || e.channel || '', seconds: Math.round(Number(e.duration)) || 0,
+        url: canonicalYouTubeUrl(e.webpage_url || e.url || `https://www.youtube.com/watch?v=${e.id}`),
+        thumbnail: e.thumbnail || e.thumbnails?.at(-1)?.url || null,
+    })).filter((s) => s.url && s.title);
+}
+
 /** A soundcloud.com link (also m.soundcloud.com); on.soundcloud.com short links redirect there inside yt-dlp. */
 export function isSoundCloudUrl(url) {
     return typeof url === 'string' && /^https?:\/\/([a-z0-9-]+\.)*soundcloud\.com\//i.test(url);
 }
 
-/** The resolver is YouTube-only: its format ladder would pick a 30s preview on a SoundCloud Go+ track. */
-function isYouTubeTarget(target) {
-    return typeof target === 'string' && (/^ytsearch\d*:/.test(target) || /(^|\/\/|\.)(youtube\.com|youtu\.be)\//.test(target));
-}
+/**
+ * yt-dlp opens any address, and answers with whatever the page there points to: anybody who may request a song could have this server
+ * read its own internal services. So an address from outside is checked before it is opened, the one that was typed or saved as well as
+ * the audio address yt-dlp found there. (What yt-dlp opens on its way, redirects included, is checked by utils/public-proxy.js.)
+ * → the address, written as it was checked. Throws when it is private, on this machine, or no web address at all.
+ */
+const checkedAddress = async (text, options) => (await assertPublicUrl(asAddress(String(text ?? '')), options)).url.href;
 
 // YouTube's player.js signature challenge cannot be solved in pure Python since mid-2026 ("The page
 // needs to be reloaded" even with fresh cookies + PO tokens): yt-dlp must shell out to a JS runtime
@@ -542,16 +556,13 @@ class YtDlpExtractor extends BaseExtractor {
 
         const isUrl = sanitizedQuery.match(/^https?:\/\//);
 
-        // /play <url> reaches yt-dlp's generic extractor for any site (audit 2026-11-22 M8): refuse URLs whose
-        // host is private, loopback, link-local or the metadata address, so members cannot probe internal
-        // services through the bot. (yt-dlp can still follow a public site's redirect; this stops the direct case.)
-        if (isUrl) {
-            try {
-                await assertPublicUrl(sanitizedQuery);
-            } catch (err) {
-                logger.warn(`[YtDlp] Refused URL (${err.code || err.message}): ${sanitizedQuery.slice(0, 200)}`);
-                return this.createResponse();
-            }
+        // A link to one YouTube video: YouTube's own oEmbed knows the title in a fraction of a second, and the audio lookup gives the
+        // length, so our resolver is asked once per link and not twice (2-3 s each). What oEmbed does not know (private,
+        // removed, not for embedding) takes the full lookup below. Only the video's id is used, never the host that was typed.
+        const video = source.platform === 'youtube' && source.type === 'video' ? canonicalYouTubeUrl(sanitizedQuery) : null;
+        if (video) {
+            const track = await this._trackFromOEmbed(video, context, { title: true });
+            if (track) return this.createResponse(null, [track]);
         }
 
         // Handle YouTube Mix/Radio playlists - try as playlist first, fall back to single video
@@ -635,9 +646,19 @@ class YtDlpExtractor extends BaseExtractor {
         // bot-walls on the OVH IP — and stream() resolves the audio URL separately anyway.
         const flat = isPlaylist || /^ytsearch\d*:/.test(searchQuery);
 
+        // The resolvers are for YouTube only: their format ladder would pick a 30s preview on a SoundCloud Go+ track, and they stand in
+        // home networks.
+        let target = searchQuery;
         if (isYouTubeTarget(searchQuery)) {
             const entries = await tryResolverInfo(searchQuery, flat);
             if (entries) return entries.map(e => JSON.stringify(e)).join('\n');
+        } else {
+            try {
+                target = await checkedAddress(searchQuery);
+            } catch (err) {
+                logger.warn(`[YtDlp] Refused URL (${err.code || err.message}): ${searchQuery.slice(0, 200)}`);
+                return null;
+            }
         }
 
         // Routed through ytdlpPool so metadata extraction uses the SAME venv yt-dlp as streaming —
@@ -654,7 +675,7 @@ class YtDlpExtractor extends BaseExtractor {
         const cookies = cookieSession();
         args.push(...cookies.args);
         args.push(flat ? '--flat-playlist' : '--no-playlist');
-        args.push('--', searchQuery);
+        args.push('--', target);
 
         let result;
         try {
@@ -817,39 +838,41 @@ class YtDlpExtractor extends BaseExtractor {
     }
 
     /**
-     * Build a Track for a YouTube video yt-dlp couldn't extract, using the public oEmbed
-     * endpoint for title/channel. Flagged `ytdlpUnresolved` so stream() skips the doomed
-     * direct attempts and goes straight to search (YouTube candidates, then SoundCloud).
+     * A Track for a YouTube video from the public oEmbed endpoint (title, channel, picture).
+     *   title: true   the quick way to the title of a link; the audio is looked up as for any track
+     *   otherwise     yt-dlp couldn't extract the video. Flagged `ytdlpUnresolved` so stream() skips the doomed
+     *                 direct attempts and goes straight to search (YouTube candidates, then SoundCloud).
      */
-    async _trackFromOEmbed(url, context) {
+    async _trackFromOEmbed(url, context, { title = false } = {}) {
         try {
             const res = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
-                signal: AbortSignal.timeout(8000)
+                signal: AbortSignal.timeout(title ? 2500 : 8000)
             });
             if (!res.ok) {
-                logger.warn(`[YtDlp] oEmbed fallback HTTP ${res.status} for ${url}`);
+                logger[title ? 'info' : 'warn'](`[YtDlp] oEmbed ${title ? 'title' : 'fallback'} HTTP ${res.status} for ${url}`);
                 return null;
             }
             const data = await res.json();
             if (!data?.title) return null;
 
             const author = (data.author_name || 'Unknown').replace(/ - Topic$/, '');
-            logger.warn(`[YtDlp] Extraction failed; queueing from oEmbed metadata: ${data.title} — ${author}`);
+            if (title) logger.info(`[YtDlp] Found: ${data.title} (oEmbed)`);
+            else logger.warn(`[YtDlp] Extraction failed; queueing from oEmbed metadata: ${data.title} — ${author}`);
             return new Track(this.context.player, {
                 title: data.title,
                 description: '',
                 author,
                 url,
                 thumbnail: data.thumbnail_url,
-                duration: '0:00',
+                duration: this.formatDuration(title ? lengths.get(url) : null),
                 views: 0,
                 requestedBy: context.requestedBy,
                 source: 'youtube',
                 metadata: context.metadata,
-                ytdlpUnresolved: true
+                ...(title ? {} : { ytdlpUnresolved: true })
             });
         } catch (err) {
-            logger.warn(`[YtDlp] oEmbed fallback failed for ${url}: ${err.message}`);
+            logger.warn(`[YtDlp] oEmbed ${title ? 'title' : 'fallback'} failed for ${url}: ${err.message}`);
             return null;
         }
     }
@@ -869,6 +892,7 @@ class YtDlpExtractor extends BaseExtractor {
     async stream(info) {
         const url = await this._stream(info);
         if (typeof url === 'string') notePlayback(info, { path: pathOfUrl(url) });
+        fillLength(info);
         return url;
     }
 
@@ -905,8 +929,9 @@ class YtDlpExtractor extends BaseExtractor {
             if (prefetched) { notePlayback(info, { prefetched: true }); return prefetched; }
 
             // Try direct URL first
+            const justFailed = prefetchJustFailed(info.url);
             try {
-                return await this.getAudioUrlDirect(info.url);
+                return await this.getAudioUrlDirect(info.url, justFailed ? 1 : 3, { askResolver: !justFailed });
             } catch (directErr) {
                 // Try with title + author first, then title only as last resort
                 const fullQuery = `${info.title || ''} ${info.author || ''}`.replace(/\[Deleted video\]/gi, '').trim();
@@ -1144,17 +1169,18 @@ class YtDlpExtractor extends BaseExtractor {
         return args;
     }
 
-    async getAudioUrlDirect(url, maxAttempts = 3) {
+    async getAudioUrlDirect(url, maxAttempts = 3, { askResolver = true } = {}) {
         // Residential resolver first (server2 via tunnel). On any failure — tunnel down,
         // resolver timeout, cookies dead on server2 — fall through to the local yt-dlp
         // pool below without any change in behaviour.
-        if (isYouTubeTarget(url)) {
+        if (askResolver && isYouTubeTarget(url)) {
             const resolverUrl = await tryLocalResolver({ url });
             if (resolverUrl) return resolverUrl;
         }
         try {
             const localUrl = await this._localAudioUrlDirect(url, maxAttempts);
             resolverCounters.localOk++;
+            rememberLength(url, localUrl);
             return localUrl;
         } catch (err) {
             resolverCounters.localFail++;
@@ -1162,7 +1188,9 @@ class YtDlpExtractor extends BaseExtractor {
         }
     }
 
-    async _localAudioUrlDirect(url, maxAttempts) {
+    async _localAudioUrlDirect(given, maxAttempts) {
+        const elsewhere = !isYouTubeTarget(given);
+        const url = elsewhere ? await checkedAddress(given) : given;
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
             const args = this._buildStreamArgs(url);
             args.push('--', url);
@@ -1173,7 +1201,7 @@ class YtDlpExtractor extends BaseExtractor {
                 // --print urls can return multiple lines (video + audio), take first
                 const resultUrl = result.stdout.trim().split('\n')[0].trim();
                 logger.info(`[YtDlp] Got audio URL (attempt ${attempt + 1})`);
-                return resultUrl;
+                return elsewhere ? await checkedAddress(resultUrl, { ports: null }) : resultUrl;
             }
 
             const stderrFull = result.stderr || '';
@@ -1318,6 +1346,31 @@ export function prefetchExpiry(audioUrl, now = Date.now()) {
     return expireMs;
 }
 
+// How long videos are, in seconds: googlevideo's audio links say it (`dur=212.061`, or `/dur/212.061/` in a playlist link).
+// oEmbed, which gives the title of a link, does not know it. A live stream has none.
+const lengths = new Map(); // canonical url -> seconds (bounded)
+const LENGTHS_MAX = 1000;
+
+function rememberLength(url, audioUrl) {
+    const key = canonicalYouTubeUrl(url);
+    const seconds = Math.round(Number(String(audioUrl ?? '').match(/[?&/]dur[=/](\d+(?:\.\d+)?)/)?.[1])) || 0;
+    if (!key || seconds <= 0) return;
+    if (lengths.size >= LENGTHS_MAX) lengths.delete(lengths.keys().next().value);
+    lengths.set(key, seconds);
+}
+
+/** Give a track that was queued without a length its length, once its audio has been looked up. */
+function fillLength(track) {
+    if (!track?.title || track.durationMS > 0) return;
+    const seconds = lengths.get(canonicalYouTubeUrl(track.url));
+    if (seconds) track.duration = YtDlpExtractor.prototype.formatDuration(seconds);
+}
+
+// A link our resolvers just could not serve: stream() goes on without asking them the same thing again.
+const failedNow = new Map(); // canonical url -> until
+const FAILED_MS = 10_000;
+const prefetchJustFailed = (url) => (failedNow.get(canonicalYouTubeUrl(url)) || 0) > Date.now();
+
 export function prefetchStream(track) {
     const key = canonicalYouTubeUrl(track?.url);
     if (!key || track?.raw?.ytdlpUnresolved) return Promise.resolve(null);
@@ -1327,7 +1380,13 @@ export function prefetchStream(track) {
 
     prefetchCounters.started++;
     const p = tryLocalResolver({ url: key }).then((audioUrl) => {
-        if (!audioUrl) { prefetchCounters.failed++; return null; }
+        if (!audioUrl) {
+            prefetchCounters.failed++;
+            for (const [k, until] of failedNow) if (until <= Date.now()) failedNow.delete(k);
+            failedNow.set(key, Date.now() + FAILED_MS);
+            return null;
+        }
+        fillLength(track);
         if (prefetchCache.size >= PREFETCH_MAX_ENTRIES) prefetchCache.delete(prefetchCache.keys().next().value);
         prefetchCache.set(key, { url: audioUrl, expiresAt: prefetchExpiry(audioUrl) });
         prefetchCounters.cached++;

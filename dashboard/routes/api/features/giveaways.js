@@ -7,6 +7,7 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
+import { DRAW_PROBLEMS } from '../../../../core/giveaway-draw.js';
 import configCache from '../../../../utils/configCache.js';
 
 const router = express.Router({ mergeParams: true });
@@ -32,7 +33,7 @@ router.put('/host-roles', async (req, res) => {
     const ids = [...new Set((Array.isArray(req.body?.roles) ? req.body.roles : []).map(String))];
     if (ids.length > 25 || ids.some(id => !/^\d{17,20}$/.test(id))) return res.status(400).json({ error: 'Pick up to 25 roles.' });
     const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
-    if (guild && ids.some(id => !guild.roles.cache.has(id) || id === guildId)) return res.status(400).json({ error: 'A role is not in this server.' });
+    if (ids.some(id => id === guildId || !guild?.roles.cache.has(id))) return res.status(400).json({ error: 'A role is not in this server.' });
     const conn = await pool.getConnection();
     try {
         await conn.beginTransaction();
@@ -267,7 +268,8 @@ router.post('/:giveawayId/end', async (req, res) => {
 
         const botClient = req.botClient;
         if (botClient?.giveawayManager) {
-            await botClient.giveawayManager.endGiveaway(giveaway, false, req.user);
+            const { problem } = await botClient.giveawayManager.endGiveaway(giveaway, false, { id: req.user?.id, username: req.user?.username });
+            if (problem === 'unavailable') return res.status(409).json({ error: DRAW_PROBLEMS.unavailable });
         } else {
             await pool.execute(
                 'UPDATE giveaways SET is_active = 0, ends_at = NOW() WHERE id = ?',
@@ -301,7 +303,8 @@ router.post('/:giveawayId/reroll', async (req, res) => {
 
         const botClient = req.botClient;
         if (botClient?.giveawayManager) {
-            await botClient.giveawayManager.endGiveaway(giveaway, true, req.user);
+            const { problem } = await botClient.giveawayManager.endGiveaway(giveaway, true, { id: req.user?.id, username: req.user?.username });
+            if (problem) return res.status(409).json({ error: DRAW_PROBLEMS[problem] });
             res.json({ success: true, message: 'Winners rerolled' });
         } else {
             res.status(500).json({ error: 'Giveaway manager not available' });

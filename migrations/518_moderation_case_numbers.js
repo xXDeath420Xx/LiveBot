@@ -1,5 +1,5 @@
 /**
- * Migration 518 — per-server moderation case numbers and the public action line (TMC takeover, Task 4).
+ * Migration 518 — per-server moderation case numbers and the public action line (a server's takeover, part 4).
  * Live side: core/infraction-cases.js (numbers), core/moderation-manager.js (mod-log card, public line).
  *
  *   moderation_case_counters (guild_id PK, last_case)  the last case number handed out in each server. New records

@@ -12,7 +12,8 @@
  *                      (<label><input id="x"> Text</label>); controls with an id and aria-label;
  *                      h2-h4 headings (by id when they have one, else by text)
  *   generated pages    core/feature-config-spec.js fields (label + the fc-f-<key> id the
- *                      feature-config partial gives each control)
+ *                      feature-config partial gives each control), and their list by its title; the same
+ *                      for a part of a hand-made page that the feature-config partial draws (PART_SPECS)
  *
  * Scripts, styles and EJS comments are ignored; labels or ids built by EJS (<%= ... %>) are
  * skipped, since their text is not known until render. A partial that serves several pages is
@@ -24,6 +25,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { PART_SPECS } from './feature-config-spec.js';
 
 const MAX_PER_PAGE = 120; // the Streams page reached 80 with the Streaming role (2026-12-20)
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#039;': "'", '&nbsp;': ' ', '&middot;': '·', '&mdash;': '—', '&ndash;': '–', '&hellip;': '…' };
@@ -107,6 +109,13 @@ export function includesIn(src) {
     return [...String(src ?? '').matchAll(/include\(\s*['"`]([^'"`$]+)['"`]/g)].map((m) => m[1]);
 }
 
+/** The parts (PART_SPECS) a template shows through the feature-config partial. */
+export function partsIn(src) {
+    return [...String(src ?? '').matchAll(/include\(\s*['"]feature-config['"]\s*,\s*\{\s*featureKey:\s*['"]([a-z-]+)['"]/g)].map((m) => m[1]);
+}
+/** The list of a spec, found by its heading. */
+const listField = (spec) => (spec?.list?.folded && spec.list.title ? [{ label: cleanText(spec.list.title), field: `text:${cleanText(spec.list.title)}` }] : []);
+
 /** Static pageMap entries ({ page, partial }) from manage-tailwind.ejs. */
 export function parsePageMap(template) {
     const start = template.indexOf('const pageMap = {');
@@ -141,8 +150,9 @@ export function buildIndex({ nav = [], pageMap = [], readPartial = () => null, s
         const own = extractFields(src);
         for (const inc of includesIn(src)) {
             const sub = inc.replace(/^\.\//, '').replace(/^partials\/manage\//, '');
-            own.push(...fieldsOfPartial(sub, seen));
+            if (sub !== 'feature-config') own.push(...fieldsOfPartial(sub, seen));   // that one is drawn from a spec
         }
+        for (const part of partsIn(src)) own.push(...listField(PART_SPECS[part]));
         return own;
     };
 
@@ -156,7 +166,8 @@ export function buildIndex({ nav = [], pageMap = [], readPartial = () => null, s
         } else if (specs[page] && Array.isArray(specs[page].fields)) {
             fields = specs[page].fields
                 .filter((f) => f && f.key && f.label)
-                .map((f) => ({ label: cleanText(f.label), field: `fc-f-${f.key}` }));
+                .map((f) => ({ label: cleanText(f.label), field: `fc-f-${f.key}` }))
+                .concat(listField(specs[page]));
         }
         const seen = new Set();
         const rows = [];

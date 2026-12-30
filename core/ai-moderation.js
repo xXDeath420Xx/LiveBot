@@ -41,6 +41,7 @@ import crypto from 'node:crypto';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
+import { PHISHING_SETTINGS, changeText } from './setting-changes.js';
 import { isExempt, isIgnoredChannel } from './protection-exempt.js';
 import { isMessageLoggingOptedOut } from './privacy-settings.js';
 import { analyzeMessage, mightContainLink } from './obfuscated-url.js';
@@ -57,6 +58,7 @@ import autoLogic from './auto-escalation-logic.js';
 import { fromImageKey, sameImage, IMAGE_KEY_RE } from './image-fingerprint.js';
 import { domainAgeDays, resolveInvite } from './link-intel.js';
 import { screenQueue, classifyQueue, HeavySkip } from './heavy-queue.js';
+import { saveOnStop } from './shutdown.js';
 
 const LOG = '[AIMod]';
 const mt = () => import('./message-threats.js');
@@ -167,7 +169,12 @@ function meter(guildId) {
         pool.execute('SELECT ai_mod_local_calls l, ai_mod_cloud_calls c FROM server_stats WHERE guild_id = ? AND date = ?', [guildId, day])
             .then(([[r]]) => { if (r) { m.local += Number(r.l || 0); m.cloud += Number(r.c || 0); } }).catch(() => {});
     }
-    if (!flushTimer) { flushTimer = setInterval(() => { for (const [g, mm] of meters) void flushMeter(g, mm); }, 60_000); flushTimer.unref?.(); }
+    if (!flushTimer) {
+        const flushAll = () => Promise.all([...meters].map(([g, mm]) => flushMeter(g, mm)));
+        flushTimer = setInterval(() => { void flushAll(); }, 60_000);
+        flushTimer.unref?.();
+        saveOnStop('AI moderation counts', flushAll);
+    }
     return m;
 }
 function bump(m, k) { m[k]++; m.pending[k]++; }
@@ -546,15 +553,16 @@ export async function saveConfig(guild, patch = {}, by = null) {
     }
     const cols = Object.keys(values);
     if (!cols.length) return { ok: true, changed: [] };
+    const { row: before } = await (await mt()).getSettings(guild.id);
     await pool.execute(
         `INSERT INTO phishing_config (guild_id, enabled, ${cols.join(', ')}) VALUES (?, 0, ${cols.map(() => '?').join(', ')})
          ON DUPLICATE KEY UPDATE ${cols.map(c => `${c} = VALUES(${c})`).join(', ')}`,
         [guild.id, ...cols.map(c => values[c])]);
     (await mt()).invalidate(guild.id);
     logger.info(`${LOG} settings changed in ${guild.id} by ${by}: ${cols.join(', ')}`);
-    void logFeatureEvent(() => (guild), 'automod.aiSettings', () => ({
-        title: '⚙️ AI Moderation Settings Changed',
-        fields: [['Changed', cols.map(c => c.replace(/^ai_mod_/, '').replace(/_/g, ' ')).join(', '), false], ['By', userLabel(by)]],
+    const text = changeText(PHISHING_SETTINGS, before, values);
+    if (text) void logFeatureEvent(() => (guild), 'automod.aiSettings', () => ({
+        title: '⚙️ AI Moderation Settings Changed', description: text, fields: [['By', userLabel(by)]],
     }));
     return { ok: true, changed: cols };
 }

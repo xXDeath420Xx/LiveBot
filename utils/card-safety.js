@@ -122,7 +122,25 @@ export function isCardOwner(req, card) {
     return ownedCardIds(req).has(Number(card.id));
 }
 
+// ---------------------------------------------------------------- a card with a password
+
+/**
+ * Open a card with its password, for this browser session (the card page reads the same session key). The card is
+ * found by its address or its share token, like the card page finds it; looking for the token only meant that a
+ * locked card, whose form sends the address, never opened. Spaces around the password do not count: they are cut off
+ * when it is set. Returns the page to go to; after a wrong password it carries ?error=, which the page puts in words.
+ */
+export async function unlockCard(db, { address, password, session }) {
+    const page = `/card/${encodeURIComponent(address)}`;
+    const [cards] = await db.execute('SELECT id, password_hash FROM birthday_cards WHERE slug = ? OR share_token = ? LIMIT 1', [address, address]);
+    if (!cards.length) return page;   // the page itself says that there is no such card
+    const hash = crypto.createHash('sha256').update(String(password ?? '').trim()).digest('hex');
+    if (cards[0].password_hash && hash !== cards[0].password_hash) return `${page}?error=wrong_password`;
+    if (session) session[`card_unlocked_${cards[0].id}`] = true;
+    return page;
+}
+
 export default {
-    safeCardUrl, safeCssColor, safeFontName, sanitizeCardForRender, isCardOwner, ownedCardIds,
+    safeCardUrl, safeCssColor, safeFontName, sanitizeCardForRender, isCardOwner, ownedCardIds, unlockCard,
     rememberOwnedCard, forgetOwnedCard, encodeOwnedCards, decodeOwnedCards, CARD_URL_FIELDS,
 };

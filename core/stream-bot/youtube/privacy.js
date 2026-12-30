@@ -27,7 +27,7 @@ export async function youtubeExport(db, profileId, prefix = 'stream_bot_') {
         if (rows.length) out.youtube_live = rows;
     } catch (err) { if (!missing(err)) throw err; }
     try {
-        const [rows] = await db.query(`SELECT day, units, calls FROM \`${prefix}youtube_quota\` WHERE profile_id = ? ORDER BY day DESC LIMIT 60`, [profileId]);
+        const [rows] = await db.query(`SELECT * FROM \`${prefix}youtube_quota\` WHERE profile_id = ? ORDER BY day DESC LIMIT 60`, [profileId]);
         if (rows.length) out.youtube_quota = rows;
     } catch (err) { if (!missing(err)) throw err; }
     return out;

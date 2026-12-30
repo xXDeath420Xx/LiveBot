@@ -7,8 +7,9 @@
  * name matters: `/admin mod purge` already exists and cleans messages by filter, which is a
  * different job from erasing one person's history.
  *
- * Gated to Administrator so it does not appear for members at all; the handler then requires the
- * server OWNER, because this permanently deletes other people's messages.
+ * Gated to Administrator so it does not appear for members at all; core/member-erase.js then asks
+ * Discord for it again, because this permanently deletes other people's messages. The Moderation page
+ * of the dashboard does the same (_erase-members.ejs).
  */
 import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
 import { handle } from './admin-purge-handler.js';
@@ -28,7 +29,7 @@ export default {
         .addBooleanOption(o => o.setName('on-ban').setDescription('Erase when a member is banned'))
         .addBooleanOption(o => o.setName('include-mentions').setDescription('Also delete messages that mention them'))
         .addBooleanOption(o => o.setName('exempt-mod-logs').setDescription('Keep moderation and ban records (recommended)'))
-        .addBooleanOption(o => o.setName('archive').setDescription('Archive every message before deleting it'))
+        .addBooleanOption(o => o.setName('archive').setDescription('Keep a copy of every message for 30 days'))
         .addIntegerOption(o => o.setName('grace-minutes').setDescription('Wait this long, so a rejoin cancels it')
           .setMinValue(0).setMaxValue(1440)))
 
@@ -40,14 +41,14 @@ export default {
         .addUserOption(o => o.setName('user').setDescription('The former member').setRequired(true))
         .addStringOption(o => o.setName('confirm').setDescription('Type the server name exactly to run it for real'))
         .addIntegerOption(o => o.setName('max-age-days')
-          .setDescription('Only look back this many days — this server has 5 years of logs')
+          .setDescription('Only look back this many days')
           .setMinValue(1).setMaxValue(3650)))
 
     .addSubcommand(sub =>
       sub.setName('backfill').setDescription('Erase everyone who has already left. Dry run unless you confirm.')
         .addStringOption(o => o.setName('confirm').setDescription('Type the server name exactly to run it for real'))
         .addIntegerOption(o => o.setName('max-age-days')
-          .setDescription('Only look back this many days — a full 5-year scan takes hours')
+          .setDescription('Only look back this many days. Years of messages take hours')
           .setMinValue(1).setMaxValue(3650)))
 
     .addSubcommand(sub =>
@@ -59,7 +60,7 @@ export default {
 
     .addSubcommand(sub =>
       sub.setName('cancel').setDescription('Stop a running erase')
-        .addIntegerOption(o => o.setName('job').setDescription('The job number from /erase status').setRequired(true))),
+        .addIntegerOption(o => o.setName('job').setDescription('The job number from /utilities erase status').setRequired(true))),
 
   async execute(interaction) {
     return handle(interaction);

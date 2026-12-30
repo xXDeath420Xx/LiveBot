@@ -8,8 +8,8 @@
  *   ALERT_KINDS                   the alert box's event types (follow, sub tier, resub months, gift count, Bits, raid,
  *                                 redemption, power-up, tip, hype train, watch streak, charity, Kick follow / sub / gift / Kicks,
  *                                 YouTube subscriber, Super Chat, Super Sticker, new member, member milestone and gift memberships)
- *   LABEL_KEYS                    the stream labels: latest follower, sub, tip, cheer, raid and gifter; top cheer, donor and gifter;
- *                                 this stream's followers, subs, Bits and tips; one goal's progress (Studio Web, 2026-11-22)
+ *   LABEL_KEYS                    the stream labels: latest follower, sub, tip, cheer, Kicks, raid and gifter; top cheer, donor and
+ *                                 gifter; this stream's followers, subs, Bits, Kicks and tips; one goal's progress
  *   TWITCH_NEEDS                  which Twitch features (scopes.js TWITCH_FEATURES keys) a widget needs
  *   CHAT_PLATFORMS                what a Chat overlay can show (YouTube only reaches it once YouTube is set up, §13.1)
  *   alertKeyFor(ev, general)      the alert an event shows, or null
@@ -34,6 +34,7 @@ import { TIP_SOURCES } from '../events.js';
 import { LEADERBOARD_DEFAULTS, WIDGET_DEFAULTS, WIDGET_CODE_LIMITS, cleanLeaderboard, cleanWidget, widgetBytes } from './types-wave4b.js';
 import { WAVE_D_DEFAULTS, WAVE_D_TYPES, cleanWaveD, cleanGoalTiers } from './types-wave-d.js';
 import { WATCH_DEFAULTS, cleanWatch } from '../watch/settings.js';
+import { YT_BESIDE_NOTE } from '../youtube/policy.js';
 
 export const POSITIONS = Object.freeze(['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right']);
 export const POSITION_LABEL = Object.freeze({
@@ -136,7 +137,7 @@ export const OVERLAY_TYPES = Object.freeze([
         description: 'A live ranking of the words or numbers chat types while a word vote is open.' },
     { type: 'socials', label: 'Social links', sourceName: 'CertiFried Socials', capabilities: [], audio: false,
         description: "Your handles with each platform's icon, in a row or one at a time, in your font and colours." },
-    // 2026-12-13 (Member72's cart-hit counter): shows nothing; sends a small picture of the game to CertiFried (core/stream-bot/watch).
+    // 2026-12-13 (Maple's cart-hit counter): shows nothing; sends a small picture of the game to CertiFried (core/stream-bot/watch).
     { type: 'watch', label: 'Game watcher', sourceName: 'CertiFried Game Watcher', capabilities: [], audio: false,
         description: 'Sends a small picture of your game to CertiFried each second, through OBS on your PC, so automations can save examples of moments like getting hit by the cart. Shows nothing on stream.' },
 ]);
@@ -147,7 +148,7 @@ export const isOverlayType = (t) => TYPE.has(t);
 export const typesFor = (capability) => OVERLAY_TYPES.filter((t) => t.capabilities.includes(capability)).map((t) => t.type);
 
 export const LIMITS = Object.freeze({
-    overlays: 30, name: 80, template: 300, variations: 10, durationMs: [2000, 30000], volume: [0, 100], fontSize: [16, 120],
+    overlays: 200, name: 80, template: 300, variations: 10, durationMs: [2000, 30000], volume: [0, 100], fontSize: [16, 120],
     margin: [0, 400], width: [160, 1920], chatMessages: [1, 50], chatFade: [0, 600], events: [1, 20], goalTarget: [1, 1e9], gapMs: [0, 5000],
     ttsMin: [0, 1e6], ttsChars: 200, mediaScale: [10, 200], textDelayMs: [0, 5000], contains: 60,
 });
@@ -351,8 +352,46 @@ function defaultAlert(key) {
     };
 }
 
-export const GOAL_METRICS = Object.freeze(['followers', 'subs', 'bits', 'tips', 'manual']);
-export const GOAL_LABEL = Object.freeze({ followers: 'Followers (Twitch, Kick and YouTube subscribers)', subs: 'Subs (new, resubs and gifts)', bits: 'Bits (cheers and power-ups)', tips: 'Tips', manual: 'Set by hand or by an automation' });
+/** The kinds of goal that show a real number, and where goal-numbers.js reads it: totals (channel-totals.js) added up, or the streamer's own goal on Twitch. */
+export const GOAL_READS = Object.freeze({
+    all_followers: { totals: ['twitch.followers'] }, all_subs: { totals: ['twitch.subs', 'kick.subs'] }, all_youtube: { totals: ['youtube.subs'] },
+    twitch_followers: { goal: ['followers'] }, twitch_subs: { goal: ['subs'] }, twitch_bits: { goal: ['bits', 'cheerers'] },
+});
+const COUNTED = 'Counted from your events as they arrive; correct it here at any time. Test events do not count.';
+const TWITCH_GOAL = 'The number and the target are those of the goal you set in your Twitch Creator Dashboard, and move with it. Nothing is shown while no such goal is running.';
+/** What a goal can count: [group on the page, label, where the number comes from, the label where YouTube is linked next to other platforms].
+ *  The first seven start at 0. */
+const GOALS = Object.freeze({
+    followers: ['Counted from 0', 'Followers (Twitch, Kick and YouTube subscribers)', COUNTED, 'Followers (YouTube subscribers beside them)'],
+    subs: ['Counted from 0', 'Subs (new, resubs and gifts)', COUNTED, 'Subs (new, resubs and gifts; YouTube members beside them)'],
+    members: ['Counted from 0', 'YouTube members (new and gifted)', COUNTED],
+    bits: ['Counted from 0', 'Bits (cheers and power-ups)', COUNTED],
+    kicks: ['Counted from 0', 'Kicks', COUNTED],
+    tips: ['Counted from 0', 'Tips', COUNTED, 'Tips (Super Chats beside them)'],
+    manual: ['Counted from 0', 'Set by hand or by an automation', 'Set it here or with the Change a goal action.'],
+    all_followers: ['Your real total', 'All your Twitch followers', 'The number Twitch shows. New followers are added at once, and it is read again every two minutes while the goal is open. Kick does not tell apps how many followers you have.'],
+    all_subs: ['Your real total', 'All your subs on Twitch and Kick', 'The numbers Twitch and Kick show, added up, gifted subs included. New subs are added at once, and both are read again every two minutes while the goal is open.'],
+    all_youtube: ['Your real total', 'Your YouTube subscribers', 'The number YouTube shows, read again every 15 minutes while the goal is open. YouTube rounds it (1,234 shows as 1,230) and does not allow adding it to other numbers.'],
+    twitch_followers: ['Your goal on Twitch', 'Your follower goal on Twitch', TWITCH_GOAL],
+    twitch_subs: ['Your goal on Twitch', 'Your sub goal on Twitch', TWITCH_GOAL],
+    twitch_bits: ['Your goal on Twitch', 'Your Bits goal on Twitch', TWITCH_GOAL],
+});
+export const GOAL_METRICS = Object.freeze(Object.keys(GOALS));
+/** For the edit page: [{ value, label, group, note, reads: '' | 'total' | 'goal' }]. youtube: how it is linked (youtube/policy.js youtubeAmong). */
+export const goalChoices = (youtube = null) => Object.entries(GOALS).map(([value, [group, label, note, beside]]) => ({ value, group, reads: GOAL_READS[value]?.goal ? 'goal' : GOAL_READS[value] ? 'total' : '',
+    ...(beside && youtube === 'beside' ? { label: beside, note: `${note} ${YT_BESIDE_NOTE}` } : { label, note }) }));
+export const GOAL_CHOICES = Object.freeze(goalChoices());
+/** A goal overlay's number and target now, from its row; current null: a real number that is not read yet. youtube: its part, which stands beside
+ *  the number, or is in it when YouTube is the only platform linked (o.alone). */
+export function goalNow(o, read = o.state?.read) {
+    const metric = o.config?.metric;
+    if (!GOAL_READS[metric]) {
+        const own = Number(o.state?.current) || 0, youtube = Number(o.state?.youtube) || 0;
+        return { current: o.alone ? own + youtube : own, youtube: o.alone ? 0 : youtube, target: o.config?.target };
+    }
+    const r = read?.metric === metric ? read : {};
+    return { current: r.current ?? null, target: r.target || o.config?.target };
+}
 export const EVENT_LIST_TYPES = Object.freeze(['follow', 'sub', 'resub', 'gift_sub', 'cheer', 'raid', 'tip', 'redemption', 'bits.used', 'membership', 'hype_train.begin',
     'watch_streak', 'charity', 'kicks.gifted']);
 
@@ -361,13 +400,20 @@ const COMMON = { position: 'bottom-left', margin: 48 };
 // ── widgets ────────────────────────────────────────────────────────────────────────────────
 /** Stream labels: the key, its title on the overlay, and its plain text address (/text/<key>). */
 export const LABEL_KEYS = Object.freeze(['latest_follower', 'latest_sub', 'latest_tip', 'top_cheer',
-    'latest_cheer', 'latest_raid', 'latest_gifter', 'top_donor', 'top_gifter', 'session_followers', 'session_subs', 'session_bits', 'session_tips', 'goal_progress']);
+    'latest_cheer', 'latest_kicks', 'latest_raid', 'latest_gifter', 'top_donor', 'top_gifter', 'session_followers', 'session_subs', 'session_bits', 'session_kicks', 'session_tips', 'goal_progress']);
 export const LABEL_TITLE = Object.freeze({ latest_follower: 'Latest follower', latest_sub: 'Latest sub', latest_tip: 'Latest tip', top_cheer: 'Top cheer',
-    latest_cheer: 'Latest cheer', latest_raid: 'Latest raid', latest_gifter: 'Latest gifter', top_donor: 'Top donor', top_gifter: 'Top gifter',
-    session_followers: 'Followers this stream', session_subs: 'Subs this stream', session_bits: 'Bits this stream', session_tips: 'Tips this stream', goal_progress: 'Goal' });
+    latest_cheer: 'Latest cheer', latest_kicks: 'Latest Kicks', latest_raid: 'Latest raid', latest_gifter: 'Latest gifter', top_donor: 'Top donor', top_gifter: 'Top gifter',
+    session_followers: 'Followers this stream', session_subs: 'Subs this stream', session_bits: 'Bits this stream', session_kicks: 'Kicks this stream', session_tips: 'Tips this stream', goal_progress: 'Goal' });
 /** What fills the tip jar. Bits and Kicks count as money at bitsPerUnit / kicksPerUnit to one unit of the jar. */
 export const TIPJAR_SOURCES = Object.freeze(['tips', 'superchats', 'bits', 'kicks']);
 export const TIPJAR_SOURCE_LABEL = Object.freeze({ tips: 'Tips (StreamElements, Streamlabs, Ko-fi and the others)', superchats: 'YouTube Super Chats and Super Stickers', bits: 'Bits (cheers and power-ups)', kicks: 'Kicks' });
+/** What is in a tip jar now, from its row. Super Chats stand beside the total; they are in it when nothing else is: YouTube is the only platform
+ *  linked (o.alone), or the jar takes nothing but Super Chats. */
+export function jarNow(o) {
+    const own = Number(o.state?.total) || 0, youtube = Number(o.state?.youtube) || 0;
+    const together = o.alone || (o.config?.sources || []).every((s) => s === 'superchats');
+    return { total: Math.round((together ? own + youtube : own) * 100) / 100, youtube: together ? 0 : youtube };
+}
 /** End credits: the sections, in the order they roll. */
 export const CREDIT_SECTIONS = Object.freeze(['followers', 'subs', 'gifters', 'raiders', 'cheerers', 'tippers', 'mods']);
 export const CREDIT_TITLE = Object.freeze({ followers: 'New followers', subs: 'Subscribers', gifters: 'Gifted subs', raiders: 'Raiders', cheerers: 'Cheered Bits', tippers: 'Tips', mods: 'Moderators' });
@@ -387,7 +433,7 @@ const DEFAULTS = {
     }),
     layout: () => ({ items: [] }),
     chat: () => ({ ...COMMON, width: 460, font: 'system', fontSize: 22, textColor: '#ffffff', plate: 'soft', maxMessages: 12, fadeAfterSec: 0,
-        showBadges: true, showPlatform: true, hideCommands: false, hideUsers: '', platforms: ['twitch', 'kick', 'youtube'], thirdParty: true }),
+        showBadges: true, showPlatform: true, hideCommands: false, hideUsers: '', platforms: ['twitch', 'kick', 'youtube'], thirdParty: true, gifs: false }),
     events: () => ({ ...COMMON, position: 'top-right', width: 440, font: 'system', fontSize: 20, textColor: '#ffffff', accentColor: '#b4e04f', plate: 'soft', max: 5,
         types: ['follow', 'sub', 'resub', 'gift_sub', 'cheer', 'raid', 'tip'] }),
     goal: () => ({ ...COMMON, position: 'bottom', width: 720, font: 'system', fontSize: 22, textColor: '#ffffff', barColor: '#b4e04f', plate: 'soft',
@@ -679,7 +725,7 @@ export function withDefaults(type, raw, ids = {}, errors = null) {
                 showBadges: bool(r.showBadges, d.showBadges), showPlatform: bool(r.showPlatform, d.showPlatform), hideCommands: bool(r.hideCommands, d.hideCommands),
                 hideUsers: text(r.hideUsers, 500).split(/[\s,]+/).map((x) => x.replace(/^@/, '').toLowerCase()).filter((x) => /^[a-z0-9_.-]{1,40}$/.test(x)).slice(0, 30).join(', '),   // YouTube handles allow . and -
                 platforms: platforms.length ? platforms : d.platforms,
-                thirdParty: bool(r.thirdParty, d.thirdParty),
+                thirdParty: bool(r.thirdParty, d.thirdParty), gifs: bool(r.gifs, d.gifs),
             };
         }
         case 'events': {
@@ -697,7 +743,7 @@ export function withDefaults(type, raw, ids = {}, errors = null) {
                 target: goalTarget,
                 showNumbers: bool(r.showNumbers, d.showNumbers),
                 // Wave D (#59): marks on the bar, each running an automation when the goal reaches it (core/stream-bot/media)
-                tiers: cleanGoalTiers(r.tiers, goalTarget, { text, listOf }, ids, errors) };
+                tiers: cleanGoalTiers(r.tiers, GOAL_READS[r.metric]?.goal ? Infinity : goalTarget, { text, listOf }, ids, errors) };   // Twitch sets that target
         }
         case 'counter': {
             const key = String(r.key ?? d.key).trim().toLowerCase();
@@ -830,6 +876,7 @@ export function goalIncrement(metric, ev) {
     switch (metric) {
         case 'followers': return ev.type === 'follow' && ['twitch', 'kick', 'youtube'].includes(ev.platform) ? 1 : 0;
         case 'subs':
+            if (ev.platform === 'youtube') return goalIncrement('members', ev);
             if (ev.type === 'sub') return ev.metadata?.isGift ? 0 : 1;   // gifted ones are counted from the gift event
             if (ev.type === 'resub') return 1;
             if (ev.type === 'gift_sub') return Math.max(1, Math.round(amt));
@@ -838,13 +885,22 @@ export function goalIncrement(metric, ev) {
             if (ev.type === 'cheer') return Math.max(0, amt);
             if (ev.type === 'bits.used' && ev.metadata?.kind !== 'cheer') return Math.max(0, amt);   // cheers arrive as 'cheer' too
             return 0;
-        case 'tips': return ev.type === 'tip' ? Math.max(0, amt) : 0;
+        case 'kicks': return ev.type === 'kicks.gifted' ? Math.max(0, amt) : 0;
+        case 'members':
+            if (ev.platform !== 'youtube') return 0;   // a tip service's memberships are not YouTube's
+            if (ev.type === 'gift_sub') return Math.max(1, Math.round(amt));
+            // a gifted one is counted from the gift; a milestone and a higher level are people who were members already
+            return ev.type === 'membership' && !['gift', 'milestone'].includes(ev.metadata?.kind) && !ev.metadata?.isUpgrade ? 1 : 0;
+        case 'tips': return ev.type === 'tip' && ev.metadata?.kind !== 'jewels' ? Math.max(0, amt) : 0;   // Jewels are not money
+        // Added to the number the platform gave, until it is read again (goal-numbers.js). A renewed sub is in it already.
+        case 'all_followers': return ev.type === 'follow' && ev.platform === 'twitch' ? 1 : 0;
+        case 'all_subs': return ['twitch', 'kick'].includes(ev.platform) && ['sub', 'gift_sub'].includes(ev.type) ? goalIncrement('subs', ev) : 0;
         default: return 0;
     }
 }
 
 export default {
-    OVERLAY_TYPES, ALERT_KINDS, ALERT_KEYS, alertKeysFor, CHAT_PLATFORMS, POSITIONS, FONTS, LAYOUTS, ANIMATIONS, EXIT_ANIMATIONS, PLATES, GOAL_METRICS, EVENT_LIST_TYPES, LIMITS,
+    OVERLAY_TYPES, ALERT_KINDS, ALERT_KEYS, alertKeysFor, CHAT_PLATFORMS, POSITIONS, FONTS, LAYOUTS, ANIMATIONS, EXIT_ANIMATIONS, PLATES, GOAL_METRICS, GOAL_READS, GOAL_CHOICES, EVENT_LIST_TYPES, LIMITS,
     TITLE_STYLES, GLOW_STYLES, SCENE_LIMITS, NOWPLAYING_BACKGROUNDS, LABEL_KEYS, LABEL_TITLE, TIPJAR_SOURCES, CREDIT_SECTIONS, CREDIT_TITLE, TWITCH_NEEDS, WIDGET_LIMITS,
     LAYOUT_LIMITS, ALERT_CODE_EXAMPLE, overlayType, isOverlayType, typesFor, alertKeyFor, alertAmount, pickVariation, variationMatches, sampleFor, defaultConfig, withDefaults, validateConfig, goalIncrement, tierNumber,
 };

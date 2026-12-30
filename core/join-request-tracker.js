@@ -14,7 +14,7 @@
  * Paging: /requests lists by DECISION time, newest first, and `before` accepts a request
  * id — so a sync can stop at the first page that holds a request it already stored.
  */
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
@@ -57,7 +57,7 @@ export function toJoinSource(hit) {
  * One members-search call, with WHY it gave nothing:
  *   ok            { status: 'ok', source }
  *   not_indexed   the member is not in Discord's search index yet. A brand-new member usually is not:
- *                 the index lags the join by a few seconds (2026-11-23, Server 5: the search ran
+ *                 the index lags the join by a few seconds (2026-11-23, Maple Hollow: the search ran
  *                 under a second after the join and came back empty; the same call minutes later had
  *                 the invite code and inviter). Discord also answers 202 + code 110000 while a whole
  *                 guild's index is being built.
@@ -164,6 +164,18 @@ async function storeRow(row, { posted }) {
     );
 }
 
+/**
+ * What to tell staff when Discord refuses to show the applications: the permission by name. Reading them takes the one that
+ * approves them, Kick Members (Discord's settings call it "Kick, Approve, and Reject Members"); with that already given, Manage
+ * Server is the other one Discord asks for. Null when the error is something else.
+ */
+export function missingPermission(guild, err) {
+    if (err?.code !== 50013 && err?.code !== 50001 && err?.status !== 403) return null;
+    const need = guild?.members?.me?.permissions?.has?.(PermissionFlagsBits.KickMembers)
+        ? 'Manage Server' : 'Kick Members ("Kick, Approve, and Reject Members" in Discord)';
+    return `The bot needs the ${need} permission to read the applications. Give it to the bot's role in Server Settings, Roles.`;
+}
+
 /** Stamp a row as announced. Only the caller that gets `true` may post it. */
 export async function claimForPosting(requestId) {
     const [res] = await pool.execute(
@@ -176,7 +188,8 @@ export async function claimForPosting(requestId) {
 /**
  * Pull newly decided requests into the table. On a guild's first sync the whole history
  * is stored pre-stamped as posted, so only decisions made from then on get announced.
- * Returns the number of new rows.
+ * Returns the number of new rows. Throws when Discord refuses; `missingPermission` on the
+ * error is true when staff can fix it, and its message then names the permission.
  */
 export async function syncGuild(guild) {
     const [[sync]] = await pool.execute(
@@ -206,12 +219,13 @@ export async function syncGuild(guild) {
             }
         }
     } catch (err) {
+        const missing = missingPermission(guild, err);
         await pool.execute(
             `INSERT INTO guild_join_request_sync (guild_id, last_poll_at, last_error) VALUES (?, NOW(), ?)
              ON DUPLICATE KEY UPDATE last_poll_at = NOW(), last_error = VALUES(last_error)`,
-            [guild.id, String(err.message).slice(0, 255)]
+            [guild.id, String(missing || err.message).slice(0, 255)]
         ).catch(() => {});
-        throw err;
+        throw missing ? Object.assign(new Error(missing), { missingPermission: true }) : err;
     }
 
     await pool.execute(

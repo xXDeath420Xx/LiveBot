@@ -10,7 +10,7 @@
 export const MATCH_THRESHOLD = 3;
 
 /*
- * Two groups were added after the August 2026 wave in guild 100000000026385524 got through:
+ * Two groups were added after the August 2026 wave in guild 961514092848218203 got through:
  * `impersonation` and `handoff`.
  *
  * The six original groups were written against one campaign — a crypto casino — and read like it:

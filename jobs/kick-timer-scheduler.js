@@ -11,7 +11,7 @@
  * broadcaster id via the official /chat endpoint does NOT require the bot to be
  * actively joined, so timers work regardless of websocket state.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { resolveChannel } from '../services/certifried-bot/defender/channel-tokens.js';
@@ -102,7 +102,7 @@ async function runDueTimersLegacy() {
 
 export function startKickTimerScheduler() {
     if (task) { logger.warn('[KickTimers] Scheduler already running'); return; }
-    task = cron.schedule('* * * * *', () => { runDueTimers(); }); // every minute
+    task = cron.schedule('* * * * *', () => runDueTimers(), { name: 'chat-timers' }); // every minute
     logger.info('[KickTimers] Scheduler started (every minute)');
 }
 

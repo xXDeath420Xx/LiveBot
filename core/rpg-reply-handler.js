@@ -5,6 +5,7 @@
  */
 
 import { EmbedBuilder } from 'discord.js';
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import logger from '../utils/logger.js';
 import RPGAiDungeonMaster from './rpg-ai-dm.js';
 import RPGCampaignManager from './rpg-campaign-manager.js';
@@ -13,11 +14,10 @@ import RPGClassResourceManager from './rpg-class-resource-manager.js';
 import RPGSpellManager from './rpg-spell-manager.js';
 import pool from '../utils/db.js';
 
-// Track active RPG session channels (channelId -> lastMessageId)
-const activeRPGChannels = new Map();
-
-// Cache for guild RPG channel settings (guildId -> channelId or null)
+// Cache for guild RPG channel settings (guildId -> channelId or null). Every process drops its copy when one saves a new channel.
 const rpgChannelCache = new Map();
+const CHANNEL_SAVED = 'core/rpg-reply-handler.js#setRPGChannel';
+registerInvalidator(CHANNEL_SAVED, (guildId) => rpgChannelCache.delete(guildId));
 
 /**
  * Get the designated RPG channel for a guild
@@ -59,6 +59,7 @@ export async function setRPGChannel(guildId, channelId) {
             [guildId, channelId, channelId]
         );
         rpgChannelCache.set(guildId, channelId);
+        publishInvalidate(CHANNEL_SAVED, [guildId]);
         return true;
     } catch (error) {
         logger.error('[RPG] Error setting RPG channel:', error);
@@ -80,7 +81,8 @@ export async function isRPGChannel(guildId, channelId) {
     return rpgChannel === channelId;
 }
 
-// Track user's active RPG channel (userId -> channelId) for @mention detection
+// Who played where a moment ago (userId -> channelId): for 30 minutes their plain messages in that channel are actions too. Only that is
+// kept in memory. Replies and mentions work without it: the open story itself is in the database (dnd_sessions).
 const userActiveChannels = new Map();
 
 /**
@@ -88,13 +90,6 @@ const userActiveChannels = new Map();
  * Called when the bot sends an RPG response
  */
 export function registerRPGMessage(channelId, messageId, sessionId, userId = null) {
-    activeRPGChannels.set(channelId, {
-        messageId,
-        sessionId,
-        timestamp: Date.now()
-    });
-
-    // Track user's active RPG channel for @mention and channel-based detection
     if (userId) {
         userActiveChannels.set(userId, {
             channelId,
@@ -127,28 +122,20 @@ export function clearUserActiveChannel(userId) {
     userActiveChannels.delete(userId);
 }
 
-/**
- * Clear channel from active RPG channels (used when game ends)
- */
-export function clearActiveRPGChannel(channelId) {
-    activeRPGChannels.delete(channelId);
-}
-
-/**
- * Check if a channel has an active RPG session
- */
-export function hasActiveRPGSession(channelId) {
-    const data = activeRPGChannels.get(channelId);
-    if (!data) return false;
-
-    // Expire after 2 hours of inactivity
-    const twoHours = 2 * 60 * 60 * 1000;
-    if (Date.now() - data.timestamp > twoHours) {
-        activeRPGChannels.delete(channelId);
-        return false;
-    }
-
-    return true;
+/** Our story messages say how to go on in their last line: "Ayla | reply or @mention to continue". */
+function isStoryMessage(message) {
+    return message.embeds.some((embed) => {
+        const footer = embed.footer?.text || '';
+        const description = embed.description || '';
+        return /(\breply\b|@mention).* to continue/i.test(footer) ||
+               footer.includes('Reply to') ||
+               footer.includes('What do you do') ||
+               footer.includes('/rpg play') ||
+               description.includes('🎲') ||
+               embed.title?.includes('Combat') ||
+               embed.title?.includes('Session') ||
+               embed.fields?.some(f => f.name.includes('Roll'));
+    });
 }
 
 /**
@@ -176,21 +163,7 @@ export async function handleRPGReply(message) {
         // Must be replying to the bot
         if (repliedTo.author.id !== message.client.user.id) return false;
 
-        // Check if it's an RPG message by looking at embeds
-        const isRPGMessage = repliedTo.embeds.some(embed => {
-            const footer = embed.footer?.text || '';
-            const description = embed.description || '';
-            // Check for RPG indicators
-            return footer.includes('Reply to') ||
-                   footer.includes('What do you do') ||
-                   footer.includes('/rpg play') ||
-                   description.includes('🎲') ||
-                   embed.title?.includes('Combat') ||
-                   embed.title?.includes('Session') ||
-                   embed.fields?.some(f => f.name.includes('Roll'));
-        });
-
-        if (!isRPGMessage) return false;
+        if (!isStoryMessage(repliedTo)) return false;
 
         // Get player's campaign and session
         const campaign = await RPGCampaignManager.getUserActiveCampaign(
@@ -315,12 +288,11 @@ export async function handleRPGReply(message) {
         // Handle GAME OVER - no buttons, different footer, clear tracking
         if (response.gameOver) {
             embed.setTitle('🎭 Game Over');
-            embed.setFooter({ text: `${character.character_name}'s adventure has ended. Use /rpg start to begin a new journey!` });
+            embed.setFooter({ text: `${character.character_name}'s adventure has ended. Use /rpg session start to begin a new journey!` });
             embed.setColor('#444444'); // Gray color for ended game
 
             // Clear active channel tracking
             clearUserActiveChannel(message.author.id);
-            clearActiveRPGChannel(message.channel.id);
 
             // Send response WITHOUT buttons
             await message.reply({
@@ -414,28 +386,8 @@ export async function handleRPGMentionOrChannel(message, isMention = false) {
         // RPG only works in the designated RPG channel — skip if not set or wrong channel
         if (!await isRPGChannel(message.guild.id, message.channel.id)) return false;
 
-        // Check if user has an active RPG session in this channel
-        const userChannel = getUserActiveChannel(message.author.id);
-        const channelData = activeRPGChannels.get(message.channel.id);
-
-        // For channel-based detection, must be in the same channel as their active session
-        if (!isMention && (!userChannel || userChannel.channelId !== message.channel.id)) {
-            return false;
-        }
-
-        const isDesignatedRPGChannel = true; // Already confirmed above
-
-        // Channel must have had RPG activity recently (within 30 mins)
-        if (!channelData) {
-            if (isMention && isDesignatedRPGChannel) {
-                // Give helpful RPG message since we're in the designated RPG channel
-                await message.reply({
-                    content: '🎲 No active RPG session here! Start one with `/rpg session start` or join with `/rpg campaign join`',
-                    allowedMentions: { repliedUser: false }
-                });
-                return true;
-            }
-            // Not in RPG channel or no active session - let other handlers process the mention
+        // A plain message, without a mention, only counts for somebody who played in this channel a moment ago
+        if (!isMention && getUserActiveChannel(message.author.id)?.channelId !== message.channel.id) {
             return false;
         }
 
@@ -446,7 +398,7 @@ export async function handleRPGMentionOrChannel(message, isMention = false) {
         );
 
         if (!campaign) {
-            if (isMention && isDesignatedRPGChannel) {
+            if (isMention) {
                 await message.reply({
                     content: '❌ You\'re not in a campaign. Join one with `/rpg campaign join` first!',
                     allowedMentions: { repliedUser: false }
@@ -573,12 +525,11 @@ export async function handleRPGMentionOrChannel(message, isMention = false) {
         // Handle GAME OVER - no buttons, different footer, clear tracking
         if (response.gameOver) {
             embed.setTitle('🎭 Game Over');
-            embed.setFooter({ text: `${character.character_name}'s adventure has ended. Use /rpg start to begin a new journey!` });
+            embed.setFooter({ text: `${character.character_name}'s adventure has ended. Use /rpg session start to begin a new journey!` });
             embed.setColor('#444444'); // Gray color for ended game
 
             // Clear active channel tracking
             clearUserActiveChannel(message.author.id);
-            clearActiveRPGChannel(message.channel.id);
 
             // Send response WITHOUT buttons
             await message.reply({
@@ -744,10 +695,8 @@ export default {
     handleRPGReply,
     handleRPGMentionOrChannel,
     registerRPGMessage,
-    hasActiveRPGSession,
     getUserActiveChannel,
     clearUserActiveChannel,
-    clearActiveRPGChannel,
     getRPGChannel,
     setRPGChannel,
     isRPGChannel

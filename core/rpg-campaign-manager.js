@@ -11,7 +11,7 @@ class RPGCampaignManager {
     /**
      * Create a new campaign
      * @param {string} guildId - Discord guild ID
-     * @param {string} creatorUserId - Creator's Discord user ID
+     * @param {string|null} creatorUserId - Creator's Discord user ID; null: made ready for others (the RPG page), nobody is in it yet
      * @param {object} options - Campaign options
      * @returns {object} Created campaign
      */
@@ -32,15 +32,15 @@ class RPGCampaignManager {
         }
 
         // Check if user already has an active campaign in this guild
-        const [existing] = await pool.execute(
+        const [existing] = creatorUserId ? await pool.execute(
             `SELECT c.campaign_id FROM dnd_campaigns c
              JOIN dnd_campaign_players cp ON c.campaign_id = cp.campaign_id
              WHERE c.guild_id = ? AND cp.user_id = ? AND c.status IN ('setup', 'active', 'paused')`,
             [guildId, creatorUserId]
-        );
+        ) : [[]];
 
         if (existing.length > 0) {
-            throw new Error('You already have an active campaign in this server. Leave or end it first.');
+            throw new Error('You already have an active campaign in this server. Use `/rpg campaign leave` or `/rpg campaign end` first.');
         }
 
         // Create campaign
@@ -65,6 +65,20 @@ class RPGCampaignManager {
             max_players: maxPlayers,
             status: 'setup'
         };
+    }
+
+    /**
+     * Change an open campaign: its name, how hard it is, its theme, how the story is told and how many may play. The adventure and the
+     * world it plays in stay, or the story so far would not fit any more.
+     * @returns {boolean} false when it has ended
+     */
+    static async updateCampaign(guildId, campaignId, { name, theme, difficulty, maxPlayers, aiPersonality }) {
+        const [upd] = await pool.execute(
+            `UPDATE dnd_campaigns SET campaign_name = ?, theme = ?, difficulty = ?, max_players = ?, ai_personality = ?
+             WHERE campaign_id = ? AND guild_id = ? AND status IN ('setup', 'active', 'paused')`,
+            [name, theme, difficulty, maxPlayers, aiPersonality, campaignId, guildId]
+        );
+        return upd.affectedRows > 0;
     }
 
     /**
@@ -121,6 +135,9 @@ class RPGCampaignManager {
         if (characters.length === 0) {
             throw new Error('Character not found or does not belong to you');
         }
+        if (characters[0].guild_id !== campaign.guild_id) {
+            throw new Error('Campaign not found');   // the number of another server's campaign
+        }
 
         // Check character not in another active campaign
         if (characters[0].active_campaign_id) {
@@ -153,7 +170,7 @@ class RPGCampaignManager {
      * Leave a campaign
      * @param {number} campaignId - Campaign ID
      * @param {string} userId - Discord user ID
-     * @returns {object} Leave result
+     * @returns {object} { success, closed }: closed when nobody is left in it, a campaign without players ends
      */
     static async leaveCampaign(campaignId, userId) {
         // Get player record
@@ -182,7 +199,13 @@ class RPGCampaignManager {
 
         logger.info('[Campaign] Player left', { campaignId, userId });
 
-        return { success: true };
+        const [left] = await pool.execute(
+            'SELECT COUNT(*) as count FROM dnd_campaign_players WHERE campaign_id = ?',
+            [campaignId]
+        );
+        const closed = !Number(left[0].count) && await this.endCampaign(campaignId, 'abandoned');
+
+        return { success: true, closed };
     }
 
     /**
@@ -249,6 +272,21 @@ class RPGCampaignManager {
     }
 
     /**
+     * A ready-made adventure by its id or name ("lmop", "Lost Mine of Phandelver", "strahd")
+     * @param {string} text - What somebody typed
+     * @returns {object|null} Module or null
+     */
+    static async findModule(text) {
+        const wanted = String(text || '').trim().toLowerCase();
+        if (!wanted) return null;
+        const modules = await this.getModules();
+        return modules.find((m) => m.module_id.toLowerCase() === wanted)
+            || modules.find((m) => m.module_name.toLowerCase() === wanted)
+            || modules.find((m) => m.module_name.toLowerCase().includes(wanted))
+            || null;
+    }
+
+    /**
      * Update campaign status
      * @param {number} campaignId - Campaign ID
      * @param {string} status - New status
@@ -261,27 +299,55 @@ class RPGCampaignManager {
     }
 
     /**
-     * End a campaign
-     * @param {number} campaignId - Campaign ID
-     * @param {string} reason - Reason for ending (completed, abandoned)
+     * The campaign with this number, when it is one of this server and still open
+     * @returns {object|null} Campaign or null
      */
-    static async endCampaign(campaignId, reason = 'completed') {
-        // Clear all character campaign associations
+    static async getOpenCampaign(campaignId, guildId) {
+        const [rows] = await pool.execute(
+            "SELECT * FROM dnd_campaigns WHERE campaign_id = ? AND guild_id = ? AND status IN ('setup', 'active', 'paused')",
+            [campaignId, guildId]
+        );
+        return rows[0] || null;
+    }
+
+    /**
+     * Who may end a campaign without being staff: the player who has been in it longest. That is its creator until they leave.
+     * @returns {string|null} User ID
+     */
+    static async getOwner(campaignId) {
+        const [rows] = await pool.execute(
+            'SELECT user_id FROM dnd_campaign_players WHERE campaign_id = ? ORDER BY id LIMIT 1',
+            [campaignId]
+        );
+        return rows[0]?.user_id || null;
+    }
+
+    /**
+     * End a campaign: it takes no more players, its open session ends and its characters are free for another one.
+     * The story, the players and their characters stay.
+     * @param {number} campaignId - Campaign ID
+     * @param {string|null} reason - completed or abandoned; left out: completed when it was ever played
+     * @returns {boolean} false when it had ended already
+     */
+    static async endCampaign(campaignId, reason = null) {
+        const [ended] = await pool.execute(
+            `UPDATE dnd_campaigns SET status = COALESCE(?, IF(session_count > 0, 'completed', 'abandoned'))
+             WHERE campaign_id = ? AND status IN ('setup', 'active', 'paused')`,
+            [reason, campaignId]
+        );
+        if (!ended.affectedRows) return false;
+
         await pool.execute(
-            `UPDATE dnd_characters c
-             JOIN dnd_campaign_players cp ON c.character_id = cp.character_id
-             SET c.active_campaign_id = NULL
-             WHERE cp.campaign_id = ?`,
+            "UPDATE dnd_sessions SET status = 'ended', ended_at = NOW() WHERE campaign_id = ? AND status <> 'ended'",
+            [campaignId]
+        );
+        await pool.execute(
+            'UPDATE dnd_characters SET active_campaign_id = NULL WHERE active_campaign_id = ?',
             [campaignId]
         );
 
-        // Update campaign status
-        await pool.execute(
-            'UPDATE dnd_campaigns SET status = ? WHERE campaign_id = ?',
-            [reason, campaignId]
-        );
-
         logger.info('[Campaign] Campaign ended', { campaignId, reason });
+        return true;
     }
 
     /**

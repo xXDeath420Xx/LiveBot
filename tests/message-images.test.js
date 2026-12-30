@@ -32,6 +32,16 @@ test('dimensions alone are enough — Discord fills them in only for images it d
   assert.equal(isImageAttachment({ contentType: null, name: 'no-extension', width: 800, height: 600 }), true);
 });
 
+test('a video is not a picture, although Discord gives it dimensions too', () => {
+  // 28 videos a week were downloaded and failed to read (audit of 29 December 2026, MOD-51).
+  assert.equal(isImageAttachment({ contentType: 'video/mp4', name: 'clip.mp4', width: 1920, height: 1080 }), false);
+  assert.equal(isImageAttachment({ contentType: 'VIDEO/QuickTime', name: 'IMG_1', width: 1080, height: 1920 }), false);
+  assert.equal(isImageAttachment({ contentType: null, name: 'holiday.MOV', width: 1080, height: 1920 }), false);
+  // One sign of a picture is enough, whatever the other one claims.
+  assert.equal(isImageAttachment({ contentType: 'video/mp4', name: 'casino.png', width: 800, height: 600 }), true);
+  assert.equal(isImageAttachment({ contentType: 'image/png', name: 'casino.mp4', width: 800, height: 600 }), true);
+});
+
 test('size is not part of the decision', () => {
   // A picture too big for one scanner's buffer is still a picture; each scanner caps its own
   // download. Skipping it here made "too large" mean "innocent".

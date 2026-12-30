@@ -5,20 +5,20 @@
 %>
 <%
   const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null);
-  const _invite = _cid ? 'https://discord.com/oauth2/authorize?client_id=' + _cid + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite';
+  const _invite = (_cid && locals.botInvite) ? locals.botInvite(_cid) : '/invite';
 %>
 <footer class="cfs-footer">
     <div class="cfs-footer-inner">
         <div class="cfs-footer-grid">
             <div class="cfs-footer-brand">
-                <a class="cfs-brand" href="/"><img src="/images/CertiFried.png" alt="" width="28" height="28"><span>CertiFried</span></a>
+                <a class="cfs-brand" href="/"><img src="/images/logo-112.png" alt="" width="28" height="28"><span>CertiFried</span></a>
                 <p>A Discord bot for moderation, protection, stream alerts, levels, music and games, and a shared ban list for Kick. Free for every server.</p>
             </div>
             <div>
                 <h2>Bot</h2>
                 <ul>
                     <li><a href="<%= _invite %>">Add to Discord</a></li>
-                    <li><a href="/dashboard">Dashboard</a></li>
+                    <li><a href="/home">Dashboard</a></li>
                     <li><a href="/commands">Commands</a></li>
                     <li><a href="/docs">Documentation</a></li>
                     <li><a href="/studio">CertiFried Studio</a></li>
@@ -34,7 +34,6 @@
                     <li><a href="/cah">Cards Against Humanity</a></li>
                     <li><a href="/cards">Group greeting cards</a></li>
                     <li><a href="/stream-team">Stream team</a></li>
-                    <li><a href="/sprites">Fortnite sprites</a></li>
                     <li><a href="/kick">Kick defender</a></li>
                 </ul>
             </div>
@@ -65,7 +64,7 @@
             </div>
         </div>
         <div class="cfs-footer-bottom">
-            <span>&copy; <%= new Date().getFullYear() %> CertiFried MultiTool</span>
+            <span>&copy; <%= new Date().getFullYear() %> <%= locals.SITE_NAME || 'CertiFried' %></span>
             <span>Every feature is free. Donations are voluntary. <a href="https://github.com/xXDeath420Xx/LiveBot" rel="noopener">Source code</a> under the <a href="https://github.com/xXDeath420Xx/LiveBot/blob/dev/LICENSE" rel="noopener">AGPL-3.0-or-later</a>.</span>
             <% if (locals.userPrefs) { %>
             <a class="cfs-theme-link" href="/settings">Theme and appearance settings</a>

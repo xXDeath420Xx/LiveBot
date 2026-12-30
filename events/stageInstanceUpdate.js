@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 
 export default {
     name: Events.StageInstanceUpdate,
@@ -26,19 +27,21 @@ export default {
                 category: 'stageInstance'
             });
 
+            const by = await whoDid(guild, asks.stage(newStage, 'Update'));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(guild?.id, 'primary'))
                 .setTitle('🎭 Stage Updated')
                 .setDescription(`Stage instance was modified`)
                 .addFields(
                     { name: 'Channel', value: `<#${newStage.channelId}>`, inline: true },
-                    { name: 'Changes', value: changes.join('\n'), inline: false }
+                    { name: 'Changes', value: changes.join('\n'), inline: false },
+                    ...whoFields(by)
                 )
-                .setTimestamp();
+                .setTimestamp(by.at);
 
             await sendLogEmbed(guild, 'stageInstanceUpdate', embed);
 
-            await saveAuditLog(guild.id, 'STAGE_INSTANCE_UPDATE', null, newStage.id, null, newStage.channelId, 'Stage updated', null, oldStage?.topic, newStage.topic, { changes });
+            await saveAuditLog(guild.id, 'STAGE_INSTANCE_UPDATE', null, newStage.id, null, newStage.channelId, 'Stage updated', null, oldStage?.topic, newStage.topic, { changes }, by);
         } catch (error) {
             logger.error('[Stage] Error logging stage update:', { error: error.message });
         }

@@ -11,7 +11,6 @@ import { goLivePosted, isLateRepost, LATE_REPOST_MS } from '../core/feeds/latenc
 import { restFetchMany, installRestMemberFetch, REST_LIST_PAGE } from '../core/bot-bridge/raw.js';
 import { findProblems } from '../core/perm-drift-logic.js';
 import { fallbackExecutables } from '../core/game-patch-watcher-manager.js';
-import { installDaveGuard } from '../cinema/dave-guard.js';
 import { rssSourcesFrom } from '../utils/platforms/twitter-api.js';
 import { checkKnownLiveVideo } from '../utils/platforms/youtube.js';
 import { throneHookStatus } from '../dashboard/services/stream-bot-view.js';
@@ -150,13 +149,13 @@ test('giveaways: a deleted giveaway message closes it with a reason; a temporary
 
 // ── B-11: setup warnings on the dashboard banner, never posted ───────────────────────────────────────────────────
 test('perm drift: a setup need becomes a quiet problem', () => {
-    const bot = { has: () => true, channel: () => ({ name: 'x', has: () => true }), role: () => null, botTop: 10 };
+    const bot = { has: () => true, channel: () => ({ tag: '#x', has: () => true }), role: () => null, botTop: 10 };
     const problems = findProblems([{ kind: 'setup', key: 'setup:logging:no-channel', feature: 'Logging', text: 'Logging is on with no channel.', fix: 'Pick one.' }], bot);
     assert.equal(problems.length, 1);
     assert.equal(problems[0].key, 'setup:logging:no-channel');
     assert.equal(problems[0].quiet, true);
-    const deleted = findProblems([{ kind: 'channel', id: '1000000000017476804', feature: 'Stream announcements' }], { ...bot, channel: () => null });
-    assert.equal(deleted[0].key, 'channel:1000000000017476804:missing');
+    const deleted = findProblems([{ kind: 'channel', id: '1564366448447455232', feature: 'Stream announcements' }], { ...bot, channel: () => null });
+    assert.equal(deleted[0].key, 'channel:1564366448447455232:missing');
     assert.ok(!deleted[0].quiet, 'a permission or deleted-channel problem is still announced as before');
 });
 
@@ -168,24 +167,6 @@ test('fortnite watcher: the missing browser path is re-rooted onto the fallback 
     assert.deepEqual(fallbackExecutables('some other launch error', ['/x']), []);
 });
 
-// ── B-8: Cinema's DAVE guard survives npm install ───────────────────────────────────────────────────────────────────
-test('cinema: the DAVE guard drops the no-session crash and keeps everything else', () => {
-    class Conn {
-        handleBinaryMessages(msg) { if (msg === 'proposal') return this._daveSession.processProposals(); if (msg === 'boom') throw new RangeError('real'); return 'handled'; }
-    }
-    const warns = [];
-    assert.equal(installDaveGuard(Conn, { warn: (m) => warns.push(m) }), true);
-    assert.equal(installDaveGuard(Conn), true, 'idempotent');
-    const c = new Conn();
-    assert.equal(c.handleBinaryMessages('proposal'), undefined);
-    assert.equal(warns.length, 1);
-    assert.equal(c.handleBinaryMessages('other'), 'handled');
-    assert.throws(() => c.handleBinaryMessages('boom'), RangeError);
-    c._daveSession = { processProposals: () => 'ok' };
-    assert.equal(c.handleBinaryMessages('proposal'), 'ok');
-    assert.equal(installDaveGuard(class {}), false);
-});
-
 // ── D-1: no dead Nitter mirrors by default ──────────────────────────────────────────────────────────────────────────
 test('X: RSS mirrors only when configured', () => {
     assert.deepEqual(rssSourcesFrom(''), []);
@@ -194,21 +175,21 @@ test('X: RSS mirrors only when configured', () => {
 
 // ── D-2: YouTube live posts update over the Data API for a known live video ──────────────────────────────────────
 test('YouTube: a known live video is checked with one Data API call; an ended one falls back', async () => {
-    const known = new Map([['member45', { videoId: 'AAAAAAAAAAA', at: Date.now() }]]);
+    const known = new Map([['otisplays1', { videoId: 'AAAAAAAAAAA', at: Date.now() }]]);
     const live = { items: [{ snippet: { liveBroadcastContent: 'live', title: 'Live now', thumbnails: { high: { url: 'https://i.ytimg.com/x.jpg' } } }, liveStreamingDetails: { actualStartTime: '2026-11-22T10:00:00Z', concurrentViewers: '42' } }] };
     let urls = [];
     const fetchImpl = async (u) => { urls.push(u); return { ok: true, json: async () => live }; };
-    const r = await checkKnownLiveVideo('member45', { key: 'k', fetchImpl, known });
+    const r = await checkKnownLiveVideo('otisplays1', { key: 'k', fetchImpl, known });
     assert.equal(r.isLive, true);
     assert.equal(r.viewers, 42);
     assert.equal(r.title, 'Live now');
     assert.equal(r.startedAt, '2026-11-22T10:00:00Z');
     assert.match(urls[0], /videos\?part=snippet,liveStreamingDetails&id=AAAAAAAAAAA/);
     const ended = { items: [{ snippet: { liveBroadcastContent: 'none' }, liveStreamingDetails: { actualEndTime: '2026-11-22T11:00:00Z' } }] };
-    assert.equal(await checkKnownLiveVideo('member45', { key: 'k', known, fetchImpl: async () => ({ ok: true, json: async () => ended }) }), null);
-    assert.equal(known.has('member45'), false, 'forgotten once it ended');
+    assert.equal(await checkKnownLiveVideo('otisplays1', { key: 'k', known, fetchImpl: async () => ({ ok: true, json: async () => ended }) }), null);
+    assert.equal(known.has('otisplays1'), false, 'forgotten once it ended');
     assert.equal(await checkKnownLiveVideo('Nobody', { key: 'k', known, fetchImpl }), null, 'no known video: the browser check decides');
-    assert.equal(await checkKnownLiveVideo('member45', { key: '', known: new Map([['member45', { videoId: 'A', at: Date.now() }]]), fetchImpl }), null, 'no key');
+    assert.equal(await checkKnownLiveVideo('otisplays1', { key: '', known: new Map([['otisplays1', { videoId: 'A', at: Date.now() }]]), fetchImpl }), null, 'no key');
 });
 
 // ── D-5: Throne tip source state ───────────────────────────────────────────────────────────────────────────────────
@@ -222,12 +203,12 @@ test('Throne tip source: connected when a production webhook exists, setup step 
 
 // ── stuck live role: the role no subscription gives any more ────────────────────────────────────────────────────────
 test('live roles: a recorded role that no subscription gives any more is taken back', () => {
-    const subs = [{ subRoleId: null, teamRoleId: '1000000000080294212', guildRoleId: '1000000000052969851' }];
-    assert.equal(effectiveLiveRole(subs[0]), '1000000000080294212');
-    assert.equal(trackedForRole('1000000000052969851', subs), false, 'Team Aura 2026-10-13 grant: the team role took over');
-    assert.equal(leftoverAction({ inServer: true, hasRole: true, tracked: trackedForRole('1000000000052969851', subs) }), 'remove');
-    assert.equal(trackedForRole('1000000000080294212', subs), true);
-    assert.equal(trackedForRole('1000000000052969851', [{ subRoleId: null, teamRoleId: null, guildRoleId: '1000000000052969851' }]), true);
+    const subs = [{ subRoleId: null, teamRoleId: '1555194873718505472', guildRoleId: '1415371559966605456' }];
+    assert.equal(effectiveLiveRole(subs[0]), '1555194873718505472');
+    assert.equal(trackedForRole('1415371559966605456', subs), false, 'one server 2026-10-13 grant: the team role took over');
+    assert.equal(leftoverAction({ inServer: true, hasRole: true, tracked: trackedForRole('1415371559966605456', subs) }), 'remove');
+    assert.equal(trackedForRole('1555194873718505472', subs), true);
+    assert.equal(trackedForRole('1415371559966605456', [{ subRoleId: null, teamRoleId: null, guildRoleId: '1415371559966605456' }]), true);
     assert.equal(trackedForRole('1', undefined), false);
 });
 

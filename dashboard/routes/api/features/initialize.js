@@ -13,6 +13,8 @@ import { PermissionFlagsBits } from 'discord.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
+import { permissionName } from '../../../../core/bot-permissions.js';
+import { refuseSwitchOn } from '../../../services/given-roles.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -159,14 +161,14 @@ router.get('/status', async (req, res) => {
         const guild = req.botClient?.guilds?.cache?.get(req.params.guildId);
         const me = guild?.members?.me;
         const permissions = WANTED_PERMS.map(([flag, why]) => ({
-            flag, why, granted: me ? me.permissions.has(PermissionFlagsBits[flag]) : null,
+            flag, label: permissionName(flag), why, granted: me ? me.permissions.has(PermissionFlagsBits[flag]) : null,
         }));
         const missing = permissions.filter(p => p.granted === false);
 
         const permStep = steps.find(s => s.id === 'permissions');
         permStep.done = me ? missing.length === 0 : null;
         permStep.detail = me
-            ? (missing.length ? `Missing: ${missing.map(p => p.flag).join(', ')}` : 'All set.')
+            ? (missing.length ? `Missing: ${missing.map(p => p.label).join(', ')}` : 'All set.')
             : 'Bot is not in this server, or its member cache is cold.';
 
         const scored = steps.filter(s => s.group !== 'optional');
@@ -218,6 +220,8 @@ router.post('/quick/:step', async (req, res) => {
                 return res.json({ success: true });
             }
             case 'leveling': {
+                const no = await refuseSwitchOn(req, 'leveling');
+                if (no) return res.status(400).json({ error: no });
                 await pool.execute(
                     `INSERT INTO level_config (guild_id, enabled) VALUES (?, 1)
                      ON DUPLICATE KEY UPDATE enabled = 1`, [guildId]);

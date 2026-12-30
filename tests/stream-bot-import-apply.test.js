@@ -255,7 +255,7 @@ test('recreate a saved reward: needs the grant, posts once, moves the waiting au
     assert.match(calls[0].url, /broadcaster_id=900000001/);
     assert.equal(ok.automationsUpdated, 1);
     const moved = (await store.listAutomations(profile.id)).find((a) => a.name === 'Firebot: Reward: Hydrate');
-    assert.equal(moved.conditions[0].value, 'new-reward-1');
+    assert.deepEqual(moved.trigger_config.reward, { id: 'new-reward-1', title: 'Hydrate' });
     const twice = await recreateReward({ store, importStore, profileId: profile.id, itemId: item.id, deps: { fetch: fakeFetch, clientId: 'cid', grant: { twitch_user_id: '900000001', scopes: ['channel:manage:redemptions'] }, token: 't' } });
     assert.equal(twice.status, 409);
     const power = (await importStore.listItems(profile.id, { kind: 'reward' })).find((r) => r.data.definition.kind === 'power_up');

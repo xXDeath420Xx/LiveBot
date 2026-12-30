@@ -5,52 +5,50 @@ import {
 } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import {
-    logInfraction, sendModerationDm, protectedRoleFor, getModerationSettings, describeMinutes, postPublicAction,
-} from '../../core/moderation-manager.js';
+import * as actions from '../../core/member-actions.js';
+import { logInfraction, getModerationSettings, postPublicAction } from '../../core/moderation-manager.js';
 import { caseRef } from '../../core/infraction-cases.js';
 import { MessageContextAdapter } from '../../core/message-context-adapter.js';
 import { parseTimeToSeconds, parseTimeToMs as parseDuration } from '../../utils/timeParser.js';
 import { isProtectedFromBanCommands } from '../../utils/owner-protection.js';
 import { themeColor } from '../../core/guild-theme.js';
-import {
-    TEMP_BAN_LIMITS, TEMP_ROLE_LIMITS, parseModerationDuration, banReasonWithMarker, unixSeconds,
-} from '../../core/timed-moderation-logic.js';
-import {
-    createTempBanRow, closeTempBanRow, cancelPendingBans, findTimerForBan, rescheduleTempBan,
-    grantTempRole, cancelTempRole, getActiveTempRole,
-} from '../../core/timed-moderation-manager.js';
-import { liftMuteRole } from '../../core/mute-role.js';
+import { TEMP_BAN_LIMITS, TEMP_ROLE_LIMITS, parseModerationDuration, unixSeconds } from '../../core/timed-moderation-logic.js';
+import { grantTempRole, cancelTempRole } from '../../core/timed-moderation-manager.js';
 import { lockChannel, unlockChannel } from '../../core/lockdown-manager.js';
 import { describeStateForHumans } from '../../core/lockdown-state.js';
 import { postModNote } from '../../core/mod-log-notes.js';
+import { actorIn, refuseAction, refusePostBy } from '../../core/staff-rights.js';
+import { releaseFromQuarantine, releaseText, savedRoleIds, shutOut } from '../../core/quarantine.js';
+import { keptOutProblem } from '../../core/reward-roles.js';
+import { rolesFromVoice } from '../../core/voice-roles.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
+import { pingsIn, pingsOf } from '../../core/ping-rules.js';
 // Every reason below is read through reasonOption, so /modreason aliases expand here as they do in /ban (H-713).
 import { reasonOption, expandReason } from '../../core/moderation-aliases.js';
 
-/** quarantined_users.previous_roles → array of role ids (tolerates a malformed value). */
-function parseRoleIds(value) {
-    if (!value) return [];
-    try {
-        const parsed = typeof value === 'string' ? JSON.parse(value) : value;
-        return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string' && id.length > 0) : [];
-    } catch {
-        return [];
-    }
-}
+const { protectedText, refusedBy } = actions;
 
 /**
- * A member holding one of the Moderation page's protected roles cannot be warned, muted, kicked or banned
- * with bot commands. Replies and returns true when the target is protected.
+ * /admin opens with Manage Server, which is not the right to purge or to quarantine somebody of a higher rank: ask what Discord
+ * would ask (core/staff-rights.js). Replies and returns true when the person may not do it.
  */
-async function refuseProtected(interaction, target, verb) {
-    const role = await protectedRoleFor(interaction.guild, target);
-    if (!role) return false;
-    logger.info(`[Moderation] Refused to ${verb} a member with a protected role`, {
-        guildId: interaction.guild.id, actor: interaction.user.id, target: target.id, roleId: role.id,
-    });
-    await interaction.editReply(`${target.tag ?? target.user?.tag ?? 'This member'} has the protected role "${role.name}", so they cannot be ${verb === 'ban' ? 'banned' : verb === 'kick' ? 'kicked' : verb === 'mute' ? 'muted' : 'warned'} with bot commands. The protected roles are set on the dashboard's Moderation page.`);
+async function refuseActor(interaction, action, member = null) {
+    const why = await refusedBy(interaction, action, member);
+    if (!why) return false;
+    logger.info(`[Moderation] Refused ${action}: ${why}`, { guildId: interaction.guild.id, actor: interaction.user.id, target: member?.id ?? null });
+    await interaction.editReply(why);
     return true;
+}
+
+/*
+ * Warnings, timeouts, kicks and bans are done by core/member-actions.js, for the buttons on the dashboard too: who may, whom not,
+ * the case, the message to the member and the logs. Here is only what belongs to a command: its options and its answer.
+ */
+
+/** Answer the person privately; then the public line in the channel, when the Moderation page has it on (off by default). */
+async function answer(interaction, action, user, reason, out) {
+    await interaction.editReply(out.ok ? { embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, 'success')).setDescription(out.text)] } : out.text);
+    if (out.line) await postPublicAction(interaction, action, user, reason, out.line);
 }
 
 /** "permanent" (or perm / forever / never) given as a ban duration: no timer, even with a server default. */
@@ -59,284 +57,51 @@ const PERMANENT_WORDS = /^(perm|permanent|forever|never)$/i;
 export async function handleBan(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
-    const targetUser = interaction.options.getUser('user');
+    const user = interaction.options.getUser('user');
     const reason = await reasonOption(interaction);
-    const durationStr = interaction.options.getString('duration');
-    const guild = interaction.guild;
-
-    if (isProtectedFromBanCommands(targetUser.id)) {
-        logger.warn('[Ban Command] Blocked attempt to ban protected bot owner', {
-            guildId: guild.id,
-            actor: interaction.user.id,
-            target: targetUser.id
-        });
-        return interaction.editReply('This user is the bot owner / developer and cannot be banned through this bot.');
+    // Optional length → a temporary ban. Without one the server's default ban length applies (Moderation page).
+    const length = interaction.options.getString('duration')?.trim();
+    let duration = length && PERMANENT_WORDS.test(length) ? 'permanent' : null;
+    if (length && !duration) {
+        duration = parseModerationDuration(length, TEMP_BAN_LIMITS);
+        if (!duration.ok) return interaction.editReply(duration.error);
     }
-    if (await refuseProtected(interaction, targetUser, 'ban')) return;
-
-    // Optional duration → a temporary ban, lifted by jobs/timed-moderation-job.js when it runs out.
-    // "permanent" overrides the server's default ban length (Moderation page).
-    const explicitPermanent = !!durationStr && PERMANENT_WORDS.test(durationStr.trim());
-    let duration = null;
-    if (durationStr && !explicitPermanent) {
-        const parsed = parseModerationDuration(durationStr, TEMP_BAN_LIMITS);
-        if (!parsed.ok) return interaction.editReply(parsed.error);
-        duration = parsed;
-    }
-
-    const member = await guild.members.fetch(targetUser.id).catch(() => null);
-
-    if (member && !member.bannable) {
-        return interaction.editReply('I cannot ban this user. They may have a higher role than me or I lack permissions.');
-    }
-    if (member && member.id === interaction.user.id) {
-        return interaction.editReply('You cannot ban yourself.');
-    }
-
-    try {
-        // Already banned? Then this is about the timer on that ban, not a new ban.
-        let existingBan = null;
-        try {
-            existingBan = await guild.bans.fetch({ user: targetUser.id, force: true });
-        } catch (err) {
-            if (err.code !== 10026) throw err; // 10026 Unknown Ban → not banned
-        }
-        if (existingBan) return handleAlreadyBanned(interaction, targetUser, existingBan, duration, reason);
-
-        // No length given for a new ban: the server's default ban length, if it set one.
-        if (!duration && !explicitPermanent) {
-            const { defaultBanMinutes } = await getModerationSettings(guild.id);
-            if (defaultBanMinutes) duration = { ok: true, ms: defaultBanMinutes * 60_000, minutes: defaultBanMinutes };
-        }
-
-        // Any timer still pending for this user belongs to a ban that was lifted some other way; a
-        // new ban must never be undone by an old timer.
-        await cancelPendingBans(guild.id, targetUser.id, 'superseded by a new ban');
-
-        let timerId = null;
-        let expiresAtMs = null;
-        if (duration) {
-            timerId = await createTempBanRow({
-                guildId: guild.id, userId: targetUser.id, moderatorId: interaction.user.id,
-                reason, seconds: duration.ms / 1000,
-            });
-            expiresAtMs = Date.now() + duration.ms;
-        }
-
-        // Before the ban: afterwards the bot usually shares no server with them. Wording, on/off and the
-        // appeal link come from the Moderation page (core/moderation-manager.js).
-        await sendModerationDm(guild, targetUser, 'ban', {
-            reason, expiresAtMs, durationMinutes: duration ? duration.minutes : null, permanent: !duration, moderator: interaction.user,
-        });
-
-        try {
-            await guild.members.ban(targetUser, { reason: timerId ? banReasonWithMarker(reason, timerId) : reason });
-        } catch (banError) {
-            if (timerId) {
-                await closeTempBanRow(timerId, 'ban failed to apply').catch(e =>
-                    logger.error('[Ban Command] Could not close the timer of a failed ban', { timerId, error: e.message }));
-            }
-            throw banError;
-        }
-        await logInfraction(interaction, targetUser, 'Ban', reason, duration ? duration.minutes : null);
-
-        const replyEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setDescription(expiresAtMs
-                ? `Successfully banned ${targetUser.tag} until <t:${unixSeconds(expiresAtMs)}:f> (<t:${unixSeconds(expiresAtMs)}:R>). They will be unbanned automatically.`
-                : `Successfully banned ${targetUser.tag}.`);
-
-        await interaction.editReply({ embeds: [replyEmbed] });
-        // The public line (Moderation page, off by default); the confirmation above stays private.
-        await postPublicAction(interaction, 'ban', targetUser, reason, { durationText: duration ? describeMinutes(duration.minutes) : '' });
-
-    } catch (error) {
-        logger.error('[Ban Command] Error', { error: error.message, code: error.code, stack: error.stack });
-        await interaction.editReply('An unexpected error occurred while trying to ban this user.');
-    }
-}
-
-/**
- * `/admin mod ban` on someone who is already banned. With a duration: change the end time of the
- * running temporary ban (a permanent ban is not silently turned into a temporary one). Without:
- * make the ban permanent by stopping its timer.
- */
-async function handleAlreadyBanned(interaction, targetUser, ban, duration, reason) {
-    const guild = interaction.guild;
-    const timer = await findTimerForBan(guild.id, targetUser.id, ban.reason);
-
-    if (duration) {
-        if (!timer) {
-            return interaction.editReply(`${targetUser.tag} is already banned permanently. Unban them first if the ban should be temporary.`);
-        }
-        await rescheduleTempBan(timer.id, duration.ms / 1000, interaction.user.id, reason);
-        const until = unixSeconds(Date.now() + duration.ms);
-        const modLogChannelId = await postModNote(guild, {
-            kind: 'warning',
-            title: 'Temporary ban changed',
-            fields: [
-                { name: 'User', value: `${targetUser.tag} (${targetUser.id})`, inline: true },
-                { name: 'Moderator', value: `${interaction.user.tag} (${interaction.user.id})`, inline: true },
-                { name: 'Now ends', value: `<t:${until}:f> (<t:${until}:R>)` },
-                { name: 'Reason', value: reason || 'No reason provided' },
-            ],
-        });
-        void logFeatureEvent(() => (guild), 'moderation.banTimer', () => ({
-            title: '⏳ Temporary Ban Changed',
-            fields: [
-                ['Member', userLabel(targetUser)],
-                ['Moderator', userLabel(interaction.user)],
-                ['Now ends', `<t:${until}:f> (<t:${until}:R>)`],
-                ['Reason', reason || 'No reason given', false],
-            ],
-            avoidChannelIds: [modLogChannelId],
-        }));
-        return interaction.editReply(`${targetUser.tag} was already temporarily banned — the ban now ends <t:${until}:f> (<t:${until}:R>).`);
-    }
-
-    const cancelled = await cancelPendingBans(guild.id, targetUser.id, `made permanent by ${interaction.user.tag}`);
-    if (cancelled) {
-        const modLogChannelId = await postModNote(guild, {
-            kind: 'warning',
-            title: 'Temporary ban made permanent',
-            fields: [
-                { name: 'User', value: `${targetUser.tag} (${targetUser.id})`, inline: true },
-                { name: 'Moderator', value: `${interaction.user.tag} (${interaction.user.id})`, inline: true },
-                { name: 'Reason', value: reason || 'No reason provided' },
-            ],
-        });
-        void logFeatureEvent(() => (guild), 'moderation.banTimer', () => ({
-            title: '⏳ Temporary Ban Changed',
-            fields: [
-                ['Member', userLabel(targetUser)],
-                ['Moderator', userLabel(interaction.user)],
-                ['Now ends', 'Never — the ban is now permanent'],
-                ['Reason', reason || 'No reason given', false],
-            ],
-            avoidChannelIds: [modLogChannelId],
-        }));
-        return interaction.editReply(`${targetUser.tag} was temporarily banned — the timer has been removed, so the ban is now permanent.`);
-    }
-    return interaction.editReply(`${targetUser.tag} is already banned.`);
+    await answer(interaction, 'ban', user, reason, await actions.ban(interaction, user, { reason, duration }));
 }
 
 export async function handleUnban(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
-    const targetUserId = interaction.options.getString('user-id');
     const reason = await reasonOption(interaction);
-
-    try {
-        const targetUser = await interaction.client.users.fetch(targetUserId);
-        await interaction.guild.members.unban(targetUser, reason);
-        // Lifted early: stop any temporary-ban timer so it does not act on a later ban.
-        await cancelPendingBans(interaction.guild.id, targetUser.id, `lifted early by ${interaction.user.tag}`)
-            .catch(e => logger.error('[Unban Command] Could not cancel the temporary-ban timer', { userId: targetUser.id, error: e.message }));
-        await logInfraction(interaction, targetUser, 'Unban', reason);
-        await sendModerationDm(interaction.guild, targetUser, 'unban', { reason, moderator: interaction.user });
-
-        const replyEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setDescription(`Successfully unbanned ${targetUser.tag}.`);
-
-        await interaction.editReply({ embeds: [replyEmbed] });
-        await postPublicAction(interaction, 'unban', targetUser, reason);
-
-    } catch (error) {
-        logger.error('[Unban Command] Error', { error: error.message, stack: error.stack });
-        if (error.code === 10026) {
-            await interaction.editReply('Could not find a ban for that user ID.');
-        } else {
-            await interaction.editReply('An error occurred. I may be missing Ban Members permission or the User ID is invalid.');
-        }
-    }
+    const out = await actions.unban(interaction, interaction.options.getString('user-id'), { reason });
+    await answer(interaction, 'unban', out.user, reason, out);
 }
 
 export async function handleKick(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
-    const targetUser = interaction.options.getUser('user');
+    const user = interaction.options.getUser('user');
     const reason = await reasonOption(interaction);
-
-    if (isProtectedFromBanCommands(targetUser.id)) {
-        logger.warn('[Kick Command] Blocked attempt to kick protected bot owner', {
-            guildId: interaction.guild.id,
-            actor: interaction.user.id,
-            target: targetUser.id
-        });
-        return interaction.editReply('This user is the bot owner / developer and cannot be kicked through this bot.');
-    }
-
-    const member = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
-
-    if (!member) {
-        return interaction.editReply('Could not find that user in the server.');
-    }
-    if (member.id === interaction.user.id) {
-        return interaction.editReply('You cannot kick yourself.');
-    }
-    if (!member.kickable) {
-        return interaction.editReply('I cannot kick this user. They may have a higher role than me or I lack permissions.');
-    }
-    if (await refuseProtected(interaction, member, 'kick')) return;
-
-    try {
-        await sendModerationDm(interaction.guild, targetUser, 'kick', { reason, moderator: interaction.user });
-
-        await member.kick(reason);
-        await logInfraction(interaction, targetUser, 'Kick', reason);
-
-        const replyEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setDescription(`Successfully kicked ${targetUser.tag}.`);
-
-        await interaction.editReply({ embeds: [replyEmbed] });
-        await postPublicAction(interaction, 'kick', targetUser, reason);
-
-    } catch (error) {
-        logger.error('[Kick Command] Error', { error: error.message, stack: error.stack });
-        await interaction.editReply('An unexpected error occurred while trying to kick this user.');
-    }
+    await answer(interaction, 'kick', user, reason, await actions.kick(interaction, user, { reason }));
 }
 
 export async function handleMute(interaction) {
+    const durationStr = interaction.options.getString('duration');
+    const typed = interaction instanceof MessageContextAdapter;
+    const off = /^off$/i.test(durationStr?.trim() ?? '');   // instead of a length: end the timeout
+    if (off && !typed) return handleUnmute(interaction);
     await interaction.deferReply({ ephemeral: true });
 
-    const targetUser = interaction.options.getUser('user');
-    const durationStr = interaction.options.getString('duration');
+    const user = interaction.options.getUser('user');
     let reason = await reasonOption(interaction);
+    if (off && !reason) return handleUnmute(interaction);   // typed, "off" can also begin the reason: `!mute @member off topic`
 
-    if (isProtectedFromBanCommands(targetUser.id)) {
-        logger.warn('[Mute Command] Blocked attempt to mute protected bot owner', {
-            guildId: interaction.guild.id,
-            actor: interaction.user.id,
-            target: targetUser.id
-        });
-        return interaction.editReply('This user is the bot owner / developer and cannot be muted through this bot.');
-    }
-
-    const member = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
-
-    if (!member) {
-        return interaction.editReply('Could not find that user in the server.');
-    }
-    if (member.id === interaction.user.id) {
-        return interaction.editReply('You cannot mute yourself.');
-    }
-    if (member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
-        return interaction.editReply('You cannot mute another moderator.');
-    }
-    if (!member.moderatable) {
-        return interaction.editReply('I cannot mute this user. They may have a higher role than me.');
-    }
-    if (await refuseProtected(interaction, member, 'mute')) return;
-
-    let durationMs = durationStr ? parseDuration(durationStr) : null;
-    if (!durationMs) {
+    let ms = durationStr ? parseDuration(durationStr) : null;
+    if (!ms) {
         // No length (or, for a prefix command, a first word that is not a length): the server's default
         // timeout length from the Moderation page. That first word then belongs to the reason.
         const { defaultMuteMinutes } = await getModerationSettings(interaction.guild.id);
-        const usable = defaultMuteMinutes && (!durationStr || interaction instanceof MessageContextAdapter);
+        const usable = defaultMuteMinutes && (!durationStr || typed);
         if (!usable) {
             return interaction.editReply(durationStr
                 ? 'Invalid duration format. Use formats like `10m`, `2h`, `1d`.'
@@ -345,111 +110,27 @@ export async function handleMute(interaction) {
         if (durationStr) reason = [durationStr, reason].filter(Boolean).join(' ');
         // `!mute @member gh`: the word taken as a length was the reason, so expand the reason it became.
         if (durationStr) reason = await expandReason(interaction.guildId ?? interaction.guild?.id, reason);
-        durationMs = defaultMuteMinutes * 60_000;
+        ms = defaultMuteMinutes * 60_000;
     }
-    const durationText = describeMinutes(Math.floor(durationMs / 60_000)) || durationStr;
-
-    try {
-        await member.timeout(durationMs, reason);
-
-        const durationMinutes = Math.floor(durationMs / (60 * 1000));
-        await logInfraction(interaction, targetUser, 'Mute', reason, durationMinutes);
-
-        await sendModerationDm(interaction.guild, targetUser, 'mute', {
-            reason, durationMinutes, expiresAtMs: Date.now() + durationMs, moderator: interaction.user,
-        });
-
-        const replyEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setDescription(`Successfully muted ${targetUser.tag} for ${durationText}. Reason: ${reason || 'No reason given'}`);
-
-        await interaction.editReply({ embeds: [replyEmbed] });
-        await postPublicAction(interaction, 'mute', targetUser, reason, { durationText });
-
-    } catch (error) {
-        logger.error('[Mute Command] Error', { error: error.message, stack: error.stack });
-        await interaction.editReply('An unexpected error occurred while trying to mute this user.');
-    }
+    // A longer time was cut to what Discord allows (utils/timeParser.js): say so, or "for 28 days" reads like a mistake.
+    const cut = !!durationStr && (parseDuration(durationStr, null) ?? 0) > ms;
+    await answer(interaction, 'mute', user, reason, await actions.timeout(interaction, user, { ms, reason, cut }));
 }
 
 export async function handleUnmute(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
-    const targetUser = interaction.options.getUser('user');
+    const user = interaction.options.getUser('user');
     const reason = await reasonOption(interaction);
-    const member = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
-
-    if (!member) {
-        return interaction.editReply('Could not find that user in the server.');
-    }
-    // Muted = timed out now, or still holding the server's mute role on its mute timer (the timer
-    // removes it within a minute of the timeout ending; core/mute-role.js).
-    const timedOut = (member.communicationDisabledUntilTimestamp ?? 0) > Date.now();
-    const { mutedRoleId } = await getModerationSettings(interaction.guild.id);
-    const muteRoleTimer = mutedRoleId && member.roles.cache.has(mutedRoleId)
-        ? await getActiveTempRole(interaction.guild.id, member.id, mutedRoleId)
-        : null;
-    if (!timedOut && !muteRoleTimer) {
-        return interaction.editReply('This user is not currently muted.');
-    }
-
-    try {
-        if (timedOut) await member.timeout(null, reason);
-        // The member-update event also lifts the role; doing it here as well means it is gone by the
-        // time the moderator reads the reply. A second lift finds no timer and does nothing.
-        if (muteRoleTimer) await liftMuteRole(member, mutedRoleId, reason || 'Unmuted');
-        await logInfraction(interaction, targetUser, 'Unmute', reason);
-
-        await sendModerationDm(interaction.guild, targetUser, 'unmute', { reason, moderator: interaction.user });
-
-        const replyEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setDescription(`Successfully unmuted ${targetUser.tag}.`);
-
-        await interaction.editReply({ embeds: [replyEmbed] });
-
-    } catch (error) {
-        logger.error('[Unmute Command] Error', { error: error.message, stack: error.stack });
-        await interaction.editReply('An unexpected error occurred. I may be missing permissions to remove timeouts.');
-    }
+    await answer(interaction, 'unmute', user, reason, await actions.endTimeout(interaction, user, { reason }));
 }
 
 export async function handleWarn(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
-    const targetUser = interaction.options.getUser('user');
+    const user = interaction.options.getUser('user');
     const reason = await reasonOption(interaction);
-
-    if (isProtectedFromBanCommands(targetUser.id)) {
-        logger.warn('[Warn Command] Blocked attempt to warn protected bot owner', {
-            guildId: interaction.guild.id,
-            actor: interaction.user.id,
-            target: targetUser.id
-        });
-        return interaction.editReply('This user is the bot owner / developer and cannot be warned through this bot.');
-    }
-
-    if (targetUser.id === interaction.user.id) {
-        return interaction.editReply('You cannot warn yourself.');
-    }
-    if (targetUser.bot) {
-        return interaction.editReply('You cannot warn a bot.');
-    }
-    if (await refuseProtected(interaction, targetUser, 'warn')) return;
-
-    const recorded = await logInfraction(interaction, targetUser, 'Warn', reason);
-    if (!recorded) {
-        return interaction.editReply('The warning could not be recorded, so it was not issued. The error has been logged — please try again.');
-    }
-
-    await sendModerationDm(interaction.guild, targetUser, 'warn', { reason, moderator: interaction.user });
-
-    const replyEmbed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'success'))
-        .setDescription(`Successfully warned ${targetUser.tag} for: ${reason}`);
-
-    await interaction.editReply({ embeds: [replyEmbed] });
-    await postPublicAction(interaction, 'warn', targetUser, reason);
+    await answer(interaction, 'warn', user, reason, await actions.warn(interaction, user, { reason }));
 }
 
 export async function handleClearInfractions(interaction) {
@@ -486,9 +167,11 @@ export async function handleHistory(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
     const targetUser = interaction.options.getUser('user');
+    // Typed, everybody in the channel can read the answer, and notes are for staff only.
+    const kinds = interaction instanceof MessageContextAdapter ? " AND type <> 'Note'" : '';
 
     const [infractions] = await pool.execute(
-        'SELECT id, case_number, moderator_id, type, reason, created_at FROM infractions WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT 10',
+        `SELECT id, case_number, moderator_id, type, reason, created_at FROM infractions WHERE guild_id = ? AND user_id = ?${kinds} ORDER BY created_at DESC, id DESC LIMIT 10`,
         [interaction.guild.id, targetUser.id]
     );
 
@@ -520,6 +203,7 @@ export async function handlePurge(interaction) {
     if (!channel.isTextBased() || channel.isDMBased()) {
         return interaction.editReply('This command can only be used in text-based guild channels.');
     }
+    if (await refuseActor(interaction, 'purge')) return;
 
     if (filter === 'user' && !targetUser) {
         return interaction.editReply('You must specify a user when using the "User" filter.');
@@ -595,6 +279,14 @@ export async function handleQuarantine(interaction) {
     if (!member) {
         return interaction.editReply({ content: 'That user is not in this server.' });
     }
+    // Quarantine takes every role away. Releasing somebody only gives back what was saved, so the rank is not asked there.
+    if (await refuseActor(interaction, 'quarantine', enable ? member : null)) return;
+    if (enable) {
+        if (member.id === interaction.guild.ownerId && member.id !== interaction.user.id) return interaction.editReply({ content: 'The server owner cannot be quarantined.' });
+        if (isProtectedFromBanCommands(member.id)) return interaction.editReply({ content: 'This user is the bot owner / developer and cannot be quarantined through this bot.' });
+        const kept = await protectedText(interaction, member, 'quarantine');
+        if (kept) return interaction.editReply(kept);
+    }
 
     try {
         const [rows] = await pool.execute('SELECT is_enabled, quarantine_role_id FROM quarantine_config WHERE guild_id = ?', [guildId]);
@@ -618,6 +310,12 @@ export async function handleQuarantine(interaction) {
         const auditReason = `${enable ? 'Quarantined' : 'Released from quarantine'} by ${interaction.user.tag}${reason ? `: ${reason}` : ''}`.slice(0, 512);
 
         if (enable) {
+            // A role with staff permissions is not given (core/reward-roles.js); a timeout takes its place, so that has to be possible
+            // before anything is taken away.
+            const notGiven = keptOutProblem(quarantineRole, 'quarantine');
+            if (notGiven && !interaction.guild.members.me?.permissions?.has(PermissionsBitField.Flags.ModerateMembers)) {
+                return interaction.editReply({ content: `${notGiven.line} A timeout instead needs the Timeout Members permission, which I do not have. Nothing was changed.` });
+            }
             // Everything except @everyone, managed roles (boosts/integrations — Discord won't let us
             // remove them) and the quarantine role itself.
             const rolesToRemove = member.roles.cache.filter(role =>
@@ -630,75 +328,47 @@ export async function handleQuarantine(interaction) {
                 'SELECT previous_roles FROM quarantined_users WHERE guild_id = ? AND user_id = ?',
                 [guildId, user.id]
             );
-            const savedBefore = existing.length > 0 ? parseRoleIds(existing[0].previous_roles) : [];
-            const previousRoles = [...new Set([...savedBefore, ...rolesToRemove.keys()])];
+            const savedBefore = existing.length > 0 ? savedRoleIds(existing[0].previous_roles) : [];
+            // Not a role they only have while they are in a voice channel.
+            const fromVoice = await rolesFromVoice(guildId, user.id);
+            const previousRoles = [...new Set([...savedBefore, ...rolesToRemove.keys()])].filter((id) => !fromVoice.has(id));
 
             await pool.execute(
                 `INSERT INTO quarantined_users (guild_id, user_id, previous_roles, reason, quarantined_by)
                  VALUES (?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE previous_roles = VALUES(previous_roles), quarantined_by = VALUES(quarantined_by), reason = COALESCE(VALUES(reason), reason)`,
+                 ON DUPLICATE KEY UPDATE previous_roles = VALUES(previous_roles), quarantined_by = VALUES(quarantined_by), reason = COALESCE(VALUES(reason), reason), quarantined_at = NOW()`,
                 [guildId, user.id, JSON.stringify(previousRoles), reason, interaction.user.id]
             );
 
             if (rolesToRemove.size > 0) {
                 await member.roles.remove(rolesToRemove, auditReason);
             }
-            await member.roles.add(quarantineRole, auditReason);
+            const problem = await shutOut(member, quarantineRole, auditReason);
             void logFeatureEvent(() => (interaction.guild), 'moderation.quarantine', () => ({
                 title: '🚧 Member Quarantined',
                 fields: [
                     ['Member', userLabel(user)],
                     ['Moderator', userLabel(interaction.user)],
-                    ['Quarantine role', `<@&${quarantineRoleId}>`],
+                    ['Quarantine role', problem ? null : `<@&${quarantineRoleId}>`],
+                    ['Timeout instead', problem ? `28 days. ${problem.line}` : null, false],
                     ['Roles saved', String(previousRoles.length)],
                 ],
             }));
             await interaction.editReply({
-                content: `${user.tag} has been quarantined. ${previousRoles.length} role(s) were saved and will be given back on release.`
+                content: `${user.tag} has been quarantined${problem ? ' with a timeout of 28 days instead of the role' : ''}. ${previousRoles.length} role(s) were saved and will be given back on release.${problem ? `\n${problem.line}` : ''}`
             });
         } else {
-            const [rows] = await pool.execute(
-                'SELECT previous_roles FROM quarantined_users WHERE guild_id = ? AND user_id = ?',
-                [guildId, user.id]
-            );
-            const savedRoleIds = rows.length > 0 ? parseRoleIds(rows[0].previous_roles) : [];
-
-            // Only roles that still exist and that the bot is allowed to hand out.
-            const restorable = savedRoleIds
-                .map(id => interaction.guild.roles.cache.get(id))
-                .filter(role => role && !role.managed && role.id !== guildId && role.id !== quarantineRoleId && role.editable);
-
-            if (restorable.length > 0) {
-                await member.roles.add(restorable, auditReason);
-            }
-            if (member.roles.cache.has(quarantineRoleId)) {
-                await member.roles.remove(quarantineRole, auditReason);
-            }
-            await pool.execute(
-                'DELETE FROM quarantined_users WHERE guild_id = ? AND user_id = ?',
-                [guildId, user.id]
-            );
-
-            const notRestored = savedRoleIds.length - restorable.length;
+            const out = await releaseFromQuarantine(interaction.guild, user.id, { reason: auditReason });
             void logFeatureEvent(() => (interaction.guild), 'moderation.release', () => ({
                 title: '🔓 Released From Quarantine',
                 fields: [
                     ['Member', userLabel(user)],
                     ['Moderator', userLabel(interaction.user)],
-                    ['Roles restored', rows.length === 0 ? 'None on record' : String(restorable.length)],
-                    ['Not restored', notRestored > 0 ? String(notRestored) : null],
+                    ['Roles restored', out.hadRecord ? String(out.restored) : 'None on record'],
+                    ['Not restored', out.notRestored > 0 ? String(out.notRestored) : null],
                 ],
             }));
-            let content = `${user.tag} has been released from quarantine.`;
-            if (rows.length === 0) {
-                content += ' No saved roles were on record for them, so none were given back.';
-            } else {
-                content += ` ${restorable.length} role(s) restored.`;
-                if (notRestored > 0) {
-                    content += ` ${notRestored} could not be restored (deleted, managed, or above my highest role).`;
-                }
-            }
-            await interaction.editReply({ content });
+            await interaction.editReply({ content: releaseText(user.tag, out) });
         }
     } catch (error) {
         logger.error('[Quarantine Command] Error', {
@@ -717,6 +387,7 @@ export async function handleSlowmode(interaction) {
     if (channel.type !== ChannelType.GuildText) {
         return interaction.editReply({ content: 'This command can only be used in text channels.' });
     }
+    if (await refuseActor(interaction, 'channel')) return;
 
     const seconds = parseTimeToSeconds(durationStr);
 
@@ -768,6 +439,7 @@ export async function handleLock(interaction) {
     if (channel.type !== ChannelType.GuildText) {
         return interaction.editReply({ content: 'This command can only be used in text channels.' });
     }
+    if (await refuseActor(interaction, 'channel')) return;
 
     try {
         // Records the channel's current @everyone Send Messages state BEFORE locking, so unlock can
@@ -808,6 +480,7 @@ export async function handleUnlock(interaction) {
     if (channel.type !== ChannelType.GuildText) {
         return interaction.editReply({ content: 'This command can only be used in text channels.' });
     }
+    if (await refuseActor(interaction, 'channel')) return;
 
     try {
         // Restores the state recorded by the lock; with no record, falls back to neutral as before.
@@ -848,7 +521,7 @@ export async function handleTempRole(interaction) {
 
     // Role hand-outs are gated on Manage Roles and the hierarchy, like Discord's own role editor:
     // nobody can use the bot to give a role they could not give themselves.
-    if (!interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageRoles)) {
+    if (!interaction.member?.permissions?.has(PermissionsBitField.Flags.ManageRoles)) {   // in the whole server, not in this channel only
         return interaction.editReply('You need the **Manage Roles** permission to give temporary roles.');
     }
     const role = guild.roles.cache.get(optionRole.id);
@@ -947,6 +620,8 @@ export async function handleAnnounce(interaction) {
     if (color && !/^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/.test(color)) {
         return interaction.editReply({ content: 'Invalid color format. Please use a valid hex color code (e.g., #3498DB).' });
     }
+    const no = await refusePostBy(interaction, channel);
+    if (no) return interaction.editReply({ content: no });
 
     try {
         const announcementContent = {
@@ -965,9 +640,13 @@ export async function handleAnnounce(interaction) {
             announcementContent.content = `${announcementContent.content || ''} ${message}`.trim();
         }
 
-        await channel.send(announcementContent);
+        // It pings what the person announcing may ping there themselves (core/ping-rules.js).
+        const typed = pingsIn(announcementContent.content);
+        const pings = await pingsOf(announcementContent.content, { guild: interaction.guild, channel, authorId: interaction.user.id });
+        const held = pings.parse.length < typed.parse.length || pings.roles.length < typed.roles.length;
+        await channel.send({ ...announcementContent, allowedMentions: pings });
 
-        await interaction.editReply(`Announcement successfully sent to ${channel}.`);
+        await interaction.editReply(`Announcement successfully sent to ${channel}.${held ? ' It did not ping, because you may not use that ping in the channel yourself.' : ''}`);
 
     } catch (error) {
         logger.error('[Announce Command] Error', { error: error.message, stack: error.stack });

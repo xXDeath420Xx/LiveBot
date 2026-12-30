@@ -47,33 +47,33 @@ test('the page\'s own video wins over an earlier sidebar link', () => {
 
 test('a live own video is confirmed with the API\'s title, thumbnail and start; only that id is asked for', async () => {
     const { fetchImpl, asked } = api([item('OwnVideo001', { title: 'Final Fantasy X - LIVE STREAM!!!' }), item('Sidebar24x7', { channelId: OTHER })]);
-    const r = await confirmLiveFromPage('member-12', watchPage('OwnVideo001'), { key: 'k', fetchImpl });
+    const r = await confirmLiveFromPage('bram-s-Oak', watchPage('OwnVideo001'), { key: 'k', fetchImpl });
     assert.deepEqual(asked, ['OwnVideo001']);
     assert.equal(r.isLive, true);
     assert.equal(r.videoId, 'OwnVideo001');
     assert.equal(r.title, 'Final Fantasy X - LIVE STREAM!!!');
     assert.equal(r.startedAt, '2026-12-03T17:40:00Z');
-    assert.equal(r.url, 'https://www.youtube.com/@member-12');
+    assert.equal(r.url, 'https://www.youtube.com/@bram-s-Oak');
     assert.equal(r.viewers, 12);
 });
 
 test('an upcoming or ended own video is not live, even with a live stream in the sidebar', async () => {
     for (const own of [item('OwnVideo001', { live: 'upcoming' }), item('OwnVideo001', { ended: true })]) {
         const { fetchImpl } = api([own, item('Sidebar24x7', { channelId: OTHER })]);
-        assert.equal(await confirmLiveFromPage('member45', watchPage('OwnVideo001'), { key: 'k', fetchImpl }), null);
+        assert.equal(await confirmLiveFromPage('otisplays1', watchPage('OwnVideo001'), { key: 'k', fetchImpl }), null);
     }
 });
 
 test('without an own video, only a live video of the tracked channel counts (handle resolved by the API, cached)', async () => {
     const page = renderedLivePage('Sidebar24x7', 'OwnLive0001');
     const cache = new Map();
-    const mine = api([item('Sidebar24x7', { channelId: OTHER }), item('OwnLive0001')], { member26: OWNER });
-    assert.equal((await confirmLiveFromPage('member26', page, { key: 'k', fetchImpl: mine.fetchImpl, cache })).videoId, 'OwnLive0001');
-    await confirmLiveFromPage('member26', page, { key: 'k', fetchImpl: mine.fetchImpl, cache });
-    assert.deepEqual(mine.handlesAsked, ['@member26'], 'the handle lookup is cached, case-insensitively');
+    const mine = api([item('Sidebar24x7', { channelId: OTHER }), item('OwnLive0001')], { Fernhollow: OWNER });
+    assert.equal((await confirmLiveFromPage('Fernhollow', page, { key: 'k', fetchImpl: mine.fetchImpl, cache })).videoId, 'OwnLive0001');
+    await confirmLiveFromPage('fernhollow', page, { key: 'k', fetchImpl: mine.fetchImpl, cache });
+    assert.deepEqual(mine.handlesAsked, ['@Fernhollow'], 'the handle lookup is cached, case-insensitively');
 
-    const theirs = api([item('Sidebar24x7', { channelId: OTHER }), item('OwnLive0001', { live: 'none' })], { member26: OWNER });
-    assert.equal(await confirmLiveFromPage('member26', page, { key: 'k', fetchImpl: theirs.fetchImpl, cache: new Map() }), null,
+    const theirs = api([item('Sidebar24x7', { channelId: OTHER }), item('OwnLive0001', { live: 'none' })], { Fernhollow: OWNER });
+    assert.equal(await confirmLiveFromPage('Fernhollow', page, { key: 'k', fetchImpl: theirs.fetchImpl, cache: new Map() }), null,
         'another channel\'s 24/7 stream is not this streamer going live');
 
     const byId = api([item('OwnLive0001')]);
@@ -101,9 +101,9 @@ test('no key or an API failure leaves the decision to the page (undefined)', asy
 });
 
 test('the known-video re-check still answers from the API and forgets an ended video', async () => {
-    const known = new Map([['member45', { videoId: 'OwnVideo001', at: Date.now() }]]);
-    const live = await checkKnownLiveVideo('member45', { key: 'k', known, fetchImpl: api([item('OwnVideo001')]).fetchImpl });
+    const known = new Map([['otisplays1', { videoId: 'OwnVideo001', at: Date.now() }]]);
+    const live = await checkKnownLiveVideo('otisplays1', { key: 'k', known, fetchImpl: api([item('OwnVideo001')]).fetchImpl });
     assert.equal(live.videoId, 'OwnVideo001');
-    assert.equal(await checkKnownLiveVideo('member45', { key: 'k', known, fetchImpl: api([item('OwnVideo001', { ended: true })]).fetchImpl }), null);
-    assert.equal(known.has('member45'), false);
+    assert.equal(await checkKnownLiveVideo('otisplays1', { key: 'k', known, fetchImpl: api([item('OwnVideo001', { ended: true })]).fetchImpl }), null);
+    assert.equal(known.has('otisplays1'), false);
 });

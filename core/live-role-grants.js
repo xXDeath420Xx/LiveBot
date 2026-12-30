@@ -2,7 +2,7 @@
  * Live roles the bot handed out, so it can take back the ones left behind.
  *
  * A live role is added and removed inside the stream check cycle, but only for streamers that still
- * have a subscription in that server. When the subscription disappears mid-stream — Community
+ * have a subscription in that server. When the subscription disappears or is paused mid-stream — Community
  * Support's monthly expiry, a staff removal, a team sync — nothing ever takes the role back:
  * cleanupOrphanedAnnouncements deletes the message, not the role. Members stayed "On Air" for weeks.
  *
@@ -13,6 +13,7 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { leftoverAction, isGoneError, trackedForRole } from '../utils/live-role-logic.js';
+import { linkedUserSql } from './streamer-links.js';
 
 export async function recordLiveRoleGrant(guildId, userId, roleId) {
     await pool.execute(
@@ -24,6 +25,20 @@ export async function recordLiveRoleGrant(guildId, userId, roleId) {
 export async function forgetLiveRoleGrant(guildId, userId, roleId) {
     await pool.execute(
         'DELETE FROM live_role_grants WHERE guild_id = ? AND user_id = ? AND role_id = ?', [guildId, userId, roleId]);
+}
+
+/**
+ * Take one live role back from a member now. Only one the bot gave: a role staff handed out is not in the record and stays.
+ * @returns {Promise<boolean>} true when it was taken
+ */
+export async function takeBackLiveRole(member, roleId, reason) {
+    const guildId = member.guild.id;
+    const [given] = await pool.execute('SELECT 1 FROM live_role_grants WHERE guild_id = ? AND user_id = ? AND role_id = ?', [guildId, member.id, roleId]);
+    if (!given.length) return false;
+    await member.roles.remove(roleId, reason);
+    await forgetLiveRoleGrant(guildId, member.id, roleId);
+    logger.info(`[LiveRoles] Took back live role ${roleId} in ${guildId}: ${reason}`, { category: 'streams', guildId, userId: member.id });
+    return true;
 }
 
 /** Take back recorded live roles from members no longer tracked in that server. */
@@ -42,14 +57,15 @@ export async function cleanupLeftoverLiveRoles(client) {
             const guild = guildClient?.guilds?.cache?.get(guildId);
             if (!guild) continue; // not reachable right now: keep the records for a later sweep
 
-            // Each member's subscriptions here with the live role each one gives (sub, else team, else server role).
+            // Each member's running subscriptions here with the live role each one gives (sub, else team, else server role).
+            const linked = await linkedUserSql();
             const [tracked] = await pool.query(
-                `SELECT s.discord_user_id AS id, sub.live_role_id AS subRoleId, t.live_role_id AS teamRoleId, gd.live_role_id AS guildRoleId
+                `SELECT ${linked} AS id, sub.live_role_id AS subRoleId, t.live_role_id AS teamRoleId, gd.live_role_id AS guildRoleId
                    FROM streamers s
                    JOIN subscriptions sub ON sub.streamer_id = s.streamer_id AND sub.guild_id = ?
                    LEFT JOIN twitch_teams t ON t.id = sub.team_subscription_id
                    LEFT JOIN guilds gd ON gd.guild_id = sub.guild_id
-                  WHERE s.discord_user_id IN (?)`, [guildId, [...new Set(list.map(g => g.user_id))]]);
+                  WHERE sub.paused = 0 AND ${linked} IN (?)`, [guildId, [...new Set(list.map(g => g.user_id))]]);
             const subsOf = new Map();
             for (const r of tracked) {
                 if (!subsOf.has(r.id)) subsOf.set(r.id, []);
@@ -93,4 +109,4 @@ export async function cleanupLeftoverLiveRoles(client) {
     return { removed, forgotten };
 }
 
-export default { recordLiveRoleGrant, forgetLiveRoleGrant, cleanupLeftoverLiveRoles };
+export default { recordLiveRoleGrant, forgetLiveRoleGrant, takeBackLiveRole, cleanupLeftoverLiveRoles };

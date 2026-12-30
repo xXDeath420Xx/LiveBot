@@ -74,15 +74,15 @@ test('fast lane: ids are repaired first, an unconfirmed id is never batched, the
     _resetFastLane();
     const now = new Date().toISOString();
     const streamers = [
-        { streamer_id: 6615, username: 'member54', platform_user_id: '7685516' }, // legacy channel id
+        { streamer_id: 6615, username: 'cedarhillx5', platform_user_id: '7685516' }, // legacy channel id
         { streamer_id: 6646, username: 'LoneWolf2003', platform_user_id: '27580712' },  // slug gone; id is someone else
         { streamer_id: 7000, username: 'fine', platform_user_id: '42' },
     ];
-    const { d, calls } = fakeDeps({ streamers, bySlug: { member54: 8436915, fine: 42 }, live: new Map([[8436915, { started_at: now }], [27580712, { started_at: now }]]) });
+    const { d, calls } = fakeDeps({ streamers, bySlug: { cedarhillx5: 8436915, fine: 42 }, live: new Map([[8436915, { started_at: now }], [27580712, { started_at: now }]]) });
     const due = await fastLaneTick(d);
     assert.deepEqual(calls.updates, [{ id: 6615, from: '7685516', to: '8436915' }]);
     assert.deepEqual(calls.batches, [[8436915, 42]], 'the unconfirmed id 27580712 is left out');
-    assert.deepEqual(due.map(s => s.username), ['member54']);
+    assert.deepEqual(due.map(s => s.username), ['cedarhillx5']);
     assert.deepEqual(calls.announced, [[6615, { forceLive: true }]]);
     // a webhook for the unconfirmed id (another broadcaster) is ignored
     assert.equal(await onKickLiveStatus({ broadcaster: { user_id: 27580712 }, is_live: true }, d), 'unverified');
@@ -139,10 +139,10 @@ test('staleLiveSubs: only lone live-status subs on ids no streamer holds, never 
 test('subscriptions: stale ids are found from the database after a restart; chat-bot channels are left alone', async () => {
     _resetFastLane(); // a fresh process: nothing in memory about which ids were replaced
     const streamers = [
-        { streamer_id: 6615, username: 'member54', platform_user_id: '8436915' },
+        { streamer_id: 6615, username: 'cedarhillx5', platform_user_id: '8436915' },
         { streamer_id: 6630, username: 'iamthedabsrandy', platform_user_id: '31564961' },
     ];
-    const { d } = fakeDeps({ streamers, bySlug: { member54: 8436915 }, protectedIds: ['31564961', '2031209'] });
+    const { d } = fakeDeps({ streamers, bySlug: { cedarhillx5: 8436915 }, protectedIds: ['31564961', '2031209'] });
     const reqs = [];
     const fetchImpl = async (url, opts = {}) => {
         const method = opts.method || 'GET';

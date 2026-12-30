@@ -19,6 +19,7 @@
  * (tests/custom-command-api.test.js). Throws SafeFetchError with a `code`; callers turn that into
  * a short "(API error)" for members and log the code at debug.
  */
+import zlib from 'node:zlib';
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns/promises';
@@ -114,6 +115,12 @@ export function isBlockedAddress(address) {
     return BLOCK_V6.check(ip, 'ipv6');
 }
 
+/** True for a host name or IP literal on this machine or a private network (nothing is looked up). An empty name counts as blocked. */
+export function isBlockedHost(hostname) {
+    const host = String(hostname || '').replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    return !host || BLOCKED_NAMES.test(host) || (net.isIP(host) > 0 && isBlockedAddress(host));
+}
+
 /** Parse and check a URL's shape (scheme, port, credentials, host name). Returns the URL object. */
 export function checkUrl(raw) {
     let url;
@@ -146,7 +153,7 @@ export async function resolvePublic(hostname, resolver = defaultResolver) {
 }
 
 /** Real network transport: connects to the pre-checked address while keeping Host/SNI/cert checks on the name. */
-function defaultTransport({ url, address, family, headers, signal }) {
+function defaultTransport({ url, address, family, headers, signal, method = 'GET', body }) {
     return new Promise((resolve, reject) => {
         const secure = url.protocol === 'https:';
         const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -155,7 +162,7 @@ function defaultTransport({ url, address, family, headers, signal }) {
             hostname: host,
             port: url.port || (secure ? 443 : 80),
             path: `${url.pathname}${url.search}`,
-            method: 'GET',
+            method,
             headers,
             signal,
             agent: false,
@@ -163,7 +170,7 @@ function defaultTransport({ url, address, family, headers, signal }) {
             lookup: (_name, opts, cb) => (opts && opts.all ? cb(null, [{ address, family }]) : cb(null, address, family)),
         }, (res) => resolve({ status: res.statusCode, headers: res.headers, body: res }));
         req.on('error', reject);
-        req.end();
+        req.end(body);
     });
 }
 
@@ -211,11 +218,11 @@ async function readCapped(body, maxBytes, signal) {
 export async function safeFetch(rawUrl, {
     resolver = defaultResolver, transport = defaultTransport, timeoutMs = SAFE_FETCH_LIMITS.timeoutMs,
     maxBytes = SAFE_FETCH_LIMITS.maxBytes, maxRedirects = SAFE_FETCH_LIMITS.maxRedirects,
-    accept = 'text/plain, application/json;q=0.9, */*;q=0.5',
+    accept = 'text/plain, application/json;q=0.9, */*;q=0.5', headers: extraHeaders = {},
 } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const headers = { 'User-Agent': USER_AGENT, Accept: accept, 'Accept-Encoding': 'identity' };
+    const headers = { 'User-Agent': USER_AGENT, Accept: accept, 'Accept-Encoding': 'identity', ...extraHeaders };
     try {
         let url = checkUrl(rawUrl);
         for (let hop = 0; ; hop++) {
@@ -236,13 +243,14 @@ export async function safeFetch(rawUrl, {
             }
             if (status < 200 || status >= 300) {
                 res.body?.destroy?.();
-                throw new SafeFetchError('http_status', `The API answered HTTP ${status}`);
+                throw Object.assign(new SafeFetchError('http_status', `The API answered HTTP ${status}`), { status, retryAfter: res.headers?.['retry-after'] ?? null });
             }
             const { buf, truncated } = await readCapped(res.body, maxBytes, controller.signal);
             return {
                 status,
                 url: url.href,
                 contentType: String(res.headers?.['content-type'] || ''),
+                contentEncoding: String(res.headers?.['content-encoding'] || '').toLowerCase(),
                 text: new TextDecoder('utf-8').decode(buf),
                 buffer: buf,
                 truncated,
@@ -255,9 +263,75 @@ export async function safeFetch(rawUrl, {
 }
 
 /**
+ * fetch() for an address somebody typed (a feed, a picture, an emoji): safeFetch's rules, with an answer shaped like fetch's.
+ * A refusal such as 403 is an answer here, not an error. Text or a picture over `maxBytes` is an error, not half a file.
+ * @returns {Promise<{ ok: boolean, status: number, url: string, headers: { get(name: string): string|null }, text(): Promise<string>, arrayBuffer(): Promise<ArrayBuffer>, buffer: Buffer }>}
+ */
+export async function publicFetch(rawUrl, { headers = {}, timeoutMs = 15_000, maxBytes = 8 * 1024 * 1024, maxRedirects = 5, ...rest } = {}) {
+    const answer = (status, contentType, buffer, url) => ({
+        ok: status >= 200 && status < 300, status, url, buffer,
+        headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? contentType || null : null) },
+        text: async () => new TextDecoder('utf-8').decode(buffer),
+        arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
+    });
+    let r;
+    try { r = await safeFetch(rawUrl, { ...rest, headers, timeoutMs, maxBytes, maxRedirects }); } catch (e) {
+        if (e?.code === 'http_status') return answer(e.status, '', Buffer.alloc(0), String(rawUrl));
+        throw e;
+    }
+    if (r.truncated) throw new SafeFetchError('too_large', `The file is larger than ${Math.round(maxBytes / 1024)} KB`);
+    // Some servers compress although they were asked not to.
+    const unpack = { gzip: zlib.gunzipSync, 'x-gzip': zlib.gunzipSync, deflate: zlib.inflateSync, br: zlib.brotliDecompressSync }[r.contentEncoding];
+    if (unpack) {
+        try { r.buffer = unpack(r.buffer, { maxOutputLength: maxBytes }); } catch { throw new SafeFetchError('too_large', 'The file could not be unpacked, or is too large'); }
+    }
+    return answer(r.status, r.contentType, r.buffer, r.url);
+}
+
+/**
+ * POST to a server somebody chose (a streamer's own Bluesky server), under the same rules: https only, connected to the address that was
+ * checked, no redirects. A refusal is an answer here, with its text.
+ * @returns {Promise<{ ok: boolean, status: number, text: string }>}
+ */
+export async function publicPost(rawUrl, { headers = {}, body = '', timeoutMs = 15_000, maxBytes = 256 * 1024, resolver = defaultResolver, transport = defaultTransport } = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const url = checkUrl(rawUrl);
+        if (url.protocol !== 'https:') throw new SafeFetchError('protocol', 'Only https addresses can be used here');
+        const { address, family } = await abortable(resolvePublic(url.hostname, resolver), controller.signal);
+        const payload = Buffer.from(body);
+        const res = await abortable(transport({ url, address, family, signal: controller.signal, method: 'POST', body: payload,
+            headers: { 'User-Agent': USER_AGENT, 'Accept-Encoding': 'identity', ...headers, 'Content-Length': String(payload.length) } }), controller.signal);
+        const status = Number(res.status) || 0;
+        const { buf } = await readCapped(res.body, maxBytes, controller.signal);
+        return { ok: status >= 200 && status < 300, status, text: buf.toString('utf8') };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * GET an address and hand its body on as it comes (a song for a player), under the same rules: public hosts only, connected to the
+ * address that was checked, and the same again for every redirect. Any port. Nothing limits the size or the time here: the caller
+ * gives a `signal`, and reads or destroys `body`.
+ * @returns {Promise<{ status: number, headers: object, body: import('node:stream').Readable }>}
+ */
+export async function openPublic(rawUrl, { headers = {}, signal, maxRedirects = 5, resolver = defaultResolver, transport = defaultTransport } = {}) {
+    for (let next = rawUrl, hop = 0; ; hop++) {
+        const { url, address, family } = await assertPublicUrl(next, { ports: null, resolver });
+        const res = await transport({ url, address, family, headers, signal });
+        if (!REDIRECTS.has(Number(res.status)) || !res.headers?.location) return res;
+        res.body?.destroy?.();
+        if (hop >= maxRedirects) throw new SafeFetchError('too_many_redirects', 'The address redirected too many times');
+        next = new URL(String(res.headers.location), url).href;
+    }
+}
+
+/**
  * The shared "may the server talk to this URL?" check for things that are not fetched through safeFetch
  * (yt-dlp, ffmpeg RTMP pushes, headless Chrome): the scheme is one of `protocols`, the port one of `ports`
- * ('' = the scheme's default), no user:password@, a host name that is not internal, and EVERY address the
+ * ('' = the scheme's default; null = any port), no user:password@, a host name that is not internal, and EVERY address the
  * host resolves to is public (see isBlockedAddress). Throws SafeFetchError; returns { url, address, family }.
  * It cannot stop the tool itself from following a redirect later, so callers that can intercept requests
  * (puppeteer) check each one again.
@@ -269,7 +343,7 @@ export async function assertPublicUrl(raw, {
     try { url = new URL(String(raw || '').trim()); } catch { throw new SafeFetchError('bad_url', 'Not a valid URL'); }
     if (!protocols.includes(url.protocol)) throw new SafeFetchError('protocol', `Only ${protocols.map(p => p.replace(':', '')).join('/')} URLs are allowed`);
     if (url.username || url.password) throw new SafeFetchError('credentials', 'URLs with a username or password are not allowed');
-    if (!ports.includes(url.port)) throw new SafeFetchError('port', 'That port is not allowed');
+    if (ports && !ports.includes(url.port)) throw new SafeFetchError('port', 'That port is not allowed');
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (!host || BLOCKED_NAMES.test(host.replace(/\.$/, ''))) throw new SafeFetchError('blocked_host', 'That host is not allowed');
     const { address, family } = await resolvePublic(host, resolver);
@@ -281,4 +355,4 @@ export async function isPublicHttpUrl(raw, opts) {
     try { await assertPublicUrl(raw, opts); return true; } catch { return false; }
 }
 
-export default { safeFetch, checkUrl, resolvePublic, isBlockedAddress, assertPublicUrl, isPublicHttpUrl, SafeFetchError, SAFE_FETCH_LIMITS, USER_AGENT };
+export default { safeFetch, publicFetch, publicPost, openPublic, checkUrl, resolvePublic, isBlockedAddress, assertPublicUrl, isPublicHttpUrl, SafeFetchError, SAFE_FETCH_LIMITS, USER_AGENT };

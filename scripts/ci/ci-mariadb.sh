@@ -20,9 +20,10 @@ d=/tmp/cf-ci-mariadb; mkdir -p "$d"
 mariadb-install-db --user=root --datadir="$d/data" --auth-root-authentication-method=socket >/dev/null
 ( mariadbd --user=root --datadir="$d/data" --socket="$d/sock" --pid-file="$d/pid" --port="${DB_PORT:-3306}" --bind-address=127.0.0.1 \
     --skip-name-resolve --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci \
-    --innodb-buffer-pool-size=512M --log-error="$d/error.log" & )
+    --innodb-buffer-pool-size=512M --innodb-flush-log-at-trx-commit=0 --log-error="$d/error.log" & )
 for _ in $(seq 1 60); do mariadb --socket="$d/sock" -uroot -e 'select 1' >/dev/null 2>&1 && break; sleep 1; done
 mariadb --socket="$d/sock" -uroot -e "CREATE DATABASE IF NOT EXISTS ${DB_NAME:-cf_ci};
     CREATE USER IF NOT EXISTS '${DB_USER:-cf_ci}'@'127.0.0.1' IDENTIFIED BY '${DB_PASSWORD}';
-    GRANT ALL ON ${DB_NAME:-cf_ci}.* TO '${DB_USER:-cf_ci}'@'127.0.0.1';"
+    GRANT ALL ON ${DB_NAME:-cf_ci}.* TO '${DB_USER:-cf_ci}'@'127.0.0.1';
+    GRANT ALL ON \`cf\_ci\_%\`.* TO '${DB_USER:-cf_ci}'@'127.0.0.1';"   # the copies for run-test-files.sh's lanes
 mariadb --socket="$d/sock" -uroot -N -e 'select version()'

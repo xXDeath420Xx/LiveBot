@@ -8,12 +8,13 @@
  *   API    (session, the signed-in user's own profile only; CSRF on writes)
  *          GET    /stream/bot/api/overlays                   list with online state
  *          GET    /stream/bot/api/overlays/choices           overlays and media names for the automation editor
- *          POST   /stream/bot/api/overlays                   { type, name } a new overlay (20 at most)
+ *          POST   /stream/bot/api/overlays                   { type, name } a new overlay
  *          POST   /stream/bot/api/overlays/media?name=       upload an image or video (the file is the body)
  *          GET    /stream/bot/api/overlays/media/:fileId/file  the file, for the dashboard
  *          DELETE /stream/bot/api/overlays/media/:fileId
  *          PUT    /stream/bot/api/overlays/:id               { name, config } (open pages restyle at once)
  *          POST   /stream/bot/api/overlays/:id/key           a new URL; the old one stops at once
+ *          POST   /stream/bot/api/overlays/:id/copy          the same overlay again, with its own URL → { id }
  *          POST   /stream/bot/api/overlays/:id/test          { alert, amount } an alert box Test button; any other type: invented frames
  *          POST   /stream/bot/api/overlays/:id/preview-alert { config, alert, amount } the alert built from UNSAVED settings, returned
  *                                                            to the editor for its own preview frame only (60 a minute per user);
@@ -21,6 +22,7 @@
  *                                                            UNSAVED custom code, and codedAlert, what that code is handed ("Preview
  *                                                            my code", Studio Web gaps part 3). Nothing is saved or sent to OBS.
  *          POST   /stream/bot/api/overlays/:id/goal          { mode: add|set, value } a goal's progress
+ *          GET    /stream/bot/api/overlays/:id/goal          a goal that shows a real number: each platform's, and when it was read (?fresh=1 asks again)
  *          POST   /stream/bot/api/overlays/:id/chat-poll     { action: start|end, title, options, durationSec } a chat poll (Poll widget)
  *          POST   /stream/bot/api/overlays/:id/tipjar        { mode: 'reset' } empty a tip jar
  *          DELETE /stream/bot/api/overlays/:id
@@ -48,7 +50,7 @@ import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import {
     OVERLAY_TYPES, ALERT_KINDS, ALERT_KEYS, POSITIONS, POSITION_LABEL, FONTS, LAYOUTS, LAYOUT_LABEL, ANIMATIONS, ANIMATION_LABEL, EXIT_ANIMATIONS, EXIT_ANIMATION_LABEL, PLATES, PLATE_LABEL,
-    GOAL_METRICS, GOAL_LABEL, EVENT_LIST_TYPES, LIMITS, overlayType, isOverlayType, validateConfig,
+    GOAL_CHOICES, GOAL_READS, goalChoices, goalNow, jarNow, EVENT_LIST_TYPES, LIMITS, overlayType, isOverlayType, validateConfig,
     TITLE_STYLES, TITLE_STYLE_LABEL, GLOW_STYLES, GLOW_STYLE_LABEL, SCENE_LIMITS, NOWPLAYING_BACKGROUNDS, NOWPLAYING_BACKGROUND_LABEL,
     LABEL_KEYS, LABEL_TITLE, TIPJAR_SOURCES, TIPJAR_SOURCE_LABEL, CREDIT_SECTIONS, CREDIT_TITLE, WIDGET_LIMITS, LAYOUT_LIMITS, ALERT_CODE_EXAMPLE,
 } from '../../core/stream-bot/overlays/config.js';
@@ -57,6 +59,7 @@ import { MEDIA_LIMITS } from '../../core/stream-bot/overlays/media.js';
 import { looksFor } from '../../core/stream-bot/overlays/gallery.js';
 import { eventType } from '../../core/stream-bot/events.js';
 import { youtubeBotConfig } from '../../core/stream-bot/youtube/config.js';
+import { youtubeAmong, YT_BESIDE_NOTE } from '../../core/stream-bot/youtube/policy.js';
 import { frameToken, framePath, frameOrigin, mediaPath, widgetRow, codePreviewDocument, codedAlertView } from '../../core/stream-bot/wave4b/widgets.js';
 import pool from '../../utils/db.js';
 import { createWatchStore, WATCH_STORE_LIMITS } from '../../core/stream-bot/watch/frames.js';
@@ -131,7 +134,10 @@ async function load(req) {
 
 export const overlayUrl = (type, key) => `${DASHBOARD_URL}/stream/bot/overlay/${type}/${key}`;
 
-/** An overlay row for the pages (no key). */
+/** How YouTube is linked (youtube/policy.js): next to other platforms its numbers stand beside theirs. */
+const youtubeOf = async (sb, profile) => youtubeAmong(await sb.store.listChannels(profile.id));
+
+/** An overlay row for the pages (no key). alone: YouTube is the only platform linked. */
 export function overlayView(o, status = {}) {
     const t = overlayType(o.type);
     return {
@@ -146,17 +152,20 @@ function summaryOf(o) {
         case 'alerts': return `${ALERT_KEYS.filter((k) => c.alerts?.[k]?.enabled).length} of ${ALERT_KEYS.length} alerts on${c.general?.code?.enabled ? ', your own code' : ''}`;
         case 'chat': return `${andList((c.platforms || []).map(platformName))}, up to ${c.maxMessages} lines`;
         case 'events': return `The last ${c.max} events`;
-        case 'goal': return `${c.title}: ${Number(o.state?.current) || 0} of ${c.target}`;
+        case 'goal': { const g = goalNow(o); return `${c.title}: ${g.current == null ? GOAL_CHOICES.find((x) => x.value === c.metric)?.label : `${g.current} of ${g.target}${g.youtube ? `, ${g.youtube} on YouTube` : ''}`}`; }
         case 'counter': return `${c.label || c.key} ({sdb:get:${c.key}})`;
         case 'nowplaying': return 'The song request playing now';
         case 'scene': return [c.title, c.countdown?.enabled ? `a ${c.countdown.minutes}-minute countdown` : '', c.background ? 'your artwork' : ''].filter(Boolean).join(', ') || 'A full-screen scene';
         case 'train': return andList([c.showHype ? 'Hype train' : '', c.showSubTrain ? `sub train (${c.subTrainSec} s between subs)` : ''].filter(Boolean)) || 'Nothing ticked';
-        case 'tipjar': return `${c.title || 'Tip jar'}: ${Number(o.state?.total) || 0} of ${c.target}`;
+        case 'tipjar': { const j = jarNow(o); return `${c.title || 'Tip jar'}: ${j.total} of ${c.target}${j.youtube ? `, ${j.youtube} on YouTube` : ''}`; }
         case 'credits': return `${c.sections.length} sections, ${c.durationSec} s`;
         case 'emotewall': return `${andList((c.platforms || []).map(platformName))}${c.thirdParty ? ', with 7TV, BTTV and FFZ' : ''}`;
         case 'poll': return andList([c.twitchPolls ? 'Twitch polls' : '', c.predictions ? 'predictions' : '', c.chatPolls ? 'chat polls' : ''].filter(Boolean)).replace(/^./, (x) => x.toUpperCase()) || 'Nothing ticked';
         case 'labels': return andList(c.items.map((k) => LABEL_TITLE[k].toLowerCase())).replace(/^./, (x) => x.toUpperCase());
-        case 'viewers': return `${c.mode === 'each' ? 'One by one' : 'Added up'}: ${andList((c.platforms || []).map(platformName))}`;
+        case 'viewers': {
+            const names = (c.platforms || []).map(platformName), others = names.filter((n) => n !== 'YouTube');
+            return c.mode === 'each' || others.length === names.length || !others.length ? `${c.mode === 'each' ? 'One by one' : 'Added up'}: ${andList(names)}` : `Added up: ${andList(others)}, with YouTube beside`;
+        }
         case 'heartrate': return andList(['the number', c.showHeart ? 'a beating heart' : '', c.showGraph ? `a ${c.graphSec}-second graph` : '', c.showStats ? "this stream's low, average and high" : ''].filter(Boolean)).replace(/^./, (x) => x.toUpperCase());
         case 'boss': return `${o.state?.boss?.name || c.startName}: ${Math.max(0, Math.round(Number(o.state?.boss?.hp ?? c.baseHp)))} of ${o.state?.boss?.maxHp || c.baseHp} health`;
         case 'sponsors': return `${(c.items || []).length} sponsor${(c.items || []).length === 1 ? '' : 's'}, ${c.intervalSec} s each`;
@@ -177,6 +186,8 @@ function summaryOf(o) {
         default: return 'Text and images from automations';
     }
 }
+/** A counted goal's or a jar's state with its numbers as they show (goalNow, jarNow). */
+const shownState = (o) => ({ ...o.state, ...(o.type === 'tipjar' ? jarNow(o) : o.type === 'goal' && !GOAL_READS[o.config.metric] ? goalNow(o) : {}) });
 const platformName = (p) => ({ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' }[p] || p);
 function andList(list) { return list.length < 2 ? (list[0] || '') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`; }
 export const mediaView = (m) => ({ id: m.id, name: m.name, kind: m.kind, mime: m.mime, size: m.size, createdAt: m.createdAt ? new Date(m.createdAt).toISOString() : null });
@@ -191,7 +202,7 @@ export const FORM = Object.freeze({
     animations: ANIMATIONS.map((v) => ({ value: v, label: ANIMATION_LABEL[v] })),
     exitAnimations: EXIT_ANIMATIONS.map((v) => ({ value: v, label: EXIT_ANIMATION_LABEL[v] })),
     plates: PLATES.map((v) => ({ value: v, label: PLATE_LABEL[v] })),
-    goalMetrics: GOAL_METRICS.map((v) => ({ value: v, label: GOAL_LABEL[v] })),
+    goalKinds: GOAL_CHOICES,
     // kicks.gifted is registered by core/stream-bot/control after this file loads, so it has its label here.
     eventTypes: EVENT_LIST_TYPES.map((t) => ({ value: t, label: eventType(t)?.label || ({ 'kicks.gifted': 'Kicks gifted' })[t] || t })),
     titleStyles: TITLE_STYLES.map((v) => ({ value: v, label: TITLE_STYLE_LABEL[v] })),
@@ -206,10 +217,11 @@ export const FORM = Object.freeze({
     layoutLimits: LAYOUT_LIMITS,
 });
 
-/** FORM for this server: the YouTube alerts and the YouTube chat choice only once YouTube is set up (§13.1, §13.10). */
-export function formFor(env = process.env) {
+/** FORM for this server: the YouTube alerts and the YouTube chat choice only once YouTube is set up (§13.1, §13.10). among: how the streamer has
+ *  YouTube linked; next to other platforms the forms say why it is in no sum (youtubeBeside). */
+export function formFor(env = process.env, among = null) {
     const youtube = youtubeBotConfig(env).enabled;
-    return { ...FORM, youtube, alertKinds: youtube ? FORM.alertKinds : FORM.alertKinds.filter((k) => k.platform !== 'youtube') };
+    return { ...FORM, youtube, goalKinds: goalChoices(among), youtubeBeside: among === 'beside' ? YT_BESIDE_NOTE : '', alertKinds: youtube ? FORM.alertKinds : FORM.alertKinds.filter((k) => k.platform !== 'youtube') };
 }
 
 /** The English Piper voices installed on this server (the ones the read-aloud option offers). */
@@ -217,7 +229,7 @@ async function ttsVoices(profileOwnerId = null) {
     try {
         const m = await import('../../utils/piper-tts.js');
         const { ownVoiceViewerText } = await import('../../core/stream-bot/community/speech.js');
-        const groups = (m.getVoiceOptions?.() || []).filter((g) => g?.engine === 'piper' && /English/.test(String(g.label)));
+        const groups = (m.getVoiceOptions?.({ personal: true }) || []).filter((g) => g?.engine === 'piper' && /English/.test(String(g.label)));
         const list = groups.flatMap((g) => (g.voices || []).map((v) => ({ value: String(v.value), label: `${v.label} · ${String(g.label).replace(/^Piper · /, '')}` })))
             .filter((v) => /^[a-z0-9_-]{1,50}$/i.test(v.value))
             .slice(0, 80);
@@ -237,10 +249,10 @@ async function ttsVoices(profileOwnerId = null) {
 router.get('/stream/bot/overlays', needPage, pageRoute(async (req, res) => {
     const { sb, profile, ov } = await load(req);
     if (!ov) return res.render('stream-bot/overlays', { user: req.user, ready: false, profile, overlays: [], media: [], form: formFor(), mediaLimits: MEDIA_LIMITS, usedBytes: 0 });
-    const [list, mediaList] = await Promise.all([ov.ostore.list(profile.id), ov.media.list(profile.id)]);
+    const [list, mediaList, among] = await Promise.all([ov.ostore.list(profile.id), ov.media.list(profile.id), youtubeOf(sb, profile)]);
     const status = ov.service.status(profile.id);
     res.render('stream-bot/overlays', {
-        user: req.user, ready: true, profile, overlays: list.map((o) => overlayView(o, status)), media: mediaList.map(mediaView), form: formFor(),
+        user: req.user, ready: true, profile, overlays: list.map((o) => overlayView({ ...o, alone: among === 'alone' }, status)), media: mediaList.map(mediaView), form: formFor(),
         mediaLimits: MEDIA_LIMITS, usedBytes: mediaList.reduce((n, m) => n + (Number(m.size) || 0), 0), studioOnline: sb.hub.connected(profile.id).some((d) => d.kind === 'studio'),
     });
 }));
@@ -259,11 +271,12 @@ router.get(['/stream/bot/overlays/:id', '/studio/web/alerts/:id', '/studio/web/l
     if (!o) return res.status(404).render('error-tailwind', { user: req.user, error: 'That overlay does not exist. It may have been deleted.' });
     // In the hub, Alerts edits alert boxes and Layout edits layouts; any other overlay opens on its usual page.
     if (hub && ((hub === 'alerts' && o.type !== 'alerts') || (hub === 'layout' && o.type !== 'layout'))) return res.redirect(`/stream/bot/overlays/${o.id}`);
-    const [key, mediaList, soundList, voices] = await Promise.all([ov.ostore.keyOf(profile.id, o.id), ov.media.list(profile.id), sb.sounds.list(profile.id).catch(() => []), o.type === 'alerts' ? ttsVoices(profile.ownerDiscordId) : []]);
+    const [among, key, mediaList, soundList, voices] = await Promise.all([youtubeOf(sb, profile), ov.ostore.keyOf(profile.id, o.id), ov.media.list(profile.id), sb.sounds.list(profile.id).catch(() => []), o.type === 'alerts' ? ttsVoices(profile.ownerDiscordId) : []]);
     const status = ov.service.status(profile.id);
+    const row = { ...o, alone: among === 'alone' };
     allowSelfFrames(res, frameOrigin());   // the live preview below frames the overlay page (and a widget's own frame)
     res.render('stream-bot/overlay-edit', {
-        user: req.user, profile, overlay: overlayView(o, status), config: o.config, state: o.state || {}, url: key ? overlayUrl(o.type, key) : null, form: formFor(),
+        user: req.user, profile, overlay: overlayView(row, status), config: o.config, state: shownState(row), url: key ? overlayUrl(o.type, key) : null, form: formFor(process.env, among),
         media: mediaList.map(mediaView), sounds: soundList.map((s) => ({ id: s.id, name: s.name })), voices,
         editData: JSON.stringify({ id: o.id, type: o.type, config: o.config, ...(o.type === 'layout' ? { choices: layoutChoices(await ov.ostore.list(profile.id), o.id) } : {}) }).replace(/</g, '\\u003c'),
         looks: looksFor(o.type),   // wave 3: ready-made looks (core/stream-bot/overlays/gallery.js; applied by stream-bot-extras.js)
@@ -281,10 +294,11 @@ router.get(['/stream/bot/overlays/:id', '/studio/web/alerts/:id', '/studio/web/l
 // ── API (literal paths first) ──────────────────────────────────────────────────────────────
 
 router.get('/stream/bot/api/overlays', needApi, apiRoute(async (req, res) => {
-    const { profile, ov } = await load(req);
+    const { sb, profile, ov } = await load(req);
     if (!ov) return notReady(res);
     const status = ov.service.status(profile.id);
-    res.json({ ok: true, overlays: (await ov.ostore.list(profile.id)).map((o) => overlayView(o, status)) });
+    const alone = (await youtubeOf(sb, profile)) === 'alone';
+    res.json({ ok: true, overlays: (await ov.ostore.list(profile.id)).map((o) => overlayView({ ...o, alone }, status)) });
 }));
 
 router.get('/stream/bot/api/overlays/choices', needApi, apiRoute(async (req, res) => {
@@ -294,14 +308,17 @@ router.get('/stream/bot/api/overlays/choices', needApi, apiRoute(async (req, res
     res.json({ ok: true, overlays: list.map((o) => ({ id: o.id, name: o.name, type: o.type, typeLabel: overlayType(o.type)?.label || o.type })), media: mediaList.map((m) => m.name) });
 }));
 
+const FULL = `You have ${LIMITS.overlays} overlays, the most a profile can have. Delete one first.`;
 router.post('/stream/bot/api/overlays', needApi, apiRoute(async (req, res) => {
-    const { profile, ov } = await load(req);
+    const { sb, profile, ov } = await load(req);
     if (!ov) return notReady(res);
     const type = String(req.body?.type || '');
     if (!isOverlayType(type)) return res.status(400).json({ ok: false, error: 'Pick what kind of overlay to add.' });
-    if ((await ov.ostore.count(profile.id)) >= LIMITS.overlays) return res.status(400).json({ ok: false, error: `You have ${LIMITS.overlays} overlays, the most a profile can have. Delete one first.` });
+    if ((await ov.ostore.count(profile.id)) >= LIMITS.overlays) return res.status(400).json({ ok: false, error: FULL });
     const name = str(req.body?.name, LIMITS.name) || overlayType(type).label;
-    const { overlay, key } = await ov.ostore.create(profile.id, { type, name });
+    // With YouTube next to other platforms a new viewer count shows one number for each.
+    const config = type === 'viewers' && (await youtubeOf(sb, profile)) === 'beside' ? { mode: 'each' } : null;
+    const { overlay, key } = await ov.ostore.create(profile.id, { type, name, config });
     logger.info(`${LOG} overlay added`, { profileId: profile.id, overlayId: overlay.id, type });
     res.json({ ok: true, id: overlay.id, url: overlayUrl(type, key) });
 }));
@@ -402,6 +419,16 @@ router.post('/stream/bot/api/overlays/:id/key', needApi, apiRoute(async (req, re
     res.json({ ok: true, url: overlayUrl(o.type, key) });
 }));
 
+router.post('/stream/bot/api/overlays/:id/copy', needApi, apiRoute(async (req, res) => {
+    const { profile, ov } = await load(req);
+    if (!ov) return notReady(res);
+    if ((await ov.ostore.count(profile.id)) >= LIMITS.overlays) return res.status(400).json({ ok: false, error: FULL });
+    const made = await ov.ostore.copy(profile.id, idOf(req.params.id) || 0);
+    if (!made) return res.status(404).json({ ok: false, error: 'That overlay does not exist.' });
+    logger.info(`${LOG} overlay copied`, { profileId: profile.id, from: idOf(req.params.id), overlayId: made.overlay.id });
+    res.json({ ok: true, id: made.overlay.id });
+}));
+
 router.post('/stream/bot/api/overlays/:id/test', needApi, apiRoute(async (req, res) => {
     const { profile, ov } = await load(req);
     if (!ov) return notReady(res);
@@ -418,6 +445,13 @@ router.post('/stream/bot/api/overlays/:id/test', needApi, apiRoute(async (req, r
     res.json({ ok: true, sent: r.sent, message: r.sent ? 'Sent to the open overlay.' : 'Nothing is showing this overlay right now. Open it in OBS or open the preview, then test again.' });
 }));
 
+router.get('/stream/bot/api/overlays/:id/goal', needApi, apiRoute(async (req, res) => {
+    const { profile, ov } = await load(req);
+    if (!ov) return notReady(res);
+    const v = await ov.goals.view(profile.id, idOf(req.params.id) || 0, { fresh: req.query.fresh === '1' });
+    res.status(v ? 200 : 404).json(v ? { ok: true, ...v } : { ok: false, error: 'That goal does not show a number read from a platform.' });
+}));
+
 router.post('/stream/bot/api/overlays/:id/goal', needApi, apiRoute(async (req, res) => {
     const { profile, ov } = await load(req);
     if (!ov) return notReady(res);
@@ -426,7 +460,7 @@ router.post('/stream/bot/api/overlays/:id/goal', needApi, apiRoute(async (req, r
     const n = Number(String(req.body?.value ?? '').replace(/,/g, ''));
     if (!Number.isFinite(n) || (n < 0 && req.body?.mode !== 'add')) return res.status(400).json({ ok: false, error: 'Enter a number of 0 or more.' });
     const r = await ov.service.changeGoal(profile.id, o.id, req.body?.mode === 'add' ? 'add' : 'set', n);
-    res.status(r.ok ? 200 : 400).json(r.ok ? { ok: true, current: r.current, target: r.target } : { ok: false, error: r.error });
+    res.status(r.ok ? 200 : 400).json(r.ok ? { ok: true, current: r.current, target: r.target, youtube: r.youtube } : { ok: false, error: r.error });
 }));
 
 router.post('/stream/bot/api/overlays/:id/chat-poll', needApi, apiRoute(async (req, res) => {
@@ -659,7 +693,7 @@ router.get('/stream/bot/overlay/:type/:key/img/:kind/:a/:b?', skipOther, imgLimi
         const hit = await overlayFor(req);
         if (!hit) return res.status(404).end();
         let channelId = null;
-        if (req.params.kind === 'tw-badge') {
+        if (['tw-badge', 'tw-cheer'].includes(req.params.kind)) {
             const ch = (await hit.sb.store.listChannels(hit.overlay.profileId)).find((c) => c.platform === 'twitch');
             channelId = ch ? String(ch.platform_user_id) : null;
         }

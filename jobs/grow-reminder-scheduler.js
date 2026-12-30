@@ -3,6 +3,7 @@ import pool from '../utils/db.js';
 import { EmbedBuilder } from 'discord.js';
 import { getConfig } from '../core/feature-config.js';
 import { keepRowsWithFeatureOn } from '../core/opt-in-features.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 const REMINDER_TYPES = {
     water: { emoji: '', name: 'Water Your Plants', color: '#3498DB' },
@@ -117,7 +118,7 @@ async function sendGrowReminder(reminder, client) {
         }
 
         if (reminder.channel_id) {
-            const channel = await client.channels.fetch(reminder.channel_id).catch(() => null);
+            const channel = await channelIn(client, reminder.guild_id, reminder.channel_id);
             if (channel && channel.isTextBased()) {
                 await channel.send({ content: `<@${reminder.user_id}>`, embeds: [embed] });
                 logger.info(`[GrowReminder] Sent channel reminder to ${channel.id}`);

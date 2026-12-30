@@ -1,21 +1,24 @@
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, escapeMarkdown } from 'discord.js';
 import { QueueRepeatMode } from 'discord-player';
-import { checkMusicPermissions, useMainPlayer, getLeaveOptions } from '../../utils/music_helpers.js';
-import { voiceToolHolding } from '../../core/music-leave-policy.js';
+import { checkMusicPermissions, useMainPlayer, getPlayOptions, typedSong } from '../../utils/music_helpers.js';
+import { voiceToolHolding, scheduleLeave, cancelLeave, QUEUE_END_GRACE_MS } from '../../core/music-leave-policy.js';
+import { isPinnedError, pinnedElsewhere } from '../../core/voice-pin.js';
 import db from '../../utils/db.js';
 import {
-  getSessionForUser, acquire, release, streamTrack, uriFromUrl, isOwnerUser, isLinked,
+  getSessionForUser, acquire, release, streamTrack, uriFromUrl, heldByStream, TAKEN_BY_STREAM,
 } from '../../core/spotify-connect-manager.js';
 import logger from '../../utils/logger.js';
+import { guildChannel } from '../../utils/guild-channel.js';
 import { notePlayback } from '../../core/music-play-log.js';
+import { filterDuplicates } from '../../core/same-song.js';
 import { searchSpotifyTrack } from '../../core/spotify-resolver.js';
-import { takeExtractionFailure } from '../../core/ytdlp-extractor.js';
+import { takeExtractionFailure, prefetchStream } from '../../core/ytdlp-extractor.js';
 
 /**
- * discord-player onBeforeCreateStream hook: for a Spotify TRACK, play it through
- * go-librespot (real Spotify audio) instead of bridging to YouTube. Returns a stream
- * to use it, or null to fall through to the normal YouTube/SoundCloud extraction —
- * so non-Spotify tracks, and Spotify tracks when every account is busy, still play.
+ * discord-player onBeforeCreateStream hook: a Spotify TRACK somebody with their own Spotify account linked asked for
+ * plays from that account through go-librespot (real Spotify audio). Returns a stream to use it, or null to fall through
+ * to the normal YouTube/SoundCloud extraction — so everything else still plays: other sources, the songs of everybody
+ * without a linked account, and those whose account is busy. Nobody plays from somebody else's account.
  */
 /**
  * The audio path must NEVER block on Spotify.
@@ -58,22 +61,16 @@ async function spotifyConnectStream(track, _queryType, queue) {
 const BUSY_NOTICE_COOLDOWN_MS = 30 * 60 * 1000;
 const lastBusyNotice = new Map(); // guildId -> timestamp
 
-async function noticeSpotifyBusy(queue, userId) {
+async function noticeSpotifyBusy(queue, session) {
   const now = Date.now();
   if (now - (lastBusyNotice.get(queue.guild.id) || 0) < BUSY_NOTICE_COOLDOWN_MS) return;
   lastBusyNotice.set(queue.guild.id, now);
   try {
     const ch = queue.guild.channels.cache.get(queue.metadata?.channelId);
     if (!ch?.isTextBased?.()) return;
-    const ownAccount = userId && await isLinked(userId);
-    const content = ownAccount
-      ? `🎧 Your linked Spotify account is streaming in another server right now, so this is playing from **YouTube** instead. Stop it there (\`/spotify stop\` or \`/music stop\`) to get Spotify audio here.`
-      : `🎧 The shared Spotify account is in use in another server, so songs here are playing from **YouTube** for now.\n`
-        + `**Want real Spotify audio?** Link your own Premium account — it only takes a minute:\n`
-        + `1️⃣ Run \`/spotify link\` and open the link it gives you\n`
-        + `2️⃣ Click **Agree** — your browser lands on a \`127.0.0.1\` page that won't load (that's expected)\n`
-        + `3️⃣ Copy that page's full address and run \`/spotify finish\` with it\n`
-        + `After that, songs **you** queue play through your own account. \`/spotify unlink\` removes it anytime.`;
+    const content = heldByStream(session)
+      ? 'Your Spotify account is playing on your stream right now, so this is playing from **YouTube** instead.'
+      : '🎧 Your linked Spotify account is streaming in another server right now, so this is playing from **YouTube** instead. Stop it there (`/spotify stop` or `/music stop`) to get Spotify audio here.';
     await ch.send({ content, allowedMentions: { parse: [] } });
   } catch (e) {
     logger.debug(`[SpotifyConnect] busy notice failed in ${queue.guild.id}: ${e.message}`);
@@ -81,20 +78,16 @@ async function noticeSpotifyBusy(queue, userId) {
 }
 
 /**
- * The stopHolder this queue hands to acquire(): it runs when the owner takes the shared account for another server.
+ * The stopHolder this queue hands to acquire(): it runs when a stream takes its streamer's own account (2026-12-02).
  * It tells THIS queue's channel and ends THIS queue (core/spotify-connect-manager.js calls the bumped holder's own
- * stop, H-760). The session already belongs to the owner, so nothing here touches it: the queueDelete tidy-up's
+ * stop, H-760). The session already belongs to the stream, so nothing here touches it: the queueDelete tidy-up's
  * releaseGuild() only frees a session this guild still holds.
  */
 export function spotifyBumpedStop(queue) {
-  return async (info = {}) => {
+  return async () => {
     try {
-      const ch = queue.metadata?.channelId && await queue.guild.client.channels.fetch(queue.metadata.channelId).catch(() => null);
-      // 2026-12-02: a stream (holder "stream:<profile>") takes its streamer's own account first
-      const text = String(info?.by || '').startsWith('stream:')
-        ? '⏸️ This Spotify account is now playing its owner\'s stream music, which comes first — **`/spotify link`** your own to keep playing here.'
-        : '⏸️ The owner started Spotify on the shared account — **`/spotify link`** your own to keep playing here.';
-      ch?.send?.(text).catch(() => {});
+      const ch = await guildChannel(queue.guild, queue.metadata?.channelId);
+      ch?.send?.(TAKEN_BY_STREAM).catch(() => {});
     } catch {}
     try { queue.delete(); } catch {}
   };
@@ -104,17 +97,14 @@ async function spotifyConnectStreamInner(track, _queryType, queue) {
   try {
     const uri = track.metadata?.spotifyUri || uriFromUrl(track.url);
     if (!uri || !uri.startsWith('spotify:track:')) return null; // only single tracks
-    const session = await getSessionForUser(track.requestedBy?.id);
+    const session = await getSessionForUser(track.requestedBy?.id);   // the account of whoever asked for the song, or none
     if (!session) return null;
-    const owner = isOwnerUser(track.requestedBy?.id);
-    // owner preempts a non-owner on the shared account; non-owner yields → YouTube fallback
-    const stopHolder = spotifyBumpedStop(queue);
-    if (!acquire(session, queue.guild.id, { owner, stopHolder })) {
-      logger.info(`[SpotifyConnect] account busy in guild ${session.busyGuildId} — "${track.title}" bridges to YouTube in ${queue.guild.id}`);
-      noticeSpotifyBusy(queue, track.requestedBy?.id).catch(() => {});
+    if (!acquire(session, queue.guild.id, { stopHolder: spotifyBumpedStop(queue) })) {
+      logger.info(`[SpotifyConnect] account busy in ${session.busyGuildId} — "${track.title}" bridges to YouTube in ${queue.guild.id}`);
+      noticeSpotifyBusy(queue, session).catch(() => {});
       return null;
     }
-    logger.info(`[SpotifyConnect] /music routing "${track.title}" through go-librespot (${uri})${owner ? ' [owner]' : ''}`);
+    logger.info(`[SpotifyConnect] /music routing "${track.title}" through go-librespot (${uri})`);
     const stream = await streamTrack(session, uri);
     if (!stream) {
       // go-librespot accepted the request but never produced audio. Hand the session back, then
@@ -124,182 +114,12 @@ async function spotifyConnectStreamInner(track, _queryType, queue) {
       logger.warn(`[SpotifyConnect] falling back to the YouTube/SoundCloud bridge for "${track.title}"`);
       return null;
     }
-    notePlayback(track, { path: 'spotify', account: session.id === 'owner' ? 'shared' : 'linked' }); // play log
+    notePlayback(track, { path: 'spotify', account: session.id === 'owner' ? 'owner' : 'linked' }); // play log
     return stream;
   } catch (e) {
     logger.error(`[SpotifyConnect] onBeforeCreateStream failed: ${e.message}`);
     return null; // fall back to YouTube bridge
   }
-}
-
-// ============================================================================
-// DEDUPLICATION SYSTEM
-// Prevents duplicate songs from being added to the queue
-// ============================================================================
-
-const MAX_SAME_SONG_VERSIONS = 3; // Max covers/versions of same song by different artists
-
-/**
- * Normalize a string for comparison (lowercase, remove special chars, trim)
- */
-function normalizeString(str) {
-    if (!str) return '';
-    return str
-        .toLowerCase()
-        .replace(/\(.*?\)/g, '')      // Remove parenthetical content (feat., remix, etc.)
-        .replace(/\[.*?\]/g, '')      // Remove bracketed content
-        .replace(/ft\.?|feat\.?/gi, '') // Remove featuring indicators
-        .replace(/[^\w\s]/g, '')      // Remove special characters
-        .replace(/\s+/g, ' ')         // Normalize whitespace
-        .trim();
-}
-
-/**
- * Extract the core song identifier (normalized title)
- */
-function getSongKey(title) {
-    return normalizeString(title);
-}
-
-/**
- * Extract the artist key (normalized artist name)
- */
-function getArtistKey(author) {
-    return normalizeString(author);
-}
-
-/**
- * Check if two tracks are duplicates
- * @returns {string|null} - Reason for duplicate, or null if not a duplicate
- */
-function isDuplicate(newTrack, existingTrack) {
-    // Check URL match (exact duplicate)
-    if (newTrack.url && existingTrack.url) {
-        // Normalize URLs by removing tracking params
-        const normalizeUrl = (url) => {
-            try {
-                const u = new URL(url);
-                u.searchParams.delete('si');
-                u.searchParams.delete('list');
-                u.searchParams.delete('index');
-                return u.toString();
-            } catch {
-                return url;
-            }
-        };
-        if (normalizeUrl(newTrack.url) === normalizeUrl(existingTrack.url)) {
-            return 'same_url';
-        }
-    }
-
-    // Check artist + title match
-    const newTitle = getSongKey(newTrack.title);
-    const existingTitle = getSongKey(existingTrack.title);
-    const newArtist = getArtistKey(newTrack.author);
-    const existingArtist = getArtistKey(existingTrack.author);
-
-    if (newTitle && existingTitle && newTitle === existingTitle) {
-        if (newArtist && existingArtist && newArtist === existingArtist) {
-            return 'same_artist_and_title';
-        }
-    }
-
-    return null;
-}
-
-/**
- * Filter out duplicate tracks from incoming tracks
- * @param {Track[]} incomingTracks - Tracks to be added
- * @param {Track[]} queuedTracks - Currently queued tracks (including current track)
- * @returns {{ accepted: Track[], rejected: { track: Track, reason: string }[] }}
- */
-function filterDuplicates(incomingTracks, queuedTracks) {
-    const accepted = [];
-    const rejected = [];
-
-    // Build a map of song titles to count versions (for the "max 3 covers" rule)
-    // Include both queued tracks and tracks we're about to accept
-    const songVersionCounts = new Map(); // songKey -> Set of artistKeys
-
-    // Count existing versions in queue
-    for (const track of queuedTracks) {
-        const songKey = getSongKey(track.title);
-        const artistKey = getArtistKey(track.author);
-        if (songKey) {
-            if (!songVersionCounts.has(songKey)) {
-                songVersionCounts.set(songKey, new Set());
-            }
-            if (artistKey) {
-                songVersionCounts.get(songKey).add(artistKey);
-            }
-        }
-    }
-
-    for (const newTrack of incomingTracks) {
-        let isDupe = false;
-        let dupeReason = null;
-
-        // Check against all queued tracks for exact duplicates
-        for (const existingTrack of queuedTracks) {
-            const reason = isDuplicate(newTrack, existingTrack);
-            if (reason) {
-                isDupe = true;
-                dupeReason = reason;
-                break;
-            }
-        }
-
-        // Also check against tracks we've already accepted in this batch
-        if (!isDupe) {
-            for (const acceptedTrack of accepted) {
-                const reason = isDuplicate(newTrack, acceptedTrack);
-                if (reason) {
-                    isDupe = true;
-                    dupeReason = reason;
-                    break;
-                }
-            }
-        }
-
-        // Check the "max 3 versions" rule
-        if (!isDupe) {
-            const songKey = getSongKey(newTrack.title);
-            const artistKey = getArtistKey(newTrack.author);
-
-            if (songKey && songVersionCounts.has(songKey)) {
-                const existingArtists = songVersionCounts.get(songKey);
-                // If this artist already has this song queued, it's a duplicate
-                if (artistKey && existingArtists.has(artistKey)) {
-                    isDupe = true;
-                    dupeReason = 'same_artist_and_title';
-                }
-                // If we already have 3+ versions by different artists, reject
-                else if (existingArtists.size >= MAX_SAME_SONG_VERSIONS && !existingArtists.has(artistKey)) {
-                    isDupe = true;
-                    dupeReason = 'too_many_versions';
-                }
-            }
-        }
-
-        if (isDupe) {
-            rejected.push({ track: newTrack, reason: dupeReason });
-        } else {
-            accepted.push(newTrack);
-            // Update the version count for accepted tracks
-            const songKey = getSongKey(newTrack.title);
-            const artistKey = getArtistKey(newTrack.author);
-            if (songKey) {
-                if (!songVersionCounts.has(songKey)) {
-                    songVersionCounts.set(songKey, new Set());
-                }
-                if (artistKey) {
-                    songVersionCounts.get(songKey).add(artistKey);
-                }
-            }
-        }
-    }
-
-    return { accepted, rejected };
 }
 
 /**
@@ -370,21 +190,72 @@ function detectQuerySource(query) {
 }
 
 /**
- * Handles playing a song or playlist
+ * Join the member's voice channel now, while the song is still being looked up. A bot that is in a voice channel already
+ * stays where it is, and so does a pinned one (/voice join): player.play() says that.
+ * @returns {Promise<{ joined?: true, error?: Error }>} error: it tried and could not
  */
-export async function handlePlay(interaction) {
-    const permissionCheck = await checkMusicPermissions(interaction);
-    if (!permissionCheck.permitted) {
-        return interaction.reply({ content: permissionCheck.message, ephemeral: true });
+async function joinWhileLooking(player, guild, voiceChannel, nodeOptions) {
+    let queue;
+    try {
+        if (guild.members.me?.voice?.channelId || player.nodes.get(guild.id)?.channel || pinnedElsewhere(guild.id, voiceChannel.id)) return {};
+        queue = player.nodes.create(guild, await nodeOptions());
+        // Its turn in the queue's task line, like every player.play(): two people asking at once is one connection.
+        await queue.tasksQueue.acquire().getTask();
+    } catch (e) {
+        logger.debug(`[Music] No early join in guild ${guild.id}: ${e.message}`);
+        return {};
     }
+    try {
+        if (queue.channel) return {};
+        await queue.connect(voiceChannel);
+        return { joined: true };
+    } catch (error) {
+        return { error };
+    } finally { queue.tasksQueue.release(); }
+}
 
-    if (!interaction.member.voice.channel) {
-        return interaction.reply({ content: "You must be in a voice channel to play music!", ephemeral: true });
+/** The first answer to a song request, before anything is looked up. */
+export function lookingUp(query) {
+    const text = String(query ?? '').trim();
+    return `Looking up ${/^https?:\/\//i.test(text) ? 'your link' : `**${escapeMarkdown(text.slice(0, 100))}**`}...`;
+}
+
+/**
+ * Look up what a person typed (a name, or a link to a song or a whole playlist) and add it to the queue: /music play, the
+ * panel's form and the song request channel. The caller has checked that they may, and that they are in a voice channel.
+ * `metadata` is for a queue this starts (the panel's AI DJ settings).
+ * @returns {Promise<{ tracks: Track[], playlist: boolean, message: string }>} no tracks: nothing was added, message says why
+ */
+export async function addSongs({ client, guild, member, textChannelId, query, metadata = {} }) {
+    const player = useMainPlayer(client);
+    const voiceChannel = member.voice.channel;
+    if (voiceChannel.joinable === false && !guild.members.me?.voice?.channelId) {
+        return { tracks: [], playlist: false, message: `I can't join <#${voiceChannel.id}>: it is full, or I am missing the View Channel or Connect permission there.` };
     }
+    const nodeOptions = async (source) => ({
+        metadata: { channelId: textChannelId, djMode: false, voiceChannelId: voiceChannel.id, playedTracks: [], ...(source ? { source } : {}), ...metadata },
+        selfDeaf: true,
+        // Spotify tracks play from the linked account of whoever asked (real Spotify audio); the
+        // hook returns null for everything else → normal YouTube/SoundCloud bridge.
+        onBeforeCreateStream: spotifyConnectStream,
+        ...(await getPlayOptions(player, guild.id)),
+    });
+    const wasLeaving = cancelLeave(guild.id);   // the last song has just ended: stay while the next one is looked up
+    const joining = joinWhileLooking(player, guild, voiceChannel, nodeOptions);
+    const added = await lookUpAndAdd({ player, guild, member, textChannelId, query, nodeOptions, joining });
+    // In the channel for a song that is not there: leave, unless something plays or needs the channel by then.
+    if (!added.tracks.length) joining.then(({ joined }) => {
+        const queue = joined || wasLeaving ? player.nodes.get(guild.id) : null;
+        if (queue) scheduleLeave(queue, QUEUE_END_GRACE_MS, { reason: 'the song was not found', player });
+    });
+    return added;
+}
 
-    await interaction.deferReply();
-    const player = useMainPlayer(interaction);
-    let query = interaction.options.getString("query");
+async function lookUpAndAdd({ player, guild, member, textChannelId, query, nodeOptions, joining }) {
+    const user = member.user;
+    const voiceChannel = member.voice.channel;
+    const none = (message) => ({ tracks: [], playlist: false, message });
+    query = typedSong(query);
 
     // Convert YouTube Shorts URLs to regular watch URLs
     const shortsMatch = query.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]+)/);
@@ -400,16 +271,18 @@ export async function handlePlay(interaction) {
             query = url.toString();
         } catch {}
     }
+    // What the share button adds to a Spotify link (`si`, `flow_ctx`) keeps discord-player from recognising it.
+    if (/^https?:\/\/open\.spotify\.com\//i.test(query)) query = query.split(/[?#]/)[0];
 
     // Detect source for better feedback
     let source = detectQuerySource(query);
 
     // Spotify is the default source for a free-text search. Resolving the query to a real
     // Spotify track up front means `onBeforeCreateStream` can stream it through go-librespot
-    // (actual Spotify audio). When no linked account is free, discord-player bridges the track
-    // out to yt-dlp, and then to SoundCloud — so this only ever adds a source, never removes one.
-    // An explicit URL is always honoured as typed.
-    if (source.platform === 'search') {
+    // (actual Spotify audio) for somebody who linked their account. For everybody else, and while that
+    // account is busy, discord-player bridges the track out to yt-dlp, and then to SoundCloud — so this
+    // only ever adds a source, never removes one. An explicit URL is always honoured as typed.
+    if (source.platform === 'search' && !/^https?:\/\//i.test(query)) {
         const hit = await searchSpotifyTrack(query);
         if (hit?.url) {
             logger.info(`[Music] search "${query}" resolved to Spotify: ${hit.artist} - ${hit.title}`);
@@ -418,11 +291,15 @@ export async function handlePlay(interaction) {
         }
     }
 
+    // It plays right away: look up its sound now, while the search below finds the title.
+    if (source.type === 'video' && !player?.nodes?.get(guild.id)?.currentTrack) prefetchStream({ url: query }).catch(() => {});
+
     // YouTube Mix/Radio URLs are personalized - inform user we'll play the single video
     const isMixUrl = source.type === 'mix';
+    const asked = query.length > 200 ? `${query.slice(0, 200)}…` : query;   // a whole message may have been typed
 
     try {
-        const searchResult = await player.search(query, { requestedBy: interaction.user });
+        const searchResult = await player.search(query, { requestedBy: user });
 
         // Spotify: resolve via OUR Spotify Web API so the FULL list comes back complete
         // and explicit-aware. The bundled SpotifyExtractor caps playlists at 100, strips
@@ -435,10 +312,10 @@ export async function handlePlay(interaction) {
             try {
                 const { enrichSpotifySearchResult, buildSpotifyEntity } = await import('../../core/spotify-resolver.js');
                 if (searchResult.hasTracks()) {
-                    const r = await enrichSpotifySearchResult(player, searchResult, query, interaction.user);
+                    const r = await enrichSpotifySearchResult(player, searchResult, query, user);
                     if (r.ok) console.log(`[Spotify] full list: ${r.total} tracks (+${r.added} recovered, ${r.explicit} explicit)`);
                 } else {
-                    const built = await buildSpotifyEntity(player, query, interaction.user);
+                    const built = await buildSpotifyEntity(player, query, user);
                     if (built) {
                         searchResult.setTracks(built.tracks);
                         if (built.playlist) searchResult.setPlaylist(built.playlist);
@@ -452,18 +329,13 @@ export async function handlePlay(interaction) {
 
         if (!searchResult.hasTracks()) {
             if (source.platform === 'spotify') {
-                return interaction.editReply({
-                    content: `Could not fetch the ${source.displayName}. Make sure the link is public and that the Spotify API keys are valid, then try again.`
-                });
+                return none(`Could not fetch the ${source.displayName}. Make sure the link is public and that the Spotify API keys are valid, then try again.`);
             }
             // An empty result is not the same thing as "nothing matched". A YouTube block, an expired
             // cookie jar and a genuinely empty search all reach here identically, and reporting all
             // three as "no results" hides the real cause — so say it when the extractor knows it.
             const why = takeExtractionFailure(query);
-            if (why) {
-                return interaction.editReply({ content: `Couldn't play that — ${why}` });
-            }
-            return interaction.editReply({ content: `No results found for: ${query}` });
+            return none(why ? `Couldn't play that — ${why}` : `No results found for: ${asked}`);
         }
 
         // Convert YouTube Shorts URLs to regular watch URLs
@@ -479,34 +351,25 @@ export async function handlePlay(interaction) {
         if (!searchResult.playlist) validTracks = validTracks.slice(0, 1);
 
         if (validTracks.length === 0) {
-            if (searchResult.playlist) {
-                return interaction.editReply({ content: `All tracks in the playlist were YouTube Shorts, which are not supported.` });
-            } else {
-                return interaction.editReply({ content: `The requested track is a YouTube Short, which is not supported.` });
-            }
+            return none(searchResult.playlist
+                ? 'All tracks in the playlist were YouTube Shorts, which are not supported.'
+                : 'The requested track is a YouTube Short, which is not supported.');
         }
 
         // ====================================================================
         // DEDUPLICATION: Filter out tracks already in queue
         // ====================================================================
-        const existingQueue = interaction.client.player.nodes.get(interaction.guildId);
+        const existingQueue = player.nodes.get(guild.id);
         const queuedTracks = getQueuedTracks(existingQueue);
 
         const { accepted: uniqueTracks, rejected: duplicates } = filterDuplicates(validTracks, queuedTracks);
+        const playing = duplicates[0]?.of && duplicates[0].of === existingQueue?.currentTrack;
 
         // If all tracks were duplicates, inform the user
         if (uniqueTracks.length === 0) {
-            const isPlaylist = searchResult.playlist || validTracks.length > 1;
-            if (isPlaylist) {
-                return interaction.editReply({
-                    content: `All ${validTracks.length} tracks from this playlist are already in the queue or are duplicates.`
-                });
-            } else {
-                const track = validTracks[0];
-                return interaction.editReply({
-                    content: `**${track.title}** by ${track.author || 'Unknown'} is already in the queue.`
-                });
-            }
+            return none(searchResult.playlist || validTracks.length > 1
+                ? `All ${validTracks.length} tracks from this playlist are already in the queue or are duplicates.`
+                : `**${validTracks[0].title}** by ${validTracks[0].author || 'Unknown'} is ${playing ? 'playing right now. To hear it again, use Repeat' : 'already in the queue'}.`);
         }
 
         // Update the search result's tracks with only unique ones
@@ -526,37 +389,26 @@ export async function handlePlay(interaction) {
             existingQueue.onBeforeCreateStream = spotifyConnectStream;
             existingQueue.setMetadata({
                 ...(existingQueue.metadata || {}),
-                channelId: interaction.channel.id,
-                voiceChannelId: interaction.member.voice.channel.id,
+                channelId: textChannelId,
+                voiceChannelId: voiceChannel.id,
                 playedTracks: existingQueue.metadata?.playedTracks || [],
                 source
             });
         }
 
-        const { track } = await player.play(interaction.member.voice.channel, searchResult, {
-            nodeOptions: {
-                metadata: {
-                    channelId: interaction.channel.id,
-                    djMode: false,
-                    voiceChannelId: interaction.member.voice.channel.id,
-                    playedTracks: [],
-                    source: source
-                },
-                selfDeaf: true,
-                volume: 80,
-                // Spotify tracks play through go-librespot (real Spotify audio); the hook
-                // returns null for everything else → normal YouTube/SoundCloud bridge.
-                onBeforeCreateStream: spotifyConnectStream,
-                ...(await getLeaveOptions(interaction.guildId)),
-            }
-        });
+        const { error } = await joining;
+        if (error) throw error;   // a second try would only wait as long again
+        const { track, queue } = await player.play(voiceChannel, searchResult, { nodeOptions: await nodeOptions(source) });
 
         // Build informative response message with duplicate info
         let replyMessage;
         const skippedCount = duplicates.length;
         const skippedInfo = skippedCount > 0 ? `\n*(Skipped ${skippedCount} duplicate${skippedCount > 1 ? 's' : ''})*` : '';
+        const isList = !!(track.playlist || uniqueTracks.length > 1);
+        // A link behind other songs: its sound is looked up now and kept for its turn, which also says how long it is.
+        if (!isList && queue && track !== queue.currentTrack && !(track.durationMS > 0)) prefetchStream(track).catch(() => {});
 
-        if (track.playlist || uniqueTracks.length > 1) {
+        if (isList) {
             const trackCount = uniqueTracks.length;
             const playlistTitle = track.playlist?.title || 'playlist';
             if (isMixUrl) {
@@ -583,17 +435,41 @@ export async function handlePlay(interaction) {
             }
         }
 
-        return interaction.editReply({ content: replyMessage });
+        return { tracks: [...uniqueTracks], playlist: isList, message: replyMessage };
     } catch (e) {
+        if (isPinnedError(e)) return none(e.message);   // the pin changed while searching: that message is the whole reply
         if (e.message.includes("No results found")) {
             const why = takeExtractionFailure(query);
-            return interaction.editReply({
-                content: why ? `Couldn't play that — ${why}` : `No results found for: ${query}`,
-            });
+            return none(why ? `Couldn't play that — ${why}` : `No results found for: ${asked}`);
         }
         console.error("[Play Command Error]", e.message);
-        return interaction.editReply({ content: `An error occurred: ${e.message}` });
+        return none(`An error occurred: ${e.message}`);
     }
+}
+
+/**
+ * Handles playing a song or playlist
+ */
+export async function handlePlay(interaction) {
+    const permissionCheck = await checkMusicPermissions(interaction);
+    if (!permissionCheck.permitted) {
+        return interaction.reply({ content: permissionCheck.message, ephemeral: true });
+    }
+
+    if (!interaction.member.voice.channel) {
+        return interaction.reply({ content: "You must be in a voice channel to play music!", ephemeral: true });
+    }
+
+    // Finding a song takes seconds: say at once that it is being looked up, and put the result in that same message.
+    const query = interaction.options.getString("query");
+    const started = interaction.createdTimestamp ?? Date.now();
+    await interaction.reply({ content: lookingUp(query), allowedMentions: { parse: [] } });
+    const answered = Date.now() - started;
+    const { message } = await addSongs({
+        client: interaction.client, guild: interaction.guild, member: interaction.member, textChannelId: interaction.channel.id, query,
+    });
+    logger.info(`[Music] /music play answered after ${answered} ms, done after ${Date.now() - started} ms`);
+    return interaction.editReply({ content: message, allowedMentions: { parse: [] } });
 }
 
 /**
@@ -784,5 +660,4 @@ export async function handleNowPlaying(interaction) {
     await interaction.reply({ embeds: [embed] });
 }
 
-// Export deduplication helpers for use by music panel modal handler
-export { filterDuplicates, getQueuedTracks, spotifyConnectStream };
+export { getQueuedTracks, spotifyConnectStream };

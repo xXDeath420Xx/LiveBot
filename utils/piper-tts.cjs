@@ -6,6 +6,9 @@
  * `kokoro_<name>` are merged into every voice list here (only while the Kokoro model is installed)
  * and synthesize() sends them to Kokoro, falling back to Piper's default voice — logged — when
  * Kokoro is missing or fails. Piper stays the default everywhere.
+ *
+ * A voice made from a real person lives here too (its .onnx.json: "certifried".ownerId). It is left out of every list
+ * unless asked for ({ personal: true }), and admitVoice() decides whether it may speak (core/voice-clone/personal-voices.js).
  */
 
 const { spawn } = require('child_process');
@@ -15,7 +18,7 @@ const { logger } = require('./logger.cjs');
 const kokoroLogic = require('./kokoro-logic.cjs');
 
 const PIPER_BINARY = process.env.PIPER_PATH || '/home/death/.local/bin/piper';
-const MODELS_DIR = path.join(__dirname, '..', 'piper_models');
+let MODELS_DIR = path.join(__dirname, '..', 'piper_models');
 const TEMP_AUDIO_DIR = path.join(__dirname, '..', 'temp_audio');
 const REPO_ROOT = path.join(__dirname, '..');
 
@@ -210,13 +213,19 @@ function getCachedInstalledVoices() {
     return installedVoicesCache;
 }
 
+/** The installed voices for a list: a person's own voice only when the caller asks for it and checks who may use it. */
+function listable(personal) {
+    const installed = getCachedInstalledVoices();
+    return personal ? installed : Object.fromEntries(Object.entries(installed).filter(([, data]) => !data.ownerId));
+}
+
 /**
  * Get list of all available voices (uses dynamic discovery)
+ * @param {{ personal?: boolean }} [opts] personal: with the voices made from a real person (ownerId)
  * @returns {Array} Array of voice objects with metadata
  */
-function getAvailableVoices() {
-    const installed = getCachedInstalledVoices();
-    return Object.entries(installed).map(([name, data]) => ({
+function getAvailableVoices({ personal = false } = {}) {
+    return Object.entries(listable(personal)).map(([name, data]) => ({
         name,
         ...data
     }));
@@ -224,12 +233,12 @@ function getAvailableVoices() {
 
 /**
  * Get voices grouped by language (uses dynamic discovery)
+ * @param {Array} [voices] the voices to group (default: getAvailableVoices())
  * @returns {Object} Voices grouped by locale
  */
-function getVoicesByLanguage() {
-    const installed = getCachedInstalledVoices();
+function getVoicesByLanguage(voices = getAvailableVoices()) {
     const grouped = {};
-    Object.entries(installed).forEach(([name, data]) => {
+    voices.forEach(({ name, ...data }) => {
         if (!grouped[data.locale]) {
             grouped[data.locale] = [];
         }
@@ -469,13 +478,42 @@ function getAllVoicesPaths() {
     return voicePaths;
 }
 
+/** The person a model file was made from (Discord id), or null for an ordinary voice. */
+function modelOwnerId(modelPath) {
+    try { return JSON.parse(fs.readFileSync(`${modelPath}.json`, 'utf8')).certifried?.ownerId || null; } catch { return null; }
+}
+
+/**
+ * Who may really speak: the gate every path that turns text into speech goes through (synthesize() here,
+ * utils/piper-worker.js). An ordinary voice speaks as asked; a voice made from a real person only where
+ * core/voice-clone/personal-voices.js allows it, and only with its hidden mark on the clip.
+ * @param {string} voiceName
+ * @param {object|null} where  whose words, and where they are heard ({ place, speakerId, guild, profileOwnerId });
+ *                             without it a person's voice is refused
+ * @returns {Promise<{ voice:string, refused:string|null, mark:((file:string)=>Promise<void>)|null }>}
+ */
+async function admitVoice(voiceName, where = null) {
+    const ordinary = { voice: voiceName, refused: null, mark: null };
+    if (kokoroLogic.isKokoroVoiceId(voiceName)) return ordinary;
+    let info = getVoiceInfo(voiceName);
+    if (!info) {   // a model installed since the list was read: whose it is must be known before it speaks
+        installedVoicesCache = null;
+        info = getVoiceInfo(voiceName);
+    }
+    if (!info?.ownerId) return ordinary;
+    const { admitVoice: admitPersonal } = await import('../core/voice-clone/personal-voices.js');
+    const admitted = await admitPersonal(voiceName, where);
+    if (admitted.refused) logFallback(`Personal voice ${voiceName} was not used (${admitted.refused}); using Piper ${admitted.voice}`);
+    return admitted;
+}
+
 /**
  * Synthesize text to speech with whichever engine the voice belongs to. A Kokoro voice that can't
  * be used (model missing, queue full, synthesis failed) is spoken by Piper's default voice instead,
- * and the fallback is logged.
+ * and the fallback is logged. So is a person's own voice where it may not speak (admitVoice).
  * @param {string} text - Text to synthesize
  * @param {string} voiceName - Voice to use (default: 'ryan')
- * @param {Object} options - Synthesis options (Piper only)
+ * @param {Object} options - Synthesis options (Piper only), and `where` for admitVoice()
  * @returns {Promise<string>} Path to generated audio file
  */
 async function synthesize(text, voiceName = 'ryan', options = {}) {
@@ -483,12 +521,13 @@ async function synthesize(text, voiceName = 'ryan', options = {}) {
 }
 
 /**
- * synthesize(), also saying which engine and voice actually spoke.
- * @returns {Promise<{ path:string, engine:'piper'|'kokoro', voice:string, fellBack:boolean }>}
+ * synthesize(), also saying which engine and voice actually spoke, and why a person's own voice did not (`refused`).
+ * @returns {Promise<{ path:string, engine:'piper'|'kokoro', voice:string, fellBack:boolean, refused:string|null }>}
  */
-async function synthesizeDetailed(text, voiceName = 'ryan', options = {}) {
+async function synthesizeDetailed(text, voiceName = 'ryan', { where = null, ...options } = {}) {
+    const admitted = await admitVoice(voiceName, where);
     const routed = await kokoroLogic.routeSynthesis({
-        voice: voiceName,
+        voice: admitted.voice,
         kokoro: async (name) => {
             const sanitizedText = String(text).replace(/[<>]/g, '').replace(/\n+/g, ' ').trim();
             if (sanitizedText.length === 0) throw new Error('Text is empty after sanitization');
@@ -500,7 +539,18 @@ async function synthesizeDetailed(text, voiceName = 'ryan', options = {}) {
         piper: (voice) => piperSynthesize(text, voice, options),
         log: logFallback,
     });
-    return { path: routed.result, engine: routed.engine, voice: routed.voice, fellBack: routed.fellBack };
+    if (admitted.mark) {
+        try {
+            await admitted.mark(routed.result);
+        } catch (err) {
+            // Never played without its mark: an ordinary voice says it instead.
+            fs.promises.unlink(routed.result).catch(() => {});
+            const voice = kokoroLogic.FALLBACK_PIPER_VOICE;
+            logFallback(`Personal voice ${voiceName} could not be marked (${err.message}); using Piper ${voice}`);
+            return { path: await piperSynthesize(text, voice, options), engine: 'piper', voice, fellBack: true, refused: 'its hidden mark could not be added' };
+        }
+    }
+    return { path: routed.result, engine: routed.engine, voice: routed.voice, fellBack: routed.fellBack || !!admitted.refused, refused: admitted.refused };
 }
 
 /** Synthesize with a Piper voice (spawns Piper for this phrase). */
@@ -627,15 +677,23 @@ setInterval(() => cleanupTempFiles(), 5 * 60 * 1000).unref(); // never keeps the
 
 /**
  * Picker options for the dashboard, grouped by engine then language (Piper first, it is the
- * default engine): [{ label, engine, voices:[{ value, label }] }].
+ * default engine): [{ label, engine, voices:[{ value, label }] }]. `personal`: as in getAvailableVoices().
  */
-function getVoiceOptions() {
-    return kokoroLogic.voiceOptionGroups(getCachedInstalledVoices());
+function getVoiceOptions({ personal = false } = {}) {
+    return kokoroLogic.voiceOptionGroups(listable(personal));
+}
+
+/** Tests: read the voices from another folder. */
+function _setModelsDirForTests(dir) {
+    MODELS_DIR = dir;
+    installedVoicesCache = null;
 }
 
 module.exports = {
     synthesize,
     synthesizeDetailed,
+    admitVoice,
+    modelOwnerId,
     getVoiceOptions,
     isKokoroInstalled,
     logFallback,
@@ -647,5 +705,6 @@ module.exports = {
     getInstalledVoices,
     cleanupTempFiles,
     getAllVoicesPaths,
-    AVAILABLE_VOICES
+    AVAILABLE_VOICES,
+    _setModelsDirForTests
 };

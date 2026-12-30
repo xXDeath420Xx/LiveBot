@@ -5,11 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { parseHTML } from 'linkedom';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
 import { buildManageNav } from '../core/manage-nav.js';
 import { FEATURE_SPECS } from '../core/feature-config-spec.js';
 import { pageHelp } from '../core/page-help.js';
 import { stubs as stubsA } from './fixtures/kit-rollout-a-stubs.js';
+import { dialogStandIn } from './fixtures/dialog.js';
 
 /*
  * Wave 22 "kit-polish": the settings-row kit's shared fixes and new parts
@@ -135,7 +137,7 @@ async function runPage(html, ids, api, { allowHtml = false } = {}) {
     const calls = [];
     const ctx = {
         document, console: { log() {}, error() {}, warn() {} }, calls,
-        alert: (m) => calls.push(['alert', m]), confirm: () => true, location: { reload() {} },
+        CFDialog: { ...dialogStandIn(), say: (m) => calls.push(['say', m]) }, location: { reload() {} },
         fetch: async (url, opts = {}) => { calls.push([opts.method || 'GET', url]); return { ok: true, json: async () => api(url, opts) }; },
         setTimeout, Promise, Date, Map, Set, Number, String, Array, Object, JSON, Math,
         bootstrap: { Modal: class { show() { calls.push(['modal']); } static getInstance() { return { hide() {} }; } } },
@@ -152,6 +154,11 @@ const EVIL = `It's <img src=x onerror=alert(1)> "quoted" </script>`;
 const guild = { id: '222222222222222222', name: 'Acme Gaming' };
 
 // ── kit ─────────────────────────────────────────────────────────────────────────────────────
+
+test('kit: a native dialog opens in the middle of the window, although the pages take the margin off everything', () => {
+    assert.match(read('dashboard/views/manage-tailwind.ejs'), /\*, \*::before, \*::after \{ margin: 0;/, 'why it is needed');
+    assert.match(read('dashboard/public/css/cf-ui.css'), /\ndialog\.cf-modal-dialog \{ position: fixed; margin: auto; \}/);
+});
 
 test('kit: stacked table cells are not padded by the first/last-cell rules on phones', () => {
     // Every first/last-cell padding rule is scoped away from stacked tables (or to desktop width).
@@ -178,12 +185,42 @@ test('kit: section gaps, [hidden], empty panel children', () => {
     assert.match(css, /\.cf-rows > :not\(\[hidden\], \.cf-hidden, :empty, script[^)]*\) ~ \* \{ border-top: 1px solid var\(--cf-border\); \}/);
 });
 
+/** Parts of a selector list, or of what stands in :not(…), split at the commas that are not inside brackets. */
+const listed = (s) => s.split(/,(?![^()]*(?:\([^()]*\)[^()]*)*\))/).map((x) => x.trim());
+/** How much a selector weighs: classes, attributes and pseudo-classes by 100, element names by 1; :is(), :not() and :has() as much as their heaviest part. */
+function weight(selector) {
+    let sum = 0;
+    const plain = selector.replace(/:(?:is|not|has)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g, (_, inner) => { sum += Math.max(...listed(inner).map(weight)); return ''; });
+    return sum + 100 * (plain.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+/g) || []).length + (plain.match(/(?<![\w.:#[-])[a-z][\w-]*/g) || []).length;
+}
+const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@[^{};]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+/** What the kit gives an element on a desktop screen for one property: the heaviest rule that matches, the later one when two weigh the same. */
+function given(el, property) {
+    let best = [-1, null];
+    for (const [, selectors, body] of rules) {
+        const value = [...body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)].filter((m) => m[1] === property).at(-1)?.[2].trim();
+        if (!value) continue;
+        for (const s of listed(selectors)) if (!s.includes('::') && weight(s) >= best[0] && el.matches(s)) best = [weight(s), value];
+    }
+    return best[1];
+}
+
+test('kit: a result in the foot of a form is green or red while a hint there stays quiet, and the line above an "add" form is straight', () => {
+    const { document } = parseHTML('<div class="cf-rows"><div class="cf-list"><p>One</p></div><form><div class="cf-row">Name</div><div class="cf-section-foot"><span>Saved</span></div></form><div class="cf-row">Last</div></div>');
+    const [note, form] = ['span', 'form'].map((s) => document.querySelector(s));
+    const color = (kind) => { note.className = `cf-status-line cf-foot-note ${kind}`; return given(note, 'color'); };
+    assert.deepEqual(['', 'is-ok', 'is-bad', 'is-warn'].map(color), ['var(--cf-text-3)', 'var(--cf-success-ink, var(--cf-success))', 'var(--cf-danger-ink, var(--cf-danger))', 'var(--cf-warning-ink, var(--cf-warning))']);
+    assert.deepEqual(['border-top', 'border-radius', 'border-top-left-radius'].map((p) => given(form, p)), ['1px solid var(--cf-border)', null, null]);
+});
+
 test('kit: the common parts exist, on tokens only', () => {
     for (const cls of ['cf-tabs', 'cf-tab', 'cf-segmented', 'cf-notice', 'cf-chips', 'cf-chip', 'cf-chip-remove', 'cf-list-item--multi', 'cf-list-title',
         'cf-list-meta', 'cf-list-body', 'cf-expand', 'cf-expand-toggle', 'cf-input-group', 'cf-check-grid', 'cf-range', 'cf-status-line', 'cf-kpi-sub',
-        'cf-search', 'cf-modal', 'cf-modal-dialog', 'cf-modal-head', 'cf-modal-body', 'cf-modal-foot', 'cf-dropzone', 'cf-gallery', 'cf-gallery-item']) {
+        'cf-search', 'cf-dropzone', 'cf-gallery', 'cf-gallery-item']) {
         assert.match(css, new RegExp(`\\.${cls}\\b[^{]*\\{`), `.${cls} is styled`);
     }
+    // Dialogs are for every page, not only those with settings.
+    for (const cls of ['cf-modal', 'cf-modal-dialog', 'cf-modal-head', 'cf-modal-body', 'cf-modal-foot']) assert.match(read('dashboard/public/css/cf-ui.css'), new RegExp(`\\.${cls}\\b[^{]*\\{`), `.${cls} is styled`);
     assert.match(css, /\.cf-section \.cf-section-desc code/, 'code inside section descriptions');
     // The inline status line is not the overview's .cf-status pill (cf-manage.css): an empty one
     // draws nothing (no border, padding, background or dot), and no page uses the pill name for it.
@@ -319,20 +356,26 @@ test('core: every switch and select has an id its label points at', () => {
     }
 });
 
-test('mass: kick and ban confirm once, naming the count; commission-filter confirms "Delete it"', () => {
-    const mass = read('dashboard/views/partials/manage/mass.ejs');
-    for (const action of ['mass-kick', 'mass-ban']) {
-        const tag = mass.match(new RegExp(`<form action="[^"]*${action}"[^>]*>`))[0];
-        assert.ok(!/onsubmit/.test(tag), `${action}: no inline confirm (the script asks)`);
+test('mass: kick and ban ask once, naming how many different members it hits; commission-filter asks before "Delete it"', async () => {
+    const html = render('mass', { ...stubsA().mass });
+    const { window, document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+    const said = [];
+    window.CFDialog = { say: (text) => said.push(text) };
+    vm.runInNewContext(inlineScripts(html).join('\n'), { document, window, console, setTimeout, CFDialog: window.CFDialog, fetch: async () => ({ ok: false, json: async () => ({}) }) });
+    document.dispatchEvent(new window.Event('DOMContentLoaded'));
+    for (const [action, word] of [['mass-kick', 'Kick'], ['mass-ban', 'Ban']]) {
+        const form = [...document.querySelectorAll('form')].find((f) => f.getAttribute('action').includes(action)), ids = form.querySelector('textarea[name="userIds"]');
+        const send = () => { const e = new window.Event('submit', { cancelable: true }); form.dispatchEvent(e); return e.defaultPrevented; };
+        ids.value = '';
+        assert.deepEqual([form.cfAsk(), send()], [null, true], `${action}: nothing to ask about, and it is not sent`);
+        ids.value = '100000000000000001, 100000000000000002 100000000000000001 abc';
+        assert.deepEqual([...form.cfAsk()].slice(0, 2), [`${word} 2 members?`, `${word} 2 members`]);
+        assert.equal(send(), false);
     }
-    const script = mass.slice(mass.indexOf('<script>'));
-    assert.equal((script.match(/confirm\(/g) || []).length, 1, 'one confirm in the script');
-    assert.match(script, /new Set\(/, 'counts distinct IDs');
-    assert.match(script, /`Kick \$\{who\}\?/);
+    assert.match(said[0], /^Enter at least one user ID/);
 
-    const html = render('commission-filter', { ...stubsA()['commission-filter'] });
-    const del = html.match(/<form\b[^>]*>(?:(?!<\/form>)[\s\S])*?Delete it<\/button>/)[0];
-    assert.match(del, /onsubmit="return confirm\(&#39;Delete this message from Discord\?|onsubmit="return confirm\('Delete this message from Discord\?/);
+    const del = render('commission-filter', { ...stubsA()['commission-filter'] }).match(/<form\b[^>]*>(?:(?!<\/form>)[\s\S])*?Delete it<\/button>/)[0];
+    assert.match(del, /data-ask="Delete this message from Discord\?" data-ask-go="Delete it"/);
 });
 
 test('schedule page: help and navigation describe the event / run planner', () => {
@@ -345,7 +388,7 @@ test('schedule page: help and navigation describe the event / run planner', () =
     assert.match(h, /marathon/i);
     assert.match(h, /runs/);
     assert.ok(!/message/i.test(h));
-    for (const t of ['manage-tailwind', 'manage-classic']) assert.match(read(`dashboard/views/${t}.ejs`), /'schedule': 'Schedules',/);
+    assert.match(read('dashboard/views/manage-tailwind.ejs'), /'schedule': 'Schedules',/);
 });
 
 test('language: option values come from `locale` (allLocaleMeta) or `code`', () => {

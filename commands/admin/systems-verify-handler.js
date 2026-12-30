@@ -23,6 +23,7 @@ import {
 } from '../../core/inactivity-prune.js';
 import { MAX_EXEMPT_ROLES } from '../../core/inactivity-prune-logic.js';
 import logger from '../../utils/logger.js';
+import { refusePostBy } from '../../core/staff-rights.js';
 
 const EPHEMERAL = { flags: 64 };
 const PREVIEW_TTL = 15 * 60_000;
@@ -155,6 +156,8 @@ async function settings(interaction) {
 async function panel(interaction) {
     await interaction.deferReply(EPHEMERAL);
     const channel = interaction.options.getChannel('channel');
+    const no = channel && await refusePostBy(interaction, channel);
+    if (no) return interaction.editReply({ content: no });
     const msg = await postPanel(interaction.guild, { channelId: channel?.id || null });
     return interaction.editReply({ content: `Panel posted: ${msg.url}` });
 }
@@ -164,7 +167,7 @@ async function status(interaction) {
     const cfg = await getVerifyConfig(interaction.guildId);
     if (!cfg) return interaction.editReply({ content: 'Verification is not set up. Run `/systems verification setup` or use the dashboard Verification page.' });
     const s = await verificationStats(interaction.guildId, 30);
-    const job = wizardProgress(interaction.guildId);
+    const job = await wizardProgress(interaction.guildId);
     const embed = new EmbedBuilder()
         .setColor(cfg.enabled ? 0x2ECC71 : 0x6B7280)
         .setTitle(`Verification — ${describeConfig(cfg)}`)
@@ -194,11 +197,11 @@ async function undo(interaction) {
     await interaction.deferReply(EPHEMERAL);
     await wizardUndo(interaction.guild, { deleteCreated: interaction.options.getBoolean('delete_created') ?? false }, interaction.user);
     for (let i = 0; i < 390; i++) {           // ~13 minutes: inside the 15-minute interaction token
-        const p = wizardProgress(interaction.guildId);
+        const p = await wizardProgress(interaction.guildId);
         if (!p?.running) break;
         await new Promise(r => setTimeout(r, 2000));
     }
-    const p = wizardProgress(interaction.guildId);
+    const p = await wizardProgress(interaction.guildId);
     if (p?.running) return interaction.editReply({ content: 'Still working — check the dashboard Verification page for progress.' });
     return interaction.editReply({ embeds: [wizardResultEmbed(p)] });
 }

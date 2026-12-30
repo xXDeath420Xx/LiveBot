@@ -1,0 +1,106 @@
+<%#
+  The one form that adds clips to a server's sound library (vc_sound_files, sounds/<guildId>/). Included by the Soundboard page and by
+  VC sound drops, which play from the same library. POST /api/guilds/:guildId/soundboard/sounds; the formats and the size are
+  core/soundboard-manager.js ALLOWED_EXT and MAX_BYTES (tests/sound-upload-form.test.js keeps the text here in step). After an upload it
+  fires cf:sounds on the document, and the page loads its list again.
+%>
+<style>
+  [data-sound-upload] .sb-emoji { max-width: 8rem; }
+</style>
+    <section class="cf-section" aria-labelledby="sb-upload-title" data-sound-upload>
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="sb-upload-title">Upload sounds</h2>
+                <p class="cf-section-desc">MP3, WAV, OGG, FLAC, M4A or WebM, up to 10 MB each. Drop several files to upload them together.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--stack">
+                <label class="cf-dropzone" id="sbDrop">
+                    <input type="file" id="sbFile" accept=".mp3,.wav,.ogg,.flac,.m4a,.webm" multiple aria-label="Audio files">
+                    <span class="cf-dropzone-icon" aria-hidden="true"><i class="fas fa-upload"></i></span>
+                    <span class="cf-dropzone-text" id="sbDropText">Drop audio here or click to browse</span>
+                    <span class="cf-dropzone-hint">One file or several</span>
+                </label>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="sbName">Name</label>
+                    <p class="cf-row-desc">Optional. The file name is used when this is empty, and always when uploading several files. A sound with the same name is replaced.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input type="text" id="sbName" class="form-control" placeholder="File name" maxlength="100" data-no-fieldkit>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="sbEmoji">Emoji</label>
+                    <p class="cf-row-desc">Optional. Shown on the sound's button in the soundboard panel.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input type="text" id="sbEmoji" class="form-control sb-emoji" placeholder="None" maxlength="8">
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-foot-note cf-status-line" id="cfk-sb-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-primary" id="sbUpload" disabled>Upload</button>
+            </div>
+        </div>
+    </section>
+
+<script>
+(function () {
+  var drop = document.getElementById('sbDrop');
+  if (!drop || drop.dataset.init) return;
+  drop.dataset.init = '1';
+  var guildId = '<%= guild.id %>';
+  var API = '/api/guilds/' + guildId + '/soundboard/sounds';
+
+  var fileInput = document.getElementById('sbFile'), dropText = document.getElementById('sbDropText');
+  var nameInput = document.getElementById('sbName'), emojiInput = document.getElementById('sbEmoji'), uploadBtn = document.getElementById('sbUpload');
+  var pending = [];
+
+  function status(text, kind) { var s = document.getElementById('cfk-sb-status'); if (!s) return; s.textContent = text || ''; s.className = 'cf-foot-note cf-status-line' + (kind ? ' is-' + kind : ''); }
+
+  function setPending(files) {
+    pending = Array.prototype.slice.call(files || []);
+    if (!pending.length) { dropText.textContent = 'Drop audio here or click to browse'; uploadBtn.disabled = true; return; }
+    dropText.textContent = pending.length === 1 ? pending[0].name : (pending.length + ' files selected');
+    uploadBtn.disabled = false;
+    if (pending.length === 1 && !nameInput.value) nameInput.value = pending[0].name.replace(/\.[^.]+$/, '');
+  }
+  drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('is-dragover'); });
+  drop.addEventListener('dragleave', function () { drop.classList.remove('is-dragover'); });
+  drop.addEventListener('drop', function (e) { e.preventDefault(); drop.classList.remove('is-dragover'); setPending(e.dataTransfer.files); });
+  fileInput.addEventListener('change', function () { setPending(fileInput.files); });
+
+  async function uploadOne(file, name, emoji) {
+    var fd = new FormData();
+    fd.append('file', file);
+    if (name) fd.append('name', name);
+    if (emoji) fd.append('emoji', emoji);
+    var resp = await fetch(API, { method: 'POST', credentials: 'include', body: fd });
+    var data = await resp.json().catch(function () { return {}; });
+    if (!resp.ok) throw new Error(data.error || ('Upload failed (' + resp.status + ')'));
+    return data.sound;
+  }
+
+  uploadBtn.addEventListener('click', async function () {
+    if (!pending.length) return;
+    var tooBig = pending.filter(function (f) { return f.size > 10 * 1024 * 1024; });
+    if (tooBig.length) { status(tooBig[0].name + ' is over 10 MB.', 'bad'); return; }
+    uploadBtn.disabled = true;
+    status('Uploading…', 'busy');
+    var emoji = emojiInput.value.trim();
+    var ok = 0, failed = [];
+    for (var i = 0; i < pending.length; i++) {
+      try { await uploadOne(pending[i], pending.length === 1 ? nameInput.value.trim() : '', emoji); ok++; }
+      catch (e) { failed.push(pending[i].name + ': ' + e.message); }
+    }
+    if (failed.length) status((ok ? ok + ' uploaded. ' : '') + failed.join('; '), 'bad');
+    else status(ok + ' sound' + (ok === 1 ? '' : 's') + ' uploaded.', 'ok');
+    nameInput.value = ''; emojiInput.value = ''; fileInput.value = ''; setPending([]);
+    document.dispatchEvent(new CustomEvent('cf:sounds'));
+  });
+})();
+</script>

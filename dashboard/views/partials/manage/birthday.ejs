@@ -1,13 +1,15 @@
 <%#
-  Birthdays: counts, registered birthdays, announcement and card settings (POST birthday/config),
+  Birthdays: counts, saved birthdays (add, change, remove: /api/guilds/:id/birthdays), the sign-up
+  panel, announcement and card settings (POST birthday/config),
   member commands, birthday cards (customise, AI cover, delete) and card imports (RecoCards link,
   PDF). Built on the settings-row kit (cf-settings.css); ids, field names, handlers and routes
   unchanged.
 %>
 <% const bdBotTop = (() => { try { const p = guild.members.me.roles.highest.position; return Number.isFinite(p) ? p : null; } catch (e) { return null; } })(); %>
-<% const bdSample = JSON.stringify({ server: (guild && guild.name) || 'Your server' }).replace(/</g, '\\u003c'); %>
 <style>
     .bd-list { max-height: 420px; overflow-y: auto; }
+    .bd-list:empty { display: none; }
+    .bd-list .cf-list-actions { align-items: center; }
     .bd-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .bd-avatar { width: 32px; height: 32px; border-radius: 50%; flex: none; object-fit: cover; }
     .bd-avatar-none { width: 32px; height: 32px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center;
@@ -41,7 +43,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-birthday-cake"></i>
-                <span>Birthdays</span>
+                <h1><%= locals.pageTitle || 'Birthdays' %></h1>
             </div>
             <div class="page-section-subtitle">Saved birthdays, the announcement, cards and imports.</div>
         </div>
@@ -52,12 +54,11 @@
     <% } %>
 
     <% const bdayList = typeof birthdays !== 'undefined' ? birthdays : []; %>
-    <% if (bdayList.length > 0) { %>
-    <section class="cf-section" aria-labelledby="bd-list-title">
+    <section class="cf-section" id="cfk-bd-saved" aria-labelledby="bd-list-title">
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="bd-list-title">Saved birthdays (<%= bdayList.length %>)</h2>
-                <p class="cf-section-desc">Every member who has set a birthday, soonest first.</p>
+                <p class="cf-section-desc">Soonest first. Members save their own; you can add, change or remove one here.</p>
             </div>
             <% if (bdayList.length > 15) { %>
             <div class="cf-section-actions">
@@ -66,6 +67,47 @@
             <% } %>
         </header>
         <div class="cf-rows">
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-bd-find">Add a member's birthday</label>
+                </div>
+                <div class="cf-input-group">
+                    <input id="cfk-bd-find" type="search" class="form-control" maxlength="100" placeholder="Name, ID or @mention" autocomplete="off">
+                    <button type="button" class="btn btn-secondary" id="cfk-bd-search">Search</button>
+                </div>
+                <div class="cf-list bd-list" id="cfk-bd-found"></div>
+                <p class="cf-row-desc" id="cfk-bd-status" aria-live="polite" hidden></p>
+            </div>
+            <div id="cfk-bd-edit" hidden>
+                <div class="cf-rows-head" id="cfk-bd-edit-head"></div>
+                <div class="cf-row cf-row--stack">
+                    <div class="cf-fields">
+                        <div class="cf-field">
+                            <label for="cfk-bd-month">Month</label>
+                            <select id="cfk-bd-month" class="form-select">
+                                <% ['January','February','March','April','May','June','July','August','September','October','November','December'].forEach((m, i) => { %><option value="<%= i + 1 %>"><%= m %></option><% }); %>
+                            </select>
+                        </div>
+                        <div class="cf-field">
+                            <label for="cfk-bd-day">Day</label>
+                            <input id="cfk-bd-day" type="number" class="form-control" min="1" max="31" inputmode="numeric">
+                        </div>
+                        <div class="cf-field">
+                            <label for="cfk-bd-year">Birth year (optional)</label>
+                            <input id="cfk-bd-year" type="number" class="form-control" min="1900" max="<%= new Date().getFullYear() %>" inputmode="numeric">
+                            <span class="cf-field-hint">Only used to show their age on the day.</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-section-foot">
+                    <span class="cf-status-line cf-foot-note" id="cfk-bd-result" aria-live="polite"></span>
+                    <button type="button" class="btn btn-secondary" id="cfk-bd-cancel">Cancel</button>
+                    <button type="button" class="btn btn-primary" id="cfk-bd-save">Save birthday</button>
+                </div>
+            </div>
+            <% if (!bdayList.length) { %>
+            <%- include('../kit/_state', { kind: 'empty', title: 'No birthdays saved yet', text: 'Members save theirs with /engage birthday set or with the buttons of the sign-up panel.', id: null, boxed: false, compact: false }) %>
+            <% } %>
             <%
                 const now = new Date();
                 const todayMonth = now.getMonth() + 1;
@@ -97,7 +139,7 @@
                             <div class="bd-date"><%= dateStr %></div>
                         </div>
                     </div>
-                    <div>
+                    <div class="cf-list-actions">
                         <% if (b.isToday) { %>
                             <span class="cf-pill is-accent">Today</span>
                         <% } else if (b.daysAway <= 7) { %>
@@ -107,13 +149,38 @@
                         <% } else { %>
                             <span class="bd-when"><%= dateStr %></span>
                         <% } %>
+                        <% const bdWho = b.username || 'this member'; %>
+                        <button type="button" class="btn btn-sm btn-secondary" data-bd-edit="<%= b.user_id %>" data-bd-name="<%= b.username || '' %>" data-bd-date="<%= b.month %>/<%= b.day %>/<%= b.year || '' %>" aria-label="Change the birthday of <%= bdWho %>">Change</button>
+                        <button type="button" class="btn btn-sm btn-secondary" data-bd-remove="<%= b.user_id %>" data-bd-name="<%= b.username || '' %>" aria-label="Remove the birthday of <%= bdWho %>">Remove</button>
                     </div>
                 </div>
                 <% }); %>
             </div>
         </div>
     </section>
-    <% } %>
+
+    <section class="cf-section" aria-labelledby="bd-panel-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="bd-panel-title">Sign-up panel</h2>
+                <p class="cf-section-desc">A message with buttons members press to save, change or remove their birthday without a command. Every time you post it, a new message is sent; delete the old one if you move it.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-bd-panel-channel">Panel channel</label>
+                    <p class="cf-row-desc" id="cfk-bd-panel-result" aria-live="polite">Nothing is posted until you press the button.</p>
+                </div>
+                <div class="cf-input-group">
+                    <select id="cfk-bd-panel-channel" class="form-select">
+                        <%- include('../kit/_pick-options', { items: channels || [], selected: null, kind: 'channel', only: 'text', empty: 'Choose a channel' }) %>
+                    </select>
+                    <button type="button" class="btn btn-primary" id="cfk-bd-panel-post">Post the panel</button>
+                </div>
+            </div>
+        </div>
+    </section>
 
     <form action="/manage/<%= guild.id %>/birthday/config" method="POST">
         <section class="cf-section" aria-labelledby="bd-config-title">
@@ -150,7 +217,7 @@
                         <p class="cf-row-desc">Optional. Given on the day and taken back after 24 hours.</p>
                     </div>
                     <div class="cf-row-control">
-                        <select id="f-birthday-birthday_role_id" class="form-select" name="birthday_role_id">
+                        <select data-gives="some" id="f-birthday-birthday_role_id" class="form-select" name="birthday_role_id">
                             <%- include('../kit/_pick-options', { items: (typeof roles !== 'undefined' && roles) || [], selected: (birthdayConfig && birthdayConfig.birthday_role_id) || null, kind: 'role', botTop: bdBotTop, empty: 'No role' }) %>
                         </select>
                     </div>
@@ -165,13 +232,7 @@
                     </div>
                 </div>
 
-                <div class="cf-row cf-row--stack">
-                    <div class="cf-row-text">
-                        <span class="cf-row-label" id="bd-pv-title">Preview</span>
-                        <p class="cf-row-desc" id="bd-pv-desc">With a sample member, New Member, turning 21.</p>
-                    </div>
-                    <div class="cf-dc-frame" data-bd-preview aria-live="polite" aria-labelledby="bd-pv-title"></div>
-                </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'birthday', form: 'form', label: 'What is posted on the day', open: true } }) %>
 
                 <div class="cf-rows-head" id="bd-cards-head">Birthday cards</div>
                 <div class="cf-row cf-row--switch">
@@ -216,6 +277,7 @@
                         </select>
                     </div>
                 </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'birthday-card', form: 'form', label: 'The post that asks for signatures', scripts: false } }) %>
                 <div class="cf-section-foot">
                     <button type="submit" class="btn btn-primary">Save</button>
                 </div>
@@ -258,13 +320,13 @@
                         <div class="cf-list-meta">
                             <%= card.signature_count || 0 %> signatures
                             &middot; <%= card.is_posted ? 'Delivered' : 'Open for signing' %>
-                            &middot; Created <%= new Date(card.created_at).toLocaleDateString() %>
+                            &middot; Created <%- cfTime(card.created_at, { day: true }) %>
                         </div>
                     </div>
                     <div class="cf-list-actions bd-card-actions">
                         <a href="/card/<%= card.slug || card.share_token %>" target="_blank" class="btn btn-sm btn-secondary">View</a>
                         <a href="/card/<%= card.slug || card.share_token %>?slideshow" target="_blank" class="btn btn-sm btn-secondary">Slideshow</a>
-                        <form action="/manage/<%= guild.id %>/birthday/delete-card" method="POST" onsubmit="return confirm('Delete this card and all its signatures? This cannot be undone.')">
+                        <form action="/manage/<%= guild.id %>/birthday/delete-card" method="POST" data-ask="Delete this card and all its signatures?" data-ask-go="Delete the card" data-ask-text="They cannot be brought back.">
                             <input type="hidden" name="cardId" value="<%= card.id %>">
                             <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                         </form>
@@ -338,7 +400,7 @@
                             </div>
                             <div class="cf-field">
                                 <label for="f-birthday-password-<%= card.id %>">Password</label>
-                                <input id="f-birthday-password-<%= card.id %>" type="text" name="password" class="form-control" placeholder="Leave empty for no password">
+                                <input id="f-birthday-password-<%= card.id %>" type="password" name="password" class="form-control" placeholder="Leave empty for no password" autocomplete="new-password" data-secret>
                             </div>
                             <div class="cf-field">
                                 <label for="f-birthday-profile_link-<%= card.id %>">Profile or website link</label>
@@ -412,7 +474,7 @@
                     <button type="submit" class="btn btn-primary">Import</button>
                 </div>
             </form>
-            <form action="/manage/<%= guild.id %>/birthday/import-card" method="POST" enctype="multipart/form-data">
+            <form action="/manage/<%= guild.id %>/birthday/import-card" method="POST" enctype="multipart/form-data" data-ajax>
                 <div class="cf-rows-head" id="bd-pdf-head">From a PDF file</div>
                 <div class="cf-row cf-row--stack">
                     <div class="cf-fields">
@@ -427,7 +489,7 @@
                     </div>
                 </div>
                 <div class="cf-section-foot">
-                    <span class="cf-foot-note">Each page becomes an image. The RecoCards import above gives better results.</span>
+                    <span class="cf-foot-note">The first page becomes the picture at the top of the card, the others go on the board. Up to 60 pages and 50 MB.</span>
                     <button type="submit" class="btn btn-primary">Import</button>
                 </div>
             </form>
@@ -435,29 +497,91 @@
     </section>
 </div>
 
-<script src="/js/cf-msgpreview.js"></script>
 <script>
-// Preview of the birthday announcement (core/birthday-manager.js birthdayText) and the list search.
 (function () {
-    const S = <%- bdSample %>;
-    const box = document.querySelector('[data-bd-preview]');
-    const msg = document.getElementById('f-birthday-message_template');
-    const on = document.getElementById('birthdayEnabled');
-    const ch = document.getElementById('f-birthday-announcement_channel_id');
-    function render() {
-        if (!box || !window.CFPreview) return;
-        const own = msg.value.trim();
-        const mention = CFPreview.mention('@New Member');
-        const ageLine = '\n\uD83C\uDF82 Turning **21** today!';
-        const text = own ? CFPreview.fill(own, { user: mention, username: 'New Member', server: S.server, age: '21' }) + (own.includes('{age}') ? '' : ageLine)
-            : 'Join us in wishing ' + mention + ' a very happy birthday!' + ageLine;
-        let note = '';
-        if (!on.checked) note = 'Off: switch birthday announcements on to post this.';
-        else if (!ch.value) note = 'Choose an announcement channel to post this.';
-        CFPreview.render(box, { content: mention, embed: { colour: '#FF69B4', title: 'Happy Birthday New Member!', text, thumb: true, foot: S.server + ' \u2022 Birthday Celebration' }, note });
+    // Saved birthdays and the sign-up panel (dashboard/routes/api/features/birthdays.js).
+    const api = '/api/guilds/<%= guild.id %>/birthdays';
+    const $ = (id) => document.getElementById(id);
+    const list = $('cfk-bd-saved');
+    const edit = $('cfk-bd-edit');
+    let who = null;
+    async function call(path, method, body) {
+        const res = await fetch(api + path, { method: method || 'GET', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'That did not work. Try again.');
+        return data;
     }
-    [msg, on, ch].forEach((n) => { if (n) { n.addEventListener('input', render); n.addEventListener('change', render); } });
-    render();
+    function say(node, text) { node.textContent = text; node.hidden = !text; }
+    function openEdit(id, name, date) {
+        who = id;
+        const [month, day, year] = date;
+        $('cfk-bd-edit-head').textContent = 'Birthday of ' + (name || 'user ' + id);
+        $('cfk-bd-month').value = String(month || 1);
+        $('cfk-bd-day').value = day || '';
+        $('cfk-bd-year').value = year || '';
+        say($('cfk-bd-result'), '');
+        edit.hidden = false;
+        edit.scrollIntoView({ block: 'nearest' });
+        $('cfk-bd-month').focus();
+    }
+    async function remove(id, name) {
+        if (!await CFDialog.ask('Remove the birthday of ' + (name || 'this member') + '?', 'Remove it', 'They can save it again at any time.')) return;
+        try { await call('/' + id, 'DELETE'); location.reload(); }
+        catch (e) { say($('cfk-bd-status'), e.message); }
+    }
+    function foundRow(m) {
+        const name = window.CFUser ? CFUser.label(m.user) : (m.user.displayName || m.user.username || m.user.id);
+        const row = document.createElement('div');
+        row.className = 'cf-list-item';
+        const main = document.createElement('div');
+        main.className = 'cf-list-main';
+        if (window.CFUser) main.append(CFUser.cell(m.user)); else main.textContent = name;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-secondary';
+        btn.textContent = m.birthday ? 'Change' : 'Add birthday';
+        const b = m.birthday || {};
+        btn.addEventListener('click', () => openEdit(m.user.id, name, [b.month, b.day, b.year]));
+        row.append(main, btn);
+        return row;
+    }
+    async function search() {
+        const q = $('cfk-bd-find').value.trim();
+        const status = $('cfk-bd-status');
+        $('cfk-bd-found').replaceChildren();
+        if (!q) return say(status, 'Type a name, an ID or a mention first.');
+        say(status, 'Searching.');
+        try {
+            const found = (await call('/members?q=' + encodeURIComponent(q))).members;
+            $('cfk-bd-found').replaceChildren(...found.map(foundRow));
+            say(status, found.length ? '' : 'No member of this server matches that.');
+        } catch (e) { say(status, e.message); }
+    }
+    $('cfk-bd-search').addEventListener('click', search);
+    $('cfk-bd-find').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+    list.addEventListener('click', (e) => {
+        const change = e.target.closest('[data-bd-edit]');
+        const gone = e.target.closest('[data-bd-remove]');
+        if (change) openEdit(change.dataset.bdEdit, change.dataset.bdName, change.dataset.bdDate.split('/'));
+        else if (gone) remove(gone.dataset.bdRemove, gone.dataset.bdName);
+    });
+    $('cfk-bd-cancel').addEventListener('click', () => { edit.hidden = true; who = null; });
+    $('cfk-bd-save').addEventListener('click', async () => {
+        if (!who) return;
+        const btn = $('cfk-bd-save');
+        btn.disabled = true;
+        try {
+            await call('/' + who, 'PUT', { month: $('cfk-bd-month').value, day: $('cfk-bd-day').value, year: $('cfk-bd-year').value });
+            location.reload();
+        } catch (e) { say($('cfk-bd-result'), e.message); btn.disabled = false; }
+    });
+    $('cfk-bd-panel-post').addEventListener('click', async () => {
+        const btn = $('cfk-bd-panel-post');
+        btn.disabled = true;
+        try { say($('cfk-bd-panel-result'), (await call('/panel', 'POST', { channelId: $('cfk-bd-panel-channel').value })).message); }
+        catch (e) { say($('cfk-bd-panel-result'), e.message); }
+        finally { btn.disabled = false; }
+    });
     const filter = document.querySelector('[data-bd-filter]');
     if (filter) filter.addEventListener('input', () => {
         const q = filter.value.trim().toLowerCase();

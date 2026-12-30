@@ -14,7 +14,8 @@
  *       the HTTP call (platform, channel, sender, exact text), 15 s, matched by one line. The same line seen again by another
  *       guard (the channel bot, the stream bot's ingest, the relay, the AI helper all check it) still matches through that line's
  *       id; a different line with the same text does not. When the send answers with an id, the unmatched text record is dropped
- *       and the id does the work, so the streamer typing the same words a moment later is not swallowed.
+ *       and the id does the work, so the streamer typing the same words a moment later is not swallowed. Kick does not say that the
+ *       id it answers is the id its chat event carries, so there the text record stays until a line with that id has come.
  *
  * Twitch shared chat: a user-token send reaches every channel of a shared session (Helix for_source_only is app-token only), and
  * each copy has its own message id plus the source message id and source channel, so both are checked.
@@ -46,6 +47,7 @@ const GRACE_MS = 5_000;
 const MAX_PENDING = 500;
 const MAX_IDS = 5000;
 const PRUNE_EVERY_MS = 1000;
+const TEXT_UNTIL_ID_SEEN = new Set(['kick']);
 
 /** Lower case, one space, no leading /me; Twitch threaded replies may come back with "@name " in front. */
 export function normText(t) {
@@ -67,7 +69,7 @@ export function echoLine(ev) {
 
 export function createSelfEcho({ now = () => Date.now(), publish = null, pendingMs = PENDING_MS, idMs = ID_MS, graceMs = GRACE_MS,
     maxPending = MAX_PENDING, maxIds = MAX_IDS } = {}) {
-    const pending = [];          // { ref, platform, channelId, senderId, text, at, matchedAt, lineIds }
+    const pending = [];          // { ref, platform, channelId, senderId, text, at, matchedAt, lineIds, messageId? }
     const ids = new Map();       // 'platform:messageId' -> at, oldest first
     const send = (msg) => { try { publish?.(msg); } catch { /* the bus is best effort */ } };
     let prunedAt = -Infinity;
@@ -100,8 +102,9 @@ export function createSelfEcho({ now = () => Date.now(), publish = null, pending
         sent(ref, platform, messageId) {
             noteId(String(platform), messageId ? String(messageId) : null);
             const i = pending.findIndex((p) => p.ref === ref);
+            if (i < 0 || !messageId || pending[i].matchedAt != null) return;
             // With an id the id does the matching; an unmatched text record would only swallow the streamer's own identical line.
-            if (i >= 0 && messageId && pending[i].matchedAt == null) pending.splice(i, 1);
+            if (TEXT_UNTIL_ID_SEEN.has(String(platform))) pending[i].messageId = String(messageId); else pending.splice(i, 1);
         },
         cancel(ref) {
             const i = pending.findIndex((p) => p.ref === ref && p.matchedAt == null);
@@ -143,7 +146,11 @@ export function createSelfEcho({ now = () => Date.now(), publish = null, pending
             const t = now();
             const mid = messageId ? String(messageId) : null;
             const sid = sourceMessageId ? String(sourceMessageId) : null;
-            if (idSeen(platform, mid, t) || idSeen(platform, sid, t)) return true;
+            if (idSeen(platform, mid, t) || idSeen(platform, sid, t)) {
+                const i = pending.findIndex((p) => p.messageId && p.platform === platform && (p.messageId === mid || p.messageId === sid));
+                if (i >= 0) pending.splice(i, 1);
+                return true;
+            }
             if (!pending.length) return false;
             const got = normText(text);
             const chans = [channelId, sourceChannelId].filter((c) => c != null).map(String);

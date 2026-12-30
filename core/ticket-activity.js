@@ -2,9 +2,10 @@
  * Who wrote last in an open ticket channel.
  *
  * The Tickets page shows "Waiting on staff" (a KPI, a pill on each open ticket and the sort order)
- * when tickets.last_user_reply_at is later than tickets.last_staff_reply_at (migration 348). Only
- * the dashboard's inline reply ever wrote last_staff_reply_at and nothing wrote last_user_reply_at,
- * so no ticket was ever shown as waiting. events/messageCreate.js calls noteTicketMessage() for
+ * when tickets.last_user_reply_at is later than tickets.last_staff_reply_at (migration 348), and
+ * "Waiting on the member" when staff wrote last. Only the dashboard's inline reply ever wrote
+ * last_staff_reply_at and nothing wrote last_user_reply_at, so no ticket was ever shown as waiting.
+ * events/messageCreate.js calls noteTicketMessage() for
  * every human message in a server: the ticket's opener moves last_user_reply_at, anyone else
  * (staff, a member added with /support ticket add) moves last_staff_reply_at. Bot messages never
  * reach it (the dashboard reply sets last_staff_reply_at itself).

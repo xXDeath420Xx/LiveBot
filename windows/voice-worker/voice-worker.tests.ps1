@@ -8,7 +8,7 @@ $fail = 0
 function Check([string]$name, [bool]$ok) { if ($ok) { "PASS  $name" } else { "FAIL  $name"; $script:fail++ } }
 function Codes($s) { @(Test-VoiceBlockers $s | ForEach-Object { $_.Code }) }
 
-$clear = @{ ScratchOk = $true; PacificHour = 10; GpuSecondsToday = 0; ObsRunning = $false; DenyRunning = @(); GpuUtil = 2; GpuUsedMb = 900; GpuFreeMb = 15000; GpuTempC = 40; OllamaModels = 0; Training = $false }
+$clear = @{ ScratchOk = $true; PacificHour = 10; GpuSecondsToday = 0; OwnerLive = $false; DenyRunning = @(); GpuUtil = 2; GpuUsedMb = 900; GpuFreeMb = 15000; GpuTempC = 40; OllamaModels = 0; Training = $false }
 function With($o) { $h = $clear.Clone(); foreach ($k in $o.Keys) { $h[$k] = $o[$k] }; $h }
 
 Check 'all clear: may train' ((Codes $clear).Count -eq 0)
@@ -21,15 +21,16 @@ Check '13:59 Pacific: inside' (-not ((Codes (With @{ PacificHour = 13 })) -conta
 Check '14:00 Pacific: outside' ((Codes (With @{ PacificHour = 14 })) -contains 'outside_window')
 Check '4 GPU-hours used: daily cap' ((Codes (With @{ GpuSecondsToday = 14400 })) -contains 'daily_cap')
 Check '3h59 used: not capped' (-not ((Codes (With @{ GpuSecondsToday = 14399 })) -contains 'daily_cap'))
-Check 'OBS open: owner may be live' ((Codes (With @{ ObsRunning = $true })) -contains 'owner_live')
-Check 'OBS state unknown: treated as live' ((Codes (With @{ ObsRunning = $null })) -contains 'owner_live')
+Check 'the owner is live or recording' ((Codes (With @{ OwnerLive = $true })) -contains 'owner_live')
+Check 'not knowing whether the owner is live counts as live' ((Codes (With @{ OwnerLive = $null })) -contains 'owner_live')
 Check 'server says owner live' ((Codes (With @{ ServerPause = 'owner_live' })) -contains 'owner_live')
-Check 'owner live waits 30 minutes' (((Test-VoiceBlockers (With @{ ObsRunning = $true })) | Where-Object Code -eq 'owner_live').ClearMinutes -eq 30)
+Check 'owner live waits 30 minutes' (((Test-VoiceBlockers (With @{ OwnerLive = $true })) | Where-Object Code -eq 'owner_live').ClearMinutes -eq 30)
 Check 'a game is running' ((Codes (With @{ DenyRunning = @('FortniteClient-Win64-Shipping') })) -contains 'game')
 Check 'Ollama has a model loaded' ((Codes (With @{ OllamaModels = 1 })) -contains 'ollama')
 Check 'Ollama could not be asked: refuses' ((Codes (With @{ OllamaModels = $null })) -contains 'ollama')
 Check 'GPU busy while idle (util)' ((Codes (With @{ GpuUtil = 40 })) -contains 'gpu_busy')
 Check 'GPU busy while idle (memory)' ((Codes (With @{ GpuUsedMb = 6000 })) -contains 'gpu_busy')
+Check 'the Studio engine holds the memory a training needs' ((Codes (With @{ GpuFreeMb = 8000 })) -contains 'gpu_busy')
 Check 'own training uses the GPU: not busy' (-not ((Codes (With @{ Training = $true; GpuUtil = 99; GpuUsedMb = 9000; GpuFreeMb = 7000 })) -contains 'gpu_busy'))
 Check 'another program takes the VRAM while training' ((Codes (With @{ Training = $true; GpuUtil = 99; GpuUsedMb = 15900; GpuFreeMb = 300 })) -contains 'gpu_busy')
 Check 'nvidia-smi silent: refuses' ((Codes (With @{ GpuUtil = $null })) -contains 'gpu_unknown')
@@ -38,6 +39,12 @@ Check 'manual pause' ((Codes (With @{ ManualPause = $true })) -contains 'manual'
 Check 'empty state refuses on every count' ((Codes @{}).Count -ge 6)
 Check 'Pacific hour from UTC (18:00Z on 2026-11-20 is 10)' ((Get-PacificHour ([datetime]::new(2026, 11, 20, 18, 0, 0, [DateTimeKind]::Utc))) -eq 10)
 Check 'Pacific day rolls at local midnight' ((Get-PacificDay ([datetime]::new(2026, 11, 21, 7, 30, 0, [DateTimeKind]::Utc))) -eq '2026-11-20')
+
+# saying that it runs while it waits
+$t = [datetime]'2026-12-30T01:00:00Z'
+Check 'a waiting worker reports at once after its start' (Test-AliveDue $null $t)
+Check 'and not again within the half hour' (-not (Test-AliveDue $t.AddMinutes(-29) $t))
+Check 'and again after it' (Test-AliveDue $t.AddMinutes(-30) $t)
 
 # per-job encryption
 $k = New-JobKey

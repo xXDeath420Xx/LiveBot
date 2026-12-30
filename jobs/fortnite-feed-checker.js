@@ -10,15 +10,18 @@
  *               item reaches the shop.
  *   shop        /v2/shop — the daily rotation.
  *
+ * Servers add, change and stop it on the Content feeds page (core/fortnite-feed.js).
+ *
  * Everything is keyed on a stable id per source and written to feed_seen only
  * AFTER the post lands, so a failed send is retried rather than silently skipped.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { XMLParser } from 'fast-xml-parser';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { resolveFeedTarget } from '../core/feed-target.js';
 import { buildFeedContent } from '../core/feed-message.js';
+import { isTestPost } from '../core/post-previews/test-mark.js';
 import { findDuplicate } from '../utils/content-similarity.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36';
@@ -136,13 +139,32 @@ async function shop() {
     }];
 }
 
-const SOURCES = {
+export const SOURCES = {
     vice:        { label: 'Vice',              colour: 0xE0454F, fetch: viceItems },
     epic_news:   { label: 'In game right now',  colour: 0x00C8FF, fetch: epicNews },
     epic_status: { label: 'Epic status',       colour: 0xE8A33D, fetch: epicStatus },
     cosmetics:   { label: 'New in this build', colour: 0x9B59D0, fetch: newCosmetics },
     shop:        { label: 'Item shop',         colour: 0x5DCFA6, fetch: shop },
 };
+
+/** The card for one story; also what the feeds page shows (core/post-previews/feeds.js). */
+export function storyEmbed(src, item) {
+    const embed = {
+        author: { name: src.label },
+        title: item.title?.slice(0, 256),
+        description: item.blurb || undefined,
+        url: item.url || undefined,
+        color: src.colour,
+    };
+    // Only stamp a time we actually know. Stamping "now" on an undated
+    // item is how a three-week-old promo ends up looking like breaking news.
+    if (item.at) embed.timestamp = item.at.toISOString();
+    /* Full-width image rather than the little corner thumbnail. These
+       are feed posts people scroll past — the picture is what stops them,
+       and the headline plus one line is all the text that earns its place. */
+    if (item.image) embed.image = { url: item.image };
+    return embed;
+}
 
 async function seen(guildId, source, id) {
     const [rows] = await pool.execute(
@@ -160,6 +182,15 @@ async function runFeed(client) {
         return;
     }
     if (!feeds.length) return;
+
+    // Each source is read once per round, however many servers post it.
+    const loaded = new Map();
+    const itemsOf = (key) => {
+        if (!loaded.has(key)) {
+            loaded.set(key, SOURCES[key].fetch().catch((e) => { logger.warn(`[FortniteFeed] ${key}: ${e.message}`, { category: 'fortnite' }); return null; }));
+        }
+        return loaded.get(key);
+    };
 
     for (const feed of feeds) {
         const wanted = JSON.parse(feed.sources || '[]');
@@ -190,7 +221,7 @@ async function runFeed(client) {
             const fetched = await channel.messages.fetch({ limit: 60 });
             const cutoff = Date.now() - 1000 * 60 * 60 * 72;   // three days is plenty
             recent = [...fetched.values()]
-                .filter((m) => m.createdTimestamp >= cutoff)
+                .filter((m) => m.createdTimestamp >= cutoff && !isTestPost(m))   // a test from the dashboard covers nothing
                 .map((m) => ({
                     text: [m.content, ...(m.embeds || []).flatMap((e) => [e.title, e.description])]
                         .filter(Boolean).join(' '),
@@ -208,9 +239,8 @@ async function runFeed(client) {
         for (const key of wanted) {
             const src = SOURCES[key];
             if (!src || posted >= MAX_PER_CYCLE) continue;
-            let items = [];
-            try { items = await src.fetch(); }
-            catch (e) { logger.warn(`[FortniteFeed] ${key}: ${e.message}`, { category: 'fortnite' }); continue; }
+            const items = await itemsOf(key);
+            if (!items) continue;
 
             /* Priming.
              *
@@ -238,8 +268,7 @@ async function runFeed(client) {
             }
 
             // Oldest first, so a backlog arrives in the order it happened.
-            items.sort((a, b) => (a.at?.getTime() || 0) - (b.at?.getTime() || 0));
-            for (const item of items) {
+            for (const item of [...items].sort((a, b) => (a.at?.getTime() || 0) - (b.at?.getTime() || 0))) {
                 if (posted >= MAX_PER_CYCLE) break;
                 if (await seen(feed.guild_id, key, item.id)) continue;
                 // Nothing published before the feed was switched on.
@@ -249,27 +278,13 @@ async function runFeed(client) {
                         [feed.guild_id, key, String(item.id).slice(0, 255)]);
                     continue;
                 }
-                const embed = {
-                    author: { name: src.label },
-                    title: item.title?.slice(0, 256),
-                    description: item.blurb || undefined,
-                    url: item.url || undefined,
-                    color: src.colour,
-                };
-                // Only stamp a time we actually know. Stamping "now" on an undated
-                // item is how a three-week-old promo ends up looking like breaking news.
-                if (item.at) embed.timestamp = item.at.toISOString();
+                const embed = storyEmbed(src, item);
                 // A feed post with nothing to click is a dead end. Every source
                 // above supplies one; this is the guard that keeps it true.
                 if (!embed.url) {
                     logger.warn(`[FortniteFeed] ${key}/${item.id} has no link — skipped`, { category: 'fortnite' });
                     continue;
                 }
-                /* Full-width image rather than the little corner thumbnail. These
-                   are feed posts people scroll past — the picture is what stops them,
-                   and the headline plus one line is all the text that earns its place. */
-                if (item.image) embed.image = { url: item.image };
-
                 /* Already covered? Mark it seen and move on. Recording it matters:
                    otherwise every cycle re-tests the same item forever. */
                 const dupe = findDuplicate(item, recent, { threshold: feed.dedupe_threshold ?? 0.5 });
@@ -305,7 +320,7 @@ async function runFeed(client) {
 
 export function startFortniteFeedChecker(client) {
     if (task) return;
-    task = cron.schedule('*/20 * * * *', () => runFeed(client));
+    task = cron.schedule('*/20 * * * *', () => runFeed(client), { name: 'fortnite-feed' });
     logger.info('[FortniteFeed] checker started (every 20 minutes)', { category: 'fortnite' });
 }
 export function stopFortniteFeedChecker() { task?.stop(); task = null; }

@@ -6,8 +6,23 @@
 export const MAX_TAGS_PER_GUILD = 25;      // one autocomplete page / one select menu
 export const MAX_TAGS_PER_SUGGESTION = 5;  // also Discord's cap on applied forum tags
 export const DEFAULT_TAG_COLOR = '#3498db';
-export const SUGGESTION_STATUSES = Object.freeze(['pending', 'under_review', 'approved', 'rejected', 'implemented', 'duplicate']);
+export const SUGGESTION_STATUSES = Object.freeze(['pending', 'open', 'under_review', 'approved', 'rejected', 'implemented', 'duplicate']);
 export const SORTS = Object.freeze(['newest', 'oldest', 'most_voted']);
+
+/**
+ * The status people see. A server without "Require staff approval" saves a new suggestion as 'approved' the moment it is
+ * posted, but nobody has approved it: until staff decide on it (reviewed_at) it is 'open', "Open for votes".
+ */
+export function shownStatus(suggestion) {
+    return suggestion?.status === 'approved' && !suggestion.reviewed_at ? 'open' : suggestion?.status;
+}
+
+/** "This is the status people see" as a WHERE condition on suggestions (alias `t`): { sql, params }. */
+export function statusCondition(status, t = 'suggestions') {
+    if (status === 'open') return { sql: `${t}.status = 'approved' AND ${t}.reviewed_at IS NULL`, params: [] };
+    if (status === 'approved') return { sql: `${t}.status = 'approved' AND ${t}.reviewed_at IS NOT NULL`, params: [] };
+    return { sql: `${t}.status = ?`, params: [status] };
+}
 
 /** Trimmed, single-spaced tag name (1-50 chars) or null. */
 export function normaliseTagName(input) {
@@ -59,5 +74,5 @@ export function normaliseFilters(query = {}) {
 
 export default {
     MAX_TAGS_PER_GUILD, MAX_TAGS_PER_SUGGESTION, DEFAULT_TAG_COLOR, SUGGESTION_STATUSES, SORTS,
-    normaliseTagName, normaliseTagColor, normaliseTagEmoji, formatTagList, normaliseFilters,
+    normaliseTagName, normaliseTagColor, normaliseTagEmoji, formatTagList, normaliseFilters, shownStatus, statusCondition,
 };

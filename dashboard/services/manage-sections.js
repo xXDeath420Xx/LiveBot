@@ -7,8 +7,18 @@
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { safeJsonArray } from '../../utils/safeJson.js';
+import { PALETTES, designsInUse } from '../../utils/welcome-card-palettes.js';
 import { loadModmailSection } from './modmail-section.js';
 import { listFeedProblems } from '../../core/feed-problems.js';
+import { listBackups } from '../../core/backup-facts.js';
+import { hiddenChannels } from '../../core/hidden-channels.js';
+import { serversOf } from '../../core/network-intel.js';
+import { adultChannelState, ADULT_ONLY_FROM_TEXT } from '../../core/adult-channel-notice.js';
+import { quizSongs } from '../../core/music-quiz-songs.js';
+import { adultRuleOn } from '../../core/adult-channels.js';
+import { ADULT_FEATURES } from '../../core/feature-config-spec.js';
+import { loadBumpReminder } from '../../core/bump-reminder.js';
+import { getGuildTimezone } from '../../utils/guild-timezone.js';
 
 async function rows(sql, params) {
     const [r] = await pool.execute(sql, params);
@@ -59,7 +69,33 @@ export function overrideColumn(type, allowed) {
     return OVERRIDE_LISTS.find(([t, a]) => t === type && a === (allowed ? 1 : 0))[2];
 }
 
+/** What members thought of closed tickets: ticket_feedback, the stars and comment asked for in the "Ticket Closed" DM. */
+async function loadTicketRatings(guildId, guild) {
+    const [total, latest] = await Promise.all([
+        one(`SELECT COUNT(*) AS n, AVG(f.rating) AS average
+               FROM ticket_feedback f JOIN tickets t ON t.id = f.ticket_id WHERE t.guild_id = ?`, [guildId]),
+        rows(`SELECT f.rating, f.comment, f.submitted_at, t.id, t.ticket_number, t.subject, t.user_id, t.claimed_by_id, t.closed_by_id
+                FROM ticket_feedback f JOIN tickets t ON t.id = f.ticket_id
+               WHERE t.guild_id = ? ORDER BY f.submitted_at DESC, t.id DESC LIMIT 25`, [guildId]),
+    ]);
+    // Who helped: whoever claimed it, else whoever closed it, unless that was the member or the bot itself.
+    const helper = (r) => r.claimed_by_id || ([r.user_id, guild?.client?.user?.id].includes(r.closed_by_id) ? null : r.closed_by_id);
+    return {
+        count: Number(total?.n) || 0,
+        average: total?.average == null ? null : Math.round(Number(total.average) * 10) / 10,
+        latest: latest.map(r => ({ ...r, member: nameOf(guild, r.user_id), staff_id: helper(r), staff: nameOf(guild, helper(r)) })),
+    };
+}
+
 const LOADERS = {
+    // Locked voice channels, and roles for the time somebody is in voice. What cannot be read is missing, and the page shows no form for it.
+    async utilities(guildId, guild) {
+        const { listLocks } = await import('../../core/voice-channel-lock.js');
+        const locks = { voiceLocks: await listLocks(guildId, guild) };
+        const { listVoiceRoles } = await import('../../core/voice-roles.js');
+        return { ...locks, voiceRoles: await listVoiceRoles(guildId, guild).catch((err) => { logger.warn(`[ManageSections] voice roles: ${err.message}`, { guildId }); }) };
+    },
+
     async economy(guildId) {
         const [economyConfig, shopItems, users, tx, topUsers] = await Promise.all([
             // Every field the Economy page shows and saves (H-668: the crime, rob, cooldown and trading fields
@@ -95,6 +131,10 @@ const LOADERS = {
         };
     },
 
+    async backups(guildId, guild) {
+        return { backups: await listBackups(pool, guildId), hiddenChannelCount: guild ? hiddenChannels(guild).size : 0 };
+    },
+
     async games(guildId) {
         // Only this server's own questions/words: the global banks are not editable per server.
         const [triviaQuestions, hangmanWords, countingChannels, stats] = await Promise.all([
@@ -123,8 +163,7 @@ const LOADERS = {
 
     async gambling(guildId) {
         const [config, history, totals, topGamblers] = await Promise.all([
-            one(`SELECT enabled, min_bet, max_bet, cooldown_seconds AS cooldown, house_edge
-                   FROM gambling_config WHERE guild_id = ?`, [guildId]),
+            one('SELECT *, cooldown_seconds AS cooldown FROM gambling_config WHERE guild_id = ?', [guildId]),
             rows(`SELECT user_id, game_type, bet_amount, win_amount AS payout, result AS detail,
                          COALESCE(created_at, timestamp) AS timestamp
                     FROM gambling_history WHERE guild_id = ? ORDER BY id DESC LIMIT 25`, [guildId]),
@@ -137,7 +176,7 @@ const LOADERS = {
                    GROUP BY user_id ORDER BY total_wagered DESC LIMIT 10`, [guildId]),
         ]);
         // gambling_history.result holds the game's own description (e.g. "7 (higher)"); the page
-        // shows win/loss, which is what the payout says.
+        // shows win/loss, which is what the payout says (win_amount: everything paid back, the bet included).
         const gamblingHistory = history.map((g) => ({
             ...g,
             result: Number(g.payout) > Number(g.bet_amount) ? 'win'
@@ -152,7 +191,6 @@ const LOADERS = {
                 total_games: Number(totals?.total_games) || 0,
                 total_wagered: Number(totals?.total_wagered) || 0,
                 total_won: Number(totals?.total_won) || 0,
-                house_edge: config?.house_edge ?? null,
             },
             topGamblers,
         };
@@ -185,8 +223,10 @@ const LOADERS = {
     },
 
     async suggestions(guildId, guild, query = {}) {
-        const counts = await rows('SELECT status, COUNT(*) AS c FROM suggestions WHERE guild_id = ? GROUP BY status', [guildId]);
-        const by = Object.fromEntries(counts.map((r) => [r.status, Number(r.c)]));
+        const counts = await rows('SELECT status, reviewed_at IS NOT NULL AS reviewed_at, COUNT(*) AS c FROM suggestions WHERE guild_id = ? GROUP BY 1, 2', [guildId]);
+        const { shownStatus } = await import('../../core/suggestion-tag-helpers.js');
+        const by = {};
+        for (const r of counts) by[shownStatus(r)] = (by[shownStatus(r)] || 0) + Number(r.c);
         const { listTags, listSuggestionsForDashboard, normaliseFilters } = await import('../../core/suggestion-tags.js');
         const [suggestionTags, suggestions] = await Promise.all([
             listTags(guildId),
@@ -195,6 +235,7 @@ const LOADERS = {
         return {
             suggestionStats: {
                 pending: (by.pending || 0) + (by.under_review || 0),
+                open: by.open || 0,
                 approved: by.approved || 0,
                 rejected: (by.rejected || 0) + (by.duplicate || 0),
                 implemented: by.implemented || 0,
@@ -231,7 +272,7 @@ const LOADERS = {
         return { permissionOverrides };
     },
 
-    async reminders(guildId) {
+    async reminders(guildId, guild) {
         const list = await rows(
             `SELECT id, user_id, channel_id, message, remind_at, is_dm, recurring_interval, recurring_count,
                     occurrences_sent, next_occurrence
@@ -242,16 +283,24 @@ const LOADERS = {
                 ...r,
                 is_active: !!r.recurring_interval || new Date(r.next_occurrence || r.remind_at).getTime() > now,
             })),
+            bumpReminder: await loadBumpReminder(guildId, guild),
         };
     },
 
     // Tickets page "Default panel" (ticket_config, also written by /support ticket setup). The route passed a
     // fixed {} here, so the form never showed what was saved and the Post panel button never appeared.
-    async tickets(guildId) {
+    async tickets(guildId, guild) {
         const ticketConfig = await one(
             `SELECT panel_channel_id, panel_message_id, ticket_category_id, support_role_id, log_channel_id
                FROM ticket_config WHERE guild_id = ?`, [guildId]);
-        return { ticketConfig: ticketConfig || {} };
+        const ticketRatings = await loadTicketRatings(guildId, guild)
+            .catch(err => { logger.warn(`[Manage] ticket ratings: ${err.message}`, { guildId }); return undefined; });
+        return { ticketConfig: ticketConfig || {}, ticketRatings, ticketTimezone: await getGuildTimezone(guildId) };
+    },
+
+    // Welcome page: the light card designs the bot can draw, and which of them this server's row uses.
+    async welcome() {
+        return { welcomeCards: { designs: PALETTES, inUse: designsInUse } };
     },
 
     // Modmail page: settings, open/closed conversations, block list, stats (services/modmail-section.js).
@@ -356,12 +405,32 @@ const LOADERS = {
                 repeaterCount: repeat.length,
                 actions,
                 lookup,
-                backfilling: isBackfilling(guildId),
+                backfilling: await isBackfilling(guildId),
                 notice: ['reset', 'counting', 'counted'].includes(query.notice) ? query.notice : null,
             },
         };
     },
 };
+
+// Cannabis community and Grow toolkit: their commands answer only in channels marked 18+ (core/adult-channels.js). The notice with
+// the date shows even when the channels could not be read.
+for (const feature of ADULT_FEATURES) {
+    LOADERS[feature] = async (guildId, guild) => ({
+        adultRule: { started: adultRuleOn(), fromText: ADULT_ONLY_FROM_TEXT },
+        adultChannels: await adultChannelState(guild, feature).catch((err) => {
+            logger.error(`[Manage] the 18+ channels of ${guildId} could not be read: ${err.message}`);
+            return null;
+        }),
+    });
+}
+
+// LFG & Music Quiz: the server's own songs (null: the list could not be read, and the page says so).
+LOADERS.arcade = async (guildId) => ({
+    quizSongs: await quizSongs.own(guildId).catch((err) => {
+        logger.error(`[Manage] the quiz songs of ${guildId} could not be read: ${err.message}`);
+        return null;
+    }),
+});
 
 LOADERS.holidays = async function holidays(guildId) {
     const { listCatalog, computeCountdown, formatHolidayDate } = await import('../../core/holiday-manager.js');
@@ -435,7 +504,7 @@ LOADERS['network-intel'] = async function networkIntel(guildId) {
         const [rows] = await pool.query(
             `SELECT b.id, b.platform_user_id AS user_id, b.reason, b.source, b.evidence_count,
                     b.blacklisted_at, b.confirmed_by, b.confirmed_at, b.expires_at,
-                    a.guilds_joined, a.guilds_banned_from, a.guilds_active, a.last_message_at,
+                    a.guilds_banned_from, a.last_message_at,
                     a.last_username, a.dm_reports_count
                FROM blacklisted_users b
           LEFT JOIN network_member_activity a ON a.user_id = b.platform_user_id
@@ -443,7 +512,8 @@ LOADERS['network-intel'] = async function networkIntel(guildId) {
               ORDER BY b.blacklisted_at DESC
               LIMIT 100`
         );
-        blacklistEntries = rows;
+        const servers = await serversOf(rows.map((r) => r.user_id));
+        blacklistEntries = rows.map((r) => ({ ...r, guilds_joined: servers.get(String(r.user_id)).joined, guilds_active: servers.get(String(r.user_id)).active }));
     } catch (e) {
         logger.warn(`[Manage] network-intel blacklist load failed: ${e.message}`);
     }
@@ -519,13 +589,20 @@ LOADERS.overview = async function overview(guildId) {
     };
 };
 
+LOADERS['community-support'] = async function communitySupport(guildId) {
+    const { supportersToAddAgain } = await import('../../core/community-support-manager.js');
+    return { supportersToAddAgain: await supportersToAddAgain(guildId).catch(() => []) };
+};
+
 export async function loadManageSection(page, guildId, guild, query = {}) {
+    // What the feature of this page still needs (core/page-needs.js), at the top of it (partials/kit/_help.ejs).
+    const pageNeeds = await import('../../core/perm-drift.js').then((m) => m.pageProblems(String(page), guild)).catch(() => []);
     const loader = Object.prototype.hasOwnProperty.call(LOADERS, page) ? LOADERS[page] : null;
-    if (!loader) return {};
+    if (!loader) return { pageNeeds };
     try {
-        return await loader(guildId, guild, query || {});
+        return { pageNeeds, ...await loader(guildId, guild, query || {}) };
     } catch (err) {
         logger.error(`[Manage] loading data for the ${page} page failed`, { guildId, error: err.message });
-        return {};
+        return { pageNeeds };
     }
 }

@@ -40,6 +40,12 @@ export const DEFAULTS = Object.freeze({
     recentPages: [],
     serverAccent: false,       // tint a server's manage pages with its embed colour (ui_options)
     hiddenChecklists: [],      // guild ids whose overview setup checklist this user dismissed (ui_options)
+    signInMessages: true,      // a Discord message when a new browser signs in (core/sign-ins.js; ui_options)
+    newLayout: false,          // the new menus before their launch, for a bot owner (core/site-places.js FOR_EVERYBODY; ui_options)
+    oldLayout: false,          // the menus as they were, until core/site-places.js OLD_LAYOUT_ENDS (ui_options)
+    menusNoteClosed: false,    // closed the line on /home about the new order of the menus (ui_options)
+    restreamMessages: true,    // a Discord message when a restream destination drops (core/restream-alerts.js; ui_options)
+    lastServer: null,          // the server whose dashboard was opened last, for /open/<page> (noteServer(); ui_options)
 });
 
 /**
@@ -74,7 +80,8 @@ export const THEMES = Object.freeze([
  * validation and those users simply see the shipped order again.
  */
 export const SECTIONS = Object.freeze(NAV_SECTIONS.map((s) => Object.freeze({ key: s.key, label: s.label })));
-const SECTION_KEYS = new Set(SECTIONS.map((s) => s.key));
+/** Plus the one group the new menus have and the old ones did not (core/manage-nav.js AREAS). */
+const SECTION_KEYS = new Set([...SECTIONS.map((s) => s.key), 'logs']);
 
 /**
  * How the overview arranges its pages, inside whichever style is chosen. The
@@ -120,17 +127,16 @@ const SNOWFLAKE = /^\d{15,25}$/;
  * works with every theme; the style is rendered onto <html data-style> (the
  * same way as data-theme) and the CSS for it lives in cf-ui.css (tokens) and
  * cf-manage.css (the manage page). Column user_preferences.site_style
- * (migration 334). The owner asked to keep every look the site has had and let
- * people choose (2026-10-13), so:
+ * (migration 334):
  *   cards    the default: coloured icon tiles and a card grid
  *   compact  the 2026-10-13 neutral look: list rows, tight spacing, little colour
- *   classic  the look before that: purple accent, colourful rounded cards
+ * A third one, `classic` (the look before that), went with the new layout: nobody used it. The column still
+ * accepts the word; whoever has it saved gets the default (rowToPrefs).
  * `preview` is the screenshot shown on the Settings page (dashboard/public/img/styles).
  */
 export const STYLES = Object.freeze([
     { value: 'cards', label: 'Cards', blurb: 'Coloured icon tiles on a roomy card grid. The default.', preview: 'cards' },
     { value: 'compact', label: 'Compact', blurb: 'Neutral list rows and tight spacing. The most on one screen.', preview: 'compact' },
-    { value: 'classic', label: 'Classic', blurb: 'The original look: purple accent and bold, rounded category cards.', preview: 'classic' },
 ]);
 const STYLE_VALUES = new Set(STYLES.map((s) => s.value));
 
@@ -172,6 +178,12 @@ export function parseUiOptions(value) {
     const o = parseObject(value) || {};
     return {
         serverAccent: o.serverAccent === true,
+        signInMessages: o.signInMessages !== false,
+        restreamMessages: o.restreamMessages !== false,
+        newLayout: o.newLayout === true,
+        oldLayout: o.oldLayout === true,
+        menusNoteClosed: o.menusNoteClosed === true,
+        lastServer: SNOWFLAKE.test(String(o.lastServer ?? '')) ? String(o.lastServer) : null,
         hiddenChecklists: asArray(o.hiddenChecklists).map(String).filter((id) => SNOWFLAKE.test(id)).slice(-MAX_HIDDEN_CHECKLISTS),
     };
 }
@@ -192,6 +204,19 @@ export function nextHiddenChecklists(current, { hideChecklist, showChecklist, sh
     return list.slice(-MAX_HIDDEN_CHECKLISTS);
 }
 
+/** The whole ui_options object after `updates`: every option that is not named there stays what it was. */
+export function nextUiOptions(current, updates = {}) {
+    const next = { serverAccent: current.serverAccent === true, signInMessages: current.signInMessages !== false, restreamMessages: current.restreamMessages !== false, newLayout: current.newLayout === true, oldLayout: current.oldLayout === true, menusNoteClosed: current.menusNoteClosed === true, lastServer: current.lastServer || null, hiddenChecklists: current.hiddenChecklists || [] };
+    if ('serverAccent' in updates) next.serverAccent = updates.serverAccent === true;
+    if ('signInMessages' in updates) next.signInMessages = updates.signInMessages === true;
+    if ('restreamMessages' in updates) next.restreamMessages = updates.restreamMessages === true;
+    if ('newLayout' in updates) next.newLayout = updates.newLayout === true;
+    if ('oldLayout' in updates) next.oldLayout = updates.oldLayout === true;
+    if ('menusNoteClosed' in updates) next.menusNoteClosed = updates.menusNoteClosed === true;
+    next.hiddenChecklists = nextHiddenChecklists(next.hiddenChecklists, updates);
+    return next;
+}
+
 function rowToPrefs(row) {
     if (!row) return { ...DEFAULTS };
     const ui = parseUiOptions(row.ui_options);
@@ -202,7 +227,7 @@ function rowToPrefs(row) {
         theme: THEME_VALUES.has(row.theme) ? row.theme : DEFAULTS.theme,
         density: DENSITY_VALUES.has(row.density) ? row.density : DEFAULTS.density,
         dashboardLayout: row.dashboard_layout || DEFAULTS.dashboardLayout,
-        // Unknown or missing (row written before migration 334) = the default style.
+        // Unknown or missing (row written before migration 334, or the former `classic`) = the default style.
         siteStyle: normaliseStyle(row.site_style) || DEFAULTS.siteStyle,
         compactMode: Boolean(row.compact_mode),
         pinnedPages: asArray(row.pinned_pages),
@@ -213,6 +238,12 @@ function rowToPrefs(row) {
         sectionOrder: asArray(row.section_order).filter((k) => SECTION_KEYS.has(k)) || null,
         hiddenSections: asArray(row.hidden_sections).filter((k) => SECTION_KEYS.has(k)),
         serverAccent: ui.serverAccent,
+        signInMessages: ui.signInMessages,
+        restreamMessages: ui.restreamMessages,
+        newLayout: ui.newLayout,
+        oldLayout: ui.oldLayout,
+        menusNoteClosed: ui.menusNoteClosed,
+        lastServer: ui.lastServer,
         hiddenChecklists: ui.hiddenChecklists,
     };
 }
@@ -245,21 +276,17 @@ export async function getPreferences(userId) {
  *
  * @param {string} userId
  * @param {object} updates {theme, siteStyle, dashboardLayout, compactMode, pinnedPages,
- *                          serverAccent, hideChecklist, showChecklist, showAllChecklists}
+ *                          serverAccent, signInMessages, restreamMessages, newLayout, oldLayout, menusNoteClosed, hideChecklist, showChecklist, showAllChecklists}
  */
 export async function setPreferences(userId, updates = {}) {
     const columns = [];
     const values = [];
 
     // ui_options is one JSON column: read-modify-write of just the keys asked for.
-    const uiKeys = ['serverAccent', 'hideChecklist', 'showChecklist', 'showAllChecklists'].filter((k) => k in updates);
+    const uiKeys = ['serverAccent', 'signInMessages', 'restreamMessages', 'newLayout', 'oldLayout', 'menusNoteClosed', 'hideChecklist', 'showChecklist', 'showAllChecklists'].filter((k) => k in updates);
     if (uiKeys.length) {
-        const current = await getPreferences(userId);
-        const next = { serverAccent: current.serverAccent === true, hiddenChecklists: current.hiddenChecklists || [] };
-        if ('serverAccent' in updates) next.serverAccent = updates.serverAccent === true;
-        next.hiddenChecklists = nextHiddenChecklists(next.hiddenChecklists, updates);
         columns.push('ui_options');
-        values.push(JSON.stringify(next));
+        values.push(JSON.stringify(nextUiOptions(await getPreferences(userId), updates)));
     }
 
     if ('theme' in updates) {
@@ -402,6 +429,29 @@ export function noteVisit(userId, page) {
 }
 
 /**
+ * Remember the server whose dashboard this person opened, so a link that cannot know their server (/open/<page>, the guides)
+ * goes to the right one on every device. Writes only when it changed. Never awaited by a page: a failure only means asking.
+ * @returns {Promise<boolean>} whether something was written
+ */
+export async function noteServer(userId, guildId, { db = pool, preferencesOf = getPreferences } = {}) {
+    const id = String(guildId ?? '');
+    if (!userId || !SNOWFLAKE.test(id)) return false;
+    try {
+        if ((await preferencesOf(userId)).lastServer === id) return false;
+        // One key of the JSON column, set in the database: the other options are never read and written back here.
+        await db.execute(
+            `INSERT INTO user_preferences (discord_user_id, ui_options) VALUES (?, JSON_OBJECT('lastServer', ?))
+             ON DUPLICATE KEY UPDATE ui_options = JSON_SET(COALESCE(ui_options, JSON_OBJECT()), '$.lastServer', ?)`,
+            [String(userId), id, id]);
+        configCache.invalidate('user_preferences', userId);
+        return true;
+    } catch (error) {
+        logger.debug(`[UserPrefs] noteServer failed for ${userId}: ${error.message}`);
+        return false;
+    }
+}
+
+/**
  * The section order to render for a user: their saved order first, then any
  * sections they've never seen (added since they last arranged things) appended
  * in shipped order, minus anything hidden.
@@ -428,7 +478,7 @@ export function customThemeCss(prefs) {
 }
 
 export default {
-    getPreferences, setPreferences, togglePin, noteVisit, resolveSectionOrder, customThemeCss,
+    getPreferences, setPreferences, togglePin, noteVisit, noteServer, resolveSectionOrder, customThemeCss,
     DEFAULTS, THEMES, DENSITIES, LAYOUTS, SECTIONS, STYLES, normaliseStyle,
-    AUTO_THEME_SCRIPT, themeMode, parseUiOptions, nextHiddenChecklists,
+    AUTO_THEME_SCRIPT, themeMode, parseUiOptions, nextUiOptions, nextHiddenChecklists,
 };

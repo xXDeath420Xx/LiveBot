@@ -8,18 +8,24 @@
  */
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, escapeMarkdown } from 'discord.js';
 import {
     loadForm, openSession, getSession, setStep, closeSession,
-    renderStep, buildTextModal, finalAnswers, missingRequired, saveAnswer, sessionAnswers
+    renderStep, buildTextModal, finalAnswers, finalUploads, missingRequired, saveAnswer, sessionAnswers
 } from '../../core/form-flow.js';
-import { parseRecipients, buildResponseEmbed, deliverToRecipients } from '../../core/form-dm.js';
+import { linkUploads, postLimit, postUploads, takesFiles } from '../../core/form-files.js';
+import { parseOptions } from '../../core/form-questions.js';
+import { parseRecipients, buildResponseEmbeds, deliverToRecipients } from '../../core/form-dm.js';
+import { messagesOf } from '../../core/long-text.js';
 import {
     listTemplates, rankTemplates, buildReplyComponents, renderBody, buildReplyEmbed
 } from '../../core/form-reply.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { logFeatureEvent } from '../../core/feature-log.js';
+import { guildChannel } from '../../utils/guild-channel.js';
 import { createTicket, openTicketLimitMessage } from './ticket_create.js';
 import { twitchQuestion, checkTwitchAnswer } from '../../core/ticket-answers.js';
+import { onlyOnce } from '../../core/only-once.js';
 
 const EPHEMERAL = { ephemeral: true };
 
@@ -37,7 +43,7 @@ export async function handleFormOpen(interaction) {
         }
 
         const session = await openSession(interaction.guild.id, formId, interaction.user.id);
-        const view = renderStep({ ...loaded, session, guildId: interaction.guild.id });
+        const view = renderStep({ ...loaded, session, guild: interaction.guild });
         await interaction.reply({ ...view, ...EPHEMERAL });
     } catch (error) {
         logger.error('[Form Open Error]', error);
@@ -52,7 +58,7 @@ async function refresh(interaction, session) {
     if (!loaded) return interaction.update({ content: 'This form no longer exists.', embeds: [], components: [] });
     // A question deleted while somebody was answering would leave the step past the end.
     if (session.step > loaded.questions.length) await setStep(session, loaded.questions.length);
-    await interaction.update(renderStep({ ...loaded, session, guildId: interaction.guild.id }));
+    await interaction.update(renderStep({ ...loaded, session, guild: interaction.guild }));
 }
 
 /** Back / Next / Submit — `formq_back_<id>`, `formq_next_<id>`, `formq_submit_<id>`. */
@@ -76,14 +82,38 @@ export async function handleFormNav(interaction) {
             await setStep(session, Math.min(loaded.questions.length, session.step + 1));
             return refresh(interaction, session);
         }
-        return submitForm(interaction, session);
+        return onlyOnce(`form:${sessionId}`, () => submitForm(interaction, session), () => interaction.deferUpdate());
     } catch (error) {
         logger.error('[Form Nav Error]', error);
         await interaction.reply({ content: 'Something went wrong. Please try again.', ...EPHEMERAL }).catch(() => {});
     }
 }
 
-/** "Type your answer" — `formq_txt_<sessionId>_<questionId>`. */
+/** A choice of a "Pick One" question — `formq_pick_<sessionId>_<questionId>_<choice>`. */
+export async function handleFormPick(interaction) {
+    try {
+        const [, , sessionId, questionId, choice] = interaction.customId.split('_');
+        const session = await getSession(sessionId, interaction.user.id);
+        if (!session) {
+            return interaction.update({
+                content: 'That form session has expired — click the panel button to start again.',
+                embeds: [], components: []
+            });
+        }
+        const loaded = await loadForm(interaction.guild.id, session.form_id);
+        const question = loaded?.questions.find(q => String(q.question_id) === questionId);
+        const picked = question && parseOptions(question.question_options)[Number(choice)];
+        if (picked === undefined) return refresh(interaction, session);   // edited since: show what is asked now
+        await saveAnswer(session, question.question_id, picked);
+        await setStep(session, Math.min(loaded.questions.length, session.step + 1));
+        await interaction.update(renderStep({ ...loaded, session, guild: interaction.guild }));
+    } catch (error) {
+        logger.error('[Form Pick Error]', error);
+        await interaction.reply({ content: 'Could not save that answer.', ...EPHEMERAL }).catch(() => {});
+    }
+}
+
+/** "Type your answer" and "Add a picture or file" — `formq_txt_<sessionId>_<questionId>`. */
 export async function handleFormText(interaction) {
     try {
         const [, , sessionId, questionId] = interaction.customId.split('_');
@@ -96,11 +126,21 @@ export async function handleFormText(interaction) {
         if (!question) {
             return interaction.reply({ content: 'That question has been removed.', ...EPHEMERAL });
         }
-        await interaction.showModal(buildTextModal(session, question));
+        const [[form]] = question.question_type === 'file'
+            ? await pool.execute('SELECT * FROM ticket_forms WHERE form_id = ? AND guild_id = ?', [session.form_id, interaction.guild.id])
+            : [[null]];
+        await interaction.showModal(buildTextModal(session, question, { files: !!form && takesFiles(form, session.panel_id, interaction.guild) }));
     } catch (error) {
         logger.error('[Form Text Error]', error);
         await interaction.reply({ content: 'Could not open the answer box.', ...EPHEMERAL }).catch(() => {});
     }
+}
+
+/** Why a response is not in its channel, and what to do about it. */
+function whyNotPosted(channel, error) {
+    if (!channel?.send) return 'Their channel is not on this server, or the bot cannot see it. Choose another one on the dashboard, under Forms.';
+    if (error?.code === 50001 || error?.code === 50013) return 'The bot may not post in their channel. Allow it View Channel, Send Messages and Embed Links there, or choose another one on the dashboard, under Forms.';
+    return 'Discord did not accept the post. Read it on the dashboard, under Forms.';
 }
 
 /**
@@ -118,14 +158,15 @@ export async function submitForm(interaction, session) {
     if (missing.length > 0) {
         const first = questions.indexOf(missing[0]);
         await setStep(session, first);
-        const view = renderStep({ form, questions, session, guildId: interaction.guild.id });
+        const view = renderStep({ form, questions, session, guild: interaction.guild });
         view.embeds[0].setFooter({ text: `Required — ${missing.length} question(s) still need an answer` });
         return interaction.update(view);
     }
 
     if (session.panel_id) return submitTicketApplication(interaction, session, form, questions);
 
-    const answers = finalAnswers(questions, session);
+    let answers = finalAnswers(questions, session);
+    let uploads = finalUploads(questions, session);
 
     const member = interaction.member;
     const username = interaction.user.username || null;
@@ -206,6 +247,37 @@ export async function submitForm(interaction, session) {
         components: []
     });
 
+    // The channel first: files are posted under the response there, and the DM and the dashboard link to them.
+    const embedsNow = (note = null) => buildResponseEmbeds({
+        guild: interaction.guild, guildId: interaction.guild.id, formName: form.form_name, answers, submitter, note
+    });
+    let notPosted = null;   // why, in words staff can act on; the answers are saved whatever happens here
+    if (form.submit_channel_id) {
+        const channel = await guildChannel(interaction.guild, form.submit_channel_id);
+        let post = null, refused = null;
+        try {
+            for (const embeds of messagesOf(embedsNow())) { const sent = await channel?.send?.({ embeds }); post ??= sent; }
+        } catch (error) { refused = error; post = null; }
+        if (!post) {
+            notPosted = `${whyNotPosted(channel, refused)} Every response is saved there.`;
+            logger.warn('[Form Submit] Could not post to submit channel', { guildId: interaction.guild.id, formId: form.form_id, channelId: form.submit_channel_id, error: refused?.message ?? 'not on this server' });
+            void logFeatureEvent(() => interaction.guild, 'system.permissionProblem', () => ({
+                title: 'Form responses not posted',
+                description: `Responses to **${escapeMarkdown(form.form_name)}** are not posted. ${notPosted}`,
+                throttle: { key: `form-channel:${form.form_id}`, ms: 60 * 60 * 1000 },
+            }));
+        } else if (uploads.length) {
+            const { url, failed } = await postUploads(channel, uploads, { limit: postLimit(interaction.guild), reply: post });
+            if (failed.length) await channel.send({ content: `Could not be copied here: ${failed.join(', ')}`.slice(0, 2000), allowedMentions: { parse: [] } }).catch(() => {});
+            if (url) {
+                answers = linkUploads(answers, uploads, url);
+                uploads = [];
+                await pool.execute('UPDATE form_submissions SET submission_data = ? WHERE submission_id = ?', [JSON.stringify(answers), inserted.insertId])
+                    .catch((error) => logger.warn('[Form Submit] The link to the files was not saved', { formId: form.form_id, error: error.message }));
+            }
+        }
+    }
+
     // The per-submission notification is opt-outable on its own. The recipient list is NOT the
     // switch for it — that list is also where an applicant's own replies get forwarded, so
     // emptying it to stop the pings would quietly strand anyone who writes back.
@@ -218,32 +290,21 @@ export async function submitForm(interaction, session) {
 
         deliverToRecipients(interaction.client, {
             recipients,
-            embed: buildResponseEmbed({
-                guild: interaction.guild, guildId: interaction.guild.id,
-                formName: form.form_name, answers, submitter
-            }),
+            embeds: embedsNow(notPosted ? { name: 'Responses are not posted', value: notPosted } : null),
             components: inserted?.insertId
                 ? buildReplyComponents(inserted.insertId, ranked)
                 : [],
+            // Files that have no post in a channel go with the DM.
+            after: uploads.length ? (user) => postUploads(user, uploads) : null,
             formId: form.form_id,
             guildId: interaction.guild.id,
             submissionId: inserted?.insertId ?? null
         }).catch(e => logger.warn('[Form Submit] DM pass failed', { error: e.message }));
-    }
-
-    if (form.submit_channel_id) {
-        try {
-            const channel = await interaction.client.channels.fetch(form.submit_channel_id);
-            await channel?.send({
-                embeds: [buildResponseEmbed({
-                    guild: interaction.guild, guildId: interaction.guild.id,
-                    formName: form.form_name, answers, submitter
-                })]
-            });
-        } catch (error) {
-            logger.warn('[Form Submit] Could not post to submit channel', {
-                formId: form.form_id, channelId: form.submit_channel_id, error: error.message });
-        }
+    } else if (uploads.length) {
+        // The channel went away while they were writing, so nobody has these files. The answers are saved.
+        const names = uploads.flatMap(({ files }) => files.map((f) => escapeMarkdown(f.name))).join(', ');
+        await interaction.followUp({ ...EPHEMERAL, allowedMentions: { parse: [] },
+            content: `Your answers are saved, but nobody received your files: ${names}. Please send them to a server admin.`.slice(0, 2000) }).catch(() => {});
     }
 }
 
@@ -263,7 +324,7 @@ export async function submitTicketApplication(interaction, session, form, questi
     }
     const stay = async (step, footer) => {
         if (step >= 0) await setStep(session, step);
-        const view = renderStep({ form, questions, session, guildId });
+        const view = renderStep({ form, questions, session, guild: interaction.guild });
         view.embeds[0].setFooter({ text: footer });
         return interaction.editReply(view);
     };
@@ -277,9 +338,10 @@ export async function submitTicketApplication(interaction, session, form, questi
     if (blocked) return stay(-1, blocked.slice(0, 2048));
 
     const answers = finalAnswers(questions, session);
+    const uploads = finalUploads(questions, session);
     await interaction.editReply({ content: 'Opening your ticket…', embeds: [], components: [] });
     await closeSession(session.session_id);
-    await createTicket(interaction, JSON.stringify(answers), form.form_id, panel.panel_id);
+    await createTicket(interaction, JSON.stringify(answers), form.form_id, panel.panel_id, uploads);
 }
 
 export { sessionAnswers, saveAnswer };

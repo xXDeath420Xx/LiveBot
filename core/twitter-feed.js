@@ -1,9 +1,10 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { getUserTweets, getUserTweetsDetailed, getUserProfile } from '../utils/platforms/twitter-api.js';
+import { getUserTweets, getUserTweetsDetailed, getUserProfile, validateUser } from '../utils/platforms/twitter-api.js';
 import { claimPost, markSent, releaseClaim, knownIds, contentHash, twitterIdToMs } from './feeds/latency-ledger.js';
 import { reportOk, reportFail } from './feeds/feed-health.js';
+import { noteCheck, tellServers } from './feeds/x-gone.js';
 import { buildFeedContent } from './feed-message.js';
 import { resolveFeedTarget, pingProblem } from './feed-target.js';
 import { pollsGuild } from './guild-presence-logic.js';
@@ -53,19 +54,26 @@ export function feedClientFor(guildId, botManager = global.botManager) {
  * @param {object[]} feeds      twitter_feeds rows for this account
  * @param {{path?: string, maxAgeMs?: number}} [opts]
  */
-async function pollTwitterAccount(username, feeds, { path = 'poll', maxAgeMs } = {}) {
+async function pollTwitterAccount(username, feeds, { path = 'poll', maxAgeMs, read = getUserTweetsDetailed, clientFor = feedClientFor } = {}) {
     const user = String(username).replace(/^@/, '').toLowerCase();
     // Servers no bot of ours is in are not fetched for (H-315), same as the per-client check.
-    const served = feeds.map(f => [f, feedClientFor(f.guild_id)]).filter(([, c]) => c);
+    const served = feeds.map(f => [f, clientFor(f.guild_id)]).filter(([, c]) => c);
     if (!served.length) return { posted: 0, newestAt: null };
     const detectedAt = Date.now();
     // 20 posts, not 10: FxTwitter answers 404 in runs, and an account that posts a lot could roll more than 10 new
     // posts past last_tweet_id during one run (selectNewTweets would then fall back to the snowflake comparison).
-    const r = await getUserTweetsDetailed(user, 20, { maxAgeMs });
+    const r = await read(user, 20, { maxAgeMs });
     // servedBy: which source answered (fxtwitter / x-web / rss / none), shown on /super-admin/x-feeds; a cache hit keeps the last one
     const servedBy = r.source && r.source !== 'cache' ? r.source : undefined;
-    if (r.ok) reportOk(`twitter:${user}`, { platform: 'twitter', label: `X @${user}`, servedBy });
-    else reportFail(`twitter:${user}`, r.error || 'fetch failed', { platform: 'twitter', label: `X @${user}`, servedBy: servedBy || 'none' });
+    // The reader answers, but an account we have posted from shows nothing at all: private, suspended, renamed, or X
+    // hides it. For the people waiting for its posts that is a failure, so it counts as one.
+    const vanished = r.ok && !r.tweets.length && served.some(([f]) => f.last_tweet_id);
+    if (r.ok && !vanished) reportOk(`twitter:${user}`, { platform: 'twitter', label: `X @${user}`, servedBy });
+    else {
+        reportFail(`twitter:${user}`, vanished ? 'no posts visible' : r.error || 'fetch failed', { platform: 'twitter', label: `X @${user}`, servedBy: servedBy || 'none' });
+    }
+    await noteCheck(user, feeds, r.ok && !vanished);
+    if (!r.ok || vanished) await tellServers(user, served);
     if (!r.ok) {
         const err = new Error(r.error || 'fetch failed');
         if (r.soft) err.soft = true;    // FxTwitter's 404 runs: the poller backs off without an error log
@@ -207,7 +215,7 @@ async function processTwitterFeed(feed, client, opts = {}) {
 /**
  * Filter tweets based on feed settings
  */
-function filterTweets(tweets, feed) {
+export function filterTweets(tweets, feed) {
     return tweets.filter(tweet => {
         // Filter retweets (default: filter out)
         if (feed.filter_retweets && tweet.is_retweet) {
@@ -229,9 +237,10 @@ function filterTweets(tweets, feed) {
 }
 
 /**
- * Post a tweet embed to Discord
+ * The messages for one tweet: the post, and `more`, its other pictures, or null. Also what the feeds page shows
+ * (core/post-previews/feeds.js).
  */
-async function postTweetEmbed(channel, tweet, feed, avatar) {
+export function tweetPost(tweet, feed, avatar) {
     // Build the embed
     const embed = new EmbedBuilder()
         .setColor('#1DA1F2') // Twitter Blue
@@ -291,33 +300,27 @@ async function postTweetEmbed(channel, tweet, feed, avatar) {
         },
     });
 
-    // Send the message
-    const sent = await channel.send({
-        content: content ?? null,
-        allowedMentions,
-        embeds: [embed],
-        components: [row]
-    });
+    // The pictures after the first (2-4) follow in a message of their own. Link embeds share the same URL to group them.
+    const others = feed.include_images !== 0 && tweet.media && tweet.media.length > 1
+        ? tweet.media.filter(m => m.type === 'image' || m.type === 'photo').slice(1, 4) : [];
+    return {
+        tweetUrl,
+        post: { content: content ?? null, allowedMentions, embeds: [embed], components: [row] },
+        more: others.length ? { embeds: others.map(img => new EmbedBuilder().setURL(tweetUrl).setImage(img.url)) } : null,
+    };
+}
+
+/**
+ * Post a tweet embed to Discord
+ */
+async function postTweetEmbed(channel, tweet, feed, avatar) {
+    const { tweetUrl, post, more } = tweetPost(tweet, feed, avatar);
+    const sent = await channel.send(post);
     announceSocialPost({ kind: 'x', handle: feed.twitter_username, name: tweet.author?.name || feed.twitter_username, url: tweetUrl });
-
-    // If there are additional images (2-4), send them in a follow-up
-    if (feed.include_images !== 0 && tweet.media && tweet.media.length > 1) {
-        const additionalImages = tweet.media
-            .filter(m => m.type === 'image' || m.type === 'photo')
-            .slice(1, 4);
-
-        if (additionalImages.length > 0) {
-            const additionalEmbeds = additionalImages.map(img =>
-                new EmbedBuilder()
-                    .setURL(tweetUrl)
-                    .setImage(img.url)
-            );
-
-            // Link embeds share the same URL to group them. The main post is already out, so a failure
-            // here must not make the caller retry (and double) it.
-            await channel.send({ embeds: additionalEmbeds }).catch(err =>
-                logger.warn(`[TwitterFeed] Extra images for ${tweet.id} not sent: ${err.message}`));
-        }
+    // The main post is already out, so a failure here must not make the caller retry (and double) it.
+    if (more) {
+        await channel.send(more).catch(err =>
+            logger.warn(`[TwitterFeed] Extra images for ${tweet.id} not sent: ${err.message}`));
     }
     return sent;
 }
@@ -325,7 +328,7 @@ async function postTweetEmbed(channel, tweet, feed, avatar) {
 /**
  * Get cached avatar for a user
  */
-async function getCachedAvatar(username) {
+export async function getCachedAvatar(username) {
     const cached = avatarCache.get(username);
     if (cached && Date.now() - cached.timestamp < AVATAR_CACHE_DURATION) {
         return cached.avatar;
@@ -362,6 +365,33 @@ function formatNumber(num) {
     }
     return num.toString();
 }
+
+/**
+ * What somebody typed for an X account (a name, @name or a link to the profile) as the bare name, or null when it cannot
+ * be one. X allows 15 letters, digits and underscores; a few old accounts have a longer name.
+ */
+export function xNameFrom(input) {
+    const s = String(input ?? '').trim();
+    const link = s.match(/^(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com\/@?([^/?#]*)/i);
+    const name = link ? link[1] : s.replace(/^@/, '');
+    return /^\w{1,20}$/.test(name) ? name : null;
+}
+
+/**
+ * Ask X's free reader for an account before a feed is saved: { name, found }, with the name as X spells it. A miss is no
+ * proof: on a bad day the reader answers "not found" for most real accounts (7 of 8 tries on 2026-12-29). So nobody is
+ * refused for it; whoever adds the feed is told to check the spelling, and the feed list shows what comes of it.
+ */
+export async function lookUpXAccount(name, { check = validateUser, tries = 4, pauseMs = 400 } = {}) {
+    for (let i = 0; i < tries; i++) {
+        if (i) await new Promise(r => setTimeout(r, pauseMs));
+        const hit = await check(name).catch(() => null);
+        if (hit?.valid) return { name: xNameFrom(hit.username) || name, found: true };
+    }
+    return { name, found: false };
+}
+export const X_NAME_HELP = 'That is not an X username. Use the name after the @: up to 15 letters, numbers and underscores.';
+export const xNotFoundNote = (name) => `X did not confirm that @${name} exists, so check the spelling. The list shows when it posts.`;
 
 /**
  * Add a new Twitter feed

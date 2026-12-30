@@ -223,12 +223,12 @@ describe('cosmetics and text', () => {
 
 describe('starting names (phase 3 follow-up)', () => {
     test('a sign-in name that passes the rules is kept', () => {
-        assert.equal(startingName('Member72'), 'Member72');
+        assert.equal(startingName('Maple'), 'Maple');
         assert.equal(startingName('Lili Garden'), 'Lili Garden');
         assert.equal(startingName("O'Brien_99"), "O'Brien_99");
     });
     test('symbols and emoji are dropped first; too short or banned names become Grower', () => {
-        assert.equal(startingName('Member72 \u{1F35F}'), 'Member72');
+        assert.equal(startingName('Maple \u{1F35F}'), 'Maple');
         assert.equal(startingName('★★ Moss ★★'), 'Moss');
         assert.equal(startingName('\u{1F600}'), 'Grower');
         assert.equal(startingName('x'), 'Grower');

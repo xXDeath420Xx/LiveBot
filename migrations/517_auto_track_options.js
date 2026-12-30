@@ -1,5 +1,5 @@
 /**
- * Migration 517 — auto-track options (TMC takeover, Task 3). Rules: core/auto-track-rules.js.
+ * Migration 517 — auto-track options (a server's takeover, part 3). Rules: core/auto-track-rules.js.
  *
  * guild_streamer_auto_track gains three per-mapping switches:
  *   grant_streamer_role TINYINT(1) NOT NULL DEFAULT 1  the first auto-track gives the member the server's role whose

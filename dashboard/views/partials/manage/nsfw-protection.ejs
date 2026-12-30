@@ -4,7 +4,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-eye-slash"></i>
-                <span>NSFW protection</span>
+                <h1><%= locals.pageTitle || 'NSFW protection' %></h1>
             </div>
             <div class="page-section-subtitle">Two models that run on the bot's own server, so scans cost nothing.</div>
         </div>
@@ -162,6 +162,43 @@
             </div>
             <div class="cf-section-foot">
                 <button type="button" class="btn btn-primary" id="npImSave"><span>Save chat-image settings</span></button>
+            </div>
+        </div>
+    </section>
+
+    <!-- Pictures Discord marked -->
+    <section class="cf-section" aria-labelledby="np-mk-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="np-mk-title">Pictures Discord marks</h2>
+                <p class="cf-section-desc">Discord looks at pictures, videos and link previews itself and tells bots what it found. This works without the models above and has no daily limit. Staff alerts go to the same channel as for chat images, and the picture is never posted again.</p>
+            </div>
+            <div class="cf-section-actions"><span id="cfk-np-marks-on" class="cf-pill"></span></div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-np-explicit">Sexual content</label>
+                    <p class="cf-row-desc">Not in age-restricted channels.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-np-explicit" class="form-select"></select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-np-gore">Blood or violence</label>
+                    <p class="cf-row-desc">Not in age-restricted channels. Delete and timeout uses the timeout length above.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-np-gore" class="form-select"></select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-np-selfharm">Self-harm</label>
+                    <p class="cf-row-desc">In every channel. Nobody is ever punished for this; the alert asks your staff to talk to them.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-np-selfharm" class="form-select"></select></div>
+            </div>
+            <div class="cf-section-foot">
+                <button type="button" class="btn btn-primary" id="cfk-np-marks-save"><span>Save what happens to marked pictures</span></button>
             </div>
         </div>
     </section>
@@ -384,6 +421,8 @@
   const $ = (id) => document.getElementById(id);
   const AV_LABEL = { log: 'Log only and review', flag: 'Flag with role', kick: 'Kick', ban: 'Ban' };
   const IM_LABEL = { alert: 'Alert staff', delete: 'Delete', timeout: 'Delete and timeout' };
+  const MK_LABEL = { off: 'Do nothing', ...IM_LABEL };
+  const MARKS = [['explicit', 'cfk-np-explicit', 'sexual content'], ['gore', 'cfk-np-gore', 'blood or violence'], ['selfHarm', 'cfk-np-selfharm', 'self-harm']];
   const AV_PERM = { flag: 'flag', kick: 'kick', ban: 'ban' };
   const IM_PERM = { delete: 'delete', timeout: 'timeout' };
   const STATUS_WORD = { pending: 'Waiting', actioned: 'Acted on', failed: 'Could not act', safe: 'Not NSFW', overturned: 'Overturned',
@@ -407,7 +446,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const icon = (cls) => el('i', { class: cls, 'aria-hidden': 'true' });
@@ -473,6 +512,7 @@
     $('npStats').replaceChildren(
       stat('Avatars', state.avatar.enabled ? 'On' : 'Off', state.avatar.enabled ? 'np-ok' : ''),
       stat('Chat images', state.image.enabled ? 'On' : 'Off', state.image.enabled ? 'np-ok' : ''),
+      stat('Pictures Discord marks', marksOn() ? 'On' : 'Off', marksOn() ? 'np-ok' : ''),
       stat('Avatar scans today', `${cap.avatar.used} of ${cap.avatar.limit}`, cap.avatar.allowed ? '' : 'np-hit'),
       stat('Image scans today', `${cap.image.used} of ${cap.image.limit}`, cap.image.allowed ? '' : 'np-hit'),
       stat('NSFW found (since restart)', live.avatar.nsfw + live.image.nsfw),
@@ -494,8 +534,11 @@
     select.replaceChildren(...list.map(a => el('option', { value: a, text: labels[a] + (perms[a] && !state.botPerms[perms[a]] ? ' (bot lacks permission)' : '') })));
     select.value = value;
   }
+  const marksOn = () => MARKS.some(([k]) => state.marks[k] !== 'off');
   function renderSettings() {
     const a = state.avatar; const i = state.image;
+    $('cfk-np-marks-on').className = 'cf-pill ' + (marksOn() ? 'is-ok' : ''); $('cfk-np-marks-on').textContent = marksOn() ? 'On' : 'Off';
+    for (const [k, id] of MARKS) options($(id), state.actions.marks[k], MK_LABEL, IM_PERM, state.marks[k]);
     $('npAvOn').className = 'cf-pill ' + (a.enabled ? 'is-ok' : ''); $('npAvOn').textContent = a.enabled ? `On, ${AV_LABEL[a.action]}` : 'Off';
     $('npImOn').className = 'cf-pill ' + (i.enabled ? 'is-ok' : ''); $('npImOn').textContent = i.enabled ? `On, ${IM_LABEL[i.action]}` : 'Off';
     $('npAvEnabled').checked = a.enabled; $('npAvDm').checked = a.dm; $('npAvCap').value = a.dailyCap;
@@ -505,21 +548,28 @@
     $('npImAct').value = i.act; $('npImReview').value = i.review; syncIm();
     options($('npImAction'), state.actions.image, IM_LABEL, IM_PERM, i.action);
     for (const id of ['npAvEnabled', 'npAvDm', 'npAvCap', 'npAvAct', 'npAvReview', 'npAvAction', 'npAvSave', 'npImEnabled', 'npImAlerts', 'npImCap',
-      'npImTimeout', 'npImAct', 'npImReview', 'npImAction', 'npImSave', 'npScanBtn']) $(id).disabled = !can();
+      'npImTimeout', 'npImAct', 'npImReview', 'npImAction', 'npImSave', 'npScanBtn', 'cfk-np-marks-save', ...MARKS.map(m => m[1])]) $(id).disabled = !can();
   }
-  $('npAvSave').addEventListener('click', () => {
+  $('npAvSave').addEventListener('click', async () => {
     const action = $('npAvAction').value;
-    if ($('npAvEnabled').checked && !state.avatar.enabled && !confirm(`Switch NSFW avatar checks on? Every join and every avatar change is scanned. When both models agree: ${AV_LABEL[action]}.`)) return;
-    if (action !== 'log' && action !== state.avatar.action && !confirm(`${AV_LABEL[action]} members whose avatar both models score ${Number($('npAvAct').value).toFixed(2)} or more? Log only (review queue) is the safer start.`)) return;
+    if ($('npAvEnabled').checked && !state.avatar.enabled && !await CFDialog.ask('Switch NSFW avatar checks on?', 'Switch them on', `Every join and every avatar change is scanned. When both models agree: ${AV_LABEL[action]}.`)) return;
+    if (action !== 'log' && action !== state.avatar.action && !await CFDialog.ask(`${AV_LABEL[action]} members whose avatar both models score ${Number($('npAvAct').value).toFixed(2)} or more?`, 'Save it', { text: 'Log only (the review queue) is the safer start.', danger: true })) return;
     act(() => post('/settings', { surface: 'avatar', enabled: $('npAvEnabled').checked, dm: $('npAvDm').checked, action, act: Number($('npAvAct').value),
       review: Number($('npAvReview').value), dailyCap: Number($('npAvCap').value) }), 'Avatar settings saved.');
   });
-  $('npImSave').addEventListener('click', () => {
+  $('npImSave').addEventListener('click', async () => {
     const action = $('npImAction').value;
-    if ($('npImEnabled').checked && !state.image.enabled && !confirm(`Switch NSFW chat-image checks on? Images in every channel that is not age-restricted or ignored are scanned. When both models agree: ${IM_LABEL[action]}.`)) return;
-    if (action !== 'alert' && action !== state.image.action && !confirm(`${IM_LABEL[action]} when both models score an image ${Number($('npImAct').value).toFixed(2)} or more?`)) return;
+    if ($('npImEnabled').checked && !state.image.enabled && !await CFDialog.ask('Switch NSFW chat-image checks on?', 'Switch them on', `Images in every channel that is not age-restricted or ignored are scanned. When both models agree: ${IM_LABEL[action]}.`)) return;
+    if (action !== 'alert' && action !== state.image.action && !await CFDialog.ask(`${IM_LABEL[action]} when both models score an image ${Number($('npImAct').value).toFixed(2)} or more?`, 'Save it', { danger: true })) return;
     act(() => post('/settings', { surface: 'image', enabled: $('npImEnabled').checked, reviewAlerts: $('npImAlerts').checked, action, act: Number($('npImAct').value),
       review: Number($('npImReview').value), dailyCap: Number($('npImCap').value), timeoutMinutes: Number($('npImTimeout').value) }), 'Chat-image settings saved.');
+  });
+
+  $('cfk-np-marks-save').addEventListener('click', async () => {
+    const chosen = Object.fromEntries(MARKS.map(([k, id]) => [k, $(id).value]));
+    const harder = MARKS.filter(([k]) => ['delete', 'timeout'].includes(chosen[k]) && chosen[k] !== state.marks[k]).map(([k, , what]) => `${what}: ${MK_LABEL[chosen[k]].toLowerCase()}`);
+    if (harder.length && !await CFDialog.ask('Act on pictures that Discord marks?', 'Save it', { text: `From now on, for ${harder.join('; for ')}.`, danger: true })) return;
+    act(() => post('/settings', { surface: 'marks', ...chosen }), 'Saved.');
   });
 
   // ── test ─────────────────────────────────────────────────────────────────
@@ -534,7 +584,7 @@
           el('span', { class: cls, text: word }), x.line ? el('span', { class: 'np-sub', text: x.line }) : null, x.why ? el('span', { class: 'np-sub', text: x.why }) : null));
     });
     $('npTestResult').replaceChildren(el('div', { class: 'np-muted', text: `${title}: act at ${pct(r.thresholds.act)} on both models, review at ${pct(r.thresholds.review)}` }),
-      ...items, ...(r.notes || []).map(n => el('div', { class: 'np-muted', text: n })), r.results.length ? null : el('div', { class: 'np-muted', text: 'Nothing to test.' }));
+      ...items, ...(r.notes || []).map(n => el('div', { class: 'np-muted', text: n })), r.results.length ? '' : el('div', { class: 'np-muted', text: 'Nothing to test.' }));
   }
   $('npTestFindBtn').addEventListener('click', async () => {
     const q = $('npTestFind').value.trim(); const box = $('npTestFindResults');
@@ -581,8 +631,8 @@
       }, 3000);
     }
   }
-  $('npScanBtn').addEventListener('click', () => {
-    if (!confirm('Scan every member\'s avatar now? Nothing is acted on: finds go to the review queue. It counts against the avatar daily cap.')) return;
+  $('npScanBtn').addEventListener('click', async () => {
+    if (!await CFDialog.ask('Scan every member\'s avatar now?', 'Scan them', 'Nothing is acted on: finds go to the review queue. It counts against the avatar daily cap.')) return;
     act(() => post('/scan'), 'Scan started.').then(async () => renderScan(await req(api('/scan'))));
   });
 
@@ -598,8 +648,13 @@
   async function decide(list, decision) {
     const bySurface = { avatar: [], image: [] };
     for (const x of list) bySurface[x.surface].push(x.id);
-    const names = { ban: 'Ban', kick: 'Kick', safe: 'Mark not NSFW (and remember the picture as safe) for', skip: 'Skip', overturn: 'Overturn the action on (unban / lift timeout / remove flag, and remember the picture as safe)' };
-    if (!confirm(`${names[decision]} ${list.length} member(s)?`)) return;
+    const who = list.length === 1 ? 'this member' : `${list.length} members`;
+    const question = {
+      ban: [`Ban ${who}?`, 'Ban them'], kick: [`Kick ${who}?`, 'Kick them'], skip: [`Skip ${who}?`, 'Skip them'],
+      safe: [`Mark the picture of ${who} as not NSFW?`, 'Mark it safe', 'It is remembered as safe.'],
+      overturn: [`Overturn the action on ${who}?`, 'Overturn it', 'The ban, timeout or flag is lifted, and the picture is remembered as safe.'],
+    }[decision];
+    if (!await CFDialog.ask(...question)) return;
     showError('');
     const notes = [];
     let done = 0;
@@ -639,7 +694,8 @@
         : el('div', { class: 'np-noimg', title: r.surface === 'image' ? 'Chat image: not kept' : 'No avatar' }, icon(r.surface === 'image' ? 'fas fa-image' : 'fas fa-user'));
       const who = el('div', { class: 'np-grow' },
         el('div', {}, el('strong', { text: r.displayName || r.username || r.id }), ' ', el('span', { class: 'np-muted', text: `@${r.username || r.id}${r.inServer ? '' : ', not in the server'}` })),
-        el('div', { class: 'np-muted' }, `${r.surface === 'avatar' ? (r.scope === 'server' ? 'Server avatar' : 'Avatar') : 'Chat image'}. First model `, scoreSpan(r.screen), ', second model ', scoreSpan(r.judge)),
+        r.screen == null && r.judge == null ? el('div', { class: 'np-muted', text: 'Chat picture' })
+          : el('div', { class: 'np-muted' }, `${r.surface === 'avatar' ? (r.scope === 'server' ? 'Server avatar' : 'Avatar') : 'Chat image'}. First model `, scoreSpan(r.screen), ', second model ', scoreSpan(r.judge)),
         el('div', { class: 'np-muted', text: `${STATUS_WORD[r.status] || r.status}${r.actionTaken ? ` (${r.actionTaken})` : ''}, ${when(r.foundAt)}${r.decidedAt ? `, decided ${when(r.decidedAt)}` : ''}` }),
         r.detail ? el('div', { class: 'np-muted', text: r.detail }) : null,
         r.ai ? el('div', { class: 'np-muted', text: `AI third opinion (advice only): ${({ match: 'Same picture (impersonation)', no_match: 'Not the same picture', scam: 'Scam', not_scam: 'Not a scam', nsfw: 'Explicit', not_nsfw: 'Not explicit' })[r.ai.verdict] || r.ai.verdict}${r.ai.confidence != null ? `, ${Math.round(r.ai.confidence * 100)}%` : ''}${r.ai.reason ? `: ${r.ai.reason}` : ''}` }) : null,
@@ -699,8 +755,8 @@
       $('npSafeCount').textContent = String(safe.length);
       $('npSafe').replaceChildren(...(safe.length ? safe.map(s => el('div', { class: 'np-item' },
         el('span', { class: 'np-grow' }, el('span', { text: `#${s.id} ${s.label || ''}` }), el('span', { class: 'np-sub', text: when(s.created_at) })),
-        el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => {
-          if (!confirm('Forget this picture? It will be checked again the next time it appears.')) return;
+        el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: async () => {
+          if (!await CFDialog.ask('Forget this picture?', 'Forget it', { text: 'It is checked again the next time it appears.', keep: 'Remember it' })) return;
           act(() => req(api(`/safe/${s.id}`), { method: 'DELETE' }), 'Forgotten.').then(loadSafe);
         } }, 'Forget'))) : [stateBox('None yet', 'Pictures you mark Not NSFW are remembered here.')]));
     } catch (err) { $('npSafe').replaceChildren(stateBox('Could not load safe pictures', err.message, 'error')); }

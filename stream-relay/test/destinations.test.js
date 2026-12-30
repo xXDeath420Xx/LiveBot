@@ -23,10 +23,14 @@ test('returns base url unchanged when no key is provided', () => {
   );
 });
 
-test('builds passthrough ffmpeg args', () => {
-  assert.deepStrictEqual(
-    buildFfmpegArgs('rtmp://127.0.0.1:1936/live/K', 'rtmp://dest/app/key'),
-    ['-i', 'rtmp://127.0.0.1:1936/live/K', '-c', 'copy', '-f', 'flv',
-     '-flvflags', 'no_duration_filesize', 'rtmp://dest/app/key']
-  );
+test('ffmpeg passes the stream through unchanged, reports progress, and gives up on a destination that stops taking data', () => {
+  const args = buildFfmpegArgs('rtmp://127.0.0.1:1936/live/K', 'rtmp://t/app/k');
+  const after = (flag) => args[args.indexOf(flag) + 1];
+  assert.strictEqual(after('-i'), 'rtmp://127.0.0.1:1936/live/K');
+  assert.strictEqual(after('-c'), 'copy');
+  assert.strictEqual(after('-f'), 'flv');
+  assert.strictEqual(after('-progress'), 'pipe:1');
+  assert.strictEqual(after('-rw_timeout'), '20000000');
+  assert.ok(args.indexOf('-rw_timeout') > args.indexOf('-i'), 'an option of the output');
+  assert.strictEqual(args.at(-1), 'rtmp://t/app/k');
 });

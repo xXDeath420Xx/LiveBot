@@ -3,6 +3,8 @@
  * its last good set. fitCustomBotCommands keeps a custom bot's guild payload under the limit, and
  * fitSlashLimit does the same for the default bot's global payload (it reached exactly 100 on 2026-11-05).
  */
+import { isPersonalCommand } from './personal-install.js';
+
 export const MAX_SLASH_COMMANDS = 100;
 
 // Kept out of custom bots' slash payload; typed as messages they follow the Cannabis/Grow switch.
@@ -12,7 +14,7 @@ const CANNABIS_COMMANDS = new Set([
 
 // Left out first to last, only as far as needed. The first two are aliases: /watch and /user profile info
 // run the same code. Anything added here should be a command a server can lose without losing a feature.
-const OVERFLOW_ORDER = ['movie', 'lookup', 'owoify', 'windrose', 'sprites', 'channel-archive-default', 'luck'];
+const OVERFLOW_ORDER = ['movie', 'lookup', 'owoify', 'windrose', 'channel-archive-default', 'luck'];
 
 const isSlash = cmd => (cmd.type ?? 1) === 1;
 
@@ -36,7 +38,7 @@ export function fitSlashLimit(commands, reserve = 0) {
     };
 }
 
-/** The command JSON a custom bot deploys: no cannabis commands, then fitted to the limit. */
+/** The command JSON a custom bot deploys: no cannabis commands and none for people's own accounts, then fitted to the limit. */
 export function fitCustomBotCommands(commands, reserve = 0) {
-    return fitSlashLimit(commands.filter(cmd => !CANNABIS_COMMANDS.has(cmd.name)), reserve);
+    return fitSlashLimit(commands.filter(cmd => !CANNABIS_COMMANDS.has(cmd.name) && !isPersonalCommand(cmd)), reserve);
 }

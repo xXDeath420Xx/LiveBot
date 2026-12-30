@@ -99,6 +99,27 @@ export async function resolveYouTubeChannelId(input) {
   throw new Error("Couldn't read that channel's ID — make sure the URL/@handle is correct and the channel is public.");
 }
 
+/**
+ * The handles (without the @) of channels given by their UC… codes: the name people know them by.
+ * Data API channels.list, 1 quota unit per 50. A code it has no answer for is missing from the map.
+ * @returns {Promise<Map<string, string>>}
+ */
+export async function youtubeHandles(ids, { key = process.env.YOUTUBE_API_KEY, fetchImpl = globalThis.fetch } = {}) {
+  const out = new Map();
+  const codes = [...new Set((ids || []).filter((id) => UC_RE.test(String(id ?? ''))))];
+  if (!key) return out;
+  for (let i = 0; i < codes.length; i += 50) {
+    const url = `https://www.googleapis.com/youtube/v3/channels?part=snippet&maxResults=50&id=${codes.slice(i, i + 50).join(',')}&key=${encodeURIComponent(key)}`;
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if (!res?.ok) continue;
+    for (const ch of (await res.json().catch(() => null))?.items || []) {
+      const handle = String(ch?.snippet?.customUrl || '').replace(/^@/, '').trim();
+      if (handle) out.set(ch.id, handle);
+    }
+  }
+  return out;
+}
+
 /*
  * The channel that owns a video (auto-track: a Discord "Streaming" status carries the live video's watch URL, not
  * the channel). Only fields that describe the page's own video are read; the generic patterns above would also

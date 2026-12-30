@@ -6,13 +6,14 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Packs · Studio Web · CertiFried', description: 'Share a set of automations, overlays, timers and commands as one file.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Packs · Studio Web', description: 'Share a set of automations, overlays, timers and commands as one file.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
 </head>
 <%- include('partials/studio-web-page-open', { current: 'packs', swTitle: 'Packs',
     swSub: 'Put automations, overlays, timers, chat commands and reward settings in one file to keep, share or move to another channel. A pack you import arrives switched off, so nothing runs until you turn it on.' }) %>
 
+<%- include('partials/stream-ready-sets') %>
     <section class="cf-section" aria-labelledby="swp-ex-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swp-ex-title">Make a pack</h2>
             <p class="cf-section-desc">Pick what goes in. Passwords, tokens, webhook keys, Discord channels, devices and uploaded pictures and sounds are left out. An automation a timer runs comes along with it.</p></div></header>
@@ -47,7 +48,7 @@
             <button type="button" class="btn btn-secondary btn-sm" id="swp-preview">Preview</button>
         </div>
         <div id="swp-pv" hidden>
-            <div class="cf-rows">
+            <div class="cf-rows" id="swp-pv-head">
                 <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label" id="swp-pv-name"></p><p class="cf-row-desc" id="swp-pv-desc"></p></div></div>
                 <p class="cf-status-line" id="swp-pv-sig" role="status"></p>
             </div>
@@ -73,4 +74,4 @@
         </div>
     </section>
 
-<%- include('partials/studio-web-page-close', { swScript: 'packs.js' }) %>
+<%- include('partials/studio-web-page-close', { swScript: 'packs.js', swAlso: ['ready-sets.js'] }) %>

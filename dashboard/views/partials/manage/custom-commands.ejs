@@ -19,7 +19,7 @@ const ccRoleColor = (r) => (r.hexColor && r.hexColor !== '#000000') ? r.hexColor
         <div>
             <div class="page-section-title">
                 <i class="fas fa-code"></i>
-                <span>Custom commands</span>
+                <h1><%= locals.pageTitle || 'Custom commands' %></h1>
             </div>
             <div class="page-section-subtitle">Variables, arguments, API calls and role commands.</div>
         </div>
@@ -294,9 +294,9 @@ const ccRoleColor = (r) => (r.hexColor && r.hexColor !== '#000000') ? r.hexColor
                 <div class="cf-rows">
                     <div class="ccx-pad">
                         <ul class="ccx-examples">
-                            <li><button type="button" class="ccx-example" data-insert="{sender} has {db:incr:cookies} cookies"><code>{sender} has {db:incr:cookies} cookies</code><span>A !cookie command: each run gives that member one more cookie</span></button></li>
+                            <li><button type="button" class="ccx-example" data-insert="{sender} has {db:incr:cookies} {plural:{db:get:cookies}|cookie|cookies}"><code>{sender} has {db:incr:cookies} {plural:{db:get:cookies}|cookie|cookies}</code><span>A !cookie command: each run gives that member one more cookie</span></button></li>
                             <li><button type="button" class="ccx-example" data-insert="{db:set:quote:{args}}Saved, {sender}."><code>{db:set:quote:{args}}Saved, {sender}.</code><span>Remembers what they typed; another command shows it with {db:get:quote}</span></button></li>
-                            <li><button type="button" class="ccx-example" data-insert="{sdb:incr:deaths} deaths so far"><code>{sdb:incr:deaths} deaths so far</code><span>A counter shared by the whole server</span></button></li>
+                            <li><button type="button" class="ccx-example" data-insert="Deaths so far: {sdb:incr:deaths}"><code>Deaths so far: {sdb:incr:deaths}</code><span>A counter shared by the whole server</span></button></li>
                         </ul>
                     </div>
                     <div class="ccx-pad">
@@ -753,7 +753,7 @@ const ccRoleColor = (r) => (r.hexColor && r.hexColor !== '#000000') ? r.hexColor
         if (e.target.closest('[data-edit]')) { startEdit(tr); return; }
         if (!e.target.closest('[data-delete]')) return;
         if (!tr.dataset.id) { setStatus('Reload the page before deleting a command you just created.', 'bad'); return; }
-        if (!confirm(`Delete ${prefix}${tr.dataset.name}? This cannot be undone.`)) return;
+        if (!await CFDialog.ask(`Delete ${prefix}${tr.dataset.name}?`, 'Delete the command', 'It cannot be brought back.')) return;
         try {
             await req(api(`/${encodeURIComponent(tr.dataset.id)}`), { method: 'DELETE' });
             if (editing === tr) resetEditor();

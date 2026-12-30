@@ -1,9 +1,10 @@
-import { EmbedBuilder, ModalBuilder, ActionRowBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import { ticketLabel } from '../../core/ticket-number.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
+import { modalForm } from '../../core/modal-form.js';
 
 /**
  * Handle ticket feedback button clicks
@@ -18,19 +19,10 @@ export async function handleTicketFeedback(interaction) {
         const rating = parseInt(parts[3]);
 
         // Show modal for optional comment
-        const modal = new ModalBuilder()
-            .setCustomId(`ticket_feedback_comment_${ticketId}_${rating}`)
-            .setTitle(`Feedback (${rating}/5 Stars)`);
-
-        const commentInput = new TextInputBuilder()
-            .setCustomId('comment')
-            .setLabel('Additional Comments (Optional)')
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(false)
-            .setPlaceholder('Tell us more about your experience...');
-
-        const row = new ActionRowBuilder().addComponents(commentInput);
-        modal.addComponents(row);
+        const modal = modalForm(`ticket_feedback_comment_${ticketId}_${rating}`, `Feedback (${rating}/5 Stars)`, [
+            { id: 'comment', label: 'Additional Comments (Optional)', type: 'paragraph', required: false,
+                placeholder: 'Tell us more about your experience...' },
+        ]);
 
         await interaction.showModal(modal);
 

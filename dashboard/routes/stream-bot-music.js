@@ -42,7 +42,8 @@ import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { COMMANDS, DEFAULT_MESSAGES, MESSAGE_VARS, formatLength } from '../../core/stream-bot/music/text.js';
 import { APPROVAL_MODES, SOURCES, SOURCE_LABEL, OWNER_PRESET, LIMITS } from '../../core/stream-bot/music/settings.js';
-import { seedCommands, NAME_PREFIX } from '../../core/stream-bot/music/seed.js';
+import { seedCommands, commandDrafts } from '../../core/stream-bot/music/seed.js';
+import { madeList } from '../../core/stream-bot/ready-made.js';
 import { proxyAudio, isKeyShape } from '../../core/stream-bot/music/audio.js';
 import { openSse } from '../../core/stream-bot/overlays/http.js';
 import { redirectUri as spotifyRedirectUri } from '../../core/stream-bot/music/spotify-web.js';
@@ -148,7 +149,7 @@ router.get('/stream/bot/music', needPage, pageRoute(async (req, res) => {
         spotifyLinked(req.user.id), music.spotifyStatus(profile), music.spotifyWebStatus ? music.spotifyWebStatus(profile.id) : null,
         music.manualVodOf ? music.manualVodOf(profile.id) : null,
     ]);
-    const commandsMade = autos.filter((a) => a.name.startsWith(NAME_PREFIX)).length;
+    const commandsMade = madeList(commandDrafts(), autos).filter((c) => c.id).length;
     res.render('stream-bot/music', {
         user: req.user, ready: true, profile, state, settings, bans, playlists, history: history.map(requestView), plays, overlayUrl: `${DASHBOARD_URL}/stream/bot/overlay/music/${key}`,
         commands: COMMANDS, commandsMade, defaults: DEFAULT_MESSAGES, messageVars: MESSAGE_VARS, approvalModes: APPROVAL_MODES, sources: SOURCES, sourceLabels: SOURCE_LABEL,

@@ -6,7 +6,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createViewEngine, versionAssetRefs, fileHash } from '../dashboard/services/view-engine.js';
 import { makeRequest, parseRequest, watchReloadRequests, writeJsonAtomic } from '../dashboard/services/dashboard-reload.js';
-import { themeClassicCss } from '../dashboard/services/classic-style.js';
 
 /*
  * No-restart dashboard reloads (dashboard/services/view-engine.js + dashboard-reload.js,
@@ -66,30 +65,6 @@ test('cached until reload(): an edited template shows only after the reload', ()
     const uncached = createViewEngine({ viewsDir: views, cache: false });
     fs.writeFileSync(path.join(views, 'partials/manage/box.ejs'), '<b>NEWER</b>');
     assert.match(uncached.renderFile(file, { who: 'a' }), /NEWER/, 'DASHBOARD_VIEW_CACHE=0: every render reads the file');
-});
-
-test('the Classic CSS variant is cached separately from the cards/compact render', () => {
-    // A synthetic partial at a path the Classic map knows, holding one of that entry's rules as the
-    // redesign left it, so this does not depend on any real page staying un-rebuilt.
-    const map = JSON.parse(fs.readFileSync(path.join(root, 'dashboard/services/classic-style-map.json'), 'utf8')).files;
-    const [key, entry] = Object.entries(map).find(([, e]) => Object.keys(e.rules || {}).length);
-    const [today, [original]] = Object.entries(entry.rules)[0];
-    const viewsDir = path.join(fs.mkdtempSync(path.join(tmp, 'cv-')), 'views');
-    fs.mkdirSync(path.dirname(path.join(viewsDir, key)), { recursive: true });
-    fs.writeFileSync(path.join(viewsDir, key), `<style>.x {${today}}</style><b><%= guild.name %></b>`);
-    const engine = createViewEngine({ viewsDir, cache: true });
-    // A throwaway top-level page (outside views/) including the partial by absolute path;
-    // classicCss only ever changes includes.
-    const page = path.join(fs.mkdtempSync(path.join(tmp, 'c-')), 'p.ejs');
-    fs.writeFileSync(page, `<%- include(${JSON.stringify(path.join(viewsDir, key.replace(/\.ejs$/, '')))}) %>`);
-    const locals = (classicCss) => ({ classicCss, guild: { id: '1', name: 'G' } });
-    const classic = engine.renderFile(page, locals(true));
-    const modern = engine.renderFile(page, locals(false));
-    assert.notEqual(classic, modern, 'classic render differs');
-    // The original rule comes back themed for Light and Sand (classic-style.js themeClassicCss; Dark renders the literal).
-    assert.ok(classic.includes(`{${themeClassicCss(original, today)}}`) && modern.includes(`{${today}}`), "classic has the original rule, cards keep today's");
-    assert.equal(engine.renderFile(page, locals(false)), modern, 'cards render unaffected by the classic one before it');
-    assert.equal(engine.renderFile(page, locals(true)), classic);
 });
 
 test('local css/js links get ?v=<content hash>, which follows the file after a reload', () => {

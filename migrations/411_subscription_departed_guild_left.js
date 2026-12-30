@@ -3,7 +3,7 @@
  *
  * The departure sweeper only ever asked "is this member still in the server?", and skipped every
  * server no running bot could see. So a deleted server, or one whose bot was removed from our
- * system, kept its subscriptions active forever (found 2026-11-09: member22 Lounge, WildWolf's
+ * system, kept its subscriptions active forever (found 2026-11-09: two servers
  * deleted server, and others). Those are now paused with reason 'guild_left' and restored
  * automatically if a bot is back in the server.
  */

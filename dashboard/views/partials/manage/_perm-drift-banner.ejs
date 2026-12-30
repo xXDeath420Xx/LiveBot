@@ -26,17 +26,17 @@
 <div class="cf-notice is-warn cf-drift" role="status" aria-labelledby="cf-drift-title">
     <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
     <div class="cf-notice-body">
-        <% const onlySetup = pd.problems.every((p) => String(p.key || '').startsWith('setup:')); %>
-        <span class="cf-notice-title" id="cf-drift-title"><%= onlySetup ? 'Some features you turned on are not set up' : 'Some features need attention: missing permissions or setup' %> (<%= pd.total %>)</span>
+        <span class="cf-notice-title" id="cf-drift-title">Features toggled on that currently do not work as intended (<%= pd.total %>)</span>
         <ul class="cf-drift-list">
             <% shown.forEach((p) => { %>
-            <li><%= plain(p.text) %> <span class="cf-drift-fix"><%= p.fix %></span></li>
+            <li><%= plain(p.text) %> <span class="cf-drift-fix"><%= p.fix %></span><% if (p.page && /^[a-z0-9-]{1,64}$/.test(String(p.page))) { %> <a class="cf-drift-open" href="/manage/<%= guild.id %>?page=<%= p.page %>">Open the page</a><% } %></li>
             <% }); %>
         </ul>
         <% if (pd.total > shown.length) { %><p><%= pd.total - shown.length %> more not shown.</p><% } %>
-        <p class="cf-drift-meta">Checked <% if (when && !isNaN(when)) { %><time class="cf-drift-when" datetime="<%= when.toISOString() %>" title="<%= when.toISOString().slice(0, 16).replace('T', ' ') %> UTC"><%= ago(when) %></time><% } else { %>recently<% } %>; checked again after you save a setting, and every day. Settings: <a href="/manage/<%= guild.id %>?page=security">Join gate and anti-nuke</a>.</p>
+        <p class="cf-drift-meta">Checked <% if (when && !isNaN(when)) { %><time class="cf-drift-when" datetime="<%= when.toISOString() %>" title="<%= cfTime.text(when) %>"><%= ago(when) %></time><% } else { %>recently<% } %>; checked again after you save a setting, and every day. Settings: <a href="/manage/<%= guild.id %>?page=security">Join gate and anti-nuke</a>.</p>
         <p class="cf-drift-actions">
             <button type="button" class="btn btn-sm btn-secondary cf-drift-recheck" data-url="/manage/<%= guild.id %>/perm-drift/recheck">Re-check now</button>
+            <% if (locals.phoneOffer) { %><a class="btn btn-sm btn-secondary" href="/settings/notifications">Tell me on my phone</a><% } %>
             <span class="cf-drift-status" role="status" aria-live="polite"></span>
         </p>
     </div>
@@ -86,6 +86,7 @@
     .cf-drift-list li + li { margin-top: 3px; }
     .cf-drift-fix { display: block; color: var(--cf-text-3, var(--cf-text-2)); }
     .cf-drift-meta { color: var(--cf-text-3, var(--cf-text-2)); }
+    .cf-drift-actions .btn { margin-left: 0; text-decoration: none; }
     .cf-drift-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
     .cf-drift-status { color: var(--cf-text-3, var(--cf-text-2)); }
 </style>

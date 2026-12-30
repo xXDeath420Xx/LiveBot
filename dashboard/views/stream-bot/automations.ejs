@@ -1,24 +1,28 @@
 <%#
-  GET /stream/bot/automations. Locals: automations [{ id, name, enabled, trigger, triggerLabel, platforms[], match,
+  GET /stream/bot/automations. Locals: automations [automationSummary: { id, name, enabled, trigger, triggerLabel, platforms[], word, group,
   actionsCount, conditionsCount, lastRunAt, needs[] }], max, hasVoice (a Voice command automation exists: the voice log shows,
-  filled by /js/stream-bot.js from GET /stream/bot/api/voice/log). The switches post to /stream/bot/api/automations/:id/toggle
-  (/js/stream-bot.js).
+  filled by /js/stream-bot.js from GET /stream/bot/api/voice/log). /js/stream-bot.js does the rest: the switches (.../:id/toggle), Copy,
+  Run now, and the search and filters, which work on the rows' data attributes and are kept in the address.
 %>
 <%- include('_head', { pageTitle: 'Automations', active: 'automations' }) %>
-<% const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''; %>
+<%
+  const _triggers = [...new Map(automations.map((a) => [a.trigger, a.triggerLabel]))].sort((x, y) => x[1].localeCompare(y[1]));
+  const _groups = [...new Set(automations.map((a) => a.group).filter(Boolean))].sort((x, y) => x.localeCompare(y));
+%>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Automations</h1>
         <p class="cf-page-sub">When an event comes in, every automation that is on and matches it runs: its conditions are checked, then its actions run in order.</p>
     </div>
     <div class="cf-page-actions">
+        <% if (automations.length && !locals.cfEditing) { %><a class="btn btn-secondary btn-sm" href="/studio/web/packs">Ready-made sets</a><% } %>
         <% if (automations.length < max) { %><a class="btn btn-primary btn-sm" href="/stream/bot/automations/new">New automation</a><% } %>
     </div>
 </div>
 <%- include('_tabs', { active: 'automations' }) %>
 
 <section class="cf-section" aria-labelledby="sb-auto-title">
-    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-auto-title">Your automations <span class="cf-count"><%= automations.length %> of <%= max %></span></h2></div>
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-auto-title">Your automations <span class="cf-count" id="sb-auto-count" aria-live="polite"><%= automations.length %></span></h2></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sb-auto-status" role="status" aria-live="polite"></span></div></header>
     <div class="cf-rows">
         <% if (!automations.length) { %>
@@ -28,19 +32,36 @@
             <a class="btn btn-primary btn-sm" href="/stream/bot/automations/new">New automation</a>
         </div>
         <% } else { %>
-        <div class="cf-list">
+        <% if (automations.length > 5) { %>
+        <form class="sb-filters sb-filters--pairs" id="sb-auto-filters" role="search" aria-label="Find an automation">
+            <div class="sb-filter"><label for="sb-auto-q">Search</label><input type="search" id="sb-auto-q" maxlength="100" placeholder="Name or command" autocomplete="off"></div>
+            <div class="sb-filter"><label for="sb-auto-when">When</label>
+                <select id="sb-auto-when"><option value="">Any trigger</option><% _triggers.forEach(([type, label]) => { %><option value="<%= type %>"><%= label %></option><% }) %></select></div>
+            <% if (_groups.length > 1) { %><div class="sb-filter"><label for="sb-auto-group">Group</label>
+                <select id="sb-auto-group" title="The part of the name before the colon"><option value="">All groups</option><% _groups.forEach((g) => { %><option value="<%= g %>"><%= g %></option><% }) %></select></div><% } %>
+            <div class="sb-filter"><label for="sb-auto-on">State</label>
+                <select id="sb-auto-on"><option value="">On or off</option><option value="1">On</option><option value="0">Off</option></select></div>
+            <div class="sb-filter"><label for="sb-auto-sort">Order</label>
+                <select id="sb-auto-sort"><option value="">By name</option><option value="run">Last run first</option></select></div>
+        </form>
+        <div class="cf-state cf-state--compact" id="sb-auto-none" hidden><p class="cf-state-title">No automation matches.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="sb-auto-clear">Show all</button></div>
+        <% } %>
+        <div class="cf-list sb-auto-list" id="sb-auto-list">
             <% automations.forEach((a) => { %>
-            <div class="cf-list-item cf-list-item--multi">
+            <div class="cf-list-item cf-list-item--multi" data-auto="<%= a.id %>" data-trigger="<%= a.trigger %>" data-group="<%= a.group %>" data-on="<%= a.enabled ? 1 : 0 %>" data-run="<%= a.lastRunAt || '' %>" data-text="<%= [a.name, a.triggerLabel, a.word, a.platforms.join(' ')].join(' ').toLowerCase() %>">
                 <div class="cf-list-main">
                     <p class="cf-list-title"><a class="sb-name-link" href="/stream/bot/automations/<%= a.id %>"><%= a.name %></a>
                         <% a.needs.forEach((n) => { %><span class="cf-pill is-warn"><%= n %></span><% }) %></p>
                     <p class="cf-list-meta">
-                        <span>When: <%= a.triggerLabel %><% if (a.match) { %> “<%= a.match.text %>”<% } %><% if (a.platforms.length) { %> on <%= a.platforms.join(', ') %><% } %></span>
+                        <span>When: <%= a.triggerLabel %><% if (a.word) { %> “<%= a.word %>”<% } %><% if (a.platforms.length) { %> on <%= a.platforms.join(', ') %><% } %></span>
                         <span><%= a.conditionsCount %> condition<%= a.conditionsCount === 1 ? '' : 's' %>, <%= a.actionsCount %> action<%= a.actionsCount === 1 ? '' : 's' %></span>
-                        <span><% if (a.lastRunAt) { %>Last run <time datetime="<%= a.lastRunAt %>"><%= _when(a.lastRunAt) %></time><% } else { %>Not run yet<% } %></span>
+                        <span><% if (a.lastRunAt) { %>Last run <%- cfTime(a.lastRunAt) %><% } else { %>Not run yet<% } %></span>
                     </p>
                 </div>
                 <div class="cf-list-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" data-run-automation="<%= a.id %>" aria-label="Run now: <%= a.name %>">Run now</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-copy-automation="<%= a.id %>" aria-label="Copy: <%= a.name %>">Copy</button>
                     <a class="btn btn-secondary btn-sm" href="/stream/bot/runs?automation=<%= a.id %>">Runs</a>
                     <label class="sr-only" for="sb-auto-on-<%= a.id %>">On: <%= a.name %></label>
                     <input type="checkbox" class="cf-switch" role="switch" id="sb-auto-on-<%= a.id %>" data-toggle-automation="<%= a.id %>"<% if (a.enabled) { %> checked<% } %>>
@@ -51,6 +72,12 @@
         <% } %>
     </div>
 </section>
+
+<% if (!automations.length && !locals.cfEditing) { %>
+<%- include('../partials/stream-ready-sets') %>
+<script src="/js/studio-web/common.js" defer></script>
+<script src="/js/studio-web/ready-sets.js" defer></script>
+<% } %>
 
 <% if (locals.hasVoice) { %>
 <section class="cf-section" id="sb-voice-log" aria-labelledby="sb-voice-log-title">

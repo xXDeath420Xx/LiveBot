@@ -1,200 +1,102 @@
+/**
+ * /manage commands: create, edit, delete and list custom commands. The checks and the writes are
+ * core/custom-commands.js, which the dashboard's Custom Commands page and /cc use too.
+ */
 import { EmbedBuilder } from 'discord.js';
-import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import { invalidateCommandCache } from '../../core/custom-command-handler.js';
+import * as cc from '../../core/custom-commands.js';
 import { themeColor } from '../../core/guild-theme.js';
 
-export async function handleCreate(interaction) {
-    await interaction.deferReply({ ephemeral: true });
+/** The ids typed in an option ("id, id" or mentions); undefined when the option was left out. */
+function idsIn(text) {
+    return text == null ? undefined : [...new Set(String(text).match(/\d{17,20}/g) ?? [])];
+}
 
-    const name = interaction.options.getString('name').toLowerCase();
-    const actionType = interaction.options.getString('action-type');
-    const actionContent = interaction.options.getString('response-or-role-id');
-    const requiredRoles = interaction.options.getString('required-roles')?.split(',').map(id => id.trim());
-    const allowedChannels = interaction.options.getString('allowed-channels')?.split(',').map(id => id.trim());
-    const guildId = interaction.guild.id;
-
-    try {
-        const [existing] = await pool.execute(
-            'SELECT command_name FROM custom_commands WHERE guild_id = ? AND command_name = ?',
-            [guildId, name]
-        );
-
-        if (existing.length > 0) {
-            return await interaction.editReply('❌ A custom command with this name already exists. Use `/manage commands edit` to modify it.');
-        }
-
-        if (actionType === 'add_role' || actionType === 'remove_role') {
-            const role = await interaction.guild.roles.fetch(actionContent).catch(() => null);
-            if (!role) {
-                return await interaction.editReply('❌ Invalid role ID provided. Please provide a valid role ID for role actions.');
-            }
-        }
-
-        await pool.execute(
-            `INSERT INTO custom_commands (guild_id, command_name, action_type, action_content, required_roles, allowed_channels)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            [
-                guildId,
-                name,
-                actionType,
-                actionContent,
-                JSON.stringify(requiredRoles || []),
-                JSON.stringify(allowedChannels || [])
-            ]
-        );
-
-        invalidateCommandCache(guildId, name);
-        await interaction.editReply(`✅ Custom command \`${name}\` has been created successfully!\n\n**Note:** You need to restart the bot or re-register slash commands for this custom command to appear.`);
-
-        logger.info(`[CustomCommands] Created custom command "${name}"`, {
-            guildId,
-            commandName: name,
-            actionType,
-            userId: interaction.user.id
-        });
-
-    } catch (error) {
-        logger.error('[CustomCommands] Error creating custom command', {
-            error: error.message,
-            stack: error.stack,
-            guildId,
-            commandName: name
-        });
-        await interaction.editReply('❌ An error occurred while creating the custom command. Please try again.');
+/** What the options say, or { error } when a role or channel in them is not in this server. */
+function readOptions({ guild, options }) {
+    const action_type = options.getString('action-type');
+    const content = options.getString('response-or-role-id');
+    const required_roles = idsIn(options.getString('required-roles'));
+    const allowed_channels = idsIn(options.getString('allowed-channels'));
+    // Dropping an id we do not know would leave the command open to more people than asked for.
+    if (required_roles && (!required_roles.length || required_roles.some(id => !guild.roles.cache.has(id)))) {
+        return { error: 'Nothing was saved: `required-roles` needs the IDs of roles in this server, separated by commas.' };
     }
+    if (allowed_channels && (!allowed_channels.length || allowed_channels.some(id => !guild.channels.cache.has(id)))) {
+        return { error: 'Nothing was saved: `allowed-channels` needs the IDs of channels in this server, separated by commas.' };
+    }
+    return {
+        action_type, required_roles, allowed_channels,
+        ...(action_type === 'reply' ? { response: content } : { action_content: idsIn(content)?.[0] }),
+    };
+}
+
+async function saveFrom(interaction, name, current) {
+    const input = readOptions(interaction);
+    const result = input.error ? input
+        : await cc.save(interaction.guild.id, { ...input, command_name: name }, { guild: interaction.guild, current, by: interaction.user.id });
+    if (result.error) return interaction.editReply({ content: result.error, allowedMentions: { parse: [] } });
+
+    logger.info(`[CustomCommands] ${result.created ? 'Created' : 'Edited'} custom command "${result.name}"`, {
+        guildId: interaction.guild.id, commandName: result.name, actionType: input.action_type, userId: interaction.user.id,
+    });
+    const lines = [result.created
+        ? `Created \`${result.name}\`. Members run it by typing it after the server prefix, or with \`/cc run name:${result.name}\`.`
+        : `Updated \`${result.name}\`. The change applies at once.`];
+    if (result.warnings.length) lines.push('', 'Saved, but check these:', ...result.warnings.slice(0, 5).map(w => `• ${w}`));
+    return interaction.editReply({ content: lines.join('\n').slice(0, 2000), allowedMentions: { parse: [] } });
+}
+
+/** Run one subcommand with the shared logging and answer for an error. */
+async function guarded(interaction, doing, run) {
+    await interaction.deferReply({ ephemeral: true });
+    try {
+        return await run();
+    } catch (error) {
+        logger.error(`[CustomCommands] Error ${doing}`, { error: error.message, stack: error.stack, guildId: interaction.guild.id });
+        return interaction.editReply(`Something went wrong while ${doing}. Please try again in a moment.`);
+    }
+}
+
+export async function handleCreate(interaction) {
+    return guarded(interaction, 'creating the custom command', async () => {
+        const name = cc.normaliseName(interaction.options.getString('name'));
+        if (await cc.get(interaction.guild.id, name)) {
+            return interaction.editReply(`\`${name}\` already exists. Use \`/manage commands edit\` to change it.`);
+        }
+        return saveFrom(interaction, name, null);
+    });
 }
 
 export async function handleEdit(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-
-    const name = interaction.options.getString('name').toLowerCase();
-    const actionType = interaction.options.getString('action-type');
-    const actionContent = interaction.options.getString('response-or-role-id');
-    const requiredRoles = interaction.options.getString('required-roles')?.split(',').map(id => id.trim());
-    const allowedChannels = interaction.options.getString('allowed-channels')?.split(',').map(id => id.trim());
-    const guildId = interaction.guild.id;
-
-    try {
-        const [existing] = await pool.execute(
-            'SELECT command_name FROM custom_commands WHERE guild_id = ? AND command_name = ?',
-            [guildId, name]
-        );
-
-        if (existing.length === 0) {
-            return await interaction.editReply('❌ No custom command found with this name. Use `/manage commands create` to create it.');
-        }
-
-        if (actionType === 'add_role' || actionType === 'remove_role') {
-            const role = await interaction.guild.roles.fetch(actionContent).catch(() => null);
-            if (!role) {
-                return await interaction.editReply('❌ Invalid role ID provided. Please provide a valid role ID for role actions.');
-            }
-        }
-
-        await pool.execute(
-            `UPDATE custom_commands
-             SET action_type = ?, action_content = ?, required_roles = ?, allowed_channels = ?
-             WHERE guild_id = ? AND command_name = ?`,
-            [
-                actionType,
-                actionContent,
-                JSON.stringify(requiredRoles || []),
-                JSON.stringify(allowedChannels || []),
-                guildId,
-                name
-            ]
-        );
-
-        invalidateCommandCache(guildId, name);
-        await interaction.editReply(`✅ Custom command \`${name}\` has been updated successfully!`);
-
-        logger.info(`[CustomCommands] Edited custom command "${name}"`, {
-            guildId,
-            commandName: name,
-            actionType,
-            userId: interaction.user.id
-        });
-
-    } catch (error) {
-        logger.error('[CustomCommands] Error editing custom command', {
-            error: error.message,
-            stack: error.stack,
-            guildId,
-            commandName: name
-        });
-        await interaction.editReply('❌ An error occurred while editing the custom command. Please try again.');
-    }
+    return guarded(interaction, 'editing the custom command', async () => {
+        const name = cc.normaliseName(interaction.options.getString('name'));
+        const current = await cc.get(interaction.guild.id, name);
+        if (!current) return interaction.editReply(`There is no custom command named \`${name}\`. Use \`/manage commands create\` to make it.`);
+        return saveFrom(interaction, name, current);
+    });
 }
 
 export async function handleDelete(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-
-    const name = interaction.options.getString('name').toLowerCase();
-    const guildId = interaction.guild.id;
-
-    try {
-        const [result] = await pool.execute(
-            'DELETE FROM custom_commands WHERE guild_id = ? AND command_name = ?',
-            [guildId, name]
-        );
-
-        if (result.affectedRows > 0) {
-            invalidateCommandCache(guildId, name);
-            await interaction.editReply(`🗑️ Custom command \`${name}\` has been deleted.\n\n**Note:** You need to restart the bot or re-register slash commands to remove it from the command list.`);
-
-            logger.info(`[CustomCommands] Deleted custom command "${name}"`, {
-                guildId,
-                commandName: name,
-                userId: interaction.user.id
-            });
-        } else {
-            await interaction.editReply(`❌ No custom command found with the name \`${name}\`.`);
-        }
-
-    } catch (error) {
-        logger.error('[CustomCommands] Error deleting custom command', {
-            error: error.message,
-            stack: error.stack,
-            guildId,
-            commandName: name
-        });
-        await interaction.editReply('❌ An error occurred while deleting the custom command. Please try again.');
-    }
+    return guarded(interaction, 'deleting the custom command', async () => {
+        const name = cc.normaliseName(interaction.options.getString('name'));
+        const removed = await cc.remove(interaction.guild.id, name);
+        if (removed) logger.info(`[CustomCommands] Deleted custom command "${name}"`, { guildId: interaction.guild.id, commandName: name, userId: interaction.user.id });
+        return interaction.editReply(removed ? `Deleted \`${name}\`.` : `There is no custom command named \`${name}\`.`);
+    });
 }
 
 export async function handleListCommands(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-
-    const guildId = interaction.guild.id;
-
-    try {
-        const [commands] = await pool.execute(
-            'SELECT command_name, action_type FROM custom_commands WHERE guild_id = ? ORDER BY command_name',
-            [guildId]
-        );
-
+    return guarded(interaction, 'listing the custom commands', async () => {
+        const commands = await cc.list(interaction.guild.id);
         if (commands.length === 0) {
-            return await interaction.editReply('There are no custom commands configured for this server.');
+            return interaction.editReply('This server has no custom commands yet. `/manage commands create` or the dashboard\'s Custom commands page makes one.');
         }
-
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(`Custom Commands for ${interaction.guild.name}`)
-            .setDescription(
-                commands.map(cmd => `\`${cmd.command_name}\` - *${cmd.action_type}*`).join('\n')
-            )
-            .setFooter({ text: `Total: ${commands.length} custom command(s)` })
+            .setTitle(`Custom commands (${commands.length})`)
+            .setDescription(commands.map(cmd => `\`${cmd.command_name}\` - *${cmd.action_type}*`).join('\n').slice(0, 4096))
             .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-
-    } catch (error) {
-        logger.error('[CustomCommands] Error listing custom commands', {
-            error: error.message,
-            stack: error.stack,
-            guildId
-        });
-        await interaction.editReply('❌ An error occurred while listing custom commands. Please try again.');
-    }
+        return interaction.editReply({ embeds: [embed] });
+    });
 }

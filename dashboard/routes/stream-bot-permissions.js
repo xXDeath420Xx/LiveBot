@@ -9,7 +9,9 @@
  * existing sign-ins: /auth/twitch/streambot and the Kick channel bot sign-in). It names what reconnecting turns on, never a token.
  * Nothing is sent to Discord or Twitch chat: the banner is the only notice. Features that need a missing scope keep saying so on
  * their own (channel-grant.js grantFor, kick-scopes.js kickBotProblem) and do not run until the user reconnects.
- * Tested in tests/scope-plan.test.js (bannerFor with a fake store and db).
+ * The server pages read it too, so a stream bot profile is only looked up here, never made (SBOT-16: opening the server list gave 36
+ * people one they never used). It is made when somebody opens a stream bot page.
+ * Tested in tests/scope-plan.test.js (bannerFor with a fake store and db) and tests/stream-bot-start-page.test.js.
  */
 import express from 'express';
 import logger from '../../utils/logger.js';
@@ -20,12 +22,12 @@ import { managedGuilds } from '../services/stream-bot-view.js';
 
 const LOG = '[StreamBotPermissions]';
 
-/** The banner for one profile. Never throws: a part it cannot check is left out. */
+/** The banner for one profile (null: this person has none, so only the server is checked). Never throws: a part it cannot check is left out. */
 export async function bannerFor({ store, db, profileId, guildId = null, twitchWanted = STREAM_BOT_SCOPES, kickWanted = KICK_CHANNEL_BOT_SCOPES }) {
     let twitch = null;
     let kick = null;
     let server = [];
-    try {
+    if (profileId) try {
         const g = await store.getTwitchGrant(profileId);
         // Only an active grant: a dead one already shows "Reconnect" on Connections; none means the user never connected.
         if (g && g.status === 'active' && g.scopes?.length) {
@@ -33,7 +35,7 @@ export async function bannerFor({ store, db, profileId, guildId = null, twitchWa
             twitch = { scopes: g.scopes, wanted: twitchWanted, extraLabels: reapproveNeeded(g.scopes) };
         }
     } catch { /* table missing or DB down: leave Twitch out */ }
-    try {
+    if (profileId) try {
         const kickChannels = (await store.listChannels(profileId)).filter((c) => c.platform === 'kick');
         const scopes = new Set();
         for (const c of kickChannels.slice(0, 5)) {
@@ -54,25 +56,33 @@ export async function bannerFor({ store, db, profileId, guildId = null, twitchWa
     return permissionsBanner({ twitch, kick, server });
 }
 
-const router = express.Router();
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
 
-router.get('/stream/bot/api/permissions', async (req, res) => {
-    if (!signedIn(req)) return res.status(401).json({ ok: false, error: 'You are signed out.' });
-    try {
-        const [{ getStreamBot }, { default: pool }] = await Promise.all([import('../../core/stream-bot/index.js'), import('../../utils/db.js')]);
-        const sb = await getStreamBot();
-        const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
-        // Only a server the user manages (the same check as the Discord post picker); anything else is ignored, not an error.
-        const g = String(req.query.guild || '');
-        const guildId = /^\d{17,20}$/.test(g) && managedGuilds(req.user).some((m) => m.id === g) ? g : null;
-        const banner = await bannerFor({ store: sb.store, db: pool, profileId: profile.id, guildId });
-        res.set('Cache-Control', 'private, no-store');
-        res.json({ ok: true, banner });
-    } catch (err) {
-        logger.warn(`${LOG} could not build the banner`, { error: err?.message });
-        res.json({ ok: true, banner: { show: false, title: '', text: '', items: [] } });
-    }
-});
+/** The stream bot's store and the database, loaded with the first request. */
+async function real() {
+    const [{ getStreamBot }, { default: db }] = await Promise.all([import('../../core/stream-bot/index.js'), import('../../utils/db.js')]);
+    return { store: (await getStreamBot()).store, db };
+}
 
-export default router;
+export function createPermissionsRouter({ deps = real } = {}) {
+    const router = express.Router();
+    router.get('/stream/bot/api/permissions', async (req, res) => {
+        if (!signedIn(req)) return res.status(401).json({ ok: false, error: 'You are signed out.' });
+        try {
+            const { store, db } = await deps();
+            const profile = await store.getProfileByOwner(req.user.id);
+            // Only a server the user manages (the same check as the Discord post picker); anything else is ignored, not an error.
+            const g = String(req.query.guild || '');
+            const guildId = /^\d{17,20}$/.test(g) && managedGuilds(req.user).some((m) => m.id === g) ? g : null;
+            const banner = await bannerFor({ store, db, profileId: profile?.id ?? null, guildId });
+            res.set('Cache-Control', 'private, no-store');
+            return res.json({ ok: true, banner });
+        } catch (err) {
+            logger.warn(`${LOG} could not build the banner`, { error: err?.message });
+            return res.json({ ok: true, banner: { show: false, title: '', text: '', items: [] } });
+        }
+    });
+    return router;
+}
+
+export default createPermissionsRouter();

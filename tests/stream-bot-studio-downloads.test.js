@@ -6,8 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { cfTime } from '../dashboard/services/time-tag.js';
 
 /*
  * /downloads/studio (dashboard/routes/downloads.js): the CertiFried Studio download page and the files behind it,
@@ -46,6 +48,7 @@ test.before(async () => {
     const app = express();
     app.set('views', path.join(root, 'dashboard/views'));
     app.set('view engine', 'ejs');
+    app.locals.cfTime = cfTime;
     app.use((req, res, next) => { res.locals.uiTheme = String(req.query.theme || 'dark'); next(); });
     // Stands in for express-session: sets a cookie at header time unless the route dropped req.session.
     app.use((req, res, next) => {
@@ -109,13 +112,26 @@ test('Studio 0.2.23: the Loupedeck plugin is served by its exact name and listed
     fs.rmSync(d, { recursive: true, force: true });
 });
 
+test('the page tells Loupedeck owners about hotkeys, and what it says is so', async () => {
+    const { createViewEngine } = await import('../dashboard/services/view-engine.js');
+    const views = path.join(root, 'dashboard/views');
+    const html = await createViewEngine({ viewsDir: views, publicDir: path.join(root, 'dashboard/public') }).renderFile(path.join(views, 'studio-download.ejs'), {
+        user: null, release: { version: '0.2.23', releaseDate: null, sums: false, builds: [], loupedeck: { file: 'CertiFried-Loupedeck-0.2.23.lplug4', size: 6, sha256: null } } });
+    const part = html.slice(html.indexOf('id="loupedeck"'), html.indexOf('</section>', html.indexOf('id="loupedeck"')));
+    const [, combination] = /a key combination such as ([\w+]+)/.exec(part);
+    const { normaliseAccelerator, validateAction } = createRequire(import.meta.url)('../desktop/studio/src/main/hotkeys.js');
+    assert.equal(normaliseAccelerator(combination), combination, 'Studio takes the example');
+    for (const action of [{ kind: 'automation', automationId: 1 }, { kind: 'action', type: 'sound.play' }, { kind: 'action', type: 'obs.scene' }]) assert.equal(validateAction(action).ok, true);
+    assert.match(fs.readFileSync(path.join(root, 'desktop/studio/src/renderer/index.html'), 'utf8'), /data-tab="hotkeys">Hotkeys</, 'the page is called that');
+});
+
 test('an empty folder: the page says the download is not published yet, files are 404', async () => {
     assert.equal(await release(dir), null);
     const r = await fetch(`${base}/downloads/studio`);
     assert.equal(r.status, 200);
     const html = await r.text();
     assert.match(html, /not published yet/);
-    assert.match(html, /<title>Download CertiFried Studio · CertiFried<\/title>/);
+    assert.match(html, /<title>Download CertiFried Studio<\/title>/);
     assert.equal((await fetch(`${base}/downloads/studio/latest.yml`)).status, 404);
 });
 
@@ -161,7 +177,7 @@ test('the page: version, date, sizes and SHA-256 (computed, then from SHA256SUMS
     for (const theme of ['dark', 'light', 'sand']) {
         const html = await (await fetch(`${base}/downloads/studio?theme=${theme}`)).text();
         assert.match(html, new RegExp(`<html lang="en" data-theme="${theme}"`));
-        assert.match(html, /Version 0\.2\.0, released <time datetime="2026-11-19T12:00:00.000Z">2026-11-19<\/time>/);
+        assert.match(html, /Version 0\.2\.0, released <time datetime="2026-11-19T12:00:00.000Z" data-cf-time="day">19 Nov 2026<\/time>/);
         assert.ok(html.includes('href="/downloads/studio/CertiFried-Studio-Setup-0.2.0.exe"'));
         assert.ok(html.includes('href="/downloads/studio/CertiFried-Studio-Portable-0.2.0.exe"'));
         assert.ok(html.includes('href="/downloads/studio/SHA256SUMS.txt"'));
@@ -396,7 +412,7 @@ test('the page offers both apps: the Studio App from GitHub, CertiFried Studio f
         assert.ok(html.includes(`href="${APP_DL}CertiFried-Studio-33.0.3-cf.151-Portable.zip"`));
         assert.ok(html.includes(`href="${APP_DL}SHA256SUMS.txt"`));
         assert.ok(html.includes('b'.repeat(64)), 'the installer SHA-256 from GitHub');
-        assert.match(html, /Version 33\.0\.3-cf\.151, released <time datetime="2026-12-15T05:24:04.000Z">2026-12-15<\/time>/);
+        assert.match(html, /Version 33\.0\.3-cf\.151, released <time datetime="2026-12-15T05:24:04.000Z" data-cf-time="day">15 Dec 2026<\/time>/);
         assert.ok(html.includes('href="/downloads/studio/CertiFried-Studio-Setup-0.2.0.exe"'), 'CertiFried Studio is still offered');
         assert.ok(html.indexOf('id="studio-app"') < html.indexOf('id="studio-classic"'));
         assert.match(html, /Get-FileHash \.\\CertiFried-Studio-33\.0\.3-cf\.151-Setup\.exe/);

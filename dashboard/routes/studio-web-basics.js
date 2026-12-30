@@ -6,11 +6,15 @@
  *     GET /studio/web/commands     the ready-made commands per channel (on/off, rename, aliases, reply, cooldown, mods only), the
  *                                  public channel page switch, your own bot account, and the auto shoutout list
  *     GET /studio/web/channel      stream tags, the stream schedule editor, automatic ads, first-wave VIPs, social posts in chat
- *     GET /studio/web/timers       timer groups (timers that take turns); the timers themselves stay on /stream/bot/timers
+ *     GET /studio/web/timers       leads to the Timers page (/stream/bot/timers), where the timer groups are
  *     GET /stream/bot/page/:key    the public channel page: no sign-in, read-only, only while switched on (views/stream-bot-public-page.ejs)
  *   API (session; 401 JSON without one; CSRF on writes through the site's middleware and /js/csrf.js)
  *     GET  /stream/bot/api/basics/commands                              channels (Twitch + Kick with a channel bot row) and their defaults
- *     PUT  /stream/bot/api/basics/commands/:platform/:channelId/:key    { enabled, name, aliases, response, cooldown, modOnly }
+ *     PUT  /stream/bot/api/basics/commands/:platform/:channelId         { on, sign, cooldownChannel, cooldownViewer, welcome, games }: the
+ *                                                                       channel's own chat command settings; only what is sent changes
+ *     PUT  /stream/bot/api/basics/commands/:platform/:channelId/:key    { enabled, name, aliases, response, cooldown, modOnly, broadcasterOnly, options }
+ *                                                                       a built-in command that is not ready-made: only { enabled, aliases, cooldown, modOnly, broadcasterOnly }
+ *     …/stream/bot/api/basics/commands/:platform/:channelId/{responders,phrase-lists}   keyword replies (dashboard/routes/channel-bot-commands.js)
  *     POST /stream/bot/api/basics/commands/:platform/:channelId/starter switch the ready-made set (and chat commands) on
  *     GET  /stream/bot/api/basics/reward-commands/:platform/:channelId  reward commands (Twitch): the switch and each reward's command
  *                                                                       (refreshes the reward list from Twitch, at most once a minute)
@@ -19,6 +23,7 @@
  *     PUT  /stream/bot/api/basics/public-page                           { public, about, showSchedule, showTips, showPoints, hidden, newKey }
  *     GET|PUT /stream/bot/api/basics/shoutouts                          the auto shoutout list
  *     GET  /stream/bot/api/basics/bots                                  your own bot accounts (no tokens) and the sign-in links
+ *     POST /stream/bot/api/basics/bots/kick/self                        { channelId }: reply as the streamer on Kick, with the channel's own sign-in
  *     POST /stream/bot/api/basics/bots/:platform/unlink
  *     GET|PUT /stream/bot/api/basics/ads                                automatic ads + what the grant allows + the last decision
  *     GET|PUT /stream/bot/api/basics/first-wave                         first-wave VIPs
@@ -47,22 +52,33 @@ import realPool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { invalidateChannelCache } from '../../services/certifried-bot/command-registry.js';
+import { saveBuiltin } from '../../services/certifried-bot/command-edit.js';
+import { limitsOf } from '../../services/certifried-bot/command-state.js';
+import { cleanOptions, parseOptions, optionsText } from '../../services/certifried-bot/command-options.js';
 import { validateCommandResponse, validateCooldown, validateAliases, validateCommandName } from '../../utils/input-validation.js';
 import { DEFAULT_COMMANDS, TWITCH_ONLY_DEFAULTS, defaultByKey, REPLY_VARS } from '../../core/stream-bot/channel-basics/defaults.js';
-import { cleanPublicPage, cleanAutoAds, cleanAutoShoutouts, cleanFirstWave, cleanSocialChat, AD_LENGTHS, SOCIAL_KINDS } from '../../core/stream-bot/channel-basics/settings.js';
+import { cleanPublicPage, cleanChatSettings, cleanAutoAds, cleanAutoShoutouts, cleanFirstWave, cleanSocialChat, AD_LENGTHS, SOCIAL_KINDS } from '../../core/stream-bot/channel-basics/settings.js';
 import { profileByPageKey, commandList, buildPublicView } from '../../core/stream-bot/channel-basics/public-page.js';
 import { createChannelTools, cleanTags, SCOPE } from '../../core/stream-bot/channel-basics/channel-tools.js';
 import { AD_SCOPES } from '../../core/stream-bot/channel-basics/auto-ads.js';
 import { createTimerGroupStore, cleanGroup, GROUP_LIMITS } from '../../core/stream-bot/channel-basics/timer-groups.js';
-import { createTimerStore, timerView, TIMER_WHERE } from '../../core/stream-bot/timers.js';
+import { createTimerStore, timerView, timerProblem, TIMER_WHERE } from '../../core/stream-bot/timers.js';
 import { KICK_BOT_SCOPES, getBotAccounts } from '../../core/stream-bot/channel-basics/bot-accounts.js';
+import { kickBotProblem } from '../../core/stream-bot/kick-scopes.js';
 import { grantFor, RECONNECT_HREF } from '../../core/stream-bot/channel-grant.js';
 import { rewardCommandsFor, rewardSettings, cleanRewardSettings, refreshRewards, NAME_RE } from '../../core/stream-bot/channel-basics/reward-commands.js';
 import { twitchChannelBots } from './stream-bot-channel.js';
+import { mountResponderRoutes, builtinColumns, BUILTIN_COMMANDS_SQL } from './channel-bot-commands.js';
+import { builtinList } from '../../services/certifried-bot/command-state.js';
+import { SMOKE_GAMES, isGameOn } from '../../services/certifried-bot/game-switches.js';
+import { ownerOnly } from '../../core/stream-bot/activity/editors.js';
+import { recordActivity } from '../../core/stream-bot/activity/log.js';
+import { alsoAnswers } from '../../core/stream-bot/chat-words.js';
+import { streamerCard } from '../services/discord-card.js';
 
 const LOG = '[StudioWebBasics]';
 const DASHBOARD_URL = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '');
-const PAGES = Object.freeze(['commands', 'channel', 'timers']);
+const PAGES = Object.freeze(['commands', 'channel']);
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
 const parse = (v) => { if (v == null) return {}; if (typeof v === 'object') return v; try { return JSON.parse(v) || {}; } catch { return {}; } };
 
@@ -90,7 +106,10 @@ export async function channelBots({ store, db, ownerId }) {
     return out;
 }
 
-export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots = null, limits = {}, fetchImpl = null } = {}) {
+/** A linked Kick channel the bot cannot talk on yet: its owner has not signed in for the chat bot (Connections, "Link only"). */
+export const kickWaiting = async (store, profileId, list) => (await store.listChannels(profileId)).some((c) => c.platform === 'kick' && !list.some((x) => x.platform === 'kick' && x.channelId === String(c.platform_user_id)));
+
+export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots = null, limits = {}, fetchImpl = null, kickSignIn = channelKickSignIn } = {}) {
     const router = express.Router();
     const lim = { read: 60, save: 30, page: 60, ...limits };
     const userKey = (req) => `u:${String(req.user?.id || 'anon')}`;
@@ -145,6 +164,8 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         });
     }
 
+    router.get('/studio/web/timers', (req, res) => res.redirect('/stream/bot/timers#groups'));
+
     // ── the public channel page ──
     router.get('/stream/bot/page/:key', pageLimiter, async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
@@ -179,7 +200,7 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
             const effectsUrl = fx?.on && fx.publicBoard !== false ? `${DASHBOARD_URL}/stream/bot/page/${encodeURIComponent(String(req.params.key))}/effects` : null;
             // Wave F: a link to the text to speech guide while TTS is on (dashboard/routes/studio-web-tts.js).
             const ttsUrl = profile.settings.ttsPlus?.enabled === true ? `${DASHBOARD_URL}/stream/bot/page/${encodeURIComponent(String(req.params.key))}/tts` : null;
-            return res.render('stream-bot-public-page', { user: req.user || null, view, effectsUrl, ttsUrl });
+            return res.render('stream-bot-public-page', { user: req.user || null, view, effectsUrl, ttsUrl, discordCard: streamerCard({ view }) });
         } catch (err) {
             logger.error(`${LOG} public page failed`, { error: err?.message });
             if (!res.headersSent) res.status(500).render('error-tailwind', { user: req.user || null, error: 'This page could not be loaded. Try again in a minute.' });
@@ -209,16 +230,23 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
     const notYours = (res) => res.status(404).json({ ok: false, error: 'not_found', message: 'That channel is not linked to your stream bot, or CertiFried\'s chat bot does not serve it.' });
 
     async function defaultsFor(rowId) {
-        const [[ch]] = await db.execute('SELECT features_enabled, command_prefix FROM tokes_channels WHERE id = ?', [rowId]);
+        const [[ch]] = await db.execute('SELECT features_enabled, command_prefix, cooldown_global, cooldown_user FROM tokes_channels WHERE id = ?', [rowId]);
         const [over] = await db.execute('SELECT * FROM tokes_channel_commands WHERE channel_id = ?', [rowId]);
         const by = new Map(over.map((o) => [o.command_key, o]));
+        const [globals] = await db.execute(BUILTIN_COMMANDS_SQL);
         return {
+            // The built-in commands that are not ready-made ones (a game's only while it is on), and the games' switches.
+            others: builtinList(globals, over, ch?.features_enabled).filter((c) => !defaultByKey(c.key)).map((c) => ({ key: c.key, name: c.name, description: c.description, enabled: c.on,
+                aliases: c.aliasBox, cooldown: c.cooldown, modOnly: c.modOnly, broadcasterOnly: c.broadcasterOnly, platforms: ['twitch', 'kick'] })),
+            games: Object.fromEntries(SMOKE_GAMES.map((g) => [g, isGameOn(parse(ch?.features_enabled), g)])),
             commandsOn: parse(ch?.features_enabled).commands === true, prefix: ch?.command_prefix || '!',
+            cooldownChannel: Number(ch?.cooldown_global) || 0, cooldownViewer: Number(ch?.cooldown_user) || 0, welcome: String(parse(ch?.features_enabled).welcome_message || ''),
             defaults: DEFAULT_COMMANDS.map((d) => {
                 const o = by.get(d.key);
                 const aliases = o?.custom_aliases != null ? parse(o.custom_aliases) : d.aliases;
                 return { key: d.key, name: o?.custom_name || d.key, enabled: Number(o?.is_enabled) === 1, aliases: Array.isArray(aliases) ? aliases : [],
-                    response: o?.custom_response || '', defaultReply: d.reply, cooldown: Number(o?.cooldown_override ?? d.cooldown), modOnly: o ? Number(o.mod_only) === 1 : d.modOnly,
+                    response: o?.custom_response || '', defaultReply: d.reply, cooldown: Number(o?.cooldown_override ?? d.cooldown), ...limitsOf(o, { mod_only: d.modOnly }),
+                    options: parseOptions(o?.cmd_options),
                     description: d.description, platforms: TWITCH_ONLY_DEFAULTS.has(d.key) ? ['twitch'] : ['twitch', 'kick'] };
             }),
         };
@@ -230,15 +258,72 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         for (const c of list) channels.push({ platform: c.platform, channelId: c.channelId, name: c.name, ...(await defaultsFor(c.id)) });
         const pp = profile.settings?.publicPage || {};
         const follow = await grants(sb, profile, ['moderator:read:followers', 'channel:manage:broadcast']);
-        res.json({ ok: true, channels, vars: REPLY_VARS, followGrant: follow['moderator:read:followers'], titleGrant: follow['channel:manage:broadcast'],
+        res.json({ ok: true, channels, kickWaiting: await kickWaiting(sb.store, profile.id, list), vars: REPLY_VARS, followGrant: follow['moderator:read:followers'], titleGrant: follow['channel:manage:broadcast'],
             publicPage: { ...cleanPublicPage(pp, pp).value, key: undefined, url: pageUrl(pp) } });
     }));
 
-    router.put('/stream/bot/api/basics/commands/:platform/:channelId/:key', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb }) => {
+    const CHAT_COLUMN = { sign: 'command_prefix', cooldownChannel: 'cooldown_global', cooldownViewer: 'cooldown_user' };
+    const CHAT_FEATURE = { on: 'commands', welcome: 'welcome_message' };
+    router.put('/stream/bot/api/basics/commands/:platform/:channelId', needApi, saveLimiter, express.json({ limit: '4kb' }), route(async (req, res, { sb, profile }) => {
+        const owned = await ownChannel(sb, req);
+        if (!owned) return notYours(res);
+        const v = cleanChatSettings(req.body);
+        if (!v.ok) return res.status(400).json({ ok: false, error: 'invalid', errors: v.errors, message: v.errors[0] });
+        const view = (d) => ({ on: d.commandsOn, sign: d.prefix, cooldownChannel: d.cooldownChannel, cooldownViewer: d.cooldownViewer, welcome: d.welcome || null, ...(v.value.games ? { games: d.games } : {}) });
+        const before = view(await defaultsFor(owned.id));
+        const columns = Object.keys(CHAT_COLUMN).filter((k) => v.value[k] !== undefined);
+        if (columns.length) await db.execute(`UPDATE tokes_channels SET ${columns.map((k) => `${CHAT_COLUMN[k]} = ?`).join(', ')} WHERE id = ?`, [...columns.map((k) => v.value[k]), owned.id]);
+        for (const k of Object.keys(CHAT_FEATURE)) {
+            if (v.value[k] !== undefined) await db.execute(`UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$.${CHAT_FEATURE[k]}', JSON_EXTRACT(?, '$')) WHERE id = ?`, [JSON.stringify(v.value[k]), owned.id]);
+        }
+        for (const [game, on] of Object.entries(v.value.games || {})) {   // the names come from SMOKE_GAMES
+            await db.execute(`UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$.${game}', JSON_EXTRACT(?, '$')) WHERE id = ?`, [JSON.stringify(on), owned.id]);
+        }
+        invalidateChannelCache(owned.id);
+        const now = await defaultsFor(owned.id);
+        await recordActivity({ profileId: profile.id, area: 'commands', action: 'set', target: `Chat commands on ${owned.name}`, before, after: view(now) });
+        return res.json({ ok: true, ...now, message: 'Saved.' });
+    }));
+
+    // Before /:key below: "phrase-lists" is not a command.
+    const repliesLimiter = (req, res, next) => (req.method === 'GET' ? readLimiter : saveLimiter)(req, res, next);
+    mountResponderRoutes(router, { base: '/stream/bot/api/basics/commands/:platform', guard: [needApi, repliesLimiter, express.json({ limit: '64kb' })], label: LOG, db,
+        resolve: async (req) => ownChannel(await getSb(), req), createdBy: (req) => String(req.user?.global_name || req.user?.username || 'owner').slice(0, 100),
+        changed: async (req, owned, c) => {
+            const profile = await (await getSb()).store.getProfileByOwner(req.user.id);
+            if (profile) await recordActivity({ ...c, profileId: profile.id, area: 'commands', target: `${c.target} on ${owned.name}` });
+        } });
+
+    /** A built-in command in the activity log: switched, or changed; nothing when a save changed nothing. */
+    async function logCommand(profile, owned, was, is) {
+        const seen = ({ name, enabled, aliases, cooldown, modOnly, broadcasterOnly, response = '', options = null }) => ({ name, enabled, aliases, cooldown, modOnly, broadcasterOnly, response, options });
+        const before = seen(was), after = seen(is);
+        const onlySwitch = JSON.stringify({ ...before, enabled: null }) === JSON.stringify({ ...after, enabled: null });
+        if (onlySwitch && before.enabled === after.enabled) return;
+        await recordActivity({ profileId: profile.id, area: 'commands', action: onlySwitch ? (after.enabled ? 'on' : 'off') : 'edit', target: `!${after.name} on ${owned.name}`, before, after });
+    }
+
+    /** A built-in command that is not ready-made has no name, reply or options of the channel's own: only on or off, other names, how often and who. */
+    async function saveOther(req, res, { sb, profile, owned }) {
+        const key = String(req.params.key);
+        const was = (await defaultsFor(owned.id)).others.find((c) => c.key === key);
+        if (!was) return res.status(404).json({ ok: false, error: 'not_found', message: 'That is not a command of this channel, or its game is off.' });
+        const b = req.body || {};
+        const { columns, error } = builtinColumns(key, { custom_aliases: b.aliases, cooldown_override: b.cooldown, mod_only: b.modOnly, broadcaster_only: b.broadcasterOnly });
+        if (error) return res.status(400).json({ ok: false, error: 'invalid', errors: [error], message: error });
+        await saveBuiltin(db, owned.id, key, { ...columns, ...(b.enabled === undefined ? {} : { is_enabled: b.enabled === true ? 1 : 0 }) });
+        const now = await defaultsFor(owned.id);
+        const c = now.others.find((x) => x.key === key);
+        await logCommand(profile, owned, was, c);
+        const also = c.enabled && now.commandsOn ? await alsoAnswers({ db, store: sb.store, profile }, { command: { platform: owned.platform, names: [c.name, ...c.aliases] } }) : [];
+        return res.json({ ok: true, ...now, message: ['Saved. The chat bot uses it within two minutes.', ...also].join(' ') });
+    }
+
+    router.put('/stream/bot/api/basics/commands/:platform/:channelId/:key', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb, profile }) => {
         const owned = await ownChannel(sb, req);
         if (!owned) return notYours(res);
         const d = defaultByKey(String(req.params.key));
-        if (!d) return res.status(404).json({ ok: false, error: 'not_found', message: 'That is not one of the ready-made commands.' });
+        if (!d) return saveOther(req, res, { sb, profile, owned });
         const b = req.body || {};
         const errors = [];
         let name = null;
@@ -250,8 +335,12 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         if (!al.valid) errors.push(al.error);
         let response = null;
         if (b.response && String(b.response).trim()) { const v = validateCommandResponse(String(b.response)); if (!v.valid) errors.push(v.error); else response = v.value; }
-        const cd = validateCooldown(b.cooldown);
+        // Left empty: the command's own cooldown. Not sent: who may use it, and its options, stay as they are.
+        const cd = b.cooldown === undefined || b.cooldown === null || b.cooldown === '' ? { valid: true, value: null } : validateCooldown(b.cooldown);
         if (!cd.valid) errors.push(cd.error);
+        const limits = b.modOnly === undefined && b.broadcasterOnly === undefined ? {} : { mod_only: b.modOnly === true ? 1 : 0, broadcaster_only: b.broadcasterOnly === true ? 1 : 0 };
+        const opts = b.options === undefined ? null : cleanOptions(b.options || {});
+        if (opts && !opts.ok) errors.push(...opts.errors);
         if (errors.length) return res.status(400).json({ ok: false, error: 'invalid', errors, message: errors[0] });
         if (name) {
             // A new name may not be another command's name in this channel.
@@ -261,30 +350,34 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
             if (clashB || clashC || clashR) return res.status(409).json({ ok: false, error: 'name_taken', message: `!${name} is already another command in this channel.` });
         }
         const enabled = b.enabled === true || b.enabled === 'true';
-        await db.execute(`INSERT INTO tokes_channel_commands (channel_id, command_key, custom_name, is_enabled, custom_aliases, custom_response, cooldown_override, mod_only)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE custom_name = VALUES(custom_name), is_enabled = VALUES(is_enabled), custom_aliases = VALUES(custom_aliases),
-              custom_response = VALUES(custom_response), cooldown_override = VALUES(cooldown_override), mod_only = VALUES(mod_only), updated_at = CURRENT_TIMESTAMP`,
-            [owned.id, d.key, name, enabled ? 1 : 0, JSON.stringify(al.value.map((a) => String(a).toLowerCase())), response, cd.value, b.modOnly === true ? 1 : 0]);
-        invalidateChannelCache(owned.id);
+        const was = (await defaultsFor(owned.id)).defaults.find((x) => x.key === d.key);
+        await saveBuiltin(db, owned.id, d.key, { custom_name: name, is_enabled: enabled ? 1 : 0, custom_aliases: JSON.stringify(al.value.map((a) => String(a).toLowerCase())),
+            custom_response: response, cooldown_override: cd.value, ...limits, ...(opts ? { cmd_options: optionsText(opts.value) } : {}) });
         logger.info(`${LOG} ready-made command saved`, { channelRow: owned.id, key: d.key, enabled, renamed: !!name });
         const [[ch]] = await db.execute('SELECT features_enabled FROM tokes_channels WHERE id = ?', [owned.id]);
         const on = parse(ch?.features_enabled).commands === true;
-        return res.json({ ok: true, ...(await defaultsFor(owned.id)),
-            message: enabled && !on ? 'Saved. Chat commands are switched off for this channel, so it stays quiet until you switch them on (Add the starter set does both).' : 'Saved. The chat bot uses it within two minutes.' });
+        const now = await defaultsFor(owned.id);
+        const c = now.defaults.find((x) => x.key === d.key);
+        await logCommand(profile, owned, was, c);
+        const also = enabled && on ? await alsoAnswers({ db, store: sb.store, profile }, { command: { platform: owned.platform, names: [c.name, ...c.aliases] } }) : [];
+        return res.json({ ok: true, ...now,
+            message: enabled && !on ? 'Saved. Chat commands are switched off for this channel, so it stays quiet until you switch them on (Add the starter set does both).' : ['Saved. The chat bot uses it within two minutes.', ...also].join(' ') });
     }));
 
-    router.post('/stream/bot/api/basics/commands/:platform/:channelId/starter', needApi, saveLimiter, route(async (req, res, { sb }) => {
+    router.post('/stream/bot/api/basics/commands/:platform/:channelId/starter', needApi, saveLimiter, route(async (req, res, { sb, profile }) => {
         const owned = await ownChannel(sb, req);
         if (!owned) return notYours(res);
         for (const d of DEFAULT_COMMANDS) {
             if (owned.platform === 'kick' && TWITCH_ONLY_DEFAULTS.has(d.key)) continue;   // Kick shares neither date and has no channel points for bots
-            await db.execute(`INSERT INTO tokes_channel_commands (channel_id, command_key, is_enabled) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE is_enabled = 1`, [owned.id, d.key]);
+            await saveBuiltin(db, owned.id, d.key, { is_enabled: 1 });
         }
         await db.execute("UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$.commands', JSON_EXTRACT('true', '$')) WHERE id = ?", [owned.id]);
         invalidateChannelCache(owned.id);
         logger.info(`${LOG} starter set added`, { channelRow: owned.id, platform: owned.platform });
-        return res.json({ ok: true, ...(await defaultsFor(owned.id)), message: 'The starter set is on, and so are chat commands for this channel.' });
+        await recordActivity({ profileId: profile.id, area: 'commands', action: 'on', target: `The starter set on ${owned.name}` });
+        const now = await defaultsFor(owned.id);
+        const also = await alsoAnswers({ db, store: sb.store, profile }, { command: { platform: owned.platform, names: now.defaults.filter((c) => c.enabled).flatMap((c) => [c.name, ...c.aliases]) } });
+        return res.json({ ok: true, ...now, message: ['The starter set is on, and so are chat commands for this channel.', ...also].join(' ') });
     }));
 
     // ── reward commands (core/stream-bot/channel-basics/reward-commands.js): Twitch channels only ──
@@ -391,9 +484,17 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         const view = await b.view(profile.id);
         const g = await grants(sb, profile, ['channel:bot']);
         const kickReady = !!(process.env.KICK_BOT_CLIENT_ID || process.env.KICK_CLIENT_ID);
-        res.json({ ok: true, ...view, channelBotGrant: g['channel:bot'], signIn: { twitch: '/auth/twitch/streambot/bot', kick: kickReady ? '/auth/kick/streambot/bot' : null } });
+        const mine = (await sb.store.listChannels(profile.id)).filter((c) => c.platform === 'kick').map((c) => ({ id: String(c.platform_user_id), name: c.display_name || c.login || String(c.platform_user_id) }));
+        // An editor sees which account posts; connecting one is the streamer's (it would sign the editor's own account in).
+        res.json({ ok: true, ...view, channelBotGrant: g['channel:bot'], locked: !!req.cfEditor, kickChannels: mine, signIn: { twitch: '/auth/twitch/streambot/bot', kick: kickReady ? '/auth/kick/streambot/bot' : null } });
     }));
-    router.post('/stream/bot/api/basics/bots/:platform/unlink', needApi, saveLimiter, route(async (req, res, { profile }) => {
+    router.post('/stream/bot/api/basics/bots/kick/self', needApi, ownerOnly, saveLimiter, express.json({ limit: '1kb' }), route(async (req, res, { sb, profile }) => {
+        const b = await botsOf();
+        const r = await linkKickSelf({ sb, profile, bots: b, channelId: req.body?.channelId, kickSignIn });
+        if (r.error) return res.status(409).json({ ok: false, error: 'not_ready', message: r.error });
+        return res.json({ ok: true, ...(await b.view(profile.id)), message: 'Replies in your Kick chat now come from you.' });
+    }));
+    router.post('/stream/bot/api/basics/bots/:platform/unlink', needApi, ownerOnly, saveLimiter, route(async (req, res, { profile }) => {
         const platform = req.params.platform === 'kick' ? 'kick' : req.params.platform === 'twitch' ? 'twitch' : null;
         if (!platform) return res.status(404).json({ ok: false, error: 'not_found', message: 'Twitch or Kick only.' });
         const b = await botsOf();
@@ -503,7 +604,7 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
 
     // ── timer groups ──
     const groupStore = (sb) => createTimerGroupStore({ db, prefix: sb.store.prefix || 'stream_bot_' });
-    async function timersOf(profile) {
+    async function timersOf(sb, profile) {
         const ts = createTimerStore({ db });
         const { own } = await ts.listForProfile(profile.id, []);
         const groupOf = new Map();
@@ -511,15 +612,16 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
             const [rows] = await db.execute('SELECT id, group_id FROM tokes_timers WHERE profile_id = ? AND group_id IS NOT NULL', [profile.id]);
             for (const r of rows) groupOf.set(Number(r.id), Number(r.group_id));
         } catch { /* before migration 503: no groups */ }
-        return own.map((r) => ({ ...timerView(r), groupId: groupOf.get(Number(r.id)) ?? null }));
+        const automations = own.some((r) => r.automation_id != null) ? await sb.store.listAutomations(profile.id) : [];
+        return own.map(timerView).map((t) => ({ ...t, groupId: groupOf.get(t.id) ?? null, problem: timerProblem(t, automations) }));
     }
     router.get('/stream/bot/api/basics/timers', needApi, readLimiter, route(async (req, res, { sb, profile }) => {
         let groups = []; let ready = true;
         try { groups = await groupStore(sb).list(profile.id); } catch (err) { if (err?.code === 'ER_NO_SUCH_TABLE') ready = false; else throw err; }
-        res.json({ ok: true, ready, timers: await timersOf(profile), groups, where: TIMER_WHERE, limits: GROUP_LIMITS });
+        res.json({ ok: true, ready, timers: await timersOf(sb, profile), groups, where: TIMER_WHERE, limits: GROUP_LIMITS });
     }));
     async function groupBody(sb, profile, req) {
-        const own = new Set((await timersOf(profile)).map((t) => t.id));
+        const own = new Set((await timersOf(sb, profile)).map((t) => t.id));
         return cleanGroup(req.body || {}, { ownTimerIds: own, youtube: !!sb.youtube?.service });
     }
     router.post('/stream/bot/api/basics/timer-groups', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb, profile }) => {
@@ -528,7 +630,7 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         const gs = groupStore(sb);
         if (await gs.count(profile.id) >= GROUP_LIMITS.perProfile) return res.status(409).json({ ok: false, error: 'full', message: `At most ${GROUP_LIMITS.perProfile} groups.` });
         const id = await gs.create(profile.id, v.value);
-        return res.json({ ok: true, id, groups: await gs.list(profile.id), timers: await timersOf(profile), message: 'Group added. Its timers now take turns.' });
+        return res.json({ ok: true, id, groups: await gs.list(profile.id), timers: await timersOf(sb, profile), message: 'Group added. Its timers now take turns.' });
     }));
     router.put('/stream/bot/api/basics/timer-groups/:id', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb, profile }) => {
         const id = /^\d{1,15}$/.test(String(req.params.id)) ? Number(req.params.id) : null;
@@ -537,14 +639,14 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         const v = await groupBody(sb, profile, req);
         if (!v.ok) return res.status(400).json({ ok: false, error: 'invalid', errors: v.errors, message: v.errors[0] });
         await gs.update(profile.id, id, v.value);
-        return res.json({ ok: true, groups: await gs.list(profile.id), timers: await timersOf(profile), message: 'Saved.' });
+        return res.json({ ok: true, groups: await gs.list(profile.id), timers: await timersOf(sb, profile), message: 'Saved.' });
     }));
     router.delete('/stream/bot/api/basics/timer-groups/:id', needApi, saveLimiter, route(async (req, res, { sb, profile }) => {
         const id = /^\d{1,15}$/.test(String(req.params.id)) ? Number(req.params.id) : null;
         const gs = groupStore(sb);
         const removed = id ? await gs.remove(profile.id, id) : false;
         if (!removed) return res.status(404).json({ ok: false, error: 'not_found', message: 'That group is gone.' });
-        return res.json({ ok: true, groups: await gs.list(profile.id), timers: await timersOf(profile), message: 'Group removed. Its timers run on their own again.' });
+        return res.json({ ok: true, groups: await gs.list(profile.id), timers: await timersOf(sb, profile), message: 'Group removed. Its timers run on their own again.' });
     }));
 
     // ── Kick own bot sign-in (the Kick channel bot's registered callback, multiplexed by kickOwnBotState) ──
@@ -564,11 +666,26 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
     return router;
 }
 
+const channelKickSignIn = async (id) => (await import('../../services/certifried-bot/defender/channel-tokens.js')).resolveChannel(id);
+/**
+ * Reply as the streamer on Kick: the channel's own account becomes the "own bot account", with no sign-in and no token of its own
+ * (core/stream-bot/channel-basics/bot-accounts.js). Only for a Kick channel of this profile, and only when its sign-in may post.
+ */
+async function linkKickSelf({ sb, profile, bots, channelId, kickSignIn = channelKickSignIn }) {
+    const ch = (await sb.store.listChannels(profile.id)).find((c) => c.platform === 'kick' && String(c.platform_user_id) === String(channelId));
+    if (!ch) return { error: 'Link that Kick channel on Connections first.' };
+    const problem = kickBotProblem(await kickSignIn(String(ch.platform_user_id)).catch(() => null), 'chat:write');
+    if (problem) return { error: problem.message };
+    await bots.link(profile.id, 'kick', { userId: String(ch.platform_user_id), login: ch.login || ch.display_name || '', self: true });
+    logger.info(`${LOG} replies on Kick as the streamer`, { profileId: profile.id });
+    return { ok: true };
+}
+
 /**
  * The Kick callback for an own bot account (called from dashboard/routes/auth-tokes-bot.js when req.session.kickOwnBotState
  * matches). Exchanges the code, reads the Kick user, stores it encrypted; never logs a token.
  */
-export async function handleKickOwnBotCallback(req, res, { getSb = getStreamBot, fetchImpl = (...a) => fetch(...a), bots = null } = {}) {
+export async function handleKickOwnBotCallback(req, res, { getSb = getStreamBot, fetchImpl = (...a) => fetch(...a), bots = null, kickSignIn = channelKickSignIn } = {}) {
     const back = '/studio/web/commands';
     const verifier = req.session.kickOwnBotPKCE;
     delete req.session.kickOwnBotState; delete req.session.kickOwnBotPKCE;
@@ -588,14 +705,11 @@ export async function handleKickOwnBotCallback(req, res, { getSb = getStreamBot,
         if (!u?.user_id) return res.redirect(`${back}?error=kick_bot_failed`);
         const sb = await getSb();
         const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
-        // Replying as the streamer is Twitch only for now. The channel's own Kick account already has a sign-in with this same Kick
-        // app: the Kick channel bot's (/tokes-bot/auth/kick, tokes_platform_connections), refreshed only in the bot process
-        // (kick-client refreshAccessToken, rotating refresh tokens). A second authorization for the same app and user, refreshed
-        // on its own, could break that one, and reusing it here is not clean (resolveChannel needs Kick Defender and cannot
-        // refresh outside the bot process). So the channel's own Kick account is still refused; nothing is stored or revoked.
+        // The channel's own account: it already has a sign-in with this same Kick app (/tokes-bot/auth/kick, renewed only in the bot
+        // process), and that one posts. A second one, renewed on its own, could end it, so these tokens are neither kept nor revoked.
         const own = (await sb.store.listChannels(profile.id)).some((c) => c.platform === 'kick' && String(c.platform_user_id) === String(u.user_id));
-        if (own) return res.redirect(`${back}?error=kick_bot_is_channel`);
         const b = bots || await getBotAccounts();
+        if (own) return res.redirect((await linkKickSelf({ sb, profile, bots: b, channelId: u.user_id, kickSignIn })).ok ? `${back}?ok=kick_self` : `${back}?error=kick_self_sign_in`);
         await b.link(profile.id, 'kick', { userId: String(u.user_id), login: String(u.name || '').slice(0, 64), accessToken: tok.access_token, refreshToken: tok.refresh_token || null,
             expiresAt: tok.expires_in ? new Date(Date.now() + Number(tok.expires_in) * 1000) : null, scopes: String(tok.scope || KICK_BOT_SCOPES.join(' ')) });
         logger.info(`${LOG} Kick own bot linked`, { profileId: profile.id });

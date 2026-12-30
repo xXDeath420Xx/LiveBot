@@ -7,11 +7,13 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: (locals.pageTitle ? locals.pageTitle + ' · ' : '') + 'Stream bot · CertiFried', description: 'Automations, live events and devices for your Twitch and Kick channels.', noindex: true }) %>
+<%- include('partials/site-head', { title: (locals.pageTitle ? locals.pageTitle + ' · ' : '') + 'Stream bot', description: 'Automations, live events and devices for your Twitch, Kick and YouTube channels.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/stream-bot.css">
+    <% if (locals.newLayout) { %><link rel="stylesheet" href="/css/studio-web.css"><% } %>
 </head>
 <body class="cfs-body cf-site">
 <%- include('partials/site-header', { user: locals.user || null }) %>
 <main id="main-content" class="cf-main" tabindex="-1" data-sb-page="<%= locals.sbPage || locals.active || '' %>">
-<div class="cf-page">
+<div class="cf-page<% if (locals.newLayout) { %> sw-page<% } %>">
+<% if (locals.newLayout) { %><%- include('partials/studio-web-shell-open', { current: '' }) %><% } else { %><%- include('partials/editing-banner') %><% } %>

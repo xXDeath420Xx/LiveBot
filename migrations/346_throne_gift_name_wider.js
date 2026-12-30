@@ -2,7 +2,7 @@
  * Migration 346 — widen throne_seen_gifts.gift_name.
  *
  * Amazon product names routinely exceed 255 characters (one hit was 419 chars
- * and silently stalled member32 notifications). PK is (throne_username,
+ * and silently stalled juniper420 notifications). PK is (throne_username,
  * gift_id), gift_name is unindexed, so widening is cheap.
  *
  * Idempotent.

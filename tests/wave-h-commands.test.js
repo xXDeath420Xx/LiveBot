@@ -22,7 +22,7 @@ function fakeDb({ builtins = ['uptime', 'so'] } = {}) {
         if (/^SELECT id, command_name, .* WHERE channel_id = \? AND command_name = \?/.test(s)) return [rows.filter((r) => r.channel_id === p[0] && r.command_name === p[1])];
         if (/^SELECT id, command_name, .* WHERE channel_id = \? ORDER BY/.test(s)) return [rows.filter((r) => r.channel_id === p[0])];
         if (/^INSERT INTO tokes_custom_commands/.test(s)) {
-            id += 1; rows.push({ id, channel_id: p[0], command_name: p[1], response: p[2], cooldown: p[3], mod_only: p[4], is_enabled: p[5], created_by: p[6], cmd_options: p[7], use_count: 0 });
+            id += 1; rows.push({ id, channel_id: p[0], command_name: p[1], response: p[2], cooldown: p[3], mod_only: p[4], is_enabled: p[5], created_by: p[6], cmd_options: p[7], broadcaster_only: p[8], use_count: 0 });
             return [{ insertId: id }];
         }
         if (/^UPDATE tokes_custom_commands SET is_enabled = \? WHERE id = \?/.test(s)) { const r = rows.find((x) => x.id === p[1]); r.is_enabled = p[0]; return [{ affectedRows: 1 }]; }
@@ -122,6 +122,22 @@ test('chat edits go through the one store, are refused silently to viewers, and 
     assert.deepEqual(logged.map((e) => [e.area, e.action, e.target, e.actor.kind, e.actor.name, e.profileId]), [
         ['commands', 'add', '!hug', 'chat', 'modjo', 7], ['commands', 'edit', '!hug', 'chat', 'modjo', 7], ['commands', 'off', '!hug', 'chat', 'modjo', 7], ['commands', 'delete', '!hug', 'chat', 'modjo', 7]]);
     assert.equal(logged[0].actor.id, 'twitch:77');
+});
+
+test('role=me makes a command the streamer\'s own; from chat a moderator cannot open it up, change it or remove it', async () => {
+    const db = fakeDb();
+    const as = (who) => ({ db, channelRowId: 4, features: { chat_cmd_edit: 'mods' }, platform: 'twitch', userId: '1', username: 'x', isBroadcaster: who === 'streamer', isMod: who === 'mod', profileId: 7 });
+    const limits = () => [db.rows[0].mod_only, db.rows[0].broadcaster_only];
+    await runChatEdit('addcmd', ['!panic', 'role=me', 'scene', 'off'], as('streamer'));
+    assert.deepEqual(limits(), [0, 1]);
+    for (const [word, args] of [['editcmd', ['!panic', 'role=everyone']], ['editcmd', ['!panic', 'something', 'else']], ['cmd', ['off', '!panic']], ['delcmd', ['!panic']]]) {
+        assert.match(await runChatEdit(word, args, as('mod')), /only for the streamer/, word);
+    }
+    assert.deepEqual([db.rows.length, db.rows[0].is_enabled, db.rows[0].response, ...limits()], [1, 1, 'scene off', 0, 1]);
+    await runChatEdit('editcmd', ['!panic', 'role=mods'], as('streamer'));
+    assert.deepEqual(limits(), [1, 0], 'the streamer can hand it to the moderators');
+    assert.match(await runChatEdit('editcmd', ['!panic', 'role=everyone'], as('mod')), /changed/, 'and from then on it is an ordinary command');
+    assert.deepEqual(limits(), [0, 0]);
 });
 
 test('the store: validation, names, options, the end-date sweep', async () => {

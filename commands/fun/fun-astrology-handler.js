@@ -1,5 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { randomFor, periodKey } from '../../utils/daily-random.js';
 
 const ZODIAC_SIGNS = {
   'aries': { emoji: '♈', dates: 'Mar 21 - Apr 19', element: 'Fire' },
@@ -16,16 +17,6 @@ const ZODIAC_SIGNS = {
   'pisces': { emoji: '♓', dates: 'Feb 19 - Mar 20', element: 'Water' }
 };
 
-function seededRandom(seed) {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = ((hash << 5) - hash) + seed.charCodeAt(i);
-    hash = hash & hash;
-  }
-  let value = Math.abs(hash);
-  return () => { value = (value * 9301 + 49297) % 233280; return value / 233280; };
-}
-
 function getZodiacColor(sign) {
   const colors = {
     aries: '#FF6B6B', taurus: '#6BCF7F', gemini: '#FFD93D',
@@ -37,8 +28,7 @@ function getZodiacColor(sign) {
 }
 
 function generateHoroscope(sign, period) {
-  const seed = new Date().toISOString().split('T')[0] + sign + period;
-  const random = seededRandom(seed);
+  const random = randomFor(sign, period, periodKey(period));   // the same all day, all week or all month
 
   const focuses = ['Communication and self-expression', 'Personal growth and reflection', 'Relationships and connections', 'Career advancement and ambition', 'Health and wellbeing', 'Creativity and passion', 'Financial planning', 'Adventure and new experiences'];
   const loveReadings = ['⭐⭐⭐⭐⭐ Excellent', '⭐⭐⭐⭐ Very Good', '⭐⭐⭐ Good', '⭐⭐ Fair'];

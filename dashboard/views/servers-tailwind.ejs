@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -140,6 +139,9 @@
         .server-badge { font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; display: inline-flex; align-items: center; }
         .server-badge.security-on { color: var(--accent-green); }
         .server-badge.security-off { color: var(--accent-red); }
+        .server-badge.to-fix { color: var(--cf-warning-ink, var(--accent-amber)); margin-left: auto; margin-right: 0.6rem; }
+        .servers-to-fix { margin: 0 0 1rem; font-size: 0.875rem; color: var(--text-secondary); }
+        .servers-to-fix a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
         .server-arrow { width: 18px; height: 18px; color: var(--text-muted); transition: all 0.3s; }
         .server-card:hover .server-arrow { color: var(--accent-purple); transform: translateX(4px); }
         /* Empty State */
@@ -211,8 +213,9 @@
         .server-card:hover .server-arrow { transform: none !important; color: var(--text-primary) !important; }
         .empty-state { border-radius: 8px !important; }
     </style>
+    <link rel="stylesheet" href="/css/music-player.css">
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Dashboard · CertiFried', description: 'Select a server to manage with CertiFried. Configure stream notifications, moderation, and more.' }) %>
+<%- include('partials/site-head', { title: 'Dashboard', description: 'Select a server to manage with CertiFried. Configure stream notifications, moderation, and more.' }) %>
 </head>
 <body>
     <div class="bg-effects"><div class="orb orb-1"></div><div class="orb orb-2"></div></div>
@@ -229,18 +232,19 @@
             const streamersTracked = typeof totalStreamersTracked !== 'undefined' ? totalStreamersTracked : 0;
             %>
 
+            <% if (locals.oldLayout) { %><%- include('partials/layout-note') %><% } %>
             <!-- Page Header -->
             <div class="page-header">
                 <div>
                     <h1>Your servers</h1>
-                    <p>Servers you can manage with CertiFried Utility.</p>
+                    <p>Servers you can manage with CertiFried MultiTool.</p>
                 </div>
                 <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.25rem;">
-                    <a href="https://discord.com/api/oauth2/authorize?client_id=<%= locals.clientId || '#' %>&permissions=1643797540086&scope=bot+applications.commands" target="_blank" class="invite-btn" title="Asks only for the permissions the current features use, the same as /invite.">
+                    <a href="<%= (locals.clientId && locals.botInvite) ? locals.botInvite(locals.clientId) : '/invite' %>" target="_blank" class="invite-btn" title="Asks only for the permissions the current features use, the same as /invite.">
                         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
                         Add to a server
                     </a>
-                    <a href="https://discord.com/api/oauth2/authorize?client_id=<%= locals.clientId || '#' %>&permissions=8&scope=bot+applications.commands" target="_blank" class="invite-alt" title="Administrator covers every permission, including ones added later. Pick this only if you would rather not manage permissions.">
+                    <a href="<%= (locals.clientId && locals.botInvite) ? locals.botInvite(locals.clientId, { admin: true }) : '/invite?admin=1' %>" target="_blank" class="invite-alt" title="Administrator covers every permission, including ones added later. Pick this only if you would rather not manage permissions.">
                         or add with Administrator
                     </a>
                 </div>
@@ -270,6 +274,7 @@
                 </div>
             </div>
 
+            <% if (!serverList.length) { %><%- include('partials/_music-players') %><% } %>
             <% if (serverList.length > 0) { %>
             <!-- Search Bar -->
             <div class="search-bar">
@@ -282,6 +287,14 @@
                     <span>servers</span>
                 </div>
             </div>
+
+            <% const _toFix = serverList.filter((g) => g.toFix > 0); %>
+            <% if (_toFix.length) { %>
+            <p class="servers-to-fix">
+                <%= _toFix.length === 1 ? 'One server has' : _toFix.length + ' servers have' %> features toggled on that currently do not work as intended:
+                <% _toFix.slice(0, 8).forEach((g, i) => { %><%= i ? ', ' : '' %><a href="/manage/<%= g.id %>"><%= g.name %></a><% }) %><% if (_toFix.length > 8) { %> and <%= _toFix.length - 8 %> more<% } %>.
+            </p>
+            <% } %>
 
             <!-- Server Grid -->
             <div class="server-grid" id="serverGrid">
@@ -306,7 +319,7 @@
                                 <span title="Server Owner"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" style="width:11px;height:11px;vertical-align:-1px;margin-right:2px"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197"/></svg><%= guild.ownerName %></span>
                                 <% } %>
                                 <% if (guild.botJoinedAt) { %>
-                                <span title="Bot joined"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" style="width:11px;height:11px;vertical-align:-1px;margin-right:2px"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg><%= new Date(guild.botJoinedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) %></span>
+                                <span title="Bot joined"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" style="width:11px;height:11px;vertical-align:-1px;margin-right:2px"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg><%- cfTime(guild.botJoinedAt, { day: true }) %></span>
                                 <% } %>
                             </div>
                         </div>
@@ -339,6 +352,9 @@
                             No protection on
                         </span>
                         <% } %>
+                        <% if (guild.toFix > 0) { %>
+                        <span class="server-badge to-fix" title="Features toggled on that currently do not work as intended. Open the server to see what."><%= guild.toFix %> to fix</span>
+                        <% } %>
                         <svg class="server-arrow" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
                     </div>
                 </a>
@@ -351,6 +367,7 @@
                 <h3>No servers found</h3>
                 <p>Try adjusting your search</p>
             </div>
+            <%- include('partials/_music-players') %>
 
             <% } else { %>
             <!-- Empty State -->
@@ -363,14 +380,14 @@
                 <p><%= loadError %></p>
                 <% } else { %>
                 <h2>No Servers Found</h2>
-                <p>You don't have any servers where you can manage CertiFried MultiTool. Make sure you have the "Manage Server" permission.</p>
+                <p>You don't have any servers where you can manage CertiFried Utility. Make sure you have the "Manage Server" permission.</p>
                 <% } %>
                 <div class="empty-actions">
-                    <a href="https://discord.com/api/oauth2/authorize?client_id=<%= locals.clientId || '#' %>&permissions=1643797540086&scope=bot+applications.commands" target="_blank" class="btn btn-primary" title="Asks only for the permissions the current features use, the same as /invite.">
+                    <a href="<%= (locals.clientId && locals.botInvite) ? locals.botInvite(locals.clientId) : '/invite' %>" target="_blank" class="btn btn-primary" title="Asks only for the permissions the current features use, the same as /invite.">
                         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/></svg>
                         Add to a server
                     </a>
-                    <a href="https://discord.com/api/oauth2/authorize?client_id=<%= locals.clientId || '#' %>&permissions=8&scope=bot+applications.commands" target="_blank" class="btn btn-secondary" title="Administrator covers every permission, including ones added later.">
+                    <a href="<%= (locals.clientId && locals.botInvite) ? locals.botInvite(locals.clientId, { admin: true }) : '/invite?admin=1' %>" target="_blank" class="btn btn-secondary" title="Administrator covers every permission, including ones added later.">
                         Add with Administrator
                     </a>
                     <a href="/" class="btn btn-secondary">

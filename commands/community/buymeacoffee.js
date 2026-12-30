@@ -4,12 +4,9 @@ import {
     ChannelType,
     MessageFlags,
     PermissionFlagsBits,
-    ModalBuilder,
-    TextInputBuilder,
-    TextInputStyle,
-    ActionRowBuilder,
 } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { modalForm } from '../../core/modal-form.js';
 
 const LOG_TAG = '[BMC]';
 const BMC_COLOR = '#FFDD00';
@@ -97,16 +94,9 @@ export default {
                 case 'link': {
                     // Open a private modal so the key is entered in a form, never typed as a
                     // visible command option (and never posted). Submission → bmc_link_submit.
-                    const modal = new ModalBuilder()
-                        .setCustomId('bmc_link_submit')
-                        .setTitle('Link Buy Me a Coffee');
-                    const keyInput = new TextInputBuilder()
-                        .setCustomId('api_key')
-                        .setLabel('Your read-only BMC API key')
-                        .setPlaceholder('Paste your read-only key — stored encrypted, never shown')
-                        .setStyle(TextInputStyle.Paragraph)
-                        .setRequired(true);
-                    modal.addComponents(new ActionRowBuilder().addComponents(keyInput));
+                    const modal = modalForm('bmc_link_submit', 'Link Buy Me a Coffee', [
+                        { id: 'api_key', label: 'Your read-only BMC API key', help: 'It is stored encrypted and never shown.', type: 'paragraph' },
+                    ]);
                     return interaction.showModal(modal);
                 }
 

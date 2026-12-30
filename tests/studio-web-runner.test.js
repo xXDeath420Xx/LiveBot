@@ -2,6 +2,8 @@ import './fixtures/test-log-dir.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { OVERLAY_TYPES } from '../core/stream-bot/overlays/config.js';
 import { createObsClient, authString, obsUrl, OP } from '../dashboard/public/js/studio-web/obs-client.js';
 import { createRunner, cleanOverlays, addOverlay, WEB_ACTIONS, WEB_CAPABILITIES } from '../dashboard/public/js/studio-web/runner.js';
 
@@ -226,6 +228,15 @@ test('every action answers obs_not_connected once OBS is gone', async () => {
     const runner = createRunner({ obs, resolveOverlay: async () => OVERLAY });
     for (const a of ['obs.add_browser_source', 'obs.set_scene_items', 'obs.transform', 'obs.screenshot', 'obs.mute', 'obs.output_status']) {
         assert.match((await runner.run(a, { name: 'CertiFried Alerts', overlayId: 7, placements: [{ scene: 'Main' }], changes: [{ scene: 'Main', source: 'Camera' }], source: 'Camera', input: 'Mic', x: 1 })).error, /^obs_not_connected/, a);
+    }
+});
+
+test('Studio and Studio Web list every kind of overlay the server has, each under its own name', () => {
+    const app = createRequire(import.meta.url)('../desktop/studio/src/main/obs-overlays.js');
+    const all = OVERLAY_TYPES.map((t, i) => ({ id: i + 1, type: t.type, label: t.label, name: t.label, sourceName: t.sourceName, audio: t.audio, url: `https://certifriedmultitool.com/stream/bot/overlay/${t.type}/sbo_${'a'.repeat(32)}` }));
+    assert.ok(all.length > 30);
+    for (const [where, clean] of [['the app', app.cleanOverlays], ['the browser', (l) => cleanOverlays(l, { siteHost: 'certifriedmultitool.com' })]]) {
+        assert.deepEqual(clean(all).map((o) => [o.type, o.sourceName]), OVERLAY_TYPES.map((t) => [t.type, t.sourceName]), where);
     }
 });
 

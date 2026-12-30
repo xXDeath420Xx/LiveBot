@@ -20,6 +20,28 @@ export function decodeExtToken(token) {
     }
 }
 
+// The parts next to the game need the token too, but Twitch's helper keeps only the newest onAuthorized callback. So the one below
+// passes every token on.
+const tokenListeners = [];
+let latestAuth = null;
+export function onToken(fn) {
+    tokenListeners.push(fn);
+    if (latestAuth) fn(latestAuth);
+}
+
+/** The state Twitch opens the page in while a version is tested or reviewed ('in_review', ...); null for viewers of a released one. */
+const REVIEW_STATES = new Set(['testing', 'hosted_test', 'ready_for_review', 'in_review']);
+export function reviewState() {
+    const state = new URLSearchParams(location.search).get('state');
+    return REVIEW_STATES.has(state) ? state : null;
+}
+
+/** Twitch asks the viewer whether this extension may know who they are, then loads the page again. */
+export function shareIdentity() {
+    const ext = twitchHelper();
+    if (ext && ext.actions && typeof ext.actions.requestIdShare === 'function') ext.actions.requestIdShare();
+}
+
 export function twitchHelper() {
     const ext = window.Twitch && window.Twitch.ext;
     return ext && typeof ext.onAuthorized === 'function' ? ext : null;
@@ -32,14 +54,16 @@ export function twitchHelper() {
 export function connectTwitch({ authorized, context, visible }) {
     const ext = twitchHelper();
     if (!ext) return null;
-    ext.onAuthorized((auth) => authorized(auth, decodeExtToken(auth && auth.token)));
+    ext.onAuthorized((auth) => {
+        latestAuth = auth;
+        for (const fn of tokenListeners) fn(auth);
+        authorized(auth, decodeExtToken(auth && auth.token));
+    });
     if (typeof ext.onContext === 'function') ext.onContext((ctx) => context(ctx || {}));
     if (typeof ext.onVisibilityChanged === 'function') ext.onVisibilityChanged((isVisible) => visible(!!isVisible));
     if (typeof ext.onError === 'function') ext.onError(() => { /* the auth timeout screen covers a helper that gives up */ });
     return {
-        requestIdShare() {
-            if (ext.actions && typeof ext.actions.requestIdShare === 'function') ext.actions.requestIdShare();
-        },
+        requestIdShare: shareIdentity,
         isLinked: () => !!(ext.viewer && ext.viewer.isLinked)
     };
 }

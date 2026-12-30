@@ -6,6 +6,9 @@
  *   g.calls      every mutating call in order: ['createRole', name], ['deleteChannel', id], ...
  *   g.failNext('createRole', { status: 429, retryAfter: 0.001 })   the next call of that kind throws once
  *   g.failAlways('createChannel', { status: 403, code: 50013 }, (opts) => opts.name === 'x')
+ *
+ * A channel given with hidden: true is one the bot cannot see: Discord's placeholder (flag, name, one overwrite), and
+ * every change to it is refused with Missing Access. g.reveal(id, { name, ... }) gives the bot access.
  */
 import { Collection } from 'discord.js';
 
@@ -28,6 +31,7 @@ export function fakeGuild({ id = '100000000000000001', name = 'Test Guild', role
         description: null, verificationLevel: 0, defaultMessageNotifications: 0, explicitContentFilter: 0,
         afkTimeout: 300, premiumProgressBarEnabled: false, systemChannelFlags: { bitfield: 0 },
         afkChannelId: null, systemChannelId: null, rulesChannelId: null, publicUpdatesChannelId: null,
+        client: { user: { id: '100000000000000099' } }, iconURL: () => null, bannerURL: () => null, splashURL: () => null,
         failNext(op, err) { once.set(op, err); },
         failAlways(op, err, when) { always.push({ op, err, when }); },
         async edit(opts) { maybeFail('editGuild', opts); calls.push(['editGuild', Object.keys(opts).filter(k => k !== 'reason').sort().join(',')]); for (const [k, v] of Object.entries(opts)) if (k !== 'reason') guild[k.endsWith('Channel') ? `${k}Id` : k] = v; return guild; },
@@ -86,8 +90,12 @@ export function fakeGuild({ id = '100000000000000001', name = 'Test Guild', role
             },
         };
     }
-    function makeChannel(c) {
+    const noAccess = (ch) => { if (ch.flags.bitfield) throw Object.assign(new Error('Missing Access'), { status: 403, code: 50001 }); };
+    function makeChannel(given) {
+        const c = given.hidden ? { id: given.id, type: given.type, parentId: given.parentId, position: given.position, name: '___hidden___',
+            overwrites: [{ id, type: 0, allow: 0, deny: 1024 }] } : given;
         const ch = {
+            flags: { bitfield: given.hidden ? 1 << 17 : 0 },
             id: c.id || nextId(), name: c.name, type: c.type ?? 0, parentId: c.parentId ?? c.parent ?? null,
             rawPosition: c.position ?? 0, topic: c.topic ?? null, nsfw: !!c.nsfw, rateLimitPerUser: c.rateLimitPerUser ?? 0,
             bitrate: c.bitrate ?? null, userLimit: c.userLimit ?? null,
@@ -95,14 +103,17 @@ export function fakeGuild({ id = '100000000000000001', name = 'Test Guild', role
             isThread: () => false,
             get position() { return ch.rawPosition; },
             async edit(o) {
+                noAccess(ch);
                 maybeFail('editChannel', { ...o, id: ch.id, name: ch.name });
                 calls.push(['editChannel', ch.name, Object.keys(o).filter(k => k !== 'reason').sort().join(',')]);
                 for (const k of ['name', 'topic', 'nsfw', 'rateLimitPerUser', 'bitrate', 'userLimit']) if (o[k] !== undefined) ch[k] = o[k];
                 if ('parent' in o) ch.parentId = o.parent ?? null;
                 return ch;
             },
-            async delete() { maybeFail('deleteChannel', ch); calls.push(['deleteChannel', ch.name]); chanCache.delete(ch.id); },
+            async delete() { noAccess(ch); maybeFail('deleteChannel', ch); calls.push(['deleteChannel', ch.name]); chanCache.delete(ch.id); },
         };
+        const set = ch.permissionOverwrites.set;
+        ch.permissionOverwrites.set = async (next) => { noAccess(ch); return set(next); };
         return ch;
     }
     const chanCache = new Collection();
@@ -112,6 +123,7 @@ export function fakeGuild({ id = '100000000000000001', name = 'Test Guild', role
         async create(o) {
             maybeFail('createChannel', o);
             if (o.parent && !chanCache.has(o.parent)) throw Object.assign(new Error('Unknown parent'), { status: 400 });
+            if (o.parent) noAccess(chanCache.get(o.parent));
             for (const ow of o.permissionOverwrites || []) {
                 if (ow.type === 0 && !roleCache.has(String(ow.id))) throw Object.assign(new Error(`Unknown role in overwrite ${ow.id}`), { status: 400 });
             }
@@ -123,10 +135,12 @@ export function fakeGuild({ id = '100000000000000001', name = 'Test Guild', role
         },
         async setPositions(list) {
             maybeFail('setChannelPositions', list);
+            for (const { channel } of list) noAccess(chanCache.get(channel));
             calls.push(['setChannelPositions', list.length]);
             for (const { channel, position } of list) chanCache.get(channel).rawPosition = position;
         },
     };
+    guild.reveal = (cid, real) => { const old = chanCache.get(cid); chanCache.set(cid, makeChannel({ id: cid, type: old.type, parentId: old.parentId, position: old.rawPosition, ...real })); };
 
     // ── members ──
     const memberCache = new Collection();
@@ -145,8 +159,8 @@ export function fakeGuild({ id = '100000000000000001', name = 'Test Guild', role
         async ban(userId) { maybeFail('ban', userId); calls.push(['ban', userId]); banCache.set(userId, { user: { id: userId } }); },
     };
     guild.bans = { async fetch() { return banCache; } };
-    guild.emojis = { cache: new Collection(emojis.map(e => [nextId(), { name: e }])), async create(o) { maybeFail('createEmoji', o); calls.push(['createEmoji', o.name]); guild.emojis.cache.set(nextId(), { name: o.name }); } };
-    guild.stickers = { cache: new Collection(stickers.map(s => [nextId(), { name: s }])), async create(o) { maybeFail('createSticker', o); calls.push(['createSticker', o.name]); guild.stickers.cache.set(nextId(), { name: o.name }); } };
+    guild.emojis = { cache: new Collection(emojis.map(e => [nextId(), { name: e }])), async create(o) { maybeFail('createEmoji', o); calls.push(['createEmoji', o.name, o.attachment]); guild.emojis.cache.set(nextId(), { name: o.name }); } };
+    guild.stickers = { cache: new Collection(stickers.map(s => [nextId(), { name: s }])), async create(o) { maybeFail('createSticker', o); calls.push(['createSticker', o.name, o.file]); guild.stickers.cache.set(nextId(), { name: o.name }); } };
 
     // helpers for assertions
     guild.roleByName = (n) => [...roleCache.values()].find(r => r.name === n);

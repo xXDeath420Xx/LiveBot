@@ -8,12 +8,15 @@
  *   getPush()                       the process-wide service (keys from VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT)
  *   pushModAlert(guildId)           a harassment-detector alert or an AI moderation card was posted in that server
  *   pushGoLive(guildId, streamer)   CertiFried posted a go-live there
+ *   pushNeedsFixing(guildId)        the daily check found something that stopped working there (core/perm-drift.js)
+ *   phoneOffer(userId, page)        what the dashboard may offer this person to get on their phone on that page, or null
  *   pushStudioLost(ownerDiscordId, { live })   the streamer's CertiFried Studio dropped its connection
  *   watchServerAlerts(client)       a webhook message in #server-alerts → a push to the owner only
  * The hooks are fire-and-forget: they never throw and never wait for a push service.
  */
 import { createPushStore } from './store.js';
 import { createPushService } from './service.js';
+import { privateValue } from '../private-values.js';
 
 let instance = null;
 
@@ -22,7 +25,8 @@ function botGuild(guildId) {
 }
 
 /** Is this person still allowed to get this server's category? Mod alerts: Manage Server or a bot-manager role (the
- * dashboard's own rule, core/protection-exempt.js liveConfigAccess) or Moderate Members. Go-live: still a member. */
+ * dashboard's own rule, core/protection-exempt.js liveConfigAccess) or Moderate Members. What needs fixing is for those who
+ * can open the dashboard. Go-live: still a member. */
 export async function verifyGuildAccess(guildId, userId, category) {
     const guild = botGuild(guildId);
     if (!guild) return false;
@@ -30,7 +34,8 @@ export async function verifyGuildAccess(guildId, userId, category) {
     if (!member) return false;
     if (category === 'go_live') return true;
     try {
-        if (member.permissions?.has?.('ManageGuild') || member.permissions?.has?.('ModerateMembers') || member.permissions?.has?.('Administrator')) return true;
+        if (member.permissions?.has?.('ManageGuild') || member.permissions?.has?.('Administrator')) return true;
+        if (category !== 'needs_fixing' && member.permissions?.has?.('ModerateMembers')) return true;
         const { liveConfigAccess } = await import('../protection-exempt.js');
         return !!(await liveConfigAccess(guild, String(userId)))?.ok;
     } catch { return false; }
@@ -74,6 +79,20 @@ export function pushGoLive(guildId, streamer = null) {
     if (!guildId) return;
     quiet(getPush().notifyGuild(String(guildId), 'go_live', { url: `/manage/${guildId}`, tag: `live-${guildId}-${String(streamer || '').toLowerCase().slice(0, 20)}`, streamer }));
 }
+export function pushNeedsFixing(guildId, push = getPush()) {
+    if (!guildId) return;
+    quiet(push.notifyGuild(String(guildId), 'needs_fixing', { url: `/manage/${guildId}`, tag: `fix-${guildId}` }));
+}
+
+/** Dashboard page -> what of it can reach a phone. The pages show one line about it, never a window that asks. */
+const ON_PHONE = Object.freeze({
+    overview: 'when something here needs fixing', 'message-threats': 'new mod alerts', 'ai-moderation': 'new mod alerts', streamers: 'go-live posts',
+});
+/** Null where there is nothing to offer: another page, notifications not set up on this site, or a person who has them already. */
+export async function phoneOffer(userId, page, push = getPush()) {
+    const what = Object.hasOwn(ON_PHONE, String(page)) ? ON_PHONE[page] : null;
+    try { return what && userId && push.enabled && !(await push.devices(String(userId))).length ? what : null; } catch { return null; }
+}
 /** Wave B: a moderator pinged the streamer (!ping or the Studio Web button). Never shown on stream. */
 export function pushModPing(ownerDiscordId, { from = 'A moderator', text = '' } = {}) {
     if (!ownerDiscordId) return;
@@ -90,7 +109,7 @@ export function pushStudioLost(ownerDiscordId, { live = false } = {}) {
 
 /** #server-alerts gets the server alerts through a webhook (server-guard and Alertmanager); each one also pings the
  * owner's devices with a fixed sentence. Content is never copied into the push. */
-export function watchServerAlerts(client, channelId = process.env.SERVER_ALERTS_CHANNEL_ID || '1000000000067364785') {
+export function watchServerAlerts(client, channelId = process.env.SERVER_ALERTS_CHANNEL_ID || privateValue('serverAlertsChannel')) {
     if (!client?.on || !channelId) return;
     client.on('messageCreate', (m) => {
         try {
@@ -100,4 +119,4 @@ export function watchServerAlerts(client, channelId = process.env.SERVER_ALERTS_
     });
 }
 
-export default { getPush, pushModAlert, pushGoLive, pushStudioLost, watchServerAlerts, verifyGuildAccess };
+export default { getPush, pushModAlert, pushGoLive, pushNeedsFixing, pushStudioLost, watchServerAlerts, verifyGuildAccess, phoneOffer };

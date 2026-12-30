@@ -2,7 +2,8 @@
  * NSFW Protection API — `/api/guilds/:guildId/nsfw-protection/*`
  *
  * The dashboard's NSFW Protection page (views/partials/manage/nsfw-protection.ejs): whether the model is
- * installed, the avatar and chat-image settings (on/off, action, thresholds, daily cap), usage against the
+ * installed, the avatar and chat-image settings (on/off, action, thresholds, daily cap), what to do about
+ * pictures Discord marked (per kind), usage against the
  * cap and the classifier's load, the test box (a member's avatar or an uploaded image; nothing stored),
  * the member scan (review-only), the review queue with Ban / Kick / Not NSFW / Skip / Overturn, the
  * pictures remembered as safe, and recent detections. Everything `/avatarfilter nsfw` and
@@ -101,9 +102,9 @@ router.get('/', async (req, res) => {
 router.post('/settings', async (req, res) => {
     if (!(await writer(req, res))) return;
     const b = req.body || {};
-    const surface = b.surface === 'image' ? 'image' : b.surface === 'avatar' ? 'avatar' : null;
-    if (!surface) return res.status(400).json({ error: 'Say which settings: avatar or image.' });
-    const patch = {};
+    const surface = ['avatar', 'image', 'marks'].includes(b.surface) ? b.surface : null;
+    if (!surface) return res.status(400).json({ error: 'Say which settings: avatar, image or marks.' });
+    const patch = surface === 'marks' ? { explicit: b.explicit, gore: b.gore, selfHarm: b.selfHarm } : {};
     for (const k of ['enabled', 'dm', 'reviewAlerts']) if (typeof b[k] === 'boolean') patch[k] = b[k];
     for (const k of ['act', 'review', 'dailyCap', 'timeoutMinutes']) if (b[k] !== undefined && b[k] !== null && b[k] !== '') patch[k] = Number(b[k]);
     if (typeof b.action === 'string') patch.action = b.action;
@@ -144,13 +145,13 @@ router.post('/test/upload', upload.single('image'), uploadErrors, async (req, re
 
 // ── member scan ─────────────────────────────────────────────────────────────
 
-router.get('/scan', (req, res) => {
-    res.json(nsfw.scanStatus(req.guildObject.id));
+router.get('/scan', async (req, res) => {
+    res.json(await nsfw.scanStatus(req.guildObject.id));
 });
 
 router.post('/scan', async (req, res) => {
     if (!(await writer(req, res))) return;
-    const out = nsfw.startScan(req.guildObject, req.user.id);
+    const out = await nsfw.startScan(req.guildObject, req.user.id);
     if (!out.ok) return res.status(409).json({ error: out.error });
     logger.info(`[API nsfw-protection] ${req.user.username} started an NSFW avatar scan in ${req.guildObject.id}`);
     res.json({ ok: true });

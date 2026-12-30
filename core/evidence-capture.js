@@ -36,8 +36,9 @@ import configCache from '../utils/configCache.js';
 import { isMessageLoggingOptedOut } from './privacy-settings.js';
 import {
     extensionOf, isImageAttachment, sanitizeFilename, filenameFromUrl, isSignedUrlExpired, trimUrl,
-    uploadLimitBytes, packBatches, resolveCachePath, clampMaxMb,
+    packBatches, resolveCachePath, clampMaxMb,
 } from './evidence-helpers.js';
+import { uploadLimit } from './upload-limit.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const CACHE_DIR = process.env.EVIDENCE_CACHE_DIR || path.join(PROJECT_ROOT, 'data', 'evidence-cache');
@@ -82,10 +83,10 @@ export async function getEvidenceConfig(guildId) {
 // ─── Downloading ───────────────────────────────────────────────────────────────────────────
 
 /** GET a Discord CDN file, giving up past maxBytes or the timeout. Returns a Buffer or null. */
-async function fetchBounded(url, maxBytes) {
+export async function fetchBounded(url, maxBytes, timeoutMs = DOWNLOAD_TIMEOUT_MS) {
     if (!url || !DISCORD_CDN.test(url) || isSignedUrlExpired(url)) return null;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
         const res = await fetch(url, { signal: controller.signal });
         if (!res.ok || !res.body) return null;
@@ -307,6 +308,18 @@ export async function purgeUserEvidenceCache(userId) {
     return rows.length;
 }
 
+/** Remove the cached pictures of these messages (at most a page of 100), before their rows go (core/member-purge.js). */
+export async function purgeMessageEvidenceCache(messageIds) {
+    if (!messageIds.length) return 0;
+    const [rows] = await pool.execute(
+        `SELECT ma.cache_path FROM message_attachments ma JOIN message_logs ml ON ml.id = ma.message_log_id
+          WHERE ml.message_id IN (${messageIds.map(() => '?').join(',')}) AND ma.cache_path IS NOT NULL`,
+        messageIds.map(String)
+    );
+    for (const row of rows) await removeCached(row.cache_path);
+    return rows.length;
+}
+
 /**
  * Remove every cached image copy of one server's messages (the departed-server purge,
  * core/departed-message-purge.js). Only paths inside the cache directory are touched
@@ -440,7 +453,7 @@ async function rehost({ guild, target, header, candidates, maxBytes }) {
         return { items, jumpUrl: null };
     }
 
-    const { batches, tooLarge } = packBatches(uploads, uploadLimitBytes(guild.premiumTier), 10);
+    const { batches, tooLarge } = packBatches(uploads, Math.floor(uploadLimit(guild) * 0.95), 10);   // room for the rest of the request
     for (const u of tooLarge) u.item.status = 'too_large';
 
     let firstJump = null;
@@ -600,5 +613,5 @@ export function describeAttachments(evidence, fallback = []) {
 
 export default {
     getEvidenceConfig, captureAttachments, preserveDeletedAttachments, preserveBulkDeletedAttachments,
-    pruneEvidenceCache, purgeUserEvidenceCache, purgeGuildEvidenceCache, describeAttachments, CACHE_DIR,
+    pruneEvidenceCache, purgeUserEvidenceCache, purgeMessageEvidenceCache, purgeGuildEvidenceCache, describeAttachments, CACHE_DIR,
 };

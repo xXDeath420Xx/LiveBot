@@ -23,32 +23,41 @@
     const table = (heads, rows) => (rows.length ? h('div', { class: 'cf-table-wrap' }, h('table', { class: 'vc-table' }, h('thead', null, h('tr', null, heads.map((x) => h('th', null, x)))), h('tbody', null, rows))) : h('p', { class: 'cf-muted' }, 'None.'));
     const btn = (label, fn, cls = 'btn btn-secondary btn-sm') => h('button', { type: 'button', class: cls, onclick: fn }, label);
 
-    async function act(path, confirmText, body) {
-        if (confirmText && !confirm(confirmText)) return;
+    async function act(path, question, body) {
+        if (question && !await CFDialog.ask(...question)) return;
         try { await call(path, { body: body || {} }); say('Done.'); load(); } catch (err) { say(err.message, true); }
     }
 
+    async function suspend(id) {
+        const note = await CFDialog.field('Suspend this voice?', 'Suspend it', { label: 'Reason (optional)', optional: true, text: 'It stops at once.', danger: true });
+        if (note !== null) act('/voices/' + id + '/suspend', null, { note: note || null });
+    }
+
     function render(d) {
-        $('vc-health').textContent = (d.sidecar ? 'Voice checker running.' : 'Voice checker NOT running (pm2 voice-sidecar).') + ' Thresholds: ' + d.thresholds + '.';
+        $('vc-health').textContent = (d.sidecar ? 'Clips can be marked.' : 'Clips CANNOT be marked: voice-sidecar is down or fails, its log says why.') + ' Thresholds: ' + d.thresholds + '.';
         $('vc-invites').replaceChildren(table(['Discord ID', 'Note', 'Invited', 'Status', ''], d.invites.map((i) => h('tr', null,
             h('td', null, h('code', null, i.user_id)), h('td', null, i.note || ''), h('td', null, fmt(i.created_at)),
             h('td', null, i.revoked_at ? 'Withdrawn ' + fmt(i.revoked_at) : 'Invited'),
-            h('td', null, i.revoked_at ? '' : btn('Withdraw', () => act('/invites/' + i.user_id + '/revoke', 'Withdraw this invite? Their voice is deleted too.')))))));
+            h('td', null, i.revoked_at ? '' : btn('Withdraw', () => act('/invites/' + i.user_id + '/revoke', ['Withdraw this invite?', 'Withdraw it', { text: 'Their voice is deleted too.', danger: true }])))))));
         $('vc-voices').replaceChildren(table(['Owner', 'Status', 'Watermark', 'Created', 'Trained', 'Approvals', ''], d.voices.map((v) => h('tr', null,
             h('td', null, h('code', null, v.owner), h('br'), v.name),
             h('td', null, v.status + (v.deleteReason ? ' (' + v.deleteReason + ')' : ''), v.reviewNote ? h('div', { class: 'cf-muted' }, v.reviewNote) : null),
             h('td', null, h('code', null, String(v.wmId))), h('td', null, fmt(v.createdAt)), h('td', null, fmt(v.trainedAt)),
             h('td', null, (v.userApproved ? 'owner of voice: yes' : 'owner of voice: no') + ', you: ' + (v.adminApproved ? 'yes' : 'no')),
             h('td', null, v.status === 'deleted' ? '' : h('div', { class: 'vc-buttons' },
-                v.status === 'review' && !v.adminApproved ? btn('Approve', () => act('/voices/' + v.id + '/approve', 'Approve this voice? Listen to it with its owner first.'), 'btn btn-primary btn-sm') : null,
-                v.reviewNote && v.reviewNote.startsWith('review:') ? btn('Allow training', () => act('/voices/' + v.id + '/allow-training', 'The recordings were in the review band. Allow training?')) : null,
-                v.status === 'suspended' ? btn('Unsuspend', () => act('/voices/' + v.id + '/unsuspend')) : btn('Suspend', () => act('/voices/' + v.id + '/suspend', 'Suspend this voice? It stops at once.', { note: prompt('Reason (optional)') || null })),
-                btn('Delete', () => act('/voices/' + v.id + '/delete', 'Delete this voice for good? Files, model, voiceprint and key go now.'), 'btn btn-danger btn-sm')))))));
+                v.status === 'review' && !v.adminApproved ? btn('Approve', () => act('/voices/' + v.id + '/approve', ['Approve this voice?', 'Approve it', 'Listen to it with its owner first.']), 'btn btn-primary btn-sm') : null,
+                v.reviewNote && v.reviewNote.startsWith('review:') ? btn('Allow training', () => act('/voices/' + v.id + '/allow-training', ['Allow training?', 'Allow it', 'The recordings were in the review band.'])) : null,
+                v.status === 'suspended' ? btn('Unsuspend', () => act('/voices/' + v.id + '/unsuspend')) : btn('Suspend', () => suspend(v.id)),
+                btn('Delete', () => act('/voices/' + v.id + '/delete', ['Delete this voice for good?', 'Delete the voice', 'Files, model, voiceprint and key go now.']), 'btn btn-danger btn-sm')))))));
         $('vc-legacy').replaceChildren(...d.voices.filter((v) => v.legacyVoiceId && v.status !== 'deleted').map(legacyCard));
         $('vc-jobs').replaceChildren(table(['Job', 'Voice', 'State', 'Progress', 'Created', 'Purge receipt', 'Error'], d.jobs.map((j) => h('tr', null,
             h('td', null, String(j.id)), h('td', null, h('code', null, j.voice_id)), h('td', null, j.state + (j.pause_reason ? ' (' + j.pause_reason + ')' : '')),
             h('td', null, j.total_steps ? j.step + ' / ' + j.total_steps : ''), h('td', null, fmt(j.created_at)), h('td', null, j.purge_receipt_at ? fmt(j.purge_receipt_at) : 'none'),
             h('td', null, j.error || '')))));
+        $('vc-helpers').replaceChildren(table(['Helper', 'Last answered', 'Last error', ''], (d.helpers || []).map((x) => h('tr', null,
+            h('td', null, x.name), h('td', null, x.lastSeenAt ? fmt(x.lastSeenAt) : 'Not yet'),
+            h('td', null, x.lastError ? x.lastError + ' (' + fmt(x.lastErrorAt) + ')' : ''),
+            h('td', null, x.quietSince ? [h('span', { class: 'cf-pill is-warn' }, 'Silent since ' + fmt(x.quietSince)), ' ' + x.fix] : '')))));
         $('vc-events').replaceChildren(table(['When', 'Event', 'Who', 'Voice', 'Detail'], d.events.map((e) => h('tr', null,
             h('td', null, fmt(e.created_at)), h('td', null, e.event), h('td', null, e.actor + (e.user_id ? ' ' + e.user_id : '')), h('td', null, e.voice_id ? h('code', null, e.voice_id) : ''),
             h('td', null, e.detail ? JSON.stringify(e.detail).slice(0, 220) : '')))));

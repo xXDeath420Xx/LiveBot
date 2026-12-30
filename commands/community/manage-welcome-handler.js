@@ -1,10 +1,13 @@
+import { getAutoroleConfig } from '../../core/autoroles.js';
 import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { renderWelcomePost } from '../../core/greeting-manager.js';
+import { boostPost } from '../../core/boost-thanks.js';
 import { checkBackground, storeWelcomeBackground } from '../../core/welcome-background.js';
 import { discardReplacedUpload } from '../../core/server-image-uploads.js';
+import { powerWarning, refuseReward } from '../../core/reward-roles.js';
 
 export async function handleSetWelcome(interaction) {
     const guildId = interaction.guild.id;
@@ -116,9 +119,16 @@ export async function handleSetAutorole(interaction) {
     try {
         const role = interaction.options.getRole('role');
 
-        const botMember = interaction.guild.members.me;
-        if (role.position >= botMember.roles.highest.position) {
-            await interaction.editReply('I cannot assign this role as it is higher than or equal to my highest role.');
+        const no = await refuseReward(interaction.guild, interaction.user.id, role.id, { noStaff: true });
+        if (no) {
+            await interaction.editReply({ content: no, allowedMentions: { parse: [] } });
+            return;
+        }
+
+        // With Auto roles on (Utilities page), only that list is given; this old single role would be ignored.
+        const auto = await getAutoroleConfig(guildId, { fresh: true }).catch(() => null);
+        if (auto?.enabled && auto.roles.length) {
+            await interaction.editReply(`Auto roles are on for this server, so new members get the Auto roles list (${auto.roles.map(id => `<@&${id}>`).join(', ')}) and this setting would not be used. Add ${role} to Auto roles on the dashboard's Utilities page instead.`);
             return;
         }
 
@@ -132,7 +142,7 @@ export async function handleSetAutorole(interaction) {
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'success'))
             .setTitle('Auto Role Updated')
-            .setDescription(`New members will automatically receive the ${role} role.`);
+            .setDescription([`New members will automatically receive the ${role} role.`, powerWarning(role)].filter(Boolean).join('\n\n'));
 
         await interaction.editReply({ embeds: [embed] });
         logger.info('Auto role updated', { guildId, roleId: role.id, category: 'greeting' });
@@ -160,11 +170,20 @@ export async function handleDisable(interaction) {
                 break;
             case 'autorole':
                 await pool.execute('UPDATE welcome_settings SET auto_role_id = NULL WHERE guild_id = ?', [guildId]);
-                await interaction.editReply('Auto role assignment has been disabled.');
+                {
+                    const auto = await getAutoroleConfig(guildId, { fresh: true }).catch(() => null);
+                    await interaction.editReply(auto?.enabled && auto.roles.length
+                        ? `The old welcome auto role is cleared. Auto roles are still on and give ${auto.roles.map(id => `<@&${id}>`).join(', ')}: turn them off on the dashboard's Utilities page.`
+                        : 'Auto role assignment has been disabled.');
+                }
                 break;
             case 'banner':
                 await pool.execute('UPDATE welcome_settings SET banner_enabled = FALSE WHERE guild_id = ?', [guildId]);
                 await interaction.editReply('Welcome banner has been disabled.');
+                break;
+            case 'boost':
+                await pool.execute('UPDATE welcome_settings SET boost_enabled = 0 WHERE guild_id = ?', [guildId]);
+                await interaction.editReply('Boost thanks are off. Members who have the extra role keep it until their boost ends.');
                 break;
             case 'all':
                 await pool.execute('DELETE FROM welcome_settings WHERE guild_id = ?', [guildId]);
@@ -189,18 +208,22 @@ export async function handleTest(interaction) {
             [guildId]
         );
 
-        if (rows.length === 0 || !rows[0].channel_id) {
+        const boost = interaction.options.getString('message') === 'boost';
+        if (!boost && !rows[0]?.channel_id) {
             await interaction.editReply('No welcome settings configured. Use `/manage welcome set-welcome` first.');
             return;
         }
 
-        const config = rows[0];
+        const config = rows[0] || {};
 
         // The same post a new member gets (core/greeting-manager.js), drawn for the person asking:
         // message style, text, and with the banner on the card with this server's background,
         // title, subtitle and light or dark style.
-        const { payload } = await renderWelcomePost(interaction.member, config, { preview: true });
-        const head = `Preview of the welcome post for <#${config.channel_id}>. Only you can see this.`;
+        const payload = boost ? await boostPost(interaction.member, config) : (await renderWelcomePost(interaction.member, config, { preview: true })).payload;
+        const where = Number(config.boost_enabled) && config.boost_channel_id ? `for <#${config.boost_channel_id}>` : '(not posted anywhere yet: switch it on and choose a channel on the Welcome messages page)';
+        const head = boost
+            ? `Preview of the boost post ${where}. Only you can see this.`
+            : `Preview of the welcome post for <#${config.channel_id}>. Only you can see this.`;
         const body = payload.content ? `${head}
 
 ${payload.content}` : head;

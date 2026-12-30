@@ -3,6 +3,9 @@
   Rows are fourthwall_tracked_shops (migration 341), managed through
   /api/guilds/:guildId/fourthwall/tracked (GET/POST/PUT/DELETE); core/fourthwall-shop-tracker.js
   posts the changes, gated per row by the notify_* columns.
+  "Your own shop" below it: fourthwall_connections with /connections and /connections/:id/routing of the same API; what
+  all shops share is saved through /feature-config/fourthwall (the `fourthwall` spec). Fourthwall sends its events to
+  dashboard/routes/webhooks/fourthwall.js; core/fourthwall-manager.js posts them.
 %>
 <%
 const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.type === undefined);
@@ -27,9 +30,9 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
         <div>
             <div class="page-section-title">
                 <i class="fas fa-shopping-bag" aria-hidden="true"></i>
-                <span>Fourthwall</span>
+                <h1><%= locals.pageTitle || 'Fourthwall' %></h1>
             </div>
-            <div class="page-section-subtitle">Works from the public shop pages; no store login needed.</div>
+            <div class="page-section-subtitle">Follow any shop, and post what happens in your own.</div>
         </div>
     </div>
 
@@ -37,7 +40,7 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="fw-tracked-title">Tracked shops <span class="cf-tab-count" id="fwCount">0</span></h2>
-                <p class="cf-section-desc">The first check only records the catalog; posts start with the first change after that. Changes to a shop's switches save straight away.</p>
+                <p class="cf-section-desc">Any shop, from its public pages; no login needed. The first check only records the catalog; posts start with the first change after that. Changes to a shop's switches save straight away.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -67,8 +70,83 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
             </div>
         </div>
     </section>
+
+    <section class="cf-section" aria-labelledby="fw-own-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="fw-own-title">Your own shop</h2>
+                <p class="cf-section-desc">Post orders, donations and memberships as they come in. Only for a shop you own: it needs an API login and the signing secret from Fourthwall.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div id="fwOwnList"><%- include('../kit/_state', { kind: 'loading', title: 'Loading your shops', text: null, id: null, boxed: false, compact: true }) %></div>
+
+            <div id="fwOwnSettings" hidden>
+                <div class="cf-rows-head" id="fw-own-head">For all your shops</div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="fwDefault">Default channel</label>
+                        <p class="cf-row-desc">For everything above that is set to Default channel.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="fwDefault" class="form-select" data-no-savebar>
+                            <option value="">Do not post</option>
+                            <% fwText.forEach(c => { %><option value="<%= c.id %>" data-kind="text">#<%= c.name %></option>
+                            <% }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="fwNames">Show customer names</label>
+                        <p class="cf-row-desc">The username they gave the shop, never an email address. Off: Supporter #1234.</p>
+                    </div>
+                    <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="fwNames" data-no-savebar></div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text"><label class="cf-row-label" for="fwAmounts">Show amounts</label></div>
+                    <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="fwAmounts" data-no-savebar></div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text"><label class="cf-row-label" for="fwColour">Colour</label></div>
+                    <div class="cf-row-control"><input type="color" class="form-control form-control-color" id="fwColour" value="#ff6b35" data-no-savebar></div>
+                </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'fourthwall-order', fields: { default_channel_id: 'fwDefault', show_customer_names: 'fwNames', show_amounts: 'fwAmounts', embed_color: 'fwColour' }, label: 'An order', scripts: false } }) %>
+                <div class="cf-section-foot">
+                    <span class="cf-status-line" id="fwOwnStatus" role="status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-primary" id="fwOwnSave">Save</button>
+                </div>
+            </div>
+
+            <div class="cf-rows-head" id="fw-connect-head">Connect a shop</div>
+            <div class="cf-row cf-row--stack">
+                <p class="cf-row-desc">In Fourthwall, open <a href="https://my-shop.fourthwall.com/admin/dashboard/settings/for-developers" target="_blank" rel="noopener">Settings, For developers</a> as a super admin of the shop. Create an API user under Open API, and copy the signing secret from the webhook section. CertiFried sets up the webhook itself. To change a login or secret, connect the shop again.</p>
+                <div class="cf-fields">
+                    <div class="cf-field">
+                        <label for="fwApiUser">API username</label>
+                        <input type="text" id="fwApiUser" class="form-control" maxlength="255" autocomplete="off" data-no-savebar>
+                    </div>
+                    <div class="cf-field">
+                        <label for="fwApiPass">API password</label>
+                        <input type="password" id="fwApiPass" class="form-control" maxlength="255" autocomplete="new-password" data-no-savebar>
+                    </div>
+                    <div class="cf-field">
+                        <label for="fwSecret">Signing secret</label>
+                        <input type="password" id="fwSecret" class="form-control" maxlength="255" autocomplete="new-password" data-no-savebar>
+                    </div>
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" id="fwConnectStatus" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-primary" id="fwConnect">Connect shop</button>
+            </div>
+        </div>
+    </section>
 </div>
 
+<template id="cfk-fw-preview"><%- include('../kit/_post-preview', { pp: { feature: 'fourthwall-shop', form: '.fw-shop', plain: true, scripts: false } }) %></template>
+<script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
 <script>
 (function () {
     const root = document.getElementById('fwPage');
@@ -127,6 +205,7 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
 
         const ctl = el('div', 'fw-shop-ctl');
         const sel = el('select', 'form-select form-select-sm');
+        sel.dataset.f = 'channel_id';
         sel.setAttribute('aria-label', 'Channel for ' + sub.shop_handle);
         if (!CHANNELS.some(c => c.id === String(sub.channel_id))) {
             const o = el('option', null, 'Deleted channel'); o.value = ''; o.selected = true; sel.appendChild(o);
@@ -151,7 +230,7 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
         const rm = el('button', 'btn btn-sm btn-danger', 'Remove');
         rm.type = 'button';
         rm.addEventListener('click', async () => {
-            if (!confirm('Stop tracking ' + sub.shop_handle + '? Posts for this shop stop right away.')) return;
+            if (!await CFDialog.ask('Stop tracking ' + sub.shop_handle + '?', 'Stop tracking', { text: 'Posts for this shop stop right away.', keep: 'Keep tracking it' })) return;
             rm.disabled = true;
             try { await call('DELETE', api + '/' + sub.id); load(); }
             catch (err) { rm.disabled = false; status(rowStatus, err.message, 'is-bad'); }
@@ -169,6 +248,7 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
                 const lab = el('label', 'cf-choice');
                 const cb = el('input');
                 cb.type = 'checkbox';
+                cb.dataset.f = key;
                 cb.checked = Number(sub[key]) === 1;
                 cb.addEventListener('change', async () => {
                     cb.disabled = true;
@@ -183,6 +263,9 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
             groups.appendChild(fs);
         });
         card.appendChild(groups);
+        const preview = $('cfk-fw-preview').content.firstElementChild.cloneNode(true);
+        preview.setAttribute('data-pp-id', sub.id);
+        card.appendChild(preview);
         return card;
     }
 
@@ -201,6 +284,7 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
             list.replaceChildren();
             if (!d.subscriptions.length) { list.appendChild(stateBox('No shops tracked yet', 'Add a shop below to post its new products and stock changes.')); return; }
             d.subscriptions.forEach(s => list.appendChild(shopCard(s)));
+            CFPostPreview.start(list);
         } catch (err) {
             list.replaceChildren(stateBox('Could not load the shops', err.message));
         }
@@ -225,6 +309,117 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
         } finally { $('fwAdd').disabled = false; }
     });
 
+    // ── Your own shop ──
+    const own = '/api/guilds/' + root.dataset.guildId + '/fourthwall';
+
+    /** A channel choice for one kind of event: not at all, the default channel, or one of its own. */
+    function routeSelect(id, now) {
+        const sel = el('select', 'form-select form-select-sm');
+        sel.id = id;
+        sel.setAttribute('data-no-savebar', '');
+        const add = (value, text, kind) => { const o = el('option', null, text); o.value = value; if (kind) o.dataset.kind = kind; if (value === now) o.selected = true; sel.appendChild(o); };
+        add('off', 'Do not post');
+        add('default', 'Default channel');
+        CHANNELS.forEach(c => add(c.id, '#' + c.name, 'text'));
+        if (now !== 'off' && now !== 'default' && !CHANNELS.some(c => c.id === now)) add(now, 'Deleted channel');
+        return sel;
+    }
+
+    function ownCard(shop, categories) {
+        const card = el('div', 'fw-shop');
+        const head = el('div', 'fw-shop-head');
+        const main = el('div', 'cf-list-main');
+        main.appendChild(el('span', 'fw-name', shop.shop_name || shop.shop_handle));
+        if (shop.last_event_at) main.appendChild(el('span', 'fw-meta', 'Last event ' + new Date(shop.last_event_at).toLocaleString()));
+        else if (!shop.secret_refused) main.appendChild(el('span', 'fw-meta', 'No event yet. To try it, choose Send test notification in Fourthwall, next to the webhook.'));
+        if (shop.secret_refused) main.appendChild(el('span', 'fw-meta is-bad', 'Events arrive, but they do not fit the signing secret, so nothing is posted. Copy the secret again and connect the shop once more below.'));
+        const status2 = el('span', 'cf-status-line');
+        status2.setAttribute('role', 'status');
+        status2.setAttribute('aria-live', 'polite');
+        const off = el('button', 'btn btn-sm btn-danger', 'Disconnect');
+        off.type = 'button';
+        off.addEventListener('click', async () => {
+            if (!await CFDialog.ask('Disconnect ' + (shop.shop_name || shop.shop_handle) + '?', 'Disconnect the shop', 'Its orders and donations are no longer posted here.')) return;
+            off.disabled = true;
+            try { await call('DELETE', own + '/connections/' + shop.id); loadOwn(); }
+            catch (err) { off.disabled = false; status(status2, err.message, 'is-bad'); }
+        });
+        head.append(main, off);
+        card.appendChild(head);
+
+        const fields = el('div', 'cf-fields');
+        const picks = categories.map(c => {
+            const id = 'fw-route-' + shop.id + '-' + c.key;
+            const f = el('div', 'cf-field');
+            const lab = el('label', null, c.label);
+            lab.htmlFor = id;
+            const sel = routeSelect(id, String(shop.routing[c.key]));
+            f.append(lab, sel);
+            if (c.hint) f.appendChild(el('span', 'cf-field-hint', c.hint));
+            fields.appendChild(f);
+            return [c.key, sel];
+        });
+        card.appendChild(fields);
+        const save = el('button', 'btn btn-sm btn-secondary', 'Save channels');
+        save.type = 'button';
+        save.addEventListener('click', async () => {
+            save.disabled = true;
+            status(status2, 'Saving', 'is-busy');
+            try { await call('PUT', own + '/connections/' + shop.id + '/routing', Object.fromEntries(picks.map(([k, sel]) => [k, sel.value]))); status(status2, 'Saved', 'is-ok'); }
+            catch (err) { status(status2, err.message, 'is-bad'); }
+            finally { save.disabled = false; }
+        });
+        const foot = el('div', 'fw-shop-ctl');
+        foot.append(save, status2);
+        card.appendChild(foot);
+        return card;
+    }
+
+    async function loadOwn() {
+        const list = $('fwOwnList');
+        try {
+            const d = await call('GET', own + '/connections');
+            list.replaceChildren();
+            $('fwOwnSettings').hidden = !d.connections.length;
+            if (!d.connections.length) { list.appendChild(stateBox('No shop connected', 'Connect yours below.')); return; }
+            d.connections.forEach(s => list.appendChild(ownCard(s, d.categories)));
+            $('fwDefault').value = d.config.default_channel_id || '';
+            $('fwNames').checked = d.config.show_customer_names;
+            $('fwAmounts').checked = d.config.show_amounts;
+            if (d.config.embed_color) $('fwColour').value = d.config.embed_color.toLowerCase();
+        } catch (err) {
+            list.replaceChildren(stateBox('Could not load your shops', err.message));
+        }
+    }
+
+    $('fwOwnSave').addEventListener('click', async () => {
+        const out = $('fwOwnStatus');
+        $('fwOwnSave').disabled = true;
+        status(out, 'Saving', 'is-busy');
+        try {
+            await call('PUT', '/api/guilds/' + root.dataset.guildId + '/feature-config/fourthwall', { default_channel_id: $('fwDefault').value, show_customer_names: $('fwNames').checked, show_amounts: $('fwAmounts').checked, embed_color: $('fwColour').value });
+            status(out, 'Saved', 'is-ok');
+        } catch (err) { status(out, err.message, 'is-bad'); }
+        finally { $('fwOwnSave').disabled = false; }
+    });
+
+    $('fwConnect').addEventListener('click', async () => {
+        const out = $('fwConnectStatus');
+        const inputs = [$('fwApiUser'), $('fwApiPass'), $('fwSecret')];
+        const empty = inputs.find(i => !i.value.trim());
+        if (empty) { empty.focus(); return status(out, 'Fill in all three.', 'is-bad'); }
+        $('fwConnect').disabled = true;
+        status(out, 'Connecting', 'is-busy');
+        try {
+            const d = await call('POST', own + '/connections', { api_username: inputs[0].value, api_password: inputs[1].value, signing_secret: inputs[2].value });
+            inputs.forEach(i => { i.value = ''; });
+            await loadOwn();
+            status(out, 'Connected ' + d.shop_name + '. ' + ($('fwDefault').value ? 'Orders and donations are posted from now on.' : 'Choose a default channel to start posting.'), 'is-ok');
+        } catch (err) { status(out, err.message, 'is-bad'); }
+        finally { $('fwConnect').disabled = false; }
+    });
+
     load();
+    loadOwn();
 })();
 </script>

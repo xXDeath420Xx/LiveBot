@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Buy Me a Coffee · CertiFried', description: 'Link your own Buy Me a Coffee account so the bot can announce your supporters in your Discord servers.', path: '/buymeacoffee', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Buy Me a Coffee', description: 'Link your own Buy Me a Coffee account so the bot can announce your supporters in your Discord servers.', path: '/buymeacoffee', noindex: true }) %>
     <script src="/js/csrf.js"></script>
     <style>
         .bmc-panel { padding: var(--cf-5); margin-bottom: var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); }
@@ -18,12 +18,15 @@
         .status-msg.ok { color: var(--cf-success); }
         .status-msg.err { color: var(--cf-danger); }
         .status-msg.info { color: var(--cf-text-3); }
-        .bmc-cmd { font-family: var(--cf-mono); font-size: 0.92em; color: var(--cf-text); }
+        .bmc-check { display: flex; align-items: center; gap: var(--cf-2); margin: var(--cf-3) 0 0; font-size: var(--cf-text-sm); }
+        .bmc-check input { margin: 0; }
+        #bmc-announce { margin-top: var(--cf-5); padding-top: var(--cf-2); border-top: 1px solid var(--cf-border); }
+        #bmc-announce[hidden] { display: none; }
         .bmc-targets { width: 100%; border-collapse: collapse; font-size: var(--cf-text-sm); }
         .bmc-targets th, .bmc-targets td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--cf-border); }
         .bmc-targets th { font-size: var(--cf-text-xs); font-weight: 500; color: var(--cf-text-3); }
         .bmc-targets tr:last-child td { border-bottom: 0; }
-        .bmc-targets .mono { font-family: var(--cf-mono); font-size: var(--cf-text-xs); }
+        .bmc-targets td:last-child { text-align: right; }
         .bmc-howto { margin: 0; padding-left: 1.3em; font-size: var(--cf-text-sm); line-height: 1.7; color: var(--cf-text-2); }
         .bmc-howto a { color: var(--cf-accent-fg); }
     </style>
@@ -57,8 +60,26 @@
 
         <section class="bmc-panel" aria-labelledby="bmc-targets-h">
             <h2 id="bmc-targets-h">Where your supporters are announced</h2>
-            <p class="muted">Add or change these with <span class="bmc-cmd">/creator buymeacoffee announce</span> in your server, choosing the channel for supporter posts.</p>
+            <p class="muted">New supporters, memberships and extras are posted there. Support from before you linked your account is not. Whoever manages the server can move your posts or switch them off.</p>
             <div id="bmc-targets-wrap"><p class="muted">Loading…</p></div>
+            <form id="bmc-announce" aria-labelledby="bmc-targets-h" hidden>
+                <div class="bmc-field">
+                    <label for="bmc-server">Server</label>
+                    <select id="bmc-server" class="form-select"></select>
+                </div>
+                <div class="bmc-field">
+                    <label for="bmc-channel">Channel</label>
+                    <select id="bmc-channel" class="form-select" aria-describedby="bmc-channel-note"></select>
+                    <p class="note" id="bmc-channel-note">Only channels you can write in yourself are listed.</p>
+                </div>
+                <label class="bmc-check"><input type="checkbox" id="bmc-names" checked> Show supporter names</label>
+                <label class="bmc-check"><input type="checkbox" id="bmc-amounts" checked> Show amounts</label>
+                <div class="bmc-actions">
+                    <button id="bmc-save" class="btn btn-primary" type="submit">Save</button>
+                    <button id="bmc-stop" class="btn btn-danger" type="button" hidden>Stop posting there</button>
+                    <span id="bmc-announce-msg" class="status-msg" role="status" aria-live="polite"></span>
+                </div>
+            </form>
         </section>
 
         <section class="bmc-panel" aria-labelledby="bmc-howto-h">
@@ -79,8 +100,8 @@
         const base = '/api/me/buymeacoffee';
 
         function el(tag, cls) { const e = document.createElement(tag); if (cls) e.className = cls; return e; }
-        function setMsg(msg, kind) {
-            const s = document.getElementById('bmc-status-msg');
+        function setMsg(msg, kind, where) {
+            const s = document.getElementById(where || 'bmc-status-msg');
             if (!s) return;
             s.textContent = msg || '';
             s.className = 'status-msg ' + (kind === 'err' ? 'err' : kind === 'ok' ? 'ok' : 'info');
@@ -113,47 +134,130 @@
             }
         }
 
-        function renderTargets(targets) {
-            const wrap = document.getElementById('bmc-targets-wrap');
+        const $ = (id) => document.getElementById(id);
+        let targets = [];
+
+        function renderTargets(data) {
+            targets = data.targets || [];
+            const wrap = $('bmc-targets-wrap');
             while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+            $('bmc-announce').hidden = !data.linked;
 
-            if (!targets || targets.length === 0) {
+            if (!targets.length) {
                 const p = el('p', 'muted');
-                p.textContent = 'No announcement channels yet. Use /creator buymeacoffee announce in a server to add one.';
+                p.textContent = data.linked ? 'Nowhere yet. Choose a server and a channel below.' : 'Link your account first, then choose a server and a channel here.';
                 wrap.appendChild(p);
-                return;
+            } else {
+                const box = el('div', 'cfs-table-wrap');
+                const tbl = el('table', 'bmc-targets');
+                const hr = el('tr');
+                ['Server', 'Channel', 'Status', ''].forEach(h => { const th = el('th'); th.scope = 'col'; th.textContent = h; hr.appendChild(th); });
+                const thead = el('thead');
+                thead.appendChild(hr);
+                const tbody = el('tbody');
+                for (const t of targets) {
+                    const tr = el('tr');
+                    const g = el('td'); g.textContent = t.guild_name || 'A server the bot is no longer in'; tr.appendChild(g);
+                    const c = el('td'); c.textContent = t.channel_name ? '#' + t.channel_name : 'Deleted channel'; tr.appendChild(c);
+                    const st = el('td');
+                    const badge = el('span', 'cfs-badge' + (t.enabled ? ' cfs-badge--ok' : ' cfs-badge--off'));
+                    badge.textContent = t.enabled ? 'On' : 'Off';
+                    st.appendChild(badge);
+                    tr.appendChild(st);
+                    const act = el('td');
+                    const b = el('button', 'btn btn-secondary btn-sm');
+                    b.type = 'button';
+                    b.textContent = 'Change';
+                    b.setAttribute('aria-label', 'Change ' + (t.guild_name || 'this server'));
+                    b.addEventListener('click', () => { pickServer(t.guild_id, t.guild_name); $('bmc-channel').focus(); });
+                    act.appendChild(b);
+                    tr.appendChild(act);
+                    tbody.appendChild(tr);
+                }
+                tbl.appendChild(thead);
+                tbl.appendChild(tbody);
+                box.appendChild(tbl);
+                wrap.appendChild(box);
             }
 
-            const box = el('div', 'cfs-table-wrap');
-            const tbl = el('table', 'bmc-targets');
-            const thead = el('thead');
-            const hr = el('tr');
-            ['Server', 'Channel', 'Status'].forEach(h => { const th = el('th'); th.textContent = h; hr.appendChild(th); });
-            thead.appendChild(hr);
-            tbl.appendChild(thead);
-
-            const tbody = el('tbody');
-            for (const t of targets) {
-                const tr = el('tr');
-                const g = el('td', 'mono'); g.textContent = t.guild_id || '—'; tr.appendChild(g);
-                const c = el('td', 'mono'); c.textContent = t.channel_id ? '#' + t.channel_id : '—'; tr.appendChild(c);
-                const st = el('td');
-                const badge = el('span', 'cfs-badge' + (Number(t.enabled) ? ' cfs-badge--ok' : ' cfs-badge--off'));
-                badge.textContent = Number(t.enabled) ? 'On' : 'Off';
-                st.appendChild(badge);
-                tr.appendChild(st);
-                tbody.appendChild(tr);
-            }
-            tbl.appendChild(tbody);
-            box.appendChild(tbl);
-            wrap.appendChild(box);
+            const chosen = $('bmc-server').value;
+            fill($('bmc-server'), 'Choose a server', (data.servers || []).map(s => [s.id, s.name]), chosen);
+            if (data.linked) showServer();
         }
+
+        function fill(select, first, items, chosen) {
+            while (select.firstChild) select.removeChild(select.firstChild);
+            [['', first]].concat(items).forEach(([value, text]) => {
+                const o = el('option');
+                o.value = value;
+                o.textContent = text;
+                select.appendChild(o);
+            });
+            if (items.some(([value]) => value === chosen)) select.value = chosen;
+        }
+
+        function pickServer(id, name) {
+            const sel = $('bmc-server');
+            if (![...sel.options].some(o => o.value === id)) { const o = el('option'); o.value = id; o.textContent = name || 'Unknown server'; sel.appendChild(o); }
+            sel.value = id;
+            showServer();
+        }
+
+        // The chosen server's channels, with what is saved for it.
+        async function showServer() {
+            const id = $('bmc-server').value;
+            const saved = targets.find(t => t.guild_id === id);
+            $('bmc-names').checked = saved ? saved.show_names : true;
+            $('bmc-amounts').checked = saved ? saved.show_amounts : true;
+            $('bmc-stop').hidden = !(saved && saved.enabled);
+            $('bmc-channel').disabled = true;
+            fill($('bmc-channel'), id ? 'Loading channels' : 'Choose a server first', []);
+            if (!id) return;
+            try {
+                const res = await fetch(base + '/servers/' + encodeURIComponent(id) + '/channels', { headers: { Accept: 'application/json' } });
+                const data = await res.json();
+                if ($('bmc-server').value !== id) return;   // another server was chosen meanwhile
+                if (!res.ok) throw new Error(data.error || 'The channels could not be loaded.');
+                fill($('bmc-channel'), data.channels.length ? 'Choose a channel' : 'No channel you can write in', data.channels.map(c => [c.id, '#' + c.name]), saved && saved.channel_id);
+                $('bmc-channel').disabled = false;
+                setMsg('', 'info', 'bmc-announce-msg');
+            } catch (e) {
+                fill($('bmc-channel'), 'Not available', []);
+                setMsg(e.message, 'err', 'bmc-announce-msg');
+            }
+        }
+
+        async function saveServer(body, done) {
+            const id = $('bmc-server').value;
+            if (!id) return setMsg('Choose a server.', 'err', 'bmc-announce-msg');
+            if (body.enabled !== false && !body.channel_id) return setMsg('Choose a channel.', 'err', 'bmc-announce-msg');
+            $('bmc-save').disabled = $('bmc-stop').disabled = true;
+            setMsg('Saving…', 'info', 'bmc-announce-msg');
+            try {
+                const res = await fetch(base + '/servers/' + encodeURIComponent(id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'That could not be saved. Try again in a minute.');
+                await load();
+                setMsg(done, 'ok', 'bmc-announce-msg');
+            } catch (e) {
+                setMsg(e.message, 'err', 'bmc-announce-msg');
+            } finally {
+                $('bmc-save').disabled = $('bmc-stop').disabled = false;
+            }
+        }
+
+        $('bmc-server').addEventListener('change', showServer);
+        $('bmc-announce').addEventListener('submit', (e) => {
+            e.preventDefault();
+            saveServer({ channel_id: $('bmc-channel').value, show_names: $('bmc-names').checked, show_amounts: $('bmc-amounts').checked }, 'Saved. New supporters are posted there.');
+        });
+        $('bmc-stop').addEventListener('click', () => saveServer({ enabled: false }, 'Stopped. Choose a channel and save to start again.'));
 
         async function load() {
             try {
                 const data = await fetch(base, { headers: { Accept: 'application/json' } }).then(r => r.json());
                 renderStatus(data);
-                renderTargets(data.targets);
+                renderTargets(data);
             } catch (e) {
                 setMsg('Could not load your link status.', 'err');
             }
@@ -185,7 +289,7 @@
         });
 
         unlinkBtn.addEventListener('click', async () => {
-            if (!confirm('Unlink your Buy Me a Coffee account? This also removes all of your announce channels.')) return;
+            if (!await CFDialog.ask('Unlink your Buy Me a Coffee account?', 'Unlink it', { text: 'All of your announce channels are removed too.', keep: 'Keep it linked' })) return;
             unlinkBtn.disabled = true;
             setMsg('Unlinking…', 'info');
             try {

@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import logger from './logger.js';
-import { getModelPath, logFallback } from './piper-tts.js';
+import { getModelPath, logFallback, admitVoice } from './piper-tts.js';
 
 const kokoroLogic = createRequire(import.meta.url)('./kokoro-logic.cjs');
 
@@ -167,7 +167,8 @@ export async function padWav(file, lead, tail) {
 /**
  * Speak `text` with a voice, returning a padded WAV path the caller must delete.
  * Piper falls back to one respawn if the worker died between phrases; a Kokoro voice falls back
- * to Piper's default voice.
+ * to Piper's default voice. options.where: whose words and where they are heard, for a voice made from a
+ * real person (utils/piper-tts.cjs admitVoice); without it such a voice is replaced by the default one.
  */
 export async function synthesizeFast(text, voice, options = {}) {
     const opts = { ...DEFAULTS, ...options };
@@ -226,15 +227,30 @@ export function synthesizeFastStream(text, voice, options = {}) {
     return out;
 }
 
-async function piperFast(text, voice, options) {
-    const modelPath = getModelPath(voice);
-    if (!modelPath) throw new Error(`Voice '${voice}' not found`);
-    return piperAt(modelPath, text, options);
+async function piperFast(text, voice, { where = null, ...options } = {}) {
+    const admitted = await admitVoice(voice, where);
+    const speak = (name) => {
+        const modelPath = getModelPath(name);
+        if (!modelPath) throw new Error(`Voice '${name}' not found`);
+        return piperAt(modelPath, text, options);
+    };
+    const file = await speak(admitted.voice);
+    if (!admitted.mark) return file;
+    try {
+        await admitted.mark(file);
+        return file;
+    } catch (err) {
+        // Never played without its mark: the default voice says it instead.
+        fs.promises.unlink(file).catch(() => {});
+        logFallback(`Personal voice ${voice} could not be marked (${err.message}); using Piper ${kokoroLogic.FALLBACK_PIPER_VOICE}`);
+        return speak(kokoroLogic.FALLBACK_PIPER_VOICE);
+    }
 }
 
 /**
  * Speak with an explicit model file: own voices (core/voice-clone/synth.js) are decrypted into /dev/shm and are never
- * in piper_models/ or any voice list. Returns a padded WAV path the caller must delete.
+ * in piper_models/ or any voice list. Returns a padded WAV path the caller must delete. Not gated and not marked here:
+ * that caller checks the policy and marks the clip itself.
  */
 export async function synthesizeWithModel(text, modelPath, options = {}) {
     if (!path.isAbsolute(String(modelPath || '')) || !String(modelPath).endsWith('.onnx')) throw new Error('bad model path');

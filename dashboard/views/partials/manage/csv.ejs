@@ -19,7 +19,7 @@ const csvStreamers = (typeof consolidatedStreamers !== 'undefined' && Array.isAr
         <div>
             <div class="page-section-title">
                 <i class="fas fa-file-csv"></i>
-                <span>CSV import and export</span>
+                <h1><%= locals.pageTitle || 'CSV import and export' %></h1>
             </div>
             <div class="page-section-subtitle">Streamers only. One row per streamer.</div>
         </div>
@@ -38,7 +38,7 @@ const csvStreamers = (typeof consolidatedStreamers !== 'undefined' && Array.isAr
                 <p class="cf-section-desc">New streamers are added. For streamers already here, the channel, role and message in the file replace the current ones; empty cells leave them as they are. Up to 200 rows per file.</p>
             </div>
         </header>
-        <form class="cf-rows" id="csvImportForm" action="/manage/<%= guild.id %>/import-csv" method="POST" enctype="multipart/form-data">
+        <form class="cf-rows" id="csvImportForm" data-own-save action="/manage/<%= guild.id %>/import-csv" method="POST" enctype="multipart/form-data">
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="csvFile">CSV file</label>
@@ -93,7 +93,7 @@ const csvStreamers = (typeof consolidatedStreamers !== 'undefined' && Array.isAr
         <div class="cf-rows">
             <div class="cf-row cf-row--stack">
                 <dl class="csv-cols">
-                    <dt>platform</dt><dd>twitch, youtube, kick, tiktok or rumble. Required.</dd>
+                    <dt>platform</dt><dd>twitch, youtube, kick or tiktok. Required.</dd>
                     <dt>username</dt><dd>The channel name. For YouTube, the channel ID (starts with UC). Required.</dd>
                     <dt>discord_user_id</dt><dd>The streamer's Discord user ID, to link them.</dd>
                     <dt>announcement_channel_id</dt><dd>The channel ID live alerts go to.</dd>

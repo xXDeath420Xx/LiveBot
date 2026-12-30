@@ -2,10 +2,9 @@ import './fixtures/test-log-dir.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createActivityLog, detailOf, withActor, currentActor, actorFromRequest, activityActorMiddleware } from '../core/stream-bot/activity/log.js';
-import { areaOfPath, cleanAreas, editorMiddleware } from '../core/stream-bot/activity/editors.js';
 import { wrapStoreForActivity } from '../core/stream-bot/wave-h/index.js';
 
-/* Wave H, gap #54: activity log entries, secret masking, the actor context, the store wrapper and the editor switch. No database. */
+/* Wave H, gap #54: activity log entries, secret masking, the actor context and the store wrapper. No database. */
 
 function fakeDb() {
     const rows = [];
@@ -79,41 +78,4 @@ test('the store wrapper logs automation and settings changes with an actor, and 
     });
     assert.deepEqual(rec.map((e) => [e.area, e.action, e.target]), [['automations', 'add', 'Raid thanks'], ['automations', 'edit', 'Hype 2'], ['automations', 'off', 'Hype 2'],
         ['automations', 'delete', 'Hype 2'], ['moderation', 'set', 'moderation']]);
-});
-
-test('editor areas map paths; the switch runs only granted areas as the streamer', async () => {
-    assert.equal(areaOfPath('/studio/web/commands'), 'commands');
-    assert.equal(areaOfPath('/stream/bot/api/commands/4/hug'), 'commands');
-    assert.equal(areaOfPath('/stream/bot/api/twitch-channel/123/custom/5'), 'commands');
-    assert.equal(areaOfPath('/stream/bot/api/giveaway-prizes/4/keys'), 'giveaways');
-    assert.equal(areaOfPath('/stream/bot/automations/12'), 'automations');
-    for (const p of ['/stream/bot/connections', '/studio/web/editors', '/stream/bot/api/editors', '/stream/bot/api/devices/token', '/studio/web/packs', '/stream/bot/api/dev/v1/me', '/studio/web/developer', '/stream/bot/import']) {
-        assert.equal(areaOfPath(p), null, p);
-    }
-    assert.deepEqual(cleanAreas(['commands', 'nope', 'timers', 'commands']), ['commands', 'timers']);
-
-    const grants = new Map([['7:9', { areas: ['commands'], ownerId: '1', ownerName: 'Maple' }]]);
-    const mw = editorMiddleware({ storeP: async () => ({ grantFor: async (pid, uid) => grants.get(`${pid}:${uid}`) || null }) });
-    const run = async (path, session) => {
-        const req = { path, user: { id: '9', username: 'rowan' }, session }; const res = { locals: {} };
-        await new Promise((r) => mw(req, res, r));
-        return { req, res };
-    };
-    let r = await run('/stream/bot/api/commands', { cfEditFor: { profileId: 7 } });
-    assert.equal(r.req.user.id, '1', 'runs as the streamer');
-    assert.equal(r.req.user.username, 'rowan');
-    assert.deepEqual(r.req.cfEditor.by, { id: '9', name: 'rowan' });
-    assert.equal(actorFromRequest(r.req).kind, 'editor');
-    r = await run('/stream/bot/api/timers', { cfEditFor: { profileId: 7 } });
-    assert.equal(r.req.user.id, '9', 'an area not given stays the editor\'s own');
-    assert.equal(r.res.locals.cfEditing.inArea, false);
-    r = await run('/stream/bot/connections', { cfEditFor: { profileId: 7 } });
-    assert.equal(r.req.user.id, '9');
-    r = await run('/stream/bot/api/commands', {});
-    assert.equal(r.req.user.id, '9', 'not working on anyone');
-    grants.clear();
-    const s = { cfEditFor: { profileId: 8 } };
-    r = await run('/stream/bot/api/commands', s);
-    assert.equal(r.req.user.id, '9', 'a revoked grant: back to their own');
-    assert.equal(s.cfEditFor, undefined);
 });

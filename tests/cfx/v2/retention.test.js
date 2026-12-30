@@ -1,8 +1,7 @@
 // Greenhouse Tycoon (cfx v2), phase 5: retention.
 //   - every v2 table is either swept (config/retention.js RETENTION) or small by design (BOUNDED);
 //   - each swept column exists and is indexed;
-//   - the bot's nightly sweeper (jobs/retention-sweeper.js) deletes the old rows of each and keeps the rest, and
-//     does not skip gh_ rows while the old game is frozen;
+//   - the bot's nightly sweeper (jobs/retention-sweeper.js) deletes the old rows of each and keeps the rest;
 //   - migration 437 inserts the policy rows;
 //   - a save older than the ledger window is never "fresh" when its sign-in is linked elsewhere.
 // Throwaway ghtest_<hex>_ tables, dropped at the end.
@@ -15,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { setupTestDb, closePool } from './_helpers.js';
 import { TABLES } from '../../../services/cfx/store/schema.js';
 import { RETENTION, BOUNDED, LEDGER_RETENTION_DAYS, retentionPolicyRows } from '../../../services/cfx/config/retention.js';
-import { sweepTable, sweepable } from '../../../jobs/retention-sweeper.js';
+import { sweepTable } from '../../../jobs/retention-sweeper.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 let ctx;
@@ -75,12 +74,6 @@ describe('the policy', () => {
         assert.match(src, /INSERT IGNORE INTO data_retention_policy \(table_name, timestamp_column, retain_days, enabled, notes\) VALUES \?/);
         assert.match(src, /retentionPolicyRows\(PREFIX\)/);
         assert.match(src, /DELETE FROM data_retention_policy WHERE table_name IN \(\?\)/);
-    });
-
-    test('the sweeper keeps gh_ rows while the old game is frozen (it only holds back cfx_)', () => {
-        const rows = [{ table_name: 'gh_ledger' }, { table_name: 'gh_notifications' }, { table_name: 'cfx_worker_logs' }, { table_name: 'message_logs' }];
-        const kept = sweepable(rows).map(r => r.table_name);
-        assert.ok(kept.includes('gh_ledger') && kept.includes('gh_notifications') && kept.includes('message_logs'));
     });
 });
 

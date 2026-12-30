@@ -91,10 +91,3 @@ test('guild pages load members first: the first snowflake that is a known guild'
     assert.deepEqual(asked, [['123456789012345678', true]]);
 });
 
-test('sprites.js keeps its Epic sync, hotfix poll and alert DM jobs in the bot process only', async () => {
-    const fs = await import('node:fs');
-    const src = fs.readFileSync(new URL('../dashboard/routes/sprites.js', import.meta.url), 'utf8');
-    for (const fn of ['periodicBackgroundSync', 'pollHotfixConfig', 'periodicHealthCheck']) {
-        assert.match(src, new RegExp(`if \\(runsSingletonJobs\\(\\)\\) \\{\\n  setTimeout\\(${fn},`), fn);
-    }
-});

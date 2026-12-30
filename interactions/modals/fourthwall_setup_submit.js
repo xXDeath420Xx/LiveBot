@@ -1,4 +1,5 @@
 import logger from '../../utils/logger.js';
+import { sanitizeUserText } from '../../core/fourthwall-helpers.js';
 
 export async function handleFourthwallSetupSubmit(interaction) {
     if (!interaction.memberPermissions?.has('ManageGuild')) {
@@ -6,30 +7,23 @@ export async function handleFourthwallSetupSubmit(interaction) {
     }
     await interaction.deferReply({ ephemeral: true });
 
-    const handle = interaction.fields.getTextInputValue('handle').trim();
-    const apiUser = interaction.fields.getTextInputValue('api_user').trim();
-    const apiPass = interaction.fields.getTextInputValue('api_pass').trim();
-    const storefrontToken = (interaction.fields.getTextInputValue('storefront_token') || '').trim() || null;
-
-    if (!/^[a-z0-9-]{1,100}$/i.test(handle)) {
-        return interaction.editReply('Shop handle must be alphanumeric/dashes only.');
-    }
-
+    const value = (id) => (interaction.fields.getTextInputValue(id) || '').trim();
     try {
         const mgr = interaction.client.fourthwallManager;
         if (!mgr) throw new Error('Fourthwall manager not initialized');
         const result = await mgr.connectShop({
             guildId: interaction.guildId,
-            shopHandle: handle,
-            apiUser, apiPass, storefrontToken,
+            apiUser: value('api_user'), apiPass: value('api_pass'), signingSecret: value('signing_secret'),
+            storefrontToken: value('storefront_token') || null,
             connectedBy: interaction.user.id
         });
         await interaction.editReply(
-            `✓ Connected **${result.shopName || handle}** (registered ${result.registeredEvents} webhook subscriptions).\n` +
-            `Configure routing with \`/fourthwall route\` or via the dashboard.`
+            `Connected **${sanitizeUserText(result.shopName)}** (\`${result.shopHandle}\`).\n` +
+            'Choose where its orders and donations go with `/fourthwall default-channel` and `/fourthwall route`, or on the Fourthwall page of the dashboard. ' +
+            'To try it, choose Send test notification in Fourthwall, next to the new webhook.'
         );
     } catch (err) {
         logger.error('[FW Setup Modal] failed', { err: err.message });
-        await interaction.editReply(`Connection failed: ${err.message}`);
+        await interaction.editReply(err.fourthwall ? err.message : 'The shop could not be connected. Try again in a minute.');
     }
 }

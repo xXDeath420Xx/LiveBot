@@ -1,14 +1,14 @@
 <%#
-  Welcome and farewell messages: one form (POST update-welcome, multipart for the banner upload)
-  covering the join message, its banner image and the leave message. Built on the settings-row
+  Welcome and farewell messages: one form (POST update-welcome, multipart for the banner uploads)
+  covering the join message, its banner image, the leave message, thanks for a boost and bans. Built on the settings-row
   kit (cf-settings.css); field names and ids are unchanged.
 %>
 <%# The page map passes the welcome settings as `settings`; older callers set `welcomeSettings`. %>
 <% const ws = (typeof settings !== 'undefined' && settings) ? settings : ((typeof welcomeSettings !== 'undefined' && welcomeSettings) ? welcomeSettings : {}); %>
 <%#
   Also on this form: the welcome DM (dm_welcome_*), plain-text or embed style for each message
-  (message_type, goodbye_message_type, ban_message_type; embed_color for the welcome embed) and the
-  ban announcement (ban_*), read by core/greeting-manager.js. Each message has a preview that fills
+  (message_type, goodbye_message_type, ban_message_type; embed_color for the welcome embed), the
+  ban announcement (ban_*), read by core/greeting-manager.js, and boost thanks (boost_*, core/boost-thanks.js). Each message has a preview that fills
   the variables in the browser with sample values (the script at the end).
 %>
 <%
@@ -20,13 +20,22 @@ const wlColour = /^#[0-9a-fA-F]{6}$/.test(String(ws.embed_color || '')) ? ws.emb
 const wlSample = JSON.stringify({
     server: (guild && guild.name) || 'Your server',
     members: Number(guild && guild.memberCount) || 100,
-    light: String(ws.card_style || 'dark').toLowerCase() === 'light',
+    boosts: Number(guild && guild.premiumSubscriptionCount) || 1,
+    level: Number(guild && guild.premiumTier) || 0,
 }).replace(/</g, '\\u003c');
+// The card's style and light designs (utils/welcome-card-palettes.js, from services/manage-sections.js).
+const wlCards = (typeof welcomeCards !== 'undefined' && welcomeCards) ? welcomeCards : null;
+// Boost thanks (migration 660). A row that never saved this section shows the embed style, which is what the bot uses.
+const wlBoostStyle = ws.boost_message_type === 'text' ? 'text' : 'embed';
+const wlBoostColour = /^#[0-9a-fA-F]{6}$/.test(String(ws.boost_embed_color || '')) ? ws.boost_embed_color : '';
+const wlRoles = (typeof roles !== 'undefined' && roles) || [];
+const wlBotTop = (() => { try { const p = guild.members.me.roles.highest.position; return Number.isFinite(p) ? p : null; } catch (e) { return null; } })();
 %>
 <style>
     .wl-vars { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
     .wl-vars dt { margin: 0; font-family: var(--cf-mono); color: var(--cf-text); }
     .wl-vars dd { margin: 0; }
+    .wl-swatch { flex: none; width: 2.5rem; height: 1.25rem; border-radius: 6px; border: 1px solid var(--cf-border); }
     @media (max-width: 640px) { .wl-vars { grid-template-columns: 1fr; } .wl-vars dd { margin-bottom: 6px; } }
 </style>
 
@@ -35,13 +44,13 @@ const wlSample = JSON.stringify({
         <div>
             <div class="page-section-title">
                 <i class="fas fa-door-open"></i>
-                <span>Welcome and farewell</span>
+                <h1><%= locals.pageTitle || 'Welcome and farewell' %></h1>
             </div>
-            <div class="page-section-subtitle">Messages for arrivals, departures and bans, and a DM for new members.</div>
+            <div class="page-section-subtitle">Messages for arrivals, departures, boosts and bans, and a DM for new members.</div>
         </div>
     </div>
 
-    <form action="/manage/<%= guild.id %>/update-welcome" method="POST" enctype="multipart/form-data">
+    <form action="/manage/<%= guild.id %>/update-welcome" method="POST" enctype="multipart/form-data" data-ajax>
         <details class="cf-section cf-fold" open>
             <summary class="cf-section-head">
                 <div>
@@ -135,10 +144,11 @@ const wlSample = JSON.stringify({
                         <input type="checkbox" class="cf-switch" role="switch" id="banner_enabled" name="banner_enabled" aria-describedby="banner_enabled-desc" <%= ws.banner_enabled ? 'checked' : '' %>>
                     </div>
                 </div>
+                <% if (wlCards) { %><%- include('_banner-look', { cards: wlCards, look: ws, prefix: '', boxId: 'cfk-wl-designs' }) %><% } %>
                 <div class="cf-row cf-row--sub">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-welcome-card_title_text">Banner title</label>
-                        <p class="cf-row-desc">The large line on the banner.</p>
+                        <p class="cf-row-desc">The large line on the banner. On a light one it is the small line above their name.</p>
                     </div>
                     <div class="cf-row-control">
                         <input id="f-welcome-card_title_text" type="text" class="form-control" name="card_title_text" value="<%= ws.card_title_text ? ws.card_title_text : 'Welcome, {user}!' %>" placeholder="Welcome, {user}!">
@@ -300,6 +310,136 @@ const wlSample = JSON.stringify({
         <details class="cf-section cf-fold" open>
             <summary class="cf-section-head">
                 <div>
+                    <h2 class="cf-section-title" id="wl-boost-title">Boost thanks</h2>
+                    <p class="cf-section-desc">Posted when a member starts to boost the server, with an extra role for as long as they do.</p>
+                </div>
+            </summary>
+            <div class="cf-rows">
+                <input type="hidden" name="boost_form" value="1">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-on">Boost thanks</label>
+                        <p class="cf-row-desc" id="cfk-boost-on-desc">Thanks a member once for a boost. Discord does not tell a bot about a second boost of the same member. Discord also writes its own line in the system messages channel, unless you switched that off in the server's settings.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="cfk-boost-on" name="boost_enabled" aria-describedby="cfk-boost-on-desc" <%= Number(ws.boost_enabled) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-channel">Boost channel</label>
+                        <p class="cf-row-desc">Where the message is posted. Without a channel only the extra role is given.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="cfk-boost-channel" class="form-select" name="boost_channel_id">
+                            <%- include('../kit/_pick-options', { items: channels, selected: ws.boost_channel_id || null, kind: 'channel', only: 'text', empty: 'No message' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-role">Extra role</label>
+                        <p class="cf-row-desc" id="cfk-boost-role-desc">Given while a member boosts and taken back when the boost ends. Members who boost already get it within the hour. Somebody who had the role before keeps it.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select data-gives="some" id="cfk-boost-role" class="form-select" name="boost_role_id" aria-describedby="cfk-boost-role-desc">
+                            <%- include('../kit/_pick-options', { items: wlRoles, selected: ws.boost_role_id || null, kind: 'role', botTop: wlBotTop, empty: 'No extra role' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--stack">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-style">Message style</label>
+                    </div>
+                    <div class="cf-opts" role="radiogroup" aria-label="Message style">
+                        <label class="cf-opt">
+                            <input type="radio" id="cfk-boost-style" name="boost_message_type" value="text"<%= wlBoostStyle === 'text' ? ' checked' : '' %>>
+                            <span class="cf-opt-body"><span class="cf-opt-title">Plain text</span><span class="cf-opt-desc">An ordinary message.</span></span>
+                        </label>
+                        <label class="cf-opt">
+                            <input type="radio" name="boost_message_type" value="embed"<%= wlBoostStyle === 'embed' ? ' checked' : '' %>>
+                            <span class="cf-opt-body"><span class="cf-opt-title">Embed</span><span class="cf-opt-desc">A coloured box with their name and the number of boosts. They are mentioned above it.</span></span>
+                        </label>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-colour">Embed colour</label>
+                        <p class="cf-row-desc">A hex colour such as <code>#5865F2</code>. Leave it empty for the pink of Discord's boosts.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="cfk-boost-colour" type="text" class="form-control" name="boost_embed_color" value="<%= wlBoostColour %>" placeholder="#F47FFF" maxlength="7" pattern="#?[0-9a-fA-F]{6}" spellcheck="false" autocomplete="off">
+                    </div>
+                </div>
+                <div class="cf-row cf-row--stack">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-text">Boost text</label>
+                        <p class="cf-row-desc" id="cfk-boost-text-desc">You can use the variables of the welcome text, and <code>{boosts}</code> (how many boosts the server has) and <code>{level}</code> (its boost level).</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <textarea id="cfk-boost-text" class="form-control" name="boost_message" rows="3" maxlength="2000" aria-describedby="cfk-boost-text-desc" placeholder="{user.mention} boosted the server. Thank you."><%= ws.boost_message || '' %></textarea>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--stack">
+                    <div class="cf-row-text">
+                        <span class="cf-row-label" id="wl-pv-boost-title">Preview</span>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-dc-frame" id="cfk-pv-boost" aria-live="polite" aria-labelledby="wl-pv-boost-title"></div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-banner">Banner image</label>
+                        <p class="cf-row-desc" id="cfk-boost-banner-desc">Adds a picture with the member's avatar and name, like the welcome banner.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="cfk-boost-banner" name="boost_banner_enabled" aria-describedby="cfk-boost-banner-desc" <%= Number(ws.boost_banner_enabled) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <% if (wlCards) { %><%- include('_banner-look', { cards: wlCards, look: { card_style: ws.boost_card_style, card_pool: ws.boost_card_pool, card_rotation: ws.boost_card_rotation }, prefix: 'boost_', boxId: 'cfk-boost-designs' }) %><% } %>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-title">Banner title</label>
+                        <p class="cf-row-desc">The large line on the banner. On a light one it is the small line above their name.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="cfk-boost-title" type="text" class="form-control" name="boost_card_title" value="<%= ws.boost_card_title || '' %>" placeholder="Thank you, {user}" maxlength="255">
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-subtitle">Banner subtitle</label>
+                        <p class="cf-row-desc">The smaller line under it.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="cfk-boost-subtitle" type="text" class="form-control" name="boost_card_subtitle" value="<%= ws.boost_card_subtitle || '' %>" placeholder="{server} has {boosts} boosts now" maxlength="255">
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-file">Background image</label>
+                        <p class="cf-row-desc" id="cfk-boost-file-desc">A JPG or PNG up to 5 MB. An uploaded image is used instead of the link below.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="cfk-boost-file" type="file" class="form-control" name="boost_background_file" accept="image/png,image/jpeg,image/jpg" aria-describedby="cfk-boost-file-desc">
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-boost-link">Background image link</label>
+                        <p class="cf-row-desc">Or paste the address of an image that is already online.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="cfk-boost-link" type="text" class="form-control" name="boost_card_background_url" value="<%= ws.boost_card_background_url || '' %>" placeholder="https://example.com/image.png" inputmode="url">
+                    </div>
+                </div>
+            </div>
+        </details>
+
+        <details class="cf-section cf-fold" open>
+            <summary class="cf-section-head">
+                <div>
                     <h2 class="cf-section-title" id="wl-ban-title">Ban announcement</h2>
                     <p class="cf-section-desc">Posted when a member is banned, whether by a moderator, another bot or the bot's own protection.</p>
                 </div>
@@ -395,39 +535,56 @@ const wlSample = JSON.stringify({
     function val(id) { var n = $(id); return n ? n.value : ''; }
     function on(id) { var n = $(id); return !!(n && n.checked); }
     function style(name) { var r = document.querySelector('input[name="' + name + '"]:checked'); return r ? r.value : 'text'; }
-    function bannerBox() {
+    function bannerBox(title, subtitle) {
         var b = document.createElement('div');
         b.className = 'cf-dc-image cf-dc-ph';
+        var v = { user: DISPLAY, server: S.server, memberCount: String(S.members), boosts: String(S.boosts), level: String(S.level) };
         var t = document.createElement('strong');
-        t.textContent = P.fill(val('f-welcome-card_title_text') || 'Welcome, {user}!', { user: DISPLAY, server: S.server, memberCount: String(S.members) });
+        t.textContent = P.fill(title, v);
         b.appendChild(t);
-        b.appendChild(document.createTextNode(P.fill(val('f-welcome-card_subtitle_text') || 'Welcome to {server}!', { user: DISPLAY, server: S.server, memberCount: String(S.members) })));
+        b.appendChild(document.createTextNode(P.fill(subtitle, v)));
         return b;
+    }
+    // A post with the member mentioned above an embed, or plain text with the picture under it.
+    function post(box, o) {
+        if (o.embed) {
+            P.render(box, { content: AT, embed: { colour: o.colour, author: o.banner ? null : DISPLAY, title: o.title || null, text: o.text, image: o.banner || null, foot: o.foot }, note: o.note });
+        } else {
+            P.render(box, { content: o.text, note: o.note });
+            if (o.banner) box.insertBefore(o.banner, box.children[1] || null);
+        }
     }
 
     function render() {
         var extraJoin = { quirky: AT + ' just showed up!', quirky_plain: DISPLAY + ' just showed up!' };
         var foot = S.server + ' \u2022 Member #' + S.members;
         var embedJoin = style('message_type') === 'embed';
-        var colourRow = $('f-welcome-embed_color') && $('f-welcome-embed_color').closest('.cf-row');
-        if (colourRow) colourRow.hidden = !embedJoin;
+        var light = style('card_style') === 'light';
+        // What belongs to the other choice is hidden, not switched off, so nothing typed is lost.
+        [['f-welcome-embed_color', embedJoin], ['cfk-boost-colour', style('boost_message_type') === 'embed']].forEach(function (x) {
+            var row = $(x[0]) && $(x[0]).closest('.cf-row');
+            if (row) row.hidden = !x[1];
+        });
+        if ($('cfk-wl-designs')) $('cfk-wl-designs').hidden = !light;
+        if ($('cfk-boost-designs')) $('cfk-boost-designs').hidden = style('boost_card_style') !== 'light';
 
         // Welcome
-        var text = fill(val('f-welcome-message') || 'Welcome {user.mention}!', extraJoin);
-        var banner = on('banner_enabled');
-        var joinNote = $('f-welcome-channel_id') && !$('f-welcome-channel_id').value ? 'Off: choose a welcome channel to post this.' : '';
-        if (embedJoin) {
-            P.render($('wl-pv-join'), { content: AT, embed: {
-                colour: P.colour(val('f-welcome-embed_color'), banner && S.light ? '#8fc7f0' : '#cdc3ff'),
-                author: banner ? null : DISPLAY,
-                title: banner && !S.light ? 'A random greeting line, like "' + DISPLAY + ' just showed up!"' : null,
-                text: text, image: banner ? bannerBox() : null, foot: foot
-            }, note: joinNote });
-        } else {
-            var box = $('wl-pv-join');
-            P.render(box, { content: text, note: joinNote });
-            if (banner) box.insertBefore(bannerBox(), box.children[1] || null);
-        }
+        var banner = on('banner_enabled') ? bannerBox(val('f-welcome-card_title_text') || 'Welcome, {user}!', val('f-welcome-card_subtitle_text') || 'Welcome to {server}!') : null;
+        post($('wl-pv-join'), {
+            embed: embedJoin, text: fill(val('f-welcome-message') || 'Welcome {user.mention}!', extraJoin), banner: banner, foot: foot,
+            colour: P.colour(val('f-welcome-embed_color'), banner && light ? '#8fc7f0' : '#cdc3ff'),
+            title: banner && !light ? 'A random greeting line, like "' + DISPLAY + ' just showed up!"' : null,
+            note: $('f-welcome-channel_id') && !$('f-welcome-channel_id').value ? 'Off: choose a welcome channel to post this.' : ''
+        });
+
+        // Boost
+        post($('cfk-pv-boost'), {
+            embed: style('boost_message_type') === 'embed',
+            text: fill(val('cfk-boost-text') || '{user.mention} boosted the server. Thank you.', { boosts: String(S.boosts), level: String(S.level) }),
+            banner: on('cfk-boost-banner') ? bannerBox(val('cfk-boost-title') || 'Thank you, {user}', val('cfk-boost-subtitle') || '{server} has {boosts} boosts now') : null,
+            colour: P.colour(val('cfk-boost-colour'), '#f47fff'), foot: S.server + ' \u2022 ' + S.boosts + (S.boosts === 1 ? ' boost' : ' boosts'),
+            note: !on('cfk-boost-on') ? 'Off: switch boost thanks on to post this.' : !$('cfk-boost-channel').value ? 'Not posted: choose a boost channel to post this.' : ''
+        });
 
         // DM
         P.render($('wl-pv-dm'), { content: fill(val('f-welcome-dm_welcome_message') || 'Welcome to {server}, {user.display}!'),
@@ -435,14 +592,16 @@ const wlSample = JSON.stringify({
 
         // Farewell
         var bye = fill(val('f-welcome-goodbye_message') || '**{user}** left the server.');
-        var byeNote = on('goodbye_enabled') ? '' : 'Off: switch farewell messages on to post this.';
+        var byeNote = !on('goodbye_enabled') ? 'Off: switch farewell messages on to post this.'
+            : ($('f-welcome-goodbye_channel_id') && !$('f-welcome-goodbye_channel_id').value ? 'Off: choose a farewell channel to post this.' : '');
         P.render($('wl-pv-leave'), style('goodbye_message_type') === 'embed'
             ? { embed: { colour: '#99aab5', author: DISPLAY, text: bye, foot: S.server + ' \u2022 ' + S.members + ' members' }, note: byeNote }
             : { content: bye, note: byeNote });
 
         // Ban: nothing in a ban post pings, so a mention shows as plain text
         var ban = fill(val('f-welcome-ban_message') || '**{user}** was banned from {server}.', { reason: 'Posting scam links', moderator: 'a moderator', 'user.mention': '@' + NAME, mention: '@' + NAME });
-        var banNote = on('ban_enabled') ? '' : 'Off: switch ban announcements on to post this.';
+        var banNote = !on('ban_enabled') ? 'Off: switch ban announcements on to post this.'
+            : ($('f-welcome-ban_channel_id') && !$('f-welcome-ban_channel_id').value ? 'Off: choose a ban channel to post this.' : '');
         P.render($('wl-pv-ban'), style('ban_message_type') === 'embed'
             ? { embed: { colour: '#ed4245', author: NAME, text: ban, foot: S.server }, note: banNote }
             : { content: ban, note: banNote });

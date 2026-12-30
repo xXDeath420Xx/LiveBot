@@ -24,7 +24,7 @@ test('channel names are Discord-safe and never empty', () => {
 });
 
 test('custom ids stay under Discord\'s 100-character limit with real snowflakes', () => {
-    const snow = '1000000000042021889';
+    const snow = '1000000000000200260';
     for (const id of [
         `${IDS.open}${snow}:${snow}`, `${IDS.pick}${snow}`, `${IDS.route}${snow}`,
         `${IDS.close}2147483647`, `${IDS.block}2147483647`, `${IDS.closeModal}2147483647`, IDS.cancel,
@@ -42,10 +42,10 @@ test('no registered prefix shadows another (the registry matches by prefix)', ()
 });
 
 test('snowflake check', () => {
-    assert.equal(isSnowflake('1000000000042021889'), true);
+    assert.equal(isSnowflake('1000000000000200260'), true);
     assert.equal(isSnowflake('12'), false);
     assert.equal(isSnowflake('abc1475352754682597'), false);
-    assert.equal(isSnowflake(1000000000042021889), false, 'numbers lose precision; ids must be strings');
+    assert.equal(isSnowflake(1000000000000200260), false, 'numbers lose precision; ids must be strings');
 });
 
 test('attachments round-trip and tolerate junk', () => {

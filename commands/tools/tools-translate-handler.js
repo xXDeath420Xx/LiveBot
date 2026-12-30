@@ -1,149 +1,65 @@
-import { EmbedBuilder } from 'discord.js';
-import { translate } from '@vitalets/google-translate-api';
+/*
+ * /tools translate text and detect (typed as text; /tools translate my-language, opt-out and opt-in are in
+ * tools-translate-prefs-handler.js). Both use the bot's own translator (core/translate/translator.js), as the right-click
+ * Translate does: Google, and LibreTranslate on our server while Google refuses.
+ */
+import { AttachmentBuilder, EmbedBuilder } from 'discord.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { LANGUAGE_META, matchServerLang, parseLanguageInput } from '../../core/translate/langs.js';
 
-function detectLanguage(text) {
-    const hasJapanese = /[\u3040-\u309F\u30A0-\u30FF]/.test(text);
-    const hasKorean = /[\uAC00-\uD7AF]/.test(text);
-    const hasChinese = /[\u4E00-\u9FFF]/.test(text);
-    const hasArabic = /[\u0600-\u06FF]/.test(text);
-    const hasHindi = /[\u0900-\u097F]/.test(text);
-    const hasCyrillic = /[\u0400-\u04FF]/.test(text);
-
-    if (hasJapanese) return 'ja';
-    if (hasKorean) return 'ko';
-    if (hasChinese) return 'zh';
-    if (hasArabic) return 'ar';
-    if (hasHindi) return 'hi';
-    if (hasCyrillic) return 'ru';
-
-    const lowerText = text.toLowerCase();
-    if (/\b(the|is|are|and|of|to|a|in)\b/.test(lowerText)) return 'en';
-    if (/\b(el|la|los|las|de|que|y|es)\b/.test(lowerText)) return 'es';
-    if (/\b(le|la|les|de|et|un|une)\b/.test(lowerText)) return 'fr';
-    if (/\b(der|die|das|und|ist|ein)\b/.test(lowerText)) return 'de';
-    if (/\b(il|la|di|che|e|un|una)\b/.test(lowerText)) return 'it';
-    if (/\b(o|a|os|as|de|que|e|\u00e9)\b/.test(lowerText)) return 'pt';
-
-    return 'unknown';
-}
-
-function getLanguageName(code) {
-    const names = {
-        'en': 'English', 'es': 'Spanish', 'fr': 'French', 'de': 'German',
-        'it': 'Italian', 'pt': 'Portuguese', 'ru': 'Russian', 'ja': 'Japanese',
-        'ko': 'Korean', 'zh': 'Chinese', 'ar': 'Arabic', 'hi': 'Hindi',
-        'tr': 'Turkish', 'nl': 'Dutch', 'pl': 'Polish', 'sv': 'Swedish',
-        'no': 'Norwegian', 'da': 'Danish', 'fi': 'Finnish', 'el': 'Greek',
-        'cs': 'Czech', 'vi': 'Vietnamese', 'th': 'Thai', 'id': 'Indonesian'
-    };
-    return names[code] || code.toUpperCase();
-}
-
-const LANGUAGE_FLAGS = {
-    'es': 'Spanish \ud83c\uddea\ud83c\uddf8', 'fr': 'French \ud83c\uddeb\ud83c\uddf7',
-    'de': 'German \ud83c\udde9\ud83c\uddea', 'it': 'Italian \ud83c\uddee\ud83c\uddf9',
-    'pt': 'Portuguese \ud83c\uddf5\ud83c\uddf9', 'ru': 'Russian \ud83c\uddf7\ud83c\uddfa',
-    'ja': 'Japanese \ud83c\uddef\ud83c\uddf5', 'ko': 'Korean \ud83c\uddf0\ud83c\uddf7',
-    'zh': 'Chinese \ud83c\udde8\ud83c\uddf3', 'ar': 'Arabic \ud83c\uddf8\ud83c\udde6',
-    'hi': 'Hindi \ud83c\uddee\ud83c\uddf3', 'tr': 'Turkish \ud83c\uddf9\ud83c\uddf7',
-    'nl': 'Dutch \ud83c\uddf3\ud83c\uddf1', 'pl': 'Polish \ud83c\uddf5\ud83c\uddf1',
-    'sv': 'Swedish \ud83c\uddf8\ud83c\uddea', 'no': 'Norwegian \ud83c\uddf3\ud83c\uddf4',
-    'da': 'Danish \ud83c\udde9\ud83c\uddf0', 'fi': 'Finnish \ud83c\uddeb\ud83c\uddee',
-    'el': 'Greek \ud83c\uddec\ud83c\uddf7', 'cs': 'Czech \ud83c\udde8\ud83c\uddff',
-    'vi': 'Vietnamese \ud83c\uddfb\ud83c\uddf3', 'th': 'Thai \ud83c\uddf9\ud83c\udded',
-    'id': 'Indonesian \ud83c\uddee\ud83c\udde9', 'en': 'English \ud83c\uddfa\ud83c\uddf8'
+const live = {
+    async translate(text, opts) { return (await import('../../core/translate/translator.js')).translate(text, opts); },
+    async detect(text) { return (await import('../../core/translate/translator.js')).detect(text); },
 };
 
-const LANGUAGE_DETECT_NAMES = {
-    'en': 'English \ud83c\uddfa\ud83c\uddf8', 'es': 'Spanish \ud83c\uddea\ud83c\uddf8',
-    'fr': 'French \ud83c\uddeb\ud83c\uddf7', 'de': 'German \ud83c\udde9\ud83c\uddea',
-    'it': 'Italian \ud83c\uddee\ud83c\uddf9', 'pt': 'Portuguese \ud83c\uddf5\ud83c\uddf9',
-    'ru': 'Russian \ud83c\uddf7\ud83c\uddfa', 'ja': 'Japanese \ud83c\uddef\ud83c\uddf5',
-    'ko': 'Korean \ud83c\uddf0\ud83c\uddf7', 'zh': 'Chinese \ud83c\udde8\ud83c\uddf3',
-    'ar': 'Arabic \ud83c\uddf8\ud83c\udde6', 'hi': 'Hindi \ud83c\uddee\ud83c\uddf3',
-    'unknown': 'Unknown'
-};
+const MAX_TEXT = 5000;
+const IN_EMBED = 4000;          // an embed description holds 4096 characters
+const UNKNOWN_LANGUAGE = "I don't know that language. Try a name like French, Deutsch, or pt-BR.";
+const FAILED = "Couldn't translate that right now. Try again in a minute.";
+const ENGINES = { google: 'Google Translate', libre: 'LibreTranslate, on our own server' };
 
-export async function handleTranslateText(interaction) {
+const nameOf = (code) => { const m = LANGUAGE_META[code]; return m ? `${m.label}${m.flag ? ` ${m.flag}` : ''}` : String(code).toUpperCase(); };
+const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const say = (interaction, content) => interaction.editReply({ content, allowedMentions: { parse: [] } });
+
+export async function handleTranslateText(interaction, deps = live) {
     await interaction.deferReply();
-
     const text = interaction.options.getString('text');
-    const targetLang = interaction.options.getString('to');
-    const sourceLang = interaction.options.getString('from') || 'auto';
+    // !translate <text> has no target: English, as before.
+    const to = parseLanguageInput(interaction.options.getString('to') || 'en');
+    const from = parseLanguageInput(interaction.options.getString('from') || 'auto');
+    if (!to || to === 'auto' || !from) return say(interaction, UNKNOWN_LANGUAGE);
+    if (text.length > MAX_TEXT) return say(interaction, `That text is too long. ${MAX_TEXT} characters is the most.`);
 
-    if (text.length > 5000) {
-        return interaction.editReply({
-            content: '\u274c Text is too long. Please limit to 5000 characters.',
-            ephemeral: true
-        });
-    }
-
-    try {
-        const result = await translate(text, { from: sourceLang, to: targetLang });
-        const translatedText = result.text;
-        const detectedLang = result.from?.language?.iso || sourceLang;
-
-        if (!translatedText) {
-            return interaction.editReply({
-                content: '\u274c Translation failed. Please try again.',
-                ephemeral: true
-            });
-        }
-
-        const textLower = text.toLowerCase().trim();
-        const translatedLower = translatedText.toLowerCase().trim();
-
-        if (textLower === translatedLower && detectedLang === targetLang) {
-            return interaction.editReply({
-                content: `\u2139\ufe0f The text appears to already be in ${getLanguageName(targetLang)}.\n\nText: "${text}"`,
-                ephemeral: true
-            });
-        }
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle('\ud83c\udf10 Translation')
-            .addFields(
-                { name: '\ud83d\udcdd Original Text', value: text.length > 1024 ? text.substring(0, 1021) + '...' : text, inline: false },
-                { name: `\ud83d\udd04 Translated to ${LANGUAGE_FLAGS[targetLang] || targetLang}`, value: translatedText.length > 1024 ? translatedText.substring(0, 1021) + '...' : translatedText, inline: false }
-            )
-            .setFooter({ text: 'Powered by Google Translate' })
-            .setTimestamp();
-
-        return interaction.editReply({ embeds: [embed] });
-    } catch (translateError) {
-        console.error('[Translate] Google Translate error:', translateError);
-        return interaction.editReply({
-            content: '\u274c Translation service is temporarily unavailable. Please try again in a moment.',
-            ephemeral: true
-        });
-    }
-}
-
-export async function handleTranslateDetect(interaction) {
-    await interaction.deferReply();
-
-    const text = interaction.options.getString('text');
-
-    if (text.length > 500) {
-        return interaction.editReply({
-            content: '\u274c Text is too long. Please limit to 500 characters.',
-            ephemeral: true
-        });
-    }
-
-    const detectedLang = detectLanguage(text);
+    const result = await deps.translate(text, { to, from, guildId: interaction.guildId, priority: 'user' });
+    if (!result?.text) return say(interaction, FAILED);
+    if (matchServerLang(result.from, [to]) === to) return say(interaction, `That is already ${nameOf(to)}.`);
 
     const embed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'accent'))
-        .setTitle('\ud83d\udd0d Language Detection')
-        .addFields(
-            { name: '\ud83d\udcdd Text', value: text.length > 1024 ? text.substring(0, 1021) + '...' : text, inline: false },
-            { name: '\ud83c\udf0d Detected Language', value: LANGUAGE_DETECT_NAMES[detectedLang] || 'Unknown', inline: false }
-        )
-        .setFooter({ text: 'Simple pattern-based detection' })
+        .setColor(themeColor(interaction.guildId, 'primary'))
+        .setTitle(`Translated to ${nameOf(to)}`)
+        .setDescription(cut(result.text, IN_EMBED))
+        .addFields({ name: result.from ? `From ${nameOf(result.from)}` : 'Original', value: cut(text, 1000) })
+        .setFooter({ text: ENGINES[result.engine] ?? 'Machine translation' })
         .setTimestamp();
+    // Too long for one message: the whole translation as a file.
+    const files = result.text.length > IN_EMBED ? [new AttachmentBuilder(Buffer.from(result.text, 'utf8'), { name: `translation-${to}.txt` })] : [];
+    return interaction.editReply({ embeds: [embed], files, allowedMentions: { parse: [] } });
+}
 
-    return interaction.editReply({ embeds: [embed] });
+export async function handleTranslateDetect(interaction, deps = live) {
+    await interaction.deferReply();
+    const text = interaction.options.getString('text');
+    if (text.length > 500) return say(interaction, 'That text is too long. 500 characters is the most.');
+
+    const found = await deps.detect(text);
+    if (!found) return say(interaction, 'Couldn\'t tell which language that is right now. Try again in a minute, or with a longer text.');
+    const sure = found.confidence >= 0.8;
+    const others = sure ? [] : (found.candidates ?? []).slice(1).filter((c) => c.confidence >= 0.1).map((c) => nameOf(c.lang));
+    const embed = new EmbedBuilder()
+        .setColor(themeColor(interaction.guildId, 'accent'))
+        .setTitle(`${sure ? '' : 'Probably '}${nameOf(found.lang)}`)
+        .setDescription(cut(text, 1000));
+    if (!sure) embed.setFooter({ text: `${Math.round(found.confidence * 100)} percent sure.${others.length ? ` It could also be ${others.join(' or ')}.` : ''} A longer text is easier to tell.` });
+    return interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
 }

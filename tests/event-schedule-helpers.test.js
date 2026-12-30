@@ -15,7 +15,7 @@ test('formatTimeLabel: same-day shows 24h range + duration; multi-day shows star
 });
 
 test('parseCustomEmoji: custom mention parsed, unicode/empty -> null', () => {
-    assert.deepEqual(parseCustomEmoji('<:weed:1000000000084002306>'), { animated: false, name: 'weed', id: '1000000000084002306' });
+    assert.deepEqual(parseCustomEmoji('<:weed:1322212094963089418>'), { animated: false, name: 'weed', id: '1322212094963089418' });
     assert.deepEqual(parseCustomEmoji('<a:spin:123456789012345678>'), { animated: true, name: 'spin', id: '123456789012345678' });
     assert.equal(parseCustomEmoji('🔥'), null);
     assert.equal(parseCustomEmoji(':weed:'), null);

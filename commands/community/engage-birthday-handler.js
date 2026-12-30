@@ -1,6 +1,9 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
+import { refuseReward } from '../../core/reward-roles.js';
+import { refuseSwitchOn } from '../../core/given-roles.js';
 import { birthdayListPages } from '../../core/birthday-list.js';
 import { dateInZone } from '../../core/birthday-helpers.js';
 
@@ -104,25 +107,6 @@ export async function handleView(interaction) {
     await interaction.editReply({ embeds: [embed] });
 }
 
-/**
- * Display names for these members: one bulk fetch (100 at a time), then a user lookup for anyone who
- * is not in the server any more.
- */
-export async function memberNames(guild, ids, client) {
-    const names = new Map();
-    const unique = [...new Set(ids)];
-    for (let i = 0; i < unique.length; i += 100) {
-        const members = await guild.members.fetch({ user: unique.slice(i, i + 100) }).catch(() => null);
-        members?.forEach(m => names.set(m.id, m.displayName));
-    }
-    for (const id of unique) {
-        if (names.has(id)) continue;
-        const user = await client.users.fetch(id).catch(() => null);
-        names.set(id, displayNameFor(user, guild));
-    }
-    return names;
-}
-
 export async function handleList(interaction) {
     const birthdayManager = interaction.client.birthdayManager;
 
@@ -137,12 +121,12 @@ export async function handleList(interaction) {
     const guild = interaction.guild;
     const upcoming = await birthdayManager.getUpcomingBirthdays(guild.id, days);
     const zone = (await birthdayManager.zonesFor([guild.id]))(guild.id);
-    const names = await memberNames(guild, upcoming.map(b => b.userId), interaction.client);
+    const name = await namesFor(guild, interaction.client, upcoming.map(b => b.userId));
 
     // Grouped by month, one line each, paged inside Discord's limits (core/birthday-list.js).
     const pages = birthdayListPages({
         birthdays: upcoming,
-        nameOf: id => names.get(id),
+        nameOf: name,
         days,
         today: dateInZone(zone),
         guildName: guild.name,
@@ -181,6 +165,11 @@ export async function handleSetup(interaction) {
     }
 
     await interaction.deferReply({ ephemeral: true });
+
+    // This switches birthdays on: a new role is asked about, and one that is stored from before as well (core/given-roles.js).
+    const no = (role ? await refuseReward(interaction.guild, interaction.user.id, role.id) : null)
+        || await refuseSwitchOn({ guild: interaction.guild, guildId: interaction.guild.id, userId: interaction.user.id }, 'birthdays', { writes: { birthday: role?.id } });
+    if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
 
     // Options left out keep what is saved (a role or message set on the dashboard, say).
     const success = await birthdayManager.configureBirthdays(
@@ -279,58 +268,15 @@ export async function handlePanel(interaction) {
     if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
         return interaction.reply({ content: 'You need Administrator permission to post a birthday panel.', ephemeral: true });
     }
-    const { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder } = await import('discord.js');
+    const { birthdayPanelMessage } = await import('../../core/birthday-panel.js');
 
     const channel = interaction.options.getChannel('channel') || interaction.channel;
     if (!channel?.isTextBased?.()) {
         return interaction.reply({ content: 'Please choose a text channel.', ephemeral: true });
     }
 
-    const embed = new EmbedBuilder()
-        .setColor('#FF69B4')
-        .setTitle('🎂 Set Your Birthday')
-        .setDescription([
-            'Press **Set my birthday**, pick your month, and enter your day (and optionally your year, which shows your age on your birthday). No commands needed!',
-            '',
-            'Got it wrong? Just press **Set my birthday** again — the new date **replaces** the old one.',
-            'Want off the list entirely? Use **Remove my birthday**.',
-        ].join('\n'));
-
-    // A button, not a month dropdown: a dropdown on a persistent message keeps the month a
-    // member picked, and re-picking the same month fires no interaction — so anyone who
-    // closed the modal or hit a validation error was stuck. See interactions/buttons/birthday_open.js.
-    const setButton = new ButtonBuilder()
-        .setCustomId('bday:open')
-        .setLabel('Set my birthday')
-        .setEmoji('🎂')
-        .setStyle(ButtonStyle.Primary);
-
-    const removeSelfButton = new ButtonBuilder()
-        .setCustomId('bday:removeself')
-        .setLabel('Remove my birthday')
-        .setEmoji('🗑️')
-        .setStyle(ButtonStyle.Danger);
-
-    const adminButton = new ButtonBuilder()
-        .setCustomId('bday:adminstart')
-        .setLabel('Set for a member')
-        .setEmoji('🔧')
-        .setStyle(ButtonStyle.Secondary);
-
-    const adminRemoveButton = new ButtonBuilder()
-        .setCustomId('bday:adminremove')
-        .setLabel('Remove for a member')
-        .setEmoji('🔧')
-        .setStyle(ButtonStyle.Secondary);
-
     try {
-        await channel.send({
-            embeds: [embed],
-            components: [
-                new ActionRowBuilder().addComponents(setButton, removeSelfButton),
-                new ActionRowBuilder().addComponents(adminButton, adminRemoveButton),
-            ],
-        });
+        await channel.send(birthdayPanelMessage());
         await interaction.reply({ content: `Birthday panel posted in ${channel}.`, ephemeral: true });
     } catch (error) {
         await interaction.reply({ content: `Failed to post panel: ${error.message}`, ephemeral: true });

@@ -3,7 +3,7 @@ import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { invalidateGuildCache } from '../../../../core/prefix-command-manager.js';
 import { getAllCommands, getCategories } from '../../../../core/prefix-command-registry.js';
-import { DEFAULT_PREFIXES, listCommandPaths } from '../../../../core/universal-commands.js';
+import { DEFAULT_PREFIXES, listCommandPaths, isKnownPath } from '../../../../core/universal-commands.js';
 
 // A prefix has to be a short run of symbols. Letters/digits would swallow ordinary chat.
 const PREFIX_RE = /^[^\w\s]{1,5}$/;

@@ -17,8 +17,7 @@
  */
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder,
-  PermissionFlagsBits, TextInputBuilder, TextInputStyle,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits,
 } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -33,6 +32,7 @@ import { checkAltOnJoin } from './alt-detection.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold } from './protection-exempt.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
+import { modalForm } from './modal-form.js';
 
 export { tierFor, humanAge };
 
@@ -472,7 +472,7 @@ async function announceRejoin(guild, cfg, user, action, count, max, delivered) {
 }
 
 /** Tell staff, so a removal is never invisible — especially one whose DM bounced. */
-async function announce(guild, cfg, user, action, ageMs, delivered) {
+export async function announce(guild, cfg, user, action, ageMs, delivered) {
   const channelId = cfg.log_channel_id || cfg.review_channel_id;
   if (!channelId) return;
   const channel = await guild.channels.fetch(channelId).catch(() => null);
@@ -554,20 +554,11 @@ function applicationDM(guild, cfg, ageMs, existing) {
 
 /** The DM button → the form. */
 export function buildApplicationModal(guildId, guildName) {
-  return new ModalBuilder()
-    .setCustomId(`jgate_form:${guildId}`)
-    .setTitle(`Apply to ${String(guildName ?? 'the server').slice(0, 33)}`)
-    .addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder()
-        .setCustomId('who').setLabel('Who are you?').setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder('Tell us a bit about yourself.').setRequired(true).setMaxLength(700)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder()
-        .setCustomId('how').setLabel('How did you find us?').setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder('A friend, a stream, a listing, a search…').setRequired(true).setMaxLength(500)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder()
-        .setCustomId('why').setLabel('Why do you want to join?').setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder('What are you hoping to get out of the server?').setRequired(true).setMaxLength(700)),
-    );
+  return modalForm(`jgate_form:${guildId}`, `Apply to ${guildName ?? 'the server'}`, [
+    { id: 'who', label: 'Who are you?', type: 'paragraph', placeholder: 'Tell us a bit about yourself.', max: 700 },
+    { id: 'how', label: 'How did you find us?', type: 'paragraph', placeholder: 'A friend, a stream, a listing, a search…', max: 500 },
+    { id: 'why', label: 'Why do you want to join?', type: 'paragraph', placeholder: 'What are you hoping to get out of the server?', max: 700 },
+  ]);
 }
 
 export function reviewEmbed(app, user, guild) {

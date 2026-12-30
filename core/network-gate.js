@@ -9,8 +9,8 @@
  *        threshold or an admin-added entry. This is the strongest signal we have.
  *
  *   2. Cross-guild lurker (network_lurker_enabled + network_lurker_action)
- *      → account >= min_account_days old, has joined >= min_guilds CertiFried-covered servers,
- *        but has posted a message in <= max_active_pct% of them. The signature of a target-farmer.
+ *      → account >= min_account_days old, has joined >= min_guilds different CertiFried-covered servers,
+ *        but was active in <= max_active_pct% of them. The signature of a target-farmer.
  *
  * Blacklist wins over lurker. Either verdict can be ban / kick / flag / log.
  * Returns 'network_removed' when the member was actually removed, null otherwise.
@@ -20,6 +20,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { getNetworkActivity } from './network-intel.js';
+import { protectionHold } from './protection-exempt.js';
 import { humanAge } from '../utils/join-gate-age.js';
 
 async function fetchBlacklistEntry(userId) {
@@ -64,7 +65,11 @@ async function sendRemovalDm(member, kind, reason) {
   } catch { return false; }
 }
 
-async function enforce(member, action, reason, actionKey) {
+/** What the log entry says about the action: a ban or kick that was not carried out is not shown as one. */
+const actionText = (out, action) => (out.removed ? out.effective.toUpperCase()
+  : action === 'ban' || action === 'kick' ? `${action.toUpperCase()} (not carried out)` : action.toUpperCase());
+
+async function enforce(member, action, reason, actionKey, source) {
   if (!['ban', 'kick', 'flag', 'log'].includes(action)) return { removed: false, dm: false };
 
   if (action === 'log') {
@@ -82,6 +87,9 @@ async function enforce(member, action, reason, actionKey) {
     : action === 'kick' ? (canKick ? 'kick' : 'log')
     : action;
   if (action0 === 'log') return { removed: false, dm: false };
+
+  // Unified allowlist / global pause (core/protection-exempt.js logs the skip), before the DM that says they are out.
+  if (await protectionHold(member, action0, source)) return { removed: false, dm: false };
 
   const dmOk = await sendRemovalDm(member, action0, reason);
 
@@ -113,9 +121,8 @@ export async function checkNetworkOnJoin(member, cfg) {
         : action === 'kick' ? 'network_kicked'
         : action === 'flag' ? 'network_flagged'
         : 'network_logged';
-      const out = await enforce(member, action, reason, actionKey);
-      await record(member.guild.id, member.user,
-        out.removed ? actionKey : (action === 'log' ? 'network_logged' : actionKey),
+      const out = await enforce(member, action, reason, actionKey, 'Shared blacklist');
+      await record(member.guild.id, member.user, out.removed || action === 'flag' ? actionKey : 'network_logged',
         `source=${hit.source || 'unknown'}; evidence=${hit.evidence_count || 0}`);
       // One registered action per signal (core/log-actions.js); the action taken is in the entry.
       // Building the key from actionKey ('join-gate.network_banned' …) named no registered action, so
@@ -125,7 +132,7 @@ export async function checkNetworkOnJoin(member, cfg) {
         description: hit.reason || 'This user is on the CertiFried network blacklist.',
         fields: [
           ['Member', userLabel(member)],
-          ['Action', (out.effective || action).toUpperCase()],
+          ['Action', actionText(out, action)],
           ['Evidence count', String(hit.evidence_count || 0)],
           ['Source', hit.source || 'unknown'],
         ],
@@ -154,25 +161,24 @@ export async function checkNetworkOnJoin(member, cfg) {
 
       if (oldEnough && spread && lurking) {
         const action = String(cfg.network_lurker_action || 'flag').toLowerCase();
-        const reason = `Cross-guild lurker: joined ${activity.guilds_joined} CertiFried servers, posted in ${activity.guilds_active}`;
+        const reason = `Cross-guild lurker: joined ${activity.guilds_joined} CertiFried servers, active in ${activity.guilds_active}`;
         const actionKey = action === 'ban' ? 'network_lurker_banned'
           : action === 'kick' ? 'network_lurker_kicked'
           : action === 'flag' ? 'network_lurker_flagged'
           : 'network_lurker_logged';
-        const out = await enforce(member, action, reason, actionKey);
-        await record(member.guild.id, member.user,
-          out.removed ? actionKey : (action === 'log' ? 'network_lurker_logged' : actionKey),
+        const out = await enforce(member, action, reason, actionKey, 'Join gate: lurker check');
+        await record(member.guild.id, member.user, out.removed || action === 'flag' ? actionKey : 'network_lurker_logged',
           `joined=${activity.guilds_joined};active=${activity.guilds_active};banned=${activity.guilds_banned_from}`);
         void logFeatureEvent(() => member.guild, 'join-gate.networkLurker', () => ({
           title: `🕵️ Cross-Guild Lurker ${out.removed ? '— Removed' : '— Flagged'}`,
-          description: `Joined ${activity.guilds_joined} CertiFried-covered servers, posted in ${activity.guilds_active}.`,
+          description: `Joined ${activity.guilds_joined} CertiFried-covered servers, active in ${activity.guilds_active}.`,
           fields: [
             ['Member', userLabel(member)],
             ['Account age', ageDays != null ? `${ageDays}d` : 'unknown'],
             ['Guilds joined', String(activity.guilds_joined)],
             ['Guilds active', String(activity.guilds_active)],
             ['Guilds banned from', String(activity.guilds_banned_from)],
-            ['Action', (out.effective || action).toUpperCase()],
+            ['Action', actionText(out, action)],
           ],
         }));
         if (out.removed) return 'network_removed';

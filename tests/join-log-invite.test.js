@@ -1,5 +1,5 @@
 /*
- * Join log invite attribution (2026-11-23, Server 5): members-search retried while Discord has not
+ * Join log invite attribution (2026-11-23, Maple Hollow): members-search retried while Discord has not
  * indexed the new member, the invite-use diff against a full snapshot (codes the DB never tracked included),
  * the vanity URL, the missing-permission field, and the edit of the posted log when the answer arrives late.
  * DB-free.
@@ -16,11 +16,11 @@ import {
 import { resolveInvite, joinMethodText, inviteFields, historyField, statusField, verificationState } from '../core/join-log-details.js';
 import { _joinLogInternals } from '../core/log-manager.js';
 
-const G = '1000000000008308203';
-const U = '100000000051878877';
-const INVITER = '100000000064720466';
+const G = '1000000000000200010';
+const U = '918451957817933865';
+const INVITER = '219571917793787904';
 
-const snap = (code, uses, extra = {}) => snapshotInvite({ code, uses, maxUses: 0, maxAge: 0, inviter: { id: INVITER, tag: 'member50' }, channel: { id: '42' }, ...extra });
+const snap = (code, uses, extra = {}) => snapshotInvite({ code, uses, maxUses: 0, maxAge: 0, inviter: { id: INVITER, tag: 'pinequill' }, channel: { id: '42' }, ...extra });
 const mapOf = (...snaps) => new Map(snaps.map(s => [s.code, s]));
 const hit = { member: { user: { id: U } }, join_source_type: 5, source_invite_code: 'jHBZ7vuk8q', inviter_id: INVITER, join_source_channel_id: '42' };
 
@@ -114,7 +114,7 @@ test('vanity URL: its use count going up is "Vanity URL" with the uses', () => {
 });
 
 test('diffAfterJoin against a live guild: untracked code, then the snapshot is refreshed for the next join', async () => {
-    const live = { list: [{ code: 'jHBZ7vuk8q', uses: 1, maxUses: 0, maxAge: 0, inviter: { id: INVITER, tag: 'member50' }, channel: { id: '42' } }] };
+    const live = { list: [{ code: 'jHBZ7vuk8q', uses: 1, maxUses: 0, maxAge: 0, inviter: { id: INVITER, tag: 'pinequill' }, channel: { id: '42' } }] };
     const guild = { id: G, name: 'Kreator', features: [], client: { user: { username: 'Guardian' } },
         invites: { fetch: async () => new Collection(live.list.map(i => [i.code, i])) } };
     _setCache(G, { seededAt: 1, invites: mapOf(snap('jHBZ7vuk8q', 1)), vanity: null, forbidden: false });
@@ -162,7 +162,7 @@ test('invite fields: Discord\'s code wins, details come from the snapshot', () =
     assert.equal(info.via, 'discord');
     const f = inviteFields(info);
     assert.deepEqual(f.map(x => x.name), ['Invited By', 'Invite Code', 'Invite Details']);
-    assert.equal(f[0].value, `<@${INVITER}> (member50)`);
+    assert.equal(f[0].value, `<@${INVITER}> (pinequill)`);
     assert.equal(f[1].value, '`jHBZ7vuk8q` · 2 uses');
     assert.equal(f[2].value, '<#42> · Permanent');
     const temp = inviteFields({ code: 'T', inviterId: INVITER, uses: 1, maxUses: 5, maxAge: 3600, expiresTimestamp: 1_800_000_000_000, temporary: true });
@@ -202,7 +202,7 @@ test('late index: the posted log is edited to add the invite and inviter', async
         { status: 'ok', source: { type: 5, label: 'Invite link', inviteCode: 'jHBZ7vuk8q', inviterId: INVITER, channelId: '42' } }];
     const edits = [];
     const recorded = [];
-    const handle = { messageId: '1000000000027954951', channelId: '1000000000082232041', action: 'memberJoin.joined' };
+    const handle = { messageId: '1574387276606078997', channelId: '1565161258632610002', action: 'memberJoin.joined' };
     const edited = await _joinLogInternals.followUpJoinLog(member, s, handle, 'not_indexed', {
         sleep: async () => {}, lookup: async () => answers.shift(),
         edit: async (g, h, embed) => { edits.push({ h, embed: embed.toJSON() }); return true; },
@@ -210,7 +210,7 @@ test('late index: the posted log is edited to add the invite and inviter', async
     });
     assert.equal(edited, true);
     assert.equal(edits.length, 1);
-    assert.equal(edits[0].h.messageId, '1000000000027954951');
+    assert.equal(edits[0].h.messageId, '1574387276606078997');
     const byName = Object.fromEntries(edits[0].embed.fields.map(f => [f.name, f.value]));
     assert.equal(byName['Invited By'], `<@${INVITER}>`);
     assert.equal(byName['Invite Code'], '`jHBZ7vuk8q`');

@@ -5,8 +5,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: ('JWT tools') + ' · CertiFried', description: 'Generate JWT signing secrets, sign and decode JSON Web Tokens in your browser.' }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'JWT tools', description: 'Generate JWT signing secrets, sign and decode JSON Web Tokens in your browser.' }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
 </head>
 <body class="cfs-body cf-site">
@@ -48,7 +48,7 @@
             </div>
             <div class="cf-row cf-row--stack">
                 <div class="cf-row-text"><label class="cf-row-label" for="secretKey">Secret</label></div>
-                <div class="cf-row-control"><textarea id="secretKey" class="jwt-mono" rows="3" readonly></textarea></div>
+                <div class="cf-row-control"><textarea id="secretKey" class="jwt-mono" rows="3" readonly data-secret></textarea></div>
             </div>
             <div class="cf-section-foot jwt-foot">
                 <span class="cf-status-line" id="genStatus" aria-live="polite"></span>
@@ -78,7 +78,7 @@
                 <div class="cf-row-text"><label class="cf-row-label" for="encodeSecret">Secret</label></div>
                 <div class="cf-row-control">
                     <div class="cf-input-group">
-                        <input type="text" id="encodeSecret" class="jwt-mono" autocomplete="off" spellcheck="false" placeholder="Your secret">
+                        <input type="password" id="encodeSecret" class="jwt-mono" autocomplete="new-password" spellcheck="false" placeholder="Your secret" data-secret>
                         <button type="button" id="useGeneratedKey" class="btn btn-secondary btn-sm">Use the secret above</button>
                     </div>
                 </div>

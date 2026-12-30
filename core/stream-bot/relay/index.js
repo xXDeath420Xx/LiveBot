@@ -4,7 +4,8 @@
  *
  *   createRelay(deps) → { onEvent(profileId, pub), onDiscord(msg), decide(settings, line), stats(profileId), forget(profileId) }
  *       deps: settingsOf(pid), channelsFor(pid), sendChat({ profileId, platform, channelId, login, text }),
- *             postDiscord({ ownerId, guildId, channelId, text }), profileOf(pid), profilesForDiscord(guildId, channelId),
+ *             postDiscord({ ownerId, guildId, channelId, text }), mayReadDiscord({ ownerId, guildId, channelId }), profileOf(pid),
+ *             profilesForDiscord(guildId, channelId),
  *             isEcho(ev), isOwnBot(platform, userId, line), ignoreLogins[], loadState(pid), saveState(pid, st), now, schedule(fn, ms), logger
  *   attachRelay(box) → the service (box.relay): wraps feed.publish (after Wave B moderation, so its removals are seen) and
  *       exports onDiscordMessage for the bot's messageCreate.
@@ -19,6 +20,8 @@
  * (mod.ban, mod.timeout) in the meantime drops it, so lines CertiFried's or Twitch's filters remove are not passed on.
  * Rate limits per profile and target (token buckets): Twitch and Kick 20 lines in 30 s, YouTube 6 a minute plus the daily cap,
  * Discord 5 in 5 s. Over the limit the line is dropped and counted. YouTube sends are off until confirmed (settings.js).
+ * A Discord message is passed on only while the streamer manages that server and could read the channel there themselves, asked live
+ * (core/stream-bot/live.js mayReadDiscord): whoever left the server or lost their rights does not keep an ear in it.
  * Nothing is stored except the YouTube count for today (profile settings key `relayState`). Tested in tests/wave-h-relay.test.js.
  */
 import { relayOf, targetsFor, KNOWN_BOTS, PLATFORM_NAMES } from './settings.js';
@@ -70,7 +73,7 @@ export function formatLine(settings, source, name, text, target) {
 }
 
 export function createRelay({
-    settingsOf, channelsFor, sendChat, postDiscord, profileOf, profilesForDiscord = async () => [], isEcho = () => false, isOwnBot = () => false,
+    settingsOf, channelsFor, sendChat, postDiscord, mayReadDiscord = async () => false, profileOf, profilesForDiscord = async () => [], isEcho = () => false, isOwnBot = () => false,
     ignoreLogins = [], loadState = async () => null, saveState = async () => {}, now = () => Date.now(),
     schedule = (fn, ms) => { const h = setTimeout(fn, ms); h.unref?.(); return h; }, logger = null,
 } = {}) {
@@ -200,6 +203,8 @@ export function createRelay({
                 for (const pid of await profilesForDiscord(guildId, channelId)) {
                     const s = relayOf(await settingsOf(pid));
                     if (s.discord.guildId !== guildId || s.discord.channelId !== channelId || !targetsFor(s, 'discord').length) continue;
+                    const p = await profileOf(pid);
+                    if (!p?.enabled || !await mayReadDiscord({ ownerId: p.ownerDiscordId, guildId, channelId })) { count(pid, 'access'); continue; }
                     if (cameBack(pid, 'discord', msg.content)) { count(pid, 'loop'); continue; }
                     const d = decide(s, { platform: 'discord', user: { login: msg.author?.username, name: msg.member?.displayName || msg.author?.globalName || msg.author?.username, roles: [] }, message: msg.content }, { ignoreLogins });
                     if (!d.ok) { count(pid, 'filtered'); continue; }
@@ -241,6 +246,7 @@ export async function attachRelay(box) {
     try { const m = await import('../channel-basics/bot-accounts.js'); ownBot = (p, id, line) => m.isOwnBotSync(p, id, line); } catch { /* no own bots */ }
     const relay = createRelay({
         settingsOf, channelsFor: (pid) => io.channelsFor(pid), sendChat: (m) => io.sendChat(m), postDiscord: (m) => io.postDiscord(m),
+        mayReadDiscord: (m) => io.mayReadDiscord(m),
         profileOf: (pid) => store.getProfile(pid), isEcho: (ev) => !!box.ingest?.isEcho?.(ev), isOwnBot: ownBot,
         ignoreLogins: [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME, process.env.KICK_BOT_USERNAME].filter(Boolean),
         loadState: (pid) => store.getSettingsKey(pid, 'relayState'), saveState: (pid, st) => store.setSettingsKey(pid, 'relayState', st),

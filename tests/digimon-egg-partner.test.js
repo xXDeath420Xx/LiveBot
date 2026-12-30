@@ -13,7 +13,7 @@ const { MessageContextAdapter } = await import('../core/message-context-adapter.
 function fakeMessage() {
     const sent = [];
     const message = {
-        id: '1000000000000461888', guildId: '1', channelId: '2', author: { id: '9', async send(p) { sent.push({ dm: p }); return { id: 'dm', dm: true }; } },
+        id: '1582063667812237414', guildId: '1', channelId: '2', author: { id: '9', async send(p) { sent.push({ dm: p }); return { id: 'dm', dm: true }; } },
         guild: null, member: null, client: {}, createdTimestamp: 0, mentions: {},
         channel: { async send(p) { sent.push({ channel: p }); return { id: 'c', payload: p }; }, async sendTyping() {} },
         async reply(p) { sent.push({ reply: p }); return { id: 'menu', payload: p, createMessageComponentCollector() {} }; },

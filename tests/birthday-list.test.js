@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { birthdayListPages, birthdayLine, escapeName, zoneLabel } from '../core/birthday-list.js';
 
 const today = { year: 2026, month: 11, day: 28 };
-const base = { days: 365, today, guildName: 'Member72’s Digital World', zone: 'America/Los_Angeles' };
+const base = { days: 365, today, guildName: 'Maple Hollow', zone: 'America/Los_Angeles' };
 
 test('names are safe for Discord markdown and cannot ping', () => {
     assert.equal(escapeName('ShadowNinja__XD'), 'ShadowNinja\\_\\_XD');
@@ -35,7 +35,7 @@ test('grouped by month in upcoming order; months in a later year carry the year'
     assert.deepEqual(page.fields.map(f => f.name), ['November', 'December', 'March 2027', 'November 2027']);
     assert.equal(page.fields[1].value, '`03` **A** · in 5 days\n`09` **B** · in 11 days');
     assert.equal(page.fields[3].value, '`24` **D** · turning 23 · in 361 days');
-    assert.match(page.footer.text, /^Member72’s Digital World · birthdays start at midnight Pacific/);
+    assert.match(page.footer.text, /^Maple Hollow · birthdays start at midnight Pacific/);
 });
 
 test('an empty list says so in one page', () => {

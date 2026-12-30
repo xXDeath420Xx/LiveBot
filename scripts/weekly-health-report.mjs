@@ -7,7 +7,7 @@
  *
  * Runs as death without root. Sources: Loki (127.0.0.1:3100: MariaDB slow log, log error counts, journald),
  * Prometheus (127.0.0.1:9090: certs, pm2 restarts, root filesystem), du, information_schema through the apps' own
- * DB users, systemctl show (backup units), GlitchTip's Postgres via docker exec (read-only SELECT), Forgejo API.
+ * DB users, what only the owner can repair (core/pc-helpers-logic.js), systemctl show (backup units), GlitchTip's Postgres via docker exec (read-only SELECT), Forgejo API.
  * Each section fails on its own ("unavailable: ...") instead of failing the report.
  * The webhook URL is read from a mode-600 file and never printed.
  */
@@ -17,6 +17,8 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { redactText } from '../utils/error-tracking-scrub.js';
+import { loadPageTimes } from '../core/page-times.js';
+import { ROWS, attentionFrom, lineOf } from '../core/pc-helpers-logic.js';
 import { parseSlowEntry, topSlowQueries, isBackupDump, diskGrowth, ciPassRate, promVector, buildEmbed, parseSystemdTimestamp } from '../utils/weekly-health-report.js';
 
 const run = promisify(execFile);
@@ -137,18 +139,34 @@ function readEnv(file) {
     return out;
 }
 
-async function databases(prev) {
+/** A connection with the DB user of an app's .env, or null when it has none. */
+async function connect(file) {
+    if (!fs.existsSync(file)) return null;
+    const env = readEnv(file);
+    const user = env.DB_USER || env.DB_USERNAME;
+    if (!user || !env.DB_PASSWORD) return null;
     const mysql = (await import('mysql2/promise')).default;
+    return mysql.createConnection({ host: env.DB_HOST || '127.0.0.1', port: Number(env.DB_PORT || 3306), user, password: env.DB_PASSWORD, database: env.DB_NAME, timezone: '+00:00', connectTimeout: 10_000 });
+}
+
+/** What only the owner can repair: the lines that are also in the owner console. */
+async function attention(now) {
+    const conn = await connect(CFG.dbEnvFiles[0]);
+    if (!conn) return { lines: [] };
+    try {
+        const [rows] = await conn.query(ROWS);
+        return { lines: attentionFrom(rows, now).map((a) => lineOf(a, (d) => `<t:${Math.floor(d / 1000)}:f>`)) };
+    } finally { await conn.end().catch(() => {}); }
+}
+
+async function databases(prev) {
     const sizes = {};
     const problems = [];
     for (const file of CFG.dbEnvFiles) {
-        if (!fs.existsSync(file)) continue;
-        const env = readEnv(file);
-        const user = env.DB_USER || env.DB_USERNAME;
-        if (!user || !env.DB_PASSWORD) continue;
         let conn;
         try {
-            conn = await mysql.createConnection({ host: env.DB_HOST || '127.0.0.1', port: Number(env.DB_PORT || 3306), user, password: env.DB_PASSWORD, connectTimeout: 10_000 });
+            conn = await connect(file);
+            if (!conn) continue;
             const [rows] = await conn.query(`SELECT table_schema AS s, SUM(data_length + index_length) AS b FROM information_schema.tables
                 WHERE table_schema NOT IN ('information_schema','performance_schema','mysql','sys') GROUP BY table_schema`);
             for (const r of rows) sizes[r.s] = Number(r.b);
@@ -160,6 +178,12 @@ async function databases(prev) {
     }
     if (!Object.keys(sizes).length && problems.length) throw new Error(problems.join('; '));
     return { snapshot: sizes, rows: diskGrowth(prev?.db, sizes) };
+}
+
+async function slowPages() {
+    const env = readEnv(CFG.dbEnvFiles.find((f) => /CertiFriedUtility/.test(f) && fs.existsSync(f)));
+    const conn = await (await import('mysql2/promise')).default.createConnection({ host: env.DB_HOST || '127.0.0.1', port: Number(env.DB_PORT || 3306), user: env.DB_USER, password: env.DB_PASSWORD, database: env.DB_NAME, connectTimeout: 10_000 });
+    try { return await loadPageTimes(conn, { days: 7, limit: 5 }); } finally { await conn.end().catch(() => {}); }
 }
 
 async function systemdShow(unit, props) {
@@ -260,8 +284,10 @@ async function ci(now) {
 export async function collect(now = Date.now()) {
     let prev = null;
     try { prev = JSON.parse(fs.readFileSync(CFG.stateFile, 'utf8')); } catch { prev = null; }
-    const [slow, diskR, db, bk, sec, le, gt, ce, p2, c] = await Promise.all([
+    const [att, slow, pages, diskR, db, bk, sec, le, gt, ce, p2, c] = await Promise.all([
+        section(() => attention(now)),
         section(() => slowQueries(now)),
+        section(() => slowPages()),
         section(() => disk(prev)),
         section(() => databases(prev)),
         section(() => backups(now)),
@@ -276,7 +302,7 @@ export async function collect(now = Date.now()) {
     if (!prev) notes.push('First report: growth figures start next week.');
     const fmt = (t) => new Date(t).toISOString().slice(0, 10);
     return {
-        report: { periodLabel: `${fmt(now - WEEK)} to ${fmt(now)} (UTC)`, notes, slow, disk: diskR, db, backups: bk, security: sec, logErrors: le, glitchtip: gt, certs: ce, pm2: p2, ci: c },
+        report: { periodLabel: `${fmt(now - WEEK)} to ${fmt(now)} (UTC)`, notes, attention: att, slow, pages, disk: diskR, db, backups: bk, security: sec, logErrors: le, glitchtip: gt, certs: ce, pm2: p2, ci: c },
         snapshot: {
             at: new Date(now).toISOString(),
             dirs: diskR.snapshot ?? prev?.dirs ?? {},

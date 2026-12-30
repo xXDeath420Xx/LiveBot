@@ -2,7 +2,7 @@
  * Stream bot Wave G (gap #32 with its refinement): an inventory for loyalty store items, viewer-to-viewer trades, stock that
  * refills by itself, and items the streamer hands out by hand.
  *
- *   Each store item has a delivery (set on Studio Web, Points games and economy):
+ *   Each store item has a delivery (set on the item, Community, Store):
  *     now        as before: redeeming runs the item's automation at once
  *     inventory  the item goes into the viewer's inventory; !use <item> later runs its automation ("Viewer used an item")
  *     manual     the redemption waits as "needs delivery" on Studio Web until the streamer marks it delivered or refunds it;

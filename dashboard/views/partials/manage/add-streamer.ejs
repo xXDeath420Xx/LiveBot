@@ -28,7 +28,6 @@
                                 <option value="youtube">YouTube</option>
                                 <option value="kick">Kick</option>
                                 <option value="tiktok">TikTok</option>
-                                <option value="rumble">Rumble</option>
                             </select>
                         </div>
                         <div class="col-md-6">
@@ -38,7 +37,7 @@
                         <div class="col-12">
                             <label class="form-label" for="f-add-streamer-discord_user_id">Discord member</label>
                             <input id="f-add-streamer-discord_user_id" type="text" name="discord_user_id" class="form-control" inputmode="numeric" pattern="\d{17,20}" placeholder="Discord user ID, such as 123456789012345678" aria-describedby="f-add-streamer-discord_user_id-desc">
-                            <small class="form-text" id="f-add-streamer-discord_user_id-desc">Optional. The live role goes to this member.</small>
+                            <small class="form-text" id="f-add-streamer-discord_user_id-desc">Optional. The live role goes to this member. This counts in this server only.</small>
                         </div>
                     </div>
 
@@ -74,6 +73,7 @@
                             const asEdit = !!asDefaults.edit_on_end;
                             const asKeep = !asEdit && !asDefaults.delete_on_end;
                         %>
+                        <input type="hidden" name="stream_end_shown" value="1">
                         <div class="col-12">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" id="edit_on_end_add" name="edit_on_end" <%= asEdit ? 'checked' : '' %>>

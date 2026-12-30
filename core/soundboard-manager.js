@@ -3,8 +3,11 @@
 // proven discord-player playback path. Multi-bot correct: it plays through
 // `client.player` using the channel's guild voice adapter, so whichever bot
 // received the interaction (main OR custom) joins and plays.
+import { PermissionFlagsBits } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { readConfig, normaliseIdList } from './feature-config.js';
+import { markClip, isClip } from './voice-clips.js';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -43,14 +46,34 @@ export async function getSoundByName(guildId, name) {
   return rows[0] || null;
 }
 
+const isManager = (member) => !!member?.permissions?.has(PermissionFlagsBits.ManageGuild);
+
+/**
+ * May this member play or upload clips ('play' | 'upload')? The roles chosen on the Soundboard page; none chosen: everybody.
+ * Members with Manage Server always may. Returns null, or the reason as a sentence.
+ */
+export async function soundboardRefusal(member, action) {
+  if (isManager(member)) return null;
+  const { value, failed } = await readConfig('soundboard', member.guild.id);
+  if (failed) return 'Could not check who may use the soundboard here. Try again shortly.';
+  const roles = normaliseIdList(value[`${action}_role_ids`]);
+  if (!roles.length || roles.some((id) => member.roles.cache.has(id))) return null;
+  const known = roles.filter((id) => member.guild.roles.cache.has(id)).map((id) => `<@&${id}>`);
+  return `Only ${[...known, 'members with Manage Server'].join(', ')} can ${action} clips here.`;
+}
+
 // Download a Discord attachment to sounds/<guildId>/<name>.<ext> and upsert the
-// row. Returns { ok, sound? , reason? }.
-export async function saveFromAttachment(guildId, name, attachment, addedBy, emoji = null) {
+// row. A clip somebody else added is only replaced by a server manager, as with deleting.
+// Returns { ok, sound? , reason? }.
+export async function saveFromAttachment(guildId, name, attachment, member, emoji = null) {
+  const addedBy = member.id;
   const clean = sanitizeName(name);
   if (!clean) return { ok: false, reason: 'Give the sound a name (letters, numbers, _ or -).' };
   const ext = path.extname(attachment.name || '').toLowerCase();
   if (!ALLOWED_EXT.includes(ext)) return { ok: false, reason: `Unsupported file type. Allowed: ${ALLOWED_EXT.join(', ')}` };
   if (attachment.size > MAX_BYTES) return { ok: false, reason: `File too large (${(attachment.size / 1024 / 1024).toFixed(1)}MB). Max ${MAX_BYTES / 1024 / 1024}MB.` };
+  const there = await getSoundByName(guildId, clean);
+  if (there && there.added_by !== addedBy && !isManager(member)) return { ok: false, reason: `There is already a sound called **${clean}**, added by someone else. Choose another name.` };
 
   const dir = guildSoundsDir(guildId);
   fs.mkdirSync(dir, { recursive: true });
@@ -140,40 +163,60 @@ export async function deleteSoundById(guildId, id) {
   return { ok: true, sound };
 }
 
+// A clip is either the current track of the queue (nothing else played; core/voice-clips.js), or runs over the music on a
+// player of its own (duckAndPlay).
+let audio = { createAudioPlayer, createAudioResource };
+export const _setAudioForTests = (fake) => { audio = fake || { createAudioPlayer, createAudioResource }; };
+const overMusic = new Map();   // guildId → { end(), done } of the clip that runs over the music
+
+/** End the clip that is playing, never the music. → 'stopped' | 'music' (a song is playing) | 'nothing' */
+export function stopClip(client, guildId) {
+  const clip = overMusic.get(guildId);
+  if (clip) { clip.end(); return 'stopped'; }
+  const queue = client?.player?.nodes?.get(guildId);
+  if (!queue?.currentTrack) return 'nothing';
+  if (!isClip(queue.currentTrack)) return 'music';
+  queue.node.skip();   // songs that were added meanwhile go on; else the bot leaves as after any queue
+  return 'stopped';
+}
+
 function incrementPlayCount(id) {
   pool.execute('UPDATE vc_sound_files SET play_count = play_count + 1 WHERE id = ?', [id]).catch(() => {});
 }
 
+/** Is a song playing in this server (not a clip)? */
+export function musicPlaying(client, guildId) {
+  const queue = client?.player?.nodes?.get(guildId);
+  return !!queue?.isPlaying?.() && !isClip(queue.currentTrack);
+}
+
 /**
- * Play a sound into a voice channel through the given client's player.
- * `client` MUST be the bot that received the interaction (so custom bots play
- * as themselves).
+ * Play a sound file into a voice channel at once, through the given client's player. `client` MUST be the bot that received
+ * the interaction (so custom bots play as themselves).
  *
- * If MUSIC is already playing in the SAME channel, it DUCKS: pause the song,
- * play the clip on the live connection, then resume the song at its exact
- * position. Otherwise it does a normal join-play-leave via discord-player.
+ * If something is already playing in the SAME channel, it DUCKS: pause the song, play the file on the live connection, then
+ * resume the song at its exact position; this resolves when the file has ended (after maxMs at the latest). Otherwise it
+ * does a normal join-play-leave via discord-player. Throws with a sentence for people when music plays in another channel.
  * Returns { ducked: boolean }.
  */
-export async function playSound(client, voiceChannel, sound, { volume = 0.65 } = {}) {
+export async function playNow(client, voiceChannel, file, { volume = 0.65, maxMs = 30_000 } = {}) {
   const player = client?.player;
   if (!player) throw new Error('The audio player isn\'t ready yet — try again in a moment.');
-  if (!sound?.file_path || !fs.existsSync(sound.file_path)) throw new Error('That sound\'s file is missing on disk.');
 
   const guildId = voiceChannel.guild.id;
   const queue = player.nodes?.get(guildId);
-  const musicPlaying = !!(queue && queue.isPlaying && queue.isPlaying()
+  const busy = !!(queue && queue.isPlaying && queue.isPlaying()
     && queue.dispatcher?.voiceConnection && queue.dispatcher?.audioPlayer);
 
-  if (musicPlaying) {
+  if (busy) {
     if (queue.channel?.id !== voiceChannel.id) {
-      throw new Error('I\'m playing music in another voice channel right now — join that one or `/stop` the music first.');
+      throw new Error('I\'m playing music in another voice channel right now — join that one or `/music stop` the music first.');
     }
-    await duckAndPlay(queue, sound, volume);
-    incrementPlayCount(sound.id);
+    await duckAndPlay(queue, file, volume, maxMs);
     return { ducked: true };
   }
 
-  await player.play(voiceChannel, sound.file_path, {
+  const { track } = await player.play(voiceChannel, file, {
     nodeOptions: {
       metadata: { soundboard: true, channelId: voiceChannel.id, guildId },
       leaveOnEnd: true,
@@ -184,22 +227,37 @@ export async function playSound(client, voiceChannel, sound, { volume = 0.65 } =
       selfDeaf: true,
     },
   });
-  incrementPlayCount(sound.id);
+  markClip(track);
   return { ducked: false };
+}
+
+/** Play a clip of the soundboard (playNow). */
+export async function playSound(client, voiceChannel, sound, { volume = 0.65 } = {}) {
+  if (!sound?.file_path || !fs.existsSync(sound.file_path)) throw new Error('That sound\'s file is missing on disk.');
+  const result = await playNow(client, voiceChannel, sound.file_path, { volume });
+  incrementPlayCount(sound.id);
+  return result;
 }
 
 // Pause the queue's music, play the clip on the SAME voice connection via a
 // temporary audio player, then restore the music player's subscription and
 // resume from where it left off. Never disconnects.
-async function duckAndPlay(queue, sound, volume) {
+async function duckAndPlay(queue, file, volume, maxMs) {
+  const guildId = queue.guild.id;
+  // One clip at a time: a new one ends the one before it and waits until the music is back on the connection.
+  for (let before = overMusic.get(guildId); before; before = overMusic.get(guildId)) { before.end(); await before.done; }
+  let settled;
+  const clip = { end: () => {}, done: new Promise((resolve) => { settled = resolve; }) };
+  overMusic.set(guildId, clip);
+
   const conn = queue.dispatcher.voiceConnection;
   const musicPlayer = queue.dispatcher.audioPlayer;
   const wasPaused = queue.node.isPaused();
 
   queue.node.setPaused(true); // hold the song at its current position
 
-  const clipPlayer = createAudioPlayer();
-  const resource = createAudioResource(fs.createReadStream(sound.file_path), { inlineVolume: true });
+  const clipPlayer = audio.createAudioPlayer();
+  const resource = audio.createAudioResource(fs.createReadStream(file), { inlineVolume: true });
   try { resource.volume?.setVolume(Math.max(0.05, Math.min(2, volume))); } catch { /* no inline volume */ }
 
   let subscription = null;
@@ -209,13 +267,14 @@ async function duckAndPlay(queue, sound, volume) {
 
     await new Promise((resolve) => {
       let started = false;
-      const finish = () => resolve();
+      const cap = setTimeout(() => finish(), maxMs); // safety cap so we always restore music
+      const finish = () => { clearTimeout(cap); resolve(); };
+      clip.end = finish;   // /soundboard stop, or the next clip
       clipPlayer.on('stateChange', (_old, ns) => {
         if (ns.status === 'playing' || ns.status === 'buffering') started = true;
         if (ns.status === 'idle' && started) finish();
       });
       clipPlayer.on('error', (e) => { logger.warn(`[Soundboard] duck clip error: ${e.message}`); finish(); });
-      setTimeout(finish, 30000); // safety cap so we always restore music
     });
   } finally {
     try { clipPlayer.stop(true); } catch { /* ignore */ }
@@ -224,15 +283,10 @@ async function duckAndPlay(queue, sound, volume) {
     // had paused it before we started).
     try { conn.subscribe(musicPlayer); } catch (e) { logger.error(`[Soundboard] failed to restore music: ${e.message}`); }
     if (!wasPaused) { try { queue.node.setPaused(false); } catch { /* ignore */ } }
+    overMusic.delete(guildId);
+    settled();
   }
   return true;
-}
-
-/** Stop soundboard playback in a guild and leave (no-op if nothing playing). */
-export async function stopGuild(client, guildId) {
-  const queue = client?.player?.nodes?.get(guildId);
-  if (!queue) return false;
-  try { queue.delete(); return true; } catch { return false; }
 }
 
 /** Is this guild currently playing something (music or a sound)? */

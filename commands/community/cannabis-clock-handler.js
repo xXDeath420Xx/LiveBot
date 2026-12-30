@@ -3,6 +3,9 @@ import { PermissionFlagsBits } from 'discord.js';
 import {
     buildPanel, postPanel, removePanel, listPanels, MAX_PANELS_PER_GUILD
 } from '../../core/fourtwenty-panel.js';
+import { adultRuleOn } from '../../core/adult-channels.js';
+import { isAgeRestricted } from '../../core/nsfw-logic.js';
+import { refusePostBy } from '../../core/staff-rights.js';
 
 const NEEDED = [
     [PermissionFlagsBits.ViewChannel, 'View Channel'],
@@ -26,6 +29,16 @@ export async function handleClockPost(interaction) {
     const channel = interaction.options.getChannel('channel') || interaction.channel;
     if (!channel?.isTextBased?.() || channel.guildId !== interaction.guildId) {
         return interaction.reply({ content: '❌ Pick a text channel in this server.', ephemeral: true });
+    }
+    const no = await refusePostBy(interaction, channel);
+    if (no) return interaction.reply({ content: no, ephemeral: true });
+
+    // Panels in other channels stand still until theirs is marked (core/adult-channels.js).
+    if (adultRuleOn() && !isAgeRestricted(channel)) {
+        return interaction.reply({
+            content: `${channel} is not marked 18+. Pick a channel that is, or mark it first under Edit channel, Overview, Age-restricted channel.`,
+            ephemeral: true
+        });
     }
 
     const perms = channel.permissionsFor(interaction.client.user);

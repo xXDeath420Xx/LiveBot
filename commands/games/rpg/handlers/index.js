@@ -11,8 +11,9 @@ export { handleJournal } from './journal.js';
 
 // Handlers that will be loaded from the legacy file
 // These are exported as pass-through functions that call the original handlers
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
+import { channelIn } from '../../../../utils/guild-channel.js';
 import pool from '../../../../utils/db.js';
 import { displayNameFor } from '../../../../utils/display-name.js';
 import RPGDiceEngine, { SKILLS, ABILITIES } from '../../../../core/rpg-dice-engine.js';
@@ -27,10 +28,14 @@ import RPGDungeonManager from '../../../../core/rpg-dungeon-manager.js';
 import RPGPvPManager from '../../../../core/rpg-pvp-manager.js';
 import { buildPvpBoardEmbed, buildPvpActionRow } from './pvpBoard.js';
 import RPGLeaderboardManager from '../../../../core/rpg-leaderboard-manager.js';
+import { goalText, progressText, whereToFind } from '../../../../core/rpg-quest-goals.js';
 import { registerRPGMessage, setRPGChannel, getRPGChannel } from '../../../../core/rpg-reply-handler.js';
 import { createProgressBar } from '../utils.js';
+import { buildQuickMenu } from '../../../../interactions/buttons/rpg_quick_actions.js';
+import { askFirst } from '../../../../interactions/buttons/are_you_sure.js';
 import { themeColor } from '../../../../core/guild-theme.js';
 import { awardAchievement } from '../../../../core/achievement-hooks.js';
+import { onlyOnce } from '../../../../core/only-once.js';
 
 /**
  * Handle campaign subcommands
@@ -51,16 +56,27 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
 
         const name = interaction.options.getString('name', true);
         const type = interaction.options.getString('type', true);
-        const setting = interaction.options.getString('setting') || 'Forgotten Realms';
         const theme = interaction.options.getString('theme') || 'classic fantasy';
         const difficulty = interaction.options.getString('difficulty') || 'normal';
+
+        const wanted = interaction.options.getString('adventure');
+        const adventure = await RPGCampaignManager.findModule(wanted);
+        if (!adventure && (wanted || type === 'official')) {
+            const list = (await RPGCampaignManager.getModules()).map((m) => `\`${m.module_id}\` ${m.module_name}, levels ${m.min_level} to ${m.max_level}`);
+            await interaction.editReply({
+                content: `${wanted ? `I don't know the adventure "${wanted}".` : 'Which adventure do you want to play?'} Add one of these to the command, for example \`adventure:${list.length ? list[0].split('`')[1] : 'lmop'}\`:\n${list.join('\n')}`.slice(0, 2000),
+                allowedMentions: { parse: [] }
+            });
+            return;
+        }
+        const setting = interaction.options.getString('setting') || adventure?.setting || 'Forgotten Realms';
 
         let campaign;
         try {
             campaign = await RPGCampaignManager.createCampaign(
                 interaction.guild.id,
                 interaction.user.id,
-                { name, type, setting, theme, difficulty }
+                { name, type, setting, theme, difficulty, moduleId: adventure?.module_id ?? null }
             );
         } catch (err) {
             await interaction.editReply({ content: `Could not create campaign: ${err.message}` });
@@ -69,6 +85,7 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
 
         // Auto-join the creator's character; a failure here (e.g. character already in
         // another campaign) should surface a helpful message, not the generic catch-all.
+        // Nobody would be in the new campaign then, so it does not stay.
         try {
             await RPGCampaignManager.joinCampaign(
                 campaign.campaign_id,
@@ -76,9 +93,8 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
                 character.character_id
             );
         } catch (err) {
-            await interaction.editReply({
-                content: `Campaign **${campaign.campaign_name}** (ID: #${campaign.campaign_id}) was created, but your character could not auto-join it: ${err.message}`
-            });
+            await RPGCampaignManager.endCampaign(campaign.campaign_id, 'abandoned');
+            await interaction.editReply({ content: `Could not create campaign: ${err.message}` });
             return;
         }
 
@@ -92,7 +108,8 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
                 { name: 'Difficulty', value: difficulty.charAt(0).toUpperCase() + difficulty.slice(1), inline: true },
                 { name: 'Theme', value: theme, inline: true },
                 { name: 'Campaign ID', value: `#${campaign.campaign_id}`, inline: true },
-                { name: 'Players', value: `1/${campaign.max_players}`, inline: true }
+                { name: 'Players', value: `1/${campaign.max_players}`, inline: true },
+                ...(adventure ? [{ name: 'Adventure', value: adventure.module_name, inline: true }] : [])
             )
             .addFields({
                 name: 'Next Steps',
@@ -120,7 +137,7 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
             .setTitle('Active Campaigns')
             .setDescription(`${campaigns.length} campaign(s) available`);
 
-        for (const camp of campaigns) {
+        for (const camp of campaigns.slice(0, 25)) {
             const statusEmoji = camp.status === 'active' ? '🟢' : camp.status === 'paused' ? '🟡' : '⚪';
             embed.addFields({
                 name: `${statusEmoji} ${camp.campaign_name} (ID: ${camp.campaign_id})`,
@@ -185,8 +202,27 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
             return;
         }
 
-        await RPGCampaignManager.leaveCampaign(campaign.campaign_id, interaction.user.id);
-        await interaction.editReply({ content: `You have left **${campaign.campaign_name}**.` });
+        const { closed } = await RPGCampaignManager.leaveCampaign(campaign.campaign_id, interaction.user.id);
+        await interaction.editReply({ content: `You have left **${campaign.campaign_name}**.${closed ? ' Nobody else was in it, so the campaign has ended.' : ''}` });
+    }
+
+    else if (subcommand === 'end') {
+        const typed = interaction.options.getString('campaign');
+        const campaign = typed
+            ? await RPGCampaignManager.getOpenCampaign(Number(/\d+/.exec(typed)?.[0]) || 0, interaction.guild.id)
+            : await RPGCampaignManager.getUserActiveCampaign(interaction.user.id, interaction.guild.id);
+        if (!campaign) {
+            await interaction.reply({
+                content: typed ? 'There is no open campaign with that number here. `/rpg campaign list` shows the numbers.' : 'You are not in any campaign. To end another one, add its number from `/rpg campaign list`.',
+                ephemeral: true
+            });
+            return;
+        }
+        if (!await mayEndCampaign(interaction, campaign.campaign_id)) {
+            await interaction.reply({ content: `Only the player who has been in **${campaign.campaign_name}** longest, or somebody with Manage Server, can end it. You can leave it with \`/rpg campaign leave\`.`, ephemeral: true, allowedMentions: { parse: [] } });
+            return;
+        }
+        await askFirst(interaction, 'campaign', `End **${campaign.campaign_name}** for everybody in it? The story stops here and cannot be reopened. Characters keep their level, items and gold.`, { yes: 'End campaign', arg: campaign.campaign_id });
     }
 
     else if (subcommand === 'info') {
@@ -217,6 +253,8 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
                 { name: 'Sessions', value: fullCampaign.session_count.toString(), inline: true },
                 { name: 'Status', value: fullCampaign.status, inline: true }
             );
+        const adventure = await RPGCampaignManager.findModule(fullCampaign.module_id);
+        if (adventure) embed.addFields({ name: 'Adventure', value: adventure.module_name, inline: true });
 
         if (fullCampaign.players && fullCampaign.players.length > 0) {
             const playerList = fullCampaign.players.map(p =>
@@ -246,10 +284,26 @@ export async function handleCampaign(interaction, subcommand, characterManager) 
             });
         }
 
-        embed.setFooter({ text: 'Use /rpg campaign create type:official to use a module' });
+        embed.setFooter({ text: `Play one: /rpg campaign create <name> official adventure:${modules[0]?.module_id || 'lmop'}` });
 
         await interaction.editReply({ embeds: [embed] });
     }
+}
+
+/** Its longest-standing player (the creator, until they leave) or staff. */
+async function mayEndCampaign(interaction, campaignId) {
+    return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild))
+        || await RPGCampaignManager.getOwner(campaignId) === interaction.user.id;
+}
+
+/** The "yes" to /rpg campaign end (interactions/buttons/are_you_sure.js) */
+export async function endCampaignForSure(interaction, campaignId) {
+    const campaign = await RPGCampaignManager.getOpenCampaign(Number(campaignId) || 0, interaction.guild.id);
+    if (!campaign) return 'That campaign has ended already.';
+    if (!await mayEndCampaign(interaction, campaign.campaign_id)) return 'You can no longer end this campaign. Nothing was changed.';
+    return await RPGCampaignManager.endCampaign(campaign.campaign_id)
+        ? `**${campaign.campaign_name}** has ended. Its players can start or join another campaign.`
+        : 'That campaign has ended already.';
 }
 
 /**
@@ -327,14 +381,21 @@ export async function handleSession(interaction, subcommand, characterManager) {
             interaction.user.id
         );
 
-        // Designate this channel as the RPG channel so reply/@mention play works
-        await setRPGChannel(interaction.guild.id, interaction.channel.id);
+        // Replying to the story works in the server's RPG channel. The first story of a server sets it; a channel that is set stays
+        // (/rpg settings channel, or the RPG page).
+        const playChannel = await getRPGChannel(interaction.guild.id);
+        if (!playChannel) await setRPGChannel(interaction.guild.id, interaction.channel.id);
+        const repliesHere = !playChannel || playChannel === interaction.channel.id;
 
+        const opening = session.opening || '*The adventure continues...*';
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'accent'))
-            .setTitle(`Session ${session.session_number}: ${campaign.campaign_name}`)
-            .setDescription(session.opening || '*The adventure continues...*')
-            .setFooter({ text: 'Use /rpg play action to interact | reply or @mention to continue' });
+            .setTitle(`Session ${session.session_number}${session.resumed ? ' goes on' : ''}: ${campaign.campaign_name}`)
+            .setDescription(opening.length > 4000 ? `${opening.slice(0, 3997)}...` : opening)
+            .setFooter({ text: repliesHere ? 'Use /rpg play action to interact | reply or @mention to continue' : 'Use /rpg play action to interact' });
+        if (!repliesHere) {
+            embed.addFields({ name: 'Where to play', value: `Replying to the story works in <#${playChannel}>. Here, use \`/rpg play action\`.` });
+        }
 
         if (session.location && session.location !== 'Unknown Location') {
             embed.setAuthor({ name: `📍 ${session.location}` });
@@ -417,32 +478,37 @@ export async function handleSession(interaction, subcommand, characterManager) {
  */
 export async function handleSettings(interaction, subcommand) {
     if (subcommand === 'channel') {
-        const channel = interaction.options.getChannel('channel');
-
-        if (channel) {
-            setRPGChannel(interaction.guild.id, channel.id);
-            await interaction.reply({
-                content: `RPG channel set to ${channel}. All RPG activities will be restricted to this channel.`,
-                ephemeral: true
-            });
-        } else {
-            setRPGChannel(interaction.guild.id, null);
-            await interaction.reply({
-                content: 'RPG channel restriction removed. RPG commands can now be used in any channel.',
-                ephemeral: true
-            });
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+            await interaction.reply({ content: 'Only members with the Manage Server permission can choose the RPG channel.', ephemeral: true });
+            return;
         }
+        const channel = interaction.options.getChannel('channel');
+        const typed = interaction.options.getRaw?.('channel');
+        if (!channel && typed) {
+            await interaction.reply({ content: `I can't find a channel called "${typed.slice(0, 100)}". Nothing was changed.`, ephemeral: true, allowedMentions: { parse: [] } });
+            return;
+        }
+
+        const saved = await setRPGChannel(interaction.guild.id, channel?.id ?? null);
+        await interaction.reply({
+            content: !saved ? 'The RPG channel could not be saved. Try again in a moment.'
+                : channel ? `The RPG channel is now ${channel}. Replies to the story and messages that mention me are read as in-game actions there. \`/rpg\` commands keep working in every channel.`
+                    : 'There is no RPG channel now: replies and mentions are not read as in-game actions anywhere. `/rpg` commands keep working in every channel.',
+            ephemeral: true
+        });
     }
 
     else if (subcommand === 'view') {
-        const channelId = getRPGChannel(interaction.guild.id);
-        const channelText = channelId ? `<#${channelId}>` : 'Any channel (no restriction)';
+        const channelId = await getRPGChannel(interaction.guild.id);
+        const channelText = channelId
+            ? `<#${channelId}>\nReplies to the story and messages that mention me are read as in-game actions there.`
+            : 'None. Replies and mentions are not read as in-game actions; `/rpg` commands work in every channel.';
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
             .setTitle('RPG Settings')
             .addFields(
-                { name: 'Designated Channel', value: channelText, inline: false }
+                { name: 'RPG channel', value: channelText, inline: false }
             );
 
         await interaction.reply({ embeds: [embed], ephemeral: true });
@@ -774,7 +840,7 @@ export async function handleCondition(interaction, subcommand, characterManager)
     // === Absorbed from rpg-status.js (formerly /rpgstatus condition) ===
 
     else if (subcommand === 'deathsave') {
-        const character = await characterManager.getActiveCharacter(interaction.user.id);
+        const character = await characterManager.getActiveCharacter(interaction.user.id, interaction.guild.id);
         if (!character) {
             await interaction.reply({
                 content: '❌ You don\'t have an active character. Use `/rpg character create` first!',
@@ -825,7 +891,7 @@ export async function handleCondition(interaction, subcommand, characterManager)
     }
 
     else if (subcommand === 'exhaustion') {
-        const character = await characterManager.getActiveCharacter(interaction.user.id);
+        const character = await characterManager.getActiveCharacter(interaction.user.id, interaction.guild.id);
         if (!character) {
             await interaction.reply({
                 content: '❌ You don\'t have an active character. Use `/rpg character create` first!',
@@ -904,7 +970,7 @@ export async function handleCondition(interaction, subcommand, characterManager)
     }
 
     else if (subcommand === 'inspiration') {
-        const character = await characterManager.getActiveCharacter(interaction.user.id);
+        const character = await characterManager.getActiveCharacter(interaction.user.id, interaction.guild.id);
         if (!character) {
             await interaction.reply({
                 content: '❌ You don\'t have an active character. Use `/rpg character create` first!',
@@ -1218,25 +1284,9 @@ export async function handlePlay(interaction, subcommand, characterManager) {
     }
 
     else if (subcommand === 'menu') {
-        const row1 = new ActionRowBuilder()
-            .addComponents(
-                new ButtonBuilder().setCustomId('rpg_attack').setLabel('Attack').setStyle(ButtonStyle.Danger),
-                new ButtonBuilder().setCustomId('rpg_defend').setLabel('Defend').setStyle(ButtonStyle.Primary),
-                new ButtonBuilder().setCustomId('rpg_search').setLabel('Search').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('rpg_rest').setLabel('Rest').setStyle(ButtonStyle.Success)
-            );
-
-        const row2 = new ActionRowBuilder()
-            .addComponents(
-                new ButtonBuilder().setCustomId('rpg_talk').setLabel('Talk').setStyle(ButtonStyle.Primary),
-                new ButtonBuilder().setCustomId('rpg_stealth').setLabel('Stealth').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('rpg_cast').setLabel('Cast Spell').setStyle(ButtonStyle.Primary),
-                new ButtonBuilder().setCustomId('rpg_inventory').setLabel('Inventory').setStyle(ButtonStyle.Secondary)
-            );
-
         await interaction.reply({
-            content: 'Quick Actions:',
-            components: [row1, row2],
+            content: 'What do you do? For a spell use `/rpg spell cast`, for your items `/rpg inventory view`.',
+            components: buildQuickMenu(),
             ephemeral: true
         });
     }
@@ -1459,6 +1509,7 @@ export async function handleCombat(interaction, subcommand, characterManager, co
                         { name: 'Gold', value: `💰 ${r.gold || 0}`, inline: true }
                     );
                 if (r.leveledUp) embed.addFields({ name: 'Level Up!', value: `Now level ${r.newLevel}`, inline: true });
+                if (r.quests?.length) embed.addFields({ name: 'Quests', value: r.quests.join('\n').slice(0, 1024), inline: false });
                 await interaction.editReply({ embeds: [embed] });
             } else if (result.status === 'defeat' || result.status === 'lost') {
                 await interaction.editReply({
@@ -1807,6 +1858,10 @@ export async function handlePvP(interaction, subcommand, characterManager) {
             await interaction.editReply({ content: `You don't have ${wager} gold to wager.` });
             return;
         }
+        if (wager > 0 && defender.gold < wager) {
+            await interaction.editReply({ content: `**${defender.character_name}** doesn't have ${wager} gold to wager.` });
+            return;
+        }
 
         try {
             const match = await RPGPvPManager.createMatch(
@@ -1836,7 +1891,7 @@ export async function handlePvP(interaction, subcommand, characterManager) {
 
         const matchId = interaction.options.getInteger('match_id', true);
         try {
-            await RPGPvPManager.acceptMatch(matchId, interaction.user.id);
+            await RPGPvPManager.acceptMatch(matchId, interaction.user.id, guildId);
             // Kick off the live turn-by-turn match.
             const state = await RPGPvPManager.startLiveMatch(matchId, characterManager);
 
@@ -1924,7 +1979,7 @@ export async function handlePvP(interaction, subcommand, characterManager) {
 
         const matchId = interaction.options.getInteger('match_id', true);
         try {
-            await RPGPvPManager.declineMatch(matchId, interaction.user.id);
+            await RPGPvPManager.declineMatch(matchId, interaction.user.id, guildId);
             await interaction.editReply({ content: `Match #${matchId} declined.` });
         } catch (err) {
             await interaction.editReply({ content: err.message });
@@ -1936,7 +1991,7 @@ export async function handlePvP(interaction, subcommand, characterManager) {
 
         const matchId = interaction.options.getInteger('match_id', true);
         const match = await RPGPvPManager.getMatch(matchId);
-        if (!match || match.status !== 'active') {
+        if (!match || match.status !== 'active' || match.guild_id !== guildId) {
             await interaction.editReply({ content: 'No active match with that ID.' });
             return;
         }
@@ -1957,9 +2012,9 @@ export async function handlePvP(interaction, subcommand, characterManager) {
             if (match.board_channel_id && match.board_message_id) {
                 try {
                     const finalState = await RPGPvPManager.getLiveState(matchId, characterManager);
-                    const ch = await interaction.client.channels.fetch(match.board_channel_id);
-                    const msg = await ch.messages.fetch(match.board_message_id);
-                    await msg.edit({
+                    const ch = await channelIn(interaction.client, match.guild_id, match.board_channel_id);
+                    const msg = await ch?.messages.fetch(match.board_message_id);
+                    await msg?.edit({
                         embeds: [buildPvpBoardEmbed(finalState, { ended: true, result, headline: `${result.winnerName} wins (auto-resolved)!` })],
                         components: [buildPvpActionRow(matchId, { disabled: true })],
                     });
@@ -2039,7 +2094,7 @@ export async function handleQuest(interaction, subcommand, characterManager, que
         for (const q of quests.slice(0, 20)) {
             embed.addFields({
                 name: `${q.quest_name} (ID: ${q.quest_id})`,
-                value: `${q.description || ''}\nLvl ${q.required_level}+ | ✨ ${q.reward_exp} XP | 💰 ${q.reward_gold} | ${q.difficulty || 'normal'}`,
+                value: `${q.description || ''}\n${goalText(q)}. Lvl ${q.required_level}+ | ✨ ${q.reward_exp} XP | 💰 ${q.reward_gold} | ${q.difficulty || 'normal'}`,
                 inline: false
             });
         }
@@ -2057,6 +2112,7 @@ export async function handleQuest(interaction, subcommand, characterManager, que
             await interaction.editReply({
                 embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, 'success')).setTitle('Quest Accepted')
                     .setDescription(`**${quest.quest_name}**\n${quest.description || ''}`)
+                    .addFields({ name: 'What to do', value: `${goalText(quest)}. In dungeons and in your story they count too.\n${await whereToFind(quest)}\nThen \`/rpg quest complete quest_id:${questId}\`.` })
                     .setFooter({ text: 'Track it with /rpg quest active' })]
             });
         } catch (err) {
@@ -2080,7 +2136,7 @@ export async function handleQuest(interaction, subcommand, characterManager, que
                 const bar = createProgressBar(q.progress || 0, 100);
                 embed.addFields({
                     name: `${q.quest_name} (ID: ${q.quest_id})`,
-                    value: `${bar} ${q.progress || 0}%`,
+                    value: `${bar} ${progressText(q, q.progress)}${q.progress >= 100 ? `\nDone. Turn it in with \`/rpg quest complete quest_id:${q.quest_id}\`.` : ''}`,
                     inline: false
                 });
             }
@@ -2212,78 +2268,76 @@ export async function handleDungeon(interaction, subcommand, characterManager) {
     else if (subcommand === 'advance') {
         await interaction.deferReply();
 
-        const run = await getActiveRunForCharacter(cid);
-        if (!run) {
-            await interaction.editReply({ content: 'You are not in an active dungeon run. Start one with `/rpg dungeon enter`.' });
-            return;
-        }
-
-        // Inspect the current room: combat/boss rooms now resolve a REAL fight.
-        const current = await RPGDungeonManager.getCurrentRoom(run.run_id);
-        const roomType = current.room.room_type;
-
-        if (roomType === 'combat' || roomType === 'boss') {
-            const result = await RPGDungeonManager.resolveCombatRoom(run.run_id, character, characterManager);
-
-            if (!result.victory) {
-                // Character was downed — run failed.
-                const embed = buildCombatLogEmbed(result, character, /*defeat*/ true);
-                await interaction.editReply({ embeds: [embed] });
+        await onlyOnce(`rpg-dungeon:${cid}`, async () => {
+            const run = await getActiveRunForCharacter(cid);
+            if (!run) {
+                await interaction.editReply({ content: 'You are not in an active dungeon run. Start one with `/rpg dungeon enter`.' });
                 return;
             }
 
-            // Victory: the run was advanced/completed inside resolveCombatRoom.
-            const adv = result.advance;
-            if (adv.completed) {
-                await characterManager.addExperience(cid, adv.total_xp);
-                await characterManager.addGold(cid, adv.total_gold);
-                const embed = buildCombatLogEmbed(result, character, false);
-                embed.addFields(
-                    { name: '🏆 Dungeon Cleared!', value: `**${adv.dungeon_name}** conquered on ${adv.difficulty}!`, inline: false },
-                    { name: 'Total XP', value: `✨ ${adv.total_xp}`, inline: true },
-                    { name: 'Total Gold', value: `💰 ${adv.total_gold}`, inline: true },
-                    { name: 'Rooms Cleared', value: `${adv.rooms_cleared}`, inline: true }
-                );
-                await interaction.editReply({ embeds: [embed] });
-            } else {
-                const embed = buildCombatLogEmbed(result, character, false);
-                embed.addFields({
-                    name: '➡️ Next Room',
-                    value: `${adv.roomType.icon} ${adv.room.room_name} (Room ${adv.room.room_number})`,
-                    inline: false
+            // Inspect the current room: combat/boss rooms now resolve a REAL fight.
+            const current = await RPGDungeonManager.getCurrentRoom(run.run_id);
+            const roomType = current.room.room_type;
+
+            if (roomType === 'combat' || roomType === 'boss') {
+                const result = await RPGDungeonManager.resolveCombatRoom(run.run_id, character, characterManager);
+
+                if (!result.victory) {
+                    // Character was downed — run failed.
+                    const embed = buildCombatLogEmbed(result, character, /*defeat*/ true);
+                    await interaction.editReply({ embeds: [embed] });
+                    return;
+                }
+
+                // Victory: the run was advanced/completed inside resolveCombatRoom.
+                const adv = result.advance;
+                if (adv.completed) {
+                    const embed = buildCombatLogEmbed(result, character, false);
+                    embed.addFields(
+                        { name: '🏆 Dungeon Cleared!', value: `**${adv.dungeon_name}** conquered on ${adv.difficulty}!`, inline: false },
+                        { name: 'Total XP', value: `✨ ${adv.total_xp}`, inline: true },
+                        { name: 'Total Gold', value: `💰 ${adv.total_gold}`, inline: true },
+                        { name: 'Rooms Cleared', value: `${adv.rooms_cleared}`, inline: true }
+                    );
+                    await interaction.editReply({ embeds: [embed] });
+                } else {
+                    const embed = buildCombatLogEmbed(result, character, false);
+                    embed.addFields({
+                        name: '➡️ Next Room',
+                        value: `${adv.roomType.icon} ${adv.room.room_name} (Room ${adv.room.room_number})`,
+                        inline: false
+                    });
+                    embed.setFooter({ text: 'Advance with /rpg dungeon advance' });
+                    await interaction.editReply({ embeds: [embed] });
+                }
+                return;
+            }
+
+            // Non-combat rooms: flat per-room reward + grant any room loot (e.g. treasure rooms).
+            const roomLoot = RPGDungeonManager.generateLoot(current.room, run.difficulty || 'normal');
+            const lootGrant = await RPGDungeonManager.lootItems(roomLoot);
+            const roomReward = { xp: 25 + character.level * 5, gold: 10 + character.level * 2 + (roomLoot.gold || 0), items: lootGrant.items };
+            const next = await RPGDungeonManager.completeRoom(run.run_id, roomReward);
+
+            if (next.completed) {
+                await interaction.editReply({
+                    embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, 'warning')).setTitle('🏆 Dungeon Cleared!')
+                        .setDescription(`**${next.dungeon_name}** conquered on ${next.difficulty}!`)
+                        .addFields(
+                            { name: 'Total XP', value: `✨ ${next.total_xp}`, inline: true },
+                            { name: 'Total Gold', value: `💰 ${next.total_gold}`, inline: true },
+                            { name: 'Rooms Cleared', value: `${next.rooms_cleared}`, inline: true },
+                            { name: lootFieldName(lootGrant), value: lootFieldValue(lootGrant), inline: false }
+                        )]
                 });
-                embed.setFooter({ text: 'Advance with /rpg dungeon advance' });
+            } else {
+                const embed = roomEmbed(next, `➡️ ${next.roomType.icon} ${next.room.room_name}`);
+                if (lootGrant.granted.length || lootGrant.unresolved.length) {
+                    embed.addFields({ name: lootFieldName(lootGrant), value: lootFieldValue(lootGrant), inline: false });
+                }
                 await interaction.editReply({ embeds: [embed] });
             }
-            return;
-        }
-
-        // Non-combat rooms: flat per-room reward + grant any room loot (e.g. treasure rooms).
-        const roomLoot = RPGDungeonManager.generateLoot(current.room, run.difficulty || 'normal');
-        const lootGrant = await RPGDungeonManager.grantLoot(cid, roomLoot, characterManager);
-        const roomReward = { xp: 25 + character.level * 5, gold: 10 + character.level * 2 + (roomLoot.gold || 0) };
-        const next = await RPGDungeonManager.completeRoom(run.run_id, roomReward);
-
-        if (next.completed) {
-            await characterManager.addExperience(cid, next.total_xp);
-            await characterManager.addGold(cid, next.total_gold);
-            await interaction.editReply({
-                embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, 'warning')).setTitle('🏆 Dungeon Cleared!')
-                    .setDescription(`**${next.dungeon_name}** conquered on ${next.difficulty}!`)
-                    .addFields(
-                        { name: 'Total XP', value: `✨ ${next.total_xp}`, inline: true },
-                        { name: 'Total Gold', value: `💰 ${next.total_gold}`, inline: true },
-                        { name: 'Rooms Cleared', value: `${next.rooms_cleared}`, inline: true },
-                        { name: lootFieldName(lootGrant), value: lootFieldValue(lootGrant), inline: false }
-                    )]
-            });
-        } else {
-            const embed = roomEmbed(next, `➡️ ${next.roomType.icon} ${next.room.room_name}`);
-            if (lootGrant.granted.length || lootGrant.unresolved.length) {
-                embed.addFields({ name: lootFieldName(lootGrant), value: lootFieldValue(lootGrant), inline: false });
-            }
-            await interaction.editReply({ embeds: [embed] });
-        }
+        }, () => interaction.editReply({ content: 'You are still busy in this room.' }));
     }
 
     else if (subcommand === 'leave') {
@@ -2385,6 +2439,7 @@ function buildCombatLogEmbed(result, character, defeat) {
     } else {
         embed.addFields({ name: 'Tip', value: 'Rest and re-enter with `/rpg dungeon enter`.', inline: false });
     }
+    if (result.quests?.length) embed.addFields({ name: 'Quests', value: result.quests.join('\n').slice(0, 1024), inline: false });
 
     return embed;
 }
@@ -2410,7 +2465,8 @@ async function syncPvpBoard(interaction, matchId, res, characterManager) {
         const state = res.state || await RPGPvPManager.getLiveState(matchId, characterManager);
         if (!state.match.board_channel_id || !state.match.board_message_id) return;
 
-        const channel = await interaction.client.channels.fetch(state.match.board_channel_id);
+        const channel = await channelIn(interaction.client, state.match.guild_id, state.match.board_channel_id);
+        if (!channel) return;
         const message = await channel.messages.fetch(state.match.board_message_id);
 
         if (res.ended) {
@@ -2470,6 +2526,8 @@ function buildDuelLogEmbed(result, match) {
             inline: false
         }
     );
+    const bet = RPGPvPManager.wagerText(result);
+    if (bet) embed.addFields({ name: 'Bet', value: bet, inline: false });
 
     return embed;
 }

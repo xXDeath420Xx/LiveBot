@@ -17,6 +17,7 @@
   #initWizard .init-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cf-2); font-weight: 500; color: var(--cf-text); font-size: var(--cf-text-md); }
   #initWizard .init-desc { display: block; margin-top: 2px; color: var(--cf-text-3); }
   #initWizard .init-detail { display: block; margin-top: 4px; font-size: var(--cf-text-xs); color: var(--cf-warning); }
+  #initWizard .done .init-detail { color: var(--cf-text-3); }
   #initWizard .init-step .cf-list-actions { flex-wrap: wrap; align-items: center; justify-content: flex-end; max-width: 30rem; }
   #initWizard select.init-chan { width: auto; min-width: 0; max-width: 14rem; margin: 0; }
   #initWizard .init-status { flex-basis: 100%; justify-content: flex-end; }
@@ -36,7 +37,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i>
-                <span>Initialize bot</span>
+                <h1><%= locals.pageTitle || 'Setup wizard' %></h1>
             </div>
             <div class="page-section-subtitle">A step is only marked done when its settings are really in place.</div>
         </div>
@@ -131,7 +132,7 @@
     el.innerHTML = perms.map(p => {
       const pill = p.granted === null ? '<span class="cf-pill">Unknown</span>'
         : p.granted ? '<span class="cf-pill is-ok">Granted</span>' : '<span class="cf-pill is-bad">Missing</span>';
-      return `<div class="cf-list-item init-perm"><div class="cf-list-main"><span class="init-perm-flag">${esc(p.flag)}</span><span class="init-perm-why">${esc(p.why)}</span></div><div class="cf-list-actions">${pill}</div></div>`;
+      return `<div class="cf-list-item init-perm"><div class="cf-list-main"><span class="init-perm-flag">${esc(p.label || p.flag)}</span><span class="init-perm-why">${esc(p.why)}</span></div><div class="cf-list-actions">${pill}</div></div>`;
     }).join('');
   }
 

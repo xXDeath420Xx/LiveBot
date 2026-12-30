@@ -19,15 +19,13 @@
   // At the limit counts too: their next join is the one acted on.
   const nextActed = repeaters.filter(r => r.counted >= max).length;
   const lookup = rj.lookup;
-  const iso = (d) => d ? new Date(d).toISOString() : '';
-  const utc = (d) => d ? new Date(d).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '—';
   const scope = days > 0 ? `in the last ${days} days` : 'ever';
 %>
 <style>
     .rj-facts .cf-kpi-sub { margin: 2px 0 0; font-size: var(--cf-text-xs); font-weight: 400; color: var(--cf-text-3); line-height: 1.4; }
     .rj-kpi-on { color: var(--cf-success); }
     .rj-kpi-off { color: var(--cf-text-3); }
-    .rj-time, .rj-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    time[data-cf-time] { font-variant-numeric: tabular-nums; white-space: nowrap; }
     .rj-who { display: flex; align-items: center; gap: var(--cf-3); min-width: 0; }
     .rj-who img { width: 44px; height: 44px; border-radius: 50%; flex: none; }
     .rj-who-text { flex: 1 1 auto; min-width: 0; }
@@ -51,7 +49,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-repeat"></i>
-                <span>Rejoin limit</span>
+                <h1><%= locals.pageTitle || 'Rejoin limit' %></h1>
             </div>
             <div class="page-section-subtitle">How many joins a member gets, what happens after, and every member's join history.</div>
         </div>
@@ -72,7 +70,7 @@
         <div class="cf-kpi">
             <dt>Joins on record</dt>
             <dd class="cf-kpi-value"><%= totals.joins.toLocaleString() %></dd>
-            <dd class="cf-kpi-sub"><%= totals.members.toLocaleString() %> members<% if (totals.firstJoin) { %>, since <time class="rj-date" datetime="<%= iso(totals.firstJoin) %>"><%= utc(totals.firstJoin).slice(0, 10) %></time><% } %></dd>
+            <dd class="cf-kpi-sub"><%= totals.members.toLocaleString() %> members<% if (totals.firstJoin) { %>, since <%- cfTime(totals.firstJoin, { day: true }) %><% } %></dd>
         </div>
         <div class="cf-kpi">
             <dt>Joined more than once</dt>
@@ -183,7 +181,7 @@
                 <dl class="rj-facts">
                     <div><dt>Joins on record</dt><dd><%= lookup.total %></dd></div>
                     <div><dt>Counted toward the limit</dt><dd><%= lookup.counted %></dd>
-                        <dd class="cf-kpi-sub"><% if (lookup.since) { %>since <time class="rj-date" datetime="<%= iso(lookup.since) %>"><%= utc(lookup.since).slice(0, 10) %></time><% } else { %>all of them<% } %></dd></div>
+                        <dd class="cf-kpi-sub"><% if (lookup.since) { %>since <%- cfTime(lookup.since, { day: true }) %><% } else { %>all of them<% } %></dd></div>
                     <div><dt>Limit</dt><dd><%= lookup.max %></dd><dd class="cf-kpi-sub"><%= on ? ACTION_TEXT[action] : 'rule is off' %></dd></div>
                     <div><dt>Next join</dt>
                         <dd><span class="cf-pill <%= (lookup.counted >= lookup.max) ? 'is-bad' : 'is-ok' %>"><%= (lookup.counted >= lookup.max) ? (on ? ACTION_TEXT[action] : 'Over the limit') : 'Allowed' %></span></dd>
@@ -194,8 +192,8 @@
             <% if (lookup.reset || lookup.approvedAt) { %>
             <div class="cf-row cf-row--stack">
                 <p class="rj-history">
-                    <% if (lookup.reset) { %>Count reset <time class="rj-time" datetime="<%= iso(lookup.reset.reset_at) %>"><%= utc(lookup.reset.reset_at) %></time> <%= lookup.reset.reason === 'unban' ? '(they were unbanned)' : '(by staff)' %>.<% } %>
-                    <% if (lookup.approvedAt) { %> Application approved <time class="rj-time" datetime="<%= iso(lookup.approvedAt) %>"><%= utc(lookup.approvedAt) %></time>.<% } %>
+                    <% if (lookup.reset) { %>Count reset <%- cfTime(lookup.reset.reset_at) %> <%= lookup.reset.reason === 'unban' ? '(they were unbanned)' : '(by staff)' %>.<% } %>
+                    <% if (lookup.approvedAt) { %> Application approved <%- cfTime(lookup.approvedAt) %>.<% } %>
                 </p>
             </div>
             <% } %>
@@ -208,7 +206,7 @@
                         <% lookup.joins.forEach((j, i) => { %>
                         <tr>
                             <td data-label="Join" class="cf-em"><%= lookup.total - i %></td>
-                            <td data-label="Joined"><time class="rj-time" datetime="<%= iso(j.joined_at) %>"><%= utc(j.joined_at) %></time></td>
+                            <td data-label="Joined"><%- cfTime(j.joined_at) %></td>
                             <td data-label="Source" class="cf-cell-muted"><%= SOURCE_TEXT[j.source] || j.source %></td>
                         </tr>
                         <% }) %>
@@ -219,7 +217,7 @@
             <%- include('../kit/_state', { kind: 'empty', title: 'No joins on record', text: 'This user has no joins on record in this server.', id: null, boxed: false, compact: true }) %>
             <% } %>
 
-            <form action="/manage/<%= guild.id %>/rejoin/reset" method="POST" data-no-ajax="1" onsubmit="return confirm('Start this member\'s rejoin count from zero? Their history is kept.');">
+            <form action="/manage/<%= guild.id %>/rejoin/reset" method="POST" data-no-ajax="1" data-ask="Start this member's rejoin count from zero?" data-ask-go="Start from zero" data-ask-text="Their history is kept.">
                 <input type="hidden" name="userId" value="<%= lookup.userId %>">
                 <div class="cf-section-foot">
                     <span class="cf-foot-note">Unbanning them or approving their application does this automatically.</span>
@@ -250,7 +248,7 @@
                             </td>
                             <td data-label="Joins" class="rj-num"><%= r.total %></td>
                             <td data-label="Counted" class="rj-num"><%= r.counted %><% if (r.resetAt) { %> <span class="rj-detail">(reset)</span><% } %></td>
-                            <td data-label="Last joined"><time class="rj-time" datetime="<%= iso(r.lastJoin) %>"><%= utc(r.lastJoin) %></time></td>
+                            <td data-label="Last joined"><%- cfTime(r.lastJoin) %></td>
                             <td data-label="Status"><% if (r.over) { %><span class="cf-pill is-bad">Over the limit</span><% } else if (r.counted === max) { %><span class="cf-pill is-warn">At the limit</span><% } else { %><span class="cf-pill">OK</span><% } %></td>
                             <td class="cf-cell-end"><a class="btn btn-sm btn-secondary" href="/manage/<%= guild.id %>?page=rejoin&user=<%= r.userId %>">History</a></td>
                         </tr>
@@ -280,7 +278,7 @@
                     <tbody>
                         <% rj.actions.forEach(a => { %>
                         <tr>
-                            <td data-label="When"><time class="rj-time" datetime="<%= iso(a.created_at) %>"><%= utc(a.created_at) %></time></td>
+                            <td data-label="When"><%- cfTime(a.created_at) %></td>
                             <td data-label="Member"><%- include('_user-cell', { cfUser: null, cfUserId: a.user_id, cfUserName: a.name || null, cfUserSize: 'sm' }) %></td>
                             <td data-label="Action"><span class="cf-pill <%= EVENT_TONE[a.action] || '' %>"><%= EVENT_TEXT[a.action] || a.action %></span><% if (a.detail) { %> <span class="rj-detail">(<%= a.detail %>)</span><% } %></td>
                             <td data-label="Told by DM"><%= a.action === 'rejoin_observed' ? '—' : (a.dm_delivered ? 'Yes' : 'No, DMs closed') %></td>
@@ -308,7 +306,7 @@
                 <p class="rj-text">
                     These are counted from Discord's own "joined the server" messages in your system channel, plus the bot's logs.
                     This happens automatically the first time the rule is switched on.
-                    <% if (cfg.rejoin_backfilled_at) { %>Last counted <time class="rj-time" datetime="<%= iso(cfg.rejoin_backfilled_at) %>"><%= utc(cfg.rejoin_backfilled_at) %></time>.<% } else { %>Not counted yet.<% } %>
+                    <% if (cfg.rejoin_backfilled_at) { %>Last counted <%- cfTime(cfg.rejoin_backfilled_at) %>.<% } else { %>Not counted yet.<% } %>
                     Join messages that were deleted, or posted while they were switched off, cannot be recovered.
                 </p>
             </div>
@@ -320,15 +318,3 @@
         </div>
     </section>
 </div>
-
-<script>
-// Show times in the viewer's own timezone; the server renders UTC as the fallback.
-document.querySelectorAll('time.rj-time, time.rj-date').forEach(function (el) {
-    var d = new Date(el.getAttribute('datetime'));
-    if (isNaN(d)) return;
-    el.title = el.textContent;
-    el.textContent = el.classList.contains('rj-date')
-        ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-        : d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-});
-</script>

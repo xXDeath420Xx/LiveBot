@@ -19,6 +19,7 @@ import { themeColor } from './guild-theme.js';
 import { getSettings } from './bgames-settings.js';
 import * as G from './community-goal-logic.js';
 import { clientFor, payCoins, giveXP, formatCoins } from './bgames-rewards.js';
+import { cannotGive, refuseNewRewards } from './reward-roles.js';
 
 export const MAX_ACTIVE_GOALS = 10;
 export const MAX_RECIPIENTS = 1000;
@@ -34,10 +35,10 @@ export async function getGoal(guildId, id) {
     return rows[0] || null;
 }
 
-export async function listGoals(guildId, { includeFinished = false } = {}) {
+export async function listGoals(guildId, { includeFinished = false, limit = 25 } = {}) {
     const [rows] = await pool.execute(
         `SELECT ${GOAL_COLS} FROM community_goals WHERE guild_id = ? ${includeFinished ? '' : "AND status = 'active'"}
-          ORDER BY (status = 'active') DESC, id DESC LIMIT 25`,
+          ORDER BY (status = 'active') DESC, id DESC LIMIT ${Math.max(1, Math.min(100, Number(limit) || 25))}`,
         [guildId]
     );
     return rows;
@@ -110,7 +111,8 @@ async function editProgressPost(goal, guild) {
     try {
         const ch = guild.channels.cache.get(goal.channel_id);
         const msg = await ch?.messages?.fetch(goal.message_id);
-        if (msg) await msg.edit({ embeds: [await progressEmbed(goal, guild)] });
+        // Once it is over it is no new goal any more.
+        if (msg) await msg.edit({ ...(goal.status === 'active' ? {} : { content: '🎯 **Community goal**' }), embeds: [await progressEmbed(goal, guild)] });
     } catch (err) {
         logger.warn('[CommunityGoals] Could not update the progress post', { guildId: guild.id, goalId: goal.id, error: err.message });
     }
@@ -134,15 +136,40 @@ async function announce(guild, goal, content, embed = null) {
     }
 }
 
+const DAY_MS = 86_400_000;
+export const MAX_DAYS = 365;
+
+/** Why a goal cannot end then, or null. No end at all is fine: a goal may wait until it is reached. */
+function badDeadline(endsAt) {
+    if (endsAt === null) return null;
+    if (!(endsAt > Date.now())) return 'The deadline has to be in the future.';
+    return endsAt > Date.now() + (MAX_DAYS + 1) * DAY_MS ? 'The deadline can be a year from now at most.' : null;
+}
+
 /**
- * Create a goal and post its live progress embed.
+ * What a new goal and a changed one have to be: the title, the target, the deadline and the reward. `had`: the reward's role, the target and
+ * the deadline so far (`ends`, milliseconds or null). The role stays without asking; one with staff permissions is asked about again when the
+ * goal gets easier to reach: a lower target or more time. (Administrator and Manage Server are never a reward: noStaff.)
+ */
+async function refuseGoal(guild, { title, target, endsAt, reward }, by, had = null) {
+    if (!String(title ?? '').trim()) return 'Give the goal a name.';
+    if (!(target >= 1 && target <= MAX_TARGET)) return 'The target must be a positive whole number.';
+    const late = badDeadline(endsAt);
+    if (late) return late;
+    return refuseNewRewards(guild, by, { reward: reward?.role_id }, { reward: had?.role }, { noStaff: true, anew: !!had && (target < had.target || (had.ends !== null && (endsAt === null || endsAt > had.ends))) });
+}
+
+/**
+ * Create a goal and post its live progress embed. When it ends: `days` from now (the command) or at `endsAt` in milliseconds (the page).
  * @returns {Promise<{ok:true, goal:object}|{ok:false, error:string}>}
  */
-export async function createGoal({ guild, createdBy, title, description = null, type, target, days = null, channel, reward }) {
+export async function createGoal({ guild, createdBy, title, description = null, type, target, days = null, endsAt = null, channel, reward }) {
     const def = G.GOAL_TYPES[type];
     if (!def) return { ok: false, error: 'Unknown goal type.' };
     const tgt = Math.floor(Number(target));
-    if (!(tgt >= 1 && tgt <= MAX_TARGET)) return { ok: false, error: 'The target must be a positive whole number.' };
+    const ends = days ? Date.now() + Math.max(1, Math.min(MAX_DAYS, Math.floor(Number(days)))) * DAY_MS : endsAt;
+    const no = await refuseGoal(guild, { title, target: tgt, endsAt: ends, reward }, createdBy);
+    if (no) return { ok: false, error: no };
 
     const [[cnt]] = await pool.execute(
         "SELECT COUNT(*) AS n FROM community_goals WHERE guild_id = ? AND status = 'active'", [guild.id]);
@@ -167,13 +194,12 @@ export async function createGoal({ guild, createdBy, title, description = null, 
     }
 
     const cleanReward = G.parseReward(reward);
-    const dayCount = days ? Math.max(1, Math.min(365, Math.floor(Number(days)))) : null;
     const [res] = await pool.execute(
         `INSERT INTO community_goals (guild_id, goal_type, target_value, current_value, is_active, reward_json, title, description,
                 channel_id, created_by, start_value, start_date, ends_at, status, last_milestone, reward_status)
-         VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, CURDATE(), ${dayCount ? 'NOW() + INTERVAL ? DAY' : 'NULL'}, 'active', 0, 'none')`,
-        [guild.id, type, tgt, JSON.stringify(cleanReward), String(title).slice(0, 100), description ? String(description).slice(0, 500) : null,
-            channel?.id || null, createdBy, startValue, ...(dayCount ? [dayCount] : [])]
+         VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, CURDATE(), ${ends ? 'FROM_UNIXTIME(?)' : 'NULL'}, 'active', 0, 'none')`,
+        [guild.id, type, tgt, JSON.stringify(cleanReward), String(title).trim().slice(0, 100), description ? String(description).slice(0, 500) : null,
+            channel?.id || null, createdBy, startValue, ...(ends ? [Math.floor(ends / 1000)] : [])]
     );
     let goal = await getGoal(guild.id, res.insertId);
     goal = await refreshGoal(goal, guild, { quiet: true }) || goal;
@@ -192,8 +218,50 @@ export async function createGoal({ guild, createdBy, title, description = null, 
             logger.warn('[CommunityGoals] Could not post the new goal', { guildId: guild.id, goalId: goal.id, error: err.message });
         }
     }
-    logger.info('[CommunityGoals] Goal created', { guildId: guild.id, goalId: goal.id, type, target: tgt, days: dayCount });
+    logger.info('[CommunityGoals] Goal created', { guildId: guild.id, goalId: goal.id, type, target: tgt, endsAt: ends });
     return { ok: true, goal };
+}
+
+/**
+ * Change a running goal: its name, details, target, deadline and reward. What it counts, since when and where it is posted stay. The post
+ * shows it at once.
+ * @returns {Promise<{ok:true, goal:object}|{ok:false, error:string}>}
+ */
+export async function updateGoal(guild, id, { title, description = null, target, endsAt = null, reward }, by) {
+    const goal = await getGoal(guild.id, id);
+    if (goal?.status !== 'active') return { ok: false, error: 'That goal is over, so it cannot be changed.' };
+    const tgt = Math.floor(Number(target));
+    // A deadline that was not touched may lie in the past by now: the next refresh closes the goal.
+    const sameEnd = endsAt !== null && goal.ends_ms && Math.abs(endsAt - Number(goal.ends_ms)) < 60_000;
+    const had = { role: G.parseReward(goal.reward_json).role_id, target: Number(goal.target_value), ends: sameEnd || !goal.ends_ms ? null : Number(goal.ends_ms) };
+    const no = await refuseGoal(guild, { title, target: tgt, endsAt: sameEnd ? null : endsAt, reward }, by, had);
+    if (no) return { ok: false, error: no };
+    // As with a new goal: a target the server has met already would pay everybody the moment it is saved.
+    if (tgt !== Number(goal.target_value) && Number(goal.current_value) >= tgt) {
+        return { ok: false, error: `It stands at ${Number(goal.current_value).toLocaleString()} already. Pick a higher target.` };
+    }
+
+    const [upd] = await pool.execute(
+        `UPDATE community_goals SET title = ?, description = ?, target_value = ?, reward_json = ?
+                ${sameEnd ? '' : `, ends_at = ${endsAt === null ? 'NULL' : 'FROM_UNIXTIME(?)'}`}
+          WHERE guild_id = ? AND id = ? AND status = 'active'`,
+        [String(title).trim().slice(0, 100), description ? String(description).slice(0, 500) : null, tgt, JSON.stringify(G.parseReward(reward)),
+            ...(sameEnd || endsAt === null ? [] : [Math.floor(endsAt / 1000)]), guild.id, goal.id]);
+    if (!upd.affectedRows) return { ok: false, error: 'That goal is over, so it cannot be changed.' };
+    logger.info('[CommunityGoals] Goal changed', { guildId: guild.id, goalId: goal.id, by });
+    const now = await refreshGoal(await getGoal(guild.id, goal.id), guild);
+    if (now.status === 'active') await editProgressPost(now, guild);   // a goal that closed just now has shown itself already
+    return { ok: true, goal: now };
+}
+
+/** Take a goal that is over off the list, with the note of who was paid. One whose rewards are still on their way stays until they are. */
+export async function removeGoal(guildId, id) {
+    const [del] = await pool.execute(
+        "DELETE FROM community_goals WHERE guild_id = ? AND id = ? AND status <> 'active' AND reward_status <> 'pending'", [guildId, id]);
+    if (!del.affectedRows) return false;
+    await pool.execute('DELETE FROM community_goal_payouts WHERE goal_id = ?', [id]);
+    logger.info('[CommunityGoals] Goal removed', { guildId, goalId: id });
+    return true;
 }
 
 /**
@@ -296,9 +364,16 @@ export async function cancelGoal(guild, id) {
 }
 
 /** Move a custom goal's counter. `mode` 'add' (delta may be negative) or 'set'. */
-export async function adjustCustom(guild, id, amount, mode = 'add') {
+export async function adjustCustom(guild, id, amount, mode = 'add', by = null) {
     const n = Math.floor(Number(amount));
     if (!Number.isFinite(n)) return { ok: false, error: 'Amount must be a whole number.' };
+    // Moving it up brings the reward closer: one with staff permissions takes somebody who could give that role.
+    const goal = await getGoal(guild.id, id);
+    if (goal && (mode === 'set' ? n > Number(goal.current_value) : n > 0)) {
+        const role = { reward: G.parseReward(goal.reward_json).role_id };
+        const no = await refuseNewRewards(guild, by, role, role, { noStaff: true, anew: true });
+        if (no) return { ok: false, error: no };
+    }
     const sql = mode === 'set'
         ? "UPDATE community_goals SET current_value = LEAST(?, GREATEST(0, ?)), progress_updated_at = NOW() WHERE guild_id = ? AND id = ? AND status = 'active' AND goal_type = 'custom'"
         : "UPDATE community_goals SET current_value = LEAST(?, GREATEST(0, current_value + ?)), progress_updated_at = NOW() WHERE guild_id = ? AND id = ? AND status = 'active' AND goal_type = 'custom'";
@@ -362,8 +437,10 @@ export async function payoutGoal(goal, guild) {
         }
     }
 
-    const role = reward.role_id ? guild.roles.cache.get(reward.role_id) : null;
-    if (reward.role_id && !role) logger.warn('[CommunityGoals] Reward role no longer exists', { guildId: guild.id, roleId: reward.role_id });
+    const rewardRole = reward.role_id ? guild.roles.cache.get(reward.role_id) : null;
+    const no = reward.role_id ? cannotGive(rewardRole, { noStaff: true }) : null;
+    if (no) logger.warn(`[CommunityGoals] The reward role is not given: ${no}`, { guildId: guild.id, roleId: reward.role_id });
+    const role = no ? null : rewardRole;
     let paid = 0;
     for (const [userId, member] of members) {
         const [ins] = await pool.execute(

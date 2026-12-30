@@ -21,6 +21,7 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { guildChannel, channelIn } from '../utils/guild-channel.js';
 import { themeColor } from './guild-theme.js';
 import { getSettings, guildsWithConfig } from './bgames-settings.js';
 import * as L from './emoji-hunt-logic.js';
@@ -118,7 +119,7 @@ export async function clearHuntReactions(guild, client, hunt, db = pool) {
     const fetchMessage = async (channelId, messageId) => {
         const key = `${channelId}/${messageId}`;
         if (!messages.has(key)) {
-            const ch = guild.channels.cache.get(channelId) || await client.channels?.fetch?.(channelId).catch(() => null);
+            const ch = await guildChannel(guild, channelId);
             messages.set(key, ch?.messages ? await ch.messages.fetch(messageId).catch(() => null) : null);
         }
         return messages.get(key);
@@ -550,9 +551,7 @@ export async function handleReactionAdd(reaction, user) {
     try {
         const settings = await getSettings('emojihunt', guildId);
         const targetId = L.findPostChannelId(settings, hunt);
-        const ch = targetId
-            ? (reaction.client.channels.cache.get(targetId) || await reaction.client.channels.fetch(targetId).catch(() => null))
-            : null;
+        const ch = await channelIn(reaction.client, guildId, targetId);
         if (ch?.isTextBased?.()) {
             await ch.send({
                 content: `🎉 <@${user.id}> found a hidden ${hunt.target_emoji} in **${L.formatDuration(claim.findMs)}**! ${bits.join(' ')}`

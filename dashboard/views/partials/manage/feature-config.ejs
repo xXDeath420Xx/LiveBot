@@ -17,8 +17,8 @@
   categories; no channelKind = text, announcement, voice and stage. discord.js counts voice channels
   as text-based, so the `channels` local alone cannot tell them apart.
   Layout, all from the spec (no per-feature markup):
-    - Sections: a field's `group` names its section (spec `groups: [{ title, desc }]` orders them and
-      adds a line under the title). With no groups, a page of six or more fields is split by kind:
+    - Sections: a field's `group` names its section (spec `groups: [{ title, desc, folded }]` orders them,
+      adds a line under the title, or folds one away). With no groups, a page of six or more fields is split by kind:
       General, Channels and roles, Schedule, Messages, Voice. One sticky Save covers every section.
     - `showIf` / `hideIf` hide a field while another field has (or lacks) a value; hidden fields are
       still saved unchanged.
@@ -31,6 +31,12 @@
       `maxLength` sets the limit (default 2000, Discord's message limit).
     - The spec's commands are listed at the end with their descriptions (from the bot), each with
       a Settings link to that command's drawer on the Commands page (?page=commands&cmd=<key>).
+    - A `list` whose rows are `folded` (core/page-lists) shows each row as a name, what to know about it and its
+      buttons; Edit and Add open a form in place, one at a time. `first` puts the list above the settings. `preview` names a
+      feature of core/post-previews: each row gets "Show me", "Post a test" and when the next post comes.
+      Other parts of a page: the event fc-list says that a button of the list did something, and fc-list-stale asks it to load again.
+  Another page can show one of core/feature-config-spec.js PART_SPECS, by including this with its key and fcPart: true. Then only its
+  list is drawn, without a title, a Save bar or commands. One part per page: the ids are the same.
 %>
 <%
 const fcChannels = typeof channels !== 'undefined' ? channels : [];
@@ -38,6 +44,7 @@ const fcRoles = typeof roles !== 'undefined' ? roles : [];
 const fcVoice = typeof voiceChannels !== 'undefined' ? voiceChannels : [];
 const fcCategoryList = typeof categories !== 'undefined' ? categories : [];
 const fcFeature = typeof featureKey !== 'undefined' ? featureKey : '';
+const fcIsPart = typeof fcPart !== 'undefined' && fcPart === true;
 const fcSpec = (typeof featureConfigSpecs !== 'undefined' && featureConfigSpecs && featureConfigSpecs[fcFeature]) || null;
 // Sample values for message previews. JSON with '<' escaped, so a server name cannot close the script.
 const fcSample = JSON.stringify({
@@ -58,16 +65,33 @@ const fcSample = JSON.stringify({
     .fc-page .fc-day { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--cf-border); border-radius: 6px; font-size: var(--cf-text-sm); cursor: pointer; user-select: none; }
     .fc-page .fc-day:has(input:checked) { border-color: var(--cf-accent); color: var(--cf-text); background: var(--cf-accent-soft); }
     .fc-page .fc-day input { margin: 0; }
+    .fc-page .fc-nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: var(--cf-3); }
+    .fc-page .fc-nums label { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    .fc-page .fc-step { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2); margin-bottom: var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    .fc-page .fc-step input { width: 7rem; }
+    .fc-page .fc-step select { width: auto; }
+    .fc-page .fc-step-len { display: inline-flex; align-items: center; gap: var(--cf-2); }
+    .fc-page .fc-step-len[hidden] { display: none; }
     .fc-page .fc-entry + .fc-entry { border-top: 1px solid var(--cf-border); }
-    .fc-page .fc-entry-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--cf-2); padding: var(--cf-3) 0 var(--cf-1); }
+    .fc-page .fc-entry-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--cf-2); padding: var(--cf-3) var(--cf-5) var(--cf-1); }
     .fc-page .fc-entry-name { font-weight: 600; }
     .fc-page .fc-entry-meta { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
     .fc-page .fc-add { display: flex; gap: var(--cf-2); align-items: center; flex-wrap: wrap; }
     .fc-page .fc-add select { max-width: 22rem; }
+    /* Folded rows: the form of a row opens under it, set off from the rows around it. */
+    .fc-page .fc-item + .fc-item { border-top: 1px solid var(--cf-border); }
+    .fc-page .fc-item > .cf-status-line { display: block; padding: 0 var(--cf-5) var(--cf-3); }
+    .fc-page .fc-item .cf-list-meta > span { color: inherit; }
+    .fc-page .fc-form { border-top: 1px solid var(--cf-border); background: color-mix(in srgb, var(--cf-surface-2) 35%, var(--cf-surface)); }
+    .fc-page .fc-form:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+    .fc-page .fc-form > .cf-rows-head { margin: 0; }
+    .fc-part { margin-bottom: var(--cf-8); }
+    .fc-page .fc-zone { margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .fc-page .cf-section-foot > .cf-status-line { margin-right: auto; }
 
     /* One Save for every settings section, kept in view while scrolling. */
     .fc-page .fc-savebar { position: static; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--cf-2) var(--cf-4); margin: 0 0 var(--cf-8); padding: var(--cf-3) var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); box-shadow: var(--cf-shadow-pop, none); }
-    .fc-page .fc-savebar.is-dirty { position: sticky; bottom: var(--cf-4); border-color: var(--cf-accent); }
+    .fc-page .fc-savebar.is-dirty { position: sticky; bottom: calc(var(--cfs-bar-h, 0px) + var(--cf-4)); border-color: var(--cf-accent); }
 
     /* A number with its unit after the box (the input stays a direct child of .cf-row-control). */
     .fc-page .cf-rows .cf-row-control:has(> .fc-unit) { flex-direction: row; align-items: stretch; gap: 0; }
@@ -90,22 +114,26 @@ const fcSample = JSON.stringify({
         .fc-page #fc-status { flex-basis: 100%; }
         .fc-page .fc-savebar .btn { flex: 1 1 auto; min-height: 44px; }
         .fc-page .fc-cmd-list .cf-list-item { flex-wrap: wrap; }
+        .fc-page .fc-item > .cf-status-line { padding: 0 var(--cf-4) var(--cf-3); }
     }
 </style>
 
-<div class="page-section fc-page" id="fc-page" data-feature="<%= fcFeature %>">
+<div class="<%= fcIsPart ? 'fc-part' : 'page-section' %> fc-page" id="fc-page" data-feature="<%= fcFeature %>">
     <% if (fcSpec) { %>
     <div class="page-section-header">
         <div>
             <div class="page-section-title">
                 <i class="<%= fcSpec.iconPack || 'fas' %> <%= fcSpec.icon %>" aria-hidden="true"></i>
-                <span><%= fcSpec.label %></span>
+                <h1><%= locals.pageTitle || fcSpec.label %></h1>
             </div>
             <div class="page-section-subtitle"><%= fcSpec.blurb %></div>
         </div>
     </div>
     <% } %>
 
+    <% if (locals.adultRule) { %><%- include('_adult-channels', { guild: guild, feature: fcFeature, adult: locals.adultChannels || null, adultRule: locals.adultRule }) %><% } %>
+    <%# Pages with more than settings and one list add their own part, here or under the settings. %>
+    <% if (fcFeature === 'event-reminders') { %><%- include('_event-cards', { guild: guild, channels: fcChannels, roles: fcRoles }) %><% } %>
     <div id="fc-root">
         <section class="cf-section">
             <div class="cf-rows">
@@ -113,13 +141,38 @@ const fcSample = JSON.stringify({
             </div>
         </section>
     </div>
-    <%# Pages with more than settings and one list add their own part here. %>
-    <% if (fcFeature === 'qotd') { %><%- include('_qotd-review', { guild: guild, channels: fcChannels }) %><% } %>
+    <%# What the feature posts by itself (the spec's `posts`), drawn with the settings above as they stand. %>
+    <% if (fcSpec && fcSpec.posts) { %>
+    <section class="cf-section" aria-labelledby="fc-posts-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="fc-posts-title">What gets posted</h2>
+                <p class="cf-section-desc">With the settings as they stand on this page, saved or not.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <% fcSpec.posts.forEach((p) => { %><%- include('../kit/_post-preview', { pp: { ...p, form: '#fc-root', scripts: false } }) %><% }) %>
+        </div>
+    </section>
+    <% } %>
+    <% if (fcSpec && fcSpec.list && fcSpec.list.preview) { %>
+    <template id="fc-preview"><%- include('../kit/_post-preview', { pp: { feature: fcSpec.list.preview, id: 'x', form: '.fc-item', scripts: false } }) %></template>
+    <script src="/js/post-preview.js"></script>
+    <% } %>
+    <% if (fcFeature === 'arcade') { %><%- include('_quiz-songs', { guild: guild, quizSongs: locals.quizSongs }) %><% } %>
+    <% if (fcFeature === 'qotd') { %><%- include('_qotd', { guild: guild, channels: fcChannels }) %><% } %>
+    <% if (fcFeature === 'stream-signup') { %><%- include('_stream-requests', { guild: guild, channels: fcChannels, roles: fcRoles }) %><% } %>
+    <% if (fcFeature === 'context-menus') { %><%- include('_highlights', { guild: guild, channels: fcChannels }) %><% } %>
+    <% if (fcFeature === 'shoutout') { %><%- include('_shoutouts', { guild: guild }) %><% } %>
     <% if (fcFeature === 'vc-sounds') { %><%- include('_vc-sounds', { guild: guild }) %><% } %>
+    <% if (fcFeature === 'voice-transcription') { %><%- include('_voice-transcripts', { guild: guild }) %><% } %>
+    <% if (fcFeature === 'weekly-recap') { %><%- include('_weekly-recap', { guild: guild, channels: fcChannels }) %><% } %>
+    <% if (fcFeature === 'ai-dj') { %><%- include('_dj-library', { guild: guild }) %><% } %>
     <div id="fc-commands"></div>
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
+<% if (fcSpec && fcSpec.posts) { %><script src="/js/post-preview.js"></script><% } %>
 <script>
 (function() {
     var fcGuildId = '<%= guild.id %>';
@@ -138,6 +191,7 @@ const fcSample = JSON.stringify({
     var fcTextOnly = fcChannels.filter(fcIsText);
     var fcVoiceOnly = fcVoice.filter(function(c) { return c.type == null || FC_VOICE_TYPES.indexOf(c.type) !== -1; });
     var fcCategoryOnly = fcCategories.filter(function(c) { return c.type == null || c.type === FC_CATEGORY_TYPE; });
+    var fcTheme = '<%= /^#[0-9a-f]{6}$/i.test(locals.embedThemeColor || '') ? embedThemeColor : '#5865F2' %>';   // the server's embed theme
     var fcRoles = <%- (JSON.stringify(fcRoles.map(function(r){ return { id: r.id, name: r.name, color: r.hexColor || (r.color ? '#' + Number(r.color).toString(16).padStart(6, '0') : null) }; })) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     /** createElement with properties (attributes for data-* / aria-* / role / for) and children. */
@@ -181,7 +235,9 @@ const fcSample = JSON.stringify({
     /** A control's value as the API expects it (what collect() and the row editors send). */
     function readControl(node) {
         var type = node.getAttribute('data-type');
+        if (node.fcRead) return node.fcRead();   // numbers, steps: several boxes that are one value
         if (type === 'toggle') return node.checked;
+        if (type === 'color' && node.hasAttribute('data-none')) return '';
         if (type === 'channels' || type === 'roles') return Array.prototype.slice.call(node.selectedOptions).map(function(o) { return o.value; });
         if (type === 'days' || type === 'checks') {
             // Each child is a <label> whose first element is its checkbox.
@@ -292,12 +348,17 @@ const fcSample = JSON.stringify({
             }
             case 'color': {
                 var c = el('input', Object.assign({ type: 'color', className: 'form-control form-control-color' }, common));
-                c.value = value || '#5865F2';
+                // A colour picker cannot show "none": it always holds a colour. Until somebody picks one nothing is sent, or saving any other setting would
+                // store the picker's own colour as if it had been chosen.
+                c.value = value || fcTheme;
+                if (!value) c.setAttribute('data-none', '1');
+                c.addEventListener('input', function() { c.removeAttribute('data-none'); });
                 return c;
             }
             case 'channel':
             case 'role': {
-                var one = el('select', Object.assign({ className: 'form-select' }, common), el('option', { value: '', text: f.type === 'channel' ? 'No channel' : 'No role' }));
+                var none = (scope && f.required ? 'Choose a ' : 'No ') + f.type;   // in the form of a row, a required one has to be picked
+                var one = el('select', Object.assign({ className: 'form-select' }, common), el('option', { value: '', text: none }));
                 return options(one, f.type === 'channel' ? channelsFor(f, value == null || value === '' ? [] : [String(value)]) : fcRoles, value == null || value === '' ? [] : [String(value)], f.type === 'channel' ? '#' : '');
             }
             case 'channels':
@@ -348,6 +409,41 @@ const fcSample = JSON.stringify({
                 });
                 return cgroup;
             }
+            case 'numbers': {
+                // One box per item, sent as one JSON object. Values under names this page does not list are kept.
+                var stored = fromJson(value, {});
+                var nums = el('div', Object.assign({ className: 'fc-nums', role: 'group', 'aria-label': f.label }, common));
+                var boxes = (f.items || []).map(function(it) {
+                    var saved = it.names.filter(function(n) { return typeof stored[n] === 'number'; })[0];
+                    var nb = el('input', { type: 'number', className: 'form-control', id: common.id + '-' + it.key, min: '0', value: saved ? String(stored[saved]) : '' });
+                    nums.appendChild(el('label', { 'for': nb.id }, el('span', { text: it.label }), nb));
+                    return { name: saved || it.key, box: nb };
+                });
+                nums.fcRead = function() {
+                    var out = Object.assign({}, stored);
+                    boxes.forEach(function(b) { if (b.box.value === '') delete out[b.name]; else out[b.name] = Number(b.box.value); });
+                    return JSON.stringify(out);
+                };
+                return nums;
+            }
+            case 'steps': {
+                var rowsBox = el('div');
+                var add = el('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: 'Add a step' });
+                var steps = el('div', Object.assign({ className: 'fc-steps', role: 'group', 'aria-label': f.label }, common), rowsBox, add);
+                var changed = function() { steps.dispatchEvent(new Event('change', { bubbles: true })); };
+                fromJson(value, []).forEach(function(s) { rowsBox.appendChild(stepRow(f, s, changed)); });
+                add.addEventListener('click', function() { rowsBox.appendChild(stepRow(f, {}, changed)); changed(); });
+                steps.fcRead = function() { return JSON.stringify(Array.prototype.map.call(rowsBox.children, function(r) { return r.fcStep(); })); };
+                return steps;
+            }
+            case 'datetime': {
+                // A moment in the viewer's own clock; the API gets it as ISO text. Half a date is sent as it is, to be refused.
+                var dt = el('input', Object.assign({ type: 'datetime-local', className: 'form-control' }, common));
+                var at = value ? new Date(Number(value)) : null;
+                dt.value = at ? new Date(at.getTime() - at.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+                dt.fcRead = function() { return dt.value ? new Date(dt.value).toISOString() : (dt.validity && dt.validity.badInput ? 'half a date' : ''); };
+                return dt;
+            }
             case 'time': {
                 var tm = el('input', Object.assign({ type: 'time', className: 'form-control', step: 60 }, common));
                 tm.value = value ? String(value).slice(0, 5) : '';
@@ -386,6 +482,37 @@ const fcSample = JSON.stringify({
         }
     }
 
+    function fromJson(v, fallback) {
+        if (v && typeof v === 'object') return v;
+        try { return JSON.parse(v) || fallback; } catch (e) { return fallback; }
+    }
+
+    /** One step: "At [25] heat: [Warn]", with a length for the actions that need one. fcStep() is the step as it is saved. */
+    function stepRow(f, step, changed) {
+        var heat = el('input', { type: 'number', className: 'form-control', min: '1', value: step.threshold == null ? '' : String(step.threshold), 'aria-label': 'Heat' });
+        var what = el('select', { className: 'form-select', 'aria-label': 'Action' });
+        (f.actions || []).forEach(function(a) {
+            var o = el('option', { value: a.value, text: a.label });
+            if (a.value === step.type) o.selected = true;
+            what.appendChild(o);
+        });
+        var minutes = el('input', { type: 'number', className: 'form-control', min: '1', max: String(f.maxMinutes || ''), value: String(step.duration || 10), 'aria-label': 'Minutes' });
+        var length = el('span', { className: 'fc-step-len' }, 'for', minutes, 'minutes');
+        var remove = el('button', { type: 'button', className: 'btn btn-sm btn-secondary', text: 'Remove' });
+        var row = el('div', { className: 'fc-step' }, 'At', heat, 'heat:', what, length, remove);
+        function needsLength() { return (f.actions || []).some(function(a) { return a.minutes && a.value === what.value; }); }
+        function showLength() { length.hidden = !needsLength(); }
+        what.addEventListener('change', showLength);
+        remove.addEventListener('click', function() { row.parentNode.removeChild(row); changed(); });
+        showLength();
+        row.fcStep = function() {
+            var out = { type: what.value, threshold: heat.value === '' ? null : Number(heat.value) };
+            if (needsLength()) out.duration = Number(minutes.value);
+            return out;
+        };
+        return row;
+    }
+
     // "Minimum gap (minutes)" -> unit "minutes". Ranges like "(0-23)" and notes like "(0 = none)" are not units.
     var UNIT_IN_LABEL = /\s*\(([A-Za-z%][A-Za-z ]{0,11})\)\s*$/;
     function unitOf(f) {
@@ -397,7 +524,7 @@ const fcSample = JSON.stringify({
 
     /** The row label. A unit written in the label stays in its text (screen readers, search) but is hidden visually. */
     function labelNode(f, ctl, unit) {
-        if (f.type === 'days' || f.type === 'checks') return el('span', { className: 'cf-row-label', text: f.label });
+        if (['days', 'checks', 'numbers', 'steps'].indexOf(f.type) !== -1) return el('span', { className: 'cf-row-label', text: f.label });
         if (!unit || !unit.inLabel) return el('label', { className: 'cf-row-label', 'for': ctl.id, text: f.label });
         var shown = String(f.label).slice(0, String(f.label).length - unit.inLabel.length);
         return el('label', { className: 'cf-row-label', 'for': ctl.id, text: shown }, el('span', { className: 'visually-hidden', text: unit.inLabel }));
@@ -406,7 +533,7 @@ const fcSample = JSON.stringify({
     function fieldRow(f, value, scope) {
         var ctl = control(f, value, scope);
         var unit = unitOf(f);
-        var kind = f.type === 'toggle' ? ' cf-row--switch' : (f.type === 'multiline' || f.type === 'message') ? ' cf-row--stack' : (f.type === 'channels' || f.type === 'roles' || f.type === 'days' || f.type === 'checks') ? ' cf-row--wide' : '';
+        var kind = f.type === 'toggle' ? ' cf-row--switch' : ['multiline', 'message', 'numbers', 'steps'].indexOf(f.type) !== -1 ? ' cf-row--stack' : (f.type === 'channels' || f.type === 'roles' || f.type === 'days' || f.type === 'checks') ? ' cf-row--wide' : '';
         var text = el('div', { className: 'cf-row-text' },
             labelNode(f, ctl, unit),
             f.wired === false ? el('span', { className: 'cf-pill is-warn', title: 'Saved, but the bot does not act on it yet', text: 'Not yet enforced' }) : null,
@@ -419,6 +546,16 @@ const fcSample = JSON.stringify({
             extra = el('div', { className: 'cf-inline fc-voice-preview' }, pbtn, pstatus);
         } else if (unit) {
             extra = el('span', { className: 'fc-unit', 'aria-hidden': 'true', text: unit.unit });
+        } else if (f.type === 'datetime') {
+            extra = el('p', { className: 'fc-zone', text: 'In your own time (' + String(Intl.DateTimeFormat().resolvedOptions().timeZone || 'this computer').replace(/_/g, ' ') + ').' });
+        } else if (f.type === 'color') {
+            var noneText = el('span', { className: 'cf-status-line', text: 'Default' });
+            var noneBtn = el('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: 'Back to default' });
+            var showNone = function() { noneText.hidden = !ctl.hasAttribute('data-none'); noneBtn.hidden = !noneText.hidden; };
+            noneBtn.addEventListener('click', function() { ctl.value = fcTheme; ctl.setAttribute('data-none', '1'); ctl.dispatchEvent(new Event('change', { bubbles: true })); showNone(); ctl.focus(); });
+            ctl.addEventListener('input', showNone);
+            showNone();
+            extra = el('div', { className: 'cf-inline' }, noneText, noneBtn);
         }
         var rowNode = el('div', { className: 'cf-row' + kind + (f.type === 'color' ? ' fc-row-color' : '') }, text, el('div', { className: 'cf-row-control' }, ctl, extra));
         rowNode.fcControl = ctl;
@@ -510,7 +647,7 @@ const fcSample = JSON.stringify({
         return ids.map(function(id, i) {
             var label = byId[kind + id];
             var node;
-            if (kind === 'u') node = el('a', { className: 'dc-ref', href: 'https://discord.com/users/' + encodeURIComponent(id), target: '_blank', rel: 'noopener', text: id });
+            if (kind === 'u') node = el('span', { 'data-user-id': id, text: id });   // /js/cf-user.js puts the name there
             else if (!label) node = el('span', { className: 'dc-ref dc-missing fc-missing', title: id + ' — not found, it may have been deleted', text: kind === 'c' ? '#unknown-channel' : '@unknown-role' });
             else if (kind === 'c') node = el('a', { className: 'dc-ref', href: 'https://discord.com/channels/' + encodeURIComponent(fcGuildId) + '/' + encodeURIComponent(id), target: '_blank', rel: 'noopener', title: id, text: '#' + label });
             else node = el('span', { className: 'dc-ref dc-role', title: id, text: '@' + label });
@@ -542,10 +679,61 @@ const fcSample = JSON.stringify({
         return isNaN(d) ? String(v) : 'Last posted ' + d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     }
 
-    /** The line beside an editable row's name: spec.listMeta's label for the row (context menus), else when it last posted. */
+    /** The line beside an editable row's name: spec.listMeta's label for the row (context menus), else when it last posted, if the row knows. */
     function entryMeta(spec, row) {
         if (spec.listMeta) return (spec.listMeta.labels || {})[row[spec.listMeta.key]] || '';
-        return when(row.last_posted_at);
+        return 'last_posted_at' in row ? when(row.last_posted_at) : '';
+    }
+
+    /** showIf / hideIf of a field, given how to read the others; a list of values means any of them. isShown() in the API is the same rule. */
+    function isShown(f, value) {
+        var is = function(wants) { return function(k) { return [].concat(wants[k]).some(function(w) { return String(value(k)) === String(w); }); }; };
+        return Object.keys(f.showIf || {}).every(is(f.showIf)) && !Object.keys(f.hideIf || {}).some(is(f.hideIf));
+    }
+
+    /** The fields of a row in `box`, shown or hidden by showIf / hideIf. read() is what is sent: hidden fields are left out and keep their value. */
+    function rowForm(box, fields, values, prefix) {
+        var parts = fields.map(function(f) {
+            var node = fieldRow(f, values[f.key], { prefix: prefix });
+            box.appendChild(node);
+            return { f: f, node: node, ctl: node.fcControl };
+        });
+        function value(key) {
+            var hit = parts.filter(function(p) { return p.f.key === key; })[0];
+            return hit ? readControl(hit.ctl) : values[key];
+        }
+        function show() { parts.forEach(function(p) { p.node.hidden = !isShown(p.f, value); }); }
+        box.addEventListener('change', show);
+        show();
+        return {
+            read: function() {
+                var out = {};
+                parts.forEach(function(p) { if (!p.node.hidden) out[p.f.key] = readControl(p.ctl); });
+                return out;
+            },
+            focus: function() { if (parts[0] && parts[0].ctl.focus) parts[0].ctl.focus(); },
+            /** The choices of its selects have changed; what was chosen stays while it is still there. */
+            renew: function(fields) {
+                parts.forEach(function(p) {
+                    var f = fields.filter(function(x) { return x.key === p.f.key; })[0];
+                    if (!f || p.f.type !== 'select' || p.ctl.tagName !== 'SELECT') return;
+                    var chosen = p.ctl.value;
+                    p.ctl.replaceChildren.apply(p.ctl, (f.options || []).map(function(o) { return el('option', { value: String(o.value), text: o.label }); }));
+                    if ((f.options || []).some(function(o) { return String(o.value) === chosen; })) p.ctl.value = chosen;
+                });
+            },
+            /** Several things have the name that was typed: the box becomes a list to pick from, with a way back. */
+            offer: function(choices) {
+                parts.forEach(function(p) {
+                    if (!choices[p.f.key]) return;
+                    var typed = p.ctl;
+                    var pick = control(Object.assign({}, p.f, { type: 'select', options: choices[p.f.key].concat([{ value: '', label: 'None of these' }]) }), choices[p.f.key][0].value, { prefix: prefix });
+                    var swap = function(from, to) { from.parentNode.insertBefore(to, from); from.parentNode.removeChild(from); p.ctl = to; if (to.focus) to.focus(); };
+                    pick.addEventListener('change', function() { if (pick.value === '') swap(pick, typed); });
+                    swap(typed, pick);
+                });
+            }
+        };
     }
 
     /** One editable row: its fields, shown or hidden by showIf/hideIf, with its own Save. */
@@ -559,41 +747,16 @@ const fcSample = JSON.stringify({
         var box = el('div', { className: 'fc-entry', 'data-row': id },
             el('div', { className: 'fc-entry-head' }, nameBox, el('span', { className: 'fc-entry-meta', text: entryMeta(spec, row) })));
 
-        var rowNodes = [];
-        spec.listEdit.forEach(function(f) {
-            var r = fieldRow(f, row[f.key], scope);
-            rowNodes.push({ f: f, node: r, ctl: r.fcControl });
-            box.appendChild(r);
-        });
-        function current(key) {
-            var hit = rowNodes.filter(function(x) { return x.f.key === key; })[0];
-            return hit ? readControl(hit.ctl) : row[key];
-        }
-        function applyVisibility() {
-            rowNodes.forEach(function(x) {
-                var show = true;
-                if (x.f.showIf) Object.keys(x.f.showIf).forEach(function(k) { if (String(current(k)) !== String(x.f.showIf[k])) show = false; });
-                if (x.f.hideIf) Object.keys(x.f.hideIf).forEach(function(k) { if (String(current(k)) === String(x.f.hideIf[k])) show = false; });
-                x.node.hidden = !show;
-            });
-        }
-        box.addEventListener('change', applyVisibility);
-        applyVisibility();
-
+        var form = rowForm(box, spec.listEdit, row, scope.prefix);
         var status = el('span', { className: 'cf-status-line', role: 'status', 'aria-live': 'polite' });
         var btn = el('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: spec.listSaveLabel || 'Save channel' });
         btn.addEventListener('click', async function() {
-            var body = {};
-            rowNodes.forEach(function(x) {
-                if (x.node.hidden) return; // hidden fields keep their stored value
-                body[x.f.key] = readControl(x.ctl);
-            });
             btn.disabled = true;
             status.className = 'cf-status-line is-busy';
             status.textContent = 'Saving...';
             try {
                 var res = await fetch(fcApi + '/rows/' + encodeURIComponent(id), {
-                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form.read())
                 });
                 var data = await res.json();
                 status.className = 'cf-status-line ' + (data.success ? 'is-ok' : 'is-bad');
@@ -637,19 +800,220 @@ const fcSample = JSON.stringify({
         return el('div', { className: 'cf-section-foot fc-add' }, pick, btn, status);
     }
 
-    function sectionHead(id, title, desc) {
-        return el('header', { className: 'cf-section-head' },
+    function sectionHead(id, title, desc, tag) {
+        return el(tag || 'header', { className: 'cf-section-head' },
             el('div', null,
                 el('h2', { className: 'cf-section-title', id: id, text: title }),
                 desc ? el('p', { className: 'cf-section-desc', text: desc }) : null));
     }
     function count(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+    /** Commands that are not in Discord's menu say so: whoever looks for them there does not find them. */
+    function typedOnly(spec) { return (spec.commandInfo || []).length > 0 && spec.commandInfo.every(function(c) { return c.typed; }); }
     function commandHint(spec) {
-        return (spec.commands || []).length ? ', or use ' + spec.commands.join(', ') + ' in Discord' : '';
+        if (!(spec.commands || []).length) return '';
+        return typedOnly(spec) ? ', or type ' + spec.commands.join(', ') + ' as a message in Discord' : ', or use ' + spec.commands.join(', ') + ' in Discord';
     }
 
-    function listSection(spec, rows) {
+    /** A box above a long list that hides the rows without the typed text. */
+    function filterRow(title, nodes) {
+        var none = el('p', { className: 'cf-row-meta', text: 'Nothing matches.' });
+        none.hidden = true;
+        var search = el('input', { type: 'search', className: 'form-control fc-list-search', placeholder: 'Filter ' + String(title || 'entries').toLowerCase(), autocomplete: 'off', 'aria-label': 'Filter the list' });
+        search.addEventListener('input', function() {
+            var q = search.value.trim().toLowerCase();
+            var shown = 0;
+            nodes.forEach(function(n) { var hit = !q || n.textContent.toLowerCase().indexOf(q) !== -1; n.hidden = !hit; if (hit) shown++; });
+            none.hidden = shown > 0;
+        });
+        return el('div', { className: 'cf-row cf-row--stack' }, el('div', { className: 'cf-row-control' }, search, none));
+    }
+
+    /** A table that is only read: a feature's list without an editor, or its board. */
+    function tableSection(id, title, labels, format, rows, emptyText) {
+        var panel = el('div', { className: 'cf-rows' });
+        var desc = rows.length ? count(rows.length, 'entry', 'entries') + (rows.length >= 100 ? ', newest 100 shown' : '') : null;
+        if (rows.length) {
+            var head = el('tr');
+            labels.forEach(function(l) { head.appendChild(el('th', { scope: 'col', text: l })); });
+            var body = el('tbody');
+            var trs = [];
+            rows.forEach(function(r) {
+                var tr = el('tr');
+                Object.keys(r).forEach(function(k, i) { tr.appendChild(cell(k, r[k], labels[i], (format || {})[k])); });
+                body.appendChild(tr);
+                trs.push(tr);
+            });
+            if (rows.length > 15) panel.appendChild(filterRow(title, trs));
+            panel.appendChild(el('div', { className: 'cf-table-wrap' }, el('table', { className: 'cf-table cf-table--stack' }, el('thead', null, head), body)));
+        } else {
+            panel.appendChild(stateBlock('empty', 'Nothing here yet', emptyText));
+        }
+        return el('section', { className: 'cf-section', 'aria-labelledby': id }, sectionHead(id, title || 'Entries', desc), panel);
+    }
+
+    // ── Folded rows ──────────────────────────────────────────────────────────────────────────
+    /** A fact about a row: a text, or a list of texts and { channel }, { role }, { user } (shown by name) and { at } (in the viewer's clock). */
+    function factNode(fact) {
+        var span = el('span');
+        [].concat(fact).forEach(function(part) {
+            if (typeof part !== 'object') { span.appendChild(document.createTextNode(String(part))); return; }
+            if (part.at) { span.appendChild(document.createTextNode(new Date(part.at).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }))); return; }
+            var kind = Object.keys(part)[0];
+            (entityNodes(kind, part[kind]) || []).forEach(function(n) { if (kind === 'user' && n.setAttribute) n.setAttribute('data-user-plain', ''); span.appendChild(n); });
+        });
+        return span;
+    }
+
+    /**
+     * A list whose rows are folded. The buttons go to the API, whose answer brings the list as it is then; the rest of the page, with settings
+     * somebody may be changing, stays as it is. One form is open at a time, and what was typed in it survives the list being drawn again.
+     */
+    function foldedSection(spec, first) {
+        var fold = spec.listFolded, noun = spec.listNoun || ['entry', 'entries'];
+        var section = el('section', { className: 'cf-section', id: 'fc-list', 'aria-labelledby': 'fc-list-title' });
+        var now = first;    // { rows, addOff }
+        var open = null;    // { at: 'add' or the id of a row, node }
+        var said = null;    // { at, text, tone }: what came of the last button
+        var spots = {};     // where the keyboard goes on after a button: at -> its first button
+
+        async function send(method, path, body) {
+            var res = await fetch(fcApi + '/rows' + path, { method: method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+            var data = await res.json().catch(function() { return {}; });
+            if (!data.success) { var err = new Error(data.error || 'That did not work. Try again in a moment.'); err.choices = data.choices; throw err; }
+            document.dispatchEvent(new Event('fc-list'));
+            return data;
+        }
+        function goOn(at) { var b = spots[at] || spots.add; if (b && b.focus) b.focus(); }
+        function line() { return el('span', { className: 'cf-status-line ' + (said.tone || ''), role: 'status', text: said.text }); }
+
+        function openForm(at, title, fields, values, label, method, path) {
+            var box = el('div', { className: 'fc-form', role: 'group', 'aria-labelledby': 'fc-l-title' }, el('p', { className: 'cf-rows-head', id: 'fc-l-title', text: title }));
+            var form = rowForm(box, fields, values, 'fc-l-');
+            var status = el('span', { className: 'cf-status-line', role: 'status', 'aria-live': 'polite' });
+            var ok = el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: label });
+            var cancel = el('button', { type: 'button', className: 'btn btn-secondary btn-sm', text: 'Cancel' });
+            cancel.addEventListener('click', function() { open = null; draw(); goOn(at); });
+            ok.addEventListener('click', async function() {
+                ok.disabled = true;
+                status.className = 'cf-status-line is-busy';
+                status.textContent = 'One moment...';
+                try {
+                    now = await send(method, path, form.read());
+                    open = null;
+                    said = { at: at, text: now.message, tone: 'is-ok' };
+                    draw();
+                    goOn(at);
+                } catch (err) {
+                    ok.disabled = false;
+                    status.className = 'cf-status-line is-bad';
+                    status.textContent = err.message;
+                    if (err.choices) form.offer(err.choices);
+                }
+            });
+            box.appendChild(el('div', { className: 'cf-section-foot' }, status, cancel, ok));
+            open = { at: at, node: box, form: form };
+            said = null;
+            draw();
+            form.focus();
+        }
+
+        function itemNode(r) {
+            var id = String(r.id), path = '/' + encodeURIComponent(id);
+            var name = r.name && r.name.channel ? '#' + (byId['c' + r.name.channel] || 'unknown-channel') : String(r.name);
+            var buttons = el('div', { className: 'cf-list-actions' });
+            function button(label, tone, ask, press) {
+                var b = el('button', { type: 'button', className: 'btn btn-sm btn-' + (tone || 'secondary'), 'aria-label': label + ': ' + name, text: label });
+                b.addEventListener('click', async function() {
+                    if (ask && !await CFDialog.ask(ask[0].replace('{name}', name), ask[1], ask[2])) return;
+                    if (typeof press === 'function') { press(); return; }
+                    b.disabled = true;
+                    try { now = await send(press[0], press[1]); said = { at: id, text: now.message, tone: 'is-ok' }; }
+                    catch (err) { said = { at: id, text: err.message, tone: 'is-bad' }; }
+                    draw();
+                    goOn(id);
+                });
+                if (!spots[id]) spots[id] = b;
+                buttons.appendChild(b);
+            }
+            fold.actions.forEach(function(a) {
+                if (r.can.indexOf(a.key) === -1) return;
+                button(a.label, a.tone, a.ask, a.fields ? function() { openForm(id, a.label + ': ' + name, a.fields, {}, a.label, 'POST', path + '/' + a.key); } : ['POST', path + '/' + a.key]);
+            });
+            if (r.can.indexOf('edit') !== -1) button('Edit', null, null, function() { openForm(id, 'Edit ' + name, fieldsOf('edit'), r.values, spec.listSaveLabel, 'PUT', path); });
+            if (r.can.indexOf('remove') !== -1) button((fold.remove || {}).label || 'Remove', 'danger', (fold.remove || {}).ask, ['DELETE', path]);
+
+            var title = el('p', { className: 'cf-list-title' });
+            if (r.name && r.name.channel) entityNodes('channel', r.name.channel).forEach(function(n) { title.appendChild(n); });
+            else title.appendChild(document.createTextNode(name));
+            if (r.state) title.appendChild(el('span', { className: 'cf-pill' + (r.state[1] ? ' is-' + r.state[1] : ''), text: r.state[0] }));
+            var meta = el('p', { className: 'cf-list-meta' });
+            r.facts.filter(Boolean).forEach(function(f) { meta.appendChild(factNode(f)); });
+            var item = el('div', { className: 'fc-item', 'data-row': id },
+                el('div', { className: 'cf-list-item cf-list-item--multi' }, el('div', { className: 'cf-list-main' }, title, meta), buttons),
+                said && said.at === id ? line() : null,
+                r.preview ? previewOf(id) : null,
+                open && open.at === id ? open.node : null);
+            item.cfForm = function() { return open && open.at === id ? open.form.read() : {}; };   // what the preview is drawn with (post-preview.js)
+            return item;
+        }
+
+        /** The page's preview row (partials/kit/_post-preview.ejs) for one entry. */
+        function previewOf(id) {
+            var tpl = document.getElementById('fc-preview');
+            var row = tpl && tpl.content ? tpl.content.firstElementChild.cloneNode(true) : null;
+            if (row) row.setAttribute('data-pp-id', id);
+            return row;
+        }
+
+        function fieldsOf(form) { return spec.listEdit.filter(function(f) { return !f.only || f.only === form; }); }
+        function openAdd() {
+            var fields = fieldsOf('add'), start = now.start || {}, values = {};
+            fields.forEach(function(f) { values[f.key] = f.key in start ? start[f.key] : f.fill ? fcConfig[f.fill] : f.default; });
+            openForm('add', spec.listAddLabel, fields, values, fold.addSave || spec.listAddLabel, 'POST', '');
+        }
+
+        function draw() {
+            var rows = now.rows || [];
+            var here = said && rows.some(function(r) { return String(r.id) === said.at; });
+            var panel = el('div', { className: 'cf-rows' });
+            spots = {};
+            if (rows.length) {
+                var items = rows.map(itemNode);
+                if (rows.length > 15) panel.appendChild(filterRow(spec.listTitle, items));
+                var list = el('div');
+                items.forEach(function(n) { list.appendChild(n); });
+                panel.appendChild(list);
+            } else {
+                panel.appendChild(stateBlock('empty', fold.empty || 'No ' + noun[1] + ' yet', now.addOff || 'Add one here' + commandHint(spec) + '.'));
+            }
+            if (open && open.at === 'add') {
+                panel.appendChild(open.node);
+            } else {
+                var add = now.addOff ? null : el('button', { type: 'button', className: 'btn btn-primary btn-sm', id: 'fc-list-add', text: spec.listAddLabel });
+                if (add) { add.addEventListener('click', openAdd); spots.add = add; }
+                var why = now.addOff && rows.length ? el('span', { className: 'cf-foot-note', text: now.addOff }) : null;
+                if (add || why || (said && !here)) panel.appendChild(el('div', { className: 'cf-section-foot' }, said && !here ? line() : null, why, add));
+            }
+            var desc = [rows.length > 1 ? count(rows.length, noun[0], noun[1]) + (rows.length >= 100 ? ', the newest 100.' : '.') : null, fold.desc].filter(Boolean).join(' ');
+            section.replaceChildren(sectionHead('fc-list-title', spec.listTitle || 'Entries', desc || null), panel);
+            if (window.CFPostPreview) window.CFPostPreview.start(section);
+        }
+        draw();
+        document.addEventListener('fc-list-stale', async function() {
+            var data = await fetch(fcApi).then(function(r) { return r.json(); }).catch(function() { return {}; });
+            if (!data.success) return;
+            spec.listEdit = data.spec.listEdit;
+            now = data;
+            if (open) open.form.renew(spec.listEdit);
+            draw();
+        });
+        return section;
+    }
+
+    function listSection(spec, data) {
         if (!spec.hasList) return null;
+        if (spec.listFolded) return foldedSection(spec, data);
+        var rows = data.rows || [];
         if (spec.listEdit) {
             var entries = el('div', { className: 'cf-rows' });
             var noun = spec.listNoun || ['channel', 'channels'];
@@ -662,40 +1026,9 @@ const fcSample = JSON.stringify({
                     rows.length ? count(rows.length, noun[0], noun[1]) + '. Each one saves on its own.' : null),
                 entries);
         }
-        var labels = spec.listLabels || [];
-        var panel = el('div', { className: 'cf-rows' });
-        var desc = rows.length ? count(rows.length, 'entry', 'entries') + (rows.length >= 100 ? ', newest 100 shown' : '') : null;
-        if (rows.length) {
-            var head = el('tr');
-            labels.forEach(function(l) { head.appendChild(el('th', { scope: 'col', text: l })); });
-            var body = el('tbody');
-            var trs = [];
-            rows.forEach(function(r) {
-                var tr = el('tr');
-                Object.keys(r).forEach(function(k, i) { tr.appendChild(cell(k, r[k], labels[i], (spec.listFormat || {})[k])); });
-                body.appendChild(tr);
-                trs.push(tr);
-            });
-            // Long lists get a filter over every column's text.
-            if (rows.length > 15) {
-                var none = el('p', { className: 'cf-row-meta', text: 'Nothing matches.' });
-                none.hidden = true;
-                var search = el('input', { type: 'search', className: 'form-control fc-list-search', id: 'fc-list-search', placeholder: 'Filter ' + String(spec.listTitle || 'entries').toLowerCase(), autocomplete: 'off', 'aria-label': 'Filter the list' });
-                search.addEventListener('input', function() {
-                    var q = search.value.trim().toLowerCase();
-                    var shown = 0;
-                    trs.forEach(function(tr) { var hit = !q || tr.textContent.toLowerCase().indexOf(q) !== -1; tr.hidden = !hit; if (hit) shown++; });
-                    none.hidden = shown > 0;
-                });
-                panel.appendChild(el('div', { className: 'cf-row cf-row--stack' }, el('div', { className: 'cf-row-control' }, search, none)));
-            }
-            panel.appendChild(el('div', { className: 'cf-table-wrap' }, el('table', { className: 'cf-table cf-table--stack' }, el('thead', null, head), body)));
-        } else {
-            panel.appendChild(stateBlock('empty', 'Nothing here yet', (spec.commands || []).length ? 'Entries are added with ' + spec.commands.join(', ') + ' in Discord.' : 'Entries appear here once the feature is in use.'));
-        }
-        return el('section', { className: 'cf-section', 'aria-labelledby': 'fc-list-title' },
-            sectionHead('fc-list-title', spec.listTitle || 'Entries', desc),
-            panel);
+        return tableSection('fc-list-title', spec.listTitle, spec.listLabels || [], spec.listFormat, rows,
+            spec.listEmpty ? spec.listEmpty : typedOnly(spec) ? 'Entries are added by typing ' + spec.commands.join(', ') + ' as a message in Discord.'
+                : (spec.commands || []).length ? 'Entries are added with ' + spec.commands.join(', ') + ' in Discord.' : 'Entries appear here once the feature is in use.');
     }
 
     /**
@@ -712,7 +1045,8 @@ const fcSample = JSON.stringify({
         info.forEach(function(c) {
             var main = el('div', { className: 'fc-cmd-main' },
                 el('code', { text: c.path }),
-                c.description ? el('span', { className: 'fc-cmd-desc', text: c.description }) : null);
+                c.description ? el('span', { className: 'fc-cmd-desc', text: c.description }) : null,
+                c.typed ? el('span', { className: 'cf-pill', text: 'Typed as a message' }) : null);
             var link = c.key ? el('a', {
                 className: 'btn btn-sm btn-secondary',
                 href: '/manage/' + encodeURIComponent(fcGuildId) + '?page=commands&cmd=' + encodeURIComponent(c.key),
@@ -749,12 +1083,12 @@ const fcSample = JSON.stringify({
         var explicit = specGroups.length > 0 || fields.some(function(f) { return f.group; });
         var auto = !explicit && fields.filter(function(f) { return f.key !== 'enabled'; }).length >= 6;
         var order = [], byTitle = {};
-        function get(title, desc) {
-            if (!byTitle[title]) { byTitle[title] = { title: title, desc: desc || null, fields: [] }; order.push(byTitle[title]); }
+        function get(title, desc, folded) {
+            if (!byTitle[title]) { byTitle[title] = { title: title, desc: desc || null, folded: !!folded, fields: [] }; order.push(byTitle[title]); }
             else if (desc && !byTitle[title].desc) byTitle[title].desc = desc;
             return byTitle[title];
         }
-        specGroups.forEach(function(g) { if (g && g.title) get(String(g.title), g.desc || null); });
+        specGroups.forEach(function(g) { if (g && g.title) get(String(g.title), g.desc || null, g.folded); });
         if (auto) AUTO_GROUPS.forEach(function(g) { get(g.title, g.desc); });
         fields.forEach(function(f) {
             get(f.group ? String(f.group) : auto ? autoGroup(f) : explicit ? 'General' : 'Settings').fields.push(f);
@@ -773,8 +1107,27 @@ const fcSample = JSON.stringify({
         return groups;
     }
 
-    function render(spec, config, rows) {
+    // Notes about this server only (the API adds them; Cinema in a server run by its own bot), and the panel they top.
+    var fcServerNotices = [], fcTopPanel = null;
+    function serverNotice(n) {
+        var safeHref = n.link && /^https:\/\/discord\.com\//.test(String(n.link.href || '')) ? String(n.link.href) : null;
+        return el('div', { className: 'fc-notice cf-notice ' + (n.kind === 'warn' ? 'is-warn' : 'is-info'), role: 'note' },
+            el('div', { className: 'cf-notice-body' },
+                n.title ? el('strong', { text: String(n.title) + ' ' }) : null,
+                String(n.text || ''),
+                safeHref ? el('p', { className: 'fc-notice-link' }, el('a', { href: safeHref, target: '_blank', rel: 'noopener noreferrer', text: String(n.link.text || safeHref) })) : null));
+    }
+
+    var fcConfig = {};   // the saved settings: what a new row of a list starts with (`fill`)
+    function render(spec, config, data) {
+        fcConfig = config;
         fcVoiceGroups = Array.isArray(spec.voices) ? spec.voices : [];
+        var root = document.getElementById('fc-root');
+        var list = listSection(spec, data);
+        if (!(spec.fields || []).length) {   // a part of another page (PART_SPECS): its list and nothing around it
+            root.replaceChildren(list);
+            return;
+        }
         var notices = [];
         if (spec.unwired) {
             notices.push(el('div', { className: 'fc-notice cf-notice is-warn', role: 'note' },
@@ -783,29 +1136,24 @@ const fcSample = JSON.stringify({
                     'Nothing in the bot reads ', el('code', { text: spec.unwired }),
                     ', so these settings are saved but have no effect until the feature is wired up.')));
         }
-        if (spec.note) notices.push(el('div', { className: 'fc-notice cf-notice is-info', text: spec.note }));
-        // Notes about this server only (the API adds them; Cinema in a server run by its own bot).
-        (Array.isArray(spec.notices) ? spec.notices : []).forEach(function(n) {
-            var safeHref = n.link && /^https:\/\/discord\.com\//.test(String(n.link.href || '')) ? String(n.link.href) : null;
-            notices.push(el('div', { className: 'fc-notice cf-notice ' + (n.kind === 'warn' ? 'is-warn' : 'is-info'), role: 'note' },
-                el('div', { className: 'cf-notice-body' },
-                    n.title ? el('strong', { text: String(n.title) + ' ' }) : null,
-                    String(n.text || ''),
-                    safeHref ? el('p', { className: 'fc-notice-link' }, el('a', { href: safeHref, target: '_blank', rel: 'noopener noreferrer', text: String(n.link.text || safeHref) })) : null)));
-        });
+        if (spec.note) notices.push(el('div', { className: 'fc-notice cf-notice is-info' },
+            spec.noteLink ? el('div', { className: 'cf-notice-body' }, spec.note, el('p', { className: 'fc-notice-link' }, el('a', { href: spec.noteLink.href, text: spec.noteLink.text }))) : spec.note));
+        fcServerNotices = (Array.isArray(spec.notices) ? spec.notices : []).map(serverNotice);
+        notices = notices.concat(fcServerNotices);
 
         var placed = [];   // { f, node, ctl } for showIf / hideIf
         var sections = groupFields(spec).map(function(g, gi) {
             var panel = el('div', { className: 'cf-rows' });
-            if (gi === 0) notices.forEach(function(n) { panel.appendChild(n); });
+            if (gi === 0) { fcTopPanel = panel; notices.forEach(function(n) { panel.appendChild(n); }); }
             g.fields.forEach(function(f) {
                 var r = fieldRow(f, config[f.key]);
                 placed.push({ f: f, node: r, ctl: r.fcControl });
                 panel.appendChild(r);
                 if (r.fcAfter) panel.appendChild(r.fcAfter);
             });
-            return el('section', { className: 'cf-section fc-group', 'aria-labelledby': 'fc-g' + gi + '-title' },
-                sectionHead('fc-g' + gi + '-title', g.title, g.desc), panel);
+            var id = 'fc-g' + gi + '-title';
+            return g.folded ? el('details', { className: 'cf-section cf-fold fc-group' }, sectionHead(id, g.title, g.desc, 'summary'), panel)
+                : el('section', { className: 'cf-section fc-group', 'aria-labelledby': id }, sectionHead(id, g.title, g.desc), panel);
         });
 
         var status = el('span', { id: 'fc-status', className: 'fc-status cf-status-line', role: 'status', 'aria-live': 'polite', text: FC_IDLE });
@@ -821,9 +1169,7 @@ const fcSample = JSON.stringify({
         function applyVisibility() {
             placed.forEach(function(x) {
                 if (!x.f.showIf && !x.f.hideIf) return;
-                var show = true;
-                if (x.f.showIf) Object.keys(x.f.showIf).forEach(function(k) { if (String(current(k)) !== String(x.f.showIf[k])) show = false; });
-                if (x.f.hideIf) Object.keys(x.f.hideIf).forEach(function(k) { if (String(current(k)) === String(x.f.hideIf[k])) show = false; });
+                var show = isShown(x.f, current);
                 x.node.hidden = !show;
                 if (x.node.fcAfter) x.node.fcAfter.hidden = !show;
             });
@@ -839,11 +1185,11 @@ const fcSample = JSON.stringify({
             sec.addEventListener('change', markDirty);
         });
         applyVisibility();
+        // Leaving the page asks first (js/cf-unsaved.js).
+        (window.cfUnsavedWatch = window.cfUnsavedWatch || []).push(function() { return bar.classList.contains('is-dirty') ? sections[0].querySelector('h2, h3').textContent.trim() : ''; });
 
-        var root = document.getElementById('fc-root');
-        root.replaceChildren.apply(root, sections.concat([bar]));
-        var list = listSection(spec, rows);
-        if (list) root.appendChild(list);
+        root.replaceChildren.apply(root, (list && spec.listFirst ? [list] : []).concat(sections, [bar], list && !spec.listFirst ? [list] : []));
+        if (spec.board) root.appendChild(tableSection('fc-board-title', spec.board.title, spec.board.labels, spec.board.format, data.boardRows || [], null));
         btn.addEventListener('click', save);
 
         // Commands go last on the page, after any feature-specific part below #fc-root.
@@ -860,6 +1206,8 @@ const fcSample = JSON.stringify({
         });
         return payload;
     }
+
+    document.getElementById('fc-root').cfForm = collect;   // for "What gets posted" (js/post-preview.js)
 
     var FC_IDLE = 'Changes apply when you press Save.';
     var clearTimer = null;
@@ -880,8 +1228,13 @@ const fcSample = JSON.stringify({
             status.textContent = data.success ? data.message : (data.error || 'Failed to save');
             status.className = 'fc-status cf-status-line ' + (data.success ? 'is-ok' : 'is-bad');
             if (data.success) {
+                fcConfig = data.config || fcConfig;
                 var bar = document.getElementById('fc-savebar');
                 if (bar) bar.className = 'fc-savebar';
+                // What the save settled ("Not posted yet", "Off") goes away; what still holds stays.
+                fcServerNotices.forEach(function(n) { n.remove(); });
+                fcServerNotices = (Array.isArray(data.notices) ? data.notices : []).map(serverNotice);
+                if (fcServerNotices.length) fcTopPanel.prepend.apply(fcTopPanel, fcServerNotices);
                 clearTimer = setTimeout(function() { status.className = 'fc-status cf-status-line'; status.textContent = FC_IDLE; }, 4000);
             }
         } catch (err) {
@@ -896,7 +1249,7 @@ const fcSample = JSON.stringify({
             var res = await fetch(fcApi);
             var data = await res.json();
             if (!data.success) throw new Error(data.error || 'Failed to load');
-            render(data.spec, data.config || {}, data.rows || []);
+            render(data.spec, data.config || {}, data);
         } catch (err) {
             document.getElementById('fc-root').replaceChildren(
                 el('section', { className: 'cf-section' }, el('div', { className: 'cf-rows' }, stateBlock('error', 'Could not load settings', err.message))));

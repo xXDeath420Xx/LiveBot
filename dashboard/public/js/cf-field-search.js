@@ -13,7 +13,7 @@
  *                                     fields a page draws after loading), open its tab or <details>,
  *                                     scroll it into view, highlight it and focus its control
  *
- * Used by both manage templates (Cards/Compact and Classic) and by their Ctrl+K finders. DOM is
+ * Used by the server pages and their Ctrl+K finder (manage-tailwind.ejs). DOM is
  * built with createElement/textContent. match() is pure and unit-tested (tests/nav-polish.test.js
  * loads this file in a sandbox).
  */

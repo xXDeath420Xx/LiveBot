@@ -46,7 +46,7 @@ export const FEATURE_CHECKS = [
         emoji: '🤖',
         group: 'safety',
         query: 'SELECT guild_id FROM selfbot_detection_config WHERE guild_id = ? AND enabled = 1 LIMIT 1',
-        hint: { slash: '/protection selfbot enable' }
+        hint: { slash: '/utilities selfbot enable' }
     },
     {
         name: 'Global Ban Network',

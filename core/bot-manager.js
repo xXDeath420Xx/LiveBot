@@ -1,3 +1,4 @@
+import { warnRepeating } from '../utils/log-repeats.js';
 import { Client, Collection, GatewayIntentBits, Partials, REST, Routes, Options } from 'discord.js';
 import logger from '../utils/logger.js';
 import fs from 'fs';
@@ -5,30 +6,34 @@ import path from 'path';
 import encryption from '../utils/encryption.js';
 import { localizeCommands } from '../utils/command-localization.js';
 import { fitCustomBotCommands, fitSlashLimit, MAX_SLASH_COMMANDS } from './custom-bot-commands.js';
+import { forGlobalList } from './personal-install.js';
 import { buildShortcutJson, shortcutNamesByGuild, forgetMainBotGuilds } from './guild-shortcuts.js';
 import { buildDeployJson } from './command-mounts.js';
 import { withEntryPoint } from '../utils/entry-point-command.js';
 import { jellyfinGuildCommandData } from '../cf-jellyfin/cf-jellyfin-commands.js';
 import { logFeatureEvent } from './feature-log.js';
+import { PEOPLE_ONLY } from './ping-rules.js';
 import { parseUnexpected429 } from '../utils/announcement-edit-governor.js';
 // One gateway session per bot (Redis lease) and per-bot restarts with backoff (2026-11-21, reliability item 2).
 import { botLeases } from './bot-session-lease.js';
 import { createSupervisor } from './bot-supervisor.js';
 import { waitForDiscord } from './discord-reachability.js';
+import { MEMBERS_IN_MEMORY } from './all-members.js';
+import { refuseToWait } from './rest-patience.js';
+import { watchVoiceStatus } from './voice-status.js';
 
 /**
  * Turn an opaque discord.js login failure into something an operator can act on.
  *
  * The one that matters most here is gateway close 4014. Every bot in this
  * network requests three privileged intents (GuildMembers, MessageContent,
- * GuildPresences) and all three are load-bearing. Discord's policy changed on
- * 2026-06-10: the gate is now a 10,000-user threshold rather than a server
- * count, and approval must be renewed annually — per application, and this
- * network runs 41 separate applications.
+ * GuildPresences) and all three are load-bearing. Each bot is its own
+ * application: below 10,000 users the three only have to be switched on in its
+ * developer portal; above that Discord reviews them, and again once a year.
  *
- * When approval lapses the bot does not degrade, it fails to connect at all,
- * and the raw message ("Used disallowed intents") gives no hint that the cause
- * is an expired approval on the developer portal rather than a code change.
+ * When one is off the bot does not degrade, it fails to connect at all, and the
+ * raw message ("Used disallowed intents") gives no hint that the cause is a
+ * switch on the developer portal rather than a code change.
  *
  * See docs/privileged-intents-compliance.md.
  *
@@ -41,11 +46,11 @@ function diagnoseLoginFailure(error) {
 
     if (code === 4014 || /disallowed intent/i.test(message)) {
         return {
-            summary: 'Disallowed intents (gateway 4014) — a privileged intent is not approved for this application',
+            summary: 'Disallowed intents (gateway 4014) — a privileged intent is switched off for this application',
             remediation:
-                'Check Privileged Gateway Intents for this application in the Discord developer portal. ' +
-                'We request GuildMembers, MessageContent and GuildPresences. Since 2026-06-10 approval ' +
-                'expires annually and must be reapplied for per application. ' +
+                'Switch on all three Privileged Gateway Intents (server members, message content, presence) on ' +
+                'the Bot page of this application in the Discord developer portal. A bot with 10,000 users or ' +
+                'more also needs Discord\'s review, renewed once a year. ' +
                 'See docs/privileged-intents-compliance.md.',
         };
     }
@@ -123,16 +128,12 @@ class BotManager {
 
     /**
      * Log Discord REST rate limits per bot. Before this nothing recorded them, so when one bot's
-     * requests stalled (KumaCord, 2026-11-17 22:04) there was no evidence of why. Throttled to one
-     * line per bot + route per minute.
+     * requests stalled (KumaCord, 2026-11-17 22:04) there was no evidence of why. One line per bot
+     * + route per hour, with a count of the ones in between.
      */
     attachRestDiagnostics(client, label) {
-        const last = new Map();
         client.rest.on('rateLimited', (info) => {
-            const key = `${info.global ? 'global' : info.route}`;
-            if (Date.now() - (last.get(key) || 0) < 60_000) return;
-            last.set(key, Date.now());
-            logger.warn(`[DiscordREST] ${label} rate limited`, {
+            warnRepeating(`rest:${label}:${info.global ? 'global' : info.route}`, `[DiscordREST] ${label} rate limited`, {
                 route: info.route, method: info.method, global: info.global, scope: info.scope,
                 limit: info.limit, retryAfterMs: info.retryAfter ?? info.timeToReset, category: 'discord-rest'
             });
@@ -143,10 +144,7 @@ class BotManager {
         client.rest.on('restDebug', (message) => {
             const hit = parseUnexpected429(message);
             if (!hit) return;
-            const key = `429:${hit.global ? 'global' : hit.route}`;
-            if (Date.now() - (last.get(key) || 0) < 60_000) return;
-            last.set(key, Date.now());
-            logger.warn(`[DiscordREST] ${label} got an unexpected 429`, {
+            warnRepeating(`rest:429:${label}:${hit.global ? 'global' : hit.route}`, `[DiscordREST] ${label} got an unexpected 429`, {
                 route: hit.route, method: hit.method, global: hit.global, scope: hit.scope,
                 majorParameter: hit.majorParameter, retryAfterMs: hit.retryAfterMs, sublimitMs: hit.sublimitMs,
                 category: 'discord-rest'
@@ -174,7 +172,9 @@ class BotManager {
      * Create a new bot client with standard configuration
      */
     createClient() {
-        return new Client({
+        const client = new Client({
+            rest: { rejectOnRateLimit: refuseToWait },   // only for requests somebody is waiting for (core/rest-patience.js)
+            allowedMentions: PEOPLE_ONLY,   // everyone, here and roles only where a post asks for it (core/ping-rules.js)
             intents: [
                 GatewayIntentBits.Guilds,
                 GatewayIntentBits.GuildMembers,
@@ -204,14 +204,14 @@ class BotManager {
             makeCache: Options.cacheWithLimits({
                 ...Options.DefaultMakeCacheSettings,
                 MessageManager: 50,           // 50 messages per channel (default unlimited)
-                GuildMemberManager: {         // 200 members per guild (default unlimited)
-                    maxSize: 200,
+                GuildMemberManager: {         // 200 members per guild (default unlimited); everyone(): core/all-members.js
+                    maxSize: MEMBERS_IN_MEMORY,
                     // The object form is required: a plain number drops this, the bot's own member gets
                     // evicted in larger servers, and guild.members.me comes back as a blank partial with no
                     // roles, so every permission check says no.
                     keepOverLimit: (member) => member.id === member.client.user.id,
                 },
-                PresenceManager: 200,         // Limit cached presences per guild (startup scan reads from cache)
+                PresenceManager: MEMBERS_IN_MEMORY,         // Limit cached presences per guild (startup scan reads from cache)
                 // Emojis and stickers stay cached (the default). With a 0 limit discord.js could not diff
                 // emoji/sticker updates: every update fired a create for every existing one (a log storm)
                 // and deletes/renames never fired, and everything reading guild.emojis.cache (/server,
@@ -226,6 +226,8 @@ class BotManager {
                 },
             },
         });
+        watchVoiceStatus(client);
+        return client;
     }
 
     /**
@@ -486,6 +488,11 @@ class BotManager {
         return run;
     }
 
+    /** What only this server has, besides its shortcuts: /jellyfin, where that is set up. */
+    guildOnlyCommands(guildId) {
+        return jellyfinGuildCommandData(guildId);
+    }
+
     async runCommandDeploy(client, botId) {
         // Operator switch: while a .deploy-paused file exists in the repo root, slash commands are not pushed to
         // Discord (used 2026-11-18 to ship urgent fixes while the slash/text command split was mid-way).
@@ -515,7 +522,7 @@ class BotManager {
                 if (fitted.overBy) {
                     logger.error(`[BotManager] bot ${botId}: ${fitted.overBy} slash command(s) over Discord's limit — add more to OVERFLOW_ORDER in core/custom-bot-commands.js`);
                 }
-                return fitted.commands;
+                return client.isDefaultBot ? forGlobalList(fitted.commands) : fitted.commands;
             };
             const commandData = fit();
 
@@ -545,7 +552,7 @@ class BotManager {
             // for that bot's whole uptime.
             // 90s timeout: bulk PUT to applicationGuildCommands can legitimately
             // take 30-60s when the bot has 80+ commands and Discord is busy.
-            // 20s was too aggressive — Member75 kept timing out on real deploys.
+            // 20s was too aggressive: one bot kept timing out on real deploys.
             const DEPLOY_TIMEOUT_MS = 90_000;
             const BLOCK_BACKOFF_MS = 30 * 60 * 1000;   // 30 min (was 1h — too long for transient slowness)
             const withTimeout = (p, ms, label) => Promise.race([
@@ -555,10 +562,11 @@ class BotManager {
 
             if (!client.isDefaultBot && client.assignedGuilds && client.assignedGuilds.length > 0) {
                 let successCount = 0, skipped = 0, blocked = 0;
-                // Per-server shortcuts (/confess for /fun confess), core/guild-shortcuts.js.
+                // Per-server shortcuts (/confess for /fun confess), core/guild-shortcuts.js. When they cannot be looked up, a server
+                // keeps the commands it has: a list without them would take them out of its menu. The check every 5 minutes tries again.
                 const shortcutNames = await shortcutNamesByGuild(client.assignedGuilds).catch(e => {
-                    logger.warn(`[BotManager] bot ${botId}: shortcut lookup failed, deploying without them: ${e.message}`);
-                    return new Map();
+                    logger.warn(`[BotManager] bot ${botId}: shortcut lookup failed, its servers keep the commands they have: ${e.message}`);
+                    return null;
                 });
                 this.shortcutSigs ??= new Map();
                 for (const guildId of client.assignedGuilds) {
@@ -581,11 +589,11 @@ class BotManager {
 
                         // The PUT below replaces the guild's whole list, so a guild-only command left
                         // out is wiped, and with the list at 100 it could not be added back.
-                        const extras = jellyfinGuildCommandData(guildId);
+                        const extras = this.guildOnlyCommands(guildId);
                         const base = extras.length ? fit(extras.length) : commandData;
                         // Shortcuts only take slots the real commands leave free; they never push one out.
                         const free = MAX_SLASH_COMMANDS - base.filter(c => (c.type ?? 1) === 1).length - extras.length;
-                        const names = shortcutNames.get(String(guildId)) || [];
+                        const names = shortcutNames?.get(String(guildId)) || [];
                         const shortcuts = buildShortcutJson(localized, names, { modules: client.commands }).slice(0, Math.max(0, free));
                         this.shortcutSigs.set(`${botId}:${guildId}`, names.join(','));
                         const guildData = [...base, ...extras, ...shortcuts];
@@ -595,6 +603,7 @@ class BotManager {
                             'SELECT hash, blocked_until FROM command_deploy_hashes WHERE bot_id = ? AND guild_id = ?',
                             [botId, guildId]
                         );
+                        if (!shortcutNames && prev?.hash) { this.shortcutSigs.delete(`${botId}:${guildId}`); skipped++; continue; }
                         if (prev?.hash === guildHash) { skipped++; continue; }
                         // Honor active block (rate-limited recently — don't pile on)
                         if (prev?.blocked_until && new Date(prev.blocked_until) > new Date()) {
@@ -985,9 +994,8 @@ class BotManager {
         let totalMembers = 0;
         if (client.isReady()) {
             client.guilds.cache.forEach(guild => {
-                // Use cached members to count only humans
-                const humanCount = guild.members.cache.filter(m => !m.user.bot).size;
-                totalMembers += humanCount;
+                // Everyone less the bots in memory: only a sample of a large server's members is kept there.
+                totalMembers += Math.max(0, guild.memberCount - guild.members.cache.filter(m => m.user.bot).size);
             });
         }
 

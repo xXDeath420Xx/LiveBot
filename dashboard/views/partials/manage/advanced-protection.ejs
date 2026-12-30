@@ -37,7 +37,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-shield-virus"></i>
-                <span>Advanced protection</span>
+                <h1><%= locals.pageTitle || 'Advanced protection' %></h1>
             </div>
             <div class="page-section-subtitle">Raids and lockdown, self-bots, adaptive spam and Discord invite links.</div>
         </div>
@@ -145,17 +145,21 @@
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-advanced-protection-alert_channel_id">Raid alert channel</label>
-                    <p class="cf-row-desc">Where raid alerts are posted.</p>
+                    <p class="cf-row-desc">Where raid alerts are posted. With none chosen they go to your mod log, or else the server log.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="f-advanced-protection-alert_channel_id" class="form-select" name="alert_channel_id">
-                        <option value="">Select alert channel</option>
+                        <option value="">Mod log or server log</option>
                         <% apText.forEach(channel => { %>
                         <option value="<%= channel.id %>" data-kind="text" <%= raidConfig && raidConfig.alert_channel_id === channel.id ? 'selected' : '' %>>#<%= channel.name %></option>
                         <% }) %>
                     </select>
                 </div>
             </div>
+            <% if ((locals.silentProtections || []).includes('raid')) { %>
+            <div class="cf-notice is-warn" id="cfk-silent-raid">Raid detection is on, but nobody is told when it acts: no alert channel is chosen, and there is no mod log or server log to use instead. Choose a channel here, or a mod log on the <a href="/manage/<%= guild.id %>?page=moderation">Moderation</a> page.</div>
+            <% } %>
+            <%- include('../kit/_test-alert', { test: 'raid', name: 'raid', field: 'f-advanced-protection-alert_channel_id' }) %>
             <div class="cf-section-foot">
                 <button type="submit" class="btn btn-primary">Save</button>
             </div>
@@ -180,7 +184,7 @@
                     <tbody>
                         <% raidIncidents.forEach(incident => { %>
                         <tr>
-                            <td data-label="Date"><span class="ap-date"><%= new Date(incident.detected_at).toLocaleString() %></span></td>
+                            <td data-label="Date"><span class="ap-date"><%- cfTime(incident.detected_at) %></span></td>
                             <td data-label="Joins" class="ap-num"><%= incident.join_count %></td>
                             <td data-label="New accounts" class="ap-num"><%= incident.new_account_count %></td>
                             <td data-label="Action"><span class="cf-pill is-warn"><%= apCap(incident.action_taken) %></span></td>
@@ -282,20 +286,58 @@
                     </select>
                 </div>
             </div>
+            <% // selfbot_shown: these three are part of the form, so an empty list and a switch that is off are answers too.
+               const sbExempt = Array.isArray(selfbotConfig && selfbotConfig.exempt_roles) ? selfbotConfig.exempt_roles.map(String) : [];
+               const sbRoleColor = (r) => (r.hexColor && r.hexColor !== '#000000' ? r.hexColor : ''); %>
+            <input type="hidden" name="selfbot_shown" value="1">
+            <div class="cf-row cf-row--sub">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ap-selfbot-mute">Self-bot timeout length</label>
+                    <p class="cf-row-desc" id="cfk-ap-selfbot-mute-desc">Used when the action is a timeout. From 1 to 10080 minutes (7 days).</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-unit"><input id="cfk-ap-selfbot-mute" type="number" class="form-control" name="selfbot_mute_minutes" value="<%= (selfbotConfig && selfbotConfig.mute_duration_minutes) || 60 %>" min="1" max="10080" aria-describedby="cfk-ap-selfbot-mute-desc"><span class="cf-unit">minutes</span></div>
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ap-selfbot-purge">Delete the messages of a self-bot</label>
+                    <p class="cf-row-desc" id="cfk-ap-selfbot-purge-desc">Up to 100 of their newest messages, when one is found.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="cfk-ap-selfbot-purge" name="selfbot_purge" aria-describedby="cfk-ap-selfbot-purge-desc" <%= selfbotConfig && Number(selfbotConfig.purge_messages) ? 'checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ap-selfbot-roles">Roles self-bot detection leaves alone</label>
+                    <p class="cf-row-desc" id="cfk-ap-selfbot-roles-desc">Nobody with one of these roles is checked. Administrators and the server owner never are.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select id="cfk-ap-selfbot-roles" class="form-select" name="exempt_roles" multiple size="5" aria-describedby="cfk-ap-selfbot-roles-desc">
+                        <% (locals.roles || []).forEach(r => { %><option value="<%= r.id %>" data-kind="role" data-color="<%= sbRoleColor(r) %>"<%= sbExempt.includes(String(r.id)) ? ' selected' : '' %>><%= r.name %></option>
+                        <% }) %>
+                    </select>
+                </div>
+            </div>
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-advanced-protection-alert_channel_id-2">Self-bot alert channel</label>
-                    <p class="cf-row-desc">Where detection alerts are posted.</p>
+                    <p class="cf-row-desc">Where detection alerts are posted. With none chosen they go to your mod log, or else the server log.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="f-advanced-protection-alert_channel_id-2" class="form-select" name="alert_channel_id">
-                        <option value="">Select alert channel</option>
+                        <option value="">Mod log or server log</option>
                         <% apText.forEach(channel => { %>
                         <option value="<%= channel.id %>" data-kind="text" <%= selfbotConfig && selfbotConfig.alert_channel_id === channel.id ? 'selected' : '' %>>#<%= channel.name %></option>
                         <% }) %>
                     </select>
                 </div>
             </div>
+            <% if ((locals.silentProtections || []).includes('selfbot')) { %>
+            <div class="cf-notice is-warn" id="cfk-silent-selfbot">Self-bot detection is on, but nobody is told when it acts: no alert channel is chosen, and there is no mod log or server log to use instead. Choose a channel here, or a mod log on the <a href="/manage/<%= guild.id %>?page=moderation">Moderation</a> page.</div>
+            <% } %>
+            <%- include('../kit/_test-alert', { test: 'selfbot', name: 'self-bot', field: 'f-advanced-protection-alert_channel_id-2' }) %>
             <div class="cf-section-foot">
                 <button type="submit" class="btn btn-primary">Save</button>
             </div>
@@ -320,7 +362,7 @@
                     <tbody>
                         <% selfbotDetections.forEach(detection => { %>
                         <tr>
-                            <td data-label="Date"><span class="ap-date"><%= new Date(detection.detected_at).toLocaleString() %></span></td>
+                            <td data-label="Date"><span class="ap-date"><%- cfTime(detection.detected_at) %></span></td>
                             <td data-label="User"><%- include('_user-cell', { cfUser: null, cfUserId: detection.user_id, cfUserName: null }) %></td>
                             <td data-label="Type"><span class="cf-pill is-info"><%= apCap(detection.detection_type) %></span></td>
                             <td data-label="Confidence" class="ap-num"><%= detection.confidence_score %>%</td>
@@ -338,7 +380,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="ap-spam-title">Adaptive spam detection</h2>
-                <p class="cf-section-desc">Learns each member's normal message rate and catches spam that slips past fixed filters.</p>
+                <p class="cf-section-desc">Catches a member who repeats a message or posts it across channels, and is stricter with new accounts. How much somebody writes is never counted.</p>
             </div>
             <div class="cf-section-actions"><span class="cf-pill<%= apSpamOn ? ' is-ok' : '' %>"><%= apSpamOn ? 'On' : 'Off' %></span></div>
         </header>
@@ -346,7 +388,7 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="adaptiveSpamEnabled">Adaptive spam detection</label>
-                    <p class="cf-row-desc" id="adaptiveSpamEnabled-desc">Per-member baselines, the same message across channels, and stricter checks for new accounts.</p>
+                    <p class="cf-row-desc" id="adaptiveSpamEnabled-desc">Watch for copies of a message from one member, within a channel and across channels.</p>
                 </div>
                 <div class="cf-row-control">
                     <input class="cf-switch" type="checkbox" role="switch" id="adaptiveSpamEnabled" name="enabled" aria-describedby="adaptiveSpamEnabled-desc" <%= adaptiveSpamConfig && adaptiveSpamConfig.enabled ? 'checked' : '' %>>
@@ -355,7 +397,7 @@
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-advanced-protection-cross_channel_threshold">Cross-channel threshold</label>
-                    <p class="cf-row-desc">Channels the same message must appear in to be flagged. From 2 to 10.</p>
+                    <p class="cf-row-desc">From this many channels on, the same message counts towards a member's spam score and is kept on their spam profile. From 2 to 10.</p>
                 </div>
                 <div class="cf-row-control">
                     <div class="cf-input-unit"><input id="f-advanced-protection-cross_channel_threshold" type="number" class="form-control" name="cross_channel_threshold" value="<%= adaptiveSpamConfig ? adaptiveSpamConfig.cross_channel_threshold : '3' %>" min="2" max="10" required><span class="cf-unit">channels</span></div>
@@ -363,38 +405,48 @@
             </div>
             <div class="cf-row">
                 <div class="cf-row-text">
+                    <label class="cf-row-label" for="f-advanced-protection-decisive_channel_count">Act at once from</label>
+                    <p class="cf-row-desc">The same message in this many channels is acted on straight away. With fewer channels the spam action follows only for accounts under a day old, or when the member also keeps repeating messages. Never fewer than the threshold above. From 2 to 10 (default 6).</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-unit"><input id="f-advanced-protection-decisive_channel_count" type="number" class="form-control" name="decisive_channel_count" value="<%= adaptiveSpamConfig?.decisive_channel_count ?? 6 %>" min="2" max="10" required><span class="cf-unit">channels</span></div>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
                     <label class="cf-row-label" for="f-advanced-protection-cross_channel_timeframe_minutes">Cross-channel timeframe</label>
-                    <p class="cf-row-desc">The window for cross-channel detection. From 1 to 30.</p>
+                    <p class="cf-row-desc">Copies within this time count as one spread. From 1 to 30.</p>
                 </div>
                 <div class="cf-row-control">
                     <div class="cf-input-unit"><input id="f-advanced-protection-cross_channel_timeframe_minutes" type="number" class="form-control" name="cross_channel_timeframe_minutes" value="<%= adaptiveSpamConfig ? adaptiveSpamConfig.cross_channel_timeframe_minutes : '5' %>" min="1" max="30" required><span class="cf-unit">minutes</span></div>
                 </div>
             </div>
-            <div class="cf-row">
+            <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
-                    <label class="cf-row-label" for="f-advanced-protection-deviation_multiplier">Deviation multiplier</label>
-                    <p class="cf-row-desc">Flag when a member's rate exceeds their baseline by this factor. From 1.5 to 5.</p>
+                    <label class="cf-row-label" for="f-advanced-protection-near_duplicate_matching">Count changed copies</label>
+                    <p class="cf-row-desc" id="f-advanced-protection-near_duplicate_matching-desc">Also take a message as the same when a word, an emoji or a mention was changed. Catches more, and can take similar messages for copies.</p>
                 </div>
                 <div class="cf-row-control">
-                    <div class="cf-input-unit"><input id="f-advanced-protection-deviation_multiplier" type="number" class="form-control" name="deviation_multiplier" value="<%= adaptiveSpamConfig ? adaptiveSpamConfig.deviation_multiplier : '2.0' %>" min="1.5" max="5.0" step="0.1" required><span class="cf-unit">times</span></div>
+                    <input type="hidden" name="near_duplicate_sent" value="1">
+                    <input class="cf-switch" type="checkbox" role="switch" id="f-advanced-protection-near_duplicate_matching" name="near_duplicate_matching" aria-describedby="f-advanced-protection-near_duplicate_matching-desc" <%= adaptiveSpamConfig?.near_duplicate_matching ? 'checked' : '' %>>
                 </div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-advanced-protection-new_account_multiplier_7d">New account multiplier (7 days)</label>
-                    <p class="cf-row-desc">Score boost for accounts under 7 days old. From 1 to 3.</p>
+                    <p class="cf-row-desc">Makes the spam score count for more on accounts under 7 days old. From 1 (no change) to 1.5.</p>
                 </div>
                 <div class="cf-row-control">
-                    <div class="cf-input-unit"><input id="f-advanced-protection-new_account_multiplier_7d" type="number" class="form-control" name="new_account_multiplier_7d" value="<%= adaptiveSpamConfig ? adaptiveSpamConfig.new_account_multiplier_7d : '1.5' %>" min="1.0" max="3.0" step="0.1" required><span class="cf-unit">times</span></div>
+                    <div class="cf-input-unit"><input id="f-advanced-protection-new_account_multiplier_7d" type="number" class="form-control" name="new_account_multiplier_7d" value="<%= Math.min(1.5, adaptiveSpamConfig?.new_account_multiplier_7d ?? 1.5) %>" min="1" max="1.5" step="0.1" required><span class="cf-unit">times</span></div>
                 </div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-advanced-protection-new_account_multiplier_24h">New account multiplier (24 hours)</label>
-                    <p class="cf-row-desc">Score boost for accounts under 24 hours old. From 1 to 5.</p>
+                    <p class="cf-row-desc">Makes the spam score count for more on accounts under 24 hours old. From 1 (no change) to 2.</p>
                 </div>
                 <div class="cf-row-control">
-                    <div class="cf-input-unit"><input id="f-advanced-protection-new_account_multiplier_24h" type="number" class="form-control" name="new_account_multiplier_24h" value="<%= adaptiveSpamConfig ? adaptiveSpamConfig.new_account_multiplier_24h : '2.0' %>" min="1.0" max="5.0" step="0.1" required><span class="cf-unit">times</span></div>
+                    <div class="cf-input-unit"><input id="f-advanced-protection-new_account_multiplier_24h" type="number" class="form-control" name="new_account_multiplier_24h" value="<%= Math.min(2, adaptiveSpamConfig?.new_account_multiplier_24h ?? 2) %>" min="1" max="2" step="0.1" required><span class="cf-unit">times</span></div>
                 </div>
             </div>
             <div class="cf-row">
@@ -415,17 +467,21 @@
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-advanced-protection-alert_channel_id-3">Spam alert channel</label>
-                    <p class="cf-row-desc">Where spam detection alerts are posted.</p>
+                    <p class="cf-row-desc">Where spam detection alerts are posted. With none chosen they go to your mod log, or else the server log.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="f-advanced-protection-alert_channel_id-3" class="form-select" name="alert_channel_id">
-                        <option value="">Select alert channel</option>
+                        <option value="">Mod log or server log</option>
                         <% apText.forEach(channel => { %>
                         <option value="<%= channel.id %>" data-kind="text" <%= adaptiveSpamConfig && adaptiveSpamConfig.alert_channel_id === channel.id ? 'selected' : '' %>>#<%= channel.name %></option>
                         <% }) %>
                     </select>
                 </div>
             </div>
+            <% if ((locals.silentProtections || []).includes('spam')) { %>
+            <div class="cf-notice is-warn" id="cfk-silent-spam">Adaptive spam detection is on, but nobody is told when it acts: no alert channel is chosen, and there is no mod log or server log to use instead. Choose a channel here, or a mod log on the <a href="/manage/<%= guild.id %>?page=moderation">Moderation</a> page.</div>
+            <% } %>
+            <%- include('../kit/_test-alert', { test: 'spam', name: 'spam', field: 'f-advanced-protection-alert_channel_id-3' }) %>
             <%
                 let currentExempt = [];
                 if (adaptiveSpamConfig && adaptiveSpamConfig.exempt_channels) {
@@ -456,7 +512,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="ap-invite-title">Discord invite filter</h2>
-                <p class="cf-section-desc">Acts on discord.gg, discord.com/invite, discordapp.com/invite, invite.gg and discord.me links. Members with Manage Server or Manage Messages always bypass it, as do channels the message protections ignore (set on <a href="/manage/<%= guild.id %>?page=message-threats">Message threats</a>).</p>
+                <p class="cf-section-desc">Acts on discord.gg, discord.com/invite, discordapp.com/invite, invite.gg and discord.me links to other servers, also in forwarded and edited messages. Invites to this server itself are let through. Members with Manage Server or Manage Messages always bypass it, as do channels the message protections ignore (set on <a href="/manage/<%= guild.id %>?page=message-threats">Message threats</a>).</p>
             </div>
             <div class="cf-section-actions"><span class="cf-pill<%= apInviteOn ? ' is-ok' : '' %>"><%= apInviteOn ? 'On' : 'Off' %></span></div>
         </header>
@@ -464,7 +520,7 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="cfk-ap-invite-enabled">Block Discord invite links</label>
-                    <p class="cf-row-desc" id="cfk-ap-invite-enabled-desc">Act on every invite link posted, as set below.</p>
+                    <p class="cf-row-desc" id="cfk-ap-invite-enabled-desc">Act on every invite to another server, as set below.</p>
                 </div>
                 <div class="cf-row-control">
                     <input type="checkbox" id="cfk-ap-invite-enabled" name="enabled" class="cf-switch" role="switch" aria-describedby="cfk-ap-invite-enabled-desc" <%= apInviteOn ? 'checked' : '' %>>
@@ -507,6 +563,7 @@
                     </select>
                 </div>
             </div>
+            <%- include('../kit/_test-alert', { test: 'invites', name: 'invite filter', field: 'f-advanced-protection-log_channel_id' }) %>
             <div class="cf-section-foot">
                 <button type="submit" class="btn btn-primary">Save</button>
             </div>

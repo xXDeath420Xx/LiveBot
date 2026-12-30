@@ -70,25 +70,47 @@
             });
         });
     });
-    var closeBtn = $('sbx-auction-close');
-    if (closeBtn) closeBtn.addEventListener('click', function () {
-        if (!window.confirm('Close the auction now? The highest bid that can still pay wins.')) return;
-        closeBtn.disabled = true;
-        call('POST', '/stream/bot/api/extras/auction/close').then(function (r) {
-            closeBtn.disabled = false;
-            if (!r.ok) { say($('sbx-live-status'), errorOf(r, 'Could not close it.'), 'bad'); return; }
-            say($('sbx-live-status'), r.data.message || 'Closed.', 'ok');
-            $('sbx-auction-state').textContent = 'No auction is open.';
-            closeBtn.hidden = true;
+
+    // ── Running now: an auction and emote bingo, opened and closed here; looked at again every 5 s while one runs ──
+    var live = $('sbx-live-data');
+    if (live) {
+        var watching = null;
+        var drawLive = function (s) {
+            var a = s.auction, b = s.bingo;
+            $('sbx-auction-state').textContent = a ? a.item + ': ' + a.bids + ' bid' + (a.bids === 1 ? '' : 's') + (a.high ? ', ' + a.high.name + ' leads with ' + a.high.amount : '') + '. Closes at ' + new Date(a.endsAt).toLocaleTimeString() + '.' : 'No auction is open.';
+            $('sbx-bingo-state').textContent = b ? 'Running: one of ' + b.choices.join(' ') + '. Ends at ' + new Date(b.endsAt).toLocaleTimeString() + '.' : 'Not running.';
+            $('sbx-auction-open').hidden = !!a; $('sbx-auction-running').hidden = !a;
+            $('sbx-bingo-start').hidden = !!b; $('sbx-bingo-running').hidden = !b;
+            clearTimeout(watching);
+            if (a || b) watching = setTimeout(function () {
+                if (document.hidden) { drawLive(s); return; }
+                call('GET', '/stream/bot/api/extras/status').then(function (r) { drawLive(r.ok ? r.data.status : s); });
+            }, 5000);
+        };
+        var act = function (path, body, button) {
+            button.disabled = true;
+            say($('sbx-live-status'), 'Working', 'busy');
+            call('POST', '/stream/bot/api/extras/' + path, body || {}).then(function (r) {
+                button.disabled = false;
+                say($('sbx-live-status'), r.ok ? r.data.message || 'Done.' : errorOf(r, 'That did not work.'), r.ok ? 'ok' : 'bad');
+                if (r.data.status) drawLive(r.data.status);
+            });
+        };
+        $('sbx-auction-open').addEventListener('submit', function (e) { e.preventDefault(); act('auction/open', { item: $('sbx-auction-item').value, seconds: $('sbx-auction-time').value }, e.target.querySelector('button')); });
+        $('sbx-bingo-start').addEventListener('submit', function (e) { e.preventDefault(); act('bingo/start', { prize: $('sbx-bingo-open-prize').value }, e.target.querySelector('button')); });
+        $('sbx-bingo-stop').addEventListener('click', function (e) { act('bingo/stop', null, e.target); });
+        $('sbx-auction-close').addEventListener('click', async function () {
+            if (await CFDialog.ask('Close the auction now?', 'Close the auction', { text: 'The highest bid that can still pay wins.', keep: 'Keep it open' })) act('auction/close', null, $('sbx-auction-close'));
         });
-    });
+        drawLive(JSON.parse(live.textContent));
+    }
 
     // ── overlay editor: looks and the Stream Boss ──
     Array.prototype.forEach.call(document.querySelectorAll('[data-sbx-look]'), function (b) {
-        b.addEventListener('click', function () {
+        b.addEventListener('click', async function () {
             var box = b.closest('[data-sbx-overlay]');
             var status = $('sbx-looks-status');
-            if (!window.confirm('Use the ' + b.getAttribute('aria-label').replace(/^Use the | look$/g, '') + ' look? Unsaved changes on this page are lost.')) return;
+            if (!await CFDialog.ask('Use the ' + b.getAttribute('aria-label').replace(/^Use the | look$/g, '') + ' look?', 'Use this look', { text: 'Unsaved changes on this page are lost.', keep: 'Keep mine' })) return;
             b.disabled = true;
             say(status, 'Applying');
             call('POST', '/stream/bot/api/overlays/' + encodeURIComponent(box.getAttribute('data-sbx-overlay')) + '/look', { look: b.getAttribute('data-sbx-look') }).then(function (r) {
@@ -99,9 +121,9 @@
         });
     });
     var resetBtn = document.querySelector('[data-sbx-boss-reset]');
-    if (resetBtn) resetBtn.addEventListener('click', function () {
+    if (resetBtn) resetBtn.addEventListener('click', async function () {
         var box = resetBtn.closest('[data-sbx-overlay]');
-        if (!window.confirm('Start again with the first boss at full health?')) return;
+        if (!await CFDialog.ask('Start again with the first boss?', 'Start again', { text: 'It has full health then.', keep: 'Keep fighting this one' })) return;
         resetBtn.disabled = true;
         call('POST', '/stream/bot/api/overlays/' + encodeURIComponent(box.getAttribute('data-sbx-overlay')) + '/boss', { action: 'reset' }).then(function (r) {
             resetBtn.disabled = false;

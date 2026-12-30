@@ -12,6 +12,7 @@
  *   money(amount, currency, symbol)  "$5.00", "5.00 EUR"
  *   blockedText(type, config, features)  "Reconnect Twitch to enable" when a ticked Twitch part has no scope, else null
  *   sampleFrames(type, config, now)  what a widget's Test button sends (invented viewers)
+ *   sampleState(type, config)        the same for a widget that is drawn from its state only: shown for a moment, then the real state again
  */
 import { TWITCH_NEEDS, CREDIT_SECTIONS, CREDIT_TITLE, LABEL_TITLE } from './config.js';
 
@@ -87,15 +88,17 @@ export function chatPollView(ev, endsAt = null) {
 /** rows: eventsSince() rows; mods: names. → [{ key, title, names: [{ name, note }] }] for the ticked sections that have names. */
 export function creditsFrom(rows, mods = [], sections = CREDIT_SECTIONS) {
     const lists = Object.fromEntries(CREDIT_SECTIONS.map((k) => [k, new Map()]));
+    let apart = '';   // a name on YouTube is another person than the same name elsewhere
     const add = (k, name, amt = 0, unit = '') => {
         if (!name) return;
-        const key = String(name).toLowerCase();
+        const key = apart + String(name).toLowerCase();
         const cur = lists[k].get(key) || { name: String(name).slice(0, 40), amt: 0, unit };
         cur.amt += amt;
         lists[k].set(key, cur);
     };
     for (const r of rows || []) {
         const m = r.metadata || {};
+        apart = r.platform === 'youtube' ? 'youtube:' : '';
         switch (r.type) {
             case 'follow': add('followers', r.name); break;
             case 'sub': if (!m.isGift) add('subs', r.name); break;
@@ -111,6 +114,7 @@ export function creditsFrom(rows, mods = [], sections = CREDIT_SECTIONS) {
             default: break;
         }
     }
+    apart = '';
     for (const name of mods || []) add('mods', name);
     const note = (e) => {
         if (!e.amt) return '';
@@ -135,6 +139,7 @@ export function labelLine(key, e) {
         case 'top_cheer': return { name, detail: `${n(e.amount).toLocaleString('en-US')} Bits` };
         // Studio Web (2026-11-22)
         case 'latest_cheer': return { name, detail: `${n(e.amount).toLocaleString('en-US')} Bits` };
+        case 'latest_kicks': return { name, detail: `${n(e.amount).toLocaleString('en-US')} Kicks` };
         case 'latest_raid': { const v = n(e.metadata?.viewers) || n(e.amount); return { name, detail: `${v.toLocaleString('en-US')} viewer${v === 1 ? '' : 's'}` }; }
         case 'latest_gifter': { const c = n(e.metadata?.count) || n(e.amount) || 1; return { name, detail: `${c} gifted` }; }
         case 'top_donor': return { name, detail: money(e.amount, e.currency) };
@@ -145,33 +150,33 @@ export function labelLine(key, e) {
 
 /**
  * This stream's numbers as labels (core/stream-bot/session.js summarise()): the number shows where a name would, so it
- * takes the accent colour. Tips list each currency ("25.00 USD + 10.00 EUR"); none yet is 0.
+ * takes the accent colour. Tips list each currency ("25.00 USD + 10.00 EUR"); none yet is 0. youtube: YouTube's own number beside it.
  */
 export function sessionLine(key, summary) {
     const c = summary?.counts || {};
-    const count = (v) => ({ name: n(v).toLocaleString('en-US'), detail: '' });
+    const y = summary?.youtube;
+    const count = (v, beside) => ({ name: n(v).toLocaleString('en-US'), detail: '', ...(beside ? { youtube: beside.toLocaleString('en-US') } : {}) });
+    const listed = (tips) => (tips || []).filter((t) => n(t.total) > 0).map((t) => money(t.total, t.currency)).join(' + ');
     switch (key) {
-        case 'session_followers': return count(c.followers);
-        case 'session_subs': return count(c.subs);
+        case 'session_followers': return count(c.followers, y?.followers);
+        case 'session_subs': return count(c.subs, y?.members);
         case 'session_bits': return count(c.bits);
-        case 'session_tips': {
-            const tips = (summary?.tips || []).filter((t) => n(t.total) > 0);
-            return { name: tips.length ? tips.map((t) => money(t.total, t.currency)).join(' + ') : '0', detail: '' };
-        }
+        case 'session_kicks': return count(c.kicks);
+        case 'session_tips': return { name: listed(summary?.tips) || '0', detail: '', ...(y?.tips.length ? { youtube: listed(y.tips) } : {}) };
         default: return null;
     }
 }
-/** A goal overlay's progress as a label: "45 / 100", with its title as the detail. */
+/** A goal overlay's progress as a label: "45 / 100", with its title as the detail. A real number that is not read yet shows nothing. */
 export function goalLine(goal) {
-    if (!goal) return null;
+    if (!goal || goal.current === null) return null;
     const cur = round2(n(goal.current));
-    const target = round2(n(goal.config?.target));
+    const target = round2(n(goal.target ?? goal.config?.target));
     const isMoney = goal.config?.metric === 'tips';
     const f = (x) => (isMoney ? x.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(x) ? 0 : 2, maximumFractionDigits: 2 }) : x.toLocaleString('en-US'));
     return { name: `${f(cur)} / ${f(target)}`, detail: String(goal.config?.title || '').slice(0, 80) };
 }
 /** A label as one line of plain text ("MapleFan_88 (5.00 USD)"), for OBS text sources. */
-export const labelText = (v, empty = '') => (v ? `${v.name}${v.detail ? ` (${v.detail})` : ''}` : empty);
+export const labelText = (v, empty = '') => (v ? `${v.name}${v.detail ? ` (${v.detail})` : ''}${v.youtube ? `, YouTube: ${v.youtube}` : ''}` : empty);
 
 export function blockedText(type, cfg, features) {
     if (!TWITCH_NEEDS[type] || features == null) return null;   // no Twitch channel linked: the Twitch part does not apply
@@ -179,6 +184,18 @@ export function blockedText(type, cfg, features) {
     if (type === 'train') return cfg.showHype && !has('hype') ? RECONNECT_TEXT : null;
     if (type === 'poll') return (cfg.twitchPolls && !has('poll')) || (cfg.predictions && !has('prediction')) ? RECONNECT_TEXT : null;
     return null;
+}
+
+export function sampleState(type, cfg = {}) {
+    switch (type) {
+        case 'counter': return { value: '13' };
+        case 'nowplaying': return {
+            now: { title: 'Paper Lanterns', artist: 'The Maple Street Band', thumbnail: null, requester: cfg.showRequester === false ? null : 'MapleFan_88', durationMs: 214_000, positionMs: 61_000, paused: false },
+            upNext: cfg.showUpNext ? [{ title: 'Last Train to Hollow', artist: 'Juniper Vale', label: 'Request' }, { title: 'Slow Rain', artist: 'Old Maple', label: 'Request' }].slice(0, cfg.upNextCount || 3) : [],
+        };
+        case 'sponsors': return { items: [{ text: 'Maple Hollow Coffee', media: null, kind: null }, { text: 'Old Maple Games', media: null, kind: null }] };
+        default: return null;
+    }
 }
 
 export function sampleFrames(type, cfg = {}, now = Date.now()) {
@@ -193,7 +210,7 @@ export function sampleFrames(type, cfg = {}, now = Date.now()) {
         case 'emotewall': return [['emotes', { list: ['img/tw-emote/25', 'img/7tv-emote/01FCY771D800007PQ2DF3GDTN6', 'img/bttv-emote/56e9f494fff3cc5c35e5287e', 'img/ffz-emote/9', 'img/tw-emote/25'], test: true }]];
         case 'poll': return [['poll', { chat: { kind: 'chat', id: 'test', title: 'Which boss next?', options: [{ title: 'The Lantern Witch', votes: 12 }, { title: 'Old Maple', votes: 7 }, { title: 'Both at once', votes: 3 }], endsAt: iso(60_000), status: 'active', winner: null, voters: 22 }, test: true }]];
         case 'labels': return [['labels', { values: { latest_follower: { name: 'Wren', detail: '' }, latest_sub: { name: 'MapleFan_88', detail: '' }, latest_tip: { name: 'Hazel', detail: '$5.00' }, top_cheer: { name: 'MapleFan_88', detail: '1,000 Bits' } }, test: true }]];
-        case 'viewers': return [['viewers', { counts: { live: true, total: 128, platforms: { twitch: { live: true, viewers: 96 }, kick: { live: true, viewers: 21 }, youtube: { live: true, viewers: 11 } } }, test: true }]];
+        case 'viewers': return [['viewers', { counts: { live: true, platforms: { twitch: { live: true, viewers: 96 }, kick: { live: true, viewers: 21 }, youtube: { live: true, viewers: 11 } } }, test: true }]];
         case 'front': return [['front', { front: { hasSystem: true, members: [{ name: 'Ash', pronouns: 'they/them', color: '#8b5cf6', avatar: null }, { name: 'Rowan', pronouns: 'she/her', color: '#2bb673', avatar: null }] }, test: true }]];
         case 'heartrate': {
             // a climb from 96 to 132 over the last minute, so the graph, the zones and the beat all show
@@ -202,9 +219,10 @@ export function sampleFrames(type, cfg = {}, now = Date.now()) {
         }
         case 'events': return [['event', { id: null, type: 'follow', platform: 'twitch', name: 'Wren', text: 'Wren followed', at: iso(0) }]];
         case 'chat': return [['chat', { id: `tw:test-${now}`, platform: 'twitch', userId: '1', login: 'maplefan_88', name: 'MapleFan_88', color: '#ff7f50', badges: [], parts: [{ t: 'text', v: 'Test line from the dashboard ' }, { t: 'emote', src: 'img/tw-emote/25', alt: 'Kappa' }], action: null, at: now }]];
+        case 'canvas': return [['action', { id: null, action: 'overlay.text', params: { text: 'This is how your text looks', position: 'center', size: 'medium', durationMs: 8000, animation: 'rise' } }]];
         default: return [];
     }
 }
 
 export { LABEL_TITLE };
-export default { jarAmount, trainIncrement, hypeView, twitchPollView, predictionView, chatPollView, creditsFrom, labelLine, sessionLine, goalLine, labelText, money, blockedText, sampleFrames, RECONNECT_TEXT };
+export default { jarAmount, trainIncrement, hypeView, twitchPollView, predictionView, chatPollView, creditsFrom, labelLine, sessionLine, goalLine, labelText, money, blockedText, sampleFrames, sampleState, RECONNECT_TEXT };

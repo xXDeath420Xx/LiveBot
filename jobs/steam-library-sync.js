@@ -2,7 +2,7 @@
 //   every 20 minutes — re-read up to 40 libraries not refreshed in 20h, so new purchases show up
 //                      within a day without a burst against Steam's rate limit;
 //   daily 04:40      — hide members who left, purge those gone 30 days, delete orphaned links.
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import {
     dueForSync, syncLibrary, guildsSharedBy, refreshPanels, sweepDepartedMembers,
@@ -41,12 +41,8 @@ export async function runSteamLibrarySweep() {
 
 export function startSteamLibrarySync() {
     if (syncTask) return;
-    syncTask = cron.schedule('*/20 * * * *', () => {
-        runSteamLibrarySync().catch(err => logger.error('[SteamLibrarySync] sync error', { err: err.message }));
-    });
-    sweepTask = cron.schedule('40 4 * * *', () => {
-        runSteamLibrarySweep().catch(err => logger.error('[SteamLibrarySync] sweep error', { err: err.message }));
-    });
+    syncTask = cron.schedule('*/20 * * * *', () => runSteamLibrarySync().catch(err => logger.error('[SteamLibrarySync] sync error', { err: err.message })), { name: 'steam-library' });
+    sweepTask = cron.schedule('40 4 * * *', () => runSteamLibrarySweep().catch(err => logger.error('[SteamLibrarySync] sweep error', { err: err.message })), { name: 'steam-library-sweep' });
     logger.info('[SteamLibrarySync] scheduler started (sync every 20m, member sweep daily 04:40)');
 }
 

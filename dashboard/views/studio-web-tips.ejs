@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Tip links · Studio Web · CertiFried', description: 'Links to your own Ko-fi, Throne, Streamlabs or StreamElements tip pages, for chat and a public page.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Tip links · Studio Web', description: 'Links to your own Ko-fi, Throne, Streamlabs or StreamElements tip pages, for chat and a public page.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
 </head>
@@ -35,7 +35,7 @@
             <div class="cf-row" id="swt-url-row" hidden><div class="cf-row-text"><label class="cf-row-label" for="swt-url">Page address</label></div>
                 <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="swt-url" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swt-url" aria-label="Copy the page address">Copy</button></div>
                     <button type="button" class="btn btn-secondary btn-sm" id="swt-newkey">New address</button></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-chat">Chat line</label><p class="cf-row-desc">Paste it as the reply of a <a href="/stream/bot/commands">!tip command</a>.</p></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-chat">Chat line</label><p class="cf-row-desc">Paste it as the reply of a <a href="/studio/web/commands#swo">!tip command</a>.</p></div>
                 <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="swt-chat" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swt-chat" aria-label="Copy the chat line">Copy</button></div></div></div>
         </div>
         <div class="cf-section-foot">

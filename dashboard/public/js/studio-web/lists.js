@@ -25,6 +25,7 @@
     }
     function draw(overlays) {
         var mine = overlays.filter(function (o) { return o.type === kind; });
+        if (!mine.length && window.swReadySets) window.swReadySets();
         if (!mine.length) { state(kind === 'alerts' ? 'No alert box yet.' : 'No layout yet.', kind === 'alerts' ? 'New alert box makes one with every alert switched on.' : 'New layout makes an empty canvas to place your overlays on.'); return; }
         list.textContent = '';
         mine.forEach(function (o) {

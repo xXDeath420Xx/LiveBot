@@ -26,12 +26,13 @@
     <meta name="darkreader-lock">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Manage <%= guild.name %> with CertiFried MultiTool">
+    <meta name="description" content="Manage <%= guild.name %> with <%= locals.SITE_NAME || 'CertiFried' %>">
     <% const _tcMeta = { light: '#f6f7f8', sand: '#faf6ef' }[locals.uiTheme] || '#0e0f11'; %>
     <% if (locals.uiTheme === 'auto') { %><meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f8"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0f11"><% } else { %><meta name="theme-color" content="<%= _tcMeta %>"><% } %>
     <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
-    <title>Manage <%= guild.name %> - CertiFried MultiTool</title>
-    <link rel="icon" type="image/png" href="/images/CertiFried.png">
+    <script src="/js/errors.js"></script>
+    <%- include('partials/site-title', { title: 'Manage ' + guild.name }) %>
+    <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48.png">
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
     <meta name="mobile-web-app-capable" content="yes">
@@ -39,8 +40,8 @@
     <meta name="apple-mobile-web-app-title" content="CertiFried">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <script src="/js/pwa.js" defer></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
+    <link href="/vendor/bootstrap-5.3.3/bootstrap.min.css" rel="stylesheet">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -657,13 +658,14 @@
         .dc-none { color: var(--text-muted, var(--text-muted)); }
     </style>
     <link rel="stylesheet" href="/css/cf-ui.css">
+    <% if (locals.newLayout) { %><link rel="stylesheet" href="/css/cf-site.css"><% } %>
     <link rel="stylesheet" href="/css/cf-manage.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/cf-picker.css">
     <% if (locals.serverAccentCss) { %><style id="cf-server-accent"><%- serverAccentCss %></style><% } %>
 </head>
 <body>
-    <a class="skip-to-content" href="#main-content">Skip to main content</a>
+    <% if (!locals.newLayout) { %><a class="skip-to-content" href="#main-content">Skip to main content</a><% } %>
     <%
     // Define default values for all variables to prevent ReferenceErrors
     const consolidatedStreamers = locals.consolidatedStreamers || [];
@@ -806,7 +808,6 @@
         'twitch-schedules': 'Twitch Schedules',
         'schedule-calendar': 'Schedule Calendar',
         'announcements': 'Announcements',
-        'automemes': 'Auto-Memes',
         'utilities': 'Utilities',
         'custom-commands': 'Custom Commands',
         'announce': 'Announce',
@@ -836,6 +837,7 @@
         'digimon-odds': 'Digimon quiz odds',
         'digimon-quiz': 'Digimon quiz questions',
         'cfx': 'Greenhouse Tycoon',
+        'jellyfin': 'Cinema',
         'greenhouse': 'Greenhouse Tycoon',
         'reminders': 'Reminders',
         'scheduled-messages': 'Scheduled Messages',
@@ -857,7 +859,8 @@
         'stat-displays': 'Stat Display Channels',
         'global-ban': 'Global Ban',
         'throne': 'Throne Wishlists',
-        'modmail': 'Modmail'
+        'modmail': 'Modmail',
+        'no-such-page': 'Page not found'
     };
     %>
 
@@ -869,9 +872,15 @@
     const navItemByPage = {};
     const navSectionByPage = {};
     nav.forEach(function (sec) { sec.items.forEach(function (it) { navItemByPage[it.page] = it; navSectionByPage[it.page] = sec; }); });
-    const navPageKey = (page === 'streaming') ? 'streamers' : (page === 'cfx' ? 'greenhouse' : page);
+    const navPageKey = (page === 'streaming') ? 'streamers' : (page === 'cfx' ? 'greenhouse' : (page === 'jellyfin' ? 'cinema' : page));
     const currentNavItem = navItemByPage[navPageKey] || null;
     const currentNavSection = navSectionByPage[navPageKey] || null;
+    // The eight areas (core/manage-nav.js manageAreas): the menu, the way back to the overview and the overview's list go by them.
+    const areas = locals.newLayout && Array.isArray(locals.manageAreas) ? manageAreas : null;
+    const areaOfPage = {};
+    (areas || []).forEach(function (a) { a.groups.forEach(function (g) { g.items.forEach(function (it) { areaOfPage[it.page] = { label: a.label, color: a.color, anchor: 'cat-' + a.groups[0].key }; }); }); });
+    const currentPlace = areas ? (areaOfPage[navPageKey] || null) : currentNavSection && { label: currentNavSection.label, color: currentNavSection.key, anchor: 'cat-' + currentNavSection.key };
+    const noSuchPage = page === 'no-such-page' && locals.missingPage ? missingPage : null;   // dashboard/services/server-page.js
     const navTitle = function (p) {
         if (navItemByPage[p]) return navItemByPage[p].title;
         if (pageTitles[p]) return pageTitles[p];
@@ -882,7 +891,7 @@
     // Compact index for search, the command palette and recently-visited chips.
     const navIndex = nav.map(function (sec) {
         return { key: sec.key, label: sec.label, items: sec.items.map(function (it) {
-            return { page: it.page, title: it.title, desc: it.desc, icon: it.icon, tags: it.tags };
+            return { page: it.page, title: it.title, desc: it.desc, icon: it.icon, tags: it.tags, area: (areaOfPage[it.page] || {}).label };
         }) };
     });
     const guildIconUrl = guild.icon ? `https://cdn.discordapp.com/icons/${guild.id}/${guild.icon}.png?size=64` : 'https://cdn.discordapp.com/embed/avatars/0.png';
@@ -893,6 +902,7 @@
     // switched off) or 'none' (never set up). Base map from core/page-status.js (feature catalog +
     // generated pages' master switches, cached); checks on config rows this route already loaded
     // are layered on top. A check that cannot tell "off" from "never set up" only ever adds 'on'.
+    // Music has no check here: the base map reads the switch every music command obeys (music_config.enabled).
     // Pages without an entry show nothing (unknown is not off).
     const pageState = Object.assign({}, locals.pageStatus || {});
     (function () {
@@ -903,7 +913,7 @@
         const tri = function (row, isOn) { return has(row) ? (isOn ? 'on' : 'off') : null; };
         const ws = L.welcomeSettings || {}, sb = L.starboardConfig || {}, sc = L.suggestionConfig || {};
         const lc = (L.settings && L.settings.leveling_config) || {};
-        const ph = L.phishingConfig || {}, gb = L.globalBanConfig || {}, sp = L.selfPromoConfig || {}, mu = L.musicConfig || {};
+        const ph = L.phishingConfig || {}, gb = L.globalBanConfig || {}, sp = L.selfPromoConfig || {};
         const jg = L.joinGateConfig || {}, ar = L.antiRaidConfig || {}, an = L.antiNukeConfig || {}, md = L.moderationConfig || {};
         const checks = {
             'streamers': on(len(L.consolidatedStreamers)),
@@ -915,7 +925,6 @@
             'leveling': tri(lc, lc.enabled),
             'giveaways': on(len(L.giveaways)),
             'suggestions': tri(sc, sc.enabled && (sc.suggestions_channel_id || sc.channel_id)),
-            'music': tri(mu, mu.enabled !== 0 && mu.is_enabled !== 0),
             'moderation': on(md.mod_role_id || md.mute_role_id),
             'automod': on(len(L.automodRules)),
             'security': on(jg.enabled || ar.enabled || an.enabled),
@@ -937,14 +946,17 @@
     })();
     const stateLabel = { on: 'On', off: 'Off' };
     %>
-    <script type="application/json" id="cfNavData"><%- (JSON.stringify({ guildId: String(guild.id), guildName: String(guild.name || ''), guildIcon: guild.icon || null, page: page || 'overview', sections: navIndex, indexVersion: locals.settingsIndexVersion || 0 }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+    <script type="application/json" id="cfNavData"><%- (JSON.stringify({ guildId: String(guild.id), guildName: String(guild.name || ''), guildIcon: guild.icon || null, page: noSuchPage ? 'overview' : page || 'overview', sections: navIndex, indexVersion: locals.settingsIndexVersion || 0 }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 
-    <!-- Navbar -->
+    <% if (locals.newLayout) { %><%- include('partials/site-header', { user: locals.user || null, placeName: guild.name, placeIcon: guild.icon ? 'https://cdn.discordapp.com/icons/' + guild.id + '/' + guild.icon + '.webp?size=64' : null }) %><% } %>
+
+    <% if (!locals.newLayout) { %>
+    <!-- Navbar of the old layout -->
     <nav class="navbar">
         <div class="container">
             <div class="navbar-content">
                 <a href="/" class="navbar-brand">
-                    <img src="/images/CertiFried.png" alt="CertiFried" class="navbar-logo">
+                    <img src="/images/logo-112.png" alt="CertiFried" class="navbar-logo">
                     <span>CertiFried</span>
                 </a>
                 <div class="navbar-links">
@@ -1034,35 +1046,37 @@
             <a href="/commands" class="mobile-menu-link">Commands</a>
             <a href="/cards" class="mobile-menu-link">Cards</a>
             <a href="/cah" class="mobile-menu-link">CAH</a>
-            <a href="/sprites" class="mobile-menu-link">Sprites</a>
             <a href="/status" class="mobile-menu-link">Status</a>
             <a href="/dashboard" class="mobile-menu-link">Dashboard</a>
             <a href="/lb/<%= guild.id %>" class="mobile-menu-link">Leaderboard</a>
             <a href="/supporters/<%= guild.id %>" class="mobile-menu-link">Supporters</a>
         </div>
     </div>
+    <% } %>
 
-
-    <main id="main-content" tabindex="-1" class="cf-manage"
+    <% if (areas) { %><%- include('partials/place-menu-bar', { menuId: 'cfSidenav', menuAt: isOverview ? 'Overview' : currentPlace ? currentPlace.label : guild.name }) %><% } %>
+    <main id="main-content" tabindex="-1" class="cf-manage<% if (locals.newLayout) { %> is-places<% } %>"
           data-page="<%= page || 'overview' %>"
           data-layout="<%= locals.uiStylePreview ? 'grid' : ((locals.userPrefs && userPrefs.dashboardLayout) || 'grid') %>"
           data-compact="<%= (locals.userPrefs && userPrefs.compactMode) ? '1' : '0' %>">
-        <div class="cf-shell"<% if (currentNavSection) { %> data-sec="<%= currentNavSection.key %>"<% } %>>
-            <div class="cf-sidenav-backdrop" id="cfSidenavBackdrop" hidden></div>
-            <aside class="cf-sidenav" id="cfSidenav" aria-label="Server settings">
-                <%- include('partials/manage/_server-switcher', { guild, guildIconUrl }) %>
-                <% if (!isOverview) { %>
+        <div class="cf-shell"<% if (currentPlace) { %> data-sec="<%= currentPlace.color %>"<% } %>>
+            <% if (!areas) { %><div class="cf-sidenav-backdrop" id="cfSidenavBackdrop" hidden></div><% } %>
+            <<%= areas ? 'div' : 'aside' %> class="cf-sidenav<% if (areas) { %> cfs-sheet<% } %>" id="cfSidenav" <%= areas ? 'data-label' : 'aria-label' %>="<%= areas ? 'Menu of ' + guild.name : 'Server settings' %>">
+                <% if (areas) { %><%- include('partials/place-menu-head', { title: guild.name, menuId: 'cfSidenav' }) %><% } else { %><%- include('partials/manage/_server-switcher', { guild, guildIconUrl }) %><% } %>
+                <% if (!isOverview && !areas) { %>
                 <div class="cf-sidenav-search">
                     <input type="search" id="cfSidenavSearch" class="form-control form-control-sm"
                            placeholder="Search features…" aria-label="Search sidebar features"
                            autocomplete="off" spellcheck="false">
                 </div>
                 <% } %>
-                <nav class="cf-sidenav-nav" aria-label="Sections">
+                <nav class="cf-sidenav-nav cfs-menu" aria-label="<%= areas ? 'Pages' : 'Sections' %>">
                     <a class="cf-sidenav-link" href="/manage/<%= guild.id %>"<% if (isOverview) { %> aria-current="page"<% } %>>
                         <i class="fas fa-house" aria-hidden="true"></i><span>Overview</span>
                     </a>
-                    <% if (isOverview) { %>
+                    <% if (areas) { %>
+                        <%- include('partials/manage/_area-menu', { areas, guild, navPageKey: isOverview ? null : navPageKey, pageState, stateLabel }) %>
+                    <% } else if (isOverview) { %>
                         <div class="cf-sidenav-label">Sections</div>
                         <% nav.forEach(function (sec) { %>
                         <a class="cf-sidenav-link" href="#cat-<%= sec.key %>" data-spy="<%= sec.key %>" data-sec="<%= sec.key %>">
@@ -1089,7 +1103,8 @@
                 </nav>
                 <div class="cf-sidenav-foot">
                     <a href="/lb/<%= guild.id %>">Public leaderboard</a>
-                    <a href="https://certifriedmultitool.com/donate" target="_blank" rel="noopener">Support the project</a>
+                    <% if (areas) { %><a href="/supporters/<%= guild.id %>">Supporters</a><% } else { %>
+                    <a href="https://certifriedmultitool.com/donate" target="_blank" rel="noopener">Support the project</a><% } %>
                 </div>
                 <script>
                 (function () {
@@ -1124,37 +1139,37 @@
                     });
                 })();
                 </script>
-            </aside>
+            </<%= areas ? 'div' : 'aside' %>>
 
             <div class="cf-main">
-                <% if (locals.uiStylePreview) { const _sn = { cards: 'Cards', compact: 'Compact', classic: 'Classic' }[uiStylePreview] || uiStylePreview; %>
+                <% if (locals.uiStylePreview) { const _sn = ((locals.siteStyles || []).find((s) => s.value === uiStylePreview) || { label: uiStylePreview }).label; %>
                 <div class="cf-preview-bar" role="status">
                     <span>Previewing the <strong><%= _sn %></strong> style. Nothing is saved until you choose it.</span>
                     <button type="button" class="btn btn-sm btn-primary" id="cfPreviewUse" data-style="<%= uiStylePreview %>">Use this style</button>
                     <a class="btn btn-sm btn-secondary" href="/settings#site-style">Back to settings</a>
                 </div>
                 <% } %>
-                <div class="cf-mobilebar">
+                <% if (!areas) { %><div class="cf-mobilebar">
                     <button type="button" class="btn btn-secondary btn-sm" id="cfSidenavToggle" aria-controls="cfSidenav" aria-expanded="false">
                         <i class="fas fa-bars" aria-hidden="true"></i>
                         <span><%= isOverview ? 'Sections' : (currentNavSection ? currentNavSection.label : 'Menu') %></span>
                     </button>
                     <span class="cf-mobilebar-server"><%= guild.name %></span>
-                </div>
+                </div><% } %>
 
             <% if (!isOverview) { %>
             <div class="cf-page-head">
                 <nav class="cf-crumbs" aria-label="Breadcrumb">
                     <ol>
                         <li><a href="/manage/<%= guild.id %>">Overview</a></li>
-                        <% if (currentNavSection) { %><li><a href="/manage/<%= guild.id %>#cat-<%= currentNavSection.key %>"><%= currentNavSection.label %></a></li><% } %>
+                        <% if (currentPlace) { %><li><a href="/manage/<%= guild.id %>#<%= currentPlace.anchor %>"><%= currentPlace.label %></a></li><% } %>
                         <li aria-current="page"><%= navTitle(page) %></li>
                     </ol>
                 </nav>
                 <% const _pinsHere = (locals.userPrefs && userPrefs.pinnedPages) || []; const _pinned = _pinsHere.indexOf(page) !== -1; %>
-                <button type="button" class="btn btn-sm btn-secondary cf-pin" id="cfPinBtn" data-page="<%= page %>" aria-pressed="<%= _pinned ? 'true' : 'false' %>">
+                <% if (!noSuchPage) { %><button type="button" class="btn btn-sm btn-secondary cf-pin" id="cfPinBtn" data-page="<%= page %>" aria-pressed="<%= _pinned ? 'true' : 'false' %>">
                     <i class="fas fa-thumbtack" aria-hidden="true"></i><span><%= _pinned ? 'Pinned' : 'Pin to overview' %></span>
-                </button>
+                </button><% } %>
             </div>
 
             <!-- Page Content -->
@@ -1179,7 +1194,7 @@
                     'suggestions': { partial: 'suggestions', data: { guild, suggestions, suggestionConfig, suggestionStats, suggestionTags, suggestionFilters: locals.suggestionFilters || {}, channels, roles } },
                     'music': { partial: 'music', data: { guild, musicConfig: typeof musicConfig !== 'undefined' ? musicConfig : {}, availableDJVoices: typeof availableDJVoices !== 'undefined' ? availableDJVoices : [], roles, channels, voiceChannels } },
                     'voice-stay': { partial: 'voice-stay', data: { guild } },
-                    'soundboard': { partial: 'soundboard', data: { guild } },
+                    'soundboard': { partial: 'soundboard', data: { guild, roles } },
                     'birthday': { partial: 'birthday', data: { guild, birthdays: typeof birthdayUsers !== 'undefined' ? birthdayUsers : [], birthdayStats: typeof birthdayStats !== 'undefined' ? birthdayStats : {}, birthdayConfig: typeof birthdayConfig !== 'undefined' ? birthdayConfig : {}, birthdayCards: typeof birthdayCards !== 'undefined' ? birthdayCards : [], channels, roles } },
                     'weather': { partial: 'weather', data: { guild, weatherStats, weatherConfig: typeof weatherConfig !== 'undefined' ? weatherConfig : {}, channels } },
                     'economy': { partial: 'economy', data: { guild, economyConfig, shopItems, economyStats, topUsers, roles } },
@@ -1190,14 +1205,14 @@
                     'rpg': { partial: 'rpg', data: { guild, rpgStats, characters: rpgCharacters || [], quests: [] } },
                     'moderation': { partial: 'moderation', data: { guild, settings: moderationConfig, infractions: recentInfractions, escalationRules: escalationRules, channels, roles, banAvailable: locals.banCommandAvailable !== false } },
                     'automod': { partial: 'automod', data: { guild, automodRules: automodRules, heatConfig } },
-                    'discord-native': { partial: 'discord-native', data: { guild } },
+                    'discord-native': { partial: 'discord-native', data: { guild, channels: locals.discordFeatureChannels || [] } },
                     'messages': { partial: 'bot-messages', data: typeof botMessagesData !== 'undefined' ? botMessagesData : {} },
                     'rejoin': { partial: 'rejoin', data: { guild, rejoin: typeof rejoin !== 'undefined' ? rejoin : null, channels } },
                     'alt-detection': { partial: 'alt-detection', data: { guild, altDetection: typeof altDetection !== 'undefined' ? altDetection : null } },
                     'holidays': { partial: 'holidays', data: { guild, channels, holidays: typeof holidays !== 'undefined' ? holidays : [], holidayAutoChannels: typeof holidayAutoChannels !== 'undefined' ? holidayAutoChannels : [] } },
                     'network-intel': { partial: 'network-intel', data: { guild, pendingReports: typeof pendingReports !== 'undefined' ? pendingReports : [], recentReports: typeof recentReports !== 'undefined' ? recentReports : [], blacklistEntries: typeof blacklistEntries !== 'undefined' ? blacklistEntries : [], networkStats: typeof networkStats !== 'undefined' ? networkStats : {} } },
                     'security': { partial: 'security', data: { guild, joinGate: joinGateConfig, antiRaid: antiRaidConfig, antiNuke: antiNukeConfig, quarantine: quarantineConfig, roles, channels } },
-                    'advanced-protection': { partial: 'advanced-protection', data: { guild, raidConfig: typeof raidConfig !== 'undefined' ? raidConfig : null, selfbotConfig: typeof selfbotConfig !== 'undefined' ? selfbotConfig : null, adaptiveSpamConfig: typeof adaptiveSpamConfig !== 'undefined' ? adaptiveSpamConfig : null, raidIncidents: typeof raidIncidents !== 'undefined' ? raidIncidents : [], selfbotDetections: typeof selfbotDetections !== 'undefined' ? selfbotDetections : [], channels, roles } },
+                    'advanced-protection': { partial: 'advanced-protection', data: { guild, raidConfig: typeof raidConfig !== 'undefined' ? raidConfig : null, selfbotConfig: typeof selfbotConfig !== 'undefined' ? selfbotConfig : null, adaptiveSpamConfig: typeof adaptiveSpamConfig !== 'undefined' ? adaptiveSpamConfig : null, silentProtections: locals.silentProtections || [], raidIncidents: typeof raidIncidents !== 'undefined' ? raidIncidents : [], selfbotDetections: typeof selfbotDetections !== 'undefined' ? selfbotDetections : [], channels, roles } },
                     'quarantine': { partial: 'quarantine', data: { guild, quarantineConfig, quarantinedUsers: (locals.quarantinedUsers || []), roles } },
                     'mass': { partial: 'mass', data: { guild, roles, channels } },
                     'stat-roles': { partial: 'stat-roles', data: { guild, statroles: statroleConfigs, statroleConfigs, statroleGrantCounts: locals.statroleGrantCounts || {}, roles } },
@@ -1246,7 +1261,6 @@
                     'emoji-manager': { partial: 'emoji-manager', data: { guild } },
                     'confessions': { partial: 'confessions', data: { guild, channels } },
                     'timecapsules': { partial: 'timecapsules', data: { guild } },
-                    'automemes': { partial: 'automemes', data: { guild, channels } },
                     'sticky': { partial: 'sticky', data: { guild, channels, roles } },
                     'schedule': { partial: 'schedule', data: { guild, channels } },
                     'todo': { partial: 'todo', data: { guild, channels } },
@@ -1281,10 +1295,13 @@
                     'digimon-quiz': { partial: 'digimon-quiz', data: { guild } },
                     // ?page=cfx (the old game) now shows Greenhouse Tycoon (core/manage-nav.js PAGE_ALIASES)
                     'cfx': { partial: 'greenhouse', data: { guild } },
+                    // ?page=jellyfin (Watch party) was folded into Cinema (PAGE_ALIASES)
+                    'jellyfin': { partial: 'feature-config', data: { guild, channels, roles, voiceChannels, featureKey: 'cinema' } },
                     'greenhouse': { partial: 'greenhouse', data: { guild } },
                     'tiktok': { partial: 'tiktok', data: { guild, tiktokSubs: typeof tiktokSubs !== 'undefined' ? tiktokSubs : [], tiktokConfig: typeof tiktokConfig !== 'undefined' ? tiktokConfig : {}, recentVideos: typeof recentTiktokVideos !== 'undefined' ? recentTiktokVideos : [], channels, roles } },
                     'stat-displays': { partial: 'stat-displays', data: { guild, statDisplayChannels: typeof statDisplayChannels !== 'undefined' ? statDisplayChannels : [], voiceChannels: typeof voiceChannels !== 'undefined' ? voiceChannels : [], roles } },
                     'throne': { partial: 'throne', data: { guild, channels, throneNotifications: typeof throneNotifications !== 'undefined' ? throneNotifications : [], throneGuildConfig: typeof throneGuildConfig !== 'undefined' ? throneGuildConfig : null, throneSettings: typeof throneSettings !== 'undefined' ? throneSettings : null } },
+                    'fourthwall': { partial: 'fourthwall', data: { guild, channels } },
                     'event-schedule': { partial: 'event-schedule', data: { guild, channels } },
                     'language': { partial: 'language', data: { guild, locales: typeof availableLocaleMeta !== 'undefined' ? availableLocaleMeta : [], guildLocale: typeof guildLocale !== 'undefined' ? guildLocale : null } },
                     'theme': { partial: 'theme', data: { guild, theme: typeof guildTheme !== 'undefined' ? guildTheme : {}, defaultTheme: typeof defaultTheme !== 'undefined' ? defaultTheme : {} } },
@@ -1325,11 +1342,17 @@
                         });
                     </script>
                     <%# "What this does" + Recommended settings (core/page-help.js); cf-settings.js moves it under the page title. %>
-                    <%- include('partials/kit/_help', { help: locals.pageHelp || null }) %>
-                    <%- include(`partials/manage/${activePage.partial}`, activePage.data) %>
+                    <%- include('partials/kit/_help', { help: locals.pageHelp || null, commands: locals.pageCommands || null }) %>
+                    <%- include(`partials/manage/${activePage.partial}`, { ...activePage.data, pageTitle: (navItemByPage[page] || {}).title || null }) %>
+                <% } else if (noSuchPage) { %>
+                    <%- include('partials/manage/_no-such-page', { guild, missing: noSuchPage }) %>
                 <% } %>
             </div>
+            <% if (!noSuchPage) { %>
             <%- include('partials/manage/_related-pages', { guild, related: locals.relatedPages || [] }) %>
+            <%# Recent changes on this page, with Revert (core/dashboard-changes.js). %>
+            <%- include('partials/manage/_changes', { guild, page: locals.page }) %>
+            <% } %>
 
             <% } else { %>
             <!-- Overview. featureStatus: pages whose on/off state is known from data already loaded. Pages not listed have no badge (unknown is not off). -->
@@ -1342,7 +1365,7 @@
                 <p class="cf-ov-meta">Server overview · <%= memberCount.toLocaleString() %> members</p>
             </header>
 
-            <%# The icon tiles show in the Cards and Classic styles; Compact hides them (cf-manage.css). %>
+            <%# The icon tiles show in the Cards style; Compact hides them (cf-manage.css). %>
             <dl class="cf-stats" aria-label="Server at a glance">
                 <div class="cf-stat" data-sec="setup"><dt><span class="cf-stat-icon" aria-hidden="true"><i class="fas fa-users"></i></span>Members</dt><dd class="cf-num"><%= memberCount.toLocaleString() %></dd></div>
                 <div class="cf-stat" data-sec="streams"><dt><span class="cf-stat-icon" aria-hidden="true"><i class="fas fa-tower-broadcast"></i></span>Streamers tracked</dt><dd class="cf-num"><%= streamerCount %></dd></div>
@@ -1361,6 +1384,8 @@
 
             <%# Setup checklist (core/setup-checklist.js); not rendered at all once this user hid it here. %>
             <% if (!locals.checklistHidden) { %><%- include('partials/manage/_setup-checklist', { guild }) %><% } %>
+            <%# What do you want to do? (core/manage-goals.js) %>
+            <%- include('partials/manage/_goals', { guild, goals: locals.overviewGoals || null }) %>
 
             <!-- Server Transfer Banner (shown when both default + custom bot are present) -->
             <div id="transferBanner" class="cf-callout" style="display:none;">
@@ -1442,7 +1467,7 @@
                     try {
                         var r = await fetch('/api/guilds/'+gid+'/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
                         var d = await r.json();
-                        if (!d.success) { alert(d.error||'Validation failed'); return; }
+                        if (!d.success) { CFDialog.say(d.error||'The transfer cannot start. Try again in a minute.', 'error'); return; }
                         var c = d.counts, el = document.getElementById('transferCounts');
                         var labels = {reactionPanels:'Reaction Panels',ticketPanels:'Ticket Panels',customEmbeds:'Custom Embeds',activeGiveaways:'Giveaways',activePolls:'Polls',stickyMessages:'Sticky Messages',musicPanels:'Music Panels'};
                         while(el.firstChild) el.removeChild(el.firstChild);
@@ -1460,12 +1485,12 @@
                         var tl=document.createElement('div');tl.className='cf-xfer-count-l';tl.textContent='Total';
                         tot.appendChild(tn);tot.appendChild(tl);el.appendChild(tot);
                         document.getElementById('transferPreview').style.display='block';
-                    } catch(e){alert(e.message)}
+                    } catch(e){CFDialog.say(e.message, 'error')}
                 };
 
                 window.confirmTransfer = async function() {
-                    var dirLabel = xferDirection === 'to-default' ? 'Transfer ALL content back to CertiFried Utility and remove the custom bot?' : 'Transfer ALL content to the custom bot and remove CertiFried Utility?';
-                    if (!cBotId||!confirm(dirLabel + ' This cannot be undone.')) return;
+                    var dirLabel = xferDirection === 'to-default' ? ['Move everything back to CertiFried Utility?', 'The custom bot is removed.'] : ['Move everything to the custom bot?', 'CertiFried Utility is removed.'];
+                    if (!cBotId||!await CFDialog.ask(dirLabel[0], 'Move everything', { text: dirLabel[1] + ' This cannot be undone.', danger: true })) return;
                     document.getElementById('transferPreview').style.display='none';
                     document.getElementById('transferProgress').style.display='block';
                     try {
@@ -1474,9 +1499,9 @@
                             : {toBotId:cBotId,confirmed:true};
                         var r=await fetch('/api/guilds/'+gid+'/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
                         var d=await r.json();
-                        if(!d.success){alert(d.error);return;}
+                        if(!d.success){CFDialog.say(d.error, 'error');return;}
                         pollXfer();
-                    }catch(e){alert(e.message)}
+                    }catch(e){CFDialog.say(e.message, 'error')}
                 };
 
                 function pollXfer() {
@@ -1520,7 +1545,7 @@
                 }
 
                 window.abortXfer = async function(){
-                    if(!confirm('Abort? Already-transferred content stays with the new bot.'))return;
+                    if(!await CFDialog.ask('Stop the transfer?', 'Stop it', { text: 'What has been moved already stays with the new bot.', keep: 'Let it go on' }))return;
                     fetch('/api/guilds/'+gid+'/transfer/abort',{method:'POST'});
                 };
             })();
@@ -1563,8 +1588,8 @@
                     <span class="visually-hidden">Site style</span>
                     <i class="fas fa-swatchbook" aria-hidden="true"></i>
                     <select id="cfStyleSelect" aria-label="Site style">
-                        <% [['cards', 'Cards'], ['compact', 'Compact'], ['classic', 'Classic']].forEach(function (o) { %>
-                        <option value="<%= o[0] %>"<% if ((locals.uiStyle || 'cards') === o[0]) { %> selected<% } %>><%= o[1] %></option>
+                        <% (locals.siteStyles || []).forEach(function (o) { %>
+                        <option value="<%= o.value %>"<% if ((locals.uiStyle || 'cards') === o.value) { %> selected<% } %>><%= o.label %></option>
                         <% }); %>
                     </select>
                 </label>
@@ -1588,10 +1613,11 @@
             </div>
 
             <div id="cfSections" class="cf-sections">
-            <% nav.forEach(function (sec) { %>
-                <section class="modules-section" data-category="<%= sec.key %>" id="cat-<%= sec.key %>" aria-labelledby="cat-<%= sec.key %>-title">
+            <% (areas && Array.isArray(locals.areaSections) ? areaSections : nav).forEach(function (sec) { %>
+                <section class="modules-section" data-category="<%= sec.key %>"<% if (sec.color) { %> data-sec="<%= sec.color %>"<% } %> data-find="<%= sec.find || '' %>" id="cat-<%= sec.key %>" aria-labelledby="cat-<%= sec.key %>-title">
                     <header class="section-header">
                         <div class="section-heading">
+                            <% if (sec.area) { %><p class="section-area"><%= sec.area %></p><% } %>
                             <h2 class="section-title" id="cat-<%= sec.key %>-title"><i class="fas <%= sec.icon %>" aria-hidden="true"></i><%= sec.label %></h2>
                             <p class="section-desc"><%= sec.desc %></p>
                         </div>
@@ -1650,11 +1676,11 @@
                 <a href="/terms" class="footer-link">Terms</a>
                 <a href="/privacy" class="footer-link">Privacy</a>
             </div>
-            <p class="footer-copyright">&copy; <%= new Date().getFullYear() %> CertiFried MultiTool. All rights reserved.</p>
+            <p class="footer-copyright">&copy; <%= new Date().getFullYear() %> <%= locals.SITE_NAME || 'CertiFried' %>. All rights reserved.</p>
         </div>
     </footer>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="/vendor/bootstrap-5.3.3/bootstrap.bundle.min.js"></script>
     <script>
     document.addEventListener('DOMContentLoaded', () => {
         // Mobile menu toggle
@@ -1743,101 +1769,17 @@
         toast.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:10001;font-size:0.85rem;';
         toast.textContent = msg;
         document.body.appendChild(toast);
-        setTimeout(function() { toast.remove(); }, 4000);
+        if (type !== 'error') { setTimeout(function() { toast.remove(); }, 4000); return; }
+        // What went wrong stays until it is closed: four seconds were easily missed, and the page looked as if nothing had happened.
+        var close = document.createElement('button');
+        close.type = 'button'; close.className = 'btn btn-secondary btn-sm'; close.textContent = 'Close'; close.style.marginLeft = '12px';
+        close.addEventListener('click', function() { toast.remove(); });
+        toast.appendChild(close);
     };
     </script>
 
-    <!-- Global AJAX form interceptor — converts all POST forms to no-reload saves -->
-    <script>
-    (function() {
-        document.addEventListener('submit', async function(e) {
-            // If another handler already called preventDefault, this form has its own AJAX handler — skip
-            if (e.defaultPrevented) return;
-            var form = e.target;
-            if (!form || form.method.toUpperCase() !== 'POST') return;
-            // Skip forms that explicitly opt out
-            if (form.dataset.noAjax) return;
-            // Skip file upload forms (multipart needs special handling)
-            if (form.enctype === 'multipart/form-data') return;
-
-            e.preventDefault();
-
-            var action = form.getAttribute('action');
-            var submitBtn = form.querySelector('button[type="submit"], input[type="submit"]');
-            var originalText = submitBtn ? submitBtn.textContent : '';
-
-            // Disable button and show loading state
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.style.opacity = '0.6';
-                submitBtn.textContent = 'Saving...';
-            }
-
-            try {
-                var formData = new FormData(form);
-                var resp = await fetch(action, {
-                    method: 'POST',
-                    body: new URLSearchParams(formData),
-                    credentials: 'include',
-                    redirect: 'follow',
-                    headers: { 'X-Requested-With': 'XMLHttpRequest' }
-                });
-
-                // Check if server returned JSON
-                var contentType = resp.headers.get('content-type') || '';
-                if (contentType.includes('application/json')) {
-                    var data = await resp.json();
-                    if (data.success || data.ok) {
-                        showToast(data.message || 'Saved successfully!', 'success');
-                    } else {
-                        showToast(data.error || data.message || 'Failed to save', 'error');
-                    }
-                } else if (resp.status === 404) {
-                    showToast('This feature is not yet available', 'error');
-                } else if (resp.status >= 400) {
-                    showToast('Request failed (status ' + resp.status + ')', 'error');
-                } else {
-                    // Server returned HTML (redirect was followed) — check URL for success/error params
-                    var url = new URL(resp.url);
-                    if (url.searchParams.has('success')) {
-                        var successType = url.searchParams.get('success');
-                        var messages = {
-                            'created': 'Created successfully!',
-                            'updated': 'Updated successfully!',
-                            'deleted': 'Deleted successfully!',
-                            'saved': 'Settings saved!',
-                            'restored': 'Restore complete!',
-                            'restore_logged': 'Restore logged for review'
-                        };
-                        showToast(messages[successType] || 'Saved successfully!', 'success');
-                    } else if (url.searchParams.has('error')) {
-                        showToast('Error: ' + (url.searchParams.get('error') || 'Something went wrong').replace(/_/g, ' '), 'error');
-                    } else if (resp.ok) {
-                        showToast('Saved successfully!', 'success');
-                    } else {
-                        showToast('Request failed', 'error');
-                    }
-                }
-
-                // Reload the page content without full refresh for forms that change visible data
-                // Only reload if the form action suggests data was created/deleted (not just config updates)
-                var actionPath = action.startsWith('/') ? action : new URL(action).pathname;
-                if (actionPath.match(/\/(create|add|delete|remove|import|sync|edit|repost)/)) {
-                    setTimeout(function() { window.location.reload(); }, 800);
-                }
-            } catch (err) {
-                showToast('Network error: ' + err.message, 'error');
-            }
-
-            // Restore button
-            if (submitBtn) {
-                submitBtn.disabled = false;
-                submitBtn.style.opacity = '';
-                submitBtn.textContent = originalText;
-            }
-        }); // Bubble phase — runs AFTER partial-specific handlers, so e.defaultPrevented check works
-    })();
-    </script>
+    <!-- Saves the plain POST forms without leaving the page -->
+    <script src="/js/cf-forms.js"></script>
 
     <!-- Fuzzy Finder (Ctrl+K / Cmd+K); styles in cf-manage.css -->
 
@@ -1865,7 +1807,7 @@
         try { navData = JSON.parse((document.getElementById('cfNavData') || {}).textContent || '{}'); } catch (e) { navData = {}; }
         (navData.sections || []).forEach(function(sec) {
             sec.items.forEach(function(it) {
-                modules.push({ title: it.title, desc: it.desc, iconClass: it.icon, href: '/manage/' + navData.guildId + '?page=' + it.page, section: sec.label, color: '', searchText: (it.title + ' ' + it.desc + ' ' + sec.label + ' ' + it.tags).toLowerCase() });
+                modules.push({ title: it.title, desc: it.desc, iconClass: it.icon, href: '/manage/' + navData.guildId + '?page=' + it.page, section: it.area || sec.label, color: '', searchText: (it.title + ' ' + it.desc + ' ' + sec.label + ' ' + (it.area || '') + ' ' + it.tags).toLowerCase() });
             });
         });
 
@@ -1995,7 +1937,7 @@
         function navigateToActive() {
             var items = resultsContainer.querySelectorAll('.ff-item');
             if (items[activeIndex]) {
-                window.location.href = items[activeIndex].getAttribute('href');
+                items[activeIndex].click();   // as a link, so that unsaved changes are asked about
             }
         }
 
@@ -2034,8 +1976,10 @@
     </script>
     <script src="/js/cf-field-search.js" defer></script>
     <script src="/js/cf-manage.js" defer></script>
+    <script src="/js/cf-unsaved.js" defer></script>
     <script src="/js/cf-settings.js" defer></script>
     <script src="/js/cf-picker.js" defer></script>
+    <script src="/js/cf-given-roles.js" defer></script>
     <script src="/js/cf-fields.js" defer></script>
     <script src="/js/cf-pagehead.js" defer></script>
     <script src="/js/scope-banner.js" data-guild="<%= guild.id %>" defer></script>
@@ -2105,7 +2049,8 @@
     if (!main || !container) return;
 
     const CSRF = '<%= typeof csrfToken !== "undefined" ? csrfToken : "" %>';
-    const serverOrder = <%- (JSON.stringify(locals.uiSectionOrder || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    // By the areas only what the person arranged themselves is moved; the old layout always got the whole list.
+    const serverOrder = <%- (JSON.stringify((areas ? (locals.userPrefs && userPrefs.sectionOrder) : locals.uiSectionOrder) || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const hidden = new Set(<%- (JSON.stringify((locals.userPrefs && userPrefs.hiddenSections) || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>);
 
     const sections = () => [...container.querySelectorAll('.modules-section')];
@@ -2138,7 +2083,7 @@
             await save({ sectionOrder: snapshot, hiddenSections: [...hidden] });
         } catch (err) {
             console.warn('[arrange] save failed:', err.message);
-            alert('Could not save your layout: ' + err.message);
+            CFDialog.say('Could not save your layout: ' + err.message, 'error');
         }
     }
 
@@ -2217,7 +2162,7 @@
             await save({ sectionOrder: null, hiddenSections: [] });
             location.reload();
         } catch (err) {
-            alert('Could not reset: ' + err.message);
+            CFDialog.say('Could not reset: ' + err.message, 'error');
         }
     });
 })();

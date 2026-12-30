@@ -1,6 +1,6 @@
-import { ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { modalForm } from '../../core/modal-form.js';
 
 /**
  * Handle poll write-in button click
@@ -33,20 +33,9 @@ export async function handlePollWriteIn(interaction) {
         }
 
         // Create modal
-        const modal = new ModalBuilder()
-            .setCustomId(`poll_write_in_submit_${poll.id}`)
-            .setTitle('Submit Your Answer');
-
-        const answerInput = new TextInputBuilder()
-            .setCustomId('write_in_answer')
-            .setLabel('Your Custom Answer')
-            .setStyle(TextInputStyle.Short)
-            .setPlaceholder('Enter your answer here...')
-            .setRequired(true)
-            .setMaxLength(100);
-
-        const row = new ActionRowBuilder().addComponents(answerInput);
-        modal.addComponents(row);
+        const modal = modalForm(`poll_write_in_submit_${poll.id}`, 'Submit Your Answer', [
+            { id: 'write_in_answer', label: 'Your Custom Answer', placeholder: 'Enter your answer here...', max: 100 },
+        ]);
 
         await interaction.showModal(modal);
 

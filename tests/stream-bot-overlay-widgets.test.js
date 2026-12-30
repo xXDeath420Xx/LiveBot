@@ -102,7 +102,7 @@ test('alert box: watch streak, charity, Kicks, YouTube subscriber and Super Stic
     assert.equal(alertAmount('kicks', ev({ type: 'kicks.gifted', amount: 250 })), 250);
     for (const k of ALERT_KEYS) assert.equal(alertKeyFor(sampleFor(k)), k, `${k}: its Test sample shows that alert`);
     assert.equal(ALERT_KINDS.kicks.ttsCapable, true);
-    assert.equal(goalIncrement('followers', ev({ platform: 'youtube', type: 'follow' })), 1, 'YouTube subscribers count towards a follower goal');
+    assert.equal(goalIncrement('followers', ev({ platform: 'youtube', type: 'follow' })), 1, 'YouTube subscribers count for a follower goal, beside the others');
 });
 
 // ── widget settings and rules ──────────────────────────────────────────────────────────────
@@ -124,7 +124,7 @@ test('widget settings: defaults validate, bad values are clamped or named, and e
     assert.equal(validateConfig('credits', { sections: [] }).ok, false);
     assert.equal(validateConfig('train', { subTrainSec: 1 }).value.subTrainSec, 10);
     assert.equal(validateConfig('chat', {}).value.thirdParty, true, 'chat shows 7TV, BTTV and FFZ by default');
-    assert.equal(LIMITS.overlays, 30);
+    assert.ok(LIMITS.overlays >= 200, 'only against a script gone wrong');
     assert.deepEqual(TWITCH_NEEDS, { train: ['hype'], poll: ['poll', 'prediction'] });
 });
 
@@ -255,14 +255,14 @@ test('widgets in the live service: hello, live updates, Test frames, chat polls,
     const cp = createChatPolls({ raise: (p, e) => { svc.onEvent(p, e); }, say: async (p, platforms, text) => { said.push(text); }, now });
     svc = createOverlayService({
         store: { ...store, listChannels: async () => [{ platform: 'twitch', platform_user_id: '96189264' }], profilesForChannel: async () => [{ profileId: pid }] }, ostore, now, timers: false,
-        twitchFeatures: async () => new Set(['chat']), viewerCounts: async () => ({ live: true, total: 7, platforms: { twitch: { live: true, viewers: 7 } } }),
+        twitchFeatures: async () => new Set(['chat']), viewerCounts: async () => ({ live: true, platforms: { twitch: { live: true, viewers: 7 } } }),
         emotes: createThirdPartyEmotes({ fetchImpl: fakeEmoteApis(calls) }), chatPolls: () => cp,
     });
     const P = {};
     for (const o of [train, jar, poll, wall, viewers]) { P[o.type] = page(); await svc.attach(o, P[o.type]); }
     assert.equal(P.train.last('hello').state.blocked, 'Reconnect Twitch to enable', 'no hype train scope');
     assert.equal(P.poll.last('hello').state.blocked, 'Reconnect Twitch to enable');
-    assert.deepEqual(P.viewers.last('hello').state.counts.total, 7);
+    assert.equal(P.viewers.last('hello').state.counts.platforms.twitch.viewers, 7);
     assert.equal(P.tipjar.last('hello').state.total, 0);
 
     // Sub train: shows from the second sub; a gift of five counts five.
@@ -365,7 +365,7 @@ test('twitchFeatures and viewerCounts read the grants and stream info they are g
     assert.equal(f.has('prediction'), false);
     assert.equal(await twitchFeatures({ store: { listChannels: async () => [] }, pool: fakePool, profileId: 1 }), null);
     const v = await viewerCounts({ store: fakeStore, profileId: 1, streamInfo: { get: async ({ platform }) => (platform === 'twitch' ? { live: true, viewers: 12 } : { live: false, viewers: 99 }) } });
-    assert.deepEqual(v, { live: true, total: 12, platforms: { twitch: { live: true, viewers: 12 }, kick: { live: false, viewers: 0 } } });
+    assert.deepEqual(v, { live: true, platforms: { twitch: { live: true, viewers: 12 }, kick: { live: false, viewers: 0 } } });
 });
 
 // ── YouTube subscribers ────────────────────────────────────────────────────────────────────

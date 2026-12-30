@@ -1,25 +1,28 @@
 <%#
   GET /studio/web/ext-board (dashboard/routes/studio-web-ext-board.js), signed in. Wave H gap #60: the leaderboard and the viewer's
-  own card in the CertiFried Twitch extension panel. Loyalty points and watch time only; no Bits. Off until switched on.
+  own card in the CertiFried Twitch extension, Greenhouse Tycoon, from its version 1.1.0 on. Loyalty points and watch time only; no
+  Bits. Off until switched on, here or in the extension's settings on Twitch. Which version is out comes from Twitch (d.release).
   /js/studio-web/ext-board.js reads and saves through /stream/bot/api/ext-board.
 %>
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Extension leaderboard · Studio Web · CertiFried', description: 'A points and watch time leaderboard and each viewer\'s own card in the CertiFried Twitch panel.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Extension leaderboard · Studio Web', description: 'A points and watch time leaderboard and each viewer\'s own card in the Greenhouse Tycoon extension on Twitch.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
 </head>
 <%- include('partials/studio-web-page-open', { current: 'extboard', swTitle: 'Extension leaderboard',
-    swSub: 'A leaderboard and each viewer\'s own card in the CertiFried panel on your Twitch channel. It shows loyalty points and watch time only; nothing in it can be bought.' }) %>
+    swSub: 'A leaderboard and each viewer\'s own card next to the game in Greenhouse Tycoon, our panel for your Twitch channel. It shows loyalty points and watch time only; nothing in it can be bought.' }) %>
 
     <p class="cf-status-line is-warn" id="xb-twitch" role="status" hidden>Link your Twitch channel on the Connections page first: the panel lives on Twitch.</p>
 
     <form id="xb-form" novalidate>
     <section class="cf-section" aria-labelledby="xb-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="xb-title">In the panel</h2>
-            <p class="cf-section-desc">The panel shows this once the extension version with the leaderboard is approved by Twitch. Until then nothing changes on your channel.</p></div></header>
+            <p class="cf-section-desc" id="xb-when">What works now: the panel with the game. The leaderboard comes with version 1.1.0 of the extension, and Twitch checks every version before it comes out. You can choose everything here already; until then nothing changes on your channel.</p></div></header>
         <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">The extension</p><p class="cf-row-desc">Your channel needs it once: open Greenhouse Tycoon on Twitch, press Install, then activate it as a panel.</p></div>
+                <div class="cf-row-control"><a class="btn btn-ghost btn-sm" href="<%= extUrl %>" target="_blank" rel="noopener">Open it on Twitch</a></div></div>
             <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="xb-on">Show the leaderboard and viewer cards</label><p class="cf-row-desc">Off by default.</p></div>
                 <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="xb-on"></div></div>
             <div class="cf-row" role="group" aria-labelledby="xb-periods-l"><div class="cf-row-text"><p class="cf-row-label" id="xb-periods-l">Periods</p><p class="cf-row-desc">Each period lists the viewers seen in it, ranked by their totals on your channel.</p></div>

@@ -1,0 +1,166 @@
+<%#
+  The stored transcripts of captioned calls: open, download, post one the bot did not post, delete; with the summary
+  our own language model wrote, where the server has that switched on (core/voice-summary.js). Included by
+  feature-config.ejs on the voice-transcription page. API: dashboard/routes/api/features/voice-transcripts.js.
+  What people said is written with textContent only.
+%>
+<style>
+    #vt .vt-text { flex-basis: 100%; max-height: 24rem; overflow: auto; margin-top: var(--cf-2); padding: var(--cf-3); border: 1px solid var(--cf-border); border-radius: 8px; background: var(--cf-surface-2); font-size: var(--cf-text-sm); line-height: 1.5; color: var(--cf-text); }
+    #vt .vt-text p { margin: 0 0 4px; overflow-wrap: anywhere; }
+    #vt .vt-text time { margin-right: var(--cf-2); font-variant-numeric: tabular-nums; color: var(--cf-text-3); }
+    #vt .vt-item { flex-wrap: wrap; }
+    #vt #vt-hidden { margin: 0; padding: var(--cf-3) var(--cf-5); border-top: 1px solid var(--cf-border); }
+    @media (max-width: 640px) { #vt #vt-hidden { padding-left: var(--cf-4); padding-right: var(--cf-4); } }
+    #vt #vt-status { margin-right: auto; }
+</style>
+
+<section class="cf-section" id="vt" aria-labelledby="vt-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="vt-title">Transcripts</h2>
+            <p class="cf-section-desc">What was said while captions ran, newest first. Each is deleted when the time in "Keep transcripts for" is over. Whoever has opted out of transcription is left out.</p>
+            <p class="cf-section-desc">"Not posted" means the bot could not use the channel for it, or could not read these settings, when the captions ended. It does not post it later by itself, but you can.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <%- include('../kit/_state', { kind: 'loading', title: 'Loading transcripts', text: null, id: 'vt-loading', boxed: false, compact: true }) %>
+        <div class="cf-state cf-state--compact" id="vt-empty" hidden><p class="cf-state-text">None yet. Staff start captions with /voice transcribe start in a voice channel; the transcript is here once they have ended.</p></div>
+        <div class="cf-list" id="vt-list" tabindex="-1"></div>
+        <p class="cf-row-meta" id="vt-hidden" hidden></p>
+        <div class="cf-section-foot">
+            <span class="cf-foot-note cf-status-line" id="vt-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="vt-older" hidden>Show older</button>
+        </div>
+    </div>
+</section>
+
+<script>
+(function () {
+    const box = document.getElementById('vt');
+    if (!box || box.dataset.init) return;
+    box.dataset.init = '1';
+    const API = '/api/guilds/<%= guild.id %>/voice-transcripts';
+    const $ = (id) => document.getElementById(id);
+    const list = $('vt-list'), older = $('vt-older');
+    const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const REASON = { stopped: 'stopped', disconnected: 'the bot left', bot_moved: 'the bot was moved', channel_empty: 'the channel was empty', time_limit: 'time limit', restart: 'the bot restarted' };
+    let hidden = 0;
+
+    function status(text, kind) { const s = $('vt-status'); s.textContent = text || ''; s.className = 'cf-foot-note cf-status-line' + (kind ? ' is-' + kind : ''); }
+    async function ask(path, method) {
+        const r = await fetch(API + path, { method: method || 'GET', credentials: 'same-origin' }).catch(() => null);
+        const j = r ? await r.json().catch(() => ({})) : {};
+        return r && r.ok ? j : { error: j.error || 'Could not reach the server.' };
+    }
+    function button(text, label, cls, onClick) {
+        const b = el('button', 'btn btn-sm ' + cls, text);
+        b.type = 'button';
+        b.setAttribute('aria-label', label);
+        b.addEventListener('click', () => onClick(b));
+        return b;
+    }
+
+    /** Where the transcript is. */
+    function place(t) {
+        if (t.state === 'posted') return el('span', 'cf-pill is-ok', t.postedIn ? 'Posted in #' + t.postedIn : 'Posted');
+        if (t.state === 'kept') return el('span', 'cf-pill is-warn', 'Not posted');
+        if (t.state === 'off') return el('span', 'cf-pill', 'Not posted, switched off');
+        return null;
+    }
+
+    function row(t) {
+        const started = new Date(t.startedAt);
+        const name = (t.channel ? '#' + t.channel : 'A voice channel that is gone now') + ', ' + started.toLocaleString();
+        const item = el('div', 'cf-list-item cf-list-item--multi vt-item'), main = el('div', 'cf-list-main'), meta = el('div', 'cf-list-meta'), actions = el('div', 'cf-list-actions');
+        main.append(el('div', 'cf-list-title', name), meta);
+        const minutes = Math.max(1, Math.round((new Date(t.endedAt) - started) / 60000));
+        const starter = el('span', null, t.starter);
+        starter.setAttribute('data-user-id', t.starter);   // cf-user.js puts the name in
+        const by = el('span', null, 'Started by ');
+        by.appendChild(starter);
+        meta.append(el('span', null, 'Session #' + t.id), by, el('span', null, minutes + (minutes === 1 ? ' minute' : ' minutes') + (REASON[t.reason] ? ', ' + REASON[t.reason] : '')),
+            el('span', null, t.phrases ? t.phrases + (t.phrases === 1 ? ' phrase' : ' phrases') : 'Nothing to read'));
+        let where = place(t);
+        if (where) meta.appendChild(where);
+        if (t.summary) main.append(el('p', 'cf-list-body is-pre', t.summary), el('p', 'cf-row-meta', 'Summary written by a machine from the automatic transcript. It may be wrong.'));
+        else if (t.summaryComing) main.appendChild(el('p', 'cf-row-meta', 'The summary follows when our language model has time.'));
+
+        if (t.phrases) {
+            let text = null;
+            const open = button('Open', 'Open the transcript of ' + name, 'btn-secondary', async () => {
+                if (text) { text.hidden = !text.hidden; }
+                else {
+                    open.disabled = true;
+                    const j = await ask('/' + t.id + '/phrases');
+                    open.disabled = false;
+                    if (j.error) return status(j.error, 'bad');
+                    text = el('div', 'vt-text');
+                    text.tabIndex = 0;   // to scroll with the keyboard
+                    text.setAttribute('role', 'region');
+                    text.setAttribute('aria-label', 'Transcript of ' + name);
+                    for (const p of j.phrases) {
+                        const line = el('p');
+                        line.append(el('time', null, p.at), el('strong', null, p.name + ':'), ' ' + p.text);
+                        text.appendChild(line);
+                    }
+                    if (!j.phrases.length) text.appendChild(el('p', null, 'Nothing to read.'));
+                    item.appendChild(text);
+                }
+                open.textContent = text.hidden ? 'Open' : 'Close';
+                open.setAttribute('aria-expanded', String(!text.hidden));
+            });
+            open.setAttribute('aria-expanded', 'false');
+            const get = el('a', 'btn btn-sm btn-secondary', 'Download');
+            get.href = API + '/' + t.id;
+            get.setAttribute('download', '');
+            get.setAttribute('aria-label', 'Download the transcript of ' + name);
+            actions.append(open, get);
+        }
+        if (t.state === 'kept' && t.phrases) {
+            const post = button('Post', 'Post the transcript of ' + name + ' in the transcript channel', 'btn-secondary', async () => {
+                post.disabled = true;
+                status('Posting', 'busy');
+                const j = await ask('/' + t.id + '/post', 'POST');
+                if (j.error) { post.disabled = false; return status(j.error, 'bad'); }
+                t.state = 'posted'; t.postedIn = j.postedIn;
+                const now = place(t);
+                where.replaceWith(now);
+                where = now;
+                post.remove();
+                status(j.message, 'ok');
+            });
+            actions.appendChild(post);
+        }
+        const del = button('Delete', 'Delete the transcript of ' + name, 'btn-danger', async () => {
+            if (!await CFDialog.ask('Delete the transcript of ' + name + '?', 'Delete it', 'Its text is deleted' + (t.summary ? ' with the summary' : '') + (t.state === 'posted' ? ', and so is what the bot posted of it' : '') + '. Live captions in the chat stay. It cannot be brought back.')) return;
+            del.disabled = true;
+            status('Deleting', 'busy');
+            const j = await ask('/' + t.id, 'DELETE');
+            if (j.error) { del.disabled = false; return status(j.error, 'bad'); }
+            item.remove();
+            status(j.message, 'ok');
+            $('vt-empty').hidden = !!list.children.length;
+            list.focus();
+        });
+        actions.appendChild(del);
+        item.append(main, actions);
+        return item;
+    }
+
+    async function load(before) {
+        older.disabled = true;
+        const j = await ask(before ? '?before=' + before : '');
+        $('vt-loading').hidden = true;
+        older.disabled = false;
+        if (j.error) return status(j.error, 'bad');
+        list.append(...j.transcripts.map(row));
+        hidden += j.hidden;
+        $('vt-hidden').hidden = !hidden;
+        $('vt-hidden').textContent = hidden + (hidden === 1 ? ' transcript is' : ' transcripts are') + ' not listed, because you cannot see the voice channel in Discord.';
+        older.hidden = !j.older;
+        older.onclick = () => load(j.older);
+        $('vt-empty').hidden = !!(list.children.length || hidden || j.older);
+    }
+    load();
+})();
+</script>

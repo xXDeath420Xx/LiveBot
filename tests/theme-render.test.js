@@ -207,11 +207,11 @@ const SAMPLE = [
     'home', 'commands', 'status', 'privacy', 'docs', 'guides', 'guide-getting-started', 'guide-moderation',
     'manage-overview', 'manage-leveling', 'manage-welcome', 'manage-moderation', 'manage-automod', 'manage-streamers',
     'manage-reaction-roles', 'manage-tickets', 'manage-economy', 'manage-starboard', 'manage-announce', 'manage-logging',
-    'manage-security', 'manage-counting', 'manage-classic-overview',
+    'manage-security', 'manage-counting',
     'servers', 'settings', 'profile', 'vault', 'cards-create', 'cah-lobby', 'kick-panel', 'twitch-analytics', 'my-schedules',
     'error', 'greenhouse',
     // pages built as strings through the shared frame (views/site-frame.ejs)
-    'sprites-login', 'sprites-account', 'scams', 'countdown', 'transcript', 'fourtwenty-obs-builder',
+    'scams', 'countdown', 'transcript', 'fourtwenty-obs-builder',
 ].filter((id) => id !== 'greenhouse' || GREENHOUSE_BUILT);
 
 test('representative pages in Dark, Light and Sand: no contrast violation, no wrong-family box, no flash', { skip: process.env.THEME_RENDER_SKIP === '1', timeout: 900000 }, async () => {

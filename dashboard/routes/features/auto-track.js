@@ -2,8 +2,9 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
-import { invalidateAutoTrackConfig, scanGuildForActiveStreamers } from '../../../events/presenceUpdate.js';
-import { autoTrackOptionUpdates } from '../../../core/auto-track-rules.js';
+import { invalidateAutoTrackConfig, requestAutoTrackScan } from '../../../events/presenceUpdate.js';
+import { autoTrackOptionUpdates, optionRow } from '../../../core/auto-track-rules.js';
+import { refuseAutoTrack } from '../../services/given-roles.js';
 
 const router = express.Router();
 
@@ -40,6 +41,10 @@ router.post('/:guildId/auto-track/configs', ensureAuth, ensureGuildPerms, async 
         // a new row without them gets the column defaults (Streamer role on, Twitch only), today's behaviour.
         const opts = autoTrackOptionUpdates(req.body);
 
+        const [[was]] = await pool.execute('SELECT * FROM guild_streamer_auto_track WHERE guild_id = ? AND role_id <=> ?', [req.guildId, roleId]);
+        const no = await refuseAutoTrack(req, was || null, { ...optionRow(opts), role_id: roleId, live_role_id: liveRoleId, min_level: minLevel, enabled: 1 });
+        if (no) return res.status(400).json({ error: no });
+
         // Application-layer enforcement: only one NULL-role row per guild
         if (!roleId) {
             const [existing] = await pool.execute(
@@ -52,8 +57,7 @@ router.post('/:guildId/auto-track/configs', ensureAuth, ensureGuildPerms, async 
                     [announcement_channel_id, liveRoleId, deleteOnEnd, editOnEnd, minLevel, ...opts.values, req.guildId]
                 );
                 invalidateAutoTrackConfig(req.guildId);
-                const client = global.botManager?.getClientForGuild(req.guildId);
-                if (client) scanGuildForActiveStreamers(client, req.guildId).catch(() => {});
+                requestAutoTrackScan(req.guildId);
                 return res.json({ success: true, message: 'Updated existing "any member" mapping' });
             }
         }
@@ -70,11 +74,8 @@ router.post('/:guildId/auto-track/configs', ensureAuth, ensureGuildPerms, async 
 
         invalidateAutoTrackConfig(req.guildId);
 
-        // Scan for members already streaming right now
-        const botClient = global.botManager?.getClientForGuild(req.guildId);
-        if (botClient) {
-            scanGuildForActiveStreamers(botClient, req.guildId).catch(() => {});
-        }
+        // Members already streaming right now are picked up too (by the bot: this process does not see their status)
+        requestAutoTrackScan(req.guildId);
 
         res.json({ success: true, message: 'Auto-track mapping added' });
     } catch (error) {
@@ -124,6 +125,15 @@ router.patch('/:guildId/auto-track/configs/:autoId', ensureAuth, ensureGuildPerm
             return res.status(400).json({ error: 'No fields to update' });
         }
 
+        const [[was]] = await pool.execute('SELECT * FROM guild_streamer_auto_track WHERE auto_id = ? AND guild_id = ?', [req.params.autoId, req.guildId]);
+        if (!was) return res.status(404).json({ error: 'Mapping not found' });
+        const no = await refuseAutoTrack(req, was, {
+            ...optionRow(opts),
+            role_id: role_id === undefined ? undefined : role_id || null, live_role_id: live_role_id === undefined ? undefined : live_role_id || null,
+            min_level: req.body.min_level === undefined ? undefined : Number.parseInt(req.body.min_level, 10) || 0,
+        });
+        if (no) return res.status(400).json({ error: no });
+
         params.push(req.params.autoId, req.guildId);
         const [result] = await pool.execute(
             `UPDATE guild_streamer_auto_track SET ${updates.join(', ')} WHERE auto_id = ? AND guild_id = ?`,
@@ -136,10 +146,7 @@ router.patch('/:guildId/auto-track/configs/:autoId', ensureAuth, ensureGuildPerm
 
         invalidateAutoTrackConfig(req.guildId);
         // Turning YouTube or Kick on picks up members who are streaming / have linked Kick right now.
-        if (opts.columns.length) {
-            const client = global.botManager?.getClientForGuild(req.guildId);
-            if (client) scanGuildForActiveStreamers(client, req.guildId).catch(() => {});
-        }
+        if (opts.columns.length) requestAutoTrackScan(req.guildId);
         res.json({ success: true, message: 'Auto-track mapping updated' });
     } catch (error) {
         logger.error('[API AutoTrack PATCH Edit] Error:', { error: error.message });
@@ -170,9 +177,15 @@ router.delete('/:guildId/auto-track/configs/:autoId', ensureAuth, ensureGuildPer
 // PATCH /api/guilds/:guildId/auto-track/configs/:autoId/toggle
 router.patch('/:guildId/auto-track/configs/:autoId/toggle', ensureAuth, ensureGuildPerms, async (req, res) => {
     try {
+        const [[was]] = await pool.execute('SELECT * FROM guild_streamer_auto_track WHERE auto_id = ? AND guild_id = ?', [req.params.autoId, req.guildId]);
+        if (!was) return res.status(404).json({ error: 'Mapping not found' });
+        const on = Number(was.enabled) !== 1;
+        const no = await refuseAutoTrack(req, was, { enabled: on ? 1 : 0 });
+        if (no) return res.status(400).json({ error: no });
+
         const [result] = await pool.execute(
-            'UPDATE guild_streamer_auto_track SET enabled = NOT enabled WHERE auto_id = ? AND guild_id = ?',
-            [req.params.autoId, req.guildId]
+            'UPDATE guild_streamer_auto_track SET enabled = ? WHERE auto_id = ? AND guild_id = ?',
+            [on ? 1 : 0, req.params.autoId, req.guildId]
         );
 
         if (result.affectedRows === 0) {
@@ -186,12 +199,7 @@ router.patch('/:guildId/auto-track/configs/:autoId/toggle', ensureAuth, ensureGu
             'SELECT enabled FROM guild_streamer_auto_track WHERE auto_id = ? AND guild_id = ?',
             [req.params.autoId, req.guildId]
         );
-        if (check.length > 0 && check[0].enabled) {
-            const botClient = global.botManager?.getClientForGuild(req.guildId);
-            if (botClient) {
-                scanGuildForActiveStreamers(botClient, req.guildId).catch(() => {});
-            }
-        }
+        if (check.length > 0 && check[0].enabled) requestAutoTrackScan(req.guildId);
 
         res.json({ success: true, message: 'Auto-track mapping toggled' });
     } catch (error) {

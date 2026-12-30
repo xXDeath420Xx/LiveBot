@@ -1,4 +1,5 @@
 import { registerInvalidator, publishInvalidate } from '../core/cache-bus.js';
+import { isDashboardProcess } from '../utils/process-role.js';
 import { Events, ActivityType } from 'discord.js';
 import logger from '../utils/logger.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
@@ -11,6 +12,7 @@ import { normalizeAutoTrackConfig, streamingActivity, parseYouTubeStreamUrl, twi
 import { autoTrackYouTube, sweepLinkedKick, grantStreamerRoleIfEnabled } from '../core/auto-track-platforms.js';
 import { requestAnnounceNow } from '../core/feeds/announce-now.js';
 import { syncPresenceLiveRole } from '../core/presence-live-role.js';
+import { linkedUserSql, linkInServer } from '../core/streamer-links.js';
 
 // Track recently auto-registered streamers to avoid spamming DB lookups
 const recentlyChecked = new Map(); // `${guildId}:${userId}` -> timestamp
@@ -372,7 +374,7 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
         const [subsByUser] = await pool.execute(
             `SELECT sub.subscription_id FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
-             WHERE sub.guild_id = ? AND s.discord_user_id = ?${onlyTwitch ? " AND (s.platform = 'twitch' OR sub.team_subscription_id IS NOT NULL)" : ''}`,
+             WHERE sub.guild_id = ? AND ${await linkedUserSql()} = ?${onlyTwitch ? " AND (s.platform = 'twitch' OR sub.team_subscription_id IS NOT NULL)" : ''}`,
             [guildId, userId]
         );
         if (subsByUser.length > 0) {
@@ -408,12 +410,6 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
 
         if (existingStreamer.length > 0) {
             streamerId = existingStreamer[0].streamer_id;
-
-            // Update discord_user_id if not set
-            await pool.execute(
-                'UPDATE streamers SET discord_user_id = ? WHERE streamer_id = ? AND (discord_user_id IS NULL OR discord_user_id = ?)',
-                [userId, streamerId, userId]
-            );
         } else {
             // Validate with Twitch API before inserting
             let twitchApi;
@@ -425,8 +421,8 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
             if (!twitchUser) return;
 
             const [result] = await pool.execute(
-                'INSERT INTO streamers (platform, platform_user_id, username, discord_user_id, guild_id) VALUES (?, ?, ?, ?, ?)',
-                ['twitch', twitchUser.id, twitchUser.login || twitchUsername, userId, guildId]
+                'INSERT INTO streamers (platform, platform_user_id, username, guild_id) VALUES (?, ?, ?, ?)',
+                ['twitch', twitchUser.id, twitchUser.login || twitchUsername, guildId]
             );
             streamerId = result.insertId;
 
@@ -443,6 +439,8 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
             [guildId, streamerId, matchingConfig.announcement_channel_id, matchingConfig.live_role_id || null,
              matchingConfig.delete_on_end ?? 1, matchingConfig.edit_on_end ?? 0]
         );
+        // Whose stream it is, for this server only (core/streamer-links.js).
+        await linkInServer({ guildId, streamerId, userId, source: 'seen' });
 
         logger.info(`[AutoTrack] Auto-subscribed guild ${guildId} to streamer ${twitchUsername} -> #${matchingConfig.announcement_channel_id}`, {
             guildId, streamerId, twitchUsername, category: 'streams'
@@ -450,7 +448,7 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
 
         // The member is streaming right now, and a go-live push that arrived before this subscription existed has
         // already posted everywhere else without this server: have it checked now, not on the scheduler's next pass of
-        // this server's bot, up to 3 min later (core/feeds/announce-now.js; incident 2026-11-29, member65 in TMC).
+        // this server's bot, up to 3 min later (core/feeds/announce-now.js; incident 2026-11-29, moonfern369 in one server).
         requestAnnounceNow(streamerId, [guildId]);
 
         // Give the server's "Streamer" role (findStreamerRole: a role named "Streamer", never a divider), unless the
@@ -490,3 +488,24 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
 // Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
 export function invalidateAutoTrackConfig(...args) { const r = invalidateAutoTrackConfigInProcess(...args); publishInvalidate('events/presenceUpdate.js#invalidateAutoTrackConfig', args); return r; }
 registerInvalidator('events/presenceUpdate.js#invalidateAutoTrackConfig', invalidateAutoTrackConfigInProcess);
+
+/*
+ * "Who of this server is streaming right now?", asked after an auto-track rule was saved. Only the process that holds the
+ * server's bot session sees what members are doing; the dashboard's copy of a server has no activities. So the request
+ * runs here when this process owns the server, and goes over the cache bus to the one that does otherwise.
+ */
+const SCAN = 'events/presenceUpdate.js#scanGuildForActiveStreamers';
+export function createScanRequests({
+    localClient = (guildId) => (isDashboardProcess() ? null : global.botManager?.getLocalClientForGuild?.(guildId) || null),
+    scan = scanGuildForActiveStreamers, publish = publishInvalidate,
+} = {}) {
+    const here = (guildId) => {
+        const client = localClient(String(guildId));
+        if (client) Promise.resolve(scan(client, String(guildId))).catch(() => {});
+        return !!client;
+    };
+    return { here, request: (guildId) => { if (!here(guildId)) publish(SCAN, [String(guildId)]); } };
+}
+const scans = createScanRequests();
+export const requestAutoTrackScan = scans.request;
+registerInvalidator(SCAN, scans.here);

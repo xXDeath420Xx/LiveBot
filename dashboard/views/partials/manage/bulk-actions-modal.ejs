@@ -18,7 +18,7 @@
                             Announcement channel
                         </label>
                     </div>
-                    <select id="bulk-channel-select" class="form-select" disabled>
+                    <select id="bulk-channel-select" aria-label="New announcement channel" class="form-select" disabled>
                         <option value="">Server default</option>
                         <% channels.forEach(c => { %>
                             <option value="<%= c.id %>">#<%= c.name %></option>
@@ -26,20 +26,33 @@
                     </select>
                 </div>
 
-                <!-- Live Role -->
+                <!-- Ping role: mentioned in the post -->
                 <div class="mb-3">
                     <div class="form-check mb-2">
                         <input class="form-check-input" type="checkbox" id="bulk-apply-role">
                         <label class="form-check-label" for="bulk-apply-role">
-                            Role to mention
+                            Ping role
                         </label>
                     </div>
-                    <select id="bulk-role-select" class="form-select" disabled>
-                        <option value="">No role</option>
-                        <% roles.forEach(r => { %>
-                            <option value="<%= r.id %>"><%= r.name %></option>
-                        <% }); %>
+                    <select id="bulk-role-select" aria-label="New role to mention" class="form-select" disabled>
+                        <option value="">No ping</option>
+                        <option value="everyone">@everyone</option>
+                        <%- roleOptions(null) %>
                     </select>
+                </div>
+
+                <!-- Live role: worn by the streamer while live -->
+                <div class="mb-3">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" id="bulk-apply-live-role">
+                        <label class="form-check-label" for="bulk-apply-live-role">
+                            Live role
+                        </label>
+                    </div>
+                    <select data-gives="some" id="bulk-live-role-select" class="form-select" disabled aria-label="Live role" aria-describedby="bulk-live-role-help">
+                        <%- roleOptions(null, { empty: 'Server default', gate: true }) %>
+                    </select>
+                    <div class="form-help" id="bulk-live-role-help">Given to the linked Discord member while live and taken back when they stop.</div>
                 </div>
 
                 <!-- Custom Message -->
@@ -50,7 +63,7 @@
                             Message
                         </label>
                     </div>
-                    <textarea id="bulk-message-input" class="form-control" rows="3" disabled
+                    <textarea id="bulk-message-input" aria-label="New message" class="form-control" rows="3" disabled
                         placeholder="{streamer} is now live on {platform}: {url}"></textarea>
                     <div class="form-help">Tick a setting to change it for every selected streamer. You can use {streamer}, {platform}, {game}, {url}, {title} and {everyone}.</div>
                 </div>
@@ -84,6 +97,9 @@
     document.getElementById('bulk-apply-role')?.addEventListener('change', function() {
         document.getElementById('bulk-role-select').disabled = !this.checked;
     });
+    document.getElementById('bulk-apply-live-role')?.addEventListener('change', function() {
+        document.getElementById('bulk-live-role-select').disabled = !this.checked;
+    });
     document.getElementById('bulk-apply-message')?.addEventListener('change', function() {
         document.getElementById('bulk-message-input').disabled = !this.checked;
     });
@@ -108,7 +124,11 @@
             fieldCount++;
         }
         if (document.getElementById('bulk-apply-role').checked) {
-            payload.role_to_mention = document.getElementById('bulk-role-select').value || null;
+            payload.ping_role_id = document.getElementById('bulk-role-select').value || null;
+            fieldCount++;
+        }
+        if (document.getElementById('bulk-apply-live-role').checked) {
+            payload.live_role_id = document.getElementById('bulk-live-role-select').value || null;
             fieldCount++;
         }
         if (document.getElementById('bulk-apply-message').checked) {

@@ -68,10 +68,11 @@ export function createEngine({
         if (!def) return { status: 'failed', detail: `unknown action ${step.type}` };
         const rctx = { ev: ctx.ev, profileId: ctx.profile.id, automationId: ctx.automation.id, channelName: ctx.channelName, vars: ctx.vars,
             stream: io.streamInfo ? () => io.streamInfo(ctx.profile.id, ctx.ev) : null };
-        const render1 = (t) => render(t, rctx);
+        const render1 = (t, { encodeUrl = false, clean = null } = {}) => render(t, encodeUrl || clean ? { ...rctx, encodeUrl, clean } : rctx);
 
         if (isClientAction(step.type)) {
             const params = await clientParams(step, render1);
+            if (ctx.dryRun && step.type === 'obs.browser_url') params.url = URL.canParse(params.url) ? new URL(params.url).host : 'nowhere';   // the rest of the address can be a key
             if (ctx.dryRun) return { status: 'dry', detail: `would send to ${def.target === 'studio' ? 'CertiFried Studio' : 'an overlay'}: ${JSON.stringify(params).slice(0, 200)}` };
             const r = await io.dispatch({ profileId: ctx.profile.id, runId: ctx.runId, target: def.target, capability: def.capability || null,
                 actionType: step.type, params, queueSeconds: step.queueSeconds ?? ACTION_LIMITS.queueDefault });
@@ -167,7 +168,7 @@ export function createEngine({
             }
             case 'webhook.post': {
                 const body = step.body ? await render1(step.body) : JSON.stringify({ event: publicEvent(ctx.ev, ctx.eventId), automation: { id: ctx.automation.id, name: ctx.automation.name } });
-                if (ctx.dryRun) return { status: 'dry', detail: `would POST ${Buffer.byteLength(body)} bytes to ${step.url}` };
+                if (ctx.dryRun) return { status: 'dry', detail: `would POST ${Buffer.byteLength(body)} bytes to ${URL.canParse(step.url) ? new URL(step.url).host : 'nowhere'}` };   // the rest of the address can be a key
                 try {
                     const r = await io.postWebhook(step.url, body, { allowHosts: ctx.profile.webhookAllowHosts || [] });
                     return { status: 'ok', detail: `HTTP ${r.status}` };
@@ -194,12 +195,13 @@ export function createEngine({
         }
     }
 
-    /** An If / Repeat-while check on the event's details plus this run's arguments (metadata path args.<name>). */
-    function runCheck(check, ctx) {
+    /** An If / Repeat-while check on the event's details plus this run's arguments (metadata path args.<name>), as things are at this step. */
+    async function runCheck(check, ctx) {
         const args = {};
         for (const [k, v] of Object.entries(ctx.vars || {})) if (k.startsWith('args.')) args[k.slice(5)] = v;
         const evc = { ...ctx.ev, metadata: { ...(ctx.ev?.metadata || {}), args } };
-        return checkConditions(check ? [check] : [], evc, {});
+        const list = check ? [check] : [];
+        return checkConditions(list, evc, { loaded: await loadConditionData(list, evc, { profileId: ctx.profile.id }) });
     }
     const renderIn = (ctx, t) => render(t, { ev: ctx.ev, profileId: ctx.profile.id, automationId: ctx.automation.id, channelName: ctx.channelName, vars: ctx.vars,
         stream: io.streamInfo ? () => io.streamInfo(ctx.profile.id, ctx.ev) : null });
@@ -235,7 +237,7 @@ export function createEngine({
                 continue;
             }
             if (step.type === 'if') {
-                const r = runCheck(step.check, ctx);
+                const r = await runCheck(step.check, ctx);
                 record(ctx, out, { at, type: 'if', status: 'ok', detail: `${r.results[0]?.detail || 'no check'}: ${r.ok ? 'then' : 'otherwise'}`, ms: 0 });
                 const sig = await runSteps((r.ok ? step.then : step.else) || [], ctx, out, `${at}.${r.ok ? 1 : 2}`);
                 if (sig) return sig;
@@ -251,7 +253,7 @@ export function createEngine({
                 let why = '';
                 while (rounds < max) {
                     if (step.mode === 'while') {
-                        const r = runCheck(step.check, ctx);
+                        const r = await runCheck(step.check, ctx);
                         if (!r.ok) { why = `; the check no longer passed (${r.results[0]?.detail || 'no check'})`; break; }
                     }
                     rounds++;

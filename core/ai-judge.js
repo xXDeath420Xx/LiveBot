@@ -30,11 +30,13 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
+import { PHISHING_SETTINGS, changeText } from './setting-changes.js';
 import {
     aiSettingsFrom, cleanAiPatch, AVATAR_PROMPT, TEXT_PROMPT, NSFW_PROMPT, buildTextPayload, parseVerdict, replyText,
     verdictWord, verdictLine, decide, textKey, bytesKey, takeSlot, capAllows, dataUriPart, sniffImage, scrubText,
     STATS_COLUMNS, TIMEOUT_MS, DEFAULT_PER_MINUTE, MAX_CONTEXT_MESSAGES,
 } from './ai-judge-logic.js';
+import { saveOnStop } from './shutdown.js';
 
 // message-threats imports this module; importing it back lazily keeps the cycle out of module load.
 const messageThreats = () => import('./message-threats.js');
@@ -79,15 +81,16 @@ export async function saveSettings(guild, patch, by = null) {
     if (!check.ok) return check;
     const cols = Object.keys(check.values);
     if (!cols.length) return { ok: true, changed: [] };
+    const { row: before } = await (await messageThreats()).getSettings(guild.id);
     await pool.execute(
         `INSERT INTO phishing_config (guild_id, enabled, ${cols.join(', ')}) VALUES (?, 0, ${cols.map(() => '?').join(', ')})
          ON DUPLICATE KEY UPDATE ${cols.map(c => `${c} = VALUES(${c})`).join(', ')}`,
         [guild.id, ...cols.map(c => check.values[c])]);
     (await messageThreats()).invalidate(guild.id);
     logger.info(`[AIJudge] settings changed in ${guild.id} by ${by}: ${cols.join(', ')}`);
-    void logFeatureEvent(() => (guild), 'automod.aiSettings', () => ({
-        title: '⚙️ AI Second Opinion Settings Changed',
-        fields: [['Changed', cols.map(c => `${c.replace(/^ai_/, '').replace(/_/g, ' ')}: ${check.values[c]}`).join('\n'), false], ['By', userLabel(by)]],
+    const text = changeText(PHISHING_SETTINGS, before, check.values);
+    if (text) void logFeatureEvent(() => (guild), 'automod.aiSettings', () => ({
+        title: '⚙️ AI Second Opinion Settings Changed', description: text, fields: [['By', userLabel(by)]],
     }));
     return { ok: true, changed: cols };
 }
@@ -120,6 +123,7 @@ async function meterFor(guildId) {
     }
     if (!flushTimer) {
         flushTimer = setInterval(() => { flushAll().catch(() => {}); }, FLUSH_MS);
+        saveOnStop('AI judge counts', flushAll);
         flushTimer.unref?.();
     }
     return m;

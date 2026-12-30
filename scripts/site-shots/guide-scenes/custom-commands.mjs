@@ -31,7 +31,7 @@ export default async function ({ manage, discord, ctx, demo }) {
     const ids = (list) => JSON.stringify(list);
     manage('custom-commands-page', 'custom-commands', {
         customCommands: [
-            { id: 1, command_name: 'cookie', response: '{sender} has {db:incr:cookies} cookies', action_type: 'reply', action_content: null, required_roles: null, allowed_channels: ids([channel['bot-commands'].id]), use_count: 412 },
+            { id: 1, command_name: 'cookie', response: '{sender} has {db:incr:cookies} {plural:{db:get:cookies}|cookie|cookies}', action_type: 'reply', action_content: null, required_roles: null, allowed_channels: ids([channel['bot-commands'].id]), use_count: 412 },
             { id: 2, command_name: 'artist', response: '', action_type: 'add_role', action_content: role.artists.id, required_roles: ids([role.verified.id]), allowed_channels: null, use_count: 57 },
             { id: 3, command_name: 'dadjoke-for', response: '{touser}, here is one for you: {api:https://icanhazdadjoke.com/}', action_type: 'reply', action_content: null, required_roles: null, allowed_channels: null, use_count: 138 },
             { id: 4, command_name: 'nodmads', response: '{user.mention}, please do not send members advertising in DMs. Report it to the moderators instead.', action_type: 'reply', action_content: null, required_roles: ids([role.moderators.id]), allowed_channels: null, use_count: 9 },

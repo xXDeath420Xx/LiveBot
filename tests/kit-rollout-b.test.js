@@ -134,7 +134,7 @@ function stubs() {
         minigames: { guild, channels },
         // The critters game page (page key owo) loads everything from its API; the server renders only the pickers.
         critters: { guild },
-        rpg: { guild, rpgStats: { totalCharacters: 2, activeQuests: 1, topPlayers: [{ character_name: 'Aria', class: 'Mage', level: 12, experience: 3400 }] }, characters: [{ character_name: 'Aria', class: 'Mage', level: 12 }], quests: [] },
+        rpg: { guild, rpgStats: { totalCharacters: 2, activeQuests: 1, topPlayers: [{ character_name: 'Aria', class: 'Mage', level: 12, experience: 3400 }] }, characters: [{ character_name: 'Aria', class: 'Mage', level: 12 }], quests: [], rpgCampaigns: [{ campaign_id: 3, campaign_name: 'The Mill', session_count: 2, players: 3, last_session_at: '2026-12-01T10:00:00Z', module_name: 'Lost Mine of Phandelver' }] },
         economy: {
             guild, roles,
             economyConfig: { currency_name: 'coins', currency_symbol: 'C', daily_amount: 100, work_min: 10, work_max: 50, starting_balance: 0, enabled: 1 },
@@ -188,7 +188,7 @@ function stubs() {
         kofi: { guild, channels, roles },
         music: {
             guild, roles, channels, voiceChannels,
-            musicConfig: { dj_role_id: roles[1].id, vote_skip_percentage: 50, max_songs_per_playlist: 100, max_playlists_per_user: 10, default_volume: 50, ai_dj_voice: 'nova', announce_channel_id: channels[0].id },
+            musicConfig: { dj_role_id: roles[1].id, vote_skip_percentage: 50, max_songs_per_playlist: 100, max_playlists_per_user: 10, ai_dj_voice: 'nova', announce_channel_id: channels[0].id },
             availableDJVoices: [{ value: 'nova', label: 'Nova', category: 'Female' }, { value: 'onyx', label: 'Onyx', category: 'Male' }],
         },
         soundboard: { guild },
@@ -209,15 +209,15 @@ function emptied(locals) {
 
 /**
  * The partial rendered through the dashboard's view engine from a wrapper page, the way the manage
- * templates include it (so Classic's CSS restore applies); `empty` drops the lists.
+ * template includes it; `empty` drops the lists.
  */
-function renderPartial(partial, { empty = false, classic = false } = {}) {
+function renderPartial(partial, { empty = false } = {}) {
     const engine = createViewEngine({ viewsDir: views, cache: false });
     const all = stubs();
     const base = all[partial];
     // The manage template's own locals (guild, channels, roles, settings) reach every include.
     const shell = { guild: all.streaming.guild, channels: all.streaming.channels, roles: all.streaming.roles, voiceChannels: all.music.voiceChannels, settings: {} };
-    const locals = { ...shell, ...(empty ? emptied(base) : base), classicCss: classic };
+    const locals = { ...shell, ...(empty ? emptied(base) : base) };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-rollout-b-'));
     try {
         const file = path.join(dir, 'p.ejs');
@@ -238,6 +238,7 @@ function scriptsOf(html) {
     for (const m of html.matchAll(SCRIPT)) {
         if (/type="application\/json"/.test(m[1])) continue;
         const src = (m[1].match(/\ssrc="([^"?]+)/) || [])[1];
+        if (src === '/js/post-preview.js') continue;   // comes with the row kit/_post-preview, on any page (tests/post-preview-page.test.js)
         if (src && src.startsWith('/')) {
             const file = path.join(root, 'dashboard/public', src);
             if (fs.existsSync(file)) out.push(fs.readFileSync(file, 'utf8'));
@@ -346,15 +347,16 @@ test('rebuilt pages keep every id, field name, data attribute, route, handler an
         assert.deepEqual(now.names, before.names, `${partial}: form field names unchanged`);
         assert.deepEqual(lost('data'), [], `${partial}: data-* attributes missing`);
         assert.deepEqual(now.forms, before.forms, `${partial}: form routes unchanged`);
-        assert.deepEqual(now.handlers, before.handlers, `${partial}: inline handlers unchanged`);
+        assert.deepEqual(now.handlers, before.handlers.filter((h) => !/return confirm\(/.test(h)), `${partial}: inline handlers unchanged (the questions are data-ask now)`);
         assert.deepEqual(lost('hookIds'), [], `${partial}: ids its scripts look up are gone`);
         assert.deepEqual(lost('hookClasses'), [], `${partial}: classes its scripts look up are gone`);
         assert.deepEqual(now.urls, before.urls, `${partial}: script API paths unchanged`);
         // Fields the overview search opens by id (headings it lists as text:<heading> are reworded).
         assert.deepEqual(lost('search').filter((x) => !x.startsWith('text:')), [], `${partial}: settings the overview search finds`);
-        // New ids are only the kit's own (descriptions, section titles, empty states), or a feature's ping-role selector (-ping).
+        // New ids are only the kit's own (descriptions, section titles, empty states), a feature's ping-role selector (-ping), or
+        // the live role in "Change selected" on the Streamers page, which used to be saved from the ping role's field (LIVE-4).
         for (const x of now.ids.filter((i) => !before.ids.includes(i))) {
-            assert.match(x, /(-desc|-title|-head|-error|-empty|-rows|-ping)$|^cfk-/, `${partial}: unexpected new id #${x}`);
+            assert.match(x, /(-desc|-title|-head|-error|-empty|-rows|-ping)$|^cfk-|^bulk-(apply-)?live-role/, `${partial}: unexpected new id #${x}`);
         }
     }
 });
@@ -408,7 +410,7 @@ test('rebuilt pages: built on the kit, sentence-case headings, no emoji, no card
             .filter((c) => /^(card|.+-card)$/.test(c) && !fixture[partial].hookClasses.includes(c));
         assert.deepEqual(cardClasses, [], `${partial}: no card containers`);
         const headings = [...markup.matchAll(/<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((m) => m[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-        headings.push(...[...markup.matchAll(/class="page-section-title">[\s\S]*?<span>([^<]+)<\/span>/g)].map((m) => m[1].trim()));
+        headings.push(...[...markup.matchAll(/class="page-section-title">[\s\S]*?<h1>([^<]+)<\/h1>/g)].map((m) => m[1].trim()));
         headings.push(...[...markup.matchAll(/class="cf-row-label"[^>]*>([^<]+)</g)].map((m) => m[1].trim()));
         assert.ok(headings.length >= 3, `${partial}: headings found`);
         for (const h of headings) {
@@ -427,9 +429,8 @@ test('rebuilt pages: built on the kit, sentence-case headings, no emoji, no card
     }
 });
 
-test('rebuilt pages render under Classic and with empty lists', () => {
+test('rebuilt pages render with empty lists', () => {
     for (const partial of checked(REBUILT)) {
-        assert.match(renderPartial(partial, { classic: true }), /class="cf-rows[ "]/, `${partial} renders under Classic`);
         assert.match(renderPartial(partial, { empty: true }), /class="cf-rows[ "]/, `${partial} renders with empty lists`);
     }
     assert.equal(REBUILT.length, 29, `${REBUILT.length} partials rebuilt`);

@@ -76,6 +76,19 @@ function setup() {
     return { store, hub, calls };
 }
 
+test('sockets that never say who they are cannot take the places of overlays and Studio', async () => {
+    const { hub } = setup();
+    const studio = await connect(hub, TOKENS.desk, 'certifried-studio', '0.2.36');
+    const silent = Array.from({ length: 2100 }, () => { const ws = new FakeWs(); hub.handleConnection(ws); return ws; });
+    await tick();
+    assert.deepEqual([studio.readyState, hub.connected(5).length], [1, 1], 'who said hello stays');
+    assert.equal(silent.filter((ws) => ws.readyState === 1).length, 1999, 'never more than 2,000');
+    assert.deepEqual([silent[0].readyState, silent.at(-1).readyState], [3, 1], 'who has waited longest makes room');
+    const other = await connect(hub, TOKENS.other, 'certifried-studio', '0.2.36');
+    assert.ok(other.last('welcome'), 'there is always a place for the next one');
+    hub.close();
+});
+
 test('isWebClient: only the certifried-studio-web client name', () => {
     assert.equal(isWebClient({ client: 'certifried-studio-web 1.0.0' }), true);
     assert.equal(isWebClient({ client: 'certifried-studio 0.2.20' }), false);

@@ -3,20 +3,23 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { xpForLevel as getXPForLevel, totalXp as getTotalXP } from '../../core/xp-curve.js';
 import { guildCurve } from '../../core/leveling-settings.js';
+import { loadPeriodBoard, boardNote, PERIODS } from '../../core/level-periods.js';
+import { mayBeNamedClause } from '../../core/privacy-settings.js';
+import { levelBoardCard } from '../services/discord-card.js';
+import { leaderboardPage } from '../services/leaderboard-page.js';
 
 const router = express.Router();
+const DASHBOARD_URL = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '');
 
 
 /**
- * GET /lb/:guildId
+ * GET /lb/:guildId            everybody by level, all time
+ * GET /lb/:guildId?period=    week | month: by the XP earned in it (core/level-periods.js)
  * Public leaderboard page — no auth required
  */
 router.get('/lb/:guildId', async (req, res) => {
     try {
         const { guildId } = req.params;
-        const page = Math.max(1, parseInt(req.query.page) || 1);
-        const limit = 25;
-        const offset = (page - 1) * limit;
 
         // Resolve guild from bot manager
         let guild = null;
@@ -60,54 +63,22 @@ router.get('/lb/:guildId', async (req, res) => {
             });
         }
 
-        // Fetch leaderboard data — sorted by level DESC, then XP progress DESC
-        const [rows] = await pool.execute(`
+        // Everyone with XP, best first; leaderboardPage() leaves out the people who left and picks this page.
+        const period = Object.hasOwn(PERIODS, req.query.period) ? req.query.period : null;
+        const ofPeriod = period ? await loadPeriodBoard(guildId, period) : null;
+        const ranked = ofPeriod ? ofPeriod.rows : (await pool.execute(`
             SELECT user_id, xp, level
             FROM user_levels
             WHERE guild_id = ? AND (level > 0 OR xp > 0)
-              AND user_id NOT IN (SELECT user_id FROM user_privacy_settings WHERE opt_out_leaderboards = 1)
+              AND ${mayBeNamedClause()}
             ORDER BY level DESC, xp DESC
-            LIMIT ? OFFSET ?
-        `, [guildId, limit, offset]);
+        `, [guildId]))[0];
+        const board = await leaderboardPage(guild, ranked, { page: parseInt(req.query.page, 10) || 1 });
 
-        // Count total users for pagination
-        const [countResult] = await pool.execute(
-            'SELECT COUNT(*) as total FROM user_levels WHERE guild_id = ? AND (level > 0 OR xp > 0) AND user_id NOT IN (SELECT user_id FROM user_privacy_settings WHERE opt_out_leaderboards = 1)',
-            [guildId]
-        );
-        const total = countResult[0].total;
-        const totalPages = Math.ceil(total / limit);
-
-        // Fetch members from Discord API (not just cache) for accurate display
-        const userIds = rows.map(r => r.user_id);
-        const fetchedMembers = new Map();
-        try {
-            const members = await guild.members.fetch({ user: userIds });
-            for (const [id, member] of members) {
-                fetchedMembers.set(id, member);
-            }
-        } catch {
-            // Fallback: use whatever is in cache
-            for (const id of userIds) {
-                const m = guild.members.cache.get(id);
-                if (m) fetchedMembers.set(id, m);
-            }
-        }
-
-        // Build leaderboard entries, skipping users that can't be resolved
-        const users = [];
-        let rankOffset = 0;
         const curve = await guildCurve(guild.id);
-        for (let index = 0; index < rows.length; index++) {
-            const row = rows[index];
-            const member = fetchedMembers.get(row.user_id);
-            if (!member) {
-                rankOffset++;
-                continue;
-            }
+        const users = board.entries.map(({ rank, row, member }) => {
             const user = member.user;
-
-            const totalXP = getTotalXP(row.level, row.xp, curve);
+            const totalXP = getTotalXP(row.level, row.xp ?? 0, curve);
             const xpForNext = getXPForLevel(row.level + 1, curve);
             const xpProgress = xpForNext > 0 ? Math.min(100, Math.round((row.xp / xpForNext) * 100)) : 0;
 
@@ -119,8 +90,8 @@ router.get('/lb/:guildId', async (req, res) => {
                 avatarURL = `https://cdn.discordapp.com/embed/avatars/${defaultIndex}.png`;
             }
 
-            users.push({
-                rank: offset + index + 1 - rankOffset,
+            return {
+                rank,
                 userId: row.user_id,
                 displayName: member.displayName || user.globalName || user.username,
                 username: user.username,
@@ -129,10 +100,14 @@ router.get('/lb/:guildId', async (req, res) => {
                 xp: row.xp,
                 totalXP,
                 xpForNext,
-                xpProgress
-            });
-        }
+                xpProgress,
+                points: row.points,   // this week or month: XP with voice XP, or messages
+                voice: row.voice
+            };
+        });
 
+        // The address of this very page, for the preview in Discord: its button leads back to the same tab.
+        const here = new URLSearchParams([...(period ? [['period', period]] : []), ...(board.page > 1 ? [['page', board.page]] : [])]).toString();
         res.render('public-leaderboard', {
             title: `${guild.name} - Leaderboard`,
             user: req.user || null,
@@ -143,12 +118,9 @@ router.get('/lb/:guildId', async (req, res) => {
                 memberCount: guild.memberCount
             },
             users,
-            pagination: {
-                page,
-                totalPages,
-                total,
-                limit
-            },
+            pagination: { page: board.page, totalPages: board.totalPages, total: board.total, limit: board.limit },
+            period, periods: PERIODS, measure: ofPeriod?.measure ?? null, note: ofPeriod ? boardNote(ofPeriod) : null,
+            discordCard: levelBoardCard({ guild, users, total: board.total, url: `${DASHBOARD_URL}/lb/${guild.id}${here ? `?${here}` : ''}`, period: period && { label: PERIODS[period], measure: ofPeriod.measure } }),
             error: null
         });
 

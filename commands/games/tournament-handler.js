@@ -2,6 +2,7 @@ import { EmbedBuilder, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getSettings, updateSettings } from '../../core/bgames-settings.js';
+import { refusePostBy, refuseSettingsBy } from '../../core/staff-rights.js';
 import * as T from '../../core/tournament-manager.js';
 import { formatCoins } from '../../core/bgames-rewards.js';
 
@@ -62,6 +63,8 @@ export async function handleCreate(interaction) {
     const channel = o.getChannel('channel')
         || (s.default_channel_id ? interaction.guild.channels.cache.get(s.default_channel_id) : null)
         || interaction.channel;
+    const no = channel.id !== s.default_channel_id && await refusePostBy(interaction, channel);
+    if (no) return reply(interaction, no);
     try {
         const res = await T.createTournament({
             guild: interaction.guild,
@@ -291,11 +294,13 @@ export async function handleConfig(interaction) {
     const hours = o.getInteger('auto-confirm-hours');
     if (hours !== null) patch.auto_confirm_hours = hours;
     try {
+        const no = await refuseSettingsBy(interaction, await getSettings('tournaments', interaction.guildId), patch, { on: 'enabled', channel: 'default_channel_id', role: 'ping_role_id' });
+        if (no) return reply(interaction, `❌ Nothing saved: ${no}`);
         const s = Object.keys(patch).length
             ? await updateSettings('tournaments', interaction.guildId, patch, interaction.user.id)
             : await getSettings('tournaments', interaction.guildId);
         return reply(interaction, `⚙️ **Tournament settings${Object.keys(patch).length ? ' saved' : ''}**\n`
-            + `Enabled: **${s.enabled ? 'yes' : 'no'}** · Default channel: ${s.default_channel_id ? `<#${s.default_channel_id}>` : '_where /create is run_'}\n`
+            + `Enabled: **${s.enabled ? 'yes' : 'no'}** · Default channel: ${s.default_channel_id ? `<#${s.default_channel_id}>` : '_the channel the tournament is created in_'}\n`
             + `Organiser role: ${s.organizer_role_id ? `<@&${s.organizer_role_id}>` : 'none (Manage Server / Manage Events only)'}`
             + ` · Ping: ${s.ping_role_id ? `<@&${s.ping_role_id}>` : 'none'}\n`
             + `Reports auto-confirm after **${s.auto_confirm_hours} h** if the opponent doesn't respond.`);

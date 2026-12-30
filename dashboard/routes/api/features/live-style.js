@@ -10,6 +10,7 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { rowName } from '../../../../core/hidden-channels.js';
 import {
     STYLES,
     DEFAULT_STYLE,
@@ -18,6 +19,8 @@ import {
     clearStyle,
     listStyles,
 } from '../../../../core/stream-render-style.js';
+import { ON_LIST_SQL } from '../../../../core/streamer-departure.js';
+import { setTellMeSwitch, tellMeSwitch, tellMeUse } from '../../../../core/go-live-pings.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -51,19 +54,23 @@ router.get('/', async (req, res) => {
             `SELECT s.streamer_id, s.username, s.platform, COUNT(*) AS subscription_count
              FROM subscriptions sub
              JOIN streamers s ON s.streamer_id = sub.streamer_id
-             WHERE sub.guild_id = ?
+             WHERE sub.guild_id = ? AND ${ON_LIST_SQL}
              GROUP BY s.streamer_id, s.username, s.platform
              ORDER BY s.username ASC`,
             [guildId]
         );
 
+        // "Tell me next time": null before migration 710, and the page leaves the row out then.
+        const tellMeOn = await tellMeSwitch(guildId);
+
         res.json({
+            tellMe: tellMeOn === null ? null : { on: tellMeOn, ...(await tellMeUse(guildId)) },
             defaultStyle: DEFAULT_STYLE,
             styles: STYLES.map(value => ({ value, label: STYLE_LABELS[value] })),
             current: byScope,
             channels: channelRows.map(c => ({
                 channel_id: c.channel_id,
-                name: guild?.channels?.cache?.get(c.channel_id)?.name ?? null,
+                name: rowName(guild?.channels?.cache?.get(c.channel_id)),
                 streamer_count: Number(c.streamer_count),
                 style: byScope.channels[c.channel_id] ?? null,
             })),
@@ -121,6 +128,18 @@ router.post('/', async (req, res) => {
     } catch (err) {
         logger.error(`[API live-style] save failed: ${err.message}`);
         res.status(500).json({ error: 'Failed to save the style' });
+    }
+});
+
+/** The button "Tell me next time" under go-live posts, for the whole server: { on: true | false }. */
+router.post('/tell-me', async (req, res) => {
+    if (typeof req.body?.on !== 'boolean') return res.status(400).json({ error: 'on must be true or false.' });
+    try {
+        await setTellMeSwitch(req.params.guildId, req.body.on);
+        res.json({ success: true, on: req.body.on });
+    } catch (err) {
+        logger.error(`[API live-style] tell-me failed: ${err.message}`);
+        res.status(500).json({ error: 'That could not be saved. Try again in a minute.' });
     }
 });
 

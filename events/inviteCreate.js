@@ -30,8 +30,10 @@ export default {
             // The join log's invite-use snapshot (core/invite-cache.js).
             noteInviteCreate(invite);
 
-            // Log to Discord channel
-            await logInviteCreate(invite);
+            // Log to Discord channel. Beside the invite rules below, not before them: the log waits for Discord to say who did it.
+            logInviteCreate(invite).catch((error) => {
+                logger.error('[InviteCreate] Error logging invite create:', { error: error.message, inviteCode: invite.code });
+            });
 
             // Check if this guild has an invite policy
             const [policies] = await pool.execute(

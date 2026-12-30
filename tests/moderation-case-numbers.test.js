@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /*
- * Per-server case numbers and the public action line (TMC takeover, Task 4; migration 518). DB-free: the counter SQL
+ * Per-server case numbers and the public action line (a server's takeover, part 4; migration 518). DB-free: the counter SQL
  * runs against a fake connection, the line against a fake channel. The real-database side (backfill order, concurrent
  * actions) is tests/moderation-case-numbers-db.test.js.
  *   - case numbers come from the server's counter row, bumped with LAST_INSERT_ID(last_case + n) in the INSERT's
@@ -295,11 +295,8 @@ test('a chat command already answers in public, so it gets no second line; a DM-
     assert.equal(answersInPublic({ guild: { id: g } }), false, 'a slash command answers privately');
 });
 
-test('ban, kick, unban, timeout and warn commands post the line after their private confirmation', () => {
-    const h = read('commands/admin/admin-mod-handler.js');
-    for (const action of ['ban', 'unban', 'kick', 'mute', 'warn']) {
-        assert.match(h, new RegExp(`await interaction\\.editReply\\(\\{ embeds: \\[replyEmbed\\] \\}\\);\\s+(//[^\\n]*\\s+)?await postPublicAction\\(interaction, '${action}', targetUser, reason`), action);
-    }
+// The commands of /admin mod: tests/member-actions.test.js runs them and looks at what is posted, and when.
+test('/ban posts the line after its private confirmation', () => {
     const ban = read('commands/admin/ban.js');
     assert.match(ban, /await postPublicAction\(interaction, 'ban', target, reason\)/);
     assert.match(ban, /if \(kicked\) await postPublicAction\(interaction, 'kick', target, reason\)/);

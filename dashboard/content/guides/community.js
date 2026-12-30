@@ -1,6 +1,6 @@
 // Checked against: core/starboard-manager.js, commands/admin/community.js (starboard), core/suggestion-manager.js,
 // commands/community/engage-suggest-handler.js, core/birthday-manager.js, jobs/birthday-scheduler.js,
-// dashboard/views/partials/manage/starboard.ejs, suggestions.ejs, birthday.ejs.
+// dashboard/views/partials/manage/starboard.ejs, suggestions.ejs, birthday.ejs, channel-post-rules.ejs, core/post-threads.js.
 export default {
     slug: 'community',
     title: 'Starboard, suggestions and birthdays',
@@ -14,7 +14,7 @@ export default {
         {
             title: 'Set up a starboard',
             text: [
-                'On the dashboard, open **Levels & engagement**, then **Starboard**. Pick the **Starboard channel**, the **Reaction emoji** (empty means a star) and **Reactions needed** (3 by default). A message that reaches that many reactions is reposted with a link back to the original.',
+                'On the dashboard, open **Community**, then **Starboard**. Pick the **Starboard channel**, the **Reaction emoji** (empty means a star) and **Reactions needed** (3 by default). A message that reaches that many reactions is reposted with a link back to the original.',
                 'Members\' reactions to their own messages are not counted unless you turn on **Count self-reactions**. A server can have up to 10 boards, each with its own channel, emoji and threshold.',
             ],
             command: '/community starboard setup channel:#starboard threshold:3',
@@ -23,8 +23,8 @@ export default {
         {
             title: 'Collect suggestions',
             text: [
-                'Open **Events, polls & giveaways**, then **Suggestions**, and choose the **Suggestions channel**. Members post with `/engage suggest submit`; each suggestion gets a number and up and down vote buttons.',
-                'Staff answer with `/engage suggest approve id:`, `reject id: reason:` (a reason is required) and `implement id:`. These need Manage Server or the **Staff role** set on the page. **Tags** sort suggestions into groups.',
+                'Open **Community**, then **Suggestions**, and choose the **Suggestions channel**. Members post with `/engage suggest submit`; each suggestion gets a number and up and down vote buttons.',
+                'Staff answer with `/engage suggest approve id:`, `reject id: reason:` (a reason is required) and `implement id:`. These need Manage Server or the **Staff role** set on the page. Until then a posted suggestion shows as **Open for votes**. **Tags** sort suggestions into groups.',
                 'Turn on **Require staff approval** to check suggestions first. A new suggestion then waits in the **Staff review channel** with Approve and Reject buttons, and is only posted for voting once approved; a rejected one is never posted. The dashboard list and the commands work too.',
             ],
             command: '/engage suggest submit suggestion:A weekly screenshot contest channel',
@@ -33,11 +33,19 @@ export default {
         {
             title: 'Announce birthdays',
             text: [
-                'Open **Levels & engagement**, then **Birthdays**. Turn on **Birthday announcements**, pick the **Announcement channel**, and optionally a **Birthday role** and your own **Birthday message** (`{user}`, `{username}`, `{server}` and `{age}` work in it).',
-                'Members save their birthday as month and day; the year is optional and only used to show their age. `/engage birthday panel` posts buttons members can use instead.',
+                'Open **Community**, then **Birthdays**. Turn on **Birthday announcements**, pick the **Announcement channel**, and optionally a **Birthday role** and your own **Birthday message** (`{user}`, `{username}`, `{server}` and `{age}` work in it).',
+                'Members save their birthday as month and day; the year is optional and only used to show their age. The **Sign-up panel** on the page (or `/engage birthday panel`) posts buttons members can use instead. Under **Saved birthdays** you can add, change or remove a member\'s birthday yourself.',
+                '**What is posted on the day** shows the announcement for the member whose birthday is next, and when it comes. **Post a test** posts it about you, so nobody is congratulated by mistake.',
             ],
             command: '/engage birthday set date:11-21',
             image: 'birthday-page',
+        },
+        {
+            title: 'Keep the answers to each post together',
+            text: [
+                'In a channel for pictures or ideas, answers quickly bury the next post. Open **Safety**, then **Channel post rules**, add the channel and switch on **Open a thread under each post**. Switch **Images only** off if any post is welcome there.',
+                'The thread is opened a few seconds after the post, so nothing is opened under a post another rule removes. **Thread name** can use `{text}`, `{user}` and `{date}`. How long a thread stays open without new messages is the channel\'s own setting in Discord.',
+            ],
         },
     ],
     notes: [

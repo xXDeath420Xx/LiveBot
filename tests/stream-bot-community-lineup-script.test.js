@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
 import * as demo from '../scripts/site-shots/demo-data.mjs';
 import { gamesWithDefaults, HEIST_TARGETS, HEIST_LABEL, LIMITS } from '../core/stream-bot/community/settings.js';
+import { dialogStandIn } from './fixtures/dialog.js';
 
 /*
  * The line-up part of the Chat games page (dashboard/public/js/stream-bot-community.js) run against the rendered page in a
@@ -64,10 +65,9 @@ async function boot(routes = {}, live = mkLive()) {
     };
     const intervals = [];
     const timeouts = [];
-    const confirms = [];
-    window.confirm = (text) => { confirms.push(text); return true; };
+    const CFDialog = dialogStandIn(), confirms = CFDialog.asked;
     const context = vm.createContext({
-        window, document, fetch: fetchStub, location: { reload() {} },
+        window, document, CFDialog, fetch: fetchStub, location: { reload() {} },
         setInterval: (fn, ms) => { const t = { fn, ms, live: true }; intervals.push(t); return t; },
         clearInterval: (t) => { if (t) t.live = false; },
         setTimeout: (fn) => { timeouts.push(fn); return timeouts.length; },

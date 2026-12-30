@@ -5,29 +5,36 @@ import { checkMessage as checkCommissionSpam } from '../core/commission-spam-fil
 import { checkMessage as checkLinkPolicy } from '../core/link-filter.js';
 import { checkMessage as checkWordFilter } from '../core/word-filter.js';
 import { handleProxy } from '../core/proxy/proxy.js';
+import { noteWords } from '../core/word-alerts.js';
+import { displayNameFor } from '../utils/display-name.js';
 import AdvancedAutomodManager from '../core/advanced-automod-manager.js';
 import { logMessageActivity } from '../core/activity-logger.js';
 import TagsManager from '../core/tags-manager.js';
 import AutoResponseManager from '../core/auto-response-manager.js';
 import { handleAutoPublisher } from '../core/auto-publisher.js';
-import { handleMessage as handleCountingMessage } from '../core/counting-manager.js';
-import { handleWordGameMessage } from '../core/word-game-manager.js';
+import { handleMessage as handleCountingMessage, getChannelConfig as getCountingChannel, holdCount, releaseCount } from '../core/counting-manager.js';
+import { handleWordGameMessage, getSessionByChannel } from '../core/word-game-manager.js';
+import { playAfterChecks } from '../core/game-move.js';
 import { handleTimeMessage } from '../core/timezone-manager.js';
-import { handleCatMessage } from '../core/catbot/spawn-manager.js';
+import { handleCatMessage, isCatChannel } from '../core/catbot/spawn-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
-import { handlePrefixCommand } from '../core/prefix-command-manager.js';
-import { handleOwoNaturalPrefix } from '../core/critters-natural-prefix.js';
+import { handlePrefixCommand, startsLikeCommand } from '../core/prefix-command-manager.js';
+import { hasSomethingToCheck, isStillThere } from '../core/something-to-check.js';
+import { handleOwoNaturalPrefix, parseNatural } from '../core/critters-natural-prefix.js';
 import { handleSelfPromoMessage, checkAnnounceChannelGate } from '../core/self-promo-handler.js';
 import { enforceChannelPostRules } from '../core/channel-post-rules.js';
+import { threadUnderPost } from '../core/post-threads.js';
+import { DISBOARD_ID, onDisboardMessage } from '../core/bump-reminder.js';
 import { handleStaffLiveForward } from '../core/staff-live-forward.js';
 import { checkBlockedImage } from '../core/image-blocklist.js';
+import { markStage } from '../core/nsfw-protection.js';
+import { marksOf } from '../core/nsfw-logic.js';
 import { handleShowcaseMessage } from '../core/showcase-manager.js';
 import { spawnPokemon } from '../commands/games/pokemon.js';
 import { spawnDigimon } from '../commands/games/digimon.js';
-import { handleRPGReply, handleRPGMentionOrChannel, getUserActiveChannel } from '../core/rpg-reply-handler.js';
+import { handleRPGReply, handleRPGMentionOrChannel, getUserActiveChannel, isRPGChannel } from '../core/rpg-reply-handler.js';
 import pool from '../utils/db.js';
-import { getRequestChannel, getLeaveOptions } from '../utils/music_helpers.js';
-import { pinnedRefusalForMember, isPinnedError } from '../core/voice-pin.js';
+import { handleSongRequest } from '../handlers/music/request-channel.js';
 import configCache from '../utils/configCache.js';
 import { queueMessage } from '../utils/message-cache.js';
 import { isWhitelisted } from '../utils/automod-whitelist.js';
@@ -41,7 +48,8 @@ import { handleModmailDM, handleModmailStaffMessage } from '../core/modmail-mana
 import { noteTicketMessage } from '../core/ticket-activity.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import { checkEveryone } from '../core/message-threats.js';
-import { isIgnoredChannel } from '../core/protection-exempt.js';
+import { isIgnoredChannel, protectionHold } from '../core/protection-exempt.js';
+import { isModerationExemptChannel } from '../core/edited-message-checks.js';
 import { handleCountdownUrlInMessage } from '../core/holiday-auto-reply.js';
 import { recordNetworkMessage } from '../core/network-intel.js';
 import { scanMessage as scanSecrets } from '../core/secret-scanner.js';
@@ -141,6 +149,28 @@ async function isPokemonEnabledForGuild(guildId) {
   }
 }
 
+/** Counting, the word games and Cat Bot: games that own their channel. True when one of them took the message. */
+async function playChannelGames(message) {
+  return await handleCountingMessage(message) || await handleWordGameMessage(message) || await handleCatMessage(message);
+}
+
+/** The RPG: a reply to one of its messages, an @mention, or talk where the member's session is running. */
+async function playRpg(message) {
+  if (message.reference?.messageId && await handleRPGReply(message)) return true;
+  if (message.mentions.users.has(message.client.user.id) && await handleRPGMentionOrChannel(message, true)) return true;
+  // Only when the member was active in the RPG in this channel within the last 30 minutes
+  const active = getUserActiveChannel(message.author.id);
+  return active?.channelId === message.channel.id && await handleRPGMentionOrChannel(message, false);
+}
+
+// The same games for a message with a picture or a link, after the moderation checks (core/game-move.js).
+const GAMES_AFTER_CHECKS = [
+  { wants: (m) => parseNatural(m.content).command, play: (m) => handleOwoNaturalPrefix(m, { points: false }) },
+  { wants: async (m) => getSessionByChannel(m.channel.id) || isCatChannel(m.channel.id) || (await getCountingChannel(m.guild.id, m.channel.id))?.is_active,
+    play: playChannelGames },
+  { wants: (m) => isRPGChannel(m.guild.id, m.channel.id), play: playRpg },
+];
+
 export default {
   name: Events.MessageCreate,
   async execute(message) {
@@ -171,6 +201,8 @@ export default {
       // opted-out members excluded inside). Every bot of ours in the guild saves it; the unique message_id keeps one row.
       // Through the write-behind buffer: one multi-row INSERT per second (or per 200 messages) per process.
       queueMessage(message);
+      // "Bump done" by DISBOARD starts the wait for the server's bump reminder.
+      if (message.author.id === DISBOARD_ID) onDisboardMessage(message);
 
       // Auto-delete channels: delete any message posted after the configured message ID
       await loadAutoDeleteConfig();
@@ -243,6 +275,15 @@ export default {
         catch (error) { logger.error('[MessageCreate] AFK handler error', { error: error.message, guildId: message.guild?.id }); }
       }
 
+      // A picture, a file or a link next to a typed command: the moderation checks come first, and the command runs when
+      // nothing removed the message. A command of words only runs at once.
+      const toCheck = hasSomethingToCheck(message);
+      let checked = false;
+      if (toCheck && (lineupCommand || await startsLikeCommand(message))) {
+        if (await moderate() || !(await isStillThere(message))) return;
+        checked = true;
+      }
+
       // The line-up's !join / !leave / !pos in a line-up panel's channel: after the secret scanner, before every command, so
       // `!leave` (an alias of the music `stop`), `!join` and the server's own commands never see them there. Elsewhere: unchanged.
       if (lineupCommand && await lineupHandled()) return;
@@ -261,9 +302,14 @@ export default {
       // After the bot / custom-bot-guild checks above, so exactly one client relays each message.
       if (await handleModmailStaffMessage(message)) return;
 
+      // A move in a game is a message of words only. One with a picture, a file or a link goes through the moderation
+      // checks below first; the games see it after them (GAMES_AFTER_CHECKS).
+      const plainMove = !toCheck || checked;
+      if (!plainMove) await holdCount(message);
+
       // The critters game's natural `owo` prefix (`owoh`, `owo hunt`, `owo zoo`) + the silent
       // owo/uwu point counter. Only consumes the message if a command actually ran.
-      if (await handleOwoNaturalPrefix(message)) return;
+      if (await handleOwoNaturalPrefix(message, { commands: plainMove })) return;
 
       // Creator Showcase: re-host audio/video uploads as protected HLS and delete the
       // original attachment. Consumes the message so normal processing is skipped.
@@ -295,6 +341,8 @@ export default {
       if (!isAutomodWhitelisted && message.guild && message.author && !message.author.bot) {
         if (await enforceChannelPostRules(message)) return;
       }
+      // "Open a thread under each post", also for the posts of staff. It waits for everything below to have its turn.
+      threadUnderPost(message);
 
       // Self-promo announcement-channel gate — runs BEFORE the URL handler so
       // that unauthorized posts in the announce channel are removed even if
@@ -333,17 +381,14 @@ export default {
       }
 
       // Initialize managers on first message if not already done
-      if (!advancedAutomod && message.client) {
-        advancedAutomod = new AdvancedAutomodManager(message.client);
-      }
       if (!tagsManager && message.client) {
         tagsManager = new TagsManager(message.client);
       }
       if (!autoResponseManager && message.client) {
         autoResponseManager = new AutoResponseManager(message.client);
       }
-      // dashboard/routes/api/features/autoresponders.js clears the cache through client.autoResponseManager,
-      // so a saved auto-response answers at once instead of after the 60 s cache (H-805).
+      // The cache bus clears it through client.autoResponseManager when an auto-response is saved
+      // (core/auto-response-manager.js), so the change answers at once instead of after the 60 s cache (H-805).
       if (autoResponseManager && message.client && !message.client.autoResponseManager) {
         message.client.autoResponseManager = autoResponseManager;
       }
@@ -361,150 +406,15 @@ export default {
       // Handle auto-publisher for announcement channels
       await handleAutoPublisher(message);
 
-      // Handle song request channel - any message in this channel is treated as a song request
+      // The song request channel: a message there is a song request
       try {
-        const requestChannelId = await getRequestChannel(message.guild.id);
-        if (requestChannelId && message.channel.id === requestChannelId) {
-          // This is the song request channel - treat message as a song request
-          const query = message.content.trim();
-          if (query && message.client.player) {
-            logger.info(`[Request Channel] Song request from ${message.author.tag}: ${query}`);
-
-            // Pinned (/voice join): only requests from someone in the pinned channel are taken; anyone else is
-            // told where the bot is pinned and how to unpin it (the same reply /music play gives).
-            const pinned = pinnedRefusalForMember(message.guild.id, message.member, 'music');
-            if (pinned) {
-              const pinnedMsg = await message.channel.send({ content: `${message.author} ${pinned}`, allowedMentions: { users: [message.author.id] } });
-              setTimeout(async () => {
-                try { await message.delete(); } catch (e) {}
-                try { await pinnedMsg.delete(); } catch (e) {}
-              }, 15000);
-              return;
-            }
-
-            // Check if user is in a voice channel
-            const voiceChannel = message.member?.voice?.channel;
-            if (!voiceChannel) {
-              const errorMsg = await message.channel.send({
-                content: `${message.author}, you need to be in a voice channel to request songs!`
-              });
-              // Delete both messages after a delay
-              setTimeout(async () => {
-                try { await message.delete(); } catch (e) {}
-                try { await errorMsg.delete(); } catch (e) {}
-              }, 5000);
-              return;
-            }
-
-            try {
-              // Search for the song
-              const player = message.client.player;
-              const searchResult = await player.search(query, {
-                requestedBy: message.author,
-                searchEngine: 'ext:com.certifried.ytdlp-universal'
-              });
-
-              if (!searchResult.tracks.length) {
-                const errorMsg = await message.channel.send({
-                  content: `${message.author}, no results found for: **${query}**`
-                });
-                setTimeout(async () => {
-                  try { await message.delete(); } catch (e) {}
-                  try { await errorMsg.delete(); } catch (e) {}
-                }, 5000);
-                return;
-              }
-
-              // Get or create queue
-              const queue = player.nodes.create(message.guild, {
-                metadata: {
-                  channel: message.channel,
-                  voiceChannel: voiceChannel,
-                  requestedBy: message.author
-                },
-                selfDeaf: true,
-                volume: 80,
-                ...(await getLeaveOptions(message.guild.id))
-              });
-
-              // Connect to voice if not already
-              if (!queue.connection) {
-                await queue.connect(voiceChannel);
-              }
-
-              // Add track(s)
-              const track = searchResult.tracks[0];
-              queue.addTrack(track);
-
-              // Create confirmation embed
-              const embed = new EmbedBuilder()
-                .setColor(themeColor(message.guild?.id, 'success'))
-                .setAuthor({ name: 'Song Added to Queue', iconURL: message.author.displayAvatarURL() })
-                .setTitle(track.title)
-                .setURL(track.url)
-                .setThumbnail(track.thumbnail)
-                .addFields(
-                  { name: 'Duration', value: track.duration || 'Unknown', inline: true },
-                  { name: 'Position', value: `#${queue.tracks.size}`, inline: true }
-                )
-                .setFooter({ text: `Requested by ${message.author.tag}` })
-                .setTimestamp();
-
-              const confirmMsg = await message.channel.send({ embeds: [embed] });
-
-              // Start playing if not already
-              if (!queue.isPlaying()) {
-                await queue.node.play();
-              }
-
-              // Delete original message after showing confirmation
-              setTimeout(async () => {
-                try { await message.delete(); } catch (e) {}
-              }, 1000);
-
-              // Delete confirmation after 30 seconds
-              setTimeout(async () => {
-                try { await confirmMsg.delete(); } catch (e) {}
-              }, 30000);
-
-              logger.info(`[Request Channel] Added "${track.title}" to queue for ${message.author.tag}`);
-              return; // Don't process message further
-            } catch (playerError) {
-              logger.error(`[Request Channel] Error adding song: ${playerError.message}`);
-              // A PinnedError (the pin changed while searching) is the whole reply, not a failure.
-              const errorMsg = await message.channel.send({
-                content: isPinnedError(playerError)
-                  ? `${message.author} ${playerError.message}`
-                  : `${message.author}, failed to add song: ${playerError.message}`,
-                allowedMentions: { users: [message.author.id] }
-              });
-              setTimeout(async () => {
-                try { await message.delete(); } catch (e) {}
-                try { await errorMsg.delete(); } catch (e) {}
-              }, 5000);
-              return;
-            }
-          }
-        }
+        if (await handleSongRequest(message)) return;
       } catch (requestChannelError) {
         logger.error(`[Request Channel] Error: ${requestChannelError.message}`);
       }
 
-      // Handle counting game messages
-      const wasCountingMessage = await handleCountingMessage(message);
-      if (wasCountingMessage) {
-        // Message was part of counting game, don't process further
-        return;
-      }
-
-      // Word games (Last Letter, etc.) — typed-in-channel games
-      const wasWordGame = await handleWordGameMessage(message);
-      if (wasWordGame) {
-        return; // consumed by an active word game in this channel
-      }
-
-      // Cat Bot: typing "cat" claims the live spawn in a setupped channel.
-      if (await handleCatMessage(message)) return;
+      // Counting, the word games and Cat Bot: a move is not processed further.
+      if (plainMove && await playChannelGames(message)) return;
 
       // Time-zone detection (🕰️ react / zone-board reply). Never consumes the message,
       // and is inert unless an admin ran /timezone server.
@@ -514,37 +424,15 @@ export default {
       // inert unless this channel is opted in via dashboard. Never consumes.
       handleCountdownUrlInMessage(message).catch(() => {});
 
-      // Handle RPG session replies (players replying to bot's RPG messages)
-      if (message.reference?.messageId) {
+      // RPG play by reply, @mention ("@bot search the room") or talk in the session's channel
+      if (plainMove) {
         try {
-          const wasRPGReply = await handleRPGReply(message);
-          if (wasRPGReply) {
-            // Message was an RPG reply, don't process further
-            return;
-          }
+          if (await playRpg(message)) return;
         } catch (error) {
-          logger.error('[MessageCreate] Error in RPG reply handler', {
-            error: error.message,
-            guildId: message.guild?.id
-          });
+          logger.error('[MessageCreate] Error in RPG handler', { error: error.message, guildId: message.guild?.id });
         }
       }
-
-      // Handle RPG via @mention (e.g., "@bot search the room")
       const isBotMentioned = message.mentions.users.has(message.client.user.id);
-      if (isBotMentioned) {
-        try {
-          const wasRPGMention = await handleRPGMentionOrChannel(message, true);
-          if (wasRPGMention) {
-            return;
-          }
-        } catch (error) {
-          logger.error('[MessageCreate] Error in RPG mention handler', {
-            error: error.message,
-            guildId: message.guild?.id
-          });
-        }
-      }
 
       // AI assistant fallback for a plain @mention.
       //
@@ -552,7 +440,8 @@ export default {
       // "@bot play song" still routes to the music command and only free-form questions
       // ("@bot what's the weather?") reach the model. Opt-in per guild; returns null when the
       // server has not enabled it, so nothing changes for anyone who has not asked for it.
-      if (isBotMentioned) {
+      // In the RPG channel a mention with a picture waits for the checks, then it is the RPG's.
+      if (isBotMentioned && (plainMove || !(await isRPGChannel(message.guild.id, message.channel.id)))) {
         try {
           const prompt = message.content
             .replace(new RegExp(`<@!?${message.client.user.id}>`, 'g'), '')
@@ -573,52 +462,24 @@ export default {
         }
       }
 
-      // Handle RPG via channel-based detection (user has active session in this channel)
-      // Only triggers if user has been active in RPG in this channel within 30 mins
-      const userActiveChannel = getUserActiveChannel(message.author.id);
-      if (userActiveChannel && userActiveChannel.channelId === message.channel.id) {
-        try {
-          const wasChannelRPG = await handleRPGMentionOrChannel(message, false);
-          if (wasChannelRPG) {
-            return;
-          }
-        } catch (error) {
-          logger.error('[MessageCreate] Error in RPG channel handler', {
-            error: error.message,
-            guildId: message.guild?.id
-          });
-        }
-      }
+      // The moderation checks, in this order. True when one of them removed the message or dealt with it. A function, because
+      // they also come before a typed command that has a picture or a link next to it (above).
+      async function moderate() {
+        // Skip ALL moderation for users with Administrator permission or guild owners
+        // Administrators should never be filtered/auto-modded
+        const isAdmin = message.member?.permissions.has(PermissionFlagsBits.Administrator);
+        const isOwner = message.member?.id === message.guild.ownerId;
+        const isModerator = message.member?.permissions.has(PermissionFlagsBits.ModerateMembers);
+        if (isAdmin || isOwner || await isWhitelisted(message.guild.id, message.author.id)) return false;
 
-      // Skip ALL moderation for users with Administrator permission or guild owners
-      // Administrators should never be filtered/auto-modded
-      const isAdmin = message.member?.permissions.has(PermissionFlagsBits.Administrator);
-      const isOwner = message.member?.id === message.guild.ownerId;
-      const isModerator = message.member?.permissions.has(PermissionFlagsBits.ModerateMembers);
+        // Check if this channel is exempt from all moderation (e.g. self-promo channels)
+        if (await isModerationExemptChannel(message)) return false;
 
-      // Check if this channel is exempt from all moderation (e.g. self-promo channels)
-      let isExemptChannel = false;
-      try {
-        const spamConfig = message.client.adaptiveSpamManager
-          ? await message.client.adaptiveSpamManager.getConfig(message.guild.id)
-          : null;
-        if (spamConfig?.exempt_channels) {
-          const exempt = typeof spamConfig.exempt_channels === 'string'
-            ? JSON.parse(spamConfig.exempt_channels) : spamConfig.exempt_channels;
-          if (Array.isArray(exempt) && exempt.includes(message.channel.id)) {
-            isExemptChannel = true;
-          }
-        }
-      } catch (err) {
-        logger.warn('[MessageCreate] Failed to check exempt channels', { error: err.message, guildId: message.guild?.id });
-      }
-
-      if (!isAdmin && !isOwner && !isAutomodWhitelisted && !isExemptChannel) {
         // Automatic escalation (core/auto-escalation.js; off unless the server switched it on): remembers this post, and
         // acts at once on a copy of a post a detector just flagged in another channel, or of a confirmed scam.
         try {
           const { onMessage: autoEscalate } = await import('../core/auto-escalation.js');
-          if (await autoEscalate(message)) return;
+          if (await autoEscalate(message)) return true;
         } catch (error) {
           logger.error('[MessageCreate] Error in automatic escalation', { error: error.message, guildId: message.guild?.id });
         }
@@ -626,7 +487,7 @@ export default {
         // Filtered words: deleted and flagged for the moderators. First, so a repeated word reaches them
         // rather than the spam filters, which would time the member out on their own.
         try {
-          if (await checkWordFilter(message)) return;
+          if (await checkWordFilter(message)) return true;
         } catch (error) {
           logger.error('[MessageCreate] Error in word filter', {
             error: error.message, guildId: message.guild?.id, userId: message.author.id
@@ -655,8 +516,8 @@ export default {
             const channelName = normalizeUnicode(message.channel.name || '');
             const isPromoChannel = SELF_PROMO_CHANNEL_KEYWORDS.some(keyword => channelName.includes(keyword));
 
-            // Allow in designated promo channels, otherwise delete
-            if (!isPromoChannel) {
+            // Allow in designated promo channels, otherwise delete. Not for the allowlist or while protections are paused.
+            if (!isPromoChannel && !(await protectionHold(message.member, 'delete', 'Live promotion filter'))) {
               try {
                 // Delete the message
                 await message.delete();
@@ -694,7 +555,7 @@ export default {
                   }
                 }
 
-                return; // Message was deleted, don't process further
+                return true; // Message was deleted, don't process further
               } catch (error) {
                 logger.error('[MessageCreate] Error deleting live promotion message', {
                   error: error.message,
@@ -727,10 +588,14 @@ export default {
           }
         }
 
+        // Pictures Discord itself marked as sexual, violent or showing self-harm. The marks come with the message, so
+        // nothing is read for one without them. A mark that comes later: events/messageUpdate.js.
+        if (marksOf(message) && await markStage(message)) return true;
+
         // Known scam-image blocklist: delete matching images instantly, ban on
         // spread across >2 channels (gated on the guild's phishing protection).
         try {
-          if (await checkBlockedImage(message)) return;
+          if (await checkBlockedImage(message)) return true;
         } catch (error) {
           logger.error('[MessageCreate] Error in image blocklist', { error: error.message });
         }
@@ -744,7 +609,7 @@ export default {
                 guildId: message.guild.id,
                 userId: message.author.id
               });
-              return;
+              return true;
             }
           } catch (error) {
             logger.error('[MessageCreate] Error in phishing detection', {
@@ -759,7 +624,7 @@ export default {
         if (message.client.globalBanManager) {
           try {
             const wasGlobalBanned = await message.client.globalBanManager.checkMessage(message);
-            if (wasGlobalBanned) return;
+            if (wasGlobalBanned) return true;
           } catch (error) {
             logger.error('[MessageCreate] Error in global ban check', {
               error: error.message,
@@ -772,7 +637,7 @@ export default {
         // Commission / paid-work advertising filter. Runs first: if it removed the message there
         // is nothing left for the other systems to inspect. Non-staff only; staff are exempt inside.
         try {
-          if (await checkCommissionSpam(message)) return;
+          if (await checkCommissionSpam(message)) return true;
         } catch (error) {
           logger.error('[MessageCreate] Error in commission spam filter', {
             error: error.message, guildId: message.guild?.id, userId: message.author.id
@@ -783,29 +648,28 @@ export default {
         // before automod, so a blocked link is gone before anything else inspects it. Off unless a
         // guild has explicitly opted in; Discord invites are left to events/inviteLinkFilter.js.
         try {
-          if (await checkLinkPolicy(message)) return;
+          if (await checkLinkPolicy(message)) return true;
         } catch (error) {
           logger.error('[MessageCreate] Error in link policy filter', {
             error: error.message, guildId: message.guild?.id, userId: message.author.id
           });
         }
 
-        // Run basic automod (heat-based system)
-        await processMessage(message);
+        // Run basic automod (heat-based system). A message it removed still counts towards the spam limits below.
+        const removedByAutomod = await processMessage(message);
 
         // Run advanced automod (pattern-based and spam detection)
-        if (advancedAutomod) {
-          const wasBlocked = await advancedAutomod.checkMessage(message);
+        advancedAutomod ??= new AdvancedAutomodManager(message.client);
+        const wasBlocked = await advancedAutomod.checkMessage(message);
 
-          // If message was blocked by advanced automod, don't process further
-          if (wasBlocked) {
-            logger.debug(`[MessageCreate] Message from ${message.author.tag} blocked by advanced automod`, {
-              guildId: message.guild.id,
-              userId: message.author.id,
-              channelId: message.channel.id
-            });
-            return;
-          }
+        // If message was blocked by advanced automod, don't process further
+        if (wasBlocked) {
+          logger.debug(`[MessageCreate] Message from ${message.author.tag} blocked by advanced automod`, {
+            guildId: message.guild.id,
+            userId: message.author.id,
+            channelId: message.channel.id
+          });
+          return true;
         }
 
         // Adaptive spam detection - runs after regular automod for additional analysis
@@ -817,7 +681,7 @@ export default {
                 guildId: message.guild.id,
                 userId: message.author.id
               });
-              return; // Message was handled by adaptive spam
+              return true; // Message was handled by adaptive spam
             }
           } catch (error) {
             logger.error('[MessageCreate] Error in adaptive spam detection', {
@@ -828,9 +692,23 @@ export default {
           }
         }
 
+        // AutoMod removed it: nothing below may repost it under a member persona, answer it or reward it.
+        if (removedByAutomod) return true;
+
         // AI moderation (core/ai-moderation.js): messages every filter above let through. Cheap signals run here and
         // a model is asked only when they are ambiguous. Not awaited, so the AI never delays the rest of this handler.
         import('../core/ai-moderation.js').then(m => m.screenMessage(message)).catch(() => {});
+        return false;
+      }
+      if (!checked && await moderate()) return;
+
+      // A picture or a link kept the message from being a move above. Nothing removed it, so now it may count as one.
+      if (!plainMove) {
+        try {
+          if (await playAfterChecks(message, GAMES_AFTER_CHECKS)) return;
+        } catch (error) {
+          logger.error('[MessageCreate] Error in a game after the checks', { error: error.message, guildId: message.guild?.id });
+        }
       }
 
       // Proxy members (core/proxy): a message in one of the sender's members' brackets (or autoproxy) is posted again under
@@ -838,6 +716,10 @@ export default {
       // XP, stats, stickies and spawns below still count for the real account; tags and auto-responses (which would
       // answer the deleted original) are skipped for it.
       const proxied = await handleProxy(message);
+
+      // Word alerts (core/word-alerts.js): members who follow a word in it get a private message. After every filter above, and
+      // not awaited. A proxied message counts as posted under the member's name (core/proxy/proxy.js).
+      if (!proxied) void noteWords({ guild: message.guild, channel: message.channel, id: message.id, content: message.content, authorId: message.author.id, name: displayNameFor(message.member ?? message.author, message.guild) });
 
       // Award XP for messages (leveling system) - only if enabled for this guild
       if (message.client.levelingManager) {
@@ -962,45 +844,7 @@ export default {
       if (proxied) return;
 
       // Check for tag triggers (messages starting with !)
-      if (message.content.startsWith('!') && tagsManager) {
-        const tagName = message.content.slice(1).trim().split(' ')[0].toLowerCase();
-
-        if (tagName) {
-          const tag = await tagsManager.getTag(message.guild.id, tagName);
-
-          if (tag) {
-            const messageOptions = {};
-
-            if (tag.content) {
-              messageOptions.content = tag.content;
-            }
-
-            if (tag.embed_data) {
-              try {
-                const { EmbedBuilder } = await import('discord.js');
-                const embedData = JSON.parse(tag.embed_data);
-                const embed = new EmbedBuilder(embedData);
-                messageOptions.embeds = [embed];
-              } catch (error) {
-                logger.error('[MessageCreate] Failed to parse tag embed data', {
-                  error: error.message,
-                  tagName,
-                  guildId: message.guild.id
-                });
-              }
-            }
-
-            await message.channel.send(messageOptions);
-
-            logger.debug('[MessageCreate] Tag triggered by message', {
-              tagName,
-              guildId: message.guild.id,
-              userId: message.author.id,
-              channelId: message.channel.id
-            });
-          }
-        }
-      }
+      if (tagsManager) await tagsManager.answer(message);
 
       // Check for auto-response triggers (phrase-based)
       if (autoResponseManager) {
@@ -1014,6 +858,8 @@ export default {
         guildId: message.guild?.id,
         userId: message.author?.id
       });
+    } finally {
+      releaseCount(message);
     }
   }
 };

@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import pool from '../utils/db.js';
-import logger from '../utils/logger.js';
 
 /*
  * Picks the next QOTD question for a channel.
@@ -17,24 +16,29 @@ import logger from '../utils/logger.js';
  *      drift onto different topics on the same calendar day even when they draw from the
  *      same pool.
  *
- * The final pick is a deterministic hash of (guild, channel, day) indexed into the
+ * The final pick is a deterministic hash of (guild, channel, day of the post) indexed into the
  * candidate list — NOT ORDER BY RAND(). Random draws are what produced the same question
  * three times in a month; and an unseeded random would still let two guilds collide on the
- * same day by chance. A guild-salted index cannot.
+ * same day by chance. A guild-salted index cannot. It also means that whoever asks for the next
+ * question (the schedule, "Post one now", a preview) gets the same one.
  */
 
 const DEFAULT_WINDOW_DAYS = 90;
 const DEFAULT_CROSS_GUILD_DAYS = 14;
 const THEME_COOLDOWN_POSTS = 4;   // don't revisit a theme within this many posts
+const AFTER_ALL_POSTED = 1e15;    // a time later than any post, for the questions that are planned but not posted yet
 
-function dayIndex(now = new Date()) {
-    return Math.floor(now.getTime() / 86_400_000);
+function dayIndex(at) {
+    return Math.floor(at.getTime() / 86_400_000);
 }
 
 function hashInt(...parts) {
     const digest = crypto.createHash('sha256').update(parts.join(':')).digest();
     return digest.readUInt32BE(0);
 }
+
+/** Which of `n` candidates a channel gets on the day of `at`. */
+export const pickIndex = ({ guild_id: guildId, channel_id: channelId }, at, n) => hashInt('qotd-pick', guildId, channelId, dayIndex(at)) % n;
 
 function placeholders(n) {
     return Array(n).fill('?').join(',');
@@ -50,32 +54,52 @@ function parseThemeBlocklist(raw) {
     }
 }
 
+/** The questions a channel may get, by its format and the topics it leaves out, and the groups its server has seen inside its window. */
+async function libraryFor(config) {
+    const windowDays = Number(config.repeat_window_days) || DEFAULT_WINDOW_DAYS;
+    const blocked = parseThemeBlocklist(config.theme_blocklist);
+    const blockClause = blocked.length ? ` AND theme NOT IN (${placeholders(blocked.length)})` : '';
+    /* A channel set to polls must only ever draw poll cards — an open question
+       posted into a poll channel has no answers to vote on and reads as a bug.
+       'mixed' takes the whole pool; anything else is questions, as before. */
+    const format = String(config.post_format || 'question').toLowerCase();
+    const typeClause = format === 'poll' ? " AND card_type = 'poll'"
+        : format === 'mixed' ? ''
+            : " AND card_type <> 'poll'";
+    const [library] = await pool.execute(
+        `SELECT library_id, slug, content, options, theme, variant_group, card_type
+         FROM qotd_library
+         WHERE active = 1${typeClause}${blockClause}
+         ORDER BY library_id`,
+        blocked
+    );
+    // By group, so rewordings are covered by whichever twin was actually posted.
+    const [seenRows] = await pool.execute(
+        `SELECT DISTINCT variant_group FROM qotd_history
+         WHERE guild_id = ? AND variant_group IS NOT NULL
+           AND posted_at > DATE_SUB(NOW(), INTERVAL ? DAY)`,
+        [config.guild_id, windowDays]
+    );
+    return { library, seenHere: new Set(seenRows.map(r => r.variant_group)), windowDays };
+}
+
 /**
  * Choose the next library question for a channel.
  *
  * @param {Object} config - a qotd_channels row
  * @param {Object} [options]
- * @param {number} [options.dayOffset] - shifts the day used for rotation/pick, so the
- *        rotation can be simulated forward without waiting 90 days to find out it repeats.
+ * @param {Date} [options.at] - when it will be posted: the topic changes from day to day
+ * @param {Object[]} [options.after] - questions (core/qotd-poster.js nextQuestion) that come before it
+ *        and are not posted yet, so the coming days can be looked at without posting anything
  * @returns {Promise<{question: Object|null, tier: string, stats: Object}>}
  */
-export async function selectLibraryQuestion(config, options = {}) {
-    const day = dayIndex() + (options.dayOffset || 0);
+export async function selectLibraryQuestion(config, { at = new Date(), after = [] } = {}) {
+    const day = dayIndex(at);
     const guildId = config.guild_id;
-    const channelId = config.channel_id;
-    const windowDays = Number(config.repeat_window_days) || DEFAULT_WINDOW_DAYS;
     const crossDays = Number(config.cross_guild_spacing_days ?? DEFAULT_CROSS_GUILD_DAYS);
-    const blocked = parseThemeBlocklist(config.theme_blocklist);
-
-    // Everything this guild has seen inside its window — by group, so rewordings are
-    // covered by whichever twin was actually posted.
-    const [seenRows] = await pool.execute(
-        `SELECT DISTINCT variant_group FROM qotd_history
-         WHERE guild_id = ? AND variant_group IS NOT NULL
-           AND posted_at > DATE_SUB(NOW(), INTERVAL ? DAY)`,
-        [guildId, windowDays]
-    );
-    const seenHere = new Set(seenRows.map(r => r.variant_group));
+    const { library, seenHere, windowDays } = await libraryFor(config);
+    const planned = after.filter(q => q.library).map(q => q.library);
+    for (const q of planned) seenHere.add(q.variant_group);
 
     // What OTHER guilds have posted recently. Soft — relaxed before rule 1 is touched.
     const [elsewhereRows] = crossDays > 0
@@ -95,23 +119,7 @@ export async function selectLibraryQuestion(config, options = {}) {
          ORDER BY posted_at DESC LIMIT ${THEME_COOLDOWN_POSTS}`,
         [guildId]
     );
-    const recentThemes = new Set(recentThemeRows.map(r => r.theme));
-
-    const blockClause = blocked.length ? ` AND theme NOT IN (${placeholders(blocked.length)})` : '';
-    /* A channel set to polls must only ever draw poll cards — an open question
-       posted into a poll channel has no answers to vote on and reads as a bug.
-       'mixed' takes the whole pool; anything else is questions, as before. */
-    const format = String(config.post_format || 'question').toLowerCase();
-    const typeClause = format === 'poll' ? " AND card_type = 'poll'"
-        : format === 'mixed' ? ''
-            : " AND card_type <> 'poll'";
-    const [library] = await pool.execute(
-        `SELECT library_id, slug, content, options, theme, variant_group, card_type
-         FROM qotd_library
-         WHERE active = 1${typeClause}${blockClause}
-         ORDER BY library_id`,
-        blocked
-    );
+    const recentThemes = new Set([...[...planned].reverse(), ...recentThemeRows].slice(0, THEME_COOLDOWN_POSTS).map(r => r.theme));
 
     if (!library.length) {
         return { question: null, tier: 'empty-library', stats: { total: 0 } };
@@ -136,9 +144,8 @@ export async function selectLibraryQuestion(config, options = {}) {
 
     for (const [tier, candidates] of tiers) {
         if (!candidates.length) continue;
-        const idx = hashInt('qotd-pick', guildId, channelId, day) % candidates.length;
         return {
-            question: candidates[idx],
+            question: candidates[pickIndex(config, at, candidates.length)],
             tier,
             stats: {
                 total: library.length,
@@ -150,56 +157,38 @@ export async function selectLibraryQuestion(config, options = {}) {
         };
     }
 
-    // Every question in the library has been posted in this guild inside its window.
-    // Rather than break the 90-day promise silently, fall back to the single
-    // least-recently-seen question here and say so loudly.
-    logger.warn('[QOTD] Library exhausted for guild inside its no-repeat window', {
-        guildId, channelId, windowDays, libraryTotal: library.length,
-    });
-
-    const [[oldest]] = await pool.execute(
-        `SELECT l.library_id, l.slug, l.content, l.options, l.theme, l.variant_group, l.card_type,
-                MAX(h.posted_at) AS last_seen
-         FROM qotd_library l
-         JOIN qotd_history h ON h.variant_group = l.variant_group AND h.guild_id = ?
-         WHERE l.active = 1${typeClause}${blockClause}
-         GROUP BY l.library_id
-         ORDER BY last_seen ASC
-         LIMIT 1`,
-        [guildId, ...blocked]
+    // Every question in the library has been posted in this guild inside its window: the one that was asked longest ago comes again.
+    // core/qotd-poster.js says so in the log when it is posted.
+    const [lastRows] = await pool.execute(
+        `SELECT variant_group, MAX(posted_at) AS last_seen FROM qotd_history
+         WHERE guild_id = ? AND variant_group IS NOT NULL GROUP BY variant_group`,
+        [guildId]
     );
+    const lastSeen = new Map(lastRows.map(r => [r.variant_group, new Date(r.last_seen).getTime()]));
+    planned.forEach((q, i) => lastSeen.set(q.variant_group, AFTER_ALL_POSTED + i));
+    const seen = q => lastSeen.get(q.variant_group) ?? 0;
 
     return {
-        question: oldest || null,
+        question: library.reduce((oldest, q) => (seen(q) < seen(oldest) ? q : oldest)),
         tier: 'exhausted',
         stats: { total: library.length, unseenHere: 0, fresh: 0, windowDays },
     };
 }
 
 /**
- * Coverage report for a guild — how much runway is left before the window forces a repeat.
+ * How many questions a channel can still get before the window forces a repeat. Rewordings of one question count once.
+ * @param {Object} config - a qotd_channels row; { guild_id } alone stands for a channel with nothing changed
  */
-export async function libraryCoverage(guildId, windowDays = DEFAULT_WINDOW_DAYS, format = null) {
-    const fmt = String(format || '').toLowerCase();
-    const typeClause = fmt === 'poll' ? " AND card_type = 'poll'"
-        : fmt === 'question' ? " AND card_type <> 'poll'" : '';
-    const [[total]] = await pool.execute(
-        `SELECT COUNT(*) AS n, COUNT(DISTINCT variant_group) AS groups
-         FROM qotd_library WHERE active = 1${typeClause}`
-    );
-    const [[used]] = await pool.execute(
-        `SELECT COUNT(DISTINCT variant_group) AS n FROM qotd_history
-         WHERE guild_id = ? AND variant_group IS NOT NULL
-           AND posted_at > DATE_SUB(NOW(), INTERVAL ? DAY)`,
-        [guildId, windowDays]
-    );
-    return {
-        libraryQuestions: total.n,
-        distinctGroups: total.groups,
-        usedInWindow: used.n,
-        remaining: Math.max(0, total.groups - used.n),
-        windowDays,
-    };
+export async function libraryCoverage(config) {
+    const { library, seenHere, windowDays } = await libraryFor(config);
+    const groups = [...new Set(library.map(q => q.variant_group))];
+    return { questions: library.length, different: groups.length, left: groups.filter(g => !seenHere.has(g)).length, windowDays };
+}
+
+/** The library's topics with the number of questions in each. */
+export async function libraryThemes() {
+    const [rows] = await pool.execute('SELECT theme, COUNT(*) AS n FROM qotd_library WHERE active = 1 GROUP BY theme ORDER BY theme');
+    return rows.map(r => ({ theme: r.theme, n: Number(r.n) }));
 }
 
 export { DEFAULT_WINDOW_DAYS, DEFAULT_CROSS_GUILD_DAYS };

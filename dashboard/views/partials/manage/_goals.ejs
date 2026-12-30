@@ -1,0 +1,53 @@
+<%#
+  "What do you want to do?" on the server overview (core/manage-goals.js resolveGoals): common jobs in plain
+  words, each with its pages in the order to set them up. Collapsible; the open/closed choice is kept in this
+  browser (localStorage cfGoalsClosed). Self-contained (markup, style, script) so both manage templates include
+  it. Locals: guild, goals ([{ id, title, desc, steps: [{ page, title }] }] or null).
+%>
+<% if (Array.isArray(goals) && goals.length) { %>
+<details class="cf-goals" id="cfGoals" open>
+    <summary class="cf-goals-head">
+        <span class="cf-goals-title">What do you want to do?</span>
+        <span class="cf-goals-sub">Pick a goal to see which pages do it, in the order to set them up.</span>
+    </summary>
+    <ul class="cf-goals-grid">
+        <% goals.forEach(function (g) { %>
+        <li class="cf-goal" data-goal="<%= g.id %>">
+            <h3 class="cf-goal-title"><%= g.title %></h3>
+            <p class="cf-goal-desc"><%= g.desc %></p>
+            <ol class="cf-goal-steps">
+                <% g.steps.forEach(function (s) { %>
+                <li><a href="/manage/<%= guild.id %>?page=<%= encodeURIComponent(s.page) %>"><%= s.title %></a></li>
+                <% }); %>
+            </ol>
+        </li>
+        <% }); %>
+    </ul>
+</details>
+<style>
+    .cf-goals { margin: 0 0 var(--cf-6, 24px); padding: var(--cf-4, 16px) var(--cf-5, 20px); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg, 12px); }
+    .cf-goals-head { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--cf-3, 12px); }
+    .cf-goals-head::-webkit-details-marker { display: none; }
+    .cf-goals-head::before { content: ''; width: 7px; height: 7px; border-right: 2px solid var(--cf-text-3); border-bottom: 2px solid var(--cf-text-3); transform: rotate(-45deg); transition: transform var(--cf-base, 180ms) ease; align-self: center; margin-right: 4px; }
+    .cf-goals[open] > .cf-goals-head::before { transform: rotate(45deg); }
+    .cf-goals-title { font-size: var(--cf-text-lg, 17px); font-weight: 600; color: var(--cf-text); }
+    .cf-goals-sub { font-size: var(--cf-text-sm, 14px); color: var(--cf-text-3); }
+    .cf-goals-grid { list-style: none; margin: var(--cf-4, 16px) 0 0; padding: 0; display: grid; gap: var(--cf-3, 12px); grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+    .cf-goal { padding: var(--cf-3, 12px) var(--cf-4, 16px); border: 1px solid var(--cf-border); border-radius: var(--cf-radius, 8px); background: var(--cf-surface-2, transparent); min-width: 0; }
+    .cf-goal-title { margin: 0 0 2px; font-size: var(--cf-text-md, 15px); font-weight: 600; color: var(--cf-text); }
+    .cf-goal-desc { margin: 0 0 var(--cf-2, 8px); font-size: var(--cf-text-sm, 14px); line-height: 1.45; color: var(--cf-text-2); }
+    .cf-goal-steps { margin: 0; padding-left: 1.25em; display: grid; gap: 2px; font-size: var(--cf-text-sm, 14px); }
+    .cf-goal-steps a { color: var(--cf-accent); text-decoration: none; }
+    .cf-goal-steps a:hover, .cf-goal-steps a:focus-visible { text-decoration: underline; }
+</style>
+<script>
+(function () {
+    var el = document.getElementById('cfGoals');
+    if (!el) return;
+    try { if (localStorage.getItem('cfGoalsClosed') === '1') el.removeAttribute('open'); } catch (e) { /* storage off */ }
+    el.addEventListener('toggle', function () {
+        try { localStorage.setItem('cfGoalsClosed', el.open ? '0' : '1'); } catch (e) { /* storage off */ }
+    });
+}());
+</script>
+<% } %>

@@ -1,0 +1,33 @@
+<%#
+  Timer groups, on the Timers page (views/stream-bot/timers.ejs): timers that take turns (core/stream-bot/channel-basics/timer-groups.js).
+  /js/studio-web/timers.js, after common.js (window.SW), reads and saves /stream/bot/api/basics/timers and /timer-groups, and writes under
+  each timer of the page which group decides for it.
+%>
+<section class="cf-section" id="groups" aria-labelledby="swt-g-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="swt-g-title">Timer groups</h2>
+        <p class="cf-section-desc">Timers in a group take turns: the group posts one of them each interval instead of all of them. While a timer is in a group, the group's interval, "only while live", chat lines and place count instead of its own.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="swg-said" role="status" aria-live="polite"></span><button type="button" class="btn btn-secondary btn-sm" id="swg-new">New group</button></div></header>
+    <div class="cf-rows" id="swg-list"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+</section>
+
+<form id="swg-form" novalidate hidden>
+<section class="cf-section" aria-labelledby="swg-f-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="swg-f-title">New group</h2></div></header>
+    <div class="cf-rows">
+        <div class="cf-row swb-stack"><div class="sb-fields">
+            <div class="sb-field"><label for="swg-name">Name</label><input type="text" id="swg-name" maxlength="60" required></div>
+            <div class="sb-field"><label for="swg-every">One timer every (minutes)</label><input type="number" id="swg-every" min="1" max="1440" value="15"></div>
+            <div class="sb-field"><label for="swg-lines">After this many chat lines</label><input type="number" id="swg-lines" min="0" max="1000" value="0"></div>
+            <div class="sb-field"><label for="swg-where">Where</label><select id="swg-where"></select></div>
+            <div class="sb-field"><label for="swg-order">Order</label><select id="swg-order"><option value="rotate">In turn</option><option value="random">At random</option></select></div>
+            <div class="sb-field"><label for="swg-live">When</label><select id="swg-live"><option value="true">Only while live</option><option value="false">Always</option></select></div>
+        </div></div>
+        <div class="cf-row swb-stack"><div class="cf-row-text"><p class="cf-row-label">Timers in this group</p><p class="cf-row-desc">A timer can be in one group. Switched-off timers are skipped.</p></div>
+            <div class="swb-checks" id="swg-timers"></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swg-on">Group on</label><p class="cf-row-desc">While a group is off, none of its timers post.</p></div>
+            <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swg-on" checked></div></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swg-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary btn-sm" id="swg-cancel">Close</button><button type="submit" class="btn btn-primary btn-sm">Save</button></div>
+    </div>
+</section>
+</form>

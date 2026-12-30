@@ -14,7 +14,7 @@
 import express from 'express';
 import { sealSecret } from '../../utils/secret-field.js';
 import crypto from 'crypto';
-import { query } from '../../utils/db.js';
+import pool, { query } from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { PLATFORM_META, getAdapter } from '../services/platforms/registry.js';
 import { accountStore } from '../services/platforms/accounts.js';
@@ -107,6 +107,7 @@ router.get('/stream/connect/:platform/callback', ensureDiscordAuthed, async (req
         // YouTube Live (H-741): look for a live broadcast now (1 quota unit); afterwards every 10 minutes and on go-live hints.
         sb.youtube?.service?.checkNow(profile.id).catch(err => logger.warn(`[stream-connect] youtube check after link failed: ${err.message}`));
       } else if (platform === 'kick') {
+        if (wasUnlinked) await (await import('../../services/certifried-bot/chat-channels.js')).resumeChatChannel(pool, { platform: 'kick', channelId: account.platformUserId }).catch(err => logger.warn(`[stream-connect] kick chat bot not switched back on: ${err.message}`));
         const { ensureSubscribed } = await import('../../services/certifried-bot/kick-event-subscriptions.js');
         ensureSubscribed(account.platformUserId).catch(err => logger.warn(`[stream-connect] kick webhook subscribe failed: ${err.message}`));
       } else {

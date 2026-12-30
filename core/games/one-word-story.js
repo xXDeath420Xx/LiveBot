@@ -90,3 +90,16 @@ export function renderStory(state) {
   }
   return out.trim();
 }
+
+/** The whole story in pieces a Discord embed can hold, cut between sentences or words. [] while it is empty. */
+export function storyParts(state, max = 3500) {
+  const parts = [];
+  let rest = renderStory(state);
+  while (rest.length > max) {
+    const cut = ['\n', ' '].map((c) => rest.lastIndexOf(c, max)).find((i) => i > max / 2) ?? max;
+    parts.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}

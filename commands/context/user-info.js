@@ -35,9 +35,12 @@ export default {
         const user = interaction.targetUser;
         const member = interaction.targetMember
             ?? await interaction.guild?.members.fetch(user.id).catch(() => null);
+        // In a server without CertiFried, Discord's own member data: dates as text, roles as a list of ids.
+        const joined = member?.joinedTimestamp ?? Date.parse(member?.joined_at);
+        const boosting = member?.premiumSinceTimestamp ?? Date.parse(member?.premium_since);
 
         const embed = new EmbedBuilder()
-            .setColor(await themeColor(interaction.guild?.id).catch(() => 0x5865F2))
+            .setColor(themeColor(interaction.guild?.id))
             .setAuthor({ name: user.tag, iconURL: user.displayAvatarURL({ dynamic: true }) })
             .setThumbnail(user.displayAvatarURL({ dynamic: true, size: 256 }))
             .addFields(
@@ -52,18 +55,17 @@ export default {
             );
 
         if (member) {
-            if (member.joinedTimestamp) {
+            if (joined) {
                 embed.addFields({
                     name: 'Joined server',
-                    value: `<t:${Math.floor(member.joinedTimestamp / 1000)}:D> (<t:${Math.floor(member.joinedTimestamp / 1000)}:R>)`,
+                    value: `<t:${Math.floor(joined / 1000)}:D> (<t:${Math.floor(joined / 1000)}:R>)`,
                     inline: false,
                 });
             }
 
-            const roles = member.roles.cache
-                .filter(r => r.id !== interaction.guild.id)
-                .sort((a, b) => b.position - a.position)
-                .map(r => `${r}`);
+            const roles = member.roles?.cache
+                ? member.roles.cache.filter(r => r.id !== interaction.guild.id).sort((a, b) => b.position - a.position).map(r => `${r}`)
+                : (Array.isArray(member.roles) ? member.roles : []).map(id => `<@&${id}>`);
 
             if (roles.length) {
                 // Embed fields cap at 1024 characters; a member with many roles overflows it.
@@ -78,10 +80,10 @@ export default {
                 embed.addFields({ name: `Roles (${roles.length})`, value, inline: false });
             }
 
-            if (member.premiumSinceTimestamp) {
+            if (boosting) {
                 embed.addFields({
                     name: 'Boosting since',
-                    value: `<t:${Math.floor(member.premiumSinceTimestamp / 1000)}:R>`,
+                    value: `<t:${Math.floor(boosting / 1000)}:R>`,
                     inline: true,
                 });
             }

@@ -9,7 +9,6 @@ import * as demo from '../scripts/site-shots/demo-data.mjs';
 import { streamBotPages, STREAM_BOT_IDS } from '../scripts/site-shots/stream-bot-demo.mjs';
 import { scopeRows, connectionNotice, managedGuilds, pageJson, catalog } from '../dashboard/services/stream-bot-view.js';
 import { STREAM_BOT_SCOPES } from '../core/stream-bot/scopes.js';
-import { TWITCH_ADDED } from '../core/stream-bot/scope-plan.js';
 
 /*
  * The stream bot dashboard (/stream/bot: dashboard/routes/stream-bot.js, views/stream-bot/, public/js/stream-bot.js).
@@ -54,7 +53,7 @@ test('every stream bot page renders in Dark, Light and Sand with its heading and
             assert.equal(h1[1].trim(), H1[id], `${id}: h1`);
             assert.equal((html.match(/<h1\b/g) || []).length, 1, `${id}: one h1`);
             assert.ok(html.includes('<nav class="sb-tabs" aria-label="Stream bot">'), `${id}: tab nav`);
-            assert.ok(html.includes('href="/stream">Multicast</a>'), `${id}: link to Multicast`);
+            assert.ok(html.includes('href="/stream">Restream</a>'), `${id}: link to Restream`);
             assert.match(html, /aria-current="page">[A-Z]/, `${id}: the current tab is marked`);
             assert.ok(html.includes('src="/js/stream-bot.js'), `${id}: page script`);
             assert.ok(html.includes('src="/js/csrf.js'), `${id}: CSRF script`);
@@ -119,14 +118,17 @@ test('the OAuth result codes become fixed text; unknown codes show nothing', () 
     }
 });
 
-test('the scope table covers every Stream bot scope and marks the Phase 4 ones', () => {
+test('the scope table covers every Stream bot scope, says what each does by itself, and marks the one nothing uses', () => {
     const rows = scopeRows();
     assert.deepEqual(rows.map((r) => r.scope), [...STREAM_BOT_SCOPES]);
     for (const r of rows) assert.ok(r.enables.length > 3, `${r.scope}: says what it is for`);
     const later = rows.filter((r) => r.later).map((r) => r.scope).sort();
     // The stream actions use the manage scopes now (2026-11-19) and the Redemptions queue uses channel:manage:redemptions (2026-11-20).
-    // 2026-11-23 scope plan: the added scopes are asked for now; the features they turn on are on the gap list.
-    assert.deepEqual(later, [...TWITCH_ADDED.streamBot].sort());
+    assert.deepEqual(later, ['moderator:manage:suspicious_users']);
+    const says = (s) => rows.find((r) => r.scope === s).enables;
+    assert.match(says('moderator:manage:banned_users'), /your own buttons.*by itself only in what you switch on \(chat filters, sweeps/);
+    assert.match(says('moderator:manage:blocked_terms'), /sweep/); assert.match(says('moderator:manage:chat_messages'), /chat filters/);
+    assert.ok(rows.every((r) => r.enables !== 'Stream events'), 'every permission says what it is for');
     assert.equal(rows.find((r) => r.scope === 'user:read:chat').enables, 'Chat messages, Message deleted, chat cleared and chat mode triggers');
 });
 
@@ -195,7 +197,7 @@ test('every page and API route checks the session; only pairing and the device s
 
 test('the account menu and the phone menu link to the stream bot, after Settings', () => {
     const header = read('dashboard/views/partials/site-header.ejs');
-    assert.equal((header.match(/<a href="\/settings">Settings<\/a>\r?\n\s*<a href="\/stream\/bot">Stream bot<\/a>/g) || []).length, 2);
+    assert.equal((header.match(/<a href="\/settings">Settings<\/a>(?:\r?\n\s*<a href="\/settings\/\w+">[^<]+<\/a>)*\r?\n\s*<a href="\/stream\/bot">Stream bot<\/a>/g) || []).length, 2);
 });
 
 // ── browser ─────────────────────────────────────────────────────────────────────────────────

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
     parse, validateTemplate, renderTemplate, runDbOp, allowedMentionsFor, mentionTokensUsed, createApiLimiter, TEMPLATE_VARIABLES,
     MAX_DB_OPS, DB_VALUE_MAX, DB_USER_KEYS, DB_SERVER_KEYS, DB_SERVER_USER, DB_FULL_TEXT, DB_TOO_LONG_TEXT, DB_ERROR_TEXT,
@@ -83,13 +85,15 @@ test('the editor reference lists every storage token with an example', () => {
 
 // ── Rendering ───────────────────────────────────────────────────────────────
 
-test('!cookie: incr counts per member and shows the new total', async () => {
+test('!cookie, as the page offers it: counts per member and says "1 cookie", then "2 cookies"', async () => {
     const store = createMemoryStore();
-    const tpl = '{sender} has {db:incr:cookies} cookies';
-    assert.equal((await run(tpl, { store })).text, 'Death has 1 cookies');
+    const tpl = TEMPLATE_VARIABLES.find(v => v.token === '{db:incr:key}').example.replace(/^!cookie → /, '');
+    const page = fs.readFileSync(path.resolve(import.meta.dirname, '../dashboard/views/partials/manage/custom-commands.ejs'), 'utf8');
+    assert.ok(page.includes(`data-insert="${tpl}"`), 'the button on the page inserts the same');
+    assert.equal((await run(tpl, { store })).text, 'Death has 1 cookie');
     assert.equal((await run(tpl, { store })).text, 'Death has 2 cookies');
     assert.equal((await run('{db:incr:cookies:10} then {db:incr:cookies:-3}', { store })).text, '12 then 9');
-    assert.equal((await run(tpl, { store, userId: 'user-2' })).text, 'Death has 1 cookies', 'another member has their own');
+    assert.equal((await run(tpl, { store, userId: 'user-2' })).text, 'Death has 1 cookie', 'another member has their own');
     assert.equal(await store.get(G, U, 'cookies'), '9');
 });
 

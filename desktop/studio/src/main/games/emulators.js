@@ -18,6 +18,7 @@
  */
 const dgramDefault = require('node:dgram');
 const netDefault = require('node:net');
+const { isWebRequest } = require('./connector');
 
 const HEX = /^(0x)?[0-9a-f]{1,8}$/i;
 const hexOf = (s) => { const t = String(s ?? '').trim(); if (!HEX.test(t)) throw Object.assign(new Error('the memory address is not hex'), { code: 'bad_command' }); return t.replace(/^0x/i, '').toUpperCase(); };
@@ -154,11 +155,15 @@ function createBizhawkBridge({ getSettings, net = netDefault, logger = null }) {
         await close();
         await new Promise((resolve) => {
             server = net.createServer((sock) => {
-                if (client) { try { client.destroy(); } catch { /* ignore */ } }
-                client = sock;
                 let buf = '';
                 sock.setEncoding('utf8');
                 sock.on('data', (d) => {
+                    // The script speaks first ("hello", "poll"), and only then takes the place of an earlier one. A web page does not.
+                    if (client !== sock) {
+                        if (isWebRequest(d)) { sock.destroy(); return; }
+                        if (client) { try { client.destroy(); } catch { /* ignore */ } }
+                        client = sock;
+                    }
                     buf += d;
                     // BizHawk sends one message per write; split on its length prefix when several arrive together.
                     while (buf.length) {

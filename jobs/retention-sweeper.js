@@ -1,13 +1,13 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { isFrozen as cfxFrozen } from '../services/certifried-extension/freeze.js';
 import { planGuildSweeps, GUILD_RETENTION_EVENT_TYPE } from '../core/guild-log-retention.js';
 import { pruneEvidenceCache } from '../core/evidence-capture.js';
 import { pruneServerImageFiles } from '../core/server-image-uploads.js';
+import { childrenOf, deleteChildrenWhereSql } from '../core/child-tables.js';
 
 /**
  * Enforce the retention windows in `data_retention_policy`.
@@ -83,6 +83,10 @@ const SWEEP_GUARDS = Object.freeze({
     // rows age out. A "not an alt" decision is kept while the account it was matched with is still watched, so the
     // pair is never flagged again; once that account is gone it ages out like any other flag.
     alt_watchlist: "`source` IN ('kick', 'protection')",
+    // Copies of erased messages (migration 687). The same table keeps posts removed when CertiFried replaced another bot: those stay.
+    takeover_archived_messages: '`purge_job_id` IS NOT NULL',
+    // Answers to an event card (migration 665) stay while the event is still to come, however early they were given.
+    steam_game_night_rsvps: "NOT EXISTS (SELECT 1 FROM steam_game_nights n WHERE n.id = `steam_game_night_rsvps`.`night_id` AND n.closed_at IS NULL AND n.starts_at > NOW())",
     alt_flags: "(`status` <> 'dismissed' OR NOT EXISTS (SELECT 1 FROM alt_watchlist w WHERE w.user_id = `alt_flags`.`matched_user_id`"
         + " AND w.guild_id IN (`alt_flags`.`guild_id`, 'global')))",
 });
@@ -188,9 +192,10 @@ const TRANSCRIPT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '
 const TRANSCRIPT_FILE = /^transcript-\d+-\d+\.html$/;
 
 // Greeting-card media in dashboard/public/uploads: voice notes (/card/upload-audio), AI covers
-// (utils/image-generation.js persistImage, prefix ai_cover_*) and PDF-import pages (card_<id>_page_<n>.png).
+// (utils/image-generation.js persistImage, prefix ai_cover_*) and the pages of an imported PDF (dashboard/services/card-pdf-import.js;
+// until 2026-12 they were called card_<id>_page_<n>.png, and the PDF itself was kept as birthday_card_<guild>_<ms>.pdf).
 const CARD_UPLOAD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dashboard', 'public', 'uploads');
-const CARD_MEDIA_FILE = /^(audio_\d+_[a-z0-9]+\.webm|ai_cover_[a-z0-9_]+_\d+_[a-z0-9]+\.(?:png|jpe?g|webp|gif))$/;
+const CARD_MEDIA_FILE = /^(audio_\d+_[a-z0-9]+\.webm|card_pdf_\d+_\d+_[a-f0-9]+_\d+\.jpg|birthday_card_\d+_\d+\.pdf|ai_cover_[a-z0-9_]+_\d+_[a-z0-9]+\.(?:png|jpe?g|webp|gif))$/;
 const CARD_PAGE_FILE = /^card_(\d+)_page_\d+\.png$/;
 const CARD_MEDIA_GRACE_MS = 24 * 60 * 60 * 1000;   // a recording or cover made for a card not saved yet
 
@@ -202,16 +207,7 @@ async function loadPolicies() {
            FROM data_retention_policy
           WHERE enabled = 1 AND retain_days > 0`
     );
-    return sweepable(rows);
-}
-
-/**
- * The policy rows the sweep acts on. CertiFried Tycoon is frozen until v2 (H-636): its tables are archived as they
- * are (overhaul phase 5), so retention leaves cfx_* alone meanwhile. Everything else is swept, Greenhouse Tycoon's
- * gh_* rows (services/cfx/config/retention.js) included.
- */
-export function sweepable(rows) {
-    return cfxFrozen() ? rows.filter(r => !String(r.table_name).startsWith('cfx_')) : rows;
+    return rows;
 }
 
 /**
@@ -251,6 +247,13 @@ export async function sweepTable(schema, { table_name: policyName, timestamp_col
 
     let deleted = 0;
     let batches = 0;
+    const expired = `\`${column}\` < DATE_SUB(NOW(), INTERVAL ? DAY)${extra ? ` AND ${extra}` : ''}`;
+
+    // What only belongs to these rows goes first (a ticket's rating): core/child-tables.js.
+    for (const child of childrenOf(tableName)) {
+        const [r] = await pool.query(deleteChildrenWhereSql(child, expired), [retainDays]);
+        if (r.affectedRows) logger.info(`[Retention] ${child}: removed ${r.affectedRows} row(s) of expired ${tableName}`);
+    }
 
     // Tests pass rollupTable to roll a throwaway table up like the real one.
     const rollup = target.scoped ? null : ROLLUPS[rollupTable || tableName] || null;
@@ -264,9 +267,7 @@ export async function sweepTable(schema, { table_name: policyName, timestamp_col
             continue;
         }
         const [result] = await pool.query(
-            `DELETE FROM \`${tableName}\`
-              WHERE \`${column}\` < DATE_SUB(NOW(), INTERVAL ? DAY)${extra ? ` AND ${extra}` : ''}
-              LIMIT ?`,
+            `DELETE FROM \`${tableName}\` WHERE ${expired} LIMIT ?`,
             [retainDays, BATCH_SIZE]
         );
 
@@ -349,8 +350,8 @@ export function uploadNamesIn(values) {
 /**
  * The privacy policy says voice notes, AI covers and imported pages go with their signature or card. Deleting
  * the row left the file behind (publicly reachable), and recordings or covers never saved to a card stayed for
- * good. A voice note or AI cover that no card or signature points at, older than a day, is deleted; an
- * imported page goes once its card no longer exists. `dir`, `refs` and `cardIds` are for tests.
+ * good. A voice note, AI cover or imported page that no card or signature points at, older than a day, is deleted; an
+ * imported page of the old kind goes once its card no longer exists. `dir`, `refs` and `cardIds` are for tests.
  * @returns {Promise<{deleted: number}>}
  */
 export async function pruneCardMediaFiles({ dir = CARD_UPLOAD_DIR, refs, cardIds, now = Date.now() } = {}) {
@@ -532,7 +533,7 @@ export async function sweepGuildOverrides() {
  */
 export function startRetentionSweeper() {
     if (task) return task;
-    task = cron.schedule('20 4 * * *', runRetentionSweep, { scheduled: true });
+    task = cron.schedule('20 4 * * *', runRetentionSweep, { name: 'retention-sweep' });
     logger.info('[Retention] Sweeper scheduled (daily 04:20)');
     return task;
 }

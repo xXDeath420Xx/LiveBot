@@ -61,3 +61,36 @@ export function pricesToRecord(items, lastPrices) {
         return last == null || last !== item.priceRaw;
     });
 }
+
+/** The columns a cached wishlist row holds after throne_username, in the order they are written. */
+export const WISHLIST_COLUMNS = Object.freeze(['item_id', 'item_name', 'price_formatted', 'price_raw', 'currency', 'quantity',
+    'is_digital', 'is_available', 'not_in_stock', 'is_featured', 'is_crowdfunded', 'funding_percentage',
+    'image_url', 'link', 'collection_ids', 'total_contribution_formatted', 'created_at_throne']);
+const WISHLIST_NUMBERS = new Set(['price_raw', 'quantity', 'is_digital', 'is_available', 'not_in_stock', 'is_featured', 'is_crowdfunded', 'funding_percentage', 'created_at_throne']);
+
+/** One fetched item as the values of WISHLIST_COLUMNS. */
+export function wishlistValues(item) {
+    return [
+        item.id, item.name, item.priceFormatted, item.priceRaw, item.currency, item.quantity,
+        item.isDigital ? 1 : 0, item.isAvailable ? 1 : 0, item.notInStock ? 1 : 0, item.isFeatured ? 1 : 0,
+        item.isCrowdfunded ? 1 : 0, item.fundingPercentage || 0,
+        item.imageUrl, item.link, JSON.stringify(item.collectionIds),
+        item.totalContributionFormatted, item.createdAt ? item.createdAt.getTime() : null,
+    ];
+}
+
+/**
+ * Does the cache already hold exactly this wishlist? It is polled every couple of minutes and rarely changes; deleting and
+ * re-inserting the same items each time was a sixth of all rows the database wrote.
+ * @param {object[]} cachedRows  rows of throne_cached_wishlists
+ * @param {any[][]} freshValues  wishlistValues() of every fetched item
+ */
+export function sameWishlist(cachedRows, freshValues) {
+    if (!Array.isArray(cachedRows) || cachedRows.length !== freshValues.length) return false;
+    const text = (col, v) => (v === null || v === undefined ? '' : WISHLIST_NUMBERS.has(col) ? String(Number(v)) : String(v));
+    const cached = new Map(cachedRows.map((r) => [String(r.item_id), r]));
+    return freshValues.every((values) => {
+        const row = cached.get(String(values[0]));
+        return !!row && WISHLIST_COLUMNS.every((col, i) => text(col, row[col]) === text(col, values[i]));
+    });
+}

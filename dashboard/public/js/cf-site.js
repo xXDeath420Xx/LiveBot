@@ -1,8 +1,7 @@
 /*
  * cf-site.js — behaviour for the site frame (views/partials/site-header.ejs), loaded by the header
  * itself so every standalone page gets it: the phone menu, the account menu, avatar fallbacks,
- * and a small toast for action results (window.cfSite.toast(text, 'ok' | 'bad' | 'info')),
- * used instead of alert().
+ * and a small toast for action results (window.cfSite.toast(text, 'ok' | 'bad' | 'info')).
  */
 (function () {
     'use strict';
@@ -68,8 +67,16 @@
         t.className = 'cf-toast is-' + (tone || 'info');
         t.textContent = String(text || '');
         host.appendChild(t);
-        setTimeout(function () { t.classList.add('is-leaving'); }, tone === 'bad' ? 7000 : 4000);
-        setTimeout(function () { t.remove(); }, tone === 'bad' ? 7400 : 4400);
+        if (tone === 'bad') {   // what went wrong stays until it is closed: a few seconds are easily missed
+            t.setAttribute('role', 'alert');
+            var close = document.createElement('button');
+            close.type = 'button'; close.className = 'btn btn-secondary btn-sm'; close.textContent = 'Close';
+            close.addEventListener('click', function () { t.remove(); });
+            t.appendChild(close);
+            return;
+        }
+        setTimeout(function () { t.classList.add('is-leaving'); }, 4000);
+        setTimeout(function () { t.remove(); }, 4400);
     }
 
     window.cfSite = Object.assign(window.cfSite || {}, { toast: toast, ready: true });

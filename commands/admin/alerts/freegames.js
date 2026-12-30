@@ -3,6 +3,8 @@ import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { triggerManualCheck } from '../../../jobs/free-games-scheduler.js';
 import { themeColor } from '../../../core/guild-theme.js';
+import { currentFreeGames } from '../../../core/free-games-manager.js';
+import { refusePingBy } from '../../../core/staff-rights.js';
 
 export async function execute(interaction) {
   const subcommand = interaction.options.getSubcommand();
@@ -35,6 +37,8 @@ async function freeGamesSubscribe(interaction) {
   const channel = interaction.options.getChannel('channel');
   const mentionRole = interaction.options.getRole('mention-role');
   const customMessage = interaction.options.getString('custom-message');
+  const no = mentionRole && await refusePingBy(interaction, mentionRole);
+  if (no) return interaction.editReply({ content: no });
 
   try {
     const [existing] = await pool.execute(
@@ -163,7 +167,6 @@ async function freeGamesList(interaction) {
 
       const types = [];
       if (sub.notify_free) types.push('Free to Keep');
-      if (sub.notify_weekend) types.push('Free Weekend');
       if (sub.notify_dlc) types.push('DLC');
 
       let fieldValue = `**Channel:** ${channelMention}\n`;
@@ -190,7 +193,6 @@ async function freeGamesFilters(interaction) {
   const storesStr = interaction.options.getString('stores');
   const platformsStr = interaction.options.getString('platforms');
   const freeToKeep = interaction.options.getBoolean('free-to-keep');
-  const freeWeekend = interaction.options.getBoolean('free-weekend');
   const dlc = interaction.options.getBoolean('dlc');
 
   try {
@@ -253,11 +255,6 @@ async function freeGamesFilters(interaction) {
       values.push(freeToKeep ? 1 : 0);
     }
 
-    if (freeWeekend !== null) {
-      updates.push('notify_weekend = ?');
-      values.push(freeWeekend ? 1 : 0);
-    }
-
     if (dlc !== null) {
       updates.push('notify_dlc = ?');
       values.push(dlc ? 1 : 0);
@@ -304,13 +301,7 @@ async function freeGamesCurrent(interaction) {
   await interaction.deferReply();
 
   try {
-    const [products] = await pool.execute(
-      `SELECT * FROM free_games_products
-       WHERE is_active = 1
-       AND (until_date IS NULL OR until_date > NOW())
-       ORDER BY created_at DESC
-       LIMIT 25`
-    );
+    const products = await currentFreeGames(25);
 
     if (products.length === 0) {
       return interaction.editReply({

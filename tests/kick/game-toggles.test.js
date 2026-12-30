@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GAME_FEATURE_BY_COMMAND, SMOKE_GAMES, HELP_KEY, isGameOn, isGameSwitchedOff } from '../../services/certifried-bot/game-switches.js';
 import { resolveBuiltin } from '../../services/certifried-bot/command-registry.js';
+import { cleanChatSettings } from '../../core/stream-bot/channel-basics/settings.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
@@ -80,23 +81,13 @@ test('Kick page offers exactly SMOKE_GAMES and draws them off unless true', () =
     assert.match(page, /key: 'strains', label: 'Strains', desc: '!strain, !lineage and !elevated\./);
 });
 
-test('Twitch switch endpoint accepts only commands + SMOKE_GAMES', () => {
-    const src = read('dashboard/routes/stream-bot-channel.js');
-    assert.match(src, /import \{ SMOKE_GAMES \} from '\.\.\/\.\.\/services\/certifried-bot\/game-switches\.js';/);
-    assert.match(src, /new Set\(\['commands', \.\.\.SMOKE_GAMES\]\)/);
-    assert.match(src, /key = 'commands'/);
-    assert.match(src, /status\(400\)/);
-    assert.match(src, /JSON_SET\(COALESCE\(features_enabled, '\{\}'\), '\$\." \+ key \+ "', JSON_EXTRACT/);
-});
-
-test('Twitch page offers one switch per smoke game, posting { key, on }', () => {
-    const page = read('dashboard/views/stream-bot/channel-commands.ejs');
-    const keys = [...page.matchAll(/\{ key: '([a-z_]+)', label: '[^']+', desc: '/g)].map(m => m[1]).sort();
+test('Studio Web > Commands switches exactly SMOKE_GAMES, and only those that were sent', () => {
+    const { value } = cleanChatSettings({ games: { tokes: true, trivia: false, commands: true, 'x"]': true, __proto__: { spark: true } } });
+    assert.deepEqual(value, { games: { tokes: true, trivia: false } });
+    assert.deepEqual(cleanChatSettings({ on: true }).value, { on: true });
+    const page = read('dashboard/public/js/studio-web/commands.js');
+    const keys = [...page.slice(page.indexOf('var GAMES = ')).split(';')[0].matchAll(/\['([a-z_]+)', '[^']+', '!/g)].map((m) => m[1]).sort();
     assert.deepEqual(keys, [...SMOKE_GAMES].sort());
-    assert.match(page, /Cannabis games/);
-    assert.match(page, /\{ key: /);
-    assert.match(page, /feats\[g\.key\] === true|_feats\[g\.key\] === true/);
-    assert.match(page, /\{ key: [^}]*on: /);
 });
 
 test('command-handler passes the channel switches to getCommand', () => {

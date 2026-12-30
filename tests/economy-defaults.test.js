@@ -16,6 +16,7 @@ process.env.LOG_DIR = tmp;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pool = (await import('../utils/db.js')).default;
 const { ECONOMY_DEFAULTS, getEconomyConfig } = await import('../core/economy-manager.js');
+const { GAMES } = await import('../core/gambling-manager.js');
 const { loadManageSection } = await import('../dashboard/services/manage-sections.js');
 
 const NONE = '999000000000006681';
@@ -54,6 +55,15 @@ test('every economy_config column default matches ECONOMY_DEFAULTS, and a new ro
     assert.equal(Number(row.enabled), 1);
     const [[q]] = await pool.query("SELECT COUNT(*) AS n FROM economy_config WHERE currency_emoji = '?'");
     assert.equal(Number(q.n), 0, 'no row keeps the lost-emoji "?"');
+});
+
+test('the tables hold the settings the coin games read, and no others', async () => {
+    const [cols] = await pool.query(`SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('economy_config', 'gambling_config', 'currency_config')`);
+    const of = (table) => cols.filter(r => r.t === table && !['guild_id', 'updated_at'].includes(r.c)).map(r => r.c).sort();
+    assert.deepEqual(of('economy_config'), Object.keys(ECONOMY_DEFAULTS).sort());
+    assert.deepEqual(of('gambling_config'), ['enabled', 'min_bet', 'max_bet', 'cooldown_seconds', ...Object.keys(GAMES).map(g => `${g}_enabled`)].sort());
+    assert.deepEqual(of('currency_config'), [], 'name and emoji of the coins are in economy_config');
 });
 
 test('the Economy page loads every field it saves, and says whether the server ever saved', async () => {

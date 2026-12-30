@@ -83,12 +83,12 @@ test('export: the Twitch and Kick sign-ins and their destinations, without token
 test('delete: tokens revoked at Twitch and Kick first, then their destinations and the rows; nothing else touched', async () => {
     await seed();
     const { calls, fetchImpl } = recorder();
-    const out = await platformAccountsDelete(pool, OWNER, { table: ACC(), destinations: DEST(), revoke: true, encryption: fakeEncryption, fetchImpl, clientIds: { twitch: 'cid-test' }, clientSecrets: { twitch: 'cs-test' } });
+    const out = await platformAccountsDelete(pool, OWNER, { table: ACC(), destinations: DEST(), revoke: true, encryption: fakeEncryption, fetchImpl, clientIds: { twitch: 'cid-test', kick: 'kid' }, clientSecrets: { twitch: 'cs-test', kick: 'ks' } });
     assert.deepEqual(out, { [DEST()]: 2, [ACC()]: 2 });
     const tw = calls.filter((c) => c.url === REVOKE_URLS.twitch);
     assert.deepEqual(tw.map((c) => Object.fromEntries(new URLSearchParams(c.body))), [{ client_id: 'cid-test', token: 'TW-AT-SECRET' }]);
-    const kick = calls.filter((c) => c.url.startsWith(REVOKE_URLS.kick)).map((c) => Object.fromEntries(new URL(c.url).searchParams));
-    assert.deepEqual(kick, [{ token: 'KK-RT-SECRET', token_hint_type: 'refresh_token' }, { token: 'KK-AT-SECRET', token_hint_type: 'access_token' }]);
+    const kick = calls.filter((c) => c.url.startsWith(REVOKE_URLS.kick)).map((c) => [c.url, Object.fromEntries(new URLSearchParams(c.body))]);
+    assert.deepEqual(kick, [[REVOKE_URLS.kick, { token: 'KK-RT-SECRET', token_type_hint: 'refresh_token' }]], 'one call, which ends both tokens');
     const [left] = await pool.query(`SELECT owner_discord_id, platform FROM \`${ACC()}\` ORDER BY id`);
     assert.deepEqual(left.map((r) => `${r.owner_discord_id}:${r.platform}`), [`${OWNER}:youtube`, `${OTHER}:twitch`]);
     const [dleft] = await pool.query(`SELECT name FROM \`${DEST()}\` ORDER BY id`);
@@ -122,7 +122,7 @@ test('/privacy: exportFor lists the sign-ins with no profile; deleteFor uses the
     // The member, as a viewer, chatted on Kick (800000001, their Kick sign-in) in someone else's channel.
     await T.store.insertEvent(profile.id, { platform: 'kick', type: 'chat', channelId: '1', user: { id: '800000001', login: 'k', name: 'K', roles: [] }, message: 'hi', metadata: {}, occurredAt: new Date() });
     const { calls, fetchImpl } = recorder();
-    const p = createStreamBotPrivacy({ store: T.store, db: pool, encryption: fakeEncryption, fetchImpl, signInTables: { table: ACC(), destinations: DEST(), clientIds: { twitch: 'cid' } } });
+    const p = createStreamBotPrivacy({ store: T.store, db: pool, encryption: fakeEncryption, fetchImpl, signInTables: { table: ACC(), destinations: DEST(), clientIds: { twitch: 'cid', kick: 'kid' }, clientSecrets: { kick: 'ks' } } });
     const ex = await p.exportFor(OWNER);
     assert.ok(ex, 'exported with no stream bot profile');
     assert.deepEqual(ex.tables.stream_platform_accounts.rows.map((r) => r.platform).sort(), ['kick', 'twitch']);
@@ -149,5 +149,5 @@ test('wiring: privacy-manager reads the linked Twitch ids before the stream bot 
     assert.equal(classifyTable('stream_platform_accounts'), 'secret');
     const rows = CATEGORIES.find((c) => c.id === 'stream-bot').rows.map((r) => r.data + ' ' + r.remove);
     assert.ok(rows.some((r) => /Twitch and Kick sign-ins/.test(r) && /revokes the tokens at Twitch and Kick/.test(r)));
-    assert.ok(rows.some((r) => /Multicast destinations made from one of those sign-ins/.test(r)));
+    assert.ok(rows.some((r) => /Restream destinations made from one of those sign-ins/.test(r)));
 });

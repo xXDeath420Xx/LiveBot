@@ -4,7 +4,7 @@ import {
 } from 'discord.js';
 import {
   listSounds, getSoundByName, saveFromAttachment, deleteSound, playSound,
-  stopGuild, sanitizeName, ALLOWED_EXT, MAX_BYTES,
+  stopClip, soundboardRefusal, sanitizeName, ALLOWED_EXT, MAX_BYTES,
 } from '../../core/soundboard-manager.js';
 
 import { themeColor } from '../../core/guild-theme.js';
@@ -73,7 +73,7 @@ export default {
     .addSubcommand(s => s.setName('list').setDescription('📋 List this server\'s sounds'))
     .addSubcommand(s => s.setName('delete').setDescription('🗑️ Delete a sound')
       .addStringOption(o => o.setName('sound').setDescription('Which sound').setRequired(true).setAutocomplete(true)))
-    .addSubcommand(s => s.setName('stop').setDescription('⏹️ Stop playback and leave the channel')),
+    .addSubcommand(s => s.setName('stop').setDescription('⏹️ Stop the clip that is playing')),
 
   async autocomplete(interaction) {
     const focused = interaction.options.getFocused(true);
@@ -88,6 +88,11 @@ export default {
   async execute(interaction) {
     const sub = interaction.options.getSubcommand();
     const guildId = interaction.guildId;
+    if (!interaction.guild) return interaction.reply({ content: 'Use this in a server: every server has its own sounds.', ephemeral: true });
+
+    const action = { play: 'play', panel: 'play', upload: 'upload' }[sub];
+    const no = action ? await soundboardRefusal(interaction.member, action) : null;
+    if (no) return interaction.reply({ content: no, ephemeral: true, allowedMentions: { parse: [] } });
 
     if (sub === 'play') {
       const name = interaction.options.getString('sound');
@@ -116,7 +121,7 @@ export default {
       const file = interaction.options.getAttachment('file');
       const emoji = interaction.options.getString('emoji');
       await interaction.deferReply({ ephemeral: true });
-      const r = await saveFromAttachment(guildId, name, file, interaction.user.id, emoji || null);
+      const r = await saveFromAttachment(guildId, name, file, interaction.member, emoji || null);
       if (!r.ok) return interaction.editReply(`❌ ${r.reason}`);
       return interaction.editReply(`✅ Saved **${r.sound.name}**! Play it with \`/soundboard play\` or add it to the \`/soundboard panel\`.`);
     }
@@ -142,8 +147,8 @@ export default {
     }
 
     if (sub === 'stop') {
-      const stopped = await stopGuild(interaction.client, guildId);
-      return interaction.reply({ content: stopped ? '⏹️ Stopped.' : 'Nothing is playing.', ephemeral: true });
+      const was = stopClip(interaction.client, guildId);
+      return interaction.reply({ content: was === 'stopped' ? '⏹️ Stopped the clip.' : was === 'music' ? 'No clip is playing. `/music stop` ends the music.' : 'No clip is playing.', ephemeral: true });
     }
   },
 };

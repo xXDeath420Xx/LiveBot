@@ -1,7 +1,8 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { BIRTHDAY_ROLE_HOURS } from '../core/birthday-helpers.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 /**
  * Birthday Scheduler
@@ -121,11 +122,11 @@ export function startBirthdayScheduler(birthdayManager) {
   cron.schedule('*/15 * * * *', async () => {
     await cleanupExpiredBirthdayRoles();
     await deliverScheduledCards().catch(err => logger.error('[BirthdayScheduler] Scheduled card delivery failed: ' + err.message));
-  });
+  }, { name: 'birthday-roles-back' });
 
   // Birthdays and cards, every 15 minutes: each server's own midnight falls on one of these ticks
   // (whole-hour zones at :00, the half- and quarter-hour ones at :30 and :45). The server clock is UTC.
-  birthdayCheckTask = cron.schedule('*/15 * * * *', () => runBirthdayPass(birthdayManager));
+  birthdayCheckTask = cron.schedule('*/15 * * * *', () => runBirthdayPass(birthdayManager), { name: 'birthdays' });
 
   logger.info('[BirthdayScheduler] Birthday scheduler started (every 15 minutes, each server at its own midnight, multi-bot support enabled)');
 
@@ -182,7 +183,7 @@ export async function deliverScheduledCards({ db = pool, botManager = global.bot
           'SELECT announcement_channel_id, card_channel_id FROM birthday_config WHERE guild_id = ?', [card.guild_id]
         );
         const channelId = card.signing_channel_id || cfg?.announcement_channel_id || cfg?.card_channel_id || null;
-        const channel = client && channelId ? await client.channels.fetch(channelId).catch(() => null) : null;
+        const channel = await channelIn(client, card.guild_id, channelId);
         if (!channel) {
           log.warn(`[BirthdayScheduler] Scheduled card ${card.id}: no channel to post it in (guild ${card.guild_id})`);
           continue;

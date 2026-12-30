@@ -1,0 +1,154 @@
+<%#
+  GET /player/:guildId (dashboard/routes/music-player.js): the web player, for the members of a server. Locals: guildId, state
+  (core/music-web.js musicState) or null with closed (why there is nothing to see) and retry (try again by itself), and
+  settingsUrl (the Music page, for people who may manage the server). /js/music-player.js fills it and keeps it current.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Music player', description: 'What plays in your server, the queue and your playlists.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/music-player.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<% if (closed) { %>
+<div class="cf-page is-narrow">
+    <div class="cf-page-head"><div><h1 class="cf-page-title">Music player</h1></div></div>
+    <div class="cf-state cf-state--boxed" id="mp-closed"<% if (retry) { %> data-retry<% } %>>
+        <p class="cf-state-title"><%= closed %></p>
+        <% if (settingsUrl) { %><a class="btn btn-secondary btn-sm" href="<%= settingsUrl %>">Open the Music page</a><% } else { %><a class="btn btn-secondary btn-sm" href="/dashboard">Your servers</a><% } %>
+    </div>
+</div>
+<% } else { %>
+<div class="cf-page mp-page" id="mp" data-guild="<%= guildId %>">
+    <div class="cf-page-head"><div>
+        <h1 class="cf-page-title">Music in <%= state.server %></h1>
+        <p class="cf-page-sub">You hear it in the voice channel in Discord. Here you see what plays, change the queue and keep your playlists.<% if (settingsUrl) { %> <a href="<%= settingsUrl %>">Music settings</a><% } %></p>
+    </div></div>
+
+    <p class="cf-status-line" id="mp-status" role="status" aria-live="polite"></p>
+
+    <div class="mp-two">
+    <div class="mp-main">
+        <section class="cf-section" aria-labelledby="mp-now-title">
+            <header class="cf-section-head"><div>
+                <h2 class="cf-section-title" id="mp-now-title">Now playing</h2>
+                <p class="cf-section-desc" id="mp-where"></p>
+            </div></header>
+            <div class="cf-rows">
+                <div class="cf-state" id="mp-silent" hidden><p class="cf-state-title" id="mp-silent-title"></p><p class="cf-state-text" id="mp-silent-text"></p></div>
+                <div class="mp-now" id="mp-now" hidden>
+                    <img class="mp-cover" id="mp-cover" alt="" width="112" height="112" hidden>
+                    <div class="mp-now-text">
+                        <p class="mp-now-name" id="mp-name"></p>
+                        <p class="mp-now-by" id="mp-by"></p>
+                        <div class="mp-line" id="mp-line"><div class="mp-line-fill" id="mp-fill"></div></div>
+                        <p class="mp-time" id="mp-time"></p>
+                    </div>
+                </div>
+                <div class="mp-controls" id="mp-controls" hidden>
+                    <div class="mp-buttons">
+                        <button type="button" class="btn btn-primary" data-act="pause" data-longer="Resume">Pause</button>
+                        <button type="button" class="btn btn-secondary" data-act="skip">Skip</button>
+                        <button type="button" class="btn btn-secondary" data-act="stop">Stop</button>
+                        <button type="button" class="btn btn-secondary" data-act="lyrics" aria-expanded="false" aria-controls="mp-lyrics">Lyrics</button>
+                    </div>
+                    <div class="mp-field"><label for="mp-loop">Repeat</label>
+                        <select class="form-select" id="mp-loop"><option value="off">Off</option><option value="track">This song</option><option value="queue">The queue</option><option value="autoplay">Autoplay</option></select></div>
+                    <div class="mp-field mp-volume"><label for="mp-volume">Volume</label>
+                        <div class="cf-range"><input type="range" id="mp-volume" min="0" max="100" step="1"><output for="mp-volume" id="mp-level"></output></div></div>
+                </div>
+                <p class="mp-why" id="mp-why" hidden></p>
+                <div class="mp-lyrics" id="mp-lyrics" role="region" aria-label="Lyrics" tabindex="0" hidden></div>
+            </div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="mp-queue-title">
+            <header class="cf-section-head">
+                <div><h2 class="cf-section-title" id="mp-queue-title">Queue</h2><p class="cf-section-desc" id="mp-waiting"></p></div>
+                <div class="cf-section-actions" id="mp-queue-acts" hidden>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="shuffle">Shuffle</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="clear">Clear</button>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <ol class="mp-songs" id="mp-queue"></ol>
+                <div class="cf-state cf-state--compact" id="mp-queue-empty" hidden><p class="cf-state-text">Nothing is waiting. The songs you add come here.</p></div>
+                <div class="cf-section-foot" id="mp-more" hidden><button type="button" class="btn btn-secondary btn-sm" data-act="more">Show more</button></div>
+            </div>
+        </section>
+    </div>
+
+    <div class="mp-side">
+        <section class="cf-section" aria-labelledby="mp-add-title">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="mp-add-title">Add a song</h2></div></header>
+            <div class="cf-rows">
+                <form id="mp-add"><div class="mp-add">
+                    <label class="cf-row-label" for="mp-query">Song, artist or link</label>
+                    <p class="cf-row-desc" id="mp-query-desc">A link can also be a whole playlist, from YouTube, Spotify or SoundCloud.</p>
+                    <input type="text" class="form-control" id="mp-query" maxlength="1000" autocomplete="off" aria-describedby="mp-query-desc">
+                    <div class="mp-buttons">
+                        <button type="submit" class="btn btn-primary" data-act="add">Add to the queue</button>
+                        <button type="button" class="btn btn-secondary" data-act="look">Show results</button>
+                    </div>
+                    <p class="cf-status-line" id="mp-add-status" role="status" aria-live="polite"></p>
+                </div></form>
+                <ul class="mp-songs" id="mp-found"></ul>
+                <div class="cf-section-foot" id="mp-youtube" hidden><button type="button" class="btn btn-secondary btn-sm" data-act="youtube">Look on YouTube instead</button></div>
+            </div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="mp-lists-title">
+            <header class="cf-section-head"><div>
+                <h2 class="cf-section-title" id="mp-lists-title">Your playlists</h2>
+                <p class="cf-section-desc">Only you see them. In Discord, <code>/music playlist play</code> plays them.</p>
+            </div></header>
+            <div class="cf-rows">
+                <div class="mp-lists" id="mp-lists"></div>
+                <div class="cf-state cf-state--compact" id="mp-lists-empty" hidden><p class="cf-state-text">You have none in this server yet.</p></div>
+                <form id="mp-new"><div class="mp-add">
+                    <label class="cf-row-label" for="mp-newname">New playlist</label>
+                    <div class="cf-input-group"><input type="text" class="form-control" id="mp-newname" maxlength="100" placeholder="Name" autocomplete="off"><button type="submit" class="btn btn-secondary">Create</button></div>
+                </div></form>
+            </div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="mp-before-title" id="mp-before" hidden>
+            <header class="cf-section-head">
+                <div><h2 class="cf-section-title" id="mp-before-title">Played before</h2></div>
+                <div class="cf-segmented" role="group" aria-label="Which songs">
+                    <button type="button" data-before="history" aria-pressed="true">Just now</button>
+                    <button type="button" data-before="asked" aria-pressed="false">Asked for by you</button>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <ul class="mp-songs" id="mp-history"></ul>
+                <div class="cf-state cf-state--compact" id="mp-history-empty" hidden><p class="cf-state-text">Nothing yet.</p></div>
+            </div>
+        </section>
+    </div>
+    </div>
+
+    <dialog class="cf-modal-dialog" id="mp-save" aria-labelledby="mp-save-title">
+        <header class="cf-modal-head">
+            <div><h2 class="cf-modal-title" id="mp-save-title">Save to a playlist</h2><p class="cf-modal-desc" id="mp-save-song"></p></div>
+            <button type="button" class="cf-modal-close" data-act="close" aria-label="Close">&times;</button>
+        </header>
+        <div class="cf-modal-body">
+            <div class="mp-pick" id="mp-pick"></div>
+            <form id="mp-savenew"><label class="cf-row-label" for="mp-savename">Or a new playlist</label>
+                <div class="cf-input-group"><input type="text" class="form-control" id="mp-savename" maxlength="100" placeholder="Name" autocomplete="off"><button type="submit" class="btn btn-secondary">Create and save</button></div></form>
+            <p class="cf-status-line is-bad" id="mp-save-error" role="alert"></p>
+        </div>
+    </dialog>
+</div>
+<script type="application/json" id="mp-state"><%- (JSON.stringify(state) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+<% } %>
+</main>
+<%- include('partials/site-footer') %>
+<% if (!closed) { %><script src="/socket.io/socket.io.js" defer></script>
+<% } %><script src="/js/music-player.js" defer></script>
+</body>
+</html>

@@ -31,7 +31,7 @@ export const TWITCH_ADDED = Object.freeze({
         'moderator:read:moderators',          // channel.moderate v2: every moderator action (#19 moderation history, #6 revert log)
         'moderator:read:vips',                // channel.moderate v2 (same)
         'moderator:manage:automod_settings',  // Lockdown raises the AutoMod level and restores it (#5)
-        'moderator:manage:suspicious_users',  // Lockdown / participation gate marks or clears suspicious users (#5, #48)
+        'moderator:manage:suspicious_users',  // Marking or clearing suspicious users (#5, #48): nothing does it yet
         'channel:read:editors',               // Suggest your Twitch editors as Studio Web editors (#54)
     ]),
     // The server analytics grant (dashboard/routes/auth-twitch-broadcaster.js, twitch_role_sync_config.token_scopes): with the
@@ -68,7 +68,7 @@ export const PLAN_LABELS = Object.freeze({
     'moderator:read:chat_messages': 'Full moderation history from Twitch',
     'moderator:read:chat_settings': 'Full moderation history from Twitch',
     'moderator:manage:automod_settings': 'AutoMod level changes (Lockdown)',
-    'moderator:manage:suspicious_users': 'Mark or clear suspicious users',
+    'moderator:manage:suspicious_users': 'Mark or clear suspicious users (nothing uses it yet)',
     'channel:read:editors': 'Suggest your Twitch editors as Studio Web editors',
     'kicks:read': 'KICKs gifts and leaderboards',
 });

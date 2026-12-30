@@ -77,7 +77,7 @@ export async function getSecurityOverview(guild) {
     const threats = {};
     const add = (label, n) => { if (Number(n)) threats[label] = (threats[label] || 0) + Number(n); };
     for (const r of gate) add(eventGroup(r.action), r.n);
-    for (const r of phish) add(r.source === 'manual' || r.source === 'auto-list' ? 'Phishing links' : r.source === 'nsfw_image' ? 'NSFW chat images' : 'Message threats', r.n);
+    for (const r of phish) add(r.source === 'manual' || r.source === 'auto-list' ? 'Phishing links' : ['nsfw_image', 'discord_mark'].includes(r.source) ? 'NSFW chat images' : 'Message threats', r.n);
     for (const r of gbActions) add('Global ban network', r.n);
     add('Raid lockdown (joins blocked)', lockStats?.blocked);
     const INF = { RaidDetection: 'Raid detection', SelfbotDetection: 'Self-bot detection', AdaptiveSpam: 'Spam filters', AntiSpam: 'Spam filters' };

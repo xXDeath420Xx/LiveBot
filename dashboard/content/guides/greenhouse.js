@@ -1,6 +1,6 @@
 // Checked against: dashboard/routes/greenhouse.js, services/cfx/ (config/game.js, domain/*, http/routes/*),
 // commands/games/arcade.js + arcade-greenhouse-handler.js, dashboard/views/partials/manage/greenhouse.ejs,
-// frontend/greenhouse/src/views/your-data.js (the Your data card, H-641), frontend/greenhouse/src/activity-host.js and
+// docs/twitch-review/ (the Twitch extension; version 1.0.0 is released), frontend/greenhouse/src/views/your-data.js (the Your data card, H-641), frontend/greenhouse/src/activity-host.js and
 // frontend/activities/src/main.js (the Discord Activity).
 export default {
     slug: 'greenhouse',
@@ -51,7 +51,7 @@ export default {
         {
             title: 'See who plays in your server',
             text: [
-                'Admins can open **Economy & trading**, then **Greenhouse Tycoon**, on the dashboard. It shows the current season, this week\'s challenge and the members of the server who play, ranked by their season points.',
+                'Admins can open **Community**, then **Greenhouse Tycoon**, on the dashboard. It shows the current season, this week\'s challenge and the members of the server who play, ranked by their season points.',
             ],
             image: 'greenhouse-page',
         },
@@ -59,7 +59,7 @@ export default {
     notes: [
         'Seasons last 30 days, with a challenge in each of the first four weeks; everyone who finishes a challenge is paid. A week\'s challenge starts once 3 people have played in the last 7 days, and is skipped if that has not happened by the end of the week.',
         'Staff keep working while you are away, for up to 12 hours.',
-        'The Twitch panel extension is not released yet.',
+        'Streamers can put the game under their stream: in Twitch\'s Creator Dashboard open **Extensions**, search for Greenhouse Tycoon, install it and activate it as a **Panel**.',
     ],
     related: ['economy', 'levels'],
 };

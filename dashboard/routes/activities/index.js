@@ -97,6 +97,7 @@ function bucket({ burst, perSec, maxKeys = 50_000 }) {
 }
 
 const fail = (res, status, code, message) => res.status(status).json({ error: { code, message } });
+const LEFT = 'You are not in this server any more.';
 const sendError = (res, e) => {
     if (e instanceof WatchError || e instanceof JellyfinError || e instanceof ActivityAuthError) return fail(res, e.status, e.code, e.message);
     logger.error(`[activity] ${e?.stack || e}`);
@@ -112,6 +113,7 @@ export default function activitiesRouter({
     store = undefined,
     clock = () => Date.now(),
     startTicker = true,
+    beatMs = 15_000,
 } = {}) {
     const router = express.Router();
     let cfg = getCfg();
@@ -150,24 +152,20 @@ export default function activitiesRouter({
     // ── member rights, cached a minute ──
     const memberCache = new Map();
     // Read through the main bot, or the server's custom bot when the main one is not in it. No bot, or the member
-    // cannot be read: no rights (never fails open).
+    // cannot be read: no rights (never fails open). `left`: Discord says this person is not in the server any more. A session
+    // lasts for hours, so a ban or a kick has to count before it runs out.
     async function rightsFor(req, conf) {
         const { guildId, userId } = req.activity;
         const client = guildClientFor(req.app?.locals?.client, guildId);
         const k = `${guildId}:${userId}`;
         const hit = memberCache.get(k);
-        if (hit && Date.now() - hit.at < 60_000) return hit.v;
+        if (hit && clock() - hit.at < 60_000) return hit.v;
         let member = null;
-        try { member = await client?.guilds?.cache?.get(guildId)?.members?.fetch(userId); } catch { member = null; }
-        let hostRoleId = null;
-        try {
-            const { getConfig } = await import('../../../core/feature-config.js');
-            const party = await getConfig('jellyfin', guildId);
-            hostRoleId = party?.host_role_id ? String(party.host_role_id) : null;
-        } catch { hostRoleId = null; }
-        const v = memberRights(member, { config: conf, hostRoleId });
+        let left = false;
+        try { member = await client?.guilds?.cache?.get(guildId)?.members?.fetch(userId); } catch (e) { left = [10007, 10013].includes(Number(e?.code)); }   // Unknown Member, Unknown User
+        const v = { ...memberRights(member, { config: conf }), left };
         if (memberCache.size > 20_000) memberCache.clear();
-        memberCache.set(k, { v, at: Date.now() });
+        memberCache.set(k, { v, at: clock() });
         return v;
     }
 
@@ -182,7 +180,9 @@ export default function activitiesRouter({
     async function requireWatch(req, res) {
         const ctx = await watchContext(req);
         if (!ctx.avail.ok) { fail(res, 403, 'WATCH_OFF', ctx.avail.reason); return null; }
-        return ctx;
+        const rights = await rightsFor(req, ctx.conf);
+        if (rights.left) { fail(res, 403, 'NOT_A_MEMBER', LEFT); return null; }
+        return { ...ctx, rights };
     }
 
     const isController = (s, req, rights) => s.hostId === req.activity.userId || rights.control;
@@ -319,7 +319,7 @@ export default function activitiesRouter({
         try {
             const ctx = await requireWatch(req, res); if (!ctx) return;
             const s = sessionFor(req);
-            const rights = await rightsFor(req, ctx.conf);
+            const { rights } = ctx;
             res.json({ state: s ? watch.view(s) : null, serverNow: clock(), you: { id: req.activity.userId, canStart: rights.start, canControl: s ? isController(s, req, rights) : rights.start } });
         } catch (e) { sendError(res, e); }
     });
@@ -328,7 +328,7 @@ export default function activitiesRouter({
         let ctx;
         try { ctx = await requireWatch(req, res); } catch (e) { return sendError(res, e); }
         if (!ctx) return;
-        const rights = await rightsFor(req, ctx.conf);
+        const { rights } = ctx;
         const s = sessionFor(req, { create: true });
         res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
         res.flushHeaders?.();
@@ -343,7 +343,10 @@ export default function activitiesRouter({
             open = false;
             return res.end();
         }
-        const beat = setInterval(() => send('ping', { serverNow: clock() }), 15_000);
+        const beat = setInterval(() => {
+            send('ping', { serverNow: clock() });
+            rightsFor(req, ctx.conf).then((r) => { if (r.left && open) { send('error', { code: 'NOT_A_MEMBER', message: LEFT }); close(); res.end(); } }).catch(() => {});
+        }, beatMs);
         const close = () => {
             if (!open) return;
             open = false;
@@ -360,10 +363,10 @@ export default function activitiesRouter({
     api.post('/watch/play', async (req, res) => {
         try {
             const ctx = await requireWatch(req, res); if (!ctx) return;
-            const rights = await rightsFor(req, ctx.conf);
-            // Picking a title needs the server's watch party host role when one is set (as /movie), and, while
+            const { rights } = ctx;
+            // Picking a title needs the server's host role when the Cinema page sets one (as /movie), and, while
             // someone else hosts, control of this session. Nobody hosting and nothing playing: the picker becomes host.
-            if (!rights.start) return fail(res, 403, 'NOT_ALLOWED', 'Only members with this server\'s watch party host role can pick a film.');
+            if (!rights.start) return fail(res, 403, 'NOT_ALLOWED', 'Only members with the role this server chose for it can pick a film.');
             const s = sessionFor(req, { create: true });
             if (!isController(s, req, rights)) {
                 if (s.media || connectedHost(s)) return fail(res, 403, 'NOT_HOST', 'Only the host can pick what plays.');
@@ -406,7 +409,7 @@ export default function activitiesRouter({
             const ctx = await requireWatch(req, res); if (!ctx) return;
             const s = sessionFor(req);
             if (!s) return fail(res, 409, 'NOTHING_PLAYING', 'Nothing is playing.');
-            const rights = await rightsFor(req, ctx.conf);
+            const { rights } = ctx;
             if (!isController(s, req, rights)) return fail(res, 403, 'NOT_HOST', 'Only the host can control playback.');
             const action = String(req.body?.action || '');
             if (!['play', 'pause', 'seek', 'stop'].includes(action)) return fail(res, 400, 'BAD_ACTION', 'Unknown control.');
@@ -419,7 +422,7 @@ export default function activitiesRouter({
             const ctx = await requireWatch(req, res); if (!ctx) return;
             const s = sessionFor(req);
             if (!s?.media) return fail(res, 409, 'NOTHING_PLAYING', 'Nothing is playing.');
-            const rights = await rightsFor(req, ctx.conf);
+            const { rights } = ctx;
             if (!isController(s, req, rights)) return fail(res, 403, 'NOT_HOST', 'Only the host can skip.');
             const index = Number.isInteger(req.body?.index) ? req.body.index : s.queueIndex + 1;
             if (index < 0 || index >= s.queue.length) return fail(res, 409, 'QUEUE_END', 'Nothing is queued after this.');

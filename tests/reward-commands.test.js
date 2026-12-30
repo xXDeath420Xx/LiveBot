@@ -272,12 +272,12 @@ test('dispatch order: regular commands first, reward commands only when nothing 
 // ── routes ──
 const OWNER = '100000000000000777';
 function routeDb() {
-    const channel = { id: 31, platform: 'twitch', channel_id: '900000001', channel_name: 'crispy', features_enabled: JSON.stringify({ commands: true }), command_prefix: '!' };
+    const channel = { id: 31, platform: 'twitch', channel_id: '900000001', channel_name: 'maple', features_enabled: JSON.stringify({ commands: true }), command_prefix: '!' };
     const inner = listDb({ table: [{ reward_id: 'old', title: 'Old' }], custom: [{ command_name: 'discord', is_enabled: 1 }] });
     const execute = async (sql, p = []) => {
         if (/FROM tokes_channels WHERE platform = 'twitch' AND channel_id = \?/.test(sql)) return [p[0] === channel.channel_id ? [channel] : []];
         if (/FROM tokes_channels WHERE platform = 'kick' AND channel_id = \?/.test(sql)) return [[]];
-        if (/SELECT features_enabled(, command_prefix)? FROM tokes_channels WHERE id = \?/.test(sql)) return [[channel]];
+        if (/SELECT features_enabled(, \w+)* FROM tokes_channels WHERE id = \?/.test(sql)) return [[channel]];
         if (/^UPDATE tokes_channels SET features_enabled = JSON_SET\(COALESCE\(features_enabled, '\{\}'\), '\$\.reward_commands', JSON_EXTRACT\(\?, '\$'\)\) WHERE id = \?/.test(sql)) {
             const f = JSON.parse(channel.features_enabled); f.reward_commands = JSON.parse(p[0]); channel.features_enabled = JSON.stringify(f); return [{ affectedRows: 1 }];
         }
@@ -285,13 +285,13 @@ function routeDb() {
     };
     return { execute, query: async () => [[]], channel };
 }
-function routeApp({ user = { id: OWNER, username: 'crispy' }, allRewards = async () => [{ id: 'r1', title: '🍊: Koolaid Man' }, { id: 'r2', title: 'Discord' }, { id: 'r3', title: '🍊🍊' }] } = {}) {
+function routeApp({ user = { id: OWNER, username: 'maple' }, allRewards = async () => [{ id: 'r1', title: '🍊: Koolaid Man' }, { id: 'r2', title: 'Discord' }, { id: 'r3', title: '🍊🍊' }] } = {}) {
     forgetRewards();
     const db = routeDb();
     const profile = { id: 7, settings: {} };
     const store = {
         prefix: 'stream_bot_', ensureProfile: async () => profile, getProfileByOwner: async () => profile,
-        listChannels: async () => [{ platform: 'twitch', platform_user_id: '900000001', login: 'crispy' }],
+        listChannels: async () => [{ platform: 'twitch', platform_user_id: '900000001', login: 'maple' }],
         profilesForChannel: async () => [{ profileId: 7 }],
         getTwitchGrant: async () => ({ twitch_user_id: '900000001', status: 'active', scopes: [] }),
     };

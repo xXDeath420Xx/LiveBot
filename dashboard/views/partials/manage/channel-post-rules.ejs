@@ -1,12 +1,13 @@
 <%#
   Channel post rules: per-channel limits enforced by core/channel-post-rules.js (images only, blocked link
-  domains, level / activity / membership-age gates, cooldown, exempt roles). Loads and saves through
+  domains, level / activity / membership-age gates, cooldown, exempt roles), and the thread under each post
+  (core/post-threads.js). Loads and saves through
   /api/guilds/:id/channel-post-rules (GET, PUT /:channelId, DELETE /:channelId). One collapsible row per
   channel, built on the settings-row kit (cf-settings.css); field names match the API body.
 %>
 <%
 const cprIsVoice = (c) => !!(c && typeof c.isVoiceBased === 'function' && c.isVoiceBased());
-const cprChannels = (typeof channels !== 'undefined' ? channels : []).filter(c => !cprIsVoice(c)).map(c => ({ id: c.id, name: c.name }));
+const cprChannels = (typeof channels !== 'undefined' ? channels : []).filter(c => !cprIsVoice(c)).map(c => ({ id: c.id, name: c.name, type: c.type }));
 const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.id, name: r.name, color: r.hexColor && r.hexColor !== '#000000' ? r.hexColor : '' }));
 %>
 <style>
@@ -20,7 +21,7 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
 <div class="page-section" id="cprPage">
     <div class="page-section-header">
         <div>
-            <div class="page-section-title"><i class="fas fa-filter"></i><span>Channel post rules</span></div>
+            <div class="page-section-title"><i class="fas fa-filter"></i><h1><%= locals.pageTitle || 'Channel post rules' %></h1></div>
             <div class="page-section-subtitle">Pick a channel, then set who may post there and what.</div>
         </div>
     </div>
@@ -102,6 +103,8 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
         if (Number(rule.min_messages) > 0) chip(rule.min_messages + ' messages in ' + rule.activity_window_days + ' days');
         if (Number(rule.min_member_days) > 0) chip(rule.min_member_days + ' days in server');
         if (Number(rule.cooldown_hours) > 0) chip(rule.cooldown_hours + 'h cooldown');
+        if (rule.thread_enabled) chip('Thread under each post');
+        if (rule.thread_enabled && rule.thread_problem) chip('Threads do not open', 'is-warn');
         if (!out.length) chip('No limits set');
         return el('span', { class: 'cf-chips' }, ...out);
     }
@@ -114,7 +117,7 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
 
         const form = el('form', { class: 'cf-rows', novalidate: true });
         form.append(
-            row('Rules on', 'Off keeps the settings but stops checking posts here.', sw('enabled', rule.enabled), { sw: true }),
+            row('Rules on', 'Off keeps the settings, but posts here are not checked and get no threads.', sw('enabled', rule.enabled), { sw: true }),
             row('Images only', 'Posts need an image attached, or a direct link to an image file. Videos and link previews do not count.', sw('require_image', rule.require_image), { sw: true }),
             row('Delete posts that break a rule', 'Off only logs them.', sw('delete_violations', rule.delete_violations), { sw: true }),
             row('Tell the member why', 'By DM. When the post is deleted and their DMs are closed, a note in the channel for 30 seconds instead.', sw('notify_user', rule.notify_user), { sw: true }),
@@ -137,6 +140,34 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
         CHANNELS.forEach(c => { const o = new Option('#' + c.name, c.id); o.selected = c.id === rule.log_channel_id; ls.add(o); });
         form.append(row('Log channel', 'Where removed posts are reported.', ls));
 
+        const channel = CHANNELS.find(c => c.id === rule.channel_id);
+        const canThread = !channel || channel.type == null || [0, 5].includes(channel.type);
+        const threadSwitch = sw('thread_enabled', rule.thread_enabled);
+        threadSwitch.disabled = !canThread && !rule.thread_enabled;
+        const threadName = el('input', { type: 'text', class: 'form-control', name: 'thread_name', maxlength: '100', placeholder: '{text}', autocomplete: 'off' });
+        threadName.value = rule.thread_name || '';
+        const example = el('p', { class: 'cf-field-hint', 'aria-live': 'polite' });
+        const nameRow = row('Thread name', 'You can use {text} (the first line of the post), {user} and {date}. Left empty, it is the first line, or who posted when there is no text.', threadName);
+        nameRow.classList.add('cf-row--sub');
+        nameRow.querySelector('.cf-row-control').append(example);
+        const problem = el('div', { class: 'cf-notice is-warn', role: 'status' }, el('div', { class: 'cf-notice-body' }));
+        const paintThreads = () => {
+            nameRow.hidden = !threadSwitch.checked;
+            problem.hidden = !(threadSwitch.checked && rule.thread_problem);
+            problem.firstChild.textContent = rule.thread_problem || '';
+            const today = new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
+            const name = (threadName.value.trim() || '{text}').replace(/\{text\}/g, 'My first oil painting').replace(/\{user\}/g, 'New Member').replace(/\{date\}/g, today);
+            example.textContent = 'Example: ' + name.slice(0, 100);
+        };
+        threadSwitch.addEventListener('change', paintThreads);
+        threadName.addEventListener('input', paintThreads);
+        form.append(el('div', { class: 'cf-rows-head', text: 'Threads' }), problem,
+            row('Open a thread under each post', canThread
+                ? 'A few seconds after it is posted, if no rule removed it. Not under replies, commands and posts of bots. Members need "Send Messages in Threads" to answer there.'
+                : 'Discord only has threads under posts in text and announcement channels.', threadSwitch, { sw: true }),
+            nameRow);
+        paintThreads();
+
         const status = el('span', { class: 'cf-foot-note', role: 'status', 'aria-live': 'polite', text: rule._new ? 'Not saved yet.' : '' });
         const remove = el('button', { type: 'button', class: 'btn btn-danger', text: rule._new ? 'Discard' : 'Remove rules' });
         const save = el('button', { type: 'submit', class: 'btn btn-primary', text: 'Save' });
@@ -152,6 +183,7 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
                 min_member_days: fd.get('min_member_days'), cooldown_hours: fd.get('cooldown_hours'),
                 blocked_link_domains: String(fd.get('blocked_link_domains') || '').split(/[\s,]+/).filter(Boolean),
                 exempt_role_ids: Array.from(rs.selectedOptions).map(o => o.value), log_channel_id: fd.get('log_channel_id') || null,
+                thread_enabled: threadSwitch.checked, thread_name: threadName.value.trim(),
             };
             try {
                 const r = await fetch(`${API}/${rule.channel_id}`, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -161,13 +193,14 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
                 delete rule._new;
                 remove.textContent = 'Remove rules';
                 summaryChips.replaceWith(chips(rule));
-                status.textContent = 'Saved.';
+                status.textContent = j.warning ? 'Saved. ' + j.warning : 'Saved.';
+                paintThreads();
                 paintCount();
             } catch (err) { status.textContent = err.message || 'Could not reach the server.'; }
             save.disabled = false;
         });
         remove.addEventListener('click', async () => {
-            if (!rule._new && !confirm('Remove every post rule from ' + chName(rule.channel_id) + '? Anyone will be able to post there again.')) return;
+            if (!rule._new && !await CFDialog.ask('Remove every post rule from ' + chName(rule.channel_id) + '?', 'Remove the rules', { text: 'Anyone can post there again.', keep: 'Keep them' })) return;
             if (rule._new) { rules = rules.filter(x => x !== rule); render(); return; }
             remove.disabled = true; status.textContent = 'Removing...';
             try {
@@ -201,7 +234,8 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
         if (!add.value) return;
         const id = add.value;
         rules.push({ _new: true, channel_id: id, enabled: true, require_image: true, blocked_link_domains: [], min_level: 0, min_messages: 0,
-            activity_window_days: 30, min_member_days: 0, cooldown_hours: 0, exempt_role_ids: [], delete_violations: true, notify_user: true, log_channel_id: null });
+            activity_window_days: 30, min_member_days: 0, cooldown_hours: 0, exempt_role_ids: [], delete_violations: true, notify_user: true, log_channel_id: null,
+            thread_enabled: false, thread_name: '', thread_problem: null });
         render(id);
         const opened = list.querySelector('details[open]');
         if (opened) opened.scrollIntoView({ block: 'nearest' });

@@ -3,12 +3,18 @@
  * odds and edge cases are testable without Discord.
  *
  * All stakes are Cat Coins (core/catbot/economy.js). Nothing here touches the DB.
+ *
+ * Over many plays every bet gives back a little less than it takes, never more: otherwise coins
+ * stop meaning anything (a scratch card once returned 11 times its price on average).
+ * tests/catbot-odds.test.js works out each return exactly and plays it out as well; change a prize
+ * or a weight and it says what that does.
  */
 
 // ── 1. Slots ─────────────────────────────────────────────────────────────────
 export const SLOT_REELS = ['🐱', '🐟', '🧶', '🥛', '⭐', '💎'];
-// Three of a kind pays this multiple of the bet; two of a kind pays 2×.
-const SLOT_TRIPLE = { '🐱': 5, '🐟': 6, '🧶': 8, '🥛': 10, '⭐': 20, '💎': 50 };
+// Three of a kind pays this multiple of the bet; two of a kind pays 1.5×. Returns 96%.
+export const SLOT_PAIR = 1.5;
+export const SLOT_TRIPLE = Object.freeze({ '🐱': 3, '🐟': 3, '🧶': 4, '🥛': 5, '⭐': 8, '💎': 50 });
 
 export function playSlots(bet, rng = Math.random) {
   const reels = Array.from({ length: 3 }, () => SLOT_REELS[Math.floor(rng() * SLOT_REELS.length)]);
@@ -16,7 +22,7 @@ export function playSlots(bet, rng = Math.random) {
 
   let multiplier = 0;
   if (a === b && b === c) multiplier = SLOT_TRIPLE[a];
-  else if (a === b || b === c || a === c) multiplier = 2;
+  else if (a === b || b === c || a === c) multiplier = SLOT_PAIR;
 
   const payout = Math.floor(bet * multiplier);
   return { reels, multiplier, payout, net: payout - bet, won: payout > bet };
@@ -47,11 +53,29 @@ export function spinRoulette(bet, wager, rng = Math.random) {
 }
 
 // ── 4. Scratch card ──────────────────────────────────────────────────────────
-const SCRATCH_SYMBOLS = ['🐾', '🐟', '🧶', '⭐', '💎', '🗑️'];
-const SCRATCH_PRIZE = { '🐾': 2, '🐟': 3, '🧶': 5, '⭐': 12, '💎': 30, '🗑️': 0 };
+// How often each symbol is under the foil (of 100), and what three of it pay; every further one of
+// the same adds the prize again. Returns 95%; a card wins about once in three.
+export const SCRATCH = Object.freeze([
+  { symbol: '🐾', weight: 19, prize: 1.5 },
+  { symbol: '🐟', weight: 13, prize: 2 },
+  { symbol: '🧶', weight: 8, prize: 3 },
+  { symbol: '⭐', weight: 5, prize: 8 },
+  { symbol: '💎', weight: 3, prize: 30 },
+  { symbol: '🗑️', weight: 52, prize: 0 },
+]);
+const SCRATCH_PRIZE = Object.fromEntries(SCRATCH.map(s => [s.symbol, s.prize]));
+
+function scratchSymbol(rng) {
+  let r = rng() * 100;
+  for (const { symbol, weight } of SCRATCH) {
+    r -= weight;
+    if (r < 0) return symbol;
+  }
+  return SCRATCH.at(-1).symbol;
+}
 
 export function playScratch(bet, rng = Math.random) {
-  const grid = Array.from({ length: 9 }, () => SCRATCH_SYMBOLS[Math.floor(rng() * SCRATCH_SYMBOLS.length)]);
+  const grid = Array.from({ length: 9 }, () => scratchSymbol(rng));
   const tally = new Map();
   for (const s of grid) tally.set(s, (tally.get(s) || 0) + 1);
 
@@ -229,11 +253,12 @@ export function bakeryCollect(level, sinceMs, nowMs = Date.now()) {
 }
 
 // ── 12. Chaos ────────────────────────────────────────────────────────────────
+// Returns 95%, not counting the cat that takes the wallet.
 export const CHAOS_OUTCOMES = Object.freeze([
-  { id: 'nothing', weight: 300, text: 'Absolutely nothing happens.', multiplier: 1 },
+  { id: 'nothing', weight: 160, text: 'Absolutely nothing happens.', multiplier: 1 },
   { id: 'small', weight: 250, text: 'A cat drops a coin at your feet.', multiplier: 1.2 },
   { id: 'refund', weight: 150, text: 'The cat looks unimpressed and gives it back.', multiplier: 1 },
-  { id: 'loss', weight: 200, text: 'A cat knocks your coins off the table.', multiplier: 0 },
+  { id: 'loss', weight: 340, text: 'A cat knocks your coins off the table.', multiplier: 0 },
   { id: 'double', weight: 80, text: 'The cats approve. Your coins double.', multiplier: 2 },
   { id: 'jackpot', weight: 18, text: 'THE CATS ASCEND. Ten times your stake.', multiplier: 10 },
   { id: 'void', weight: 2, text: 'A void cat devours your entire wallet.', multiplier: 0, voidsWallet: true },

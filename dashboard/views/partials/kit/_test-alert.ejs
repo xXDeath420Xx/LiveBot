@@ -1,0 +1,13 @@
+<%# The row under a protection's alert channel that posts a sample there (core/test-alerts.js, js/test-alert.js).
+     Params: test (its key in TESTS), name (for screen readers: "raid"), field (the id of the channel select). %>
+<div class="cf-row">
+    <div class="cf-row-text">
+        <span class="cf-row-label">Test the alert</span>
+        <p class="cf-row-desc">Posts a sample where a real one would go, marked as a test. Nobody is pinged.</p>
+        <span class="cf-status-line" id="cfk-test-<%= test %>" role="status" aria-live="polite"></span>
+    </div>
+    <div class="cf-row-control">
+        <button type="button" class="btn btn-secondary" data-test-alert="<%= test %>" data-guild-id="<%= guild.id %>" data-channel-field="<%= field %>" aria-label="Send a test <%= name %> alert" aria-describedby="cfk-test-<%= test %>">Send a test</button>
+    </div>
+</div>
+<script src="/js/test-alert.js"></script>

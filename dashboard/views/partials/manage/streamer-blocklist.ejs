@@ -19,7 +19,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-ban" aria-hidden="true"></i>
-                <span>Blocked streamers</span>
+                <h1><%= locals.pageTitle || 'Blocked streamers' %></h1>
             </div>
             <div class="page-section-subtitle">Nothing is posted about these accounts in this server.</div>
         </div>
@@ -44,7 +44,6 @@
                             <option value="kick">Kick</option>
                             <option value="youtube">YouTube</option>
                             <option value="tiktok">TikTok</option>
-                            <option value="rumble">Rumble</option>
                         </select>
                     </div>
                 </div>
@@ -110,13 +109,12 @@
 (function () {
     var api = '/api/guilds/<%= guild.id %>/streamer-blocklist';
     var globalApi = api + '/global';
-    var NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo', facebook: 'Facebook' };
+    var NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok' };
     var LINKS = {
         twitch: function (u) { return 'https://twitch.tv/' + u; },
         kick: function (u) { return 'https://kick.com/' + u; },
         youtube: function (u) { return 'https://youtube.com/@' + u; },
-        tiktok: function (u) { return 'https://tiktok.com/@' + u; },
-        rumble: function (u) { return 'https://rumble.com/c/' + u; }
+        tiktok: function (u) { return 'https://tiktok.com/@' + u; }
     };
 
     function el(tag, cls, text) {
@@ -244,7 +242,7 @@
         var base = item.getAttribute('data-scope') === 'global' ? globalApi : api;
         try {
             if (btn.getAttribute('data-act') === 'remove') {
-                if (!confirm('Remove from the list? Their next stream can be announced again.')) return;
+                if (!await CFDialog.ask('Remove them from the list?', 'Remove them', { text: 'Their next stream can be announced again.', keep: 'Keep them blocked' })) return;
                 btn.disabled = true;
                 await call('DELETE', base + '/' + id);
                 load();
@@ -256,7 +254,7 @@
             }
         } catch (err) {
             btn.disabled = false;
-            alert(err.message);
+            CFDialog.say(err.message, 'error');
         }
     }
     document.getElementById('sbl-list').addEventListener('click', onListClick);

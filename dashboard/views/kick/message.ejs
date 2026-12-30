@@ -6,7 +6,7 @@
   <section class="cf-section">
     <div class="cf-rows">
       <div class="cf-state">
-        <p class="cf-state-title"><%= typeof heading !== 'undefined' ? heading : 'Something went wrong' %></p>
+        <h1 class="cf-state-title"><%= typeof heading !== 'undefined' ? heading : 'Something went wrong' %></h1>
         <p class="cf-state-text"><%= typeof message !== 'undefined' ? message : '' %></p>
         <% if (typeof actionHref !== 'undefined' && actionHref) { %>
           <a class="btn btn-primary" href="<%= actionHref %>"><%= typeof actionLabel !== 'undefined' && actionLabel ? actionLabel : 'Continue' %></a>

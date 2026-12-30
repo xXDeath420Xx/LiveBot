@@ -17,7 +17,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-dragon"></i>
-                <span>Digimon</span>
+                <h1><%= locals.pageTitle || 'Digimon' %></h1>
             </div>
             <div class="page-section-subtitle">Played with <code>/digimon</code>. No AI is used anywhere in it.</div>
         </div>
@@ -434,21 +434,21 @@ Name it with <code>/digimon tame</code> to make it yours.</div>
     $('dgQuizDay').addEventListener('change', loadQuiz);
     $('dgResetAll').addEventListener('click', e => busy(e.currentTarget, async () => {
         if ($('dgResetConfirm').value.trim() !== 'RESET') throw new Error('Type RESET in the box first.');
-        if (!confirm('Delete every member\'s Digimon, bits and quiz results in this server? This cannot be undone.')) return;
+        if (!await CFDialog.ask('Delete the Digimon of every member of this server?', 'Delete them all', { text: 'Their bits and quiz results go too. Nothing of it can be brought back.', keep: 'Keep them' })) return;
         await api(base + '/reset', { method: 'POST', body: JSON.stringify({ all: true, confirm: 'RESET' }) });
         $('dgResetConfirm').value = '';
         await reloadAll();
     }));
-    root.addEventListener('click', e => {
+    root.addEventListener('click', async e => {
         const rs = e.target.closest('[data-reset]');
         if (rs) {
-            if (!confirm(`Reset ${rs.dataset.name}? Their Digimon, field guide, bits, meat and quiz results in this server are deleted.`)) return;
+            if (!await CFDialog.ask(`Reset ${rs.dataset.name}?`, 'Reset them', 'Their Digimon, field guide, bits, meat and quiz results in this server are deleted.')) return;
             busy(rs, async () => { await api(base + '/reset', { method: 'POST', body: JSON.stringify({ userId: rs.dataset.reset }) }); await reloadAll(); });
             return;
         }
         const un = e.target.closest('[data-unlist]');
         if (un) {
-            if (!confirm(`Take down listing ${un.dataset.unlist}? The Digimon goes back to its seller.`)) return;
+            if (!await CFDialog.ask(`Take down listing ${un.dataset.unlist}?`, 'Take it down', { text: 'The Digimon goes back to its seller.', keep: 'Keep it up', danger: true })) return;
             busy(un, async () => { await api(`${base}/market/${un.dataset.unlist}`, { method: 'DELETE' }); await Promise.all([loadMarket(), loadOverview()]); });
         }
     });

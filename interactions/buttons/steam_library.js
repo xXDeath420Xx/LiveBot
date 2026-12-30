@@ -5,18 +5,20 @@
  *   stlib_paste    → modal for a profile link (unverified; guild can turn it off)
  *   stlib_refresh  → re-read the library from Steam (10-min cooldown)
  *   stlib_leave    → stop counting in this server (deletes all data if shared nowhere else)
- *   stlib_rsvp:<nightId>:<in|maybe|out> → game night card answers
+ *   stlib_rsvp:<nightId>:<in|maybe|out> → answers on a game night card, and on an event card (core/event-cards.js)
  * Modal: stlib_paste_modal.
  */
 import {
-    ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags,
+    MessageFlags,
 } from 'discord.js';
 import {
     SteamLibraryError, buildLinkPrompt, getConfig, getLink, linkAccount, shareWithGuild, syncLibrary,
     refreshWaitMs, refreshPanel, refreshPanels, guildsSharedBy, unshareFromGuild, isSharedWith,
     getNight, setRsvp, buildNightMessage, resolveSteamInput,
 } from '../../core/steam-library-manager.js';
+import { answerEvent } from '../../core/event-cards.js';
 import logger from '../../utils/logger.js';
+import { modalForm } from '../../core/modal-form.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 
@@ -50,11 +52,10 @@ export async function handleSteamLibraryButton(interaction) {
             if (!cfg.allow_unverified) {
                 return await interaction.reply({ content: 'This server only accepts **Sign in through Steam**.', ...EPHEMERAL });
             }
-            const modal = new ModalBuilder().setCustomId('stlib_paste_modal').setTitle('Link your Steam profile')
-                .addComponents(new ActionRowBuilder().addComponents(
-                    new TextInputBuilder().setCustomId('profile').setLabel('Steam profile link, custom URL name, or ID')
-                        .setPlaceholder('https://steamcommunity.com/id/yourname').setStyle(TextInputStyle.Short)
-                        .setRequired(true).setMaxLength(200)));
+            const modal = modalForm('stlib_paste_modal', 'Link your Steam profile', [
+                { id: 'profile', label: 'Steam profile link, custom URL name, or ID', placeholder: 'https://steamcommunity.com/id/yourname',
+                    max: 200 },
+            ]);
             return await interaction.showModal(modal);
         }
 
@@ -132,6 +133,7 @@ async function handleRsvp(interaction) {
     if (!night || night.guild_id !== interaction.guildId) {
         return interaction.reply({ content: 'This game night no longer exists.', ...EPHEMERAL });
     }
+    if (night.title) return answerEvent(interaction, night, status);
     await setRsvp(night.id, interaction.user.id, status);
     return interaction.update(await buildNightMessage(night));
 }

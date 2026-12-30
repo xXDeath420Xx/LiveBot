@@ -239,3 +239,34 @@ test('YouTube start time from the watch page', () => {
     assert.equal(parseLiveStartTime('<html>no live</html>', now), null);
     assert.equal(parseLiveStartTime(null, now), null);
 });
+
+test('while a streamer is live: compared with the same time of day, not with the quiet hours', async () => {
+    const { streamEffect } = await import('../core/insights/insights-logic.js');
+    const from = Date.parse('2026-12-01T00:00:00Z'); const DAY = 86_400_000; const H = 3_600_000;
+    const to = from + 28 * DAY; const at = (d, h) => from + d * DAY + h * H;
+    // Every evening (20:00 to 22:00) is busy with 60 messages an hour; on stream evenings it is 90. Nights are silent.
+    const live = [2, 5, 9, 12, 16];
+    const hours = []; for (let d = 0; d < 28; d++) for (const h of [20, 21]) hours.push({ hour_utc: new Date(at(d, h)), messages: live.includes(d) ? 90 : 60 });
+    const flow = Array.from({ length: 28 }, (_, d) => ({ day: new Date(at(d, 0)).toISOString().slice(0, 10), joins: live.includes(d) ? 4 : 1 }));
+    const streams = live.flatMap((d) => [{ username: 'Rowan', platform: 'twitch', start: at(d, 20), end: at(d, 22) }, { username: 'rowan', platform: 'kick', start: at(d, 20) + 120_000, end: at(d, 22) }]);
+    const { rows, waiting } = streamEffect(streams, hours, flow, { from, to });
+    assert.deepEqual(rows, [{ name: 'Rowan', platforms: ['kick', 'twitch'], streams: 5, hours: 10, live: 90, usual: 60, joinsLive: 4, joinsUsual: 1 }]);
+    assert.equal(waiting, 0);
+});
+
+test('while a streamer is live: too little to compare, always live, and a server that was added late', async () => {
+    const { streamEffect } = await import('../core/insights/insights-logic.js');
+    const from = Date.parse('2026-12-01T00:00:00Z'); const DAY = 86_400_000; const H = 3_600_000; const to = from + 28 * DAY;
+    const s = (username, d, h, len, platform = 'twitch') => ({ username, platform, start: from + d * DAY + h * H, end: from + d * DAY + (h + len) * H });
+    const r = streamEffect([
+        s('twice', 1, 10, 2), s('twice', 3, 10, 2),                       // two days only
+        { username: 'around the clock', platform: 'kick', start: from - DAY, end: to + DAY },
+        s('blip', 1, 5, 0.1), s('blip', 2, 5, 0.1), s('blip', 3, 5, 0.1),  // minutes at a time: not streams
+        s('', 1, 5, 3), s('outside', 40, 5, 3),
+        s('ok', 20, 10, 1), s('ok', 21, 10, 1), s('ok', 22, 10, 1),
+    ], [], [], { from, to, sinceMs: from + 18 * DAY });
+    assert.deepEqual(r.rows.map((x) => [x.name, x.streams, x.live, x.usual]), [['ok', 3, 0, 0]]);
+    assert.deepEqual([r.rows[0].joinsLive, r.rows[0].joinsUsual], [0, 0]);
+    assert.equal(r.waiting, 1, 'the one that never stops; the two early streams were before the bot was here');
+    assert.deepEqual(streamEffect(null, null, null, { from, to }), { rows: [], waiting: 0 });
+});

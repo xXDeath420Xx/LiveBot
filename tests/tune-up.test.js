@@ -248,6 +248,31 @@ test('a deleted empty role is made again by undo', async () => {
     assert.ok(g.roles.cache.find(x => x.name === 'Old event'));
 });
 
+test('undo gives a deleted role its picture back, or says that it is gone', async (t) => {
+    const asked = [], made = [];
+    let answer = () => new Response('the picture');
+    t.mock.method(globalThis, 'fetch', async (url) => { asked.push(url); return answer(); });
+    const hash = 'ab'.repeat(16);
+    const run = async (icon, unicodeEmoji = null) => {
+        const g = fakeGuild();
+        const create = g.roles.create;
+        g.roles.create = async (d) => { made.push(d); return create(d); };
+        Object.assign(g._role(id(10), 'Old event', P.AddReactions), { icon, unicodeEmoji });
+        const params = { roleId: id(10) };
+        const undo = await applyOne(g, { kind: 'delete_role', params }, { items: [], categories: new Map() });
+        return (await undoOne(g, { kind: 'delete_role', params, undo })).note;
+    };
+    assert.doesNotMatch(await run(hash), /picture/);
+    assert.deepEqual(asked, [`https://cdn.discordapp.com/role-icons/${id(10)}/${hash}.png?size=256`]);
+    assert.ok(Buffer.isBuffer(made[0].icon) && made[0].icon.toString() === 'the picture', 'the picture itself: a name would be looked for among our files');
+    answer = () => new Response('', { status: 404 });
+    assert.match(await run(hash), /without its picture$/);
+    assert.match(await run('../../package.json'), /without its picture$/);
+    assert.doesNotMatch(await run(null, '\u{1F389}'), /picture/);
+    assert.deepEqual(made.slice(1).map((d) => [d.icon, d.unicodeEmoji]), [[undefined, undefined], [undefined, undefined], [undefined, '\u{1F389}']]);
+    assert.equal(asked.length, 2, 'only a name that Discord gives is asked for');
+});
+
 function fakeDb() {
     const runs = [];
     return {

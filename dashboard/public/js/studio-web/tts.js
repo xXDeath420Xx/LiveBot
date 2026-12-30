@@ -157,7 +157,7 @@
         var row = S.el('div', 'cf-row tts-item');
         var t = S.el('div', 'cf-row-text');
         var who = it.user ? (it.user.name || it.user.login) : 'You';
-        t.appendChild(S.el('p', 'cf-row-label', who + ' · ' + (SRC[it.source] || it.source) + (it.cost ? ' · ' + S.num(it.cost) + ' points held' : '') + (it.payment === 'channel_points' ? ' · channel points' : '')));
+        t.appendChild(S.el('p', 'cf-row-label', who + ' · ' + (SRC[it.source] || it.source) + (it.cost ? ' · ' + S.num(it.cost) + ' points held' : '') + (it.payment === 'channel_points' && it.source !== 'points' ? ' · channel points' : '')));
         t.appendChild(S.el('p', 'cf-row-desc tts-text', it.display || '(sound bites only)'));
         row.appendChild(t);
         var c = S.el('div', 'cf-row-control sw-inline-tools');
@@ -214,6 +214,7 @@
         S.call('GET', '/stream/bot/api/tts').then(function (r) {
             if (!r.ok) { S.notice(S.errorOf(r, 'Text to speech could not be loaded.')); return; }
             data = r.data;
+            if (data.extension && data.extension.release && data.extension.release.parts) $('tts-ext-when').textContent = 'You can also switch it on, and check messages, in the extension\'s settings on Twitch.';
             lib = { voices: {}, sounds: {} };
             Object.keys(data.settings.library.voices || {}).forEach(function (k) { lib.voices[k] = data.settings.library.voices[k]; });
             Object.keys(data.settings.library.sounds || {}).forEach(function (k) { lib.sounds[k] = data.settings.library.sounds[k]; });
@@ -236,7 +237,7 @@
                 });
             });
             var c = $('tts-conflict');
-            if (data.conflicts.length) { c.hidden = false; c.textContent = 'The automation "' + data.conflicts[0].name + '" also answers !' + data.settings.sources.chat.command + '. Switch one of them off, or messages are read twice.'; }
+            if (data.conflicts.length) { c.hidden = false; c.textContent = data.conflicts.join(' ') + ' Switch one of them off, or the same line is handled twice.'; }
             else c.hidden = true;
             form.hidden = false;
             loadRewards();

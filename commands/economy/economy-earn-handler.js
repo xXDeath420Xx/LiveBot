@@ -87,7 +87,7 @@ export async function handleCrime(interaction) {
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'danger'))
             .setTitle('\ud83d\ude94 Busted!')
-            .setDescription(`You got caught ${result.crime.name.toLowerCase()} and were fined ${economyManager.formatMoney(result.fine, config)}!`);
+            .setDescription(`You got caught ${result.crime.doing} and were fined ${economyManager.formatMoney(result.fine, config)}!`);
 
         await interaction.reply({ embeds: [embed] });
     }

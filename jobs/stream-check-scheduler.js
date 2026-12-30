@@ -1,11 +1,10 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import { checkStreamers, checkStreamerNow, performCycleSetup } from '../core/stream-manager.js';
 import { startAnnounceNowHandler } from '../core/feeds/announce-now.js';
 import platformCache from '../utils/platformCache.js';
 
 let schedulerTask = null;
-let cycleRunning = false;
 
 // Cycle counter — tracks cron cycles (not individual bot calls).
 //
@@ -13,12 +12,10 @@ let cycleRunning = false;
 // every bot's streamers (CHECK_CONCURRENCY bots at a time; one after another it took 6–16
 // minutes), and ticks arriving mid-cycle are skipped without incrementing. So "every 5th cycle"
 // is several times 5 minutes of uninterrupted uptime — and because this counter is module state, every restart
-// sends it back to zero. Anything that must not wait that long has to bypass these flags
-// (see styleMismatched() in core/stream-manager.js).
+// sends it back to zero.
 let cycleCount = 0;
 // How many bots check their streamers at once (see the cycle body). 1 = the old one-after-another order.
 const CHECK_CONCURRENCY = Math.max(1, Number(process.env.STREAM_CHECK_CONCURRENCY) || 4);
-const EMBED_UPDATE_INTERVAL = 5;    // Refresh embeds every 5th completed cycle
 const STALE_CLEANUP_INTERVAL = 3;   // Run stale cleanup every 3rd completed cycle
 const UNTRACKED_CLEANUP_INTERVAL = 30; // Run untracked cleanup every 30th completed cycle
 const ORPHAN_CLEANUP_INTERVAL = 10;    // Run orphaned announcement cleanup every 10th completed cycle
@@ -36,12 +33,6 @@ export function startStreamCheckScheduler(client) {
 
     // Run every minute (every 60 seconds)
     schedulerTask = cron.schedule('* * * * *', async () => {
-        if (cycleRunning) {
-            // Expected: a cycle walks every bot's streamers and takes several minutes (see cycleCount above)
-            logger.debug('[Stream Check Scheduler] Previous cycle still running, skipping this tick', { category: 'streams' });
-            return;
-        }
-        cycleRunning = true;
         try {
             logger.info('[Stream Check Scheduler] Running scheduled stream check', { category: 'streams' });
 
@@ -50,21 +41,19 @@ export function startStreamCheckScheduler(client) {
 
             // Compute per-cycle flags ONCE
             const isFirstPass = cycleCount === 1; // Only on first cycle after startup
-            const shouldUpdateEmbeds = cycleCount % EMBED_UPDATE_INTERVAL === 0;
             const shouldRunStaleCleanup = cycleCount % STALE_CLEANUP_INTERVAL === 0;
             const shouldRunUntrackedCleanup = cycleCount % UNTRACKED_CLEANUP_INTERVAL === 0;
             const shouldRunOrphanCleanup = cycleCount % ORPHAN_CLEANUP_INTERVAL === 0;
 
             const cycleOptions = {
                 isFirstPass,
-                shouldUpdateEmbeds,
                 shouldRunStaleCleanup,
                 shouldRunUntrackedCleanup,
                 shouldRunOrphanCleanup,
                 currentPass: cycleCount
             };
 
-            logger.info(`[Stream Check Scheduler] Cycle #${cycleCount}: embeds=${shouldUpdateEmbeds}, stale=${shouldRunStaleCleanup}, untracked=${shouldRunUntrackedCleanup}, orphan=${shouldRunOrphanCleanup}`, { category: 'streams' });
+            logger.info(`[Stream Check Scheduler] Cycle #${cycleCount}: stale=${shouldRunStaleCleanup}, untracked=${shouldRunUntrackedCleanup}, orphan=${shouldRunOrphanCleanup}`, { category: 'streams' });
 
             // Run setup tasks ONCE per cycle (load DB, cleanups) using the default bot client
             await performCycleSetup(client, cycleOptions);
@@ -98,10 +87,9 @@ export function startStreamCheckScheduler(client) {
             logger.info(`[Stream Check Scheduler] Cycle #${cycleCount} checked ${bots.length} bots in ${Math.round((Date.now() - started) / 1000)}s`, { category: 'streams' });
         } catch (error) {
             logger.error('[Stream Check Scheduler] Error during scheduled check:', { error, category: 'streams' });
-        } finally {
-            cycleRunning = false;
         }
-    });
+        // The first cycle after a start looks through the history of every channel: 9 to 13 minutes in December 2026.
+    }, { name: 'stream-check', stuckAfter: 30 * 60_000 });
 
     logger.info('[Stream Check Scheduler] Scheduler started (every 60 seconds)', { category: 'streams' });
 

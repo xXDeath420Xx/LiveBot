@@ -28,8 +28,7 @@
  */
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import {
-    ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, ModalBuilder,
-    PermissionFlagsBits, Routes, TextInputBuilder, TextInputStyle,
+    ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, PermissionFlagsBits, Routes,
 } from 'discord.js';
 import sharp from 'sharp';
 import pool from '../utils/db.js';
@@ -48,6 +47,11 @@ import {
 } from './verification-logic.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
 import { LOG_EVENT_FILTER } from './verification-log-logic.js';
+import { channelName, channelTag, isHiddenChannel } from './hidden-channels.js';
+import { everyone, holdersOf } from './all-members.js';
+import { jobBoard } from './job-progress.js';
+import { refuseReward } from './reward-roles.js';
+import { modalForm } from './modal-form.js';
 
 /** A problem the person can fix; its message is shown to them as-is. */
 export class VerificationError extends Error {}
@@ -55,7 +59,7 @@ export class VerificationError extends Error {}
 const TTL = 30_000;
 const configCache = new Map();          // guildId -> { at, cfg }
 const sessions = new Map();             // "guildId:userId" -> challenge (+ attemptsUsed, maxAttempts, deadline)
-const wizardJobs = new Map();           // guildId -> progress of the running / last wizard or undo
+const wizardJobs = jobBoard('verify-wizard');   // progress of the running / last setup or undo, per server
 const EPHEMERAL = { flags: 64 };
 const PANEL_BUTTON_IDS = ['verify_accept', 'verify_member'];
 const NEW = { gate: 'new-channel', verified: 'new-verified-role', unverified: 'new-unverified-role' };
@@ -254,7 +258,7 @@ export async function postPanel(guild, { channelId = null } = {}) {
     const me = guild.members.me || await guild.members.fetchMe();
     const perms = channel.permissionsFor(me);
     if (!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
-        throw new VerificationError(`I need View Channel, Send Messages and Embed Links in #${channel.name}.`);
+        throw new VerificationError(`I need View Channel, Send Messages and Embed Links in ${channelTag(channel)}.`);
     }
     if (cfg.messageId && cfg.channelId) {
         const oldChannel = guild.channels.cache.get(cfg.channelId);
@@ -413,12 +417,9 @@ function pruneSessions() {
 }
 
 export function buildAnswerModal(guildId) {
-    return new ModalBuilder()
-        .setCustomId(`vcapm:${guildId}`)
-        .setTitle('Enter the code')
-        .addComponents(new ActionRowBuilder().addComponents(
-            new TextInputBuilder().setCustomId('code').setLabel(`The ${CODE_LENGTH} digits from the picture`)
-                .setStyle(TextInputStyle.Short).setMinLength(CODE_LENGTH).setMaxLength(CODE_LENGTH + 6).setRequired(true)));
+    return modalForm(`vcapm:${guildId}`, 'Enter the code', [
+        { id: 'code', label: `The ${CODE_LENGTH} digits from the picture`, min: CODE_LENGTH, max: CODE_LENGTH + 6 },
+    ]);
 }
 
 /** `vcap:<guildId>:<key>` — the keypad. */
@@ -672,7 +673,7 @@ function snapshotGuild(guild, ids) {
         .map(c => {
             const perms = me ? c.permissionsFor(me) : null;
             return {
-                id: c.id, name: c.name, type: c.type, parentId: c.parentId,
+                id: c.id, name: channelName(c), type: c.type, parentId: c.parentId,
                 manageable: !!perms?.has(PermissionFlagsBits.ManageRoles) && !!perms?.has(PermissionFlagsBits.ViewChannel),
                 overwrites: [...c.permissionOverwrites.cache.values()].map(o => ({
                     id: o.id, type: o.type, allow: o.allow.bitfield.toString(), deny: o.deny.bitfield.toString(),
@@ -698,6 +699,7 @@ async function checkWizard(guild, input) {
     if (options.channelId) {
         const ch = guild.channels.cache.get(options.channelId);
         if (!ch?.isTextBased?.() || ch.isThread?.()) errors.push('The verification channel must be a text channel in this server.');
+        else if (isHiddenChannel(ch)) errors.push('I cannot see the verification channel. Give my role View Channel there, or pick another one.');
     }
     for (const [idKey, label] of [['verifiedRoleId', 'verified'], ['unverifiedRoleId', 'unverified']]) {
         const id = options[idKey];
@@ -733,7 +735,8 @@ export async function wizardPreview(guild, input) {
     let grantEstimate = 0;
     if (opts.strategy === 'verified') {
         const role = opts.verifiedRoleId ? guild.roles.cache.get(opts.verifiedRoleId) : null;
-        grantEstimate = Math.max(0, (guild.memberCount || 0) - (role?.members.size || 0));
+        const holding = role ? holdersOf((await everyone(guild, { freshMs: 10 * 60_000 })).members, role.id).length : 0;
+        grantEstimate = Math.max(0, (guild.memberCount || 0) - holding);
         if (!opts.grantExisting) warnings.push('Everyone already in the server without the Verified role (bots included) will lose access to the locked channels.');
         else warnings.push('Bots added later need the Verified role too, or they will not see the locked channels.');
     }
@@ -761,21 +764,24 @@ export async function wizardPreview(guild, input) {
     };
 }
 
-export function wizardProgress(guildId) {
-    const job = wizardJobs.get(guildId);
-    return job ? { ...job } : null;
-}
+export const wizardProgress = (guildId) => wizardJobs.status(guildId);
+
+const WIZARD_BUSY = 'A setup or undo is already running for this server.';
 
 /** Start the wizard in the background; poll wizardProgress. */
 export async function wizardApply(guild, input, actor) {
-    if (wizardJobs.get(guild.id)?.running) throw new VerificationError('A setup or undo is already running for this server.');
     const opts = await checkWizard(guild, input);
-    const job = { kind: 'apply', running: true, phase: 'starting', done: 0, total: 0, startedAt: Date.now(), by: actor?.username || null, warnings: [], result: null, error: null };
-    wizardJobs.set(guild.id, job);
+    // Everybody who verifies, or joins, gets these: only somebody who could give them can choose them (core/reward-roles.js).
+    for (const id of [opts.verifiedRoleId, opts.unverifiedRoleId].filter(Boolean)) {
+        const no = await refuseReward(guild, actor?.id, id, { noStaff: true });
+        if (no) throw new VerificationError(no);
+    }
+    const job = await wizardJobs.start(guild.id, { kind: 'apply', phase: 'starting', done: 0, total: 0, by: actor?.username || null, warnings: [], result: null, error: null });
+    if (!job) throw new VerificationError(WIZARD_BUSY);
     runWizard(guild, opts, actor, job).catch(err => {
         logger.error(`[Verification] wizard failed in ${guild.id}: ${err.message}`, { stack: err.stack });
         job.error = err instanceof VerificationError ? err.message : `Stopped: ${err.message}`;
-    }).finally(() => { job.running = false; job.finishedAt = Date.now(); });
+    }).finally(() => wizardJobs.finish(guild.id, job));
     return wizardProgress(guild.id);
 }
 
@@ -783,6 +789,9 @@ async function runWizard(guild, opts, actor, job) {
     const me = guild.members.me || await guild.members.fetchMe();
     const reason = 'Verification setup wizard';
     const created = { roles: [], channelId: null };
+    const handOut = opts.strategy === 'verified' && opts.grantExisting;
+    // Whoever does not get the role is shut out of the locked channels, so without the full list nothing starts.
+    if (handOut && !(await everyone(guild)).complete) throw new VerificationError('Discord did not send the full member list, so nothing was changed. Try again in a few minutes.');
 
     job.phase = 'roles';
     let verified = opts.verifiedRoleId ? guild.roles.cache.get(opts.verifiedRoleId) : null;
@@ -827,12 +836,12 @@ async function runWizard(guild, opts, actor, job) {
     }));
     await saveSnapshot(guild.id, record);
 
-    if (opts.strategy === 'verified' && opts.grantExisting) {
+    if (handOut) {
         job.phase = 'granting';
-        await guild.members.fetch();
+        const { members } = await everyone(guild, { freshMs: 10 * 60_000 });
         // Bots too: once @everyone loses View, a bot (this one included) without the role or Administrator
         // would stop seeing the locked channels.
-        const targets = [...guild.members.cache.values()].filter(m => !m.roles.cache.has(verified.id));
+        const targets = [...members.values()].filter(m => !m.roles.cache.has(verified.id));
         job.done = 0; job.total = targets.length;
         let granted = 0;
         for (const m of targets) {
@@ -883,17 +892,16 @@ async function runWizard(guild, opts, actor, job) {
 
 /** Undo the recorded wizard changes in the background; poll wizardProgress. */
 export async function wizardUndo(guild, { deleteCreated = false } = {}, actor) {
-    if (wizardJobs.get(guild.id)?.running) throw new VerificationError('A setup or undo is already running for this server.');
     invalidateVerifyConfig(guild.id);
     const cfg = await getVerifyConfig(guild.id);
     const rec = cfg?.wizard;
     if (!rec || rec.status === 'undone' || !Array.isArray(rec.edits)) throw new VerificationError('There is no setup to undo.');
-    const job = { kind: 'undo', running: true, phase: 'restoring', done: 0, total: rec.edits.length, startedAt: Date.now(), by: actor?.username || null, warnings: [], result: null, error: null };
-    wizardJobs.set(guild.id, job);
+    const job = await wizardJobs.start(guild.id, { kind: 'undo', phase: 'restoring', done: 0, total: rec.edits.length, by: actor?.username || null, warnings: [], result: null, error: null });
+    if (!job) throw new VerificationError(WIZARD_BUSY);
     runUndo(guild, cfg, rec, !!deleteCreated, actor, job).catch(err => {
         logger.error(`[Verification] undo failed in ${guild.id}: ${err.message}`, { stack: err.stack });
         job.error = `Stopped: ${err.message}`;
-    }).finally(() => { job.running = false; job.finishedAt = Date.now(); });
+    }).finally(() => wizardJobs.finish(guild.id, job));
     return wizardProgress(guild.id);
 }
 
@@ -929,7 +937,7 @@ async function runUndo(guild, cfg, rec, deleteCreated, actor, job) {
         const patch = {};
         if (rec.created?.channelId) {
             const ch = guild.channels.cache.get(rec.created.channelId);
-            if (ch) await ch.delete(reason).then(() => removed.push(`#${ch.name}`)).catch(err => failures.push({ name: ch.name, error: err.message }));
+            if (ch) await ch.delete(reason).then(() => removed.push(channelTag(ch))).catch(err => failures.push({ name: channelName(ch), error: err.message }));
             if (cfg.channelId === rec.created.channelId) { patch.gate_channel_id = null; patch.gate_message_id = null; }
         }
         for (const id of rec.created?.roles || []) {
@@ -962,6 +970,7 @@ async function runUndo(guild, cfg, rec, deleteCreated, actor, job) {
 /** For the Protection Settings overview and `/systems verification status`. */
 export function describeConfig(cfg) {
     if (!cfg?.enabled) return 'Off';
+    if (!cfg.messageId) return 'Not posted yet';   // on, but there is nothing for a new member to press
     if (cfg.mode !== 'captcha') return 'I agree button';
     const action = cfg.failAction === 'none' ? 'log only' : cfg.failAction;
     return `CAPTCHA · ${cfg.attempts} tries · ${cfg.windowMinutes ? formatMinutes(cfg.windowMinutes) : 'no time limit'} · fails: ${action}`;

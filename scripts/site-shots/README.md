@@ -35,7 +35,9 @@ The pages read `manifest.json` again whenever it changes, so new pictures need n
 | `run.mjs` | Renders each shot, serves it with `dashboard/public` on a throwaway 127.0.0.1 port, captures it in headless Chrome (the repo's puppeteer), converts with sharp, writes the manifest. Requests to anything but the local server and the font/icon CDNs are refused. |
 | `shots.mjs` | The shot builders (`manage`, `page`, `discord`, `image`), the manage-page locals (same view engine, nav and help text as `/manage/:guildId`) and the API answers pages fetch after loading. |
 | `scenes.mjs` | The dashboard and public pages shown in the guides, with Maple Hollow's settings. |
+| `answers.mjs` | What many pages ask for after they are drawn (the line about the next post, lists that are empty here), with invented data. A scene's own `ctx.stub()` wins. |
 | `scenes-discord.mjs` | What the bot posts in Discord, drawn with `/js/cf-msgpreview.js` (the dashboard's own message preview). Each message copies the bot's real format; the source file is named above it. |
+| `fonts.mjs`, `fonts/` | A free emoji font for this script's Chrome (the server has none), in the style Discord uses. |
 | `assets.mjs` | Images the bot draws, from the bot's renderers: initials avatars, the rank card (`utils/rank-card-generator.js`), the go-live card (`utils/stream-card.js`), the welcome card (the real `core/greeting-manager.js` join handler) and the schedule poster (`core/schedule-calendar-art.js`). |
 | `stubs/` | Module hooks that swap `utils/db.js` and `utils/logger.js` for stand-ins while the run imports bot code. |
 

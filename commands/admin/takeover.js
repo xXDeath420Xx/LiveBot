@@ -256,7 +256,7 @@ export async function handleTakeoverButton(interaction) {
   await interaction.deferUpdate().catch(() => {});
   let results;
   try {
-    results = await apply(interaction.guild, entry.plan);
+    results = await apply(interaction.guild, entry.plan, undefined, { userId: interaction.user.id });
   } catch (err) {
     logger.error(`[Takeover] apply failed: ${err.message}`, { stack: err.stack });
     return interaction.editReply({ content: `Takeover failed: ${err.message}`, embeds: [], components: [] });
@@ -272,7 +272,7 @@ export async function handleTakeoverButton(interaction) {
       title: '🛠️ Setup Applied',
       description: `A takeover plan was applied with \`/utilities takeover\`: ${applied} step(s) set up.`,
       fields: [
-        ['Source', '/utilities takeover apply'],
+        ['Source', '/utilities takeover'],
         ['By', userLabel(interaction.user)],
         ['Set up', results.filter(r => r.outcome === 'applied').map(r => r.label).join(', '), false],
         ['Not applied', failedSteps.length ? failedSteps.map(r => `${r.label}${r.error ? ` — ${r.error}` : ''}`).join('\n') : null, false],

@@ -1,10 +1,10 @@
 import {
-    ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder,
     PermissionFlagsBits,
 } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import configCache from '../../utils/configCache.js';
+import { modalForm } from '../../core/modal-form.js';
 
 /**
  * May this member start a giveaway from the panel?
@@ -40,39 +40,11 @@ export async function handleGiveawayCreateButton(interaction) {
             });
         }
 
-        const modal = new ModalBuilder()
-            .setCustomId('giveaway_create_modal')
-            .setTitle('Start a giveaway')
-            .addComponents(
-                new ActionRowBuilder().addComponents(
-                    new TextInputBuilder()
-                        .setCustomId('prize')
-                        .setLabel('Prize')
-                        .setPlaceholder('Nitro, a game key, a shoutout…')
-                        .setStyle(TextInputStyle.Short)
-                        .setMinLength(1).setMaxLength(256)
-                        .setRequired(true)
-                ),
-                new ActionRowBuilder().addComponents(
-                    new TextInputBuilder()
-                        .setCustomId('winners')
-                        .setLabel('Number of winners')
-                        .setPlaceholder('1')
-                        .setValue('1')
-                        .setStyle(TextInputStyle.Short)
-                        .setMaxLength(3)
-                        .setRequired(true)
-                ),
-                new ActionRowBuilder().addComponents(
-                    new TextInputBuilder()
-                        .setCustomId('duration')
-                        .setLabel('How long? (e.g. 30m, 12h, 3d, 1w)')
-                        .setPlaceholder('24h')
-                        .setStyle(TextInputStyle.Short)
-                        .setMinLength(2).setMaxLength(32)
-                        .setRequired(true)
-                ),
-            );
+        const modal = modalForm('giveaway_create_modal', 'Start a giveaway', [
+            { id: 'prize', label: 'Prize', placeholder: 'Nitro, a game key, a shoutout…', min: 1, max: 256 },
+            { id: 'winners', label: 'Number of winners', value: '1', placeholder: '1', max: 3 },
+            { id: 'duration', label: 'How long?', help: 'For example 30m, 12h, 3d or 1w.', placeholder: '24h', min: 2, max: 32 },
+        ]);
 
         await interaction.showModal(modal);
     } catch (err) {

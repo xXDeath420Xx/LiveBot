@@ -401,7 +401,7 @@ test('import store: the ready-made row SQL (default aliases kept, a set reply ne
     await is.insertReadymade({ channelId: 12, key: 'lurk', response: 'hi' });
     await is.setReadymadeResponse(12, 'lurk', 'hi');
     assert.match(seen[0][0], /FROM `rm_test` WHERE channel_id = \? AND command_key = \?/);
-    assert.match(seen[1][0], /^INSERT INTO `rm_test` \(channel_id, command_key, is_enabled, custom_response\) VALUES \(\?, \?, 0, \?\)$/);
+    assert.match(seen[1][0], /^INSERT INTO `rm_test` \(channel_id, command_key, is_enabled, custom_response, mod_only, broadcaster_only\) VALUES \(\?, \?, 0, \?, NULL, NULL\)$/);
     assert.match(seen[2][0], /custom_response IS NULL OR TRIM\(custom_response\) = ''/);
     assert.deepEqual(seen[2][1], ['hi', 12, 'lurk']);
 });

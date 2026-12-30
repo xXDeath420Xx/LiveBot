@@ -1,8 +1,8 @@
-import { EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } from 'discord.js';
 import crypto from 'crypto';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import { themeColor } from '../../core/guild-theme.js';
+import { confessionEmbed, reviewCard } from '../../core/confession-review.js';
+import { modalForm } from '../../core/modal-form.js';
 
 /*
  * Who sent a confession is kept in confession_senders (migration 431), never in the confession
@@ -58,16 +58,6 @@ export function cooldownText(until) {
   return `You can send another confession <t:${s}:R> (at <t:${s}:t>).`;
 }
 
-/** The anonymous post a confession becomes (the /confess post and the dashboard's Approve). */
-export function confessionEmbed(guildId, number, text) {
-  return new EmbedBuilder()
-    .setColor(themeColor(guildId, 'primary'))
-    .setTitle(`📝 Confession #${number}`)
-    .setDescription(String(text || '').slice(0, 4096))
-    .setFooter({ text: 'Anonymous' })
-    .setTimestamp();
-}
-
 export async function handleConfess(interaction) {
   let [[config]] = await pool.execute(
     'SELECT * FROM confession_config WHERE guild_id = ?',
@@ -83,20 +73,11 @@ export async function handleConfess(interaction) {
     return interaction.reply({ content: cooldownText(waitUntil), ephemeral: true });
   }
 
-  const modal = new ModalBuilder()
-    .setCustomId('confession_modal')
-    .setTitle('Confession (anonymous to members)');
-
-  const confessionInput = new TextInputBuilder()
-    .setCustomId('confession_text')
-    .setLabel('Your Confession')
-    .setStyle(TextInputStyle.Paragraph)
-    .setPlaceholder(`Members won't see who sent this. Server admins can, for ${SENDER_RETENTION_DAYS} days.`)
-    .setMinLength(config.min_length || 10)
-    .setMaxLength(config.max_length || 1000)
-    .setRequired(true);
-
-  modal.addComponents(new ActionRowBuilder().addComponents(confessionInput));
+  const modal = modalForm('confession_modal', 'Confession (anonymous to members)', [
+    { id: 'confession_text', label: 'Your Confession',
+      help: `Members won't see who sent this. Server admins can, for ${SENDER_RETENTION_DAYS} days.`, type: 'paragraph',
+      min: config.min_length || 10, max: config.max_length || 1000 },
+  ]);
   await interaction.showModal(modal);
 }
 
@@ -139,18 +120,12 @@ export async function handleConfessModal(interaction) {
     );
     await recordSender(inserted.insertId, interaction.guild.id, interaction.user.id);
     recordConfession(interaction.guild.id, interaction.user.id);
-    // Tell staff in the review channel (dashboard "Review channel"); the decision is made on the
-    // dashboard, which posts the confession on Approve.
+    // Tell staff in the review channel (dashboard "Review channel"), with Approve and Reject on the card.
     if (config.mod_channel_id) {
       const review = interaction.guild.channels.cache.get(config.mod_channel_id);
       if (review?.isTextBased?.()) {
-        const base = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
-        await review.send({ embeds: [new EmbedBuilder()
-          .setColor(themeColor(interaction.guildId, 'warning'))
-          .setTitle(`Confession #${confessionNumber} is waiting for review`)
-          .setURL(`${base}/manage/${interaction.guild.id}?page=confessions`)
-          .setDescription(confessionText.slice(0, 4000))
-          .setFooter({ text: 'Approve or reject it on the dashboard (Confessions page).' })] }).catch(() => {});
+        await review.send(reviewCard(interaction.guild.id, { id: inserted.insertId, number: confessionNumber, text: confessionText }))
+          .catch(err => logger.warn('[Confessions] Review card not posted', { guildId: interaction.guild.id, error: err.message }));
       }
     }
     return interaction.editReply({ content: `✅ Your confession was sent for approval and will be posted if it is approved. ${PRIVACY_NOTE}` });

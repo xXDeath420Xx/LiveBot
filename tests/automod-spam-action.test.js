@@ -43,7 +43,7 @@ test('only the ladder acts when the burst stops; the rest act when the spam is c
     const enter = src.slice(src.indexOf('async function enterFilteredMode'), src.indexOf('async function releaseFilteredUser'));
     assert.match(enter, /spamRuleAction\(rule\)/);
     assert.match(enter, /action === 'warn' \|\| action === 'mute'/);
-    assert.match(enter, /punishForRule\(message, action, 'Automod: Message spam rule\.', SPAM_SOURCE, minutes\)/);
+    assert.match(enter, /punishForRule\(message, action, MESSAGE_SPAM_REASON, SPAM_SOURCE, minutes\)/);
     const release = src.slice(src.indexOf('async function releaseFilteredUser'), src.indexOf('export function isUserFiltered'));
     assert.match(release, /filterData\.action && filterData\.action !== 'ladder'\) \{[\s\S]*?return;/);
 });

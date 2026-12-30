@@ -1,0 +1,76 @@
+<%# The server's own message patterns (GET, POST, DELETE /api/guilds/:id/message-patterns, core/advanced-automod-manager.js). Part of AutoMod;
+    the same as /protection spam pattern-add, pattern-list, pattern-toggle, pattern-false-positive and pattern-remove. %>
+<%- include('_list-kit') %>
+<section class="cf-section" aria-labelledby="cfk-pattern-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-pattern-title">Own patterns</h2>
+            <p class="cf-section-desc">For what the other filters have no name for: a phrase, one exact message, links to a website, or a regular expression. Checked in every message except those of administrators, the server owner and the allowlist below.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-list" id="cfk-pattern-rows"></div>
+        <form id="cfk-pattern-form" data-no-ajax="true">
+            <div class="cf-row cf-row--stack"><div class="cf-fields">
+                <div class="cf-field"><label for="cfk-pattern-type">A message is caught when it</label>
+                    <select class="form-select" id="cfk-pattern-type">
+                        <option value="contains">contains this text</option>
+                        <option value="exact">is exactly this text</option>
+                        <option value="domain">links to this website</option>
+                        <option value="regex">fits this regular expression</option>
+                    </select></div>
+                <div class="cf-field"><label for="cfk-pattern-text">Text, website or expression</label>
+                    <input class="form-control" type="text" id="cfk-pattern-text" maxlength="300" autocomplete="off">
+                    <span class="cf-field-hint" id="cfk-pattern-text-hint"></span></div>
+                <div class="cf-field"><label for="cfk-pattern-action">Then</label>
+                    <select class="form-select" id="cfk-pattern-action">
+                        <option value="delete">delete the message</option>
+                        <option value="warn">delete it and warn</option>
+                        <option value="mute">delete it and time out for 10 minutes</option>
+                        <option value="kick">delete it and kick</option>
+                        <option value="ban">delete it and ban</option>
+                    </select></div>
+                <div class="cf-field"><label for="cfk-pattern-reason">Reason (optional)</label>
+                    <input class="form-control" type="text" id="cfk-pattern-reason" maxlength="200" autocomplete="off">
+                    <span class="cf-field-hint">Shown to the member and in the log.</span></div>
+            </div></div>
+            <div class="cf-section-foot" id="cfk-pattern-add-rows"><button type="submit" class="btn btn-secondary">Add pattern</button></div>
+        </form>
+    </div>
+</section>
+<script>
+(function () {
+    const { el, when, button, call, state, item, line, run } = window.cfKit;
+    const $ = (id) => document.getElementById(id);
+    const api = '/api/guilds/<%= guild.id %>/message-patterns';
+    const status = line();
+    $('cfk-pattern-add-rows').prepend(status);
+    const LOOKS = { contains: 'Contains', exact: 'Is exactly', domain: 'Links to', regex: 'Fits' };
+    const THEN = { delete: 'deleted', warn: 'deleted, and a warning', mute: 'deleted, and a timeout of 10 minutes', kick: 'deleted, and a kick', ban: 'deleted, and a ban' };
+    const HINT = { contains: 'At least 3 characters. Capital letters make no difference.', exact: 'The whole message, nothing before or after it.', domain: 'Such as example.com; every address under it counts too.', regex: 'Up to 200 characters. One that could hold the bot up, or that fits every message, is refused.' };
+    const hint = () => { $('cfk-pattern-text-hint').textContent = HINT[$('cfk-pattern-type').value]; };
+    $('cfk-pattern-type').addEventListener('change', hint);
+    hint();
+
+    async function load() {
+        let d;
+        try { d = await call(api + '/'); } catch (err) { $('cfk-pattern-rows').replaceChildren(state('error', 'The patterns could not be loaded', err.message)); return; }
+        $('cfk-pattern-rows').replaceChildren(...(d.patterns.length ? d.patterns.map((p) => {
+            const does = (label, path, method, body) => button(label, (e) => run(e.currentTarget, status, () => call(api + '/' + p.id + path, method, body), load), { 'aria-label': label + ': pattern ' + p.id });
+            return item([LOOKS[p.type] + ' ' + (p.type === 'domain' ? p.pattern : '"' + p.pattern + '"'), p.on ? null : el('span', { className: 'cf-pill' }, 'Off')], {
+                meta: ['Pattern ' + p.id, THEN[p.action] || p.action, p.reason ? 'reason: ' + p.reason : null, p.right + (p.right === 1 ? ' catch' : ' catches') + (p.wrong ? ', ' + p.wrong + ' by mistake' : ''), p.last ? 'last ' + when(p.last) : null, p.on ? null : p.why].filter(Boolean).join(' · '),
+                actions: [does(p.on ? 'Switch off' : 'Switch on', '/switch', 'POST', { on: !p.on }), p.right ? does('Wrong catch', '/mistake', 'POST') : null, does('Remove', '', 'DELETE')].filter(Boolean),
+            });
+        }) : [state('empty', 'No patterns of your own yet')]));
+    }
+
+    $('cfk-pattern-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        run(e.currentTarget.querySelector('button[type="submit"]'), status, () => call(api + '/', 'POST', {
+            type: $('cfk-pattern-type').value, pattern: $('cfk-pattern-text').value, action: $('cfk-pattern-action').value, reason: $('cfk-pattern-reason').value,
+        }), () => { $('cfk-pattern-text').value = ''; return load(); });
+    });
+    $('cfk-pattern-rows').replaceChildren(state('loading', 'Loading the patterns'));
+    load();
+})();
+</script>

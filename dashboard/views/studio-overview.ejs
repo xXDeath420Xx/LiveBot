@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'CertiFried Studio · CertiFried', description: 'CertiFried Studio is a free, open-source Windows app that runs your CertiFried stream bot on your streaming PC: OBS, sounds, hotkeys, voice commands and song requests kept out of your VODs.', path: '/studio' }) %>
+<%- include('partials/site-head', { title: 'CertiFried Studio', description: 'CertiFried Studio is a free, open-source Windows app that runs your CertiFried stream bot on your streaming PC: OBS, sounds, hotkeys, voice commands and song requests kept out of your VODs.', path: '/studio' }) %>
     <link rel="stylesheet" href="/css/cf-studio-pages.css">
 </head>
 <body class="cfs-body">
@@ -37,15 +37,16 @@
 
         <section class="cfs-section" aria-labelledby="sp-why-h">
             <h2 id="sp-why-h">Why one app</h2>
-            <p class="cfs-section-desc">Most streams run five to eight tools that each want their own login, their own overlay and their own place in OBS. Studio and the stream bot cover that work in one place, with one look.</p>
+            <p class="cfs-section-desc">Most streams run five to eight tools that each want their own login, their own overlay and their own place in OBS. Studio and the stream bot cover that work in one place, with one look. <a href="/compare#stream-tools">A table</a> shows it next to StreamElements, Nightbot, Streamer.bot, Firebot and Restream.</p>
             <div class="sp-split">
                 <div>
                     <h3>What it does today</h3>
                     <ul>
-                        <li>Automations on Twitch and Kick events: follows, subs, cheers, raids, channel points, polls, tips from StreamElements, Streamlabs, Ko-fi, Buy Me a Coffee, Throne and Fourthwall (the work of Streamer.bot and Firebot).</li>
+                        <li>Automations on Twitch, Kick and YouTube events: follows, subs, cheers, raids, channel points, polls, memberships and Super Chats, tips from StreamElements, Streamlabs, Ko-fi, Buy Me a Coffee, Throne and Fourthwall (the work of Streamer.bot and Firebot).</li>
                         <li>OBS control: scenes, sources, audio, filters, streaming, recording, replay buffer, screenshots, text and browser sources.</li>
                         <li>Sounds from a library you upload once, on any output device (the sound part of SoundAlerts and Blerp).</li>
                         <li>Global hotkeys and offline voice commands (as in Lumia Stream and Streamer.bot).</li>
+                        <li>Your PC by voice: open and close apps, move windows, change the volume, move files and open websites. Off until you turn it on, and paused while you stream unless you say otherwise. <a href="/studio/how-it-works#pc-voice">How it works</a>.</li>
                         <li>Song requests with a moderator queue, played only in OBS and kept off your Twitch VOD.</li>
                         <li>Chat commands and timers, three OBS docks, a CertiFried theme for OBS, and an importer for Firebot and Streamer.bot setups.</li>
                         <li>Lights: Govee, Philips Hue, LIFX, Nanoleaf, Elgato and Logitech Litra, with colours, scenes, flashes and presets (the light part of Lumia Stream). Voicemeeter control, and a Stream Deck plugin.</li>
@@ -80,7 +81,7 @@
         <section class="cfs-section" aria-labelledby="sp-where-h">
             <h2 id="sp-where-h">What runs where</h2>
             <div class="cfs-prose">
-                <p>Your automations, settings and sounds live on the CertiFried dashboard. The CertiFried server listens to Twitch, Kick and your tip services and decides what to do. When an action has to happen on your PC, the server sends it to Studio over one encrypted connection, Studio carries it out in OBS or on your PC, and reports back to your run history. If Studio is closed, those actions wait for two minutes (or the time you choose) and then expire.</p>
+                <p>Your automations, settings and sounds live on the CertiFried dashboard. The CertiFried server listens to Twitch, Kick, YouTube and your tip services and decides what to do. When an action has to happen on your PC, the server sends it to Studio over one encrypted connection, Studio carries it out in OBS or on your PC, and reports back to your run history. If Studio is closed, those actions wait for two minutes (or the time you choose) and then expire.</p>
                 <p><a href="/studio/how-it-works">How it works</a> has the details: pairing, VOD-safe music, voice commands, docks, offline behaviour and updates. <a href="/studio/privacy">Studio privacy</a> lists exactly what stays on your PC and what is sent.</p>
             </div>
         </section>
@@ -98,7 +99,7 @@
             <dl class="sp-facts">
                 <div><dt>Windows</dt><dd><%= _f.windows %>.</dd></div>
                 <div><dt>OBS Studio</dt><dd>OBS <%= _f.obsWebsocket %> or newer for the WebSocket connection Studio uses. OBS <%= _f.obsDocks %> or newer for the CertiFried docks, and <%= _f.obsTheme %> or newer for the CertiFried theme. Not needed with the Studio App, which has OBS built in.</dd></div>
-                <div><dt>A CertiFried account</dt><dd>Sign in on the site with Discord, open the stream bot and link your Twitch or Kick channel.</dd></div>
+                <div><dt>A CertiFried account</dt><dd>Sign in on the site with Discord, open the stream bot and link your Twitch, Kick or YouTube channel.</dd></div>
                 <div><dt>Song requests</dt><dd>OBS with Advanced output, so Studio can use the Twitch VOD track. Studio explains the change if you use Simple output.</dd></div>
                 <div><dt>Voice commands</dt><dd>A microphone. The first time, Studio downloads its speech model (about 150 MB, or about 1.2 GB on a PC with an NVIDIA graphics card, which makes commands faster and more accurate). The microphone stays off until you turn it on.</dd></div>
             </dl>

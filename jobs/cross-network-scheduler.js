@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
@@ -8,18 +8,22 @@ import * as kickApi from '../utils/platforms/kick.js';
 import * as youtubeApi from '../utils/platforms/youtube.js';
 import { cardSlot, cardFacts, refreshDue, isUnknownMessage, REFRESH_SLOTS } from '../core/cross-network-cards.js';
 import { blockedLiveRows } from '../core/streamer-blocklist.js';
+import { channelUrl } from '../utils/channel-url.js';
+import { rowsFor } from '../core/shared-live.js';
+import { isForeignChannel } from '../core/feed-target.js';
+import { firstTodayFor } from '../utils/announce-template.js';
 
 const apiModules = { twitch: twitchApi, kick: kickApi, youtube: youtubeApi };
 
 /**
  * Cross-Network Live Notification Scheduler
  *
- * Mirrors live announcements from across all guilds into configured target channels.
+ * Mirrors live announcements of the chosen servers (core/shared-live.js; one old row: of all servers) into a target channel.
  * Reads from live_announcements (source of truth) — no subscriptions needed in target guild.
- * Managed by cross_network_notifications config table.
+ * Set up on the Live alert style page, "One live channel for several servers" (cross_network_notifications).
  *
  * Each cycle:
- *   1. Load configs from cross_network_notifications
+ *   1. Load configs from cross_network_notifications: the ones that are on, and stopped ones whose cards are still up
  *   2. Query live_announcements for all currently-live streamers across all guilds
  *   3. For each config, post/update/delete messages in the target channel
  *   4. Track messages in cross_network_messages table for cleanup
@@ -36,16 +40,6 @@ let cycleCount = 0;
 const lastCard = new Map();
 
 const platformColors = { twitch: 0x9146FF, kick: 0x52E252, youtube: 0xFF0000, tiktok: 0x000000, facebook: 0x1877F2, instagram: 0xE4405F };
-const platformUrls = {
-    twitch: u => `https://twitch.tv/${u}`,
-    kick: u => `https://kick.com/${u}`,
-    youtube: u => `https://youtube.com/channel/${u}`,
-    tiktok: u => `https://tiktok.com/@${u}`,
-    facebook: u => `https://facebook.com/gaming/${u}`,
-    instagram: u => `https://instagram.com/${u}`,
-    rumble: u => `https://rumble.com/user/${u}`
-};
-
 /** Discord rejects the whole embed when a URL is empty or not http(s); only use real links. */
 const validUrl = (u) => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u) ? u : null);
 
@@ -54,7 +48,7 @@ const validUrl = (u) => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u) ? 
  */
 async function buildStreamEmbed(streamer) {
     const platformName = streamer.platform.charAt(0).toUpperCase() + streamer.platform.slice(1);
-    const url = platformUrls[streamer.platform]?.(streamer.username) || '';
+    const url = channelUrl(streamer.platform, streamer.username) || '';
 
     const api = apiModules[streamer.platform];
     let streamData = null;
@@ -85,7 +79,7 @@ async function buildStreamEmbed(streamer) {
     return embed;
 }
 
-async function runCrossNetworkSync(client) {
+export async function runCrossNetworkSync(client) {
     if (syncRunning) return;
     syncRunning = true;
     try {
@@ -93,12 +87,21 @@ async function runCrossNetworkSync(client) {
         const slot = cycleCount % REFRESH_SLOTS;   // this minute's share of the cards
 
         // 1. Load configs
-        const [configs] = await pool.execute('SELECT * FROM cross_network_notifications WHERE enabled = 1');
+        const [configs] = await pool.execute('SELECT * FROM cross_network_notifications WHERE enabled = 1 OR id IN (SELECT config_id FROM cross_network_messages)');
         if (!configs.length) return;
+
+        // 2. Everybody who is live now, in any server
+        const [liveRows] = await pool.execute(`
+            SELECT la.platform, la.username, la.guild_id, la.streamer_id, la.discord_user_id,
+                   s.profile_image_url, s.platform_user_id
+            FROM live_announcements la
+            JOIN streamers s ON la.streamer_id = s.streamer_id
+            WHERE la.offline_check_count < 6
+        `);
 
         for (const config of configs) {
             try {
-                await syncConfig(client, config, slot);
+                await syncConfig(client, config, slot, liveRows);
             } catch (err) {
                 logger.error(`[Cross-Network] Error syncing config ${config.id}: ${err.message}`, { category: 'streams' });
             }
@@ -112,19 +115,14 @@ async function runCrossNetworkSync(client) {
     }
 }
 
-async function syncConfig(client, config, slot) {
+async function syncConfig(client, config, slot, liveRows) {
+    const on = Number(config.enabled) === 1;
     const excludeGuilds = new Set(JSON.parse(config.exclude_guild_ids || '[]'));
     const excludeUsernames = new Set((JSON.parse(config.exclude_streamer_usernames || '[]')).map(u => u.toLowerCase()));
 
-    // 2. Get all currently-live streamers from the ENTIRE network
-    // Group by discord_user_id to deduplicate cross-platform (same person on Twitch + Kick = 1 entry)
-    const [liveStreamers] = await pool.execute(`
-        SELECT la.platform, la.username, la.guild_id, la.streamer_id, la.discord_user_id,
-               s.profile_image_url, s.platform_user_id
-        FROM live_announcements la
-        JOIN streamers s ON la.streamer_id = s.streamer_id
-        WHERE la.offline_check_count < 6
-    `);
+    // The live streamers of the servers this channel is for; of a stopped one nobody, so its cards are taken down below.
+    // Grouped by discord_user_id to deduplicate cross-platform (same person on Twitch + Kick = 1 entry)
+    const liveStreamers = on ? rowsFor(config, liveRows) : [];
 
     // Blocked streamers (core/streamer-blocklist.js): left out when blocked network-wide, in the server
     // the post is from, or in the server these cards go to.
@@ -147,7 +145,7 @@ async function syncConfig(client, config, slot) {
             if (!inOtherGuild) continue;
         }
 
-        // Person key: discord_user_id > username (handles member55 vs member56)
+        // Person key: discord_user_id > username (handles c00perlane vs cooperlane)
         const personKey = row.discord_user_id || row.username.toLowerCase();
         if (!uniqueLive.has(personKey)) {
             uniqueLive.set(personKey, row);
@@ -168,9 +166,12 @@ async function syncConfig(client, config, slot) {
         ? (global.botManager.getClientForGuild(config.target_guild_id) || client)
         : client;
 
-    const channel = await guildClient.channels.fetch(config.target_channel_id).catch(() => null);
-    if (!channel?.isTextBased()) {
-        logger.warn(`[Cross-Network] Target channel ${config.target_channel_id} not accessible`, { category: 'streams' });
+    let channelError = null;
+    const channel = await guildClient.channels.fetch(config.target_channel_id).catch((e) => { channelError = e; return null; });
+    if (!channel?.isTextBased() || isForeignChannel(channel, config.target_guild_id)) {
+        // Stopped, and the channel is gone or closed to the bot: there are no cards left to take down.
+        if (!on && [10003, 50001].includes(channelError?.code)) await pool.execute('DELETE FROM cross_network_messages WHERE config_id = ?', [config.id]);
+        else if (firstTodayFor(`cross-network:${config.id}`)) logger.warn(`[Cross-Network] Target channel ${config.target_channel_id} not accessible`, { category: 'streams', guildId: config.target_guild_id });
         return;
     }
 
@@ -202,7 +203,7 @@ async function syncConfig(client, config, slot) {
 
         try {
             let discordDeleted = true;
-            if (config.delete_on_end) {
+            if (config.delete_on_end || !on) {
                 // Straight to the delete: a fetch first was one more request per ended stream.
                 try {
                     await channel.messages.delete(tracked_msg.message_id);
@@ -274,7 +275,7 @@ export function startCrossNetworkScheduler(client) {
                 logger.error('[Cross-Network] Scheduler error:', { error: err.message, category: 'streams' });
             });
         }
-    });
+    }, { name: 'cross-network-posts' });
 
     logger.info('[Cross-Network] Scheduler started (every 60 seconds)', { category: 'streams' });
 }

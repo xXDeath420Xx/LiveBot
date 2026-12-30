@@ -17,6 +17,7 @@
  *   createOffenceLog({ now })                    offences per viewer and channel, in memory (24 hours at most)
  *   punishText(p)                                "timed out for 10 minutes", for the chat line and the page
  *   filterEvent({ platform, channelId, user, rule, seconds, ok, error, offence })   the stream bot event ('mod.filter')
+ *   twitchFilterTimeout(...), twitchFilterDelete(...), kickFilterTimeout(...)   carry it out; { ok, error }, never throw
  *
  * Exemptions come first: the broadcaster and moderators are never timed out, even when the filters do read moderators'
  * messages; anyone in a group the filters skip is never filtered at all. Tested in tests/studio-web-gaps-3.test.js.
@@ -124,6 +125,7 @@ export function filterEvent({ platform, channelId, user, rule, seconds, ok, erro
     };
 }
 
+export const DELETE_SCOPE = 'moderator:manage:chat_messages';
 const defaultGetSb = async () => (await import('../../core/stream-bot/index.js')).getStreamBot();
 const reasonFor = (rule) => `CertiFried chat filter: ${RULE_LABELS[rule] || rule}`;
 
@@ -159,6 +161,26 @@ export async function twitchFilterTimeout({ broadcasterId, user, seconds, rule, 
 }
 
 /**
+ * Twitch: remove one chat message with the same grant (moderator:manage:chat_messages). Without it the chat bot tries its own
+ * sign-in (`asBot`), which Twitch accepts only in channels where the bot is a moderator. The error is the one the streamer can do
+ * something about. Returns { ok, error }; never throws.
+ */
+export async function twitchFilterDelete({ broadcasterId, messageId, asBot = null, getSb = defaultGetSb }) {
+    // The same Twitch call without a message id clears the whole chat.
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(String(messageId || ''))) return { ok: false, error: 'Twitch did not say which message it was.' };
+    let error = null;
+    try {
+        const sb = await getSb();
+        const { grantFor } = await import('../../core/stream-bot/channel-grant.js');
+        const g = await grantFor({ store: sb.store, broadcasterId, scope: DELETE_SCOPE });
+        if (g.ok) { await sb.helix.deleteChat(g.profileId, String(messageId)); return { ok: true, error: null }; }
+        error = g.message;
+    } catch (err) { error = err?.message || 'the stream bot is not ready'; }
+    if (asBot) { try { await asBot(); return { ok: true, error: null }; } catch { /* the bot is no moderator there: the reason above is the one to fix */ } }
+    return { ok: false, error };
+}
+
+/**
  * Kick: time a viewer out with the Kick channel bot sign-in (core/stream-bot/kick-api.js ban, scope moderation:ban; Kick counts
  * whole minutes). Returns { ok, error }; never throws.
  */
@@ -178,4 +200,4 @@ export async function kickFilterTimeout({ channelId, user, seconds, rule, offenc
     return { ok, error };
 }
 
-export default { PUNISH_RULES, PUNISH_ACTIONS, PUNISH_LIMITS, PUNISH_DEFAULT, RULE_LABELS, cleanPunish, usesTimeouts, mayTimeOut, decidePunishment, windowMsFor, punishFor, createOffenceLog, offences, punishText, filterEvent, twitchFilterTimeout, kickFilterTimeout };
+export default { PUNISH_RULES, PUNISH_ACTIONS, PUNISH_LIMITS, PUNISH_DEFAULT, RULE_LABELS, cleanPunish, usesTimeouts, mayTimeOut, decidePunishment, windowMsFor, punishFor, createOffenceLog, offences, punishText, filterEvent, twitchFilterTimeout, twitchFilterDelete, kickFilterTimeout };

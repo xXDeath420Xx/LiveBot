@@ -25,9 +25,7 @@ export default async function ({ manage, discord, ctx, demo }) {
         roles: roles.map((r) => ({ id: r.id, name: r.name, color: r.hexColor })),
         users: demo.members.map((m) => ({ id: m.id, name: m.displayName })),
     };
-    discord('game-news-discord', () => ({
-        channel: 'free-games', ctx: names,
-        messages: [{
+    const alert = () => ({
             username: BOT, avatarUrl: `${B()}/images/CertiFried.png`,
             content: `<@&${role.gamers.id}> 🎮 **Free Game Alert!**`,
             embeds: [{
@@ -37,10 +35,14 @@ export default async function ({ manage, discord, ctx, demo }) {
                     { name: '​', value: '~~$19.99~~ **Free** until 2026-11-26    8.4/10 ★' },
                     { name: '​', value: '[Open in browser ↗](https://example.invalid/)    [Open in Epic Games Launcher ↗](https://example.invalid/)' },
                 ],
-                image: art(), footer: 'via freestuffbot.xyz • Epic Games',
+                image: art(), footer: 'Epic Games',
             }],
-        }],
-    }), {
+    });
+    // The page draws the same alert under "What gets posted" (core/post-previews/free-games.js).
+    ctx.stub(/^\/api\/guilds\/\d+\/preview\/free-games$/, () => ({
+        line: { text: 'Next post: when a store gives away the next game.', tone: '' }, note: 'Shown with the newest game that fits: Lanternwood, given away on 17 November.', messages: [{ ...alert(), names }],
+    }));
+    discord('game-news-discord', () => ({ channel: 'free-games', ctx: names, messages: [alert()] }), {
         alt: 'A free game alert in #free-games pinging Gamers: an invented game on Epic Games, $19.99 struck through and free until 26 November, with links to the store and the launcher.',
         guides: ['game-news'],
     });

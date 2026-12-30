@@ -128,7 +128,7 @@ export async function handleApplicantDm(message) {
         }
 
         await deliverToRecipients(message.client, {
-            recipients, embed, components,
+            recipients, embeds: [embed], components,
             formId: form.form_id,
             guildId: form.guild_id,
             submissionId: conversation.submission_id

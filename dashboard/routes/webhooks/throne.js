@@ -2,9 +2,7 @@
  * Throne webhook receiver — Phase 2 production.
  *
  * Per the Throne help-centre contract (see memory [[reference-throne-webhook-contract]]):
- *   headers      X-Signature-Ed25519 (hex, 128 chars = 64 bytes) + X-Signature-Timestamp (Unix s)
- *   signed msg   M = `${timestamp}.${rawBody}` (literal period, NOT a byte concat)
- *   algorithm    pure Ed25519, verified with crypto.verify(null, M, pubkey, sig)
+ *   signature    core/throne-signature.js
  *   SLA          respond 2xx within 10 s
  *   event types  gift_purchased, contribution_purchased, gift_crowdfunded
  *
@@ -15,36 +13,32 @@
  * Subscriptions with purpose='probe' bypass signature verification and only capture the raw
  * delivery into throne_webhook_events — used for format discovery before cutting over. Promoting
  * a subscription to purpose='production' turns on verification + dispatch.
+ *
+ * Throne signs for every account with the same key, so a URL made for one creator posts only that creator's gifts. A gift for another
+ * name is kept (throne_webhook_events.error = OTHER_CREATOR) and shown on the server's Throne page, where an admin accepts the name,
+ * for example after the creator renamed the account, or leaves the gift out (dashboard/routes/api/features/throne.js). It also stands in
+ * the overview's "needs attention" list (core/settings-agreement.js), and the first one of a name is a line in the server's log.
  */
 import express from 'express';
 import crypto from 'node:crypto';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
+import { channelIn } from '../../../utils/guild-channel.js';
 import botManager from '../../../core/bot-manager.js';
 import {
     fetchThroneProfile,
     formatPrice,
     centsToDollars,
+    normalizeThroneUsername,
 } from '../../../utils/scrapers/throne-scraper.js';
 import { cacheProfileAndWishlist } from '../../../core/throne-manager.js';
+import { logFeatureEvent } from '../../../core/feature-log.js';
+import { scheduleRecheck } from '../../../core/perm-drift-recheck.js';
+import { throneProblem, throneKeyLoaded, SIGNATURE_HEADER } from '../../../core/throne-signature.js';
 
 const router = express.Router();
 const LOG = '[ThroneWebhook]';
-
-// System-wide static Ed25519 public key, from https://help.throne.com/ (webhook integration
-// article, 2026-07-27). Env override exists for key rotation without a code deploy.
-const THRONE_PUBKEY_PEM = process.env.THRONE_WEBHOOK_PUBLIC_KEY_PEM || `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAPXbUfxh7XL4SYUVcfhmYMIbxvtR9E9LDd8gPJ1PwSD8=
------END PUBLIC KEY-----`;
-const THRONE_PUBKEY = (() => { try { return crypto.createPublicKey(THRONE_PUBKEY_PEM); } catch (e) { logger.error(`${LOG} failed to parse THRONE_PUBKEY_PEM`, { err: e.message }); return null; } })();
-
-// Replay guard — Throne clocks are generally close to real time; 5 min allows normal network
-// delay without accepting day-old intercepted deliveries.
-const MAX_TIMESTAMP_DRIFT_SEC = 300;
-
-// Signature + timestamp header names (confirmed from first-fire 2026-10-13).
-const SIG_HEADER = 'x-signature-ed25519';
-const TS_HEADER = 'x-signature-timestamp';
+export const OTHER_CREATOR = 'other_creator';
 
 // ─── helpers ────────────────────────────────────────────────────
 
@@ -54,18 +48,6 @@ function headersAsPlainObject(req) {
         h[String(k).toLowerCase()] = Array.isArray(v) ? v.join(',') : String(v);
     }
     return h;
-}
-
-/** Verify Throne's Ed25519 signature over `${timestamp}.${rawBody}`. */
-function verifyThroneSignature(rawBody, timestamp, sigHex) {
-    if (!THRONE_PUBKEY) return false;
-    if (!Buffer.isBuffer(rawBody)) return false;
-    if (!sigHex || typeof sigHex !== 'string' || sigHex.length !== 128) return false;
-    let sig;
-    try { sig = Buffer.from(sigHex, 'hex'); } catch { return false; }
-    if (sig.length !== 64) return false;
-    const message = Buffer.concat([Buffer.from(String(timestamp), 'utf8'), Buffer.from('.', 'utf8'), rawBody]);
-    try { return crypto.verify(null, message, THRONE_PUBKEY, sig); } catch { return false; }
 }
 
 /** Convert a Throne webhook `gift_purchased` payload into the gift shape existing
@@ -173,13 +155,21 @@ async function markGiftSeen(username, giftId, giftName, status, isCrowdfunded, c
     }
 }
 
-/** Dispatch a verified webhook event to the right notification path. */
-async function dispatchEvent(sub, event, eventId) {
+/** A URL without a name takes the gifts of every account. */
+const isFor = (sub, username) => !String(sub.throne_username || '').trim() || normalizeThroneUsername(sub.throne_username) === normalizeThroneUsername(username);
+
+/** Dispatch a verified webhook event to the right notification path. target and at: the channel and the time of a gift that was kept. */
+export async function dispatchEvent(sub, event, eventId, { target = null, at = null } = {}) {
     const d = event?.data || {};
     const username = d.creator_username;
     if (!username) {
         logger.warn(`${LOG} event missing creator_username`, { eventId, type: event.event_type });
         return { posted: false, reason: 'no_creator_username' };
+    }
+
+    if (!isFor(sub, username)) {
+        logger.info(`${LOG} gift for another Throne account kept, not posted`, { eventId, subId: sub.id });
+        return { posted: false, reason: OTHER_CREATOR };
     }
 
     const allowed = await creatorVisibilityAllowsGiftPost(username);
@@ -188,7 +178,7 @@ async function dispatchEvent(sub, event, eventId) {
         return { posted: false, reason: 'creator_hides_previous_gifts' };
     }
 
-    const channel = await findChannelForSub(sub);
+    const channel = target || await findChannelForSub(sub);
     if (!channel) {
         logger.warn(`${LOG} channel not reachable`, { subId: sub.id, guildId: sub.guild_id, channelId: sub.channel_id });
         return { posted: false, reason: 'channel_unreachable' };
@@ -199,14 +189,14 @@ async function dispatchEvent(sub, event, eventId) {
 
     switch (event.event_type) {
         case 'gift_purchased': {
-            const gift = adaptGiftPurchased(d, eventId);
+            const gift = { ...adaptGiftPurchased(d, eventId), ...(at ? { purchasedAt: at } : {}) };
             await mgr.postGiftNotifications(channel, username, [gift]);
             await markGiftSeen(username, gift.id, gift.name, gift.status, gift.isCrowdfunded, gift.contributorCount);
             scheduleRestResync(username);
             return { posted: true, reason: 'gift_purchased' };
         }
         case 'gift_crowdfunded': {
-            const gift = adaptGiftCrowdfunded(d, eventId);
+            const gift = { ...adaptGiftCrowdfunded(d, eventId), ...(at ? { purchasedAt: at } : {}) };
             await mgr.postGiftNotifications(channel, username, [gift]);
             await markGiftSeen(username, gift.id, gift.name, gift.status, gift.isCrowdfunded, gift.contributorCount);
             scheduleRestResync(username);
@@ -224,11 +214,22 @@ async function dispatchEvent(sub, event, eventId) {
     }
 }
 
+/** A gift waits for an admin: on the overview within seconds, and once for each name in the server's log. */
+async function tellWaiting(sub, event, eventRowId) {
+    scheduleRecheck(sub.guild_id, { reason: 'a Throne gift waits' });
+    const name = normalizeThroneUsername(event.data.creator_username);
+    const [before] = await pool.query('SELECT body FROM throne_webhook_events WHERE subscription_id = ? AND id < ? AND error LIKE ?', [sub.id, eventRowId, `${OTHER_CREATOR}%`]);
+    const known = before.some((r) => { try { return normalizeThroneUsername(JSON.parse(r.body).data.creator_username) === name; } catch { return false; } });
+    if (known) return;
+    void logFeatureEvent(() => botManager.getClientForGuild(sub.guild_id)?.guilds.cache.get(sub.guild_id), 'system.throneGiftWaiting', () => ({
+        title: 'A Throne gift is waiting',
+        description: `A gift for ${name} arrived at the address of ${sub.throne_username}. It is posted once an admin accepts the name on the dashboard, under Throne wishlists, Instant gift alerts.`.replace(/([_*~`|])/g, '\\$1'),
+    }));
+}
+
 async function findChannelForSub(sub) {
     try {
-        const client = botManager.getClientForGuild(sub.guild_id);
-        if (!client) return null;
-        return await client.channels.fetch(sub.channel_id).catch(() => null);
+        return await channelIn(botManager.getClientForGuild(sub.guild_id), sub.guild_id, sub.channel_id);
     } catch { return null; }
 }
 
@@ -254,8 +255,7 @@ router.post(
         const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
         const bodyText = rawBody.toString('utf8');
         const rawSha256 = crypto.createHash('sha256').update(rawBody).digest('hex');
-        const sigHex = headersObj[SIG_HEADER];
-        const timestamp = headersObj[TS_HEADER];
+        const sigHex = headersObj[SIGNATURE_HEADER];
 
         // 1. Subscription lookup
         let sub;
@@ -272,18 +272,9 @@ router.post(
         if (!sub || !sub.enabled) return res.status(404).end();
 
         // 2. Production-mode verification. Probe mode logs + stores but does not verify.
-        let verified = false;
-        let rejectedReason = null;
         if (sub.purpose === 'production') {
-            if (!sigHex) rejectedReason = 'missing_signature_header';
-            else if (!timestamp || !/^\d+$/.test(String(timestamp))) rejectedReason = 'missing_or_invalid_timestamp';
-            else {
-                const skew = Math.abs(Date.now() / 1000 - Number(timestamp));
-                if (skew > MAX_TIMESTAMP_DRIFT_SEC) rejectedReason = `timestamp_skew_${Math.round(skew)}s`;
-                else verified = verifyThroneSignature(rawBody, timestamp, sigHex);
-                if (!verified && !rejectedReason) rejectedReason = 'signature_mismatch';
-            }
-            if (!verified) {
+            const rejectedReason = throneProblem(rawBody, headersObj);
+            if (rejectedReason) {
                 logger.warn(`${LOG} production delivery rejected`, {
                     subId: sub.id, reason: rejectedReason, sigPrefix: sigHex ? sigHex.slice(0, 16) : null,
                 });
@@ -301,7 +292,7 @@ router.post(
 
         // 4. Idempotent store. The UNIQUE(subscription_id, raw_sha256) collides on retries; the
         // insertId on first write lets the Discord forward reference the stored row.
-        let eventRowId = null;
+        let eventRowId = null, isNew = false;
         try {
             const [ins] = await pool.execute(
                 `INSERT INTO throne_webhook_events
@@ -313,7 +304,7 @@ router.post(
                     sub.id,
                     eventType ? String(eventType).slice(0, 100) : null,
                     eventId ? String(eventId).slice(0, 100) : null,
-                    sigHex ? SIG_HEADER : null,
+                    sigHex ? SIGNATURE_HEADER : null,
                     sigHex ? String(sigHex).slice(0, 32) : null,          // never log full sig per Throne's security guidance
                     JSON.stringify(headersObj),
                     bodyText.slice(0, 1024 * 1024),
@@ -321,6 +312,7 @@ router.post(
                 ],
             );
             eventRowId = ins.insertId || null;
+            isNew = ins.affectedRows === 1;   // Throne sent it again: 0 or 2
         } catch (err) {
             logger.error(`${LOG} event insert failed`, { err: err.message, subId: sub.id });
             // Still ACK so Throne doesn't retry.
@@ -345,8 +337,10 @@ router.post(
                 try {
                     const result = await dispatchEvent(sub, event, eventId);
                     await pool.execute(
-                        `UPDATE throne_webhook_events SET posted_discord = ?, processed_at = CURRENT_TIMESTAMP WHERE id = ?`,
-                        [result.posted ? 1 : 0, eventRowId]).catch(() => {});
+                        `UPDATE throne_webhook_events SET posted_discord = ?, processed_at = CURRENT_TIMESTAMP, error = ? WHERE id = ?`,
+                        [result.posted ? 1 : 0, result.reason === OTHER_CREATOR ? OTHER_CREATOR : null, eventRowId])
+                        .catch((err) => logger.warn(`${LOG} result not saved`, { eventRowId, reason: result.reason, err: err.message }));
+                    if (result.reason === OTHER_CREATOR && isNew) await tellWaiting(sub, event, eventRowId);
                 } catch (err) {
                     logger.error(`${LOG} dispatch failed`, { err: err.message, stack: err.stack, eventId, type: eventType });
                     if (eventRowId) {
@@ -363,8 +357,8 @@ router.post(
                     const embed = {
                         title: `Throne webhook (${sub.purpose})${eventType ? ` · ${eventType}` : ''}`,
                         description: event
-                            ? `**Event id:** \`${eventId || 'n/a'}\`\n**Signature header:** \`${sigHex ? SIG_HEADER : 'none'}\`\n**SHA-256:** \`${rawSha256}\``
-                            : `JSON parse error: \`${jsonErr}\`\n**Signature header:** \`${sigHex ? SIG_HEADER : 'none'}\``,
+                            ? `**Event id:** \`${eventId || 'n/a'}\`\n**Signature header:** \`${sigHex ? SIGNATURE_HEADER : 'none'}\`\n**SHA-256:** \`${rawSha256}\``
+                            : `JSON parse error: \`${jsonErr}\`\n**Signature header:** \`${sigHex ? SIGNATURE_HEADER : 'none'}\``,
                         color: event ? 0x4caf50 : 0xff9800,
                         fields: [
                             { name: 'Headers', value: '```json\n' + JSON.stringify(headersObj, null, 2).slice(0, 1000) + '\n```' },
@@ -398,7 +392,7 @@ router.get('/:token/ping', async (req, res) => {
             guildId: sub.guild_id, channelId: sub.channel_id,
             purpose: sub.purpose, enabled: !!sub.enabled,
             eventCount: sub.event_count, lastEventAt: sub.last_event_at,
-            pubkeyLoaded: !!THRONE_PUBKEY,
+            pubkeyLoaded: throneKeyLoaded,
         });
     } catch (err) {
         logger.error(`${LOG} ping failed`, { err: err.message });

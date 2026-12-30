@@ -6,6 +6,8 @@ const piperTTS = require('./piper-tts.cjs');
 export const {
     synthesize,
     synthesizeDetailed,
+    admitVoice,
+    modelOwnerId,
     getVoiceOptions,
     isKokoroInstalled,
     logFallback,
@@ -17,5 +19,6 @@ export const {
     getInstalledVoices,
     cleanupTempFiles,
     getAllVoicesPaths,
-    AVAILABLE_VOICES
+    AVAILABLE_VOICES,
+    _setModelsDirForTests
 } = piperTTS;

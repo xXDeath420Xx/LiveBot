@@ -318,7 +318,13 @@ export function createHub({
     }
 
     function handleConnection(ws) {
-        if (sockets.size >= MAX_SOCKETS) { try { ws.close(1013, 'busy'); } catch { /* ignore */ } return; }
+        if (sockets.size >= MAX_SOCKETS) {
+            // Overlays and Studio say who they are at once. Whoever has waited longest without doing so makes room.
+            const silent = [...sockets].find((c) => !c.authed);
+            if (!silent) { try { ws.close(1013, 'busy'); } catch { /* ignore */ } return; }
+            sockets.delete(silent);
+            shut(silent, CLOSE.timeout, 'busy');
+        }
         const conn = { ws, authed: false, connectedAt: now(), lastSeen: now(), times: [], subs: new Set(), capabilities: [] };
         sockets.add(conn);
         ws.on('message', (data, isBinary) => onMessage(conn, data, isBinary));

@@ -7,9 +7,12 @@
  *   cleanAutoShoutouts(input)      'autoShoutouts' { enabled, onChat, onRaid, native, list: [{ login, platform, message }] }
  *   cleanFirstWave(input)          'firstWaveVip'  { enabled, count, message }
  *   cleanSocialChat(input)         'socialChat'    { enabled, onlyLive, platforms, template, sources: [{ kind, handle }] }
- * Every cleaner returns { ok, errors[], value }. Tested in tests/wave-a-basics.test.js.
+ * And one for the channel's chat bot row (tokes_channels), saved by dashboard/routes/studio-web-basics.js:
+ *   cleanChatSettings(input)       { on, sign, cooldownChannel, cooldownViewer, welcome, games: { tokes, … } }: only what was sent is in `value`
+ * Every cleaner returns { ok, errors[], value }. Tested in tests/wave-a-basics.test.js and tests/channel-chat-settings.test.js.
  */
 import crypto from 'node:crypto';
+import { SMOKE_GAMES } from '../../../services/certifried-bot/game-switches.js';
 
 const JUNK = /[\u0000-\u001f\u007f]/g;
 const str = (v, max) => String(v ?? '').replace(JUNK, ' ').trim().slice(0, max);
@@ -28,6 +31,28 @@ export function cleanPublicPage(input = {}, prev = {}) {
     const hidden = [...new Set((Array.isArray(r.hidden) ? r.hidden : String(r.hidden || '').split(/[\s,]+/))
         .map((h) => String(h || '').trim().replace(/^!/, '').toLowerCase()).filter((h) => /^[a-z0-9_-]{1,50}$/.test(h)))].slice(0, PUBLIC_PAGE_LIMITS.hidden);
     return { ok: true, errors: [], value: { public: pub, key, about: str(r.about, PUBLIC_PAGE_LIMITS.about), showSchedule: bool(r.showSchedule, true), showTips: bool(r.showTips, true), showPoints: bool(r.showPoints, true), showModOnly: bool(r.showModOnly, false), hidden } };
+}
+
+/** As on the Kick channel page (dashboard/routes/kick-channel.js); 0 seconds is no wait. */
+export const CHAT_LIMITS = Object.freeze({ sign: 5, cooldownChannel: 60, cooldownViewer: 300, welcome: 500 });
+export function cleanChatSettings(input = {}) {
+    const r = input && typeof input === 'object' ? input : {};
+    const errors = []; const value = {};
+    if (r.on !== undefined) value.on = bool(r.on);
+    if (r.sign !== undefined) {
+        value.sign = String(r.sign).trim();
+        if (!value.sign || value.sign.length > CHAT_LIMITS.sign || /\s/.test(value.sign)) errors.push(`The command sign is 1 to ${CHAT_LIMITS.sign} characters without a space.`);
+        else if (/^[/.]/.test(value.sign)) errors.push('A sign that starts with / or . does not work: chat keeps those for its own commands.');
+    }
+    for (const [k, what] of [['cooldownChannel', 'The wait for the whole channel'], ['cooldownViewer', 'The wait for each viewer']]) {
+        if (r[k] === undefined) continue;
+        value[k] = r[k] === '' || r[k] === null ? 0 : Number(r[k]);
+        if (!Number.isInteger(value[k]) || value[k] < 0 || value[k] > CHAT_LIMITS[k]) errors.push(`${what} is 0 to ${CHAT_LIMITS[k]} seconds.`);
+    }
+    if (r.welcome !== undefined) value.welcome = str(r.welcome, CHAT_LIMITS.welcome) || null;
+    // the chat games' own switches: only the known ones, only those that were sent
+    if (r.games && typeof r.games === 'object') value.games = Object.fromEntries(SMOKE_GAMES.filter((g) => Object.hasOwn(r.games, g)).map((g) => [g, bool(r.games[g])]));
+    return { ok: !errors.length, errors, value };
 }
 
 /** Twitch allows 30 to 180 second ad breaks; at most one every 8 minutes. */

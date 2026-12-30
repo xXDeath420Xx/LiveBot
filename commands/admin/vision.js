@@ -16,6 +16,7 @@ import pool from '../../utils/db.js';
 const SOURCE_LABELS = {
     qr: 'QR codes',
     nsfw_image: 'NSFW images',
+    discord_mark: 'Pictures marked by Discord',
     image_rule: 'OCR rules',
     scam_text: 'Scam text (AI)',
     obfuscated_url: 'Obfuscated URL',

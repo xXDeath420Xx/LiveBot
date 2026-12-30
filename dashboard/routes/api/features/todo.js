@@ -1,8 +1,10 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
+import { channelIn } from '../../../../utils/guild-channel.js';
 import { EmbedBuilder } from 'discord.js';
 import { TODO_LIMITS } from '../../../../core/todo-limits.js';
+import { rowName } from '../../../../core/hidden-channels.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -54,7 +56,7 @@ async function updateTodoEmbed(guildId, listId) {
         const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient();
         if (!botClient) return;
 
-        const channel = await botClient.channels.fetch(list.channel_id).catch(() => null);
+        const channel = await channelIn(botClient, guildId, list.channel_id);
         if (!channel) return;
 
         if (list.message_id) {
@@ -86,7 +88,7 @@ router.get('/', async (req, res) => {
                 'SELECT id, task, completed, position FROM todo_items WHERE list_id = ? ORDER BY position ASC', [list.id]
             );
             list.items = items;
-            list.channel_name = guild?.channels?.cache?.get(list.channel_id)?.name || null;
+            list.channel_name = rowName(guild?.channels?.cache?.get(list.channel_id));
         }
 
         res.json({ success: true, lists });
@@ -106,7 +108,7 @@ router.post('/', async (req, res) => {
         if (title.length > MAX_TITLE) return res.status(400).json({ error: `The title must be ${MAX_TITLE} characters or fewer.` });
         const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
         const channel = guild?.channels.cache.get(String(channel_id));
-        if (guild && (!channel || !channel.isTextBased?.() || channel.type === 4)) {
+        if (!channel?.isTextBased?.() || channel.type === 4) {
             return res.status(400).json({ error: 'Choose a text channel in this server.' });
         }
 
@@ -139,7 +141,7 @@ router.delete('/:listId', async (req, res) => {
         if (lists[0].message_id) {
             try {
                 const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient();
-                const channel = await botClient?.channels?.fetch(lists[0].channel_id);
+                const channel = await channelIn(botClient, guildId, lists[0].channel_id);
                 const msg = await channel?.messages?.fetch(lists[0].message_id);
                 await msg?.delete();
             } catch { /* already gone */ }

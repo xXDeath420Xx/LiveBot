@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { checkRedditFeeds } from '../core/reddit-feed.js';
 import { redditAvailable } from '../utils/reddit.js';
 import { checkTwitterFeeds, pollTwitterAccount } from '../core/twitter-feed.js';
@@ -53,7 +53,7 @@ function startSocialFeedScheduler(discordClient) {
             logger.info('[SocialFeedScheduler] Checking Twitter feeds for all bots...');
             await checkAllBotFeeds('twitter');
             logger.info('[SocialFeedScheduler] Twitter feed check completed');
-        });
+        }, { name: 'x-feeds' });
     } else {
         xPoller = createXPoller({ db: pool, poll: pollTwitterAccount });
         xPoller.start();
@@ -64,7 +64,7 @@ function startSocialFeedScheduler(discordClient) {
         logger.info('[SocialFeedScheduler] Checking Reddit, YouTube, Bluesky & RSS feeds for all bots...');
         await checkAllBotFeeds('general');
         logger.info('[SocialFeedScheduler] General feed check completed');
-    });
+    }, { name: 'social-feeds' });
 
     // Catch up on what was posted while the bot was down, once the custom bots are in.
     catchUpTimer = setTimeout(() => {

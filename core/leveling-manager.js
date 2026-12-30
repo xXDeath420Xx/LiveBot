@@ -4,6 +4,7 @@ import logger from '../utils/logger.js';
 import configCache from '../utils/configCache.js';
 import { themeColor } from './guild-theme.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
+import { linkedUserSql } from './streamer-links.js';
 import {
   xpScope, isNoXp, boostMultiplier, levelUpMode, shouldAnnounce, renderLevelUpMessage, rewardRolePlan,
   LEVEL_UP_MODES, DEFAULT_LEVEL_UP_MESSAGE, messageXpRoll, reactionXpTargets
@@ -14,6 +15,8 @@ import {
   saveSession, loadSession, deleteSession, listSessions, touchSessions
 } from './leveling-voice-sessions.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { isBotState } from './voice-people.js';
+import { countXp, countVoiceXp, takeXp, forgetDays } from './level-periods.js';
 
 // Memory limits to prevent unbounded growth
 const MAX_VOICE_SESSIONS = 10000;
@@ -283,38 +286,35 @@ class LevelingManager {
    */
   async addXP(guildId, userId, xpAmount, logLevelUp = true) {
     try {
-      // Get current user data
-      const [rows] = await pool.execute(
-        'SELECT * FROM user_levels WHERE guild_id = ? AND user_id = ?',
-        [guildId, userId]
-      );
-
-      let currentXP = rows.length > 0 ? rows[0].xp : 0;
-      let currentLevel = rows.length > 0 ? rows[0].level : 0;
       const curve = await this.curveFor(guildId);
-
-      // Add XP
-      currentXP += xpAmount;
-
-      // Calculate new level
-      let newLevel = currentLevel;
-      while (currentXP >= this.getXPForLevel(newLevel + 1, curve)) {
-        currentXP -= this.getXPForLevel(newLevel + 1, curve);
-        newLevel++;
-      }
-
-      // Update database
-      if (rows.length > 0) {
-        await pool.execute(
-          'UPDATE user_levels SET xp = ?, level = ? WHERE guild_id = ? AND user_id = ?',
-          [currentXP, newLevel, guildId, userId]
+      let currentLevel, newLevel;
+      for (let attempt = 1; ; attempt++) {
+        // Get current user data
+        const [[row]] = await pool.execute(
+          'SELECT xp, level FROM user_levels WHERE guild_id = ? AND user_id = ?',
+          [guildId, userId]
         );
-      } else {
-        await pool.execute(
-          'INSERT INTO user_levels (guild_id, user_id, xp, level) VALUES (?, ?, ?, ?)',
-          [guildId, userId, currentXP, newLevel]
-        );
+        let currentXP = (row?.xp || 0) + xpAmount;
+        currentLevel = newLevel = row?.level || 0;
+
+        // Calculate new level
+        while (currentXP >= this.getXPForLevel(newLevel + 1, curve)) {
+          currentXP -= this.getXPForLevel(newLevel + 1, curve);
+          newLevel++;
+        }
+
+        // Update database, but only what was read: a message and a bonus in the same moment both count. Whoever is second reads again.
+        const [saved] = row
+          ? await pool.execute(
+            'UPDATE user_levels SET xp = ?, level = ? WHERE guild_id = ? AND user_id = ? AND xp <=> ? AND level <=> ?',
+            [currentXP, newLevel, guildId, userId, row.xp, row.level])
+          : await pool.execute(
+            'INSERT IGNORE INTO user_levels (guild_id, user_id, xp, level) VALUES (?, ?, ?, ?)',
+            [guildId, userId, currentXP, newLevel]);
+        if (saved.affectedRows) break;
+        if (attempt === 10) throw new Error('the row changed ten times in a row');
       }
+      await countXp(guildId, userId, xpAmount);
 
       // Bonus XP (achievements, daily challenges, games) can level a user up without a message: the
       // level-up still earns its reward roles and is announced, like a message level-up.
@@ -330,12 +330,16 @@ class LevelingManager {
   }
 
   /**
-   * Set XP for a user
+   * Set a member's total XP. On the boards of this week and this month a lower total comes off their latest days; a higher one counts
+   * there only when it was `earned` (staff added XP), not when somebody was put on it.
    */
-  async setXP(guildId, userId, xpAmount) {
+  async setXP(guildId, userId, xpAmount, { earned = false } = {}) {
     try {
+      const curve = await this.curveFor(guildId);
+      const [[was]] = await pool.execute('SELECT level, xp FROM user_levels WHERE guild_id = ? AND user_id = ?', [guildId, userId]);
+      const change = xpAmount - (was ? this.getTotalXP(Number(was.level) || 0, Number(was.xp) || 0, curve) : 0);
       // Calculate level from total XP
-      const { level: currentLevel, xp: remainingXP } = levelFromTotal(xpAmount, await this.curveFor(guildId));
+      const { level: currentLevel, xp: remainingXP } = levelFromTotal(xpAmount, curve);
 
       await pool.execute(
         `INSERT INTO user_levels (guild_id, user_id, xp, level)
@@ -343,6 +347,8 @@ class LevelingManager {
          ON DUPLICATE KEY UPDATE xp = VALUES(xp), level = VALUES(level)`,
         [guildId, userId, remainingXP, currentLevel]
       );
+      if (change < 0) await takeXp(guildId, userId, -change);
+      else if (earned) await countXp(guildId, userId, change);
 
       logger.info('[LevelingManager] Set user XP', { guildId, userId, xp: remainingXP, level: currentLevel });
       return { level: currentLevel, xp: remainingXP };
@@ -375,7 +381,9 @@ class LevelingManager {
   }
 
   /**
-   * Reset a user's level
+   * Put one member back to level 0 and take back their level reward roles, as a reset of everybody does.
+   * @returns {Promise<{removed: import('discord.js').Role[], skipped: string[]}|null>} the roles taken and the ones the bot could
+   *          not take; null when the reset failed
    */
   async resetUser(guildId, userId) {
     try {
@@ -383,26 +391,30 @@ class LevelingManager {
         'DELETE FROM user_levels WHERE guild_id = ? AND user_id = ?',
         [guildId, userId]
       );
+      await forgetDays(guildId, { userId });
       logger.info('[LevelingManager] Reset user levels', { guildId, userId });
-      return true;
     } catch (error) {
       logger.error(`[LevelingManager] Failed to reset user: ${error.message}`, { guildId, userId });
-      return false;
+      return null;
     }
+    const member = await this.client.guilds.cache.get(guildId)?.members.fetch(userId).catch(() => null);
+    if (!member) return { removed: [], skipped: [] };
+    // Whatever "take back rewards" says: that is about losing levels, this is starting over.
+    const { removed, skipped } = await this.applyRewardRoles(member, 0, { ...await this.getConfig(guildId), remove_reward_on_loss: 1 }, { reason: 'Levels reset' });
+    return { removed, skipped };
   }
 
   /**
-   * Reset all users in a guild
+   * "Reset all levels" on the Leveling page: what the scheduled reset does, now and in the background
+   * (jobs/leveling-monthly-reset.js levelResetStatus has the progress).
+   * @returns {Promise<{started: boolean}>} false while a reset of this server is running
    */
-  async resetGuild(guildId) {
-    try {
-      await pool.execute('DELETE FROM user_levels WHERE guild_id = ?', [guildId]);
-      logger.info('[LevelingManager] Reset guild levels', { guildId });
-      return true;
-    } catch (error) {
-      logger.error(`[LevelingManager] Failed to reset guild: ${error.message}`, { guildId });
-      return false;
-    }
+  async resetServer(guildId) {
+    const { startLevelReset } = await import('../jobs/leveling-monthly-reset.js');
+    const [[config]] = await pool.execute('SELECT reset_exempt_staff FROM level_config WHERE guild_id = ?', [guildId]);
+    const run = await startLevelReset(this.client, guildId, { exemptStaff: isOn(Number(config?.reset_exempt_staff)) });
+    run?.done.catch((error) => logger.error(`[LevelingManager] Reset of all levels failed: ${error.message}`, { guildId }));
+    return { started: !!run };
   }
 
   /**
@@ -564,7 +576,7 @@ class LevelingManager {
             `UPDATE subscriptions sub
              JOIN streamers s ON s.streamer_id = sub.streamer_id
              SET sub.paused = 0
-             WHERE sub.guild_id = ? AND s.discord_user_id = ? AND sub.paused = 1 AND sub.announcement_channel_id = ?`,
+             WHERE sub.guild_id = ? AND ${await linkedUserSql()} = ? AND sub.paused = 1 AND sub.departed_at IS NULL AND sub.announcement_channel_id = ?`,
             [guild.id, who.id, signup.stream_announcement_channel_id]
           );
           if (resumed.affectedRows > 0) {
@@ -629,9 +641,10 @@ class LevelingManager {
    * @param {Array} [opts.rewards]     level_role_rewards rows, when the caller already has them
    * @param {number|null} [opts.fromLevel] level before a level-up (only rewards above it are given);
    *        null = full sync (dashboard XP edits), which also applies remove_reward_on_loss
+   * @param {boolean} [opts.quiet]     no log entry per role (core/level-reward-run.js posts one for everybody)
    * @returns {Promise<{added: import('discord.js').Role[], removed: import('discord.js').Role[], skipped: string[]}>}
    */
-  async applyRewardRoles(member, level, config, { rewards = null, fromLevel = null, reason = 'Level role reward' } = {}) {
+  async applyRewardRoles(member, level, config, { rewards = null, fromLevel = null, reason = 'Level role reward', quiet = false } = {}) {
     const result = { added: [], removed: [], skipped: [] };
     try {
       const list = rewards ?? await this.getRoleRewards(member.guild.id);
@@ -657,7 +670,7 @@ class LevelingManager {
           }
         }
       }
-      for (const role of result.added) {
+      for (const role of quiet ? [] : result.added) {
         void logFeatureEvent(() => (member.guild), 'xp.roleReward', () => ({
           title: '🏅 Level Role Granted',
           fields: [['Member', userLabel(member)], ['Role', `<@&${role.id}>`], ['Level', level]],
@@ -690,15 +703,17 @@ class LevelingManager {
   }
 
   /**
-   * Change a member's XP from the dashboard and bring their reward roles in line.
-   * @param {import('discord.js').Guild} guild
+   * Change a member's XP from the dashboard and bring their reward roles in line. The dashboard asks for this from another
+   * process (core/bot-bridge), so the server comes as its id and the roles go back as { id }.
+   * @param {string} guildId
    * @param {string} userId
    * @param {{action: 'set'|'add'|'remove'|'set-level', amount: number}} op
    *        set/add/remove work on total XP; set-level puts them at the start of that level
    * @returns {Promise<{before, after, roles, inServer: boolean}>}
    */
-  async adjustMemberXP(guild, userId, { action, amount }) {
-    const guildId = guild.id;
+  async adjustMemberXP(guildId, userId, { action, amount }) {
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) throw new Error('The bot is not in this server');
     const [rows] = await pool.execute(
       'SELECT level, xp FROM user_levels WHERE guild_id = ? AND user_id = ?',
       [guildId, userId]
@@ -718,7 +733,7 @@ class LevelingManager {
     }
     target = Math.min(MAX_TOTAL_XP, Math.max(0, target));
 
-    const saved = await this.setXP(guildId, userId, target);
+    const saved = await this.setXP(guildId, userId, target, { earned: action === 'add' });
     if (!saved) throw new Error('The new XP could not be saved');
     const after = { level: saved.level, xp: saved.xp, totalXP: target };
 
@@ -740,6 +755,12 @@ class LevelingManager {
     const config = await this.getConfig(guild.id);
     const roles = await this.applyRewardRoles(member, level, config, { reason });
     return { roles, inServer: true };
+  }
+
+  /** "Give to everyone who qualifies" on the Leveling page (core/level-reward-run.js). */
+  async giveEarnedRewards(guildId, startedBy = null) {
+    const { startRewardRun } = await import('./level-reward-run.js');
+    return startRewardRun(this, guildId, startedBy);
   }
 
   /**
@@ -1048,7 +1069,7 @@ class LevelingManager {
     if (minutes <= 0) return 0;
     const scope = xpScope(member, channel);
     if (isNoXp(config, scope)) return 0;
-    await this.addVoiceXP(guildId, userId, minutes, config, boostMultiplier(config, scope));
+    await this.addVoiceXP(guildId, userId, minutes, config, boostMultiplier(config, scope), { startMs, endMs });
     return minutes;
   }
 
@@ -1095,7 +1116,7 @@ class LevelingManager {
     // Members who were already in voice with no stored session: count from now.
     let opened = 0;
     for (const guild of guilds.values()) {
-      const inVoice = [...guild.voiceStates.cache.values()].filter(vs => vs.channelId && !vs.member?.user?.bot);
+      const inVoice = [...guild.voiceStates.cache.values()].filter(vs => vs.channelId && !isBotState(vs, guild.client));
       if (!inVoice.length || !(await owned(guild))) continue;
       const config = await this.getConfig(guild.id);
       if (!isOn(config.enabled) || !isOn(config.voice_xp_enabled)) continue;
@@ -1111,9 +1132,9 @@ class LevelingManager {
   }
 
   /**
-   * Add voice XP to a user
+   * Add voice XP to a user, for the time from startMs to endMs
    */
-  async addVoiceXP(guildId, userId, minutes, config, boost = 1) {
+  async addVoiceXP(guildId, userId, minutes, config, boost, { startMs, endMs }) {
     try {
       const xpPerMinute = config.xp_per_voice_minute;
       const multiplier = (await this.getActiveMultiplier(guildId)) * boost;
@@ -1127,6 +1148,7 @@ class LevelingManager {
            total_voice_minutes = total_voice_minutes + VALUES(total_voice_minutes)`,
         [guildId, userId, voiceXP, minutes]
       );
+      await countVoiceXp(guildId, userId, voiceXP, startMs, endMs);
 
       logger.info(`[LevelingManager] Added ${voiceXP} voice XP for ${minutes} minutes`, {
         guildId,

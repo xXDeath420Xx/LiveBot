@@ -6,7 +6,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Notifications · CertiFried', description: 'Notifications on your phone or computer from the CertiFried dashboard.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Notifications', description: 'Notifications on your phone or computer from the CertiFried dashboard.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/stream-bot.css">
 </head>
@@ -15,7 +15,6 @@
 <main id="main-content" class="cf-main" tabindex="-1">
 <div class="cf-page">
 <%
-  const _when = (d) => d ? new Date(d).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never';
   const _kind = { android: 'Android', ios: 'iPhone or iPad', desktop: 'Computer' };
   const _perGuild = (locals.categories || []).filter((c) => c.perGuild);
 %>
@@ -68,12 +67,13 @@
         <% if (_perGuild.length) { %>
         <div class="cf-row cf-row--wide">
             <div class="cf-row-text"><span class="cf-row-label">Servers</span>
-                <p class="cf-row-desc">Mod alerts and go-live posts come only from the servers ticked here. Only servers you manage are listed; if you stop managing one, its alerts stop.</p></div>
+                <p class="cf-row-desc">Mod alerts, things that need fixing and go-live posts come only from the servers ticked here. Only servers you manage are listed; if you stop managing one, its alerts stop.</p></div>
         </div>
         <% if (!guilds.length) { %>
         <p class="cf-row-desc">You do not manage a server with CertiFried in it.</p>
         <% } else { %>
-        <div class="cf-table-wrap">
+        <div class="cf-rows">
+    <div class="cf-table-wrap">
             <table class="cf-table">
                 <thead><tr><th scope="col">Server</th><% _perGuild.forEach((c) => { %><th scope="col"><%= c.label %></th><% }) %></tr></thead>
                 <tbody>
@@ -107,13 +107,14 @@
                 <% devices.forEach((d) => { %>
                 <tr>
                     <td><%= d.label || _kind[d.kind] || 'Device' %><% if (d.label) { %> <span class="cf-cell-muted">(<%= _kind[d.kind] || 'Device' %>)</span><% } %></td>
-                    <td class="cf-nowrap cf-cell-muted"><%= _when(d.createdAt) %></td>
-                    <td class="cf-nowrap cf-cell-muted"><%= _when(d.lastSuccessAt) %></td>
+                    <td class="cf-nowrap cf-cell-muted" data-label="Added"><%- cfTime(d.createdAt, { none: 'never' }) %></td>
+                    <td class="cf-nowrap cf-cell-muted" data-label="Last delivered"><%- cfTime(d.lastSuccessAt, { none: 'never' }) %></td>
                     <td><button type="button" class="btn btn-secondary btn-sm" data-pn-remove="<%= d.id %>">Remove</button></td>
                 </tr>
                 <% }) %>
             </tbody>
         </table>
+    </div>
     </div>
     <% } %>
 </section>

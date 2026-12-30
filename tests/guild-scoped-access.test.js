@@ -294,7 +294,5 @@ test('Moderation page: Ban requests only where /ban is available', async () => {
 test('the manage page passes the same rule to the partial', () => {
     const server = read('dashboard/server.js');
     assert.match(server, /banCommandAvailable: await \(async \(\) => \{[\s\S]{0,400}isCommandAvailableInGuild\(guildId, 'ban'\)/);
-    for (const f of ['dashboard/views/manage-tailwind.ejs', 'dashboard/views/manage-classic.ejs']) {
-        assert.match(read(f), /'moderation': \{ partial: 'moderation', data: \{[^}]*banAvailable: locals\.banCommandAvailable !== false/, f);
-    }
+    assert.match(read('dashboard/views/manage-tailwind.ejs'), /'moderation': \{ partial: 'moderation', data: \{[^}]*banAvailable: locals\.banCommandAvailable !== false/);
 });

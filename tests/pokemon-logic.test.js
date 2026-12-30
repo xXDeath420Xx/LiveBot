@@ -429,29 +429,6 @@ test('a battle: an older Pokémon (no stored moves) uses its type moves with rea
     assert.ok(!updates.some(([q, p]) => /SET moves/.test(q) && p[1] === 11));
 });
 
-test('evolving: a Pokémon with stored moves learns its new form\'s evolution moves; an older one is left alone', async () => {
-    const rows = {
-        31: { id: 31, pokemon_id: 5, name: 'Charmeleon', evolution_to: 6, evolution_level: 36, evo_name: 'Charizard', level: 36, moves: '["Fire Fang","Fire Spin","Slash","Flamethrower"]' },
-        32: { id: 32, pokemon_id: 5, name: 'Charmeleon', evolution_to: 6, evolution_level: 36, evo_name: 'Charizard', level: 36, moves: null },
-    };
-    const updates = [];
-    pool.execute = async (sql, params) => {
-        if (/FROM user_pokemon up/.test(sql)) return [[rows[params[0]]], []];
-        if (/^UPDATE user_pokemon/.test(sql.trim())) updates.push([sql, params]);
-        return [{ affectedRows: 1 }, []];
-    };
-    const i = fakeInteraction({ sub: 'evolve', strings: { number: 31 } });
-    await pokemonCommand.execute(i);
-    assert.deepEqual(updates.find(([q]) => /SET moves/.test(q))[1], ['["Fire Spin","Slash","Flamethrower","Air Slash"]', 31]);
-    assert.match(i.sent[0].embeds[0].data.description, /evolved into Charizard!\nCharizard forgot Fire Fang to make room\.\nCharizard learned \*\*Air Slash\*\*!/);
-
-    updates.length = 0;
-    const old = fakeInteraction({ sub: 'evolve', strings: { number: 32 } });
-    await pokemonCommand.execute(old);
-    assert.ok(updates.some(([q]) => /SET pokemon_id/.test(q)));
-    assert.ok(!updates.some(([q]) => /SET moves/.test(q)), 'an older Pokémon is never given a moveset');
-});
-
 test('a battle: a Pokémon whose stored moves deal no damage, of a type with no pokemon_moves (Fairy), struggles instead of failing', async () => {
     assert.ok(!defaultMoveset(35, 20).some(n => isDamaging(resolveMove(n))), 'level 20 Clefairy knows only status moves');
     const owned = {

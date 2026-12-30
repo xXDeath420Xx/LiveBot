@@ -21,7 +21,8 @@ import {
     relPaths, isSlashPath, slashJson, TEXT_ALIASES, TEXT_MERGE, BUILTIN_NAMES, TEXT_COMMANDS, SLASH_PATHS, TEXT_PATHS,
 } from '../core/command-registration.js';
 import { buildIndex, describePath, deployInfo, resolve, DEFAULT_PREFIXES } from '../core/universal-commands.js';
-import { SHORTCUTS } from '../core/guild-shortcuts.js';
+import { SHORTCUTS, buildShortcutJson } from '../core/guild-shortcuts.js';
+import { localizeCommands } from '../utils/command-localization.js';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
@@ -56,7 +57,7 @@ test('every subcommand path is reachable as slash or as text', () => {
     for (const c of modules) {
         const json = c.data.toJSON();
         if ((json.type ?? 1) !== 1) continue;                  // context menus: always registered (checked below)
-        if (isContainerModule(json.name, json)) continue;      // /creator, /moderation: hold other commands only
+        if (isContainerModule(json.name, json)) continue;      // /creator: holds other commands only
         for (const rel of relPaths(json)) {
             const p = rel ? `${json.name} ${rel}` : json.name;
             n++;
@@ -151,6 +152,8 @@ function limitProblems(cmd) {
             if (x.type === 1 || x.type === 2) check(x, `${where} ${x.name}`, depth + 1);
             else if (!name.test(x.name) || !x.description || x.description.length > 100) out.push(`${where} ${x.name}: bad option name/description`);
         }
+        const plainOptions = opts.filter(x => x.type > 2);
+        if (plainOptions.findLastIndex(x => x.required) > plainOptions.findIndex(x => !x.required) && plainOptions.some(x => !x.required)) out.push(`${where}: a required option after an optional one`);
         if (depth > 2) out.push(`${where}: nested too deep`);
     };
     check(cmd, `/${cmd.name}`, 0);
@@ -183,6 +186,19 @@ test('a custom bot payload is inside Discord limits', () => {
     assert.deepEqual(slash.flatMap(limitProblems), []);
 });
 
+test('every per-server shortcut is inside Discord limits, and all of them fit next to a custom bot\'s commands', () => {
+    // Discord refuses a custom bot's whole list for one bad command in it.
+    const base = fitCustomBotCommands(localizeCommands(buildDeployJson(modules))).commands;
+    // Those for one server or one feature; ping, owoify and charts became typed commands in the split and are not built.
+    const names = Object.keys(SHORTCUTS).filter(n => SHORTCUTS[n].feature || SHORTCUTS[n].guilds);
+    const built = buildShortcutJson(base, names, { modules: commands });
+    assert.deepEqual(names.filter(n => !built.some(b => b.name === n)), [], 'shortcuts that cannot be built');
+    assert.deepEqual(built.flatMap(limitProblems), []);
+    const slash = base.filter(c => (c.type ?? 1) === 1).length;
+    assert.ok(slash + built.length <= MAX_SLASH_COMMANDS - 10, `${slash} commands and ${built.length} shortcuts leave no room`);
+    assert.equal(new Set([...base, ...built].map(c => `${c.type ?? 1}:${c.name}`)).size, base.length + built.length, 'a name twice');
+});
+
 test('text-only commands are not deployed and mixed ones keep only their slash paths', () => {
     const built = buildDeployJson(modules);
     const names = new Set(built.map(c => c.name));
@@ -195,7 +211,7 @@ test('text-only commands are not deployed and mixed ones keep only their slash p
 
 // Paths that open a popup form (a chat message cannot) or take a secret as input stay slash.
 const MUST_STAY_SLASH = [
-    'fun confess', 'grow journal log', 'spotify link', 'spotify finish', 'sprites link', 'steam link',
+    'fun confess', 'grow journal log', 'spotify link', 'spotify finish', 'steam link',
     'selfcare wellness mood', 'privacy delete', 'settings language',
 ];
 test('forms and secrets stay slash', () => {

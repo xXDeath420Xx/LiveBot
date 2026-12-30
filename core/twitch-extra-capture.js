@@ -14,6 +14,7 @@ import { isChatBot } from '../utils/twitch-chat-bots.js';
 import { levelOf as viewerOptOut } from './viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 
 const LOG = '[TwitchExtraCapture]';
+import { saveOnStop } from './shutdown.js';
 const HELIX = 'https://api.twitch.tv/helix';
 const RANK_MAX_PAGES = 10;
 
@@ -277,6 +278,7 @@ async function flushEmotes() {
     }
 }
 setInterval(() => { flushEmotes().catch(() => {}); }, 60_000).unref?.();
+saveOnStop('Twitch emotes', flushEmotes);
 
 // ─── Messages per chatter (in-memory tally, flushed every minute) ────────────
 // twitch_chatter_sightings is otherwise presence-only (chatter-list polls).
@@ -308,6 +310,7 @@ async function flushChatters() {
     }
 }
 setInterval(() => { flushChatters().catch(() => {}); }, 60_000).unref?.();
+saveOnStop('Twitch chatters', flushChatters);
 
 // ─── Helix pulls ─────────────────────────────────────────────────────────────
 

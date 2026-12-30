@@ -38,7 +38,15 @@ export async function handleCommissionReview(interaction) {
     });
   }
 
-  await interaction.deferUpdate();
+  await interaction.deferUpdate();   // first: when Discord does not take it, nothing is decided and the button can be pressed again
+  // Before anything is deleted, and only while it is open: when two moderators press together, one of them decides.
+  const [claimed] = await pool.execute(
+    `UPDATE commission_spam_decisions
+     SET verdict = ?, decided_by = ?, decided_at = NOW() WHERE id = ? AND verdict = 'pending'`,
+    [confirm ? 'confirmed' : 'allowed', interaction.user.id, decisionId]);
+  if (!claimed.affectedRows) {
+    return interaction.followUp({ content: 'Somebody else ruled on this a moment ago.', ephemeral: true });
+  }
 
   let removed = false;
   if (confirm) {
@@ -52,11 +60,6 @@ export async function handleCommissionReview(interaction) {
         [interaction.guild.id]).catch(() => {});
     }
   }
-
-  await pool.execute(
-    `UPDATE commission_spam_decisions
-     SET verdict = ?, decided_by = ?, decided_at = NOW() WHERE id = ?`,
-    [confirm ? 'confirmed' : 'allowed', interaction.user.id, decisionId]);
 
   logger.info(`[CommissionFilter] review #${decisionId} ${confirm ? 'confirmed' : 'allowed'} by ${interaction.user.id} in ${interaction.guild.id}${confirm && !removed ? ' (message already gone)' : ''}`, { category: 'automod' });
 

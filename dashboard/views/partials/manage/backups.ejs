@@ -15,6 +15,8 @@ const bkBy = (id) => {
     const m = guild && guild.members && guild.members.cache && typeof guild.members.cache.get === 'function' ? guild.members.cache.get(String(id)) : null;
     return m ? (m.displayName || (m.user && m.user.username)) : null;
 };
+// Channels the bot cannot see right now (core/hidden-channels.js); each backup's own gaps come with it as backup.gaps.
+const bkHidden = Number(locals.hiddenChannelCount) || 0;
 %>
 <style>
     .bk-list .cf-list-actions form { display: inline-flex; margin: 0; }
@@ -52,7 +54,7 @@ const bkBy = (id) => {
         <div>
             <div class="page-section-title">
                 <i class="fas fa-database"></i>
-                <span>Server backups</span>
+                <h1><%= locals.pageTitle || 'Server backups' %></h1>
             </div>
             <div class="page-section-subtitle">Make one before big changes. A restore shows you what it will do first.</div>
         </div>
@@ -69,7 +71,7 @@ const bkBy = (id) => {
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="bk-create-title">Create a backup</h2>
-                <p class="cf-section-desc">Saves roles, channels and categories with their permissions, server settings, emojis, stickers, webhooks, bans, every member's roles and all of the bot's settings for this server.</p>
+                <p class="cf-section-desc">Saves roles, channels and categories with their permissions, server settings, emojis, stickers, webhooks, bans, every member's roles and the bot's settings for this server. What members earned or sent in is not in it and stays as it is; sign-ins, such as Ko-fi or Fourthwall, are not copied.</p>
             </div>
         </header>
         <form class="cf-rows" action="/manage/<%= guild.id %>/create-backup" method="POST">
@@ -82,6 +84,14 @@ const bkBy = (id) => {
                     <input id="f-backups-snapshot_name" type="text" name="snapshot_name" class="form-control" required maxlength="100" placeholder="Before the event" aria-describedby="f-backups-snapshot_name-desc">
                 </div>
             </div>
+            <% if (bkHidden) { %>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <p class="cf-row-label"><%= bkHidden === 1 ? '1 channel is' : `${bkHidden} channels are` %> hidden from the bot</p>
+                    <p class="cf-row-desc">Discord does not give the bot <%= bkHidden === 1 ? 'its name or permissions' : 'their names or permissions' %>. A backup keeps what an earlier backup had for <%= bkHidden === 1 ? 'it' : 'them' %>, or leaves <%= bkHidden === 1 ? 'it' : 'them' %> out. To save <%= bkHidden === 1 ? 'it' : 'them' %>, give the bot's role View Channel there.</p>
+                </div>
+            </div>
+            <% } %>
             <div class="cf-section-foot">
                 <span class="cf-foot-note">Takes a few seconds on large servers.</span>
                 <button type="submit" class="btn btn-primary">Create backup</button>
@@ -109,7 +119,7 @@ const bkBy = (id) => {
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="restore-grace-period">Give roles back to members who rejoin</label>
-                    <p class="cf-row-desc" id="restore-grace-period-desc">After a restore, members who left and come back within this time get the roles they had in the backup.</p>
+                    <p class="cf-row-desc" id="restore-grace-period-desc">After a restore, members who left and come back within this time get the roles they had in the backup. Whoever was kicked or banned gets no roles with staff permissions back.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="restore-grace-period" class="form-select" aria-describedby="restore-grace-period-desc">
@@ -138,15 +148,16 @@ const bkBy = (id) => {
                     <div class="cf-list-main">
                         <p class="cf-list-title"><%= backup.snapshot_name %></p>
                         <p class="cf-list-meta">
-                            <span title="<%= created.toISOString() %>"><%= created.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) %> <%= created.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) %> UTC</span>
+                            <span><%- cfTime(backup.created_at) %></span>
                             <span><%= bkAge(backup.created_at) %></span>
                             <% if (by) { %><span>by <%= by %></span><% } %>
+                            <% (backup.gaps || []).forEach(function (gap) { %><span><%= gap %></span><% }); %>
                         </p>
                     </div>
                     <div class="cf-list-actions">
                         <button type="button" class="btn btn-sm btn-secondary" data-bk-compare="<%= backup.id %>">Compare</button>
                         <button type="button" class="btn btn-sm btn-secondary" data-bk-restore="<%= backup.id %>" data-name="<%= backup.snapshot_name %>">Restore…</button>
-                        <form action="/manage/<%= guild.id %>/delete-backup" method="POST" class="bk-delete" data-name="<%= backup.snapshot_name %>">
+                        <form action="/manage/<%= guild.id %>/delete-backup" method="POST" class="bk-delete" data-ask="Delete the backup &quot;<%= backup.snapshot_name %>&quot;?" data-ask-go="Delete the backup" data-ask-text="It cannot be brought back.">
                             <input type="hidden" name="backupId" value="<%= backup.id %>">
                             <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                         </form>
@@ -182,7 +193,7 @@ const bkBy = (id) => {
         <div class="diff-body cf-modal-body">
             <div class="rs-opts">
                 <label><input type="checkbox" id="rsRemove"> <span>Also remove channels, categories and roles that are not in the backup. They are removed last, and only if everything before worked.</span></label>
-                <label><input type="checkbox" id="rsConfig" checked> <span>Restore CertiFried's settings for this server from the backup. Settings added since the backup are kept unless "Also remove" is ticked.</span></label>
+                <label><input type="checkbox" id="rsConfig" checked> <span>Restore CertiFried's settings for this server from the backup. Settings added since the backup are kept unless "Also remove" is ticked. Blocks, filters and exceptions are always kept.</span></label>
                 <label><input type="checkbox" id="rsBans"> <span>Ban again the users who were banned in the backup and are not banned now.</span></label>
             </div>
             <div id="rsBody"></div>
@@ -229,6 +240,7 @@ const bkBy = (id) => {
             rsSection('Will be created', s.create, 'diff-added');
             rsSection('Will be changed', s.update, 'diff-changed');
             rsSection('Will be deleted', s.remove, 'diff-removed');
+            rsSection('Blocks and protections', s.protection, 'diff-note');
             if (s.keptNotInBackup) {
                 var kept = [].concat(s.keptNotInBackup.categories.map(function (n) { return 'Category ' + n; }), s.keptNotInBackup.channels.map(function (n) { return '#' + n; }), s.keptNotInBackup.roles.map(function (n) { return 'Role ' + n; }));
                 rsSection('Not in the backup, kept', kept, 'diff-note', 20);
@@ -237,10 +249,10 @@ const bkBy = (id) => {
             rsSection('Good to know', s.notes, 'diff-note');
             if (!s.counts.total) { var none = document.createElement('p'); none.textContent = 'The server already matches this backup. There is nothing to restore.'; rs.body.appendChild(none); }
             rs.hash = s.hash;
-            rs.go.disabled = !s.counts.total || data.running;
+            rs.go.disabled = !s.counts.total || data.running || !!data.refusal;
             rs.go.className = 'btn btn-sm ' + (s.counts.deletes ? 'btn-danger' : 'btn-primary');
             rs.go.textContent = s.counts.deletes ? 'Restore and delete ' + s.counts.deletes : 'Restore';
-            rs.status.textContent = data.running ? 'A restore is already running for this server.' : s.counts.total + ' step' + (s.counts.total === 1 ? '' : 's');
+            rs.status.textContent = data.refusal ? data.refusal : data.running ? 'A restore is already running for this server.' : s.counts.total + ' step' + (s.counts.total === 1 ? '' : 's');
         } catch (err) {
             rs.status.textContent = '';
             rs.body.textContent = 'Could not build the preview: ' + err.message;
@@ -271,7 +283,7 @@ const bkBy = (id) => {
     rs.go.addEventListener('click', async function () {
         if (!rs.hash) return;
         var o = rsOpts();
-        if (o.removeExtras && !confirm('Delete everything listed under "Will be deleted"? This cannot be undone.')) return;
+        if (o.removeExtras && !await CFDialog.ask('Delete everything listed under "Will be deleted"?', 'Delete and restore', { text: 'It cannot be brought back.', keep: 'Go back' })) return;
         rs.go.disabled = true; rs.status.textContent = 'Starting…';
         var grace = document.getElementById('restore-grace-period');
         try {
@@ -290,11 +302,12 @@ const bkBy = (id) => {
 
     // Progress of the current or last restore; an interrupted or failed one can be resumed.
     var runTimer = null;
-    var RUN_LABEL = { running: 'Restoring', done: 'Restore finished', done_with_errors: 'Restore finished with errors', failed: 'Restore stopped', interrupted: 'Restore interrupted (the bot restarted)' };
+    var RUN_LABEL = { running: 'Restoring', done: 'Restore finished', done_with_errors: 'Restore finished with errors', failed: 'Restore stopped', interrupted: 'Restore interrupted by a restart' };
     async function pollRun() {
         clearTimeout(runTimer);
         try {
             var resp = await fetch('/api/guilds/' + gid + '/backup-restore-status', { credentials: 'include' });
+            if (!resp.ok) throw new Error('not known yet');
             var data = await resp.json();
             var run = data && data.run;
             var box = document.getElementById('bkRun');
@@ -315,16 +328,10 @@ const bkBy = (id) => {
         var btn = this; btn.disabled = true;
         try {
             var data = await rsPost('/restore-backup/resume', {});
-            if (!data.success) alert(data.error || 'Could not resume.');
+            if (!data.success) CFDialog.say(data.error || 'Could not resume.', 'error');
         } finally { btn.disabled = false; pollRun(); }
     });
     pollRun();
-
-    document.querySelectorAll('form.bk-delete').forEach(function (f) {
-        f.addEventListener('submit', function (e) {
-            if (!confirm('Delete the backup "' + f.dataset.name + '"? This cannot be undone.')) e.preventDefault();
-        }, true);
-    });
 
     var search = document.getElementById('bkSearch');
     if (search) {
@@ -369,8 +376,11 @@ const bkBy = (id) => {
         var body = document.getElementById('diffBody');
         var summary = document.getElementById('diffSummary');
         document.getElementById('diffTitle').textContent = 'Compared with ' + (diff.summary.backupName || 'the backup');
+        var hidden = !diff.hidden ? '' : diff.hidden === 1
+            ? '1 private channel is not compared: the bot cannot see it now, or could not when the backup was made.'
+            : diff.hidden + ' private channels are not compared: the bot cannot see them now, or could not when the backup was made.';
         if (diff.summary.identical) {
-            body.textContent = 'The server matches this backup.';
+            body.textContent = 'The server matches this backup.' + (hidden ? ' ' + hidden : '');
             summary.textContent = 'No changes';
             return;
         }
@@ -405,8 +415,9 @@ const bkBy = (id) => {
         if (diff.emojis.removed) ei.push({ c: 'diff-removed', t: diff.emojis.removed + (diff.emojis.removed === 1 ? ' emoji' : ' emojis') + ' deleted since the backup' });
         if (diff.emojis.added) ei.push({ c: 'diff-added', t: diff.emojis.added + (diff.emojis.added === 1 ? ' emoji' : ' emojis') + ' added since the backup' });
         addItems('Emojis', ei);
+        if (hidden) addItems('Not compared', [{ c: 'diff-note', t: hidden }]);
         var n = diff.summary.totalChanges;
-        summary.textContent = n + (n === 1 ? ' difference' : ' differences') + ' · backup made ' + new Date(diff.summary.backupDate).toLocaleDateString();
+        summary.textContent = n + (n === 1 ? ' difference' : ' differences') + ' · backup made ' + CFTime.text(diff.summary.backupDate, 'day');
     }
     window.showDiff = showDiff;
     window.closeDiff = closeDiff;

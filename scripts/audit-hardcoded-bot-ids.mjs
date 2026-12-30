@@ -4,8 +4,8 @@
 // guild gets re-assigned to a different custom bot in `guild_bot_mapping` and the
 // script keeps using a token that has no business in that guild. It doesn't error
 // — it just returns 403/unknown-guild, or worse, hangs (a top-level-await ESM
-// script swallows the rejection). That is how scripts/pac/* ended up pointing at
-// 1409904443125665875 for a guild owned by 1000000000092148893.
+// script swallows the rejection). That is how the setup scripts of one server ended up
+// pointing at the main bot for a guild that a custom bot serves.
 //
 // This reports, per file:
 //   STALE   — the file names a guild AND a bot, and the DB maps that guild elsewhere

@@ -10,8 +10,11 @@
  */
 import {
   ContextMenuCommandBuilder, ApplicationCommandType,
-  ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, EmbedBuilder,
+  EmbedBuilder,
 } from 'discord.js';
+
+import { themeColor } from '../../core/guild-theme.js';
+import { modalForm } from '../../core/modal-form.js';
 
 const EPHEMERAL = { flags: 64 };
 
@@ -32,20 +35,10 @@ async function execute(interaction) {
         return interaction.reply({ content: "That account is a bot — bots don't DM users unprompted the way commission spammers do.", ...EPHEMERAL });
     }
 
-    const modal = new ModalBuilder()
-        .setCustomId(`dmreport:${target.id}`)
-        .setTitle('Report DM spam');
-
-    const content = new TextInputBuilder()
-        .setCustomId('content')
-        .setLabel('What did they DM you?')
-        .setPlaceholder('Paste the DM text, or a brief description if the message was mostly images.')
-        .setStyle(TextInputStyle.Paragraph)
-        .setMinLength(5)
-        .setMaxLength(2000)
-        .setRequired(true);
-
-    modal.addComponents(new ActionRowBuilder().addComponents(content));
+    const modal = modalForm(`dmreport:${target.id}`, 'Report DM spam', [
+        { id: 'content', label: 'What did they DM you?', help: 'Paste the text. If it was mostly pictures, say briefly what they showed.',
+            type: 'paragraph', min: 5, max: 2000 },
+    ]);
     await interaction.showModal(modal);
 }
 
@@ -77,6 +70,7 @@ export async function handleDmReportModal(interaction) {
             self_report: "You can't report yourself.",
             bot_target: "That account is a bot.",
             missing_fields: "Missing information in the report.",
+            switched_off: 'This server does not take reports of scam DMs. Tell a moderator instead.',
             db_error: "Something went wrong recording the report. Please tell staff.",
         }[res.reason] || 'Could not file the report.';
         return interaction.reply({ content: msg, ...EPHEMERAL });
@@ -84,17 +78,12 @@ export async function handleDmReportModal(interaction) {
 
     const embed = new EmbedBuilder()
         .setTitle('Report filed')
-        .setColor(res.blacklist?.tripped ? 0xC13E3E : 0x5865F2)
+        .setColor(themeColor(interaction.guildId, 'primary'))
         .setDescription([
             `Report #${res.reportId} filed against <@${target.id}>.`,
             '',
-            res.blacklist?.tripped
-                ? `**Threshold tripped.** This user is now on the network blacklist (${res.blacklist.distinctGuilds} guild(s), ${res.blacklist.reportIds?.length || 0} report(s)).`
-                : res.blacklist?.distinctGuilds
-                    ? `Progress toward blacklist: **${res.blacklist.distinctGuilds} / ${res.blacklist.threshold}** distinct guilds in the last ${res.blacklist.windowHours}h.`
-                    : 'Thanks — staff will review.',
-        ].join('\n'))
-        .setFooter({ text: 'If a staff member marks this a false positive, it won\'t count toward the blacklist.' });
+            'Staff of this server will look at it. Once they confirm it, it counts towards the list that servers with this bot share.',
+        ].join('\n'));
 
     return interaction.reply({ embeds: [embed], ...EPHEMERAL });
 }

@@ -24,6 +24,7 @@ import fourthwallScraper from '../utils/scrapers/fourthwall-scraper.js';
 import fourthwallApi from '../utils/fourthwall-api.js';
 import { sanitizeUserText, truncate, formatCurrency, EMBED_DEFAULT_COLOR } from './fourthwall-helpers.js';
 import crypto from 'node:crypto';
+import { channelIn, noteNoChannel } from '../utils/guild-channel.js';
 
 const SHOP_HANDLE_RE = /^[a-z0-9-]{1,100}$/i;
 const MAX_ANNOUNCE_PER_SHOP_PER_CYCLE = 8; // avoid flooding a channel if a shop drops 50 products at once
@@ -715,8 +716,8 @@ async function processShop(handle, addEvents) {
     for (const sub of subs) {
         const client = botManager.getClientForGuild(sub.guild_id);
         if (!client) continue;
-        const channel = await client.channels.fetch(sub.channel_id).catch(() => null);
-        if (!channel) continue;
+        const channel = await channelIn(client, sub.guild_id, sub.channel_id);
+        if (!channel) { noteNoChannel(sub.guild_id, sub.channel_id, `the news of the shop ${handle}`); continue; }
 
         for (const event of capped) {
             const flagCol = EVENT_FLAG_MAP[event.type];

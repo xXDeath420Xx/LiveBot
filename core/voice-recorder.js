@@ -35,9 +35,11 @@ import { acquireVoice, redeafen, waitReady } from './voice-connection-share.js';
 import { isOptedOut, getSession as getTranscriptionSession } from './voice-transcription-manager.js';
 import { holdVoice, releaseVoice as releaseVoiceHold, leaveIfIdle } from './music-leave-policy.js';
 import {
-    TimelineMixer, SpeakerClock, SAMPLES_PER_MS, OPUS_BITRATE, effectiveMaxMinutes, uploadLimitBytes,
+    TimelineMixer, SpeakerClock, SAMPLES_PER_MS, OPUS_BITRATE, effectiveMaxMinutes,
     parseRoleList, recordingFileName, recordingNickname, consentNotice, formatDuration,
 } from './voice-recording-mixer.js';
+import { isBotState, peopleIn } from './voice-people.js';
+import { uploadLimit } from './upload-limit.js';
 
 const require = createRequire(import.meta.url);
 const { OpusEncoder } = require('mediaplex');   // mediaplex's encoder also decodes
@@ -153,7 +155,7 @@ async function restoreNick(guild, original) {
 
 // ── the recording session ───────────────────────────────────────────────────
 
-class RecordingSession {
+export class RecordingSession {
     constructor({ client, channel, connection, created, starter, textChannel, outputChannel, maxMinutes, limitBytes, rowId, filePath, optOuts }) {
         this.client = client;
         this.guild = channel.guild;
@@ -248,9 +250,8 @@ class RecordingSession {
     onSpeaking(userId) {
         if (this.stopping || this.receiver.isSubscribed(userId)) return;
         if (this.optOuts.has(userId) || isOptedOut(userId)) return;
-        const member = this.guild.members.cache.get(userId);
-        if (!member || member.user.bot) return;
-        if (member.voice?.channelId !== this.channel.id) return;
+        const state = this.guild.voiceStates.cache.get(userId);
+        if (state?.channelId !== this.channel.id || isBotState(state, this.client)) return;
 
         this.speakers.add(userId);
         let decoder = this.decoders.get(userId);
@@ -272,11 +273,6 @@ class RecordingSession {
         stream.once('error', err => logger.debug(`[Recorder] stream error for ${userId}: ${err.message}`));
     }
 
-    humans() {
-        const live = this.guild.channels.cache.get(this.channel.id) ?? this.channel;
-        return live.members?.filter(m => !m.user.bot) ?? new Map();
-    }
-
     async watch() {
         if (this.stopping) return;
         const elapsed = Date.now() - this.startedAt;
@@ -292,7 +288,7 @@ class RecordingSession {
         if (this.connection.joinConfig?.selfDeaf) {
             try { this.connection.rejoin({ channelId: this.channel.id, selfDeaf: false, selfMute: false }); } catch { /* next tick */ }
         }
-        if (this.humans().size === 0) {
+        if (peopleIn(this.guild, this.channel.id).length === 0) {
             this.emptySince ??= Date.now();
             if (Date.now() - this.emptySince >= EMPTY_STOP_MS) return void this.stop('channel_empty');
         } else {
@@ -514,7 +510,7 @@ async function beginRecording({ client, guild, channel, starter, textChannel, mi
     }
     await ensureSodium();
 
-    const limitBytes = uploadLimitBytes(guild.premiumTier);
+    const limitBytes = uploadLimit(guild);
     const maxMinutes = effectiveMaxMinutes({ requested: minutes, configured: config.maxMinutes, premiumTier: guild.premiumTier });
     const configuredOut = config.outputChannelId ? guild.channels.cache.get(config.outputChannelId) : null;
     const outputChannel = canPost(configuredOut) ? configuredOut : textChannel;
@@ -631,7 +627,7 @@ async function recoverInterrupted(fallbackClient) {
             const targets = [row.output_channel_id, row.text_channel_id].map(id => (id ? guild.channels.cache.get(String(id)) : null));
             const voice = guild.channels.cache.get(String(row.voice_channel_id));
             const result = await deliver({
-                guild, filePath: row.file_path, size, limitBytes: uploadLimitBytes(guild.premiumTier), targets,
+                guild, filePath: row.file_path, size, limitBytes: uploadLimit(guild), targets,
                 fileName: recordingFileName(voice?.name || 'voice', new Date(row.started_at).getTime() || Date.now()),
                 content: `🎙️ A recording of ${voice ? `${voice}` : 'a voice channel'} was cut short by a bot restart — here is what was captured.`,
                 hadSpeech: row.speaker_count == null || Number(row.speaker_count) > 0,   // unknown after a crash: deliver

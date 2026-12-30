@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ejs from 'ejs';
+import { cfTime } from '../dashboard/services/time-tag.js';
 import pool from '../utils/db.js';
 import { makeTables, makeProfile, fakeEncryption } from './fixtures/stream-bot-tables.js';
 import { youtubeDdl, RETENTION_ROWS } from '../migrations/470_stream_bot_youtube.js';
@@ -127,7 +128,7 @@ test('config: on only with the Google client; one scope that reads and writes; q
     assert.ok(DISABLED_TEXT.no_client && DISABLED_TEXT.switched_off);
 });
 
-test('quota guard: levels, the ban refusal at critical, exhausted, the Pacific day and reset, persistence', async () => {
+test('quota guard: levels, only reading at critical, exhausted, the Pacific day and reset, persistence', async () => {
     let now = Date.parse('2026-11-20T07:59:00Z');   // 23:59 on the 19th in Los Angeles
     assert.equal(pacificDay(now), '2026-11-19');
     assert.equal(new Date(nextPacificMidnight(now)).toISOString(), '2026-11-20T08:00:00.000Z');
@@ -140,12 +141,11 @@ test('quota guard: levels, the ban refusal at critical, exhausted, the Pacific d
     assert.equal(g.gapMs(), 20000);
     for (let i = 0; i < 50; i++) g.spend('liveChatMessages.streamList', 7);    // 850
     assert.equal(g.level(), 'critical');
-    assert.deepEqual(g.allow('liveChatBans.insert'), { ok: false, level: 'critical', reason: 'critical' });
-    assert.equal(g.allow('liveChatMessages.insert').ok, true);
+    assert.deepEqual([g.allow('liveChatBans.insert').ok, g.allow('liveChatMessages.insert').reason, g.allow('liveChatMessages.streamList').ok], [false, 'rest', true], 'what is left is for reading');
     const st = g.status(7);
     assert.deepEqual([st.used, st.profileUnits, st.profileCalls, st.level], [850, 850, 170, 'critical']);
     await g.flush();
-    assert.deepEqual(written[0], ['2026-11-19', [{ profileId: 7, units: 850, calls: 170 }]]);
+    assert.deepEqual(written[0], ['2026-11-19', [{ profileId: 7, units: 850, calls: 170, actions: 0 }]]);
     g.markExhausted();
     assert.equal(g.spend('liveBroadcasts.list', 7).ok, false);
     now += 2 * 60_000;   // past midnight Pacific: a new day
@@ -463,7 +463,7 @@ test('import: Streamer.bot YouTube triggers, sub-actions and a command that also
     assert.deepEqual(auto('Spam guard').actions, [{ type: 'chat.timeout', seconds: '300' }, { type: 'chat.ban' }]);
     assert.ok(b.dropped.some((d) => d.name === 'Poll watcher' && d.gap === 'trigger.youtube_other'));
     assert.deepEqual(b.commands[0].platforms, ['twitch', 'youtube']);
-    assert.equal(GAPS['trigger.youtube'].phase, 'done');
+    assert.equal(GAPS['trigger.youtube_other'].have, false);
     assert.equal(INTEGRATIONS.youtube.have, true);
 
     const plan = buildPlan([b], { channels: [{ platform: 'twitch', platformUserId: '1', login: 'maple' }, { platform: 'youtube', platformUserId: CH, login: 'maplehollow' }],
@@ -554,17 +554,20 @@ test('/privacy/viewer: the YouTube sign-in asks youtube.readonly, reads the chan
 test('Connections page: YouTube on (live state, allowance, check button) and off (why), escaped', async () => {
     const view = path.join(ROOT, 'dashboard/views/stream-bot/connections.ejs');
     const base = {
-        user: { id: '1', username: 'maple' }, active: 'connections', pageTitle: 'Connections', profile: { id: 7, displayName: 'Maple' }, notice: null, linkable: [], grant: null, reapprove: [],
+        cfTime, user: { id: '1', username: 'maple' }, active: 'connections', pageTitle: 'Connections', profile: { id: 7, displayName: 'Maple' }, notice: null, linkable: [], grant: null, reapprove: [],
         scopes: [], tipSources: [], tipOptions: { kofi: [], fourthwall: [], throne: null, bmac: false }, botSettings: { storeChat: false, webhookAllowHosts: [] }, csrfToken: 't',
         channels: [{ id: 3, platform: 'youtube', platformLabel: 'YouTube', login: 'maplehollow', displayName: 'Maple <Hollow>', channelId: CH, verifiedVia: 'stream_platform_accounts', linkedAt: new Date(T0).toISOString(),
             health: { ok: true, youtube: { signIn: 'ok', scopes: [YT_SCOPE.forceSsl] } } }],
     };
     const status = { channels: [{ channelId: CH, live: false, title: '<script>x</script>', lastCheckAt: new Date(T0).toISOString(), lastMessageAt: null, error: 'Live chat is turned off <b>', transport: null }],
-        quota: { used: 3420, limit: 10000, share: 0.342, level: 'normal', explanation: 'Chat is read continuously.', resetAt: new Date(T0 + 3600_000).toISOString(), profileUnits: 3420 } };
+        quota: { used: 3420, limit: 10000, share: 0.342, level: 'normal', explanation: 'Chat is read continuously.', resetAt: new Date(T0 + 3600_000).toISOString(), profileUnits: 3420, mine: { used: 520, limit: 1000, note: 'You have used 520 of the 1,000 units <today>.' } } };
     const on = await ejs.renderFile(view, { ...base, youtube: youtubePanel({ config: { enabled: true }, service: { status: () => status } }, 7) }, { async: false, views: [path.join(ROOT, 'dashboard/views')] });
     assert.match(on, /YouTube sign-in<\/dt><dd>Working/);
     assert.match(on, /data-youtube-check/);
-    assert.match(on, /34% of the 10,000 units/);
+    assert.match(on, /You have used 520 of the 1,000 units &lt;today&gt;\. The next day of YouTube starts/);
+    status.quota.mine.note = '';
+    const calm = await ejs.renderFile(view, { ...base, youtube: youtubePanel({ config: { enabled: true }, service: { status: () => status } }, 7) }, { async: false, views: [path.join(ROOT, 'dashboard/views')] });
+    assert.doesNotMatch(calm, /YouTube allowance today/, 'no number while less than half is used');
     assert.match(on, /href="\/stream\/connect\/youtube\?for=bot">Sign in with another YouTube channel/);
     assert.ok(on.includes('Maple &lt;Hollow&gt;') && on.includes('Live chat is turned off &lt;b&gt;') && !on.includes('<b>'), 'escaped');
     const off = await ejs.renderFile(view, { ...base, youtube: youtubePanel(null, 7) }, { async: false, views: [path.join(ROOT, 'dashboard/views')] });

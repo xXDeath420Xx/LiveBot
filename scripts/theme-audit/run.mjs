@@ -148,7 +148,7 @@ export async function audit({ themes = ['dark', 'light', 'sand'], only = null, g
             page.on('request', (r) => {
                 const u = r.url();
                 if (u.startsWith(base) || u.startsWith('data:') || u.startsWith('blob:')) return r.continue();
-                if (/^https:\/\/(fonts\.googleapis\.com|fonts\.gstatic\.com|cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//.test(u)) return r.continue();
+                if (/^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//.test(u)) return r.continue();
                 // Avatars: a local picture, so an <img onerror> fallback to Discord's default avatar cannot loop.
                 if (/^https:\/\/(cdn|media)\.discordapp\.(com|net)\//.test(u)) return r.respond({ status: 200, contentType: 'image/png', body: AVATAR });
                 return r.abort();

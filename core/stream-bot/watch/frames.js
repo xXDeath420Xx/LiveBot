@@ -15,7 +15,10 @@
  *     saveExamples(profileId, label, seconds)  → { ok, saved } | { ok: false, error: 'bad_label' | 'no_frames' | 'full' }
  *     summary(profileId)                       → { lastFrameAt, labels: { label: count }, files, bytes, seen: { label: { day, counted, lastAt } } }
  *                                                (seen: the detector's log, detector.js, over the last 24 hours)
+ *     examples(profileId, label)               → file names, newest first       exampleFile(profileId, label, name) → its path | null
+ *     removeExample(profileId, label, name)    → true when it was there
  *     removeLabel(profileId, label)            → true
+ *   momentName(label)                          how a page calls it: 'Ordinary play', 'Not cart_hit (look-alikes)', 'cart_hit'
  *   WATCH_STORE_LIMITS  300 KB a picture, 30 s kept, a normal picture every 60 s (300 at most), 800 examples / 100 MB a profile
  * Pictures are of the streamer's own game, as shown on stream; no viewer data. Nothing here is logged.
  */
@@ -26,9 +29,11 @@ import { mediaDir } from '../overlays/media.js';
 export const WATCH_STORE_LIMITS = Object.freeze({ frameBytes: 300 * 1024, recentMs: 30_000, normalEveryMs: 60_000, normalMax: 300, files: 800, totalBytes: 100 * 1024 * 1024 });
 export const LABEL = /^[a-z0-9_-]{1,32}$/;
 export const NORMAL = '_normal';
+export const momentName = (label) => (label === NORMAL ? 'Ordinary play' : label.startsWith('not_') ? `Not ${label.slice(4)} (look-alikes)` : label);
 
+const isLabel = (l) => l === NORMAL || LABEL.test(String(l));
 export const isJpeg = (b) => Buffer.isBuffer(b) && b.length > 100 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
-const stamp = (name) => { const m = /^(\d{13})-\d{1,6}\.jpg$/.exec(name); return m ? Number(m[1]) : null; };
+const stamp = (name) => { const m = /^(\d{13})-\d{1,6}\.jpg$/.exec(String(name)); return m ? Number(m[1]) : null; };
 
 export function watchDir(profileId, base = mediaDir()) {
     const id = Number(profileId);
@@ -51,7 +56,7 @@ export function createWatchStore({ dir = null, now = () => Date.now(), limits = 
         let files = 0;
         let bytes = 0;
         for (const label of await names(examplesDir(pid))) {
-            if (label !== NORMAL && !LABEL.test(label)) continue;
+            if (!isLabel(label)) continue;
             const list = (await names(labelDir(pid, label))).filter((n) => stamp(n) != null);
             labels[label] = list.length;
             files += list.length;
@@ -137,9 +142,18 @@ export function createWatchStore({ dir = null, now = () => Date.now(), limits = 
             return { lastFrameAt: recent.length ? Math.max(...recent) : null, ...u, seen };
         },
 
+        async examples(pid, label) {
+            return isLabel(label) ? (await names(labelDir(pid, label))).filter((n) => stamp(n) != null).sort().reverse() : [];
+        },
+        exampleFile: (pid, label, name) => (isLabel(label) && stamp(name) != null ? path.join(labelDir(pid, label), name) : null),
+        async removeExample(pid, label, name) {
+            if (!isLabel(label) || stamp(name) == null) return false;
+            return fs.unlink(path.join(labelDir(pid, label), name)).then(() => true, () => false);
+        },
+
         async removeLabel(pid, label) {
             const lb = String(label ?? '');
-            if (lb !== NORMAL && !LABEL.test(lb)) return false;
+            if (!isLabel(lb)) return false;
             await fs.rm(labelDir(pid, lb), { recursive: true, force: true });
             return true;
         },

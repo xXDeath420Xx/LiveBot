@@ -12,7 +12,8 @@
  *                                                     that person's own profile, and only after they allowed it for other
  *                                                     people's text (ownVoiceViewerText; owner decision 2026-11-21).
  *   voiceAllowed(voice, ownerDiscordId) → bool
- *   speechSynthesizer(logger) → (text, voice) → WAV bytes   Piper on this server
+ *   speechSynthesizer(logger) → (text, voice, { profileOwnerId }) → WAV bytes   Piper on this server; a custom voice is
+ *                                                     checked again there and marked (utils/piper-tts.cjs admitVoice)
  *
  * The built-in list is kept rot13-encoded so the source does not spell slurs out (the same habit as
  * core/word-filter-logic.js). Pure apart from ttsVoices / voiceAllowed, which read utils/piper-tts.js.
@@ -68,14 +69,14 @@ async function piperModule() {
 
 /**
  * A voice trained from a real person (ownerId) reads text here (viewer text: !tts, alerts) only in that person's own
- * profile and only after they opted in (core/voice-clone, features.viewerText; owner decision 2026-11-21).
+ * profile and only after they opted in (features.viewerText; owner decision 2026-11-21): core/voice-clone/policy.js.
  */
 export async function ownVoiceViewerText(voice, voiceOwnerId, profileOwnerId) {
     if (!profileOwnerId || String(profileOwnerId) !== String(voiceOwnerId)) return false;
     try {
-        const vc = await (await import('../../voice-clone/index.js')).getVoiceClone();
-        const r = vc?.legacy ? await vc.legacy.rulesFor(voice) : null;
-        return !!(r && r.viewerText && String(r.ownerUserId) === String(voiceOwnerId) && !['suspended', 'deleted'].includes(r.status));
+        const { mayVoiceSpeak, PLACES } = await import('../../voice-clone/personal-voices.js');
+        const may = await mayVoiceSpeak(voice, { place: PLACES.VIEWER_TTS, profileOwnerId });
+        return may.personal && may.ok;
     } catch { return false; }
 }
 
@@ -83,7 +84,7 @@ export async function ownVoiceViewerText(voice, voiceOwnerId, profileOwnerId) {
 export async function ttsVoices(ownerDiscordId = null) {
     try {
         const m = await piperModule();
-        const groups = (m.getVoiceOptions?.() || []).filter((g) => /English/.test(String(g?.label)));
+        const groups = (m.getVoiceOptions?.({ personal: true }) || []).filter((g) => /English/.test(String(g?.label)));
         const out = [];
         for (const g of groups) {
             for (const v of g.voices || []) {
@@ -100,9 +101,9 @@ export async function ttsVoices(ownerDiscordId = null) {
 
 /** Read text aloud with Piper (utils/piper-tts.js) → WAV bytes, or null. The text is already prepared (prepareSpeech). */
 export function speechSynthesizer(logger = null) {
-    return async (text, voice) => {
+    return async (text, voice, { profileOwnerId = null } = {}) => {
         const m = await piperModule();
-        const file = await m.synthesize(String(text).slice(0, 400), voice || 'ryan');
+        const file = await m.synthesize(String(text).slice(0, 400), voice || 'ryan', { where: { place: 'viewer_tts', profileOwnerId } });
         if (!file) return null;
         try { return await fs.readFile(file); } finally { fs.unlink(file).catch(() => logger?.debug?.('[StreamBotSpeech] temp file left')); }
     };

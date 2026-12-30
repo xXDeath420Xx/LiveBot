@@ -4,13 +4,13 @@
  * WHY
  * ---
  * `item_name` was VARCHAR(255). Throne item names are whatever the source store calls the
- * product, and marketplace listings routinely run far past that — member32 had one at 291
+ * product, and marketplace listings routinely run far past that — juniper420 had one at 291
  * characters ("AMOS Peelerz Lollies — Peelable Gummies with Exotic Fruit Flavours (Banana,
  * Mango, Pineapple, Lychee, Peach), Gluten-Free & Fat-Free Snacks ...").
  *
  * That mattered more than a truncated name, because cacheProfileAndWishlist DELETEs every row
  * for the user and then INSERTs the new ones one at a time. The oversized row threw mid-loop,
- * so the wishlist was left holding only the items inserted before it — 8 of 37 for member32 —
+ * so the wishlist was left holding only the items inserted before it — 8 of 37 for juniper420 —
  * and the failure was logged as a warning reading "Profile cached ok, wishlist failed — that's
  * fine". New-item notifications then diffed against that truncated baseline.
  *

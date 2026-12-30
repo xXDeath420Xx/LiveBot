@@ -28,6 +28,8 @@ What the script does:
 2. Lists the working copy's files with an empty, throwaway git index, honouring `.gitignore` and
    `.publishignore`. Then it drops node_modules, logs, backups, `.env*`, cookie and secret files,
    `*.bak*`, `*.orig`, databases, symlinks, and files over 20 MB (unless already tracked and under 100 MB).
+   A script in `scripts/` with a real Discord id in it was made for one server and stays private; put a
+   made-up id (`100000000000000001`) into one that should be public.
 3. Copies those files into the publish clone's worktree, replacing everything that was there, and stages them.
 4. Scans every staged file with `scripts/publish/secret-scan.mjs` and gitleaks. Any finding stops the run
    and resets the clone. Only the file, line and rule are printed, never the value.
@@ -56,8 +58,9 @@ Each run is logged to `logs/publish-github.log` (paths, counts and rules only).
 `.gitignore` covers secrets, runtime data, backups, transcripts and evidence. `.publishignore` adds:
 scratch and agent folders, backup copies, env-style config files, runtime data under `data/` and
 `dashboard/data/`, audit outputs, per-community setup state and one-off scripts aimed at named members,
-the private `dashboard/private/` pages, everything under `docs/` except this file, archives and build
-artifacts, and artwork CertiFried may not redistribute (Digimon images, Fortnite sprite images).
+the private `dashboard/private/` pages, a retired service that is kept only until it is deleted
+(`cinema/` and its helper scripts), everything under `docs/` except this file, archives and build artifacts,
+and artwork CertiFried may not redistribute (Digimon images).
 See `THIRD_PARTY_NOTICES.md` for licences.
 
 ## CI
@@ -75,7 +78,9 @@ To add a test to CI, check it passes with no database reachable
 (`node --test --test-force-exit tests/<name>.test.js` on a machine with no `.env`), then add it to
 `tests/ci-list.txt`.
 
-After changing dependencies, regenerate the dependency tables: `node scripts/publish/third-party-notices.mjs`.
+After adding a dependency, regenerate `THIRD_PARTY_NOTICES.md`: `node scripts/publish/third-party-notices.mjs`. For a new font,
+sound, picture, model or copied-in library, first say in `scripts/publish/third-party-list.mjs` whose it is and under which
+licence. `tests/third-party-notices.test.js` fails when either is missing.
 
 ## Daily automatic publish (proposed, not installed)
 

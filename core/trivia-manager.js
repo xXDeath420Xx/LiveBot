@@ -1,15 +1,19 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import * as opentdb from '../utils/opentdb.js';
+import { pickQuestions } from './trivia-questions.js';
 import { displayNameFor } from '../utils/display-name.js';
 import { themeColor } from './guild-theme.js';
+import { namesFor } from './user-resolve.js';
 import { updateChallengeProgress } from './daily-challenges-manager.js';
+import { addCurrency, economyStatus } from './economy-manager.js';
 import { getConfig as getFeatureConfig } from './feature-config.js';
 import { blankAnswer, blanksEnabled } from './trivia-hint.js';
+import { openGames, editGameMessage } from './open-games.js';
 
-// Store active trivia sessions
-const activeTriviaGames = new Map();
+// Running games. They survive a restart, and end five minutes after the last answer (timeUp).
+// state: questions, currentQuestion, currentAnswers, score, correctAnswers, startTime, category, difficulty, showBlanks
+export const triviaGames = openGames('trivia', { minutes: 5, timeout: timeUp });
 
 // Daily-challenge progress is fire-and-forget: a failure there must never break the game.
 function trackChallenge(guildId, userId, challengeType) {
@@ -33,114 +37,52 @@ export async function handleStart(interaction) {
     const questionCount = interaction.options.getInteger('questions') || 5;
 
     // Check if user already has an active game
-    const existingGame = Array.from(activeTriviaGames.values()).find(
-        game => game.userId === interaction.user.id && game.guildId === interaction.guild.id
-    );
-
-    if (existingGame) {
+    if (await triviaGames.of(interaction.guild.id, interaction.user.id)) {
         return interaction.reply({
-            content: '❌ You already have an active trivia game! Finish it first or wait for it to expire.',
+            content: '❌ You already have an active trivia game! Finish it first. It ends by itself five minutes after your last answer.',
             ephemeral: true
         });
     }
 
     await interaction.deferReply();
 
-    // Build query to get questions: the shared bank plus this server's own (migration 261)
-    let query = 'SELECT * FROM trivia_questions WHERE (guild_id IS NULL OR guild_id = ?)';
-    const params = [interaction.guild.id];
-
-    if (category !== 'random') {
-        query += ' AND category = ?';
-        params.push(category);
-    }
-
-    if (difficulty) {
-        query += ' AND difficulty = ?';
-        params.push(difficulty);
-    }
-
-    query += ' ORDER BY RAND() LIMIT ?';
-    params.push(questionCount);
-
-    let [questions] = await pool.execute(query, params);
-
-    // Not enough local questions: top up from OpenTDB, keeping the local (incl. this server's) ones
-    if (questions.length < questionCount) {
-        const needed = questionCount - questions.length;
-        try {
-            logger.info(`[Trivia] Fetching ${needed} questions from OpenTDB (category: ${category}, difficulty: ${difficulty})`);
-
-            const openTdbQuestions = await opentdb.fetchQuestions({
-                category: category,
-                difficulty: difficulty,
-                amount: needed,
-                type: 'multiple'
-            });
-
-            // Transform OpenTDB questions to match local format
-            const transformedQuestions = openTdbQuestions.map(q => ({
-                question: q.question,
-                correct_answer: q.correct_answer,
-                incorrect_answers: JSON.stringify(q.incorrect_answers), // Store as JSON string
-                category: category,
-                difficulty: q.difficulty || difficulty || 'medium',
-                points_value: q.difficulty === 'easy' ? 10 : q.difficulty === 'hard' ? 30 : 20
-            }));
-
-            questions = [...questions, ...transformedQuestions].slice(0, questionCount);
-            shuffleArray(questions);
-
-        } catch (error) {
-            logger.error('[Trivia] Error fetching from OpenTDB:', { error: error.message });
-            // If we have some local questions, use them even if we couldn't get OpenTDB ones
-        }
-    }
+    const questions = await pickQuestions({ guildId: interaction.guild.id, category, difficulty, count: questionCount });
 
     if (questions.length === 0) {
         return interaction.editReply({
-            content: '❌ No trivia questions found. Please try again later.'
+            content: 'The question service does not answer right now. Try again in a minute. Questions your server adds on the Trivia page of the dashboard always work.'
         });
     }
 
     // Initialize game session
-    const gameId = `${interaction.guild.id}-${interaction.user.id}-${Date.now()}`;
-    const gameSession = {
-        gameId,
-        userId: interaction.user.id,
+    const game = await triviaGames.open({
+        key: `${interaction.guild.id}-${interaction.user.id}-${Date.now()}`,
         guildId: interaction.guild.id,
+        userId: interaction.user.id,
         channelId: interaction.channel.id,
-        questions,
-        currentQuestion: 0,
-        score: 0,
-        correctAnswers: 0,
-        startTime: Date.now(),
-        category,
-        difficulty: difficulty || 'mixed',
-        showBlanks: await showBlanksFor(interaction.guild.id)
-    };
-
-    activeTriviaGames.set(gameId, gameSession);
+        state: {
+            questions,
+            currentQuestion: 0,
+            score: 0,
+            correctAnswers: 0,
+            startTime: Date.now(),
+            category,
+            difficulty: difficulty || 'mixed',
+            showBlanks: await showBlanksFor(interaction.guild.id)
+        }
+    });
 
     // Send first question
-    await sendQuestion(interaction, gameId);
-
-    // Set timeout to auto-end game after 5 minutes of inactivity
-    setTimeout(() => {
-        if (activeTriviaGames.has(gameId)) {
-            activeTriviaGames.delete(gameId);
-        }
-    }, 5 * 60 * 1000);
+    await sendQuestion(interaction, game);
 }
 
-export async function sendQuestion(interaction, gameId) {
-    const game = activeTriviaGames.get(gameId);
-    if (!game) return;
+export async function sendQuestion(interaction, running) {
+    const game = running.state;
 
     const question = game.questions[game.currentQuestion];
     if (!question) {
         // Game completed
-        return endGame(interaction, gameId);
+        return endGame(interaction, running);
     }
 
     // Prepare answers (shuffle correct and incorrect)
@@ -149,6 +91,8 @@ export async function sendQuestion(interaction, gameId) {
     // Buttons carry the answer's index, not its text: custom ids are capped at 100 chars, and a
     // long (e.g. server-written) answer would otherwise make the whole question fail to send.
     game.currentAnswers = allAnswers;
+    // Kept before it is shown; false when the time ran out meanwhile
+    if (!await triviaGames.save(running)) return;
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'primary'))
@@ -175,25 +119,41 @@ export async function sendQuestion(interaction, gameId) {
     allAnswers.forEach((answer, index) => {
         buttons.addComponents(
             new ButtonBuilder()
-                .setCustomId(`trivia_answer_${gameId}_${game.currentQuestion}_${index}`)
+                .setCustomId(`trivia_answer_${running.key}_${game.currentQuestion}_${index}`)
                 .setLabel(`${String.fromCharCode(65 + index)}. ${answer.length > 50 ? answer.substring(0, 50) + '...' : answer}`)
                 .setStyle(ButtonStyle.Primary)
                 .setEmoji(answerEmojis[index])
         );
     });
 
-    const method = interaction.deferred ? 'editReply' : 'reply';
-    await interaction[method]({
+    const message = await interaction.editReply({
         embeds: [embed],
         components: [buttons]
     });
+    if (!running.messageId && message?.id) {
+        running.messageId = message.id;
+        await triviaGames.save(running);
+    }
 }
 
-export async function endGame(interaction, gameId) {
-    const game = activeTriviaGames.get(gameId);
-    if (!game) return;
+/** The last question is answered: count the game once and show the score. */
+export async function endGame(interaction, running) {
+    if (!await triviaGames.close(running)) return;
+    await interaction.editReply({ embeds: [await results(running)], components: [] });
+}
 
-    activeTriviaGames.delete(gameId);
+/** Nobody answered for five minutes (core/open-games.js has closed the game): the score so far counts. */
+async function timeUp(running) {
+    const embed = running.state.currentQuestion > 0
+        ? await results(running, { late: true })
+        : new EmbedBuilder().setColor('#808080').setTitle('Time is up')
+            .setDescription('No question was answered, so this game does not count. Start another one with `/arcade trivia start`.');
+    await editGameMessage(running, { embeds: [embed], components: [] });
+}
+
+/** Write the finished game down (stats, coins, achievements, daily challenges) and return the embed with the score. */
+async function results(running, { late = false } = {}) {
+    const game = { ...running.state, guildId: running.guildId, userId: running.userId };
 
     const duration = Math.floor((Date.now() - game.startTime) / 1000);
     const accuracy = game.questions.length > 0 ? Math.round((game.correctAnswers / game.questions.length) * 100) : 0;
@@ -207,6 +167,7 @@ export async function endGame(interaction, gameId) {
 
     // Update database stats
     let newAchievements = [];
+    let economyReward = 0;
     try {
         // Get or create game stats
         const [[stats]] = await pool.execute(
@@ -253,44 +214,11 @@ export async function endGame(interaction, gameId) {
             ]
         );
 
-        // Check for economy rewards
-        const [[economyConfig]] = await pool.execute(
-            'SELECT enabled FROM economy_config WHERE guild_id = ?',
-            [game.guildId]
-        );
-
-        let economyReward = 0;
-        if (economyConfig && economyConfig.enabled) {
-            // Award coins based on score
-            economyReward = Math.floor(game.score * 5);
-
-            // A member who never used the economy has no row: make it, and only report coins that were paid (H-807).
-            await pool.execute('INSERT IGNORE INTO user_economy (guild_id, user_id, wallet, bank) VALUES (?, ?, 0, 0)', [game.guildId, game.userId]);
-            const [paid] = await pool.execute(
-                'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-                [economyReward, economyReward, game.guildId, game.userId]
-            );
-            if (!(paid?.affectedRows > 0)) economyReward = 0;
-
-            const [[userEconomy]] = await pool.execute(
-                'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ?',
-                [game.guildId, game.userId]
-            );
-
-            if (userEconomy && economyReward > 0) {
-                await pool.execute(
-                    `INSERT INTO economy_transactions (guild_id, user_id, transaction_type, amount, balance_before, balance_after, description)
-                     VALUES (?, ?, 'reward', ?, ?, ?, ?)`,
-                    [
-                        game.guildId,
-                        game.userId,
-                        economyReward,
-                        userEconomy.wallet - economyReward,
-                        userEconomy.wallet,
-                        `Trivia game reward (${game.correctAnswers}/${game.questions.length} correct)`
-                    ]
-                );
-            }
+        // Coins for the score, where the economy is switched on
+        const coins = Math.floor(game.score * 5);
+        if (coins > 0 && await economyStatus(game.guildId) === 'enabled') {
+            await addCurrency(game.guildId, game.userId, coins, `Trivia game reward (${game.correctAnswers}/${game.questions.length} correct)`);
+            economyReward = coins;
         }
 
         // Check for achievements (returns only the ones earned for the first time just now)
@@ -335,10 +263,11 @@ export async function endGame(interaction, gameId) {
         embed.setDescription(`📚 **KEEP TRYING!** Practice makes perfect, <@${game.userId}>!`);
     }
 
-    await interaction.editReply({
-        embeds: [embed],
-        components: []
-    });
+    if (late) {
+        embed.setTitle('Time is up')
+            .setDescription(`<@${game.userId}> answered ${game.currentQuestion} of ${game.questions.length} questions. A game ends five minutes after the last answer, and what was answered counts.`);
+    }
+    return embed;
 }
 
 export async function handleStats(interaction) {
@@ -352,7 +281,7 @@ export async function handleStats(interaction) {
     if (!stats) {
         return interaction.reply({
             content: targetUser.id === interaction.user.id
-                ? "❌ You haven't played any trivia games yet! Use `/trivia start` to begin."
+                ? "❌ You haven't played any trivia games yet! Use `/arcade trivia start` to begin."
                 : `❌ ${displayNameFor(targetUser, interaction.guild)} hasn't played any trivia games yet.`,
             ephemeral: true
         });
@@ -416,10 +345,11 @@ export async function handleLeaderboard(interaction) {
         .setDescription('Top 10 trivia masters in this server');
 
     let description = '';
+    await interaction.deferReply();
+    const name = await namesFor(interaction.guild, interaction.client, topPlayers.map((p) => p.user_id));
     for (let i = 0; i < topPlayers.length; i++) {
         const player = topPlayers[i];
-        const user = await interaction.client.users.fetch(player.user_id).catch(() => null);
-        const username = displayNameFor(user, interaction.guild);
+        const username = name(player.user_id);
         const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`;
         const winRate = player.games_played > 0 ? Math.round((player.games_won / player.games_played) * 100) : 0;
 
@@ -429,7 +359,7 @@ export async function handleLeaderboard(interaction) {
     embed.setDescription(description);
     embed.setFooter({ text: `Total players: ${topPlayers.length}` });
 
-    await interaction.reply({ embeds: [embed] });
+    await interaction.editReply({ embeds: [embed] });
 }
 
 export async function checkAchievements(guildId, userId, oldStats, game) {
@@ -539,41 +469,49 @@ export async function handleButton(interaction) {
 
     // trivia_answer_<gameId>_<questionIndex>_<answerIndex>
     const parts = interaction.customId.split('_');
-    const gameId = parts[2];
     const questionIndex = Number(parts[3]);
     const answerIndex = Number(parts[4]);
 
-    const game = activeTriviaGames.get(gameId);
-    if (!game) {
+    const running = await triviaGames.get(parts[2]);
+    if (!running) {
         return interaction.reply({
-            content: '❌ This trivia game has expired.',
+            content: '❌ This trivia game is over. Start another one with `/arcade trivia start`.',
             ephemeral: true
         });
     }
 
-    if (interaction.user.id !== game.userId) {
+    if (interaction.user.id !== running.userId) {
         return interaction.reply({
             content: '❌ This is not your trivia game!',
             ephemeral: true
         });
     }
 
-    if (questionIndex !== game.currentQuestion || game.awaitingNext) {
+    const game = running.state;
+    if (running.awaitingNext) {
         return interaction.reply({
             content: '❌ You already answered that question.',
             ephemeral: true
         });
     }
+    if (questionIndex !== game.currentQuestion) {
+        // An answered question is still on the message: the bot restarted before it could show the next one
+        await interaction.deferUpdate();
+        await sendQuestion(interaction, running);
+        return true;
+    }
 
     const question = game.questions[game.currentQuestion];
     const answer = game.currentAnswers?.[answerIndex];
     const correct = answer === question.correct_answer;
-    game.awaitingNext = true;
+    running.awaitingNext = true;   // in this process only
 
     if (correct) {
         game.score += question.points_value;
         game.correctAnswers++;
     }
+    game.currentQuestion++;
+    const stored = triviaGames.save(running);
 
     // Send feedback
     const feedbackEmbed = new EmbedBuilder()
@@ -588,25 +526,23 @@ export async function handleButton(interaction) {
     // feedback privately. Deferring (rather than replying) is what lets sendQuestion/endGame
     // editReply that same message with the next question or the results; replying here made
     // the next sendQuestion call reply() a second time and throw, so games stalled after Q1.
-    await interaction.deferUpdate();
+    // When Discord no longer takes this click, the next one on the same message brings the next question.
+    await interaction.deferUpdate().catch((error) => { running.awaitingNext = false; throw error; });
+    await stored;
+
+    // Move to next question
+    setTimeout(async () => {
+        running.awaitingNext = false;
+        try {
+            await sendQuestion(interaction, running);
+        } catch (error) {
+            logger.error('[Trivia] Error sending next question', { error: error.message, game: running.key });
+        }
+    }, 2000);
+
     await interaction.followUp({
         embeds: [feedbackEmbed],
         ephemeral: true
     });
-
-    // Move to next question
-    game.currentQuestion++;
-
-    setTimeout(async () => {
-        game.awaitingNext = false;
-        try {
-            await sendQuestion(interaction, gameId);
-        } catch (error) {
-            logger.error('[Trivia] Error sending next question', { error: error.message, gameId });
-        }
-    }, 2000);
-
     return true;
 }
-
-export { activeTriviaGames };

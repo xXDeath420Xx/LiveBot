@@ -254,7 +254,7 @@ test('Timers page and the OBS chat dock: YouTube wording and the quota note only
         const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((x) => x[1]);
         assert.deepEqual(ids.filter((x, i) => ids.indexOf(x) !== i), [], `${theme}: ids unique`);
     }
-    const off = render(t.template, t.locals);
+    const off = render(t.template, t.locals).replace(/<head>[\s\S]*?<\/head>/, '');   // the head describes the stream bot in general
     assert.doesNotMatch(off, /value="youtube"|value="everywhere"|sb-t-yt-quota|YouTube/);
 
     const dock = (data) => engine.renderFile(path.join(views, 'stream-bot/dock.ejs'), { theme: 'dark', page: 'chat', title: 'Chat', data, settings: {}, _locals: {} });

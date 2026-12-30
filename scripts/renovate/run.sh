@@ -28,7 +28,7 @@ envf="$(mktemp)"; chmod 600 "$envf"; trap 'rm -f "$envf"' EXIT
 t0=$(date +%s); rc=0
 docker run --rm --network host --user "$(id -u):$(id -g)" --cpus=2 --memory=4g \
     --env-file "$envf" -e HOME=/cache/home \
-    -v "$HERE/config.cjs:/config/config.cjs:ro" -v "$CACHE:/cache" \
+    -v "$HERE/config.cjs:/config/config.cjs:ro" -v "$HERE/small-packages.cjs:/config/small-packages.cjs:ro" -v "$CACHE:/cache" \
     "$IMAGE" > "$LOGDIR/renovate.log" 2>&1 || rc=$?
 summary="$(grep -cE 'ERROR|FATAL' "$LOGDIR/renovate.log" || true) error line(s)"
 printf '%s rc=%s %ss %s%s\n' "$(date -u +%FT%TZ)" "$rc" "$(( $(date +%s) - t0 ))" "$summary" "${dry:+ (dry run)}" >> "$LOGDIR/renovate-runs.log"

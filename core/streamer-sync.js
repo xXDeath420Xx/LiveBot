@@ -2,9 +2,14 @@
  * Universal cross-platform streamer sync.
  *
  * When a Discord user is added to a guild's stream list on ANY one platform,
- * this pulls in every OTHER platform that user is already linked to in the
- * system (Twitch / Kick / YouTube / TikTok …) and subscribes those too — so
+ * this pulls in every OTHER platform account that is known to be theirs
+ * (Twitch / Kick / YouTube / TikTok …) and subscribes those too — so
  * nobody has to add each platform by hand (death420's request, generalized).
+ *
+ * Known to be theirs: accounts they signed in to, and what this server itself
+ * knows (its own links, the Twitch account Discord shows them streaming on).
+ * What somebody claimed or typed in another server does not count here
+ * (core/streamer-links.js).
  *
  * Safety: it only ADDS platforms not yet subscribed in the guild; it never
  * re-routes or touches an existing subscription (so protected placements like
@@ -16,6 +21,7 @@ import {
   isStreamerAlreadyTracked, getTeamSubscriptionId, createStreamerAndSubscription,
 } from './self-promo-handler.js';
 import { findBlockedStreamer } from './streamer-blocklist.js';
+import { linkedUserSql, signedInAccounts } from './streamer-links.js';
 
 const keyOf = (platform, username) => `${platform}:${String(username).toLowerCase()}`;
 
@@ -45,17 +51,24 @@ export function mergePlatformSources(streamerRows = [], twitchLinkRows = []) {
   return [...map.values()];
 }
 
-/** Every platform account the system knows for this Discord user (any guild). */
-export async function getLinkedPlatforms(discordUserId) {
+/** Every platform account that is known in this server to be this member's. */
+export async function getLinkedPlatforms(discordUserId, guildId) {
   const [streamerRows] = await pool.execute(
-    'SELECT DISTINCT platform, username, platform_user_id FROM streamers WHERE discord_user_id = ?',
-    [discordUserId]
+    `SELECT DISTINCT s.platform, s.username, s.platform_user_id FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id
+     WHERE sub.guild_id = ? AND ${await linkedUserSql()} = ?`,
+    [guildId, discordUserId]
   );
+  const mine = [...(await signedInAccounts()).values()].filter(a => a.userId === String(discordUserId));
+  if (mine.length) {
+    const [known] = await pool.query('SELECT platform, username, platform_user_id FROM streamers WHERE platform_user_id IN (?)', [mine.map(a => a.accountId)]);
+    streamerRows.push(...known.filter(r => mine.some(a => a.platform === r.platform && a.accountId === String(r.platform_user_id))));
+  }
   let twitchLinkRows = [];
   try {
     [twitchLinkRows] = await pool.execute(
-      'SELECT DISTINCT twitch_username, twitch_user_id FROM community_twitch_links WHERE discord_user_id = ?',
-      [discordUserId]
+      `SELECT DISTINCT twitch_username, twitch_user_id FROM community_twitch_links
+       WHERE discord_user_id = ? AND (link_source = 'oauth' OR (guild_id = ? AND link_source <> 'guess'))`,
+      [discordUserId, guildId]
     );
   } catch { /* table optional */ }
   return mergePlatformSources(streamerRows, twitchLinkRows);
@@ -81,7 +94,7 @@ export function syncSubscriptionOptions(opts = {}) {
  * Accounts on the server's blocked streamers list are skipped.
  */
 export async function syncLinkedPlatforms(guild, discordUserId, channelId, opts = {}) {
-  const linked = (await getLinkedPlatforms(discordUserId)).filter(p => LIVE_PLATFORMS.has(p.platform));
+  const linked = (await getLinkedPlatforms(discordUserId, guild.id)).filter(p => LIVE_PLATFORMS.has(p.platform));
   if (linked.length <= 1) return []; // nothing else to sync
 
   // Cross-PLATFORM, not cross-account: only add platforms the user has NO
@@ -90,7 +103,7 @@ export async function syncLinkedPlatforms(guild, discordUserId, channelId, opts 
   // single person's cross-platform presence — adding them pollutes curated lists.)
   const [existing] = await pool.execute(
     `SELECT DISTINCT st.platform FROM subscriptions s JOIN streamers st ON st.streamer_id = s.streamer_id
-     WHERE s.guild_id = ? AND st.discord_user_id = ?`,
+     WHERE s.guild_id = ? AND ${await linkedUserSql('s', 'st')} = ?`,
     [guild.id, discordUserId]
   );
   const havePlatform = new Set(existing.map(r => r.platform));

@@ -19,7 +19,7 @@ const entry = (qt, sql, schema = 'cert_CertiFriedUtility', rows = 1000) => [
 
 test('normalizeSql folds literals, numbers and IN lists', () => {
     assert.equal(
-        normalizeSql("SELECT * FROM throne_items WHERE guild_id = '1000000000062162212' AND price > 10.5 AND id IN (1, 2, 3)\n  LIMIT 50;"),
+        normalizeSql("SELECT * FROM throne_items WHERE guild_id = '1000000000000200120' AND price > 10.5 AND id IN (1, 2, 3)\n  LIMIT 50;"),
         'SELECT * FROM throne_items WHERE guild_id = ? AND price > ? AND id IN (?) LIMIT ?',
     );
     assert.equal(normalizeSql('INSERT INTO t (a,b) VALUES (1,2),(3,4)'), 'INSERT INTO t (a,b) VALUES (?)');
@@ -101,6 +101,7 @@ function sampleReport(over = {}) {
         periodLabel: '2026-11-14 to 2026-11-21 (UTC)',
         notes: [],
         slow: { entries: 40, top: topSlowQueries([entry('0.5', 'SELECT 1 FROM t WHERE a = 1')].map(parseSlowEntry)) },
+        pages: { requests: 9000, slow: 40, very: 12, worst: [{ route: 'GET /manage/:guildId/audit-logs', requests: 60, mean: 9000, max: 40437, slow: 40, very: 12 }, { route: 'GET /status', requests: 900, mean: 40, max: 1200, slow: 1, very: 0 }] },
         disk: { root: { used: 200 * 1024 ** 3, size: 878 * 1024 ** 3 }, rootDelta: 3 * 1024 ** 3, dirs: [{ key: '/home/death/logging/data', bytes: 2 * 1024 ** 3, delta: 2 * 1024 ** 3 }] },
         db: { rows: [{ key: 'cert_CertiFriedUtility', bytes: 9 * 1024 ** 3, delta: 120 * 1024 ** 2 }] },
         backups: { units: [{ label: 'off-site staging (PC pull)', result: 'success', status: 0, ageH: 5, maxAgeH: 30 }], dbDump: '2 d old (4 kept)' },
@@ -122,10 +123,19 @@ test('buildEmbed: one compact embed, within Discord limits, green when healthy',
     for (const f of e.fields) assert.ok(f.value.length <= LIMITS.fieldValue && f.value.length > 0);
     assert.ok(embedSize(e) <= LIMITS.total);
     const names = e.fields.map((f) => f.name).join(' | ');
-    for (const want of ['Slow queries', 'Disk growth', 'Databases', 'Backups', 'AIDE', 'Errors in logs', 'GlitchTip', 'Certificates', 'pm2 restarts', 'Forgejo CI']) assert.ok(names.includes(want), want);
+    for (const want of ['Slow queries', 'Slow pages (7 d): 12 of 9000 answers over 3 s', 'Disk growth', 'Databases', 'Backups', 'AIDE', 'Errors in logs', 'GlitchTip', 'Certificates', 'pm2 restarts', 'Forgejo CI']) assert.ok(names.includes(want), want);
+    assert.equal(e.fields.find((f) => f.name.startsWith('Slow pages')).value, 'GET /manage/:guildId/audit-logs: 12× over 3 s of 60, longest 40.4 s\nGET /status: 1× over 1 s of 900, longest 1.2 s');
     const certs = e.fields.find((f) => f.name.startsWith('Certificates')).value;
     assert.match(certs, /2027-02-20/);
     assert.doesNotMatch(e.fields.find((f) => f.name.startsWith('pm2')).value, /idle/);
+});
+
+test('what only the owner can repair comes first and turns the report orange; nothing to do is no field', () => {
+    const lines = ['Voice training on your PC has not answered since <t:1795252005:f>. Start the PC.', 'Clips in a member\'s own voice cannot be marked since <t:1795252005:f>, an ordinary voice speaks instead.'];
+    const e = buildEmbed(sampleReport({ attention: { lines } }));
+    assert.deepEqual([e.fields[0].name, e.fields[0].value, e.color], ['Needs attention', lines.join('\n'), 0xef6c00]);
+    assert.ok(!buildEmbed(sampleReport({ attention: { lines: [] } })).fields.some((f) => f.name === 'Needs attention'));
+    assert.match(buildEmbed(sampleReport({ attention: { error: 'connect ECONNREFUSED' } })).fields[0].value, /^unavailable: connect ECONNREFUSED/);
 });
 
 test('buildEmbed turns red on a failed backup or an expiring cert, and survives broken sections', () => {

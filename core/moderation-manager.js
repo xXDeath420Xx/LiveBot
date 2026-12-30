@@ -7,6 +7,7 @@ import configCache from '../utils/configCache.js';
 import { themeColor } from './guild-theme.js';
 import { insertInfraction, caseTitle } from './infraction-cases.js';
 import { MessageContextAdapter } from './message-context-adapter.js';
+import { staffText } from './mod-log-notes.js';
 
 /** Server-log titles for the infraction types that have a moderation.* log action. */
 const FEATURE_LOG_TITLES = {
@@ -26,26 +27,33 @@ const FEATURE_LOG_TITLES = {
  */
 export const INFRACTION_TYPES = new Set([
   'Ban', 'Unban', 'Kick', 'Mute', 'Unmute', 'Warn', 'ClearInfractions',
-  'RaidDetection', 'SelfbotDetection', 'AdaptiveSpam', 'AntiSpam'
+  'RaidDetection', 'SelfbotDetection', 'AdaptiveSpam', 'AntiSpam',
+  'Note'   // staff only: nobody is told, nothing counts it (migration 685)
 ]);
+
+/** recordInfraction() for callers that only need to know whether it was saved. */
+export async function logInfraction(...args) {
+  return !!(await recordInfraction(...args));
+}
 
 /**
  * Log a moderation action (infraction) to the database and mod log channel
- * @param {CommandInteraction} interaction - The interaction that triggered the moderation action
+ * @param {CommandInteraction} interaction - The interaction that triggered the moderation action, or { guild, user, where }
+ *        where: said in both logs when it was not a command ('Dashboard')
  * @param {User} user - The user being moderated
  * @param {string} type - Type of infraction; must be one of INFRACTION_TYPES
  * @param {string} reason - Reason for the action
  * @param {number|null} durationMinutes - Duration in minutes (for mutes)
- * @returns {Promise<boolean>} true when the infraction row was saved
+ * @returns {Promise<{ caseNumber: number|null }|null>} null when the infraction row was not saved
  */
-export async function logInfraction(interaction, user, type, reason, durationMinutes = null) {
+export async function recordInfraction(interaction, user, type, reason, durationMinutes = null) {
   const guildId = interaction.guild?.id;
 
   if (!INFRACTION_TYPES.has(type)) {
     logger.error('[ModerationManager] Refusing to record infraction: type is not a value of infractions.type', {
       guildId, userId: user?.id, moderatorId: interaction.user?.id, type
     });
-    return false;
+    return null;
   }
 
   // 1. The record itself, with the server's next case number (core/infraction-cases.js). If this fails
@@ -67,7 +75,7 @@ export async function logInfraction(interaction, user, type, reason, durationMin
       error: error.message,
       stack: error.stack
     });
-    return false;
+    return null;
   }
 
   // 2. Mod-log post. A missing or broken log channel must not stop escalation below — it used to
@@ -90,15 +98,16 @@ export async function logInfraction(interaction, user, type, reason, durationMin
           ['Member', userLabel(user)],
           ['Moderator', userLabel(interaction.user)],
           ['Case', caseNumber ? String(caseNumber) : null],
-          ['Duration', durationMinutes ? `${durationMinutes} minutes` : null],
+          ['Duration', describeMinutes(durationMinutes) || null],
+          ['Where', interaction.where || null],
           ['Reason', reason || 'No reason given', false],
         ],
         avoidChannelIds: [modLogChannelId],
       }));
   }
 
-  // 3. Escalation + cross-guild aggregation (not for reversal actions).
-  if (type !== 'Unmute' && type !== 'Unban' && type !== 'ClearInfractions') {
+  // 3. Escalation + cross-guild aggregation (not for reversal actions and notes).
+  if (type !== 'Unmute' && type !== 'Unban' && type !== 'ClearInfractions' && type !== 'Note') {
     try {
       // Import escalation checker dynamically to avoid circular dependency
       const { checkEscalations } = await import('./escalation-manager.js');
@@ -138,7 +147,7 @@ export async function logInfraction(interaction, user, type, reason, durationMin
     type,
     moderator: interaction.user.id
   });
-  return true;
+  return { caseNumber };
 }
 
 // ── Moderation DMs, protected roles and default durations ──────────────────────────────────────────
@@ -204,9 +213,20 @@ export function normaliseModerationSettings(row) {
     defaultBanMinutes: positiveInt(r.default_ban_minutes, MOD_DEFAULT_BAN_MAX),
     // The Moderation page's mute role: given for as long as a member is timed out (core/mute-role.js).
     mutedRoleId: /^\d{17,20}$/.test(String(r.muted_role_id ?? '')) ? String(r.muted_role_id) : null,
+    modLogChannelId: r.mod_log_channel_id ? String(r.mod_log_channel_id) : null,
     // Moderation page, "Announce actions in the channel" (migration 518): off unless the server turned it on.
     publicActionReply: !!Number(r.public_action_reply || 0),
+    // Moderation page, next to the escalation rules, "Spam protection counts too" (migration 760): off unless the server turned it on.
+    escalationCountsSpam: Number(r.escalation_counts_spam) === 1,
   };
+}
+
+/** Saves "Spam protection counts too", from the Moderation page and /moderation settings. Off needs no row: it is how it starts. */
+export async function setEscalationCountsSpam(guildId, on) {
+  await pool.execute(on
+    ? 'INSERT INTO moderation_config (guild_id, escalation_counts_spam) VALUES (?, 1) ON DUPLICATE KEY UPDATE escalation_counts_spam = 1'
+    : 'UPDATE moderation_config SET escalation_counts_spam = 0 WHERE guild_id = ?', [String(guildId)]);
+  configCache.invalidate('moderation_messages', String(guildId));
 }
 
 /** A guild's moderation settings. Never throws: on a DB error the old behaviour (defaults) applies. */
@@ -445,7 +465,7 @@ async function postModLog(interaction, user, type, reason, durationMinutes, case
     if (type === 'Kick') color = '#E74C3C'; // Red
     if (type === 'Ban') color = '#C0392B'; // Dark red
     if (type === 'Unmute' || type === 'Unban') color = '#2ECC71'; // Green for reversals
-    if (type === 'ClearInfractions') color = '#95A5A6'; // Grey for neutral
+    if (type === 'ClearInfractions' || type === 'Note') color = '#95A5A6'; // Grey for neutral
 
     // Create log embed
     const logEmbed = new EmbedBuilder()
@@ -455,13 +475,14 @@ async function postModLog(interaction, user, type, reason, durationMinutes, case
       .addFields(
         { name: 'User', value: `${user.tag} (${user.id})`, inline: false },
         { name: 'Moderator', value: `${interaction.user.tag} (${interaction.user.id})`, inline: false },
-        { name: 'Reason', value: reason || 'No reason provided' }
+        { name: 'Reason', value: (type === 'Note' ? staffText(logChannel, reason) : reason) || 'No reason provided' }
       )
       .setTimestamp();
 
     if (durationMinutes) {
-      logEmbed.addFields({ name: 'Duration', value: `${durationMinutes} minutes` });
+      logEmbed.addFields({ name: 'Duration', value: describeMinutes(durationMinutes) });
     }
+    if (interaction.where) logEmbed.addFields({ name: 'Where', value: interaction.where });
 
     // Send to log channel
     await logChannel.send({ embeds: [logEmbed] });

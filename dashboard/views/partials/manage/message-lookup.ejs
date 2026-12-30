@@ -4,7 +4,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-search"></i>
-                <span>Message lookup</span>
+                <h1><%= locals.pageTitle || 'Message lookup' %></h1>
             </div>
             <div class="page-section-subtitle">What CertiFried stored about one message in this server: what it said, each edit, and who deleted it.</div>
         </div>
@@ -14,7 +14,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="ml-find-title">Find a message</h2>
-                <p class="cf-section-desc">In Discord, right-click a message and choose Copy Message Link (or Copy Message ID with Developer Mode on). Only messages from this server can be looked up.</p>
+                <p class="cf-section-desc">In Discord, right-click a message and choose Copy Message Link (or Copy Message ID with Developer Mode on). Only messages from this server, in channels you can open in Discord, can be looked up. The server owner and administrators can look up all of them.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -111,7 +111,7 @@
       else if (k === 'text') n.textContent = v;
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const when = (t) => (t ? new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' }) : 'Unknown');

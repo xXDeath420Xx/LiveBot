@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openPage } from './fixtures/page-script.js';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
 import * as demo from '../scripts/site-shots/demo-data.mjs';
 import { COMMANDS, DEFAULT_MESSAGES, MESSAGE_VARS } from '../core/stream-bot/music/text.js';
@@ -215,4 +216,25 @@ test('saved songs and in-order play: the settings, the playlist marker and the P
     assert.deepEqual(['saveTo', 'saveRequests', 'inOrder'].map((k) => withDefaults({})[k]), [null, false, false]);
     assert.deepEqual(['saveTo', 'saveRequests', 'inOrder'].map((k) => withDefaults({ saveTo: '7', saveRequests: 'true', inOrder: 'on' })[k]), [7, true, true]);
     assert.equal(withDefaults({ saveTo: 'new' }).saveTo, null);
+});
+
+test('an empty playlist can be made, and older requests can be shown (SBOT-52)', async () => {
+    const history = Array.from({ length: 50 }, (_, i) => req(200 - i, 'played', `Song ${200 - i}`, 'Juniper'));
+    const p = await openPage({ view: 'stream-bot/music', scripts: ['stream-bot-music.js'], locals: { active: 'music', pageTitle: 'Music', ...locals({ history }) }, routes: {
+        'GET /stream/bot/api/music/state': { ok: true, ...JSON.parse(locals().musicData.replace(/\\u003c/g, '<')).state },
+        'GET /stream/bot/api/music/history?before=151': { ok: true, requests: [req(150, 'failed', 'Old Song', 'Wren', { reason: 'no playable audio' })] },
+        'POST /stream/bot/api/music/playlists/new': (url, init) => (JSON.parse(init.body).name === 'Rain' ? { ok: true, id: 9 } : { status: 400, ok: false, error: 'You already have a playlist with that name.' }) } });
+    const older = p.$('#sbm-hist-older');
+    await p.click(older);
+    const rows = p.$$('#sbm-hist-rows tr');
+    assert.equal(rows.length, 51);
+    assert.deepEqual([...rows.at(-1).querySelectorAll('td')].slice(0, 3).map((n) => n.textContent), ['Old Song · Maple Hollow Band', 'Wren', "Couldn't play (no playable audio)"]);
+    assert.deepEqual([older.hidden, older.getAttribute('data-before'), p.text('#sbm-hist-status')], [true, '150', 'That is everything.']);
+    p.$('#sbm-newlist-name').value = ' Road Trip ';
+    await p.submit(p.$('#sbm-newlist-form'));
+    assert.equal(p.text('#sbm-import-status'), 'You already have a playlist with that name.');
+    p.$('#sbm-newlist-name').value = 'Rain';
+    await p.submit(p.$('#sbm-newlist-form'));
+    assert.deepEqual(p.fetched.at(-1).body, { name: 'Rain' });
+    assert.doesNotMatch(render('stream-bot/music', locals()), /Show older/, 'not when there is nothing older');
 });

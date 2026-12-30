@@ -62,10 +62,10 @@ test('the webhook URL is one finding, not also a token inside it; ptb / discorda
 test('ordinary text, links and ids do not trigger it', () => {
     const clean = [
         'hey everyone, the stream starts at 8pm EST, link in bio',
-        'https://discord.com/channels/1000000000062162212/1000000000088673606/1000000000055237325',
+        'https://discord.com/channels/1000000000000200120/1342779579168718924/1442779579168063561',
         'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG',
         'https://twitch.tv/some_streamer_name and https://kick.com/another.name.here',
-        'my user id is 365905620060340224 and the role is 1000000000004043130',
+        'my user id is 365905620060340224 and the role is 1342779579168718922',
         'sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
         'uuid 123e4567-e89b-12d3-a456-426614174000 is the session',
         'file.name.with.dots.and.more.dots.in.it.txt',

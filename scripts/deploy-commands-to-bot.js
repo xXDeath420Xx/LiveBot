@@ -139,7 +139,7 @@ async function hideDefaultBotCommands(guildIds) {
 
     if (!botId) {
       console.error('Usage: node deploy-commands-to-bot.js <bot_id>');
-      console.error('Example: node deploy-commands-to-bot.js 1000000000060334631');
+      console.error('Example: node deploy-commands-to-bot.js 100000000000000001');
       process.exit(1);
     }
 

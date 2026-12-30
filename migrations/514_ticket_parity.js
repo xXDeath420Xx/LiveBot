@@ -1,5 +1,5 @@
 /**
- * Migration 514 — ticket panels at Ticket Tool parity (TMC takeover, Task 1).
+ * Migration 514 — ticket panels at Ticket Tool parity (a server's takeover, part 1).
  *
  * Per panel (ticket_panels), every default keeps today's behaviour, so other servers see no change:
  *   support_role_ids        JSON array of more staff roles; support_role_id still counts as one of them

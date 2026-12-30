@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 
@@ -132,7 +132,7 @@ export function startKickTokenRefreshScheduler() {
     refreshTask = cron.schedule('15 * * * *', async () => {
         await refreshExpiringKickTokens();
         await refreshKickDisplayNames();
-    });
+    }, { name: 'kick-tokens' });
     logger.info('[KickTokenRefresh] Scheduler started (hourly at :15)');
 
     // Run shortly after startup so a freshly-booted bot heals stale tokens +

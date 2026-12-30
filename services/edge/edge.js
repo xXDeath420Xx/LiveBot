@@ -33,6 +33,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fromThisMachine } from '../../utils/local-request.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IDEMPOTENT = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -56,17 +57,19 @@ export function parseMembers(spec) {
  */
 export const DOWNLOAD_FILE = /^\/downloads\/studio\/[^/?#]+$/;
 // Bot work that arrives over HTTP stays in the bot process whatever CF_EDGE_DASH_ROUTES says: webhooks (Twitch EventSub,
-// Kick, Ko-fi, Fourthwall, Throne, Discord), the stream bot runtime and its WebSockets, socket.io (CAH), the game proxy.
+// Kick, Ko-fi, Fourthwall, Throne, Discord), the stream bot runtime and its WebSockets, socket.io (CAH).
 // Also the stream bot pages that show live state from the runtime's hub or feed (2026-11-22): the overview, Devices,
 // Automations and the OBS docks. Served by cf-dashboard they read an empty hub, so a connected Studio showed Offline
 // and the docks got no live events. The other stream bot pages stay dashboard pages.
 // Studio Web part 2 (2026-11-22): the overlay pages and editors (/stream/bot/overlays, /studio/web/alerts/:id and
 // /studio/web/layout/:id) and the Community pages (media share and games state) read the same live state, so a connected
 // overlay showed "Not open in OBS"; they go to the bot process too. The hub's list pages read /stream/bot/api.
+// Tips from Patreon, Shopify and Throne (/stream/bot/tips/<service>/<key>, 2026-12-29): an alert only plays where the overlays are
+// connected. The public "where to tip me" page (/stream/bot/tips/<key>) is an ordinary page.
 // Watch Together and Greenhouse, the Discord Activities (/activity, 2026-11-25): a watch session lives in the memory of
 // the process that made it (core/activities/watch/registry.js), so with two cf-dashboard workers every other playlist
 // or segment request answered 410 "gone" and the player looped on "Reconnecting to the film".
-export const BOT_ONLY = /^\/(?:(webhooks?|api\/webhooks?|twitch\/eventsub|eventsub|kick\/webhook|kofi|ko-fi|fourthwall\/webhook|throne|interactions|socket\.io|cfx|cah|activity|stream\/bot\/(ws|hook|api|overlay|overlays|community|widget-frame|deck|dock|devices|automations|connections)|studio\/web\/(alerts|layout)\/[^/]+)(\/|$)|stream\/bot\/?$)/;
+export const BOT_ONLY = /^\/(?:(webhooks?|api\/webhooks?|twitch\/eventsub|eventsub|kick\/webhook|kofi|ko-fi|fourthwall\/webhook|throne|interactions|socket\.io|cah|activity|stream\/bot\/(ws|hook|api|overlay|overlays|community|widget-frame|deck|dock|devices|automations|connections|tips\/(?:patreon|shopify|throne))|studio\/web\/(alerts|layout)\/[^/]+)(\/|$)|stream\/bot\/?$)/;
 /** "prefix,prefix" (or "*" for every route that is not BOT_ONLY) -> matcher */
 export function parseDashRoutes(spec) {
     const list = String(spec || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -216,24 +219,32 @@ export function createEdge({ pools: poolSpec, holdMs = 45_000, retryMs = 250, lo
             res.end(JSON.stringify({ error: 'CertiFried is restarting. Try again in a few seconds.', restarting: true, retryAfter: 5 }));
             return;
         }
-        res.writeHead(status, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
+        // no-transform: Cloudflare adds no script here; this page also answers at private addresses (config/visitor-counter.js).
+        res.writeHead(status, { ...headers, 'Cache-Control': 'no-store, no-transform', 'Content-Type': 'text/html; charset=utf-8' });
         res.end(req.method === 'HEAD' ? undefined : backPage());
     }
 
-    function edgeHealth(res) {
-        const out = { ok: true, draining, pools: {} };
+    /** Which processes are up, with counts: for scripts/deploy.sh and the operator on this machine. Everybody else learns that the edge answers. */
+    function edgeHealth(req, res) {
+        const out = { ok: true };
+        if (fromThisMachine(req)) Object.assign(out, edgeDetails());
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(out));
+    }
+
+    function edgeDetails() {
+        const out = { draining, pools: {} };
         for (const p of Object.values(pools)) {
             out.pools[p.name] = { members: p.members.map((m) => `${m.host}:${m.port}`), up: p.members.filter((m) => m.downUntil <= Date.now()).length, outageSince: p.outageSince ? new Date(p.outageSince).toISOString() : null };
         }
         out.stats = stats;
         if (shadow) out.shadow = { rate: shadow.rate, ...shadowStats };
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(out));
+        return out;
     }
 
     async function handle(req, res) {
         stats.requests++;
-        if (req.url === '/__edge/health') return edgeHealth(res);
+        if (req.url === '/__edge/health') return edgeHealth(req, res);
         // The page Cloudflare shows for 5xx when it cannot reach the server at all (zone Error Pages, 500_errors).
         // Cloudflare fetches it once when the setting is saved and requires its ::CLOUDFLARE_ERROR_500S_BOX:: token.
         if (req.url === '/__edge/cloudflare-5xx.html') {

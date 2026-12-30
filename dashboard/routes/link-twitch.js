@@ -3,7 +3,9 @@
 //   GET  /link/twitch           — landing page (must be Discord-authed)
 //   GET  /link/twitch/start     — redirects to Twitch OAuth authorize URL
 //   GET  /link/twitch/callback  — handles Twitch code, writes community_twitch_links
-//                                 for every guild the user shares with any of our bots.
+//                                 for every guild the user shares with any of our bots, and the
+//                                 account itself (twitch_oauth_accounts: who it is, no tokens),
+//                                 which /creator analytics, /redeems and Discord Linked Roles read.
 //
 // This populates the same `community_twitch_links` table that
 // `jobs/twitch-role-sync-scheduler.js` reads — so the link grants the Discord
@@ -13,6 +15,7 @@ import express from 'express';
 import crypto from 'crypto';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { ROLE_LINK_SOURCES, refreshSignIns } from '../../core/streamer-links.js';
 
 const router = express.Router();
 
@@ -34,14 +37,19 @@ const BASE_URL             = (process.env.DASHBOARD_URL || 'https://certifriedmu
 // that was sent to /authorize, so both use this constant.
 const REDIRECT_URI         = `${BASE_URL}/auth/twitch/callback`;
 
-/** The member's own linked Twitch login (the most recent link), or null. */
+/** The member's own linked Twitch login (signed in here, else the most recent link), or null. */
 async function linkedTo(discordUserId) {
     try {
+        const [[own]] = await pool.execute('SELECT twitch_username FROM twitch_oauth_accounts WHERE discord_user_id = ?', [discordUserId]);
+        if (own) return { login: own.twitch_username, verified: true };
         const [rows] = await pool.execute(
             'SELECT twitch_username, link_source FROM community_twitch_links WHERE discord_user_id = ? ORDER BY last_checked DESC LIMIT 1',
             [discordUserId],
         );
-        return rows[0] ? { login: rows[0].twitch_username, verified: ['oauth', 'admin', 'confirmed', 'presence'].includes(rows[0].link_source) } : null;
+        // verified: counts for Stream XP. forRoles: counts for the roles servers take over from Twitch as well.
+        return rows[0] ? {
+            login: rows[0].twitch_username, verified: ['oauth', 'admin', 'confirmed', 'presence'].includes(rows[0].link_source), forRoles: ROLE_LINK_SOURCES.includes(rows[0].link_source),
+        } : null;
     } catch {
         return null;
     }
@@ -137,6 +145,13 @@ export async function completeTwitchLink(req, res) {
         const twitchUserId  = twitchUser.id;
         const twitchLogin   = twitchUser.login;
 
+        // Whose account it is: the sign-in proves it. Identity only, the token of this sign-in is not kept.
+        await pool.execute(
+            `INSERT INTO twitch_oauth_accounts (discord_user_id, twitch_user_id, twitch_username, verified_at) VALUES (?, ?, ?, NOW())
+             ON DUPLICATE KEY UPDATE twitch_user_id = VALUES(twitch_user_id), twitch_username = VALUES(twitch_username),
+                access_token = NULL, refresh_token = NULL, expires_at = NULL, token_status = 'active', verified_at = NOW()`,
+            [discordUserId, twitchUserId, twitchLogin]);
+
         // Find every guild where (a) any of our bots is present, and (b) the
         // authed Discord user is a member. Write a community_twitch_links row
         // for each — one OAuth link covers every shared server.
@@ -168,6 +183,9 @@ export async function completeTwitchLink(req, res) {
             );
         }
 
+        // Their own stream is theirs in every server that follows it.
+        await refreshSignIns().catch((err) => logger.warn('[LinkTwitch] streamer links not updated', { error: err.message }));
+
         logger.info(`[LinkTwitch] Linked Discord ${req.user.username} (${discordUserId}) → Twitch ${twitchLogin} (${twitchUserId}) across ${sharedGuildIds.size} guild(s)`);
         res.redirect(`/link/twitch?success=1&count=${sharedGuildIds.size}`);
     } catch (err) {
@@ -185,6 +203,8 @@ router.get('/link/twitch/callback', ensureDiscordAuthed, completeTwitchLink);
 router.post('/link/twitch/unlink', ensureDiscordAuthed, async (req, res) => {
     try {
         const [r] = await pool.execute('DELETE FROM community_twitch_links WHERE discord_user_id = ?', [req.user.id]);
+        await pool.execute('DELETE FROM twitch_oauth_accounts WHERE discord_user_id = ?', [req.user.id]);
+        await refreshSignIns().catch((err) => logger.warn('[LinkTwitch] streamer links not updated', { error: err.message }));
         logger.info(`[LinkTwitch] Unlinked Discord ${req.user.id} (${r?.affectedRows ?? 0} row(s))`);
         res.redirect('/link/twitch?unlinked=1');
     } catch (err) {

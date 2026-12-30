@@ -10,7 +10,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: _title + ' · Studio Web · CertiFried', description: _alerts ? 'Alert boxes for follows, subs, Bits, raids and tips, with variations, sounds, read-aloud and your own code.' : 'Several overlays on one canvas, placed by dragging, for one OBS browser source.', noindex: true }) %>
+<%- include('partials/site-head', { title: _title + ' · Studio Web', description: _alerts ? 'Alert boxes for follows, subs, Bits, raids and tips, with variations, sounds, read-aloud and your own code.' : 'Several overlays on one canvas, placed by dragging, for one OBS browser source.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
 </head>
@@ -40,6 +40,7 @@
         </div>
     </section>
 
+    <% if (_alerts) { %><%- include('partials/stream-ready-sets', { later: true }) %><% } %>
     <% if (!_alerts) { %>
     <section class="cf-section" aria-labelledby="swls-how-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swls-how-title">How a layout works</h2></div></header>
@@ -54,6 +55,7 @@
 </main>
 <%- include('partials/site-footer') %>
 <script src="/js/csrf.js"></script>
+<% if (_alerts) { %><script src="/js/studio-web/common.js" defer></script><script src="/js/studio-web/ready-sets.js" defer></script><% } %>
 <script src="/js/studio-web/lists.js" defer></script>
 </body>
 </html>

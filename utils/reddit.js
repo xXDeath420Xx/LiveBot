@@ -6,7 +6,7 @@
  * we tried — descriptive, browser-shaped, and Reddit's own recommended
  * `platform:app:version (by /u/user)` format alike — and old.reddit.com does the
  * same. Three separate callers were still hitting that endpoint directly
- * (core/reddit-feed.js, core/auto-meme-manager.js, core/poker-meme-generator.js),
+ * (core/reddit-feed.js, core/auto-meme-manager.js and one that is gone),
  * and all three had been silently returning nothing: the 403 landed in a catch that
  * logged at warn/error level and moved on, so feeds simply stopped posting.
  *

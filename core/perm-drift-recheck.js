@@ -19,18 +19,13 @@
  * Tested in tests/perm-drift-recheck.test.js.
  */
 import logger from '../utils/logger.js';
+import { askOwner } from './bot-bridge/owner.js';
 
 export const DEBOUNCE_MS = 5_000;
 export const INTERACTION_DEBOUNCE_MS = 10_000;
 export const MIN_GAP_MS = 15_000;
 export const BUTTON_COOLDOWN_MS = 30_000;
 const SNOWFLAKE = /^\d{17,20}$/;
-
-/** The bot key the bridge knows a client by ('default' for the main bot). */
-function keyOf(client) {
-    if (!client) return null;
-    return client.isDefaultBot ? 'default' : (client.botId || null);
-}
 
 /**
  * Check one server now, wherever its bot runs. Never posts or DMs (notify: false).
@@ -51,13 +46,9 @@ export async function recheckGuild(guildId, { botManager = globalThis.botManager
     }
 
     // Another process owns it: ask that process over the bot bridge.
-    if (typeof bm.remoteRpc === 'function') {
-        const client = typeof bm.getClientForGuild === 'function' ? bm.getClientForGuild(guildId) : null;
-        const key = keyOf(client) || bm.guildBotMapping?.get?.(guildId) || 'default';
-        const r = await bm.remoteRpc('permDrift.check', [{ guildId, botId: key === 'default' ? null : key }], key);
-        return { ok: r?.ok !== false && !!r?.state, state: r?.state || null, via: 'bridge', ...(r?.error ? { error: r.error } : {}) };
-    }
-    return { ok: false, error: 'no bot serves this server from here' };
+    const r = await askOwner(bm, guildId, 'permDrift.check');
+    if (!r) return { ok: false, error: 'no bot serves this server from here' };
+    return { ok: r.ok !== false && !!r.state, state: r.state || null, via: 'bridge', ...(r.error ? { error: r.error } : {}) };
 }
 
 /**
@@ -145,7 +136,7 @@ export function recheckNow(guildId) {
 // streams command categories (they may be opened to other roles on the Commands page), or from the stream sign-up
 // and approval flows, which add subscriptions.
 const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
-const SUBSCRIPTION_FLOWS = /^(stream_signup|announcement_approval)/;
+const SUBSCRIPTION_FLOWS = /^(stream_signup|stream_request|request_announcement|approve_announcement)/;
 const MANAGE_GUILD = 1n << 5n;
 
 /** events/interactionCreate.js: schedule a re-check when this interaction may have changed the server's settings. */

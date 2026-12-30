@@ -8,13 +8,34 @@ import { parseSpotifyUrl } from '../../core/spotify-resolver.js';
 import {
   getSessionForUser, acquire, release, play as glrPlay, pause as glrPause,
   resume as glrResume, stop as glrStop, next as glrNext, getStatus, openPcmStream,
-  startLink, finishLink, unlink, isLinked, isOwnerUser,
+  startLink, finishLink, unlink, isLinked, isOwnerUser, heldByStream, SPOTIFY_PLAYS_HERE, TAKEN_BY_STREAM,
 } from '../../core/spotify-connect-manager.js';
+import { checkMusicPermissions } from '../../utils/music_helpers.js';
 import logger from '../../utils/logger.js';
 import { pinnedRefusal } from '../../core/voice-pin.js';
 
 // guildId -> { connection, player, ff, session, channelId, textChannel }
 const live = new Map();
+
+// Said wherever somebody would otherwise expect Spotify itself to play in a server that has its own bot.
+const NOT_HERE = 'This server has its own bot, and Spotify can\'t play directly there. `/music play` with the same Spotify link works: it plays the songs from YouTube.';
+// Everybody plays from their own account, never from somebody else's.
+const NO_ACCOUNT = '`/spotify play` plays from your own Spotify Premium account, and you have not linked one yet. `/spotify link` links it; you do that once. Without an account, `/music play` with the same link works: it plays the songs from YouTube.';
+const ACCOUNT_SILENT = 'Your linked Spotify account did not start. Try again in a minute. If that does not help, link it again with `/spotify link`. Until then `/music play` with the same link works: it plays the songs from YouTube.';
+
+/** What /spotify link answers with the sign-in address. `here`: can Spotify itself play in this server. */
+export const linkText = (url, here = SPOTIFY_PLAYS_HERE) =>
+  '**Link your own Spotify Premium** (one-time):\n' +
+  '1️⃣ Open this in a browser signed into **your** Spotify:\n' + url + '\n\n' +
+  '2️⃣ Click **Agree**. Your browser will then land on a `http://127.0.0.1:…` page that **won\'t load — that\'s expected.**\n' +
+  '3️⃣ Copy that full address-bar URL and run **`/spotify finish`** with it.\n\n' +
+  '_Premium required for on-demand playback. Your login is stored **encrypted**; `/spotify unlink` removes it._' +
+  (here ? '' : `\n\n**Not used in this server.** ${NOT_HERE} Your linked account is used in servers without their own bot.`);
+
+/** What /spotify finish answers once the account is linked. */
+export const linkedText = (username, here = SPOTIFY_PLAYS_HERE) => (here
+  ? `✅ Linked${username ? ` **${username}**` : ''}! Your Spotify now plays through **your own account**. Just use \`/music play <spotify link>\` or \`/spotify play\`.`
+  : `Linked${username ? ` **${username}**` : ''}. Your account is used in servers without their own bot. ${NOT_HERE}`);
 
 // Nudge the music panel to re-render (spotify-direct has no discord-player events).
 function refreshPanel(guildId) {
@@ -72,16 +93,16 @@ function uriFor(parsed) {
   return `spotify:${parsed.type}:${parsed.id}`; // track|playlist|album|artist
 }
 
-// The session is someone else's now (an owner preemption moved it): never pause or release it from here.
+// The session is someone else's now (a stream took it over): never pause or release it from here.
 const takenByOther = (session, guildId) => !!session?.busyGuildId && session.busyGuildId !== guildId;
 
-/** stopHolder for acquire(): `info.preempted` when the owner took the shared account for another server (H-760). */
+/** stopHolder for acquire(): `info.preempted` when a stream took its streamer's own account (H-760). */
 async function teardown(guildId, info = null) {
   const s = live.get(guildId);
   if (!s) return;
   live.delete(guildId);
   if (info?.preempted && s.textChannel?.send) {
-    try { s.textChannel.send('⏸️ The owner started Spotify on the shared account — **`/spotify link`** your own to keep playing here.').catch(() => {}); } catch {}
+    try { s.textChannel.send(TAKEN_BY_STREAM).catch(() => {}); } catch {}
   }
   try { if (s.onStateChange) s.connection?.off('stateChange', s.onStateChange); } catch {}
   try { s.subscription?.unsubscribe(); } catch {}
@@ -107,7 +128,7 @@ export default {
   category: 'music',
   data: new SlashCommandBuilder()
     .setName('spotify')
-    .setDescription('Play REAL Spotify audio directly (Premium-backed, no YouTube)')
+    .setDescription('Play Spotify itself from your own Premium account. Link it first with /spotify link')
     .addSubcommand(s => s.setName('play')
       .setDescription('Play a Spotify track / playlist / album link directly')
       .addStringOption(o => o.setName('url').setDescription('Spotify link').setRequired(true)))
@@ -125,6 +146,17 @@ export default {
     const sub = interaction.options.getSubcommand();
     const guildId = interaction.guildId;
 
+    // Playing and controlling: the rules of /music (Music is on, the music channels, the DJ role).
+    if (['play', 'pause', 'resume', 'stop'].includes(sub)) {
+      if (!interaction.guild) return interaction.reply({ content: 'Use this in a server, from a voice channel.', ephemeral: true });
+      const may = await checkMusicPermissions(interaction);
+      if (!may.permitted) return interaction.reply({ content: may.message, ephemeral: true, allowedMentions: { parse: [] } });
+      if (!SPOTIFY_PLAYS_HERE) return interaction.reply({ content: NOT_HERE, ephemeral: true });
+      if (sub !== 'play' && !live.has(guildId)) {
+        return interaction.reply({ content: `Nothing is playing with /spotify here. For music from \`/music play\`, use \`/music ${sub}\`.`, ephemeral: true });
+      }
+    }
+
     if (sub === 'stop')   { await teardown(guildId); refreshPanel(guildId); return interaction.reply({ content: '⏹️ Stopped Spotify playback.', ephemeral: true }); }
     if (sub === 'pause')  { const s = live.get(guildId); if (s) { await glrPause(s.session); s.player.pause(); } refreshPanel(guildId); return interaction.reply({ content: '⏸️ Paused.', ephemeral: true }); }
     if (sub === 'resume') { const s = live.get(guildId); if (s) { await glrResume(s.session); s.player.unpause(); } refreshPanel(guildId); return interaction.reply({ content: '▶️ Resumed.', ephemeral: true }); }
@@ -140,30 +172,24 @@ export default {
     if (sub === 'link') {
       await interaction.deferReply({ ephemeral: true });
       try {
-        const url = await startLink(interaction.user.id);
-        return interaction.editReply(
-          '**Link your own Spotify Premium** (one-time):\n' +
-          '1️⃣ Open this in a browser signed into **your** Spotify:\n' + url + '\n\n' +
-          '2️⃣ Click **Agree**. Your browser will then land on a `http://127.0.0.1:…` page that **won\'t load — that\'s expected.**\n' +
-          '3️⃣ Copy that full address-bar URL and run **`/spotify finish`** with it.\n\n' +
-          '_Premium required for on-demand playback. Your login is stored **encrypted**; `/spotify unlink` removes it._'
-        );
+        return interaction.editReply(linkText(await startLink(interaction.user.id)));
       } catch (e) { return interaction.editReply(`Couldn't start linking: ${e.message}`); }
     }
     if (sub === 'finish') {
       await interaction.deferReply({ ephemeral: true });
       try {
         const { username } = await finishLink(interaction.user.id, interaction.options.getString('url'));
-        return interaction.editReply(`✅ Linked${username ? ` **${username}**` : ''}! Your Spotify now plays through **your own account**. Just use \`/music play <spotify link>\` or \`/spotify play\`.`);
+        return interaction.editReply(linkedText(username));
       } catch (e) { return interaction.editReply(`❌ ${e.message}`); }
     }
     if (sub === 'unlink') {
       await interaction.deferReply({ ephemeral: true });
       await unlink(interaction.user.id);
-      return interaction.editReply('Unlinked your Spotify account. You\'ll use the shared account again.');
+      return interaction.editReply('Your Spotify account is unlinked. `/music play` still plays Spotify links: the songs come from YouTube.');
     }
 
     // play
+    if (!isOwnerUser(interaction.user.id) && !(await isLinked(interaction.user.id))) return interaction.reply({ content: NO_ACCOUNT, ephemeral: true });
     const url = interaction.options.getString('url');
     const parsed = parseSpotifyUrl(url);
     if (!parsed) return interaction.reply({ content: 'That doesn\'t look like a Spotify link.', ephemeral: true });
@@ -177,13 +203,9 @@ export default {
     await interaction.deferReply();
 
     const session = await getSessionForUser(interaction.user.id);
-    if (!session) return interaction.editReply('No Spotify account is available. Link yours with `/spotify link`.');
-    const owner = isOwnerUser(interaction.user.id);
-    if (!acquire(session, guildId, { owner, stopHolder: (info) => teardown(guildId, info) })) {
-      const mine = owner || await isLinked(interaction.user.id);
-      return interaction.editReply(mine
-        ? 'Your Spotify account is already streaming in another server. One stream per account.'
-        : 'The shared Spotify account is busy in another server. **Link your own** with `/spotify link` so you\'re never blocked.');
+    if (!session) return interaction.editReply(ACCOUNT_SILENT);
+    if (!acquire(session, guildId, { stopHolder: (info) => teardown(guildId, info) })) {
+      return interaction.editReply(`Your Spotify account is already playing ${heldByStream(session) ? 'on your stream' : 'in another server'}, and it plays in one place at a time. \`/music play\` works here meanwhile: it plays the songs from YouTube.`);
     }
 
     // Resources this attempt owns until they're handed to live.set(). teardown() only
@@ -199,10 +221,9 @@ export default {
 
     try {
       await teardown(guildId);
-      // teardown() released the lock if this guild already held it — re-take it WITH the
-      // owner/stopHolder settings, or an owner's stream becomes preemptable and a preempted
-      // stream is never torn down on the Discord side.
-      acquire(session, guildId, { owner, stopHolder: (info) => teardown(guildId, info) });
+      // teardown() released the lock if this guild already held it — re-take it WITH its
+      // stopHolder, or playback a stream takes over is never torn down on the Discord side.
+      acquire(session, guildId, { stopHolder: (info) => teardown(guildId, info) });
 
       // Reader-first ordering: open ffmpeg on the FIFO (it waits for go-librespot to
       // start writing), join the VC, THEN trigger playback — so audio flows from the
@@ -235,10 +256,10 @@ export default {
       }
       try { await waitReady(connection, 20000); }
       catch (e) { await abort(); return interaction.editReply('Couldn\'t connect to the voice channel.'); }
-      // The owner took the shared account while we were joining (its stop found nothing live to tear down yet).
+      // A stream took the account while we were joining (its stop found nothing live to tear down yet).
       if (takenByOther(session, guildId)) {
         await abort();
-        return interaction.editReply('⏸️ The owner started Spotify on the shared account — **`/spotify link`** your own to keep playing here.');
+        return interaction.editReply(TAKEN_BY_STREAM);
       }
 
       const subscription = connection.subscribe(player);

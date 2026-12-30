@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex">
-    <title>Who owns what in <%= guildName %> · CertiFried</title>
+    <%- include('partials/site-title', { title: 'Who owns what in ' + guildName }) %>
     <meta name="darkreader-lock">
     <%# Embeddable list (server websites, OBS, Notion): self-contained on purpose, with the
         dashboard's colour tokens copied in so it matches the site without loading cf-ui.css. %>

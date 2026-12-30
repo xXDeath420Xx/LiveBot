@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
  */
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ret-'));
 process.env.LOG_DIR = tmp;
-process.env.GREENHOUSE_LIVE = '1';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const { retiredMessage, replyRetired } = await import('../core/retired-commands.js');
@@ -22,6 +21,8 @@ const { oldGameMovedMessage } = await import('../services/cfx/integrations/cutov
 const arcade = (await import('../commands/games/arcade.js')).default;
 const socials = (await import('../commands/community/social.js')).default;
 const community = (await import('../commands/admin/community.js')).default;
+const staff = Object.fromEntries(await Promise.all(['admin', 'protection', 'utilities', 'channel-access', 'forum', 'selfbot'].map(async (f) => [f, (await import(`../commands/admin/${f}.js`)).default])));
+const { applyMount, buildDeployJson } = await import('../core/command-mounts.js');
 
 function leafPaths(cmd) {
     const j = cmd.data.toJSON();
@@ -35,10 +36,10 @@ function leafPaths(cmd) {
 
 test('the retired paths are gone from the definitions; the rest stays', () => {
     const all = [...leafPaths(arcade), ...leafPaths(socials), ...leafPaths(community)];
-    for (const p of all) assert.doesNotMatch(p, /^arcade cfx |^socials feed reddit-|^community automeme /, p);
+    for (const p of all) assert.doesNotMatch(p, /^arcade cfx |^socials feed reddit-|^community (automeme|pokermeme) /, p);
     for (const p of ['arcade greenhouse status', 'arcade greenhouse daily', 'arcade greenhouse link',
         'socials feed youtube-add', 'socials feed youtube-remove', 'socials feed youtube-list',
-        'community starboard setup', 'community pokermeme test']) assert.ok(all.includes(p), `${p} stays`);
+        'community starboard setup']) assert.ok(all.includes(p), `${p} stays`);
     assert.equal(fs.existsSync(path.join(root, 'commands/games/arcade-cfx-handler.js')), false);
     const feed = read('commands/community/social-feed-handler.js');
     assert.doesNotMatch(feed, /export async function handleReddit/);
@@ -51,6 +52,9 @@ test('typed as text, each retired path says why; real paths are left alone', () 
     assert.match(retiredMessage('!feed reddit-list'), reddit);
     assert.match(retiredMessage(['community', 'automeme', 'setup']), /Auto-memes are not available/);
     assert.match(retiredMessage('?automeme'), /Auto-memes are not available/);
+    assert.match(retiredMessage('/community pokermeme test'), /Poker memes are not available/);
+    for (const f of ['jobs/poker-meme-scheduler.js', 'core/poker-meme-generator.js']) assert.equal(fs.existsSync(path.join(root, f)), false, f);
+    assert.doesNotMatch(read('index.js'), /PokerMeme/);
     for (const sub of ['stats', 'daily', 'leaderboard', 'market', 'sell', 'play']) {
         assert.equal(retiredMessage(`/arcade cfx ${sub}`), oldGameMovedMessage());
     }
@@ -92,6 +96,36 @@ test('the chat bridge answers a retired path instead of listing other subcommand
     assert.equal(replies[0].content, oldGameMovedMessage());
     assert.equal(await runUniversalCommand(message, ['community', 'automeme', 'setup'], '!'), true);
     assert.match(replies[1].content, /Auto-memes are not available/);
+});
+
+test('groups that became commands of their own (COM-30): the old path says where, the new one has the same subcommands', async () => {
+    const { runUniversalCommand } = await import('../core/universal-commands.js');
+    const deployed = buildDeployJson(Object.values(staff)).find((j) => j.name === 'utilities');
+    const MOVED = {
+        'admin channel-access': ['scan', 'convert', 'watch', 'watch-list'], 'admin forum': ['setup', 'disable', 'list'],
+        'protection selfbot': ['enable', 'disable', 'config', 'status', 'exempt', 'check', 'history'],
+    };
+    for (const [old, subs] of Object.entries(MOVED)) {
+        const [parent, name] = old.split(' ');
+        const said = `\`/${old}\` is \`/utilities ${name}\` now. Nothing else about it changed.`;
+        assert.ok(!leafPaths(staff[parent]).some((p) => p.startsWith(`${old} `)), `${old} is out of /${parent}`);
+        assert.deepEqual(deployed.options.find((o) => o.name === name).options.map((o) => o.name), subs, `/utilities ${name}`);
+        const slash = fakeInteraction(name, subs[0]);
+        await staff[parent].execute(slash);
+        assert.equal(slash.calls[0].content, said, 'the old slash command, until Discord shows the new one');
+        const replies = [];
+        const message = { client: { managersReady: true, commands: new Map(Object.entries(staff)) }, guild: null, reply: async (m) => { replies.push(m); return m; } };
+        assert.equal(await runUniversalCommand(message, [parent, name, subs[0]], '!'), true);
+        assert.equal(replies[0].content, said, 'typed');
+        assert.equal(retiredMessage(`!${name} ${subs[0]}`), null, 'typed by its own name it runs');
+        const fresh = { ...fakeInteraction(name, subs[0]), commandName: 'utilities' };
+        assert.equal(applyMount(fresh), name, 'the new slash command reaches it');
+    }
+    for (const name of ['channel-access', 'forum']) {
+        const i = { ...fakeInteraction(null, 'list'), member: { permissions: { has: () => false } } };
+        await staff[name].execute(i);
+        assert.match(i.calls[0].content, /requires Administrator/, `${name} still asks for Administrator itself`);
+    }
 });
 
 test('the commands catalog has no "not available" entries left; the Greenhouse README is current (H-674)', () => {

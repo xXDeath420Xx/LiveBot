@@ -28,8 +28,8 @@
         r.appendChild(c);
         return r;
     }
-    function moderate(l, action) {
-        if (!window.confirm((action === 'delete' ? 'Remove this message' : 'Time ' + (l.user.name || l.user.login) + ' out for 10 minutes') + '?')) return;
+    async function moderate(l, action) {
+        if (!await CFDialog.ask(action === 'delete' ? 'Remove this message?' : 'Time ' + (l.user.name || l.user.login) + ' out for 10 minutes?', action === 'delete' ? 'Remove it' : 'Time them out')) return;
         S.call('POST', '/stream/bot/api/chat/moderate', { platform: l.platform, action: action, messageId: l.messageId, userId: l.user.id, seconds: 600 }).then(function (r) {
             S.notice(r.ok ? 'Done.' : S.errorOf(r, 'That did not work (a message older than a few hours may be gone from the platform).'));
         });
@@ -68,8 +68,8 @@
     $('swh-go').addEventListener('click', function () { lastId = null; search(false); });
     $('swh-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { lastId = null; search(false); } });
     $('swh-more').addEventListener('click', function () { search(true); });
-    $('swh-clear').addEventListener('click', function () {
-        if (!window.confirm('Delete the whole chat history now? This cannot be undone.')) return;
+    $('swh-clear').addEventListener('click', async function () {
+        if (!await CFDialog.ask('Delete the whole chat history now?', 'Delete all of it', 'It cannot be brought back.')) return;
         S.call('DELETE', '/stream/bot/api/moderation/history').then(function (r) { S.notice(r.ok ? r.data.message : S.errorOf(r, 'Not cleared.')); search(false); });
     });
 
@@ -106,8 +106,8 @@
                 x.appendChild(t);
                 if (row.kind === 'sweep' && !row.undoneAt && row.undo && ((row.undo.timeouts || []).length || row.undo.termId)) {
                     var c = S.el('div', 'cf-row-control');
-                    c.appendChild(btn('Undo', function () {
-                        if (!window.confirm('Undo this sweep? Timeouts are lifted and its blocked term removed.')) return;
+                    c.appendChild(btn('Undo', async function () {
+                        if (!await CFDialog.ask('Undo this sweep?', 'Undo the sweep', { text: 'Its timeouts are lifted and its blocked term is removed.', keep: 'Leave it' })) return;
                         S.call('POST', '/stream/bot/api/moderation/sweep/' + encodeURIComponent(row.id) + '/undo').then(function (u) { S.notice(u.ok ? u.data.message : S.errorOf(u, 'Not undone.')); loadLog(false); });
                     }));
                     x.appendChild(c);

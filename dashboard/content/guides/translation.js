@@ -1,5 +1,7 @@
 // Checked against: core/feature-config-spec.js (the translation page: fields, defaults, hints), core/manage-nav.js (the page sits under Music & voice),
-// the translate context menu, flag reactions, auto channels, voice captions and read-aloud code, and /tools translate (my-language, opt-out, opt-in).
+// the translate context menu, flag reactions, auto channels, voice captions and read-aloud code, and /tools translate (my-language, opt-out, opt-in),
+// core/translate/translator.js (Google first, our own translator when Google fails), text.js maskTokens (what is taken out before the text is sent),
+// captions.js (the notices in the voice channel).
 export default {
     slug: 'translation',
     title: 'Translation',
@@ -10,14 +12,14 @@ export default {
         caption: 'A member reacts with a flag, and the bot replies under the message with the translation, pinging nobody.',
     },
     before: [
-        'You need **Manage Server**. The page is **Translation**, under **Music & voice** on the dashboard.',
+        'You need **Manage Server**. The page is **Translation**, under **Voice and music** on the dashboard.',
         'Any of 50 languages are supported, from Arabic to Vietnamese. Right-click **Translate** works for every member even if you never turn translation on.',
     ],
     steps: [
         {
             title: 'Let members translate a message for themselves',
             text: [
-                'Nothing to set up. A member right-clicks (or long-presses) any message, picks **Apps**, then **Translate**, and gets a private reply that only they can see.',
+                'Nothing to set up. A member right-clicks (or long-presses) any message, picks **Apps**, then **Translate**, and gets a private reply that only they can see. Anyone can have the same in every server and in private chats: see [your own tools](/docs/guides/your-tools).',
                 'The reply is in the member\'s own language: the one they chose with `/tools translate my-language`, otherwise their language on this bot, otherwise their Discord language, otherwise English.',
             ],
             command: '/tools translate my-language language:Deutsch',
@@ -48,6 +50,7 @@ export default {
             title: 'Translate voice captions',
             text: [
                 'Turn on **Translate voice captions**. Whenever live captions are running in a voice channel (staff start them with `/voice transcribe start`), each spoken phrase shows its translations underneath. See the [AI assistant, images, text to speech and captions](/docs/guides/ai-assistant) guide for setting up captions.',
+                'The notice the bot posts when captions start then also says that their text goes to Google Translate, and how to keep out of it. If you turn this on while captions are running, the bot says so in the channel.',
                 'Turn on **Read translated captions aloud** and choose **Language to read aloud in** to have the phrases spoken in the voice channel. Only languages that have a voice are listed (Japanese, Korean and Thai, for example, are not), and it stays quiet while music is playing.',
             ],
             command: '/voice transcribe start',
@@ -62,7 +65,7 @@ export default {
     ],
     notes: [
         'Captions run a few seconds behind, because one speech model has to understand every language. A language the speech model cannot be told about is recognised automatically, which is a little less accurate. Members who set `/tools translate my-language` get faster and more accurate recognition.',
-        'Text is translated by CertiFried\'s own translator. Only if that is down is the text sent to Google Translate. Voice audio never leaves CertiFried\'s server.',
+        'Translations come from Google Translate, so the text is sent to Google: the words only, not who wrote or said them, with links, mentions, code and spoilers taken out first. When Google does not answer, CertiFried\'s own translator takes over. Voice audio never leaves CertiFried\'s server. The [Privacy Policy](/privacy#translation) says the same in full.',
         'Members who opted out are never translated, in text or in voice, and translations of their speech are never read aloud. The chat reader is separate and is not affected.',
         'Flag translations and channel translations are separate: you can have one without the other.',
     ],

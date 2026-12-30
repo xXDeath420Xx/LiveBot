@@ -66,7 +66,7 @@ test('the go-live push reads, checks and records once, then splits by owner', ()
     assert.match(now, /loadStreamContext\(null, \{ onlyStreamerIds: new Set\(\[id\]\) \}\)/);
     assert.equal(now.match(/resolveLiveState\(/g)?.length, 1, 'one live check per streamer');
     assert.match(now, /subscriptionsByOwner\(allClients, subs, mapping\)/);
-    assert.match(now, /processUniqueStreamer\(client, streamerInfo, ownSubs, guildsMap, teamsMap, roleOperationsByGuild, false, forceLive, live\)/);
+    assert.match(now, /processUniqueStreamer\(client, streamerInfo, ownSubs, guildsMap, teamsMap, roleOperationsByGuild, forceLive, live\)/);
     assert.match(now, /applyRoleOperations\(roleOperationsByGuild\)/);
 });
 

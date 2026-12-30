@@ -66,16 +66,23 @@ function serialiseOnboarding(ob) {
 function requireManageGuild(req, res) {
     const me = req.guildObject?.members?.me;
     if (!me?.permissions?.has(PermissionFlagsBits.ManageGuild)) {
-        res.status(403).json({ error: 'The bot is missing Manage Server; onboarding cannot be read or changed.' });
+        res.status(403).json({ error: 'The bot cannot read or change onboarding: its role needs Manage Server. Switch that on in Server Settings, Roles.' });
         return false;
     }
     return true;
 }
 
+/** Onboarding is one of the things Community unlocks. needs: 'community' lets the page say how to switch it on. */
+function requireCommunity(req, res) {
+    if (req.guildObject.features?.includes('COMMUNITY')) return true;
+    res.status(409).json({ needs: 'community', error: 'Discord has onboarding only in Community servers. Switch Community on in Server Settings first.' });
+    return false;
+}
+
 /** GET / — read current onboarding configuration. */
 router.get('/', async (req, res) => {
     try {
-        if (!requireManageGuild(req, res)) return;
+        if (!requireManageGuild(req, res) || !requireCommunity(req, res)) return;
         const ob = await req.guildObject.fetchOnboarding();
         res.json({
             onboarding: serialiseOnboarding(ob),
@@ -94,7 +101,7 @@ router.get('/', async (req, res) => {
  */
 router.patch('/', async (req, res) => {
     try {
-        if (!requireManageGuild(req, res)) return;
+        if (!requireManageGuild(req, res) || !requireCommunity(req, res)) return;
         const patch = {};
         if (typeof req.body?.enabled === 'boolean') patch.enabled = req.body.enabled;
         if (req.body?.mode !== undefined) {

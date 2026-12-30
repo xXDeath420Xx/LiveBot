@@ -39,7 +39,6 @@ async function app({ user = { id: OWNER, username: 'juniper' }, theme = 'dark', 
     };
     const estore = tables ? { ...bank.estore,
         itemOptions: async () => [{ id: 3, name: 'Hydrate', cost: 100, stock: 4, enabled: true, delivery: 'now', restockTo: null, restockHours: null }],
-        setItemOptions: async (pid, id, o) => { bank.itemSet = [id, o]; return id === 3; },
         pendingDeliveries: async () => [{ id: 5, item: 'Game key', platform: 'twitch', viewer: 'ann', cost: 5000, at: new Date().toISOString() }],
         markDelivered: async (pid, id) => id === 5, listGrants: async () => [], revokeGrant: async (pid, id) => id === 1, passTop: async () => [] }
         : { available: async () => false, heldTotal: async () => ({ count: 0, points: 0 }) };
@@ -71,7 +70,7 @@ function req(a, method, url, body) {
 test('every API route needs a session; the page sends a signed-out visitor to sign in', async () => {
     const { a } = await app({ user: null });
     for (const [m, u] of [['GET', '/stream/bot/api/economy'], ['PUT', '/stream/bot/api/economy'], ['POST', '/stream/bot/api/economy/seed'], ['POST', '/stream/bot/api/economy/drop'],
-        ['POST', '/stream/bot/api/economy/pool/open'], ['PUT', '/stream/bot/api/economy/items/3'], ['POST', '/stream/bot/api/economy/deliveries/5/delivered'],
+        ['POST', '/stream/bot/api/economy/pool/open'], ['POST', '/stream/bot/api/economy/deliveries/5/delivered'],
         ['POST', '/stream/bot/api/economy/grants'], ['DELETE', '/stream/bot/api/economy/grants/1'], ['POST', '/stream/bot/api/economy/season'], ['POST', '/stream/bot/api/economy/reset'],
         ['GET', '/stream/bot/api/economy/inventory?login=ann']]) {
         assert.equal((await req(a, m, u, ['GET', 'DELETE'].includes(m) ? undefined : {})).status, 401, `${m} ${u}`);
@@ -162,13 +161,9 @@ test('bet pool from the page: needs the game on; open, then cancel gives the hel
     assert.equal((await req(a, 'POST', '/stream/bot/api/economy/pool/explode', {})).status, 404);
 });
 
-test('store items, deliveries, tier grants, inventory look-up, new season, reset (typed confirmation)', async () => {
+test('deliveries, tier grants, inventory look-up, new season, reset (typed confirmation)', async () => {
     const { a, bank, box } = await app();
-    let r = await req(a, 'PUT', '/stream/bot/api/economy/items/3', { delivery: 'inventory', restockTo: 10, restockHours: '' });
-    assert.equal(r.status, 400, 'a refill needs both numbers');
-    r = await req(a, 'PUT', '/stream/bot/api/economy/items/3', { delivery: 'inventory', restockTo: 10, restockHours: 24 });
-    assert.equal(r.status, 200);
-    assert.deepEqual(bank.itemSet, [3, { delivery: 'inventory', restockTo: 10, restockHours: 24 }]);
+    let r;
     assert.equal((await req(a, 'POST', '/stream/bot/api/economy/deliveries/5/delivered', {})).status, 200);
     assert.equal((await req(a, 'POST', '/stream/bot/api/economy/deliveries/6/delivered', {})).status, 404);
     assert.equal((await req(a, 'POST', '/stream/bot/api/economy/deliveries/5/refund', {})).status, 200);

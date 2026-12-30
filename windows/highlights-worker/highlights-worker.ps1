@@ -1,7 +1,7 @@
 # CertiFried highlights worker for the owner's PC (the voice worker pattern: windows/voice-worker).
 #
 # After one of the owner's streams has ended and been ranked, the server queues an audio check. This worker:
-#   1. refuses while OBS is open (treated as live), a deny-listed game or editor runs, the GPU is busy, today's GPU time is
+#   1. refuses while the owner streams or records (LiveState.ps1), a deny-listed game or editor runs, the GPU is busy, today's GPU time is
 #      used up, or it is paused by hand (HighlightsWorker.Rules.ps1);
 #   2. opens its own SSH local forward (127.0.0.1:18651 -> server 127.0.0.1:4651; nothing on this PC listens) and asks for
 #      a job; the server refuses while the owner is live;
@@ -17,6 +17,7 @@
 param([switch]$Check, [switch]$Pause, [switch]$Resume)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'HighlightsWorker.Rules.ps1')
+. (Join-Path $PSScriptRoot 'LiveState.ps1')
 
 $Dir = Join-Path $env:LOCALAPPDATA 'CertiFriedHighlightsWorker'
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -31,6 +32,8 @@ function Log([string]$m) {
         Add-Content -Path $LogFile -Value ("{0} {1}" -f (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'), $m) -Encoding utf8
     } catch { }
 }
+# The task runs hidden: what stops the worker has to be in its log.
+trap { Log "stopped by an error: $($_.Exception.Message)"; Save-LastError $Dir $_.Exception.Message; exit 1 }
 
 $Cfg = @{
     Server = 'death@server.certifriedmultitool.com'; SshKey = (Join-Path $env:USERPROFILE '.ssh\id_ed25519')
@@ -45,8 +48,9 @@ $Api = "http://127.0.0.1:$($Cfg.LocalPort)"
 
 function Get-ObsFolders {
     $out = [System.Collections.Generic.List[string]]::new()
-    $root = Join-Path $env:APPDATA 'obs-studio\basic\profiles'
-    if (Test-Path $root) {
+    foreach ($app in 'certifried-studio-app', 'obs-studio') {
+        $root = Join-Path $env:APPDATA "$app\basic\profiles"
+        if (-not (Test-Path $root)) { continue }
         foreach ($ini in Get-ChildItem $root -Recurse -Filter basic.ini -ErrorAction SilentlyContinue) {
             foreach ($line in Get-Content $ini.FullName -ErrorAction SilentlyContinue) {
                 if ($line -match '^(RecFilePath|FilePath)=(.+)$') { $p = $Matches[2] -replace '\\\\', '\'; if ((Test-Path $p) -and -not $out.Contains($p)) { $out.Add($p) } }
@@ -74,7 +78,7 @@ function Get-CandidateFiles {
 function Get-GpuState {
     try {
         $v = ((& nvidia-smi --query-gpu=utilization.gpu,memory.free --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ',\s*')
-        return @{ GpuUtil = [int]$v[0]; GpuFreeMb = [int]$v[1] }
+        return @{ GpuUtil = (Get-OtherGpuUse ([int]$v[0]) $null).UtilPct; GpuFreeMb = [int]$v[1] }
     } catch { return @{ GpuUtil = $null; GpuFreeMb = $null } }
 }
 function Get-PacificDay { [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow, 'Pacific Standard Time').ToString('yyyy-MM-dd') }
@@ -87,9 +91,10 @@ function Add-GpuSeconds([int]$s) {
     $st | ConvertTo-Json | Set-Content -Path (Join-Path $Dir 'state.json') -Encoding utf8
 }
 function Get-RuleState([string]$serverPause) {
-    $names = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName })
+    # Only the Unity editor counts: a command-line tool and Unity Hub's helper are also called Unity and use no GPU.
+    $names = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { -not ($_.ProcessName -eq 'Unity' -and $_.Path -notlike '*\Editor\Unity.exe') } | ForEach-Object { $_.ProcessName })
     $g = Get-GpuState
-    return @{ ObsRunning = ($names -contains 'obs64'); ServerPause = $serverPause; DenyRunning = @($Cfg.Deny | Where-Object { $names -contains $_ })
+    return @{ OwnerLive = (Get-LiveState).Live; ServerPause = $serverPause; DenyRunning = @($Cfg.Deny | Where-Object { $names -contains $_ })
         GpuUtil = $g.GpuUtil; GpuFreeMb = $g.GpuFreeMb; GpuSecondsToday = (Get-GpuSecondsToday); ManualPause = (Test-Path $PauseFile); Config = $Cfg.Rules }
 }
 
@@ -118,7 +123,7 @@ function Get-Token {
         } catch { return $tok }
     }
     if (-not (Test-Path $f)) { throw 'No token: run install.ps1 first.' }
-    return [System.Net.NetworkCredential]::new('', (Get-Content $f -Raw | ConvertTo-SecureString)).Password
+    return Read-ProtectedText $f
 }
 $Token = Get-Token
 $script:Tunnel = $null
@@ -150,7 +155,8 @@ function Invoke-Analyze([string]$winPath) {
 
 try {
     Open-Tunnel
-    $lease = Call '/v1/lease' @{ worker_id = $env:COMPUTERNAME; version = '1' }
+    $lease = Call '/v1/lease' @{ worker_id = $env:COMPUTERNAME; version = '2'; last_error = (Read-LastError $Dir) }
+    Clear-LastError $Dir
     if (-not $lease.job) { if ($lease.refusal) { Log "server: $($lease.refusal)" }; exit 0 }
     $job = $lease.job
     Log "job $($job.job_id): $($job.started_at) .. $($job.ended_at)"
@@ -172,6 +178,7 @@ try {
     Log "job $($job.job_id): $($recs.Count) file(s), $($top.Count) peaks sent, ranked again: $($ans.reranked)"
 } catch {
     Log "error: $($_.Exception.Message)"
+    Save-LastError $Dir $_.Exception.Message
     if ($job -and $job.lease_token) { try { Call "/v1/jobs/$($job.job_id)/fail" @{ error = ($_.Exception.Message).Substring(0, [Math]::Min(200, $_.Exception.Message.Length)) } $job.lease_token | Out-Null } catch { } }
 } finally {
     Close-Tunnel

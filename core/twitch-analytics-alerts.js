@@ -8,15 +8,18 @@
  * Trigger→config mapping:
  *   channel.hype_train.begin       → notify_hype_train
  *   channel.goal.end (achieved)    → notify_goal_reached
- *   channel.charity_campaign.donate (milestone cross) → notify_charity_milestone
  *   channel.raid (incoming)        → notify_raid_in
- *   channel.chat.notification (first_time_message) → notify_first_time_chatter
- *   anomaly severity=critical      → notify_anomaly_critical
- *   peak viewer new record         → notify_record_peak (polled from stream-session rollup)
+ *   a watched person writes        → notify_chatter_watch (core/twitch-eventsub-manager.js checkChatterWatch)
+ *   a stream ended with a record   → notify_record_peak (jobs/twitch-analytics-aggregator.js closeSession)
+ *
+ * Not possible: Twitch sends no notice for somebody's first message, and its donation event carries no running total, so
+ * notify_first_time_chatter and notify_charity_milestone (still columns) could never fire. Suspicious activity is posted
+ * by the aggregator to its own channel (twitch_analytics_config).
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { EmbedBuilder } from 'discord.js';
+import { resolveFeedTarget } from './feed-target.js';
 
 const LOG = '[TwitchAnalyticsAlerts]';
 
@@ -47,9 +50,9 @@ async function sendEmbed(guildId, channelId, embed) {
     const client = clientForGuild(guildId);
     if (!client) { logger.warn(`${LOG} no client for guild ${guildId} — skipping alert`); return; }
     try {
-        const ch = client.channels.cache.get(channelId) || await client.channels.fetch(channelId).catch(() => null);
-        if (!ch?.isTextBased?.()) {
-            logger.warn(`${LOG} channel ${channelId} not text-based or unreachable`);
+        const { channel: ch, problem } = await resolveFeedTarget(client, channelId, { guildId });
+        if (!ch) {
+            logger.warn(`${LOG} alert for ${guildId} not posted: ${problem}`);
             return;
         }
         await ch.send({ embeds: [embed] });
@@ -89,21 +92,6 @@ export async function dispatch(_ignoredClient, subType, event) {
                     .setTimestamp();
                 await sendEmbed(cfg.guild_id, cfg.alert_channel_id, e);
             }
-            // Charity milestone — fire when crossing a $100 multiple (de-duplicate via cross-check)
-            else if (subType === 'channel.charity_campaign.donate' && cfg.notify_charity_milestone) {
-                const current = event.current_amount?.value || 0;
-                const prev = current - (event.amount?.value || 0);
-                const hundred = Math.floor(current / 10000) * 10000; // cents to dollars /100
-                if (prev < hundred && current >= hundred && hundred > 0) {
-                    const e = new EmbedBuilder()
-                        .setTitle('💝 Charity milestone')
-                        .setColor(0xec4899)
-                        .setDescription(`${cfg.broadcaster_login}'s charity campaign crossed $${(hundred / 100).toLocaleString()}.`)
-                        .addFields({ name: 'Charity', value: event.charity_name || '?', inline: true })
-                        .setTimestamp();
-                    await sendEmbed(cfg.guild_id, cfg.alert_channel_id, e);
-                }
-            }
             // Incoming raid
             else if (subType === 'channel.raid' && cfg.notify_raid_in && event.to_broadcaster_user_id === String(bid)) {
                 const e = new EmbedBuilder()
@@ -113,35 +101,9 @@ export async function dispatch(_ignoredClient, subType, event) {
                     .setTimestamp();
                 await sendEmbed(cfg.guild_id, cfg.alert_channel_id, e);
             }
-            // First-time chatter — only when the chat.notification carries that specific notice type
-            else if (subType === 'channel.chat.notification' && cfg.notify_first_time_chatter
-                     && event.notice_type === 'shared_chat_first_message') {
-                const e = new EmbedBuilder()
-                    .setTitle('👋 First-time chatter')
-                    .setColor(0x22d3ee)
-                    .setDescription(`${event.chatter_user_name} sent their first message in ${cfg.broadcaster_login}'s chat.`)
-                    .setTimestamp();
-                await sendEmbed(cfg.guild_id, cfg.alert_channel_id, e);
-            }
         }
     } catch (e) {
         logger.warn(`${LOG} dispatch error for ${subType}: ${e.message}`);
-    }
-}
-
-/** Called from the anomaly detector when severity='critical' fires. */
-export async function dispatchAnomaly(client, broadcasterId, alertType, severity, score, interpretation) {
-    if (severity !== 'critical') return;
-    const cfgs = await configsForBroadcaster(broadcasterId).catch(() => []);
-    for (const cfg of cfgs) {
-        if (!cfg.notify_anomaly_critical) continue;
-        const e = new EmbedBuilder()
-            .setTitle(`🚨 Critical anomaly: ${alertType}`)
-            .setColor(0xe35858)
-            .setDescription(interpretation || `Score ${score}`)
-            .setFooter({ text: `${cfg.broadcaster_login} · ${alertType}` })
-            .setTimestamp();
-        await sendEmbed(cfg.guild_id, cfg.alert_channel_id, e);
     }
 }
 
@@ -160,16 +122,16 @@ export async function dispatchChatterWatch(broadcasterId, login, displayName, la
     }
 }
 
-/** Called from the session-rollup cron when a new peak viewer record is set. */
-export async function dispatchRecordPeak(client, broadcasterId, newPeak, previousPeak) {
-    if (newPeak <= previousPeak) return;
+/** A stream that just ended had more viewers at once than any before it (once per stream; not for a first stream). */
+export async function dispatchRecordPeak(broadcasterId, newPeak, previousPeak) {
+    if (!(previousPeak > 0) || newPeak <= previousPeak) return;
     const cfgs = await configsForBroadcaster(broadcasterId).catch(() => []);
     for (const cfg of cfgs) {
         if (!cfg.notify_record_peak) continue;
         const e = new EmbedBuilder()
             .setTitle('📈 New peak viewer record')
             .setColor(0x4ade80)
-            .setDescription(`**${cfg.broadcaster_login}** just hit **${newPeak.toLocaleString()}** viewers — up from ${previousPeak.toLocaleString()}.`)
+            .setDescription(`**${cfg.broadcaster_login}** had up to **${newPeak.toLocaleString('en-US')}** viewers in the stream that just ended. The most in the past year before that was ${previousPeak.toLocaleString('en-US')}.`)
             .setTimestamp();
         await sendEmbed(cfg.guild_id, cfg.alert_channel_id, e);
     }

@@ -25,11 +25,11 @@ test('every error code CAH code can return has its own player text', () => {
 });
 
 test('nsfw_deck_requires_opt_in names the pack and says exactly what to turn on, and where', () => {
-    const t = cahErrorText('nsfw_deck_requires_opt_in', { nsfwDeckNames: ['🔥 CertiFried Mega Pack'], guildId: '1000000000064512143' });
+    const t = cahErrorText('nsfw_deck_requires_opt_in', { nsfwDeckNames: ['🔥 CertiFried Mega Pack'], guildId: '1000000000000200020' });
     assert.match(t, /🔥 CertiFried Mega Pack is marked NSFW/);
     assert.match(t, /\/cah start nsfw:True/);
     assert.match(t, /\/cah config set nsfw_allowed:True/);
-    assert.match(t, /https:\/\/certifriedmultitool\.com\/manage\/1000000000064512143\/cah-config/);
+    assert.match(t, /https:\/\/certifriedmultitool\.com\/manage\/1000000000000200020\/cah-config/);
     assert.match(t, /certifriedmultitool\.com\/cah/);
     assert.doesNotMatch(t, /nsfw_deck_requires_opt_in|`nsfw`/);
     assert.ok(t.length < 1900, 'fits a Discord message');

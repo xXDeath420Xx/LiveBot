@@ -7,12 +7,16 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import socketService from '../../../services/SocketService.js';
-import * as rumbleApi from '../../../../utils/platforms/rumble.js';
 import * as kickApi from '../../../../utils/platforms/kick.js';
 import { getTwitchUser } from '../../../../utils/platforms/twitch-api.js';
 import { getStreamEndDefaults } from '../../../../core/stream-end-defaults.js';
-import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { validateAnnounceTemplate, renderAnnounceTemplate } from '../../../../utils/announce-template.js';
+import { linkedUserSql } from '../../../../core/streamer-links.js';
+import { pausedPlatformText } from '../../../../core/paused-platforms.js';
+import { ON_LIST_SQL, removeSubscription, restartSubscriptions } from '../../../../core/streamer-departure.js';
+import { PermissionFlagsBits } from 'discord.js';
+import { validateAnnounceTemplate } from '../../../../utils/announce-template.js';
+import { refuseNewRewards } from '../../../../core/reward-roles.js';
+import { refuseGiven } from '../../../services/given-roles.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -51,6 +55,8 @@ router.put('/config', async (req, res) => {
     try {
         const { guildId } = req.params;
         const { announcement_channel_id, live_role_id, stream_ignored_roles, cross_pollinate_enabled } = req.body;
+        const no = await refuseGiven(req, 'server live roles', { live: live_role_id || null });
+        if (no) return res.status(400).json({ error: no });
         const ignoredRolesJson = stream_ignored_roles
             ? JSON.stringify(Array.isArray(stream_ignored_roles) ? stream_ignored_roles : [stream_ignored_roles])
             : null;
@@ -104,11 +110,11 @@ router.get('/subscriptions', async (req, res) => {
         const { guildId } = req.params;
 
         const [subscriptions] = await pool.execute(`
-            SELECT s.*, st.platform, st.username, st.platform_user_id, st.discord_user_id,
+            SELECT s.*, st.platform, st.username, st.platform_user_id, ${await linkedUserSql('s', 'st')} AS discord_user_id,
                    (SELECT COUNT(*) FROM live_announcements WHERE streamer_id = s.streamer_id AND guild_id = ?) as is_live
             FROM subscriptions s
             JOIN streamers st ON s.streamer_id = st.streamer_id
-            WHERE s.guild_id = ?
+            WHERE s.guild_id = ? AND ${ON_LIST_SQL.replaceAll('sub.', 's.')}
             ORDER BY st.username
         `, [guildId, guildId]);
 
@@ -160,19 +166,17 @@ router.post('/subscriptions', async (req, res) => {
         const msgCheck = validateAnnounceTemplate(custom_message, { tiktok: platform === 'tiktok' });
         if (!msgCheck.ok) return res.status(400).json({ error: msgCheck.error });
 
-        // Rumble is case-sensitive in its channel URLs, so store the canonical name
-        // rather than a lowercased one — and reject channels that don't exist.
+        const pausedText = pausedPlatformText(platform);
+        if (pausedText) return res.status(400).json({ error: pausedText });
+        const no = await refuseNewRewards(req.guildObject, req.user.id, { live: live_role_id });   // the bot gives it: core/reward-roles.js
+        if (no) return res.status(400).json({ error: no });
+
         // Twitch and Kick rows are keyed by the platform's numeric id (a rename keeps working, and
         // Twitch EventSub can only subscribe an id), so resolve it here and reject unknown names.
         // This insert used to omit platform_user_id entirely, which strict mode refuses.
         let storedName = username.toLowerCase();
         let platformUserId = storedName;
-        if (platform === 'rumble') {
-            const v = await rumbleApi.validateUser(username);
-            if (!v) return res.status(400).json({ error: `Rumble channel "${username}" not found` });
-            storedName = v.canonicalUsername;
-            platformUserId = v.platformUserId;
-        } else if (platform === 'twitch') {
+        if (platform === 'twitch') {
             const user = await getTwitchUser(username);
             if (!user) return res.status(400).json({ error: `Twitch user "${username}" not found` });
             storedName = user.login;
@@ -201,6 +205,14 @@ router.post('/subscriptions', async (req, res) => {
             streamerId = result.insertId;
         } else {
             streamerId = streamer[0].streamer_id;
+        }
+
+        const [existing] = await pool.execute(
+            'SELECT subscription_id FROM subscriptions WHERE guild_id = ? AND streamer_id = ? LIMIT 1', [guildId, streamerId]);
+        if (existing.length) {
+            // Paused or removed here: adding them starts them again with the settings they had.
+            if (await restartSubscriptions(guildId, { streamerId })) return res.json({ success: true, restarted: true, message: 'They were paused here and are announced again.' });
+            return res.status(409).json({ error: `${storedName} is already followed in this server.` });
         }
 
         // Create subscription. With no explicit stream-end choice in the request,
@@ -238,11 +250,7 @@ router.delete('/subscriptions/:subscriptionId', async (req, res) => {
     try {
         const { guildId, subscriptionId } = req.params;
 
-        await pool.execute(
-            // Soft-delete so the "Recently removed" panel can quick-restore it. Hard-delete happens on request.
-            "UPDATE subscriptions SET paused = 1, departed_at = NOW(), departed_reason = 'manual' WHERE subscription_id = ? AND guild_id = ? AND departed_at IS NULL",
-            [subscriptionId, guildId]
-        );
+        await removeSubscription(guildId, subscriptionId);
 
         res.json({ success: true, message: 'Subscription removed' });
     } catch (error) {
@@ -252,19 +260,10 @@ router.delete('/subscriptions/:subscriptionId', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// Test alert and live role check (Streamers page and the edit-streamer dialog)
+// Live role check (Streamers page)
 // ---------------------------------------------------------------------------------------------
 
-const ALERT_COLORS = { twitch: '#9146FF', youtube: '#FF0000', kick: '#52E252', tiktok: '#00f2ea' };
 const PLATFORM_NAMES = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo' };
-const platformUrl = (platform, username) => ({
-    twitch: `https://twitch.tv/${username}`,
-    kick: `https://kick.com/${username}`,
-    youtube: `https://youtube.com/channel/${username}`,
-    tiktok: `https://tiktok.com/@${username}`,
-    rumble: `https://rumble.com/c/${username}`,
-})[platform] || null;
-const testCooldown = new Map();   // guildId -> last test time
 const isSnowflake = (v) => /^\d{17,20}$/.test(String(v || ''));
 
 function guildFor(req) {
@@ -272,83 +271,6 @@ function guildFor(req) {
     const client = global.botManager?.getClientForGuild?.(guildId) || req.botClient || req.app.locals.client;
     return client?.guilds?.cache?.get(guildId) || null;
 }
-
-/**
- * POST /api/guilds/:guildId/streaming/test-alert
- * Posts a sample go-live alert, with made-up stream details, so the message and channel can be checked.
- * Body: { subscription_id?, channel_id?, message?, ping_role_id? }. `message` is the text in the
- * editor (unsaved changes included); mentions in a test never ping anyone.
- */
-router.post('/test-alert', async (req, res) => {
-    try {
-        const { guildId } = req.params;
-        const guild = guildFor(req);
-        if (!guild) return res.status(404).json({ error: 'The bot is not in this server.' });
-
-        const last = testCooldown.get(guildId) || 0;
-        if (Date.now() - last < 10000) return res.status(429).json({ error: 'Wait a few seconds before sending another test.' });
-
-        const body = req.body || {};
-        let sub = null;
-        if (body.subscription_id != null && body.subscription_id !== '') {
-            const [rows] = await pool.execute(
-                `SELECT sub.subscription_id, sub.announcement_channel_id, sub.custom_message, sub.ping_role_id,
-                        s.platform, s.username, s.profile_image_url
-                   FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id
-                  WHERE sub.subscription_id = ? AND sub.guild_id = ?`,
-                [String(body.subscription_id).slice(0, 20), guildId]);
-            sub = rows[0] || null;
-            if (!sub) return res.status(404).json({ error: 'That subscription is not in this server.' });
-        }
-        const [gRows] = await pool.execute('SELECT announcement_channel_id FROM guilds WHERE guild_id = ?', [guildId]);
-
-        const channelId = isSnowflake(body.channel_id) ? String(body.channel_id)
-            : (sub?.announcement_channel_id || gRows[0]?.announcement_channel_id || null);
-        if (!channelId) return res.status(400).json({ error: 'Choose a channel first.' });
-        const channel = guild.channels.cache.get(channelId);
-        if (!channel || !channel.isTextBased?.()) return res.status(400).json({ error: 'That channel is not in this server.' });
-        const perms = channel.permissionsFor(guild.members.me);
-        const missing = [['ViewChannel', 'View Channel'], ['SendMessages', 'Send Messages'], ['EmbedLinks', 'Embed Links']]
-            .filter(([flag]) => !perms?.has(PermissionFlagsBits[flag])).map(([, label]) => label);
-        if (missing.length) return res.status(400).json({ error: `The bot is missing ${missing.join(', ')} in #${channel.name}.` });
-
-        const platform = String(sub?.platform || 'twitch').toLowerCase();
-        const platformName = PLATFORM_NAMES[platform] || platform;
-        const name = sub?.username || 'SampleStreamer';
-        const safeName = name.replace(/([_*~`|\\])/g, '\\$1');
-        const url = platformUrl(platform, name) || 'https://twitch.tv/';
-        const title = 'Test stream: checking the go-live alert';
-        const game = 'Just Chatting';
-
-        const template = typeof body.message === 'string' ? body.message : (sub?.custom_message || '');
-        // Rendered as a real go-live would be (utils/announce-template.js), safety net included.
-        let content = renderAnnounceTemplate(template.slice(0, 2000), {
-            username: safeName, streamer: safeName, platform: platformName, url, title, game, everyone: '@everyone',
-            ...(platform === 'tiktok' ? { description: '', here: '@here' } : {}),
-        });
-        const ping = body.ping_role_id !== undefined ? String(body.ping_role_id || '') : String(sub?.ping_role_id || '');
-        if (ping === 'everyone') content = `@everyone ${content}`;
-        else if (isSnowflake(ping) && guild.roles.cache.has(ping)) content = `<@&${ping}> ${content}`;
-        content = content.trim().slice(0, 2000);
-
-        const embed = new EmbedBuilder()
-            .setColor(ALERT_COLORS[platform] || '#36393f')
-            .setAuthor({ name: `${name} is LIVE on ${platformName}!`, url })
-            .setTitle(title)
-            .setURL(url)
-            .addFields({ name: 'Playing', value: game, inline: true }, { name: 'Viewers', value: '123', inline: true })
-            .setFooter({ text: 'Test alert sent from the dashboard. Not a real stream.' })
-            .setTimestamp();
-        if (/^https:\/\//.test(sub?.profile_image_url || '')) embed.setThumbnail(sub.profile_image_url);
-
-        testCooldown.set(guildId, Date.now());
-        await channel.send({ content: content || undefined, embeds: [embed], allowedMentions: { parse: [] } });
-        res.json({ success: true, channel: channel.name });
-    } catch (error) {
-        logger.error('[API Streaming test-alert] Error:', error);
-        res.status(500).json({ error: 'Could not send the test alert.' });
-    }
-});
 
 /**
  * GET /api/guilds/:guildId/streaming/live-role-check
@@ -370,7 +292,7 @@ router.get('/live-role-check', async (req, res) => {
         const [g] = await pool.execute('SELECT live_role_id FROM guilds WHERE guild_id = ?', [guildId]);
         add(g[0]?.live_role_id, 'Server default');
         const [subs] = await pool.execute(
-            `SELECT sub.live_role_id, s.username, s.platform, s.discord_user_id
+            `SELECT sub.live_role_id, s.username, s.platform, ${await linkedUserSql()} AS discord_user_id
                FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id
               WHERE sub.guild_id = ? AND sub.live_role_id IS NOT NULL AND sub.live_role_id <> '' AND sub.departed_at IS NULL`,
             [guildId]);
@@ -436,6 +358,94 @@ router.get('/teams', async (req, res) => {
     } catch (error) {
         logger.error('[API Streaming Teams GET] Error:', error);
         res.status(500).json({ error: 'Failed to fetch teams' });
+    }
+});
+
+/**
+ * The shoutout list (core/shoutout-list.js), as /alerts shoutout list, add and clear.
+ *   GET /shoutouts    POST /shoutouts { usernames, message }    DELETE /shoutouts/:subscriptionId
+ */
+router.get('/shoutouts', async (req, res) => {
+    try {
+        const { listShoutouts, shoutoutChannel } = await import('../../../../core/shoutout-list.js');
+        const channelId = await shoutoutChannel(req.params.guildId);
+        const list = channelId ? await listShoutouts(req.params.guildId, channelId) : [];
+        res.json({ success: true, channel_id: channelId, list: list.map((s) => ({ id: s.subscription_id, username: s.username, until: s.shoutout_until || null, permanent: !!Number(s.permanent) })) });
+    } catch (error) {
+        logger.error('[API Streaming shoutouts GET] Error:', { error: error.message });
+        res.status(500).json({ error: 'The list could not be loaded.' });
+    }
+});
+
+router.post('/shoutouts', async (req, res) => {
+    try {
+        const { addShoutouts, shoutoutChannel } = await import('../../../../core/shoutout-list.js');
+        const channelId = await shoutoutChannel(req.params.guildId);
+        if (!channelId) return res.status(400).json({ error: 'Choose a shoutout channel on the Community support page first.' });
+        const result = await addShoutouts(req.params.guildId, channelId, req.body?.usernames, String(req.body?.message || '').trim() || null);
+        if (result.error) return res.status(400).json({ error: result.error });
+        res.json({ success: true, ...result });
+    } catch (error) {
+        logger.error('[API Streaming shoutouts POST] Error:', { error: error.message });
+        res.status(500).json({ error: 'That could not be saved. Try again in a minute.' });
+    }
+});
+
+router.delete('/shoutouts/:id', async (req, res) => {
+    try {
+        const { listShoutouts, shoutoutChannel } = await import('../../../../core/shoutout-list.js');
+        const channelId = await shoutoutChannel(req.params.guildId);
+        const row = channelId && (await listShoutouts(req.params.guildId, channelId)).find((s) => String(s.subscription_id) === req.params.id);
+        if (!row) return res.status(404).json({ error: 'That streamer is not on the list any more. Reload the page.' });
+        await removeSubscription(req.params.guildId, row.subscription_id);
+        res.json({ success: true });
+    } catch (error) {
+        logger.error('[API Streaming shoutouts DELETE] Error:', { error: error.message });
+        res.status(500).json({ error: 'That could not be saved. Try again in a minute.' });
+    }
+});
+
+/**
+ * Streamers every team sync leaves out here, as /admin teamsync exclude, include and excluded.
+ *   GET /teams/excluded    POST /teams/excluded { streamer, reason }    DELETE /teams/excluded/:login
+ */
+router.get('/teams/excluded', async (req, res) => {
+    try {
+        const { listTeamExclusions } = await import('../../../../core/team-sync.js');
+        const rows = await listTeamExclusions(req.params.guildId);
+        res.json({ success: true, excluded: rows.map((r) => ({ login: r.username, reason: r.reason || null, since: r.blacklisted_at || null, everywhere: !r.guild_id })) });
+    } catch (error) {
+        logger.error('[API Streaming teams excluded GET] Error:', { error: error.message });
+        res.status(500).json({ error: 'The list could not be loaded.' });
+    }
+});
+
+router.post('/teams/excluded', async (req, res) => {
+    try {
+        const { excludeStreamer } = await import('../../../../core/team-sync.js');
+        const result = await excludeStreamer({
+            guildId: req.params.guildId, streamer: req.body?.streamer, addedBy: req.user?.id || null,
+            reason: String(req.body?.reason || '').trim() || null,
+        });
+        if (!result.ok) return res.status(400).json({ error: result.error });
+        const kept = result.detached ? ' They stay on the Streamers list, where they were before.' : '';
+        const unsure = result.confirmed ? '' : ' Twitch did not confirm this account, so the name must be exact.';
+        res.json({ success: true, message: `No team brings ${result.login} here any more.${kept}${unsure}` });
+    } catch (error) {
+        logger.error('[API Streaming teams excluded POST] Error:', { error: error.message });
+        res.status(500).json({ error: 'That could not be saved. Try again in a minute.' });
+    }
+});
+
+router.delete('/teams/excluded/:login', async (req, res) => {
+    try {
+        const { removeTeamExclusion } = await import('../../../../core/team-sync.js');
+        const result = await removeTeamExclusion(req.params.guildId, req.params.login, req.user?.id || null);
+        if (!result.removed) return res.status(404).json({ error: result.globalOnly ? 'The bot owner left this streamer out in every server.' : 'That streamer is not on the list any more.' });
+        res.json({ success: true });
+    } catch (error) {
+        logger.error('[API Streaming teams excluded DELETE] Error:', { error: error.message });
+        res.status(500).json({ error: 'That could not be saved. Try again in a minute.' });
     }
 });
 

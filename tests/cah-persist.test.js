@@ -203,9 +203,9 @@ test('the default deck with NSFW off is never the Base Set, even when it is the 
 });
 
 test('deck lists honour the flag: website pre-ticks only safe built-in decks; packs page, /cah decks list and the pick gate read nsfw', () => {
-    const lobby = read('dashboard/views/cah-lobby.ejs');
-    assert.match(lobby, /d\.source === 'builtin' && !d\.nsfw \? 'checked' : ''/);
-    assert.match(lobby, /data-nsfw="<%= d\.nsfw \? 1 : 0 %>"/);
+    const packs = read('dashboard/services/cah-packs.js');
+    assert.match(packs, /ticked = \(d\) => d\.source === 'builtin' && !d\.nsfw;/);
+    assert.match(packs, /d\.nsfw \? 1 : 0/);
     assert.match(read('dashboard/routes/cah.js'), /\(includeNsfw \|\| !d\.nsfw\)/);
     assert.match(read('commands/fun/cah.js'), /d\.nsfw \? ' 🔞' : ''/);
     assert.match(read('core/cah-actions.js'), /if \(!game\.settings\.nsfw\) \{\s*const nsfw = await deps\.findNsfwDecks\(ids\)/);

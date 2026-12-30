@@ -2,7 +2,7 @@
 // core/phishing-detection-manager.js (image stage order), core/message-threat-logic.js, events/messageCreate.js,
 // dashboard/views/partials/manage/nsfw-protection.ejs, dashboard/routes/api/features/nsfw-protection.js,
 // commands/admin/avatarfilter.js, commands/admin/avatarfilter-nsfw-handler.js, commands/tools/link-filter.js
-// (threats nsfw-images), core/manage-nav.js, docs/command-split-2026-11-18.md.
+// (threats nsfw-images), core/manage-nav.js, events/messageUpdate.js, docs/command-split-2026-11-18.md.
 export default {
     slug: 'nsfw-protection',
     title: 'NSFW avatars and images',
@@ -13,7 +13,7 @@ export default {
         caption: 'The NSFW protection page with both models loaded and avatar checks on.',
     },
     before: [
-        'On the dashboard you need **Manage Server** or a bot-manager role. The page is under **Protection & anti-raid**, then **NSFW protection**. Banning, kicking or overturning from the review queue also needs Ban Members (Kick Members for a kick) yourself.',
+        'On the dashboard you need **Manage Server** or a bot-manager role. The page is under **Safety**, then **NSFW protection**. Banning, kicking or overturning from the review queue also needs Ban Members (Kick Members for a kick) yourself.',
     ],
     steps: [
         {
@@ -33,6 +33,13 @@ export default {
             command: '/link-filter threats nsfw-images enabled:True action:alert',
         },
         {
+            title: 'Use what Discord finds itself',
+            text: [
+                'Discord also looks at pictures, videos and link previews in chat and marks sexual content, blood or violence, and self-harm. Under **Pictures Discord marks**, choose for each of them: **Do nothing** (the default), **Alert staff**, **Delete**, or **Delete and timeout**. Press **Save what happens to marked pictures**. It works with the image check above on or off, and has no daily limit.',
+                'Sexual or violent pictures are left alone in age-restricted channels. Self-harm counts everywhere and never leads to a timeout: the alert asks your staff to talk to the person first. Discord sometimes marks a picture a little after it was posted; the bot acts on that for up to an hour.',
+            ],
+        },
+        {
             title: 'Test, then scan the members already here',
             text: [
                 'Under **Test a member or an image**, find a member or upload a picture to see both models\' scores. Nothing is stored or acted on, so use it to choose thresholds.',
@@ -50,7 +57,7 @@ export default {
         },
     ],
     notes: [
-        'Both checks are off until you switch them on. Staff and members on the **Protection settings** allowlist are never acted on, and images from Administrators and the server owner are not checked.',
+        'Everything here is off until you switch it on. Staff and members on the **Protection settings** allowlist are never acted on, and images from Administrators and the server owner are not checked.',
         'Up to 2,000 chat images a day are scanned (**Daily image scan limit**, 10 to 50,000). Once the limit is reached, images are not scanned until midnight UTC. **Scans per day** on the page shows the last 14 days.',
         'The act threshold goes from 0.80 to 0.99 and the review threshold from 0.30 to 0.99; the review threshold cannot be above the act threshold. **Alert cards for borderline images** also posts a card for images in the review band.',
         'If a model ever labels a chat image as possibly showing a minor, the image is deleted, nothing about it is stored, and staff are told to report it to Discord Trust & Safety.',

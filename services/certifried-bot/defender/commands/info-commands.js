@@ -1,7 +1,7 @@
 /**
  * Public / informational defender commands.
  */
-import { resolveChannel } from '../channel-tokens.js';
+import { resolveDefendedChannel } from '../channel-tokens.js';
 
 export async function pingCmd(ctx) {
     ctx.reply('KBD is responding! 🐻');
@@ -17,7 +17,7 @@ export async function joinCmd(ctx) {
 
 export async function modCheckCmd(ctx) {
     // "mod-check" on Kick == has the channel owner re-authorized with the ban scope?
-    const ch = await resolveChannel(ctx.channelId);
+    const ch = await resolveDefendedChannel(ctx.channelId);
     if (!ch) return ctx.reply('This channel is not enrolled / no valid token.');
     const ok = (ch.scopes || []).includes('moderation:ban');
     ctx.reply(ok

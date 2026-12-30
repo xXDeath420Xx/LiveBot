@@ -9,6 +9,7 @@
  * value <= 1024 chars).
  */
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import RPGPvPManager from '../../../../core/rpg-pvp-manager.js';
 
 const BAR_SLOTS = 12;
 
@@ -76,6 +77,8 @@ export function buildPvpBoardEmbed(state, opts = {}) {
             value: `Winner ${ec.winner >= 0 ? '+' : ''}${ec.winner} | Loser ${ec.loser}`,
             inline: false,
         });
+        const bet = RPGPvPManager.wagerText(opts.result);
+        if (bet) embed.addFields({ name: 'Bet', value: bet, inline: false });
     } else if (!ended) {
         embed.setFooter({ text: 'Attack to strike • Defend to brace • Forfeit to surrender' });
     }

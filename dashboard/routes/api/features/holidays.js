@@ -19,11 +19,13 @@ import { getGuildTimezone } from '../../../../utils/guild-timezone.js';
 import {
     getHoliday,
     listGuildConfig,
+    skipTodaysPost,
     upsertGuildConfig,
     computeCountdown,
-    pinCountdownMessage,
+    pinCountdownMessage, isHolidaySetUp
 } from '../../../../core/holiday-manager.js';
 import { ANNOUNCE_LOCAL_HOUR } from '../../../../jobs/holiday-day-announcer.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -74,6 +76,7 @@ async function describe(cfg, pin) {
         labelOverride: cfg.labelOverride,
         emojiOverride: cfg.emojiOverride,
         enabled: cfg.enabled,
+        setUp: isHolidaySetUp(cfg, pin),
         announceOnDay: cfg.announceOnDay,
         announceChannelId: cfg.announceChannelId,
         mentionRoleId: cfg.mentionRoleId,
@@ -94,12 +97,7 @@ router.get('/', async (req, res) => {
         holidays.sort((a, b) => (a.daysRemaining ?? 9999) - (b.daysRemaining ?? 9999));
 
         const guild = guildFor(req);
-        const channels = guild
-            ? [...guild.channels.cache.values()]
-                .filter(c => TEXT_TYPES.has(c.type))
-                .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
-                .map(c => ({ id: c.id, name: c.name }))
-            : [];
+        const channels = (await pickerChannels(guild, c => TEXT_TYPES.has(c.type))).map(c => ({ id: c.id, name: c.name }));
         const roles = guild
             ? [...guild.roles.cache.values()]
                 .filter(r => r.id !== guild.id)
@@ -190,6 +188,10 @@ router.put('/:slug', async (req, res) => {
         await upsertGuildConfig(guildId, slug, patch);
 
         const after = (await listGuildConfig(guildId)).find(c => c.slug === slug);
+        const posts = h => !!(h?.enabled && h.announceOnDay && h.announceChannelId);
+        if (!posts(current) && posts(after) && await skipTodaysPost(guildId, slug, ANNOUNCE_LOCAL_HOUR)) {
+            warnings.push(`The post on the day goes out at ${String(ANNOUNCE_LOCAL_HOUR).padStart(2, '0')}:00, and that is over for today. The first one comes next year.`);
+        }
         const pins = await loadPins(guildId);
         const pin = pins.get(slug);
 

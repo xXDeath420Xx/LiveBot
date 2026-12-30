@@ -8,7 +8,7 @@
 
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
-import { getHoliday, computeGuildCountdown, buildCountdownEmbed, publicCountdownUrl } from './holiday-manager.js';
+import { getHoliday, computeGuildCountdown, buildCountdownEmbed, publicCountdownUrl, guildClientFor } from './holiday-manager.js';
 
 const LOG = '[HolidayAutoReply]';
 
@@ -119,7 +119,7 @@ export async function handleCountdownUrlInMessage(message) {
 }
 
 /**
- * Walk every active auto-reply and edit it to today's count. Called by the
+ * Walk every active auto-reply and edit it to today's count, each through its server's own bot. Called by the
  * holiday pin updater schedule (boot + 6h). Rows older than 60 days are
  * removed so the table does not grow unbounded.
  */
@@ -144,8 +144,8 @@ export async function refreshAllAutoReplies(client) {
             if (!info) throw new Error(`unknown slug: ${r.slug}`);
             // Turned off for this guild: stop editing, without counting it as a failure.
             if (!info.enabled) { skipped++; continue; }
-            const guild = client.guilds.cache.get(r.guild_id);
-            if (!guild) throw new Error('guild not visible');
+            const guild = guildClientFor(client, r.guild_id)?.guilds?.cache?.get(r.guild_id);
+            if (!guild) { skipped++; continue; }   // still connecting: the next pass
             const channel = await guild.channels.fetch(r.channel_id).catch(() => null);
             if (!channel?.isTextBased?.()) throw new Error('channel missing');
             const msg = await channel.messages.fetch(r.reply_message_id).catch(() => null);
@@ -186,7 +186,7 @@ export async function refreshAllAutoReplies(client) {
             logger.warn(`${LOG} refresh failed`, { replyId: r.id, slug: r.slug, err: e.message });
         }
     }
-    logger.info(`${LOG} refreshed ${updated}/${rows.length} auto-replies (${failed} failed, ${disabled} disabled, ${skipped} turned off)`);
+    logger.info(`${LOG} refreshed ${updated}/${rows.length} auto-replies (${failed} failed, ${disabled} disabled, ${skipped} left alone)`);
     return { updated, failed, disabled, skipped };
 }
 

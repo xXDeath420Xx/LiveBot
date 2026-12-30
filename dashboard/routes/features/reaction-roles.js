@@ -2,9 +2,12 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
+import { guildChannel } from '../../../utils/guild-channel.js';
 import { preparePanelSave, isPanelColumnsUnknown } from '../../../core/reaction-role-embed.js';
 import { postStoredPanel } from '../../../core/reaction-role-manager.js';
 import { scheduleOnboardingSync } from '../../../core/onboarding-sync.js';
+import { refuseNewRewards } from '../../../core/reward-roles.js';
+import { refusePanel } from '../../services/given-roles.js';
 
 const router = express.Router();
 
@@ -38,6 +41,11 @@ router.post('/:guildId/reaction-roles', ensureAuth, ensureGuildPerms, async (req
       return res.status(400).json({ error: 'Channel ID is required' });
     }
 
+    const guild = global.botManager?.getClientForGuild?.(req.guildId)?.guilds.cache.get(req.guildId);
+    if (!(await guildChannel(guild, channel_id))) {
+      return res.status(400).json({ error: 'That channel is not in this server.' });
+    }
+
     if (!panel_name) {
       return res.status(400).json({ error: 'Panel name is required' });
     }
@@ -53,6 +61,10 @@ router.post('/:guildId/reaction-roles', ensureAuth, ensureGuildPerms, async (req
         return res.status(400).json({ error: 'Each role must have a role_id and emoji_id' });
       }
     }
+
+    // Members take these roles themselves: only ones this person could give by hand (core/reward-roles.js)
+    const no = await refuseNewRewards(guild || null, req.user.id, { panel: roles.map((role) => role.role_id) });
+    if (no) return res.status(400).json({ error: no });
 
     // Validate panel_mode
     const validModes = ['normal', 'unique'];
@@ -179,6 +191,13 @@ router.patch('/:guildId/reaction-roles/:panelId', ensureAuth, ensureGuildPerms, 
       roles
     } = req.body;
 
+    // On another message other people see the panel, so then all its roles are asked about as if they were new.
+    const moving = message_id !== undefined && String(message_id ?? '') !== String(existing[0].message_id ?? '');
+    const [held] = moving || Array.isArray(roles) ? await pool.execute('SELECT role_id, min_level FROM reaction_role_mappings WHERE panel_id = ?', [panelId]) : [[]];
+    const no = await refuseNewRewards(req.guildObject, req.user.id,
+      { panel: (Array.isArray(roles) ? roles : held).map((role) => role?.role_id) }, { panel: held.map((role) => role.role_id) }, { anew: moving });
+    if (no) return res.status(400).json({ error: no });
+
     // Build dynamic update query for panel
     const updates = [];
     const values = [];
@@ -259,15 +278,17 @@ router.patch('/:guildId/reaction-roles/:panelId', ensureAuth, ensureGuildPerms, 
 
       // Insert new roles
       if (roles.length > 0) {
+        const levels = new Map(held.map((role) => [String(role.role_id), role.min_level]));   // the level a role needs is not sent here: it stays
         const roleValues = roles.map(role => [
           panelId,
           role.role_id,
           role.emoji_id,
-          role.description || null
+          role.description || null,
+          levels.get(String(role.role_id)) ?? null
         ]);
 
         await pool.query(
-          `INSERT INTO reaction_role_mappings (panel_id, role_id, emoji_id, description) VALUES ?`,
+          `INSERT INTO reaction_role_mappings (panel_id, role_id, emoji_id, description, min_level) VALUES ?`,
           [roleValues]
         );
       }
@@ -308,6 +329,8 @@ router.patch('/:guildId/reaction-roles/:panelId', ensureAuth, ensureGuildPerms, 
 router.post('/:guildId/reaction-roles/:panelId/post', ensureAuth, ensureGuildPerms, async (req, res) => {
   try {
     const { panelId } = req.params;
+    const no = await refusePanel(req, panelId);
+    if (no) return res.status(400).json({ error: no });
 
     // Get bot client for this guild
     if (!global.botManager) {

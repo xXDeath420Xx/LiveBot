@@ -9,7 +9,10 @@
  * owner/billing since we don't charge).
  */
 import { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
+import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { ticketStaffContext } from '../../core/ticket-manager.js';
+import { isTicketStaff, staffRoleMissing } from '../../core/ticket-rules.js';
 
 const DAILY_CAP_SOFT = 100;     // ask staff to confirm past this
 const MAX_HISTORY   = 20;
@@ -81,6 +84,20 @@ async function draftWithGemini(prompt) {
     return json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
 }
 
+/**
+ * Why this person gets no draft here, or null. The command is shown to Manage Messages; the draft is written from the channel's last
+ * messages, so it takes the right to read them, and in a ticket one of its support roles, as the other /support ticket commands do.
+ */
+async function refuse(interaction) {
+    const mine = interaction.memberPermissions;
+    if (!mine?.has(PermissionFlagsBits.ReadMessageHistory)) return 'You need the Read Message History permission in this channel: the draft is written from its last messages.';
+    if (mine.has(PermissionFlagsBits.ManageGuild)) return null;
+    const [[ticket]] = await pool.execute('SELECT * FROM tickets WHERE guild_id = ? AND channel_id = ?', [interaction.guildId, interaction.channelId]);
+    if (!ticket) return null;
+    const { staffRoleIds } = await ticketStaffContext(ticket);
+    return isTicketStaff(interaction.member, staffRoleIds, { allowAdmin: true }) ? null : staffRoleMissing(interaction.guild, staffRoleIds);
+}
+
 async function execute(interaction) {
     const tone   = interaction.options.getString('tone')   || 'neutral';
     const intent = interaction.options.getString('intent') || '';
@@ -88,6 +105,8 @@ async function execute(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
     try {
+        const why = await refuse(interaction);
+        if (why) return interaction.editReply({ content: why, allowedMentions: { parse: [] } });
         // Read the last 20 messages in this channel.
         const messages = await interaction.channel.messages.fetch({ limit: MAX_HISTORY });
         const ordered = [...messages.values()].reverse();
@@ -119,4 +138,4 @@ async function execute(interaction) {
 }
 
 export { data, execute };
-export default { category: 'admin', data, execute };
+export default { category: 'admin', ownPermission: true, data, execute };

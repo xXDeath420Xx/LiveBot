@@ -37,7 +37,7 @@ const gmShown = gmW.split('').map((ch, i) => (i === 0 || i === gmW.length - 1 ||
         <div>
             <div class="page-section-title">
                 <i class="fas fa-gamepad"></i>
-                <span>Trivia and hangman</span>
+                <h1><%= locals.pageTitle || 'Trivia and hangman' %></h1>
             </div>
             <div class="page-section-subtitle">Played with <code>/arcade trivia start</code> and <code>/arcade hangman start</code>.</div>
         </div>
@@ -134,7 +134,7 @@ const gmShown = gmW.split('').map((ch, i) => (i === 0 || i === gmW.length - 1 ||
                                 <td class="cf-cell-end">
                                     <form action="/manage/<%= guild.id %>/games/trivia/delete" method="POST">
                                         <input type="hidden" name="question_id" value="<%= q.question_id %>">
-                                        <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Delete this question?')">Delete</button>
+                                        <button type="submit" class="btn btn-sm btn-danger" data-ask="Delete this question?" data-ask-go="Delete the question">Delete</button>
                                     </form>
                                 </td>
                             </tr>
@@ -189,7 +189,7 @@ const gmShown = gmW.split('').map((ch, i) => (i === 0 || i === gmW.length - 1 ||
                                 <td class="cf-cell-end">
                                     <form action="/manage/<%= guild.id %>/games/hangman/delete" method="POST">
                                         <input type="hidden" name="word_id" value="<%= w.word_id %>">
-                                        <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Delete this word?')">Delete</button>
+                                        <button type="submit" class="btn btn-sm btn-danger" data-ask="Delete this word?" data-ask-go="Delete the word">Delete</button>
                                     </form>
                                 </td>
                             </tr>

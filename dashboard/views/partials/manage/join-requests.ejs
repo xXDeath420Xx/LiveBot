@@ -6,7 +6,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-check"></i>
-                <span>Join applications</span>
+                <h1><%= locals.pageTitle || 'Join applications' %></h1>
             </div>
             <div class="page-section-subtitle">Read from Discord every few minutes, since Discord's audit log does not record these decisions.</div>
         </div>
@@ -16,6 +16,16 @@
     <div id="jrNotice" class="cf-notice is-warn" role="status" hidden></div>
 
     <dl id="jrStats" class="cf-kpis" aria-label="Applications at a glance" hidden></dl>
+
+    <section class="cf-section" aria-labelledby="cfk-jr-post-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="cfk-jr-post-title">In the server log</h2>
+                <p class="cf-section-desc">Every decision is also posted in your log for joins. The channel is chosen on the <a href="/manage/<%= guild.id %>?page=logging">Logging</a> page.</p>
+            </div>
+        </header>
+        <div class="cf-rows"><%- include('../kit/_post-preview', { pp: { feature: 'join-request', label: 'A decision' } }) %></div>
+    </section>
 
     <section class="cf-section" aria-labelledby="jr-list-title">
         <header class="cf-section-head">

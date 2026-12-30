@@ -1,0 +1,61 @@
+<%#
+  Keyword replies (auto-responders) of the chat bot on one channel: the form, the list and the phrase lists. On the Kick channel page
+  (commands-body.ejs) and on Studio Web > Commands. /js/channel-responders.js runs it, after /js/kick-dashboard.js (window.KickDash).
+%>
+<section class="cf-section" id="keyword-replies" aria-labelledby="ar-title">
+  <header class="cf-section-head">
+    <div>
+      <h2 class="cf-section-title" id="ar-title">Keyword replies <span class="muted" id="ar-count"></span></h2>
+      <p class="cf-section-desc">When a chat message matches a trigger, the bot replies. A phrase group fires on several phrases at once, and any reply can skip messages that contain a phrase you list under "Must not contain".</p>
+    </div>
+  </header>
+  <div class="cf-rows">
+    <div class="cf-row cf-row--stack">
+      <div class="cf-fields">
+        <div class="cf-field"><label for="ar-trigger">Trigger <span class="muted" id="ar-trigger-note"></span></label><input id="ar-trigger" maxlength="100" placeholder="discord"></div>
+        <div class="cf-field">
+          <label for="ar-match">Match</label>
+          <select id="ar-match">
+            <option value="contains">Contains</option>
+            <option value="exact">Exact message</option>
+            <option value="starts">Starts with</option>
+            <option value="word">Whole word</option>
+            <option value="groups">Phrase group (all of / any of)</option>
+          </select>
+        </div>
+        <div class="cf-field"><label for="ar-cd">Cooldown (seconds)</label><input id="ar-cd" type="number" min="0" max="3600" value="10"></div>
+      </div>
+      <div class="cf-fields" id="ar-group-fields" hidden>
+        <div class="cf-field"><label for="ar-all">All of these</label><input id="ar-all" maxlength="1500" placeholder="discord, link"><span class="cf-field-hint">Every phrase must be in the message.</span></div>
+        <div class="cf-field"><label for="ar-any">Any of these</label><input id="ar-any" maxlength="1500" placeholder="where, what, @questions"><span class="cf-field-hint">At least one. <code>@name</code> uses a phrase list below.</span></div>
+      </div>
+      <div class="cf-field">
+        <label for="ar-none">Must not contain</label>
+        <input id="ar-none" maxlength="1500" placeholder="unsubscribe, @spoilers">
+        <span class="cf-field-hint">Optional, for every match type: the bot stays quiet when the message has one of these.</span>
+      </div>
+      <div class="cf-field">
+        <label for="ar-resp">Reply</label>
+        <textarea id="ar-resp" rows="2" maxlength="500"></textarea>
+        <span class="cf-field-hint">Variables: <code>{{username}}</code>, <code>{{channel_name}}</code>.</span>
+      </div>
+    </div>
+    <div class="cf-section-foot">
+      <span id="ar-msg" class="kick-status cf-foot-note" role="status" aria-live="polite"></span>
+      <button type="button" id="ar-cancel" class="btn btn-secondary btn-sm" hidden>Cancel</button>
+      <button type="button" id="ar-add" class="btn btn-primary btn-sm">Add keyword reply</button>
+    </div>
+    <div class="cf-list" id="ar-list"><div class="cf-list-item"><span class="muted">Loading…</span></div></div>
+    <div class="cf-row cf-row--stack">
+      <div class="cf-field">
+        <label for="ar-lists">Phrase lists</label>
+        <textarea id="ar-lists" rows="3" maxlength="12000" placeholder="questions: where, how do i, what is&#10;greetings: hi, hello, hey there"></textarea>
+        <span class="cf-field-hint">One list per line, <code>name: phrase, phrase</code>. Use a list in any phrase box as <code>@name</code>.</span>
+      </div>
+    </div>
+    <div class="cf-section-foot">
+      <span id="ar-lists-msg" class="kick-status cf-foot-note" role="status" aria-live="polite"></span>
+      <button type="button" id="ar-lists-save" class="btn btn-primary btn-sm">Save phrase lists</button>
+    </div>
+  </div>
+</section>

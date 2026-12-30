@@ -9,7 +9,7 @@ import {
 import { getButtonHandler, getModalHandler } from '../interactions/handlerRegistry.js';
 
 /*
- * LFG sign-up panel (2026-12-11, Ironbound's World of Warcraft section) and the LFG button routing fix: a panel
+ * LFG sign-up panel (2026-12-11, a server's World of Warcraft section) and the LFG button routing fix: a panel
  * of Raid / Dungeon / Questing buttons opens a form that posts the usual LFG card, pinging the button's role; the
  * card lists who is in. Pure parts and the registry only: nothing reaches Discord or the database.
  */
@@ -66,7 +66,8 @@ test('a panel button opens the form with the activity\'s player count; a sent fo
     assert.equal(shown.length, 1);
     const form = shown[0];
     assert.equal(form.custom_id, lfgPanelId('lfgpm', 'dungeon', ROLE, 'World of Warcraft'));
-    const players = form.components[0].components[0];
+    const { description, component: players } = form.components[0];
+    assert.equal(description, 'Including you, from 2 to 25.');
     assert.equal(players.custom_id, 'players');
     assert.equal(players.value, '5');
     await handlePanelModal({ ...base, customId: form.custom_id, fields: { getTextInputValue: (k) => (k === 'players' ? '40' : '') } });

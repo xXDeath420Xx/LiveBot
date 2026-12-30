@@ -7,11 +7,8 @@
  *
  * Seeded with
  *   - members live right now, from live_announcements, with the role their subscription resolves to
- *     (subscription role, else team role, else the server's), so a removal mid-stream is caught;
- *   - two leftovers found 2026-10-09 in member49 (100000000052760249), "On Air" 100000000041417103:
- *     member66 (Discord's audit log shows the bot adding it 2026-10-01 00:00, Community Support
- *     shoutout ended 2026-09-30) and member52 (added 2026-07-31 20:17, shoutout ended 2026-07-31;
- *     every On Air change in that server is the bot's). The first sweep takes them back.
+ *     (subscription role, else team role, else the server's), so a removal mid-stream is caught.
+ * (Two leftovers of one server were written in too; the sweep has taken them back.)
  *
  * Apply directly: import { up } and call up(pool) (migrations/run.js is unreliable).
  */
@@ -43,11 +40,6 @@ export async function up(db) {
           LEFT JOIN twitch_teams t ON t.id = sub.team_subscription_id
           LEFT JOIN guilds g ON g.guild_id = la.guild_id
          WHERE COALESCE(NULLIF(sub.live_role_id, ''), NULLIF(t.live_role_id, ''), NULLIF(g.live_role_id, '')) IS NOT NULL`);
-
-    await db.execute(`
-        INSERT IGNORE INTO live_role_grants (guild_id, user_id, role_id) VALUES
-            ('100000000052760249', '100000000077783200', '100000000041417103'),
-            ('100000000052760249', '100000000019679108', '100000000041417103')`);
 }
 
 export async function down(db) {

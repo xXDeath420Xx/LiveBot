@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import crypto from 'crypto';
 import { verifyHmac, basicAuthHeader, buildErrorMessage } from '../utils/fourthwall-api.js';
 
+// Fourthwall sends base64 (https://docs.fourthwall.com/webhooks/signature-verification); this expected hex, so every event was refused.
 test('verifyHmac accepts valid signature', () => {
     const secret = 'test-secret';
     const body = Buffer.from('{"event":"ORDER_PLACED","id":"e1"}');
-    const sig = crypto.createHmac('sha256', secret).update(body).digest('hex');
-    assert.equal(verifyHmac(body, sig, secret), true);
+    const sign = (how) => crypto.createHmac('sha256', secret).update(body).digest(how);
+    assert.equal(verifyHmac(body, sign('base64'), secret), true);
+    assert.equal(verifyHmac(body, sign('hex'), secret), false);
+    assert.equal(verifyHmac({}, sign('base64'), secret), false, 'an empty body as express.raw leaves it');
 });
 
 test('verifyHmac rejects bad signature', () => {
@@ -32,8 +35,8 @@ test('basicAuthHeader encodes user:pass to Basic base64', () => {
     assert.equal(h, 'Basic ' + Buffer.from('user@example.com:p@ss').toString('base64'));
 });
 
-test('buildErrorMessage normalizes 401 to credentials-rejected', () => {
-    assert.match(buildErrorMessage({ status: 401, data: { error: 'Unauthorized' }}), /credentials.*rejected/i);
+test('buildErrorMessage says what a refused login means', () => {
+    assert.match(buildErrorMessage({ status: 401, data: { error: 'Unauthorized' }}), /did not accept this API username and password/);
 });
 
 test('buildErrorMessage falls back to status text', () => {

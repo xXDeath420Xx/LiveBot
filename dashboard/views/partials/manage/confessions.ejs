@@ -9,7 +9,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-secret"></i>
-                <span>Anonymous confessions</span>
+                <h1><%= locals.pageTitle || 'Anonymous confessions' %></h1>
             </div>
             <div class="page-section-subtitle">Settings, the review queue and recent decisions. Members never see who sent a confession; server admins can show the sender here for 30 days to deal with abuse, and each time is written to the audit log.</div>
         </div>
@@ -56,7 +56,7 @@
                 <div class="cf-row cf-row--sub">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="mod-channel">Review channel</label>
-                        <p class="cf-row-desc" id="mod-channel-desc">Where confessions waiting for approval are sent.</p>
+                        <p class="cf-row-desc" id="mod-channel-desc">Where confessions waiting for approval are sent, with buttons to approve or reject them.</p>
                     </div>
                     <div class="cf-row-control">
                         <select id="mod-channel" name="mod_channel_id" class="form-select" aria-describedby="mod-channel-desc">
@@ -268,7 +268,9 @@ async function approveConfession(id) {
             cfsSay('Confession approved and posted.', true);
             loadConfessions();
         } else {
-            cfsSay('Could not approve the confession.', false);
+            const data = await response.json().catch(() => ({}));
+            cfsSay(data.error || 'Could not approve the confession.', false);
+            if (response.status === 409) loadConfessions();
         }
     } catch (error) {
         console.error('Error approving confession:', error);
@@ -307,7 +309,9 @@ async function rejectConfession(id) {
             cfsSay('Confession rejected.', true);
             loadConfessions();
         } else {
-            cfsSay('Could not reject the confession.', false);
+            const data = await response.json().catch(() => ({}));
+            cfsSay(data.error || 'Could not reject the confession.', false);
+            if (response.status === 409) loadConfessions();
         }
     } catch (error) {
         console.error('Error rejecting confession:', error);

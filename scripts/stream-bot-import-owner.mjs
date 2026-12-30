@@ -23,6 +23,7 @@ import path from 'node:path';
 import pool from '../utils/db.js';
 import encryption from '../utils/encryption.js';
 import { createStore } from '../core/stream-bot/store.js';
+import { getStreamBot } from '../core/stream-bot/index.js';
 import { createImportStore, applyPlan } from '../core/stream-bot/import/apply.js';
 import { buildPlan } from '../core/stream-bot/import/mapper.js';
 import { reportOf } from '../core/stream-bot/import/report.js';
@@ -43,6 +44,8 @@ const VIEWERS_FB = opt('viewers-firebot');
 const VIEWERS_SB = opt('viewers-streamerbot');
 
 async function main() {
+    // Every step the mapper makes is checked against the real step list, which is there once the stream bot is built (nothing is started).
+    await getStreamBot();
     const { bundles } = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     for (const b of bundles) { if (b.viewers) b.viewers.rows = []; }
     // Viewer files given: their bundles replace the (empty) viewer part of the saved bundle.
@@ -77,7 +80,7 @@ async function main() {
         console.log(`${DRY ? 'would link' : 'linked'} ${m[1]}:${m[2]}:${m[3]} -> automation ${auto.id} (${auto.name})`);
     }
     const plan = buildPlan(bundles, { channels, channelBots, builtins: await channelBuiltins(pool), wantViewers: viewerBundles.length > 0 && ONLY.includes('viewers') });
-    const pages = new Map(channelBots.map((c) => [c.id, c.platform === 'kick' ? `/kick/channel/${encodeURIComponent(c.channelId)}/commands` : `/stream/bot/commands/${encodeURIComponent(c.channelId)}`]));
+    const pages = new Map(channelBots.map((c) => [c.id, c.platform === 'kick' ? `/kick/channel/${encodeURIComponent(c.channelId)}/commands` : `/studio/web/commands?channel=twitch:${encodeURIComponent(c.channelId)}#swo`]));
     if (DRY) {
         const r = reportOf(plan, { categories: ONLY });
         if (args.includes('--json')) console.log(JSON.stringify(r, null, 1));
@@ -90,4 +93,4 @@ async function main() {
     else console.log(JSON.stringify({ profileId: profile.id, importId: out.importId, counts: out.counts, failed: out.results.filter((r) => r.result === 'failed') }, null, 1));
 }
 
-main().catch((err) => { console.error(`[stream-bot-import-owner] ${err.message}`); process.exitCode = 1; }).finally(() => pool.end().catch(() => {}));
+main().catch((err) => { console.error(`[stream-bot-import-owner] ${err.message}`); process.exitCode = 1; }).finally(() => pool.end().catch(() => {}).then(() => process.exit()));

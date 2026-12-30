@@ -1,0 +1,15 @@
+<%#
+  The web players a person can open (dashboard/routes/music-player.js playersOf), for the pages a sign-in ends on:
+  servers-tailwind.ejs and home-places.ejs. Locals: players [{ id, name, icon }]. Draws nothing without one.
+%>
+<% if (locals.players && players.length) { %>
+<section class="mp-players" aria-labelledby="mp-players-title">
+    <h2 id="mp-players-title">Music players</h2>
+    <p>Servers you are in that have the web player on. See what plays, add songs and use your playlists.</p>
+    <ul>
+        <% players.forEach((g) => { %>
+        <li><a href="/player/<%= g.id %>"><% if (g.icon) { %><img src="https://cdn.discordapp.com/icons/<%= g.id %>/<%= g.icon %>.webp?size=64" alt="" width="28" height="28" loading="lazy"><% } %><span><%= g.name %></span></a></li>
+        <% }) %>
+    </ul>
+</section>
+<% } %>

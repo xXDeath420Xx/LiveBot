@@ -182,7 +182,7 @@ export default {
  * goes: bucketing every wordless post under the SHA of the empty string made one member sharing
  * unrelated pictures in four channels look like a spammer. But skipping them outright removed the
  * only thing that noticed image-only cross-posting, and image-only cross-posting is what the scam
- * waves actually are — both August incidents in guild 100000000026385524 were the same four
+ * waves actually are — both August incidents in guild 961514092848218203 were the same four
  * attachments re-uploaded into seven and ten channels, and neither produced a single row.
  *
  * Keying on the attachments themselves restores the discrimination without a download: the SAME

@@ -16,6 +16,7 @@ import { parseBrackets, bracketsLabel, frontText, cleanColor, AUTOPROXY_MODES } 
 import { saveAvatarFromUrl, removeAvatarFile, avatarUrl } from '../../core/proxy/avatars.js';
 import { whoSent, editProxied } from '../../core/proxy/proxy.js';
 import { getConfig, isEnabledValue } from '../../core/feature-config.js';
+import { actorIn, canReadChannel } from '../../core/staff-rights.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 const SITE = () => `${String(process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '')}/proxy`;
@@ -345,11 +346,18 @@ function messageIdOf(raw) {
     return /^\d{15,22}$/.test(s) ? s : null;
 }
 
+/** A message id opens nothing by itself: the person asking has to be able to read the channel the message is in, also in a direct message. */
+async function canSee(interaction, row) {
+    const guild = interaction.guild?.id === row.guild_id ? interaction.guild
+        : (global.botManager?.getClientForGuild?.(row.guild_id) ?? interaction.client).guilds.cache.get(row.guild_id);
+    return !!guild && canReadChannel(await actorIn(guild, interaction.user.id), row.thread_id || row.channel_id);
+}
+
 async function whoisCommand(interaction) {
     const id = messageIdOf(interaction.options.getString('message'));
     if (!id) return interaction.reply({ content: 'Paste the message link (right-click it, Copy Message Link) or its id.', ...EPHEMERAL });
     const row = await whoSent(id);
-    if (!row || (interaction.guild && row.guild_id !== interaction.guild.id)) {
+    if (!row || (interaction.guild && row.guild_id !== interaction.guild.id) || !(await canSee(interaction, row))) {
         return interaction.reply({ content: 'That is not a proxied message CertiFried knows about (they are kept for 90 days).', ...EPHEMERAL });
     }
     const sender = await interaction.client.users.fetch(row.user_id).catch(() => null);
@@ -366,6 +374,7 @@ async function editCommand(interaction) {
         row = id ? await whoSent(id) : null;
         if (!row) throw new store.ProxyError('not_found', 'That is not a proxied message CertiFried knows about.');
         if (row.user_id !== me) throw new store.ProxyError('not_yours', 'You can only edit your own proxied messages.');
+        if (!(await canSee(interaction, row))) throw new store.ProxyError('not_there', 'You can only edit a message in a channel you can still read.');
     } else {
         row = await store.lastMessage(me, interaction.channelId);
         if (!row) throw new store.ProxyError('not_found', 'You have no proxied message here from the last day.');

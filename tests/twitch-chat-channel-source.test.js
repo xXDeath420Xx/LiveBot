@@ -43,16 +43,16 @@ test('every other Twitch link path provisions too: the Connections "link" button
 
 test('Kick sign-in provisions through the same helper; no scope list changed', () => {
     const src = read('dashboard/routes/auth-tokes-bot.js');
-    assert.match(src, /import \{ ensureChatChannel \} from '\.\.\/\.\.\/services\/certifried-bot\/chat-channels\.js';/);
+    assert.match(src, /import \{ ensureChatChannel, .*\} from '\.\.\/\.\.\/services\/certifried-bot\/chat-channels\.js';/);
     const fn = src.slice(src.indexOf('async function ensureKickChannel'), src.indexOf('async function upsertUser'));
-    assert.match(fn, /ensureChatChannel\(pool, \{ platform: 'kick', ownerId: userId, connectionId: conn\.id, channelId, channelName, defenderEnabled: 1 \}\)/);
+    assert.match(fn, /ensureChatChannel\(pool, \{ platform: 'kick', ownerId: userId, connectionId: conn\.id, channelId, channelName,\s*defenderEnabled: streamBot \? 0 : 1, featuresEnabled: streamBot \? NEW_KICK_FEATURES : null \}\)/);
     assert.ok(!/INSERT INTO tokes_channels/.test(fn), 'no second copy of the INSERT');
     assert.match(read('services/certifried-bot/chat-channels.js'), /emote_filter: false/);
 });
 
 test('Kick Defender chat commands answer on Kick only', () => {
     const src = read('services/certifried-bot/command-handler.js');
-    assert.match(src, /const defCmd = platform === 'kick' \? resolveDefenderCommand\(commandName\) : null;/);
+    assert.match(src, /const defCmd = platform === 'kick' && !addedByStreamBot\(channel\) \? resolveDefenderCommand\(commandName\) : null;/);
 });
 
 test('privacy: the stream bot account list has the profile\'s channels, read before the profile is deleted; unlink only switches the chat bot row off', () => {
@@ -67,7 +67,7 @@ test('privacy: the stream bot account list has the profile\'s channels, read bef
     assert.match(unlink, /unlinkChatChannel\(\{ store: sb\.store, profileId: profile\.id, platform: before\.platform, channelId: before\.platform_user_id, log: logger,\s*pause: \(\) => pauseProvisionedChatChannel\(pool, \{ platform: before\.platform, channelId: before\.platform_user_id \}\) \}\)/);
     assert.ok(!unlink.includes('removeProvisionedChatChannel'), 'an unlink never deletes the row (that would delete her commands)');
     const js = read('dashboard/public/js/stream-bot.js');
-    assert.match(js, /var chatBotNote = b\.getAttribute\('data-platform'\) === 'twitch'\s*\? ' CertiFried\\'s chat bot leaves its chat if the stream bot added it\. Your chat commands are kept: link the channel again to bring them back\.' : '';/);
+    assert.match(js, /var chatBotNote = b\.getAttribute\('data-platform'\) !== 'youtube'\s*\? ' CertiFried\\'s chat bot leaves its chat if the stream bot added it\. Your chat commands are kept: link the channel again to bring them back\.' : '';/);
     assert.match(read('dashboard/views/stream-bot/connections.ejs'), /data-unlink-channel="<%= c\.id %>" data-platform="<%= c\.platform %>"/);
     // A kept row is remembered on the profile, so /privacy still reaches it (core/stream-bot/unlinked-chat-channels.js).
     assert.match(src, /for \(const c of await unlinkedChannelsOf\(p\)\) add\(c\.platform, c\.channelId\);/);

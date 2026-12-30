@@ -1,8 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/super-admin-music.css?v=5">
     <style>
         .sk-intro { color: var(--text-muted); font-size: 0.86rem; max-width: 70ch; margin: 0 0 1.25rem; display: grid; gap: 0.35rem; }
@@ -44,7 +43,7 @@
         .sk-audit li .a-cleared { color: #e0a93b; font-weight: 600; }
         @media (max-width: 440px) { .sk-form { flex-direction: column; } .sk-btn { width: 100%; } }
     </style>
-<%- include('partials/site-head', { title: 'Service keys · Owner console · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Service keys · Owner console', noindex: true }) %>
 </head>
 <body>
     <%- include('partials/site-header', { user }) %>
@@ -186,7 +185,7 @@
             });
 
             clearBtn.addEventListener('click', async () => {
-                if (!window.confirm('Remove ' + k.label + ' from .env? This cannot be undone from here.')) return;
+                if (!await CFDialog.ask('Remove ' + k.label + ' from .env?', 'Remove the key', 'It cannot be brought back from here.')) return;
                 setBusy(true); say('Clearing…');
                 try {
                     await post(API + '/' + encodeURIComponent(k.key) + '/clear', {});

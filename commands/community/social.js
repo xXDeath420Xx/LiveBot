@@ -173,9 +173,6 @@ export default {
                         .addUserOption(opt =>
                             opt.setName('discord-user').setDescription('Link to a Discord user (optional)')
                         )
-                        .addStringOption(opt =>
-                            opt.setName('api_key').setDescription('Rumble ONLY: the streamer\'s Live Stream API key (rumble.com/account/livestream-api)')
-                        )
                 )
                 .addSubcommand(sub =>
                     sub.setName('remove')
@@ -257,6 +254,7 @@ export default {
                         )
                 )
                 .addSubcommand(streamerHistory.historySubcommand(platformChoices))
+                .addSubcommand(streamerHistory.roundupSubcommand)
         ),
 
     async execute(interaction) {
@@ -285,6 +283,9 @@ export default {
                         default: return await replyRetired(interaction, `socials feed ${subcommand}`);
                     }
 
+                // Removed with Rumble alerts (core/paused-platforms.js), still shown until the next command deploy.
+                case 'rumble': return await replyRetired(interaction, `socials rumble ${subcommand}`);
+
                 case 'tiktok':
                     switch (subcommand) {
                         case 'lookup': return await tiktokHandlers.handleTiktokLookup(interaction);
@@ -305,6 +306,7 @@ export default {
                         case 'import': return await streamerHandlers.handleImport(interaction);
                         case 'export': return await streamerHandlers.handleExport(interaction);
                         case 'history': return await streamerHistory.handleHistory(interaction);
+                        case 'roundup': return await streamerHistory.handleRoundup(interaction);
                     }
                     break;
             }

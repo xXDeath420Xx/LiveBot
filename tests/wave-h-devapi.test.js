@@ -52,6 +52,7 @@ function rig({ user = { id: OWNER, username: 'juniper' }, theme = 'dark', limits
             listChannels: async () => [{ platform: 'twitch', platform_user_id: '900', login: 'maple' }, { platform: 'youtube', platform_user_id: 'UCx', login: 'Maple' }],
             listVariables: async () => [...vars].map(([key_name, value_text]) => ({ key_name, value_text })),
             variableStore: { get: async (p, o, k) => vars.get(k) ?? null, set: async (p, o, k, v) => { vars.set(k, v); return { ok: true }; } },
+            listAutomations: async () => [{ id: 42, name: 'Boss fight', enabled: true, trigger_type: 'manual', actions: [{ type: 'chat.send', text: 'private' }] }, { id: 43, name: 'Off one', enabled: false }],
             getAutomation: async (p, id) => (id === 42 ? { id: 42, name: 'Boss fight', enabled: true, trigger_type: 'manual' } : id === 43 ? { id: 43, name: 'Off one', enabled: false } : null) },
         io: { sendChat: async (m) => { sent.push(m); return { ok: true }; } },
         engine: { runAutomation: async (p, a, ev, o) => { runs.push([a.id, o.vars, ev.metadata]); return { runId: 9, status: 'ok' }; } },
@@ -185,6 +186,9 @@ test('the key API: chat (never YouTube), variables, automations; each write is i
     r = await req(t.a, 'POST', `${DEV_BASE}/automations/42/run`, { key: k.key, body: { args: { Level: '3', 'bad key!': 'x' } } });
     assert.equal(r.body.runId, 9);
     assert.deepEqual(t.runs[0][1], { 'args.level': '3' });
+    // The numbers to run can be asked for (SBOT-54): names and on or off, nothing of what they do, and only with the right to run them.
+    assert.deepEqual((await req(t.a, 'GET', `${DEV_BASE}/automations`, { key: k.key })).body.automations, [{ id: 42, name: 'Boss fight', enabled: true }, { id: 43, name: 'Off one', enabled: false }]);
+    assert.equal((await req(t.a, 'GET', `${DEV_BASE}/automations`, { key: (await makeKey(t, ['events:read'])).key })).status, 403);
     const byKey = t.activity.filter((e) => e.actor?.kind === 'api');
     assert.deepEqual(byKey.map((e) => [e.area, e.action]), [['api', 'send'], ['counters', 'set'], ['automations', 'run']]);
     assert.equal(byKey[0].actor.id, `key:${k.id}`);
@@ -230,6 +234,53 @@ test('the event stream sends safe events as SSE and caps streams per key', async
     assert.match(text, /: keep-alive/);
     const recent = await req(t.a, 'GET', `${DEV_BASE}/events/recent`, { key: k.key });
     assert.equal(recent.body.events[0].type, 'raid');
+});
+
+test('an event stream ends with its key: revoked here, revoked in another process, or the bot switched off', async () => {
+    const t = rig();
+    const srv = t.a.listen(0, '127.0.0.1');
+    await new Promise((r) => srv.once('listening', r));
+    const { port } = srv.address();
+    const open = (key) => new Promise((resolve) => {
+        const r = http.request({ host: '127.0.0.1', port, path: `${DEV_BASE}/events`, headers: { Authorization: `Bearer ${key}` } }, (res) => {
+            const s = { status: res.statusCode, ended: false, text: '', r };
+            res.on('data', (c) => { s.text += c; });
+            res.on('close', () => { s.ended = true; });
+            resolve(s);
+        });
+        r.on('error', () => {});
+        r.end();
+    });
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const event = { type: 'raid', platform: 'twitch', amount: 1, metadata: {} };
+    try {
+        const [first, second, third] = [await makeKey(t, ['events:read']), await makeKey(t, ['events:read']), await makeKey(t, ['events:read'])];
+        const [a, b, c] = [await open(first.key), await open(second.key), await open(third.key)];
+        assert.deepEqual([a.status, b.status, c.status], [200, 200, 200]);
+
+        assert.equal((await req(t.a, 'POST', `/stream/bot/api/developer/keys/${first.id}/revoke`)).status, 200);
+        t.sb.devapi.hub.publish(7, event);
+        await wait(10);
+        assert.deepEqual([a.ended, /raid/.test(a.text)], [true, false], 'at once, and nothing more is sent');
+        assert.deepEqual([b.ended, /raid/.test(b.text)], [false, true], 'the other keys go on');
+
+        // A database that does not answer ends nothing.
+        const query = t.db.query;
+        t.db.query = async () => { throw new Error('no database'); };
+        await wait(120);
+        assert.equal(b.ended, false);
+        t.db.query = query;
+
+        t.db.rows.find((r) => r.id === second.id).revoked_at = new Date();
+        await wait(120);
+        assert.deepEqual([b.ended, c.ended], [true, false], 'at the next sign of life');
+        assert.equal(t.sb.devapi.hub.count(7), 1);
+
+        t.profile.enabled = false;
+        await wait(120);
+        assert.equal(c.ended, true);
+        assert.equal(t.sb.devapi.hub.count(7), 0);
+    } finally { srv.close(); srv.closeAllConnections?.(); }
 });
 
 test('the page: session needed, Dark/Light/Sand, no inline script, the key shown once and never listed', async () => {

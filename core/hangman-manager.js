@@ -4,9 +4,12 @@ import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
 import { randomCommonWords } from './word-bank.js';
 import { updateChallengeProgress } from './daily-challenges-manager.js';
+import { addCurrency, economyStatus } from './economy-manager.js';
+import { openGames, editGameMessage } from './open-games.js';
 
-// Store active hangman games
-const activeHangmanGames = new Map();
+// Running games. They survive a restart, and end ten minutes after the last guess (timeUp).
+// state: guildId, userId, word, guessedLetters, wrongGuesses, maxWrongGuesses, startTime, difficulty, category, definition
+export const hangmanGames = openGames('hangman', { minutes: 10, timeout: timeUp });
 
 // Word lengths promised by the /arcade hangman difficulty choices.
 const DIFFICULTY_LENGTHS = { easy: [4, 5], medium: [6, 8], hard: [9, 20] };
@@ -63,11 +66,7 @@ export async function handleStart(interaction) {
     const category = interaction.options.getString('category') || 'random';
 
     // Check if user already has an active game
-    const existingGame = Array.from(activeHangmanGames.values()).find(
-        game => game.userId === interaction.user.id && game.guildId === interaction.guild.id
-    );
-
-    if (existingGame) {
+    if (await hangmanGames.of(interaction.guild.id, interaction.user.id)) {
         return interaction.reply({
             content: '❌ You already have an active hangman game! Use `/arcade hangman guess` to continue or `/arcade hangman give-up` to end it.',
             ephemeral: true
@@ -86,49 +85,42 @@ export async function handleStart(interaction) {
     const word = wordData.word.toUpperCase();
 
     // Initialize game
-    const gameId = `${interaction.guild.id}-${interaction.user.id}-${Date.now()}`;
-    const gameSession = {
-        gameId,
-        userId: interaction.user.id,
+    const running = await hangmanGames.open({
+        key: `${interaction.guild.id}-${interaction.user.id}-${Date.now()}`,
         guildId: interaction.guild.id,
+        userId: interaction.user.id,
         channelId: interaction.channel.id,
-        word,
-        guessedLetters: new Set(),
-        wrongGuesses: 0,
-        maxWrongGuesses: 6,
-        startTime: Date.now(),
-        difficulty,
-        category: wordData.category || 'general',
-        definition: wordData.definition
-    };
-
-    activeHangmanGames.set(gameId, gameSession);
+        state: {
+            userId: interaction.user.id,
+            guildId: interaction.guild.id,
+            word,
+            guessedLetters: [],
+            wrongGuesses: 0,
+            maxWrongGuesses: 6,
+            startTime: Date.now(),
+            difficulty,
+            category: wordData.category || 'general',
+            definition: wordData.definition
+        }
+    });
 
     // Send game board
-    await displayGame(interaction, gameSession, false);
-
-    // Set timeout to auto-end game after 10 minutes of inactivity
-    setTimeout(() => {
-        if (activeHangmanGames.has(gameId)) {
-            activeHangmanGames.delete(gameId);
-        }
-    }, 10 * 60 * 1000);
+    await displayGame(interaction, running, false);
 }
 
 export async function handleGuess(interaction) {
     let guess = interaction.options.getString('guess').toUpperCase().trim();
 
     // Find user's active game
-    const game = Array.from(activeHangmanGames.values()).find(
-        g => g.userId === interaction.user.id && g.guildId === interaction.guild.id
-    );
+    const running = await hangmanGames.of(interaction.guild.id, interaction.user.id);
 
-    if (!game) {
+    if (!running) {
         return interaction.reply({
             content: "❌ You don't have an active hangman game! Use `/arcade hangman start` to begin.",
             ephemeral: true
         });
     }
+    const game = running.state;
 
     // Check if single letter
     if (guess.length === 1) {
@@ -139,29 +131,27 @@ export async function handleGuess(interaction) {
             });
         }
 
-        if (game.guessedLetters.has(guess)) {
+        if (game.guessedLetters.includes(guess)) {
             return interaction.reply({
                 content: `❌ You already guessed the letter **${guess}**!`,
                 ephemeral: true
             });
         }
 
-        game.guessedLetters.add(guess);
+        game.guessedLetters.push(guess);
 
         if (!game.word.includes(guess)) {
             game.wrongGuesses++;
         }
 
-        await displayGame(interaction, game, false);
+        await displayGame(interaction, running, false);
 
     } else {
         // Full word guess
         if (guess === game.word) {
             // Correct! Fill in all letters
-            for (const letter of game.word) {
-                game.guessedLetters.add(letter);
-            }
-            await displayGame(interaction, game, false);
+            game.guessedLetters = [...new Set([...game.guessedLetters, ...game.word])];
+            await displayGame(interaction, running, false);
         } else {
             // Wrong word guess counts as 2 mistakes (capped so the gallows/lives never overflow)
             game.wrongGuesses = Math.min(game.maxWrongGuesses, game.wrongGuesses + 2);
@@ -171,38 +161,51 @@ export async function handleGuess(interaction) {
             });
 
             if (game.wrongGuesses >= game.maxWrongGuesses) {
-                await displayGame(interaction, game, true);
+                await displayGame(interaction, running, true);
+            } else {
+                await hangmanGames.save(running);
             }
         }
     }
 }
 
 export async function handleGiveUp(interaction) {
-    const game = Array.from(activeHangmanGames.values()).find(
-        g => g.userId === interaction.user.id && g.guildId === interaction.guild.id
-    );
+    const running = await hangmanGames.of(interaction.guild.id, interaction.user.id);
 
-    if (!game) {
+    if (!running) {
         return interaction.reply({
             content: "❌ You don't have an active hangman game!",
             ephemeral: true
         });
     }
 
-    game.wrongGuesses = game.maxWrongGuesses; // Trigger loss
-    await displayGame(interaction, game, true);
+    running.state.wrongGuesses = running.state.maxWrongGuesses; // Trigger loss
+    await displayGame(interaction, running, true);
 }
 
-export async function displayGame(interaction, game, forceEnd = false) {
+/** Nobody guessed for ten minutes (core/open-games.js has closed the game): the last board says what the word was. */
+async function timeUp(running) {
+    await editGameMessage(running, {
+        embeds: [new EmbedBuilder().setColor('#808080').setTitle('Time is up')
+            .setDescription(`The word was **${running.state.word}**. A game ends ten minutes after the last guess, and this one does not count. Start another one with \`/arcade hangman start\`.`)],
+        components: []
+    });
+}
+
+export async function displayGame(interaction, running, forceEnd = false) {
+    const game = running.state;
     const isGameOver = forceEnd || game.wrongGuesses >= game.maxWrongGuesses || isWordComplete(game);
     const won = isWordComplete(game) && game.wrongGuesses < game.maxWrongGuesses;
+
+    // Whoever closes the game counts it: two guesses at the same moment are one end
+    if (isGameOver ? !await hangmanGames.close(running) : !await hangmanGames.save(running)) return;
 
     // Build display word
     let displayWord = '';
     for (const letter of game.word) {
         if (letter === ' ') {
             displayWord += '  ';
-        } else if (!isGuessable(letter) || game.guessedLetters.has(letter) || isGameOver) {
+        } else if (!isGuessable(letter) || game.guessedLetters.includes(letter) || isGameOver) {
             displayWord += letter + ' ';
         } else {
             displayWord += '_ ';
@@ -219,8 +222,8 @@ export async function displayGame(interaction, game, forceEnd = false) {
             { name: '⚡ Difficulty', value: game.difficulty, inline: true }
         );
 
-    if (game.guessedLetters.size > 0) {
-        const guessedArray = Array.from(game.guessedLetters).sort();
+    if (game.guessedLetters.length > 0) {
+        const guessedArray = [...game.guessedLetters].sort();
         const correctLetters = guessedArray.filter(l => game.word.includes(l));
         const wrongLetters = guessedArray.filter(l => !game.word.includes(l));
 
@@ -253,15 +256,16 @@ export async function displayGame(interaction, game, forceEnd = false) {
         // Daily challenges (fire-and-forget: a failure there must never break the game)
         updateChallengeProgress(game.guildId, game.userId, 'games', 1).catch(err =>
             logger.warn('[Hangman] Daily challenge progress failed', { error: err.message, guildId: game.guildId, userId: game.userId }));
-
-        // Remove game from active games
-        activeHangmanGames.delete(game.gameId);
     } else {
         embed.setFooter({ text: 'Use /arcade hangman guess <letter> to guess | /arcade hangman give-up to reveal' });
     }
 
     const method = interaction.replied ? 'followUp' : interaction.deferred ? 'editReply' : 'reply';
-    await interaction[method]({ embeds: [embed] });
+    const message = await interaction[method]({ embeds: [embed] });
+    if (!isGameOver && message?.id) {
+        running.messageId = message.id;   // the newest board is the one timeUp() edits
+        await hangmanGames.save(running);
+    }
 }
 
 export async function handleStats(interaction) {
@@ -307,7 +311,7 @@ export async function handleStats(interaction) {
 
 export function isWordComplete(game) {
     for (const letter of game.word) {
-        if (isGuessable(letter) && !game.guessedLetters.has(letter)) {
+        if (isGuessable(letter) && !game.guessedLetters.includes(letter)) {
             return false;
         }
     }
@@ -374,40 +378,8 @@ export async function updateHangmanStats(game, won) {
 
         // Check for economy rewards
         if (won) {
-            const [[economyConfig]] = await pool.execute(
-                'SELECT enabled FROM economy_config WHERE guild_id = ?',
-                [game.guildId]
-            );
-
-            if (economyConfig && economyConfig.enabled) {
-                const coinReward = Math.floor(score * 2);
-
-                // A member who never used the economy has no row: make it, so they are paid (H-807).
-                await pool.execute('INSERT IGNORE INTO user_economy (guild_id, user_id, wallet, bank) VALUES (?, ?, 0, 0)', [game.guildId, game.userId]);
-                const [paid] = await pool.execute(
-                    'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-                    [coinReward, coinReward, game.guildId, game.userId]
-                );
-
-                const [[userEconomy]] = await pool.execute(
-                    'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ?',
-                    [game.guildId, game.userId]
-                );
-
-                if (userEconomy && paid?.affectedRows > 0) {
-                    await pool.execute(
-                        `INSERT INTO economy_transactions (guild_id, user_id, transaction_type, amount, balance_before, balance_after, description)
-                         VALUES (?, ?, 'reward', ?, ?, ?, ?)`,
-                        [
-                            game.guildId,
-                            game.userId,
-                            coinReward,
-                            userEconomy.wallet - coinReward,
-                            userEconomy.wallet,
-                            `Hangman game reward (${score} points)`
-                        ]
-                    );
-                }
+            if (await economyStatus(game.guildId) === 'enabled') {
+                await addCurrency(game.guildId, game.userId, Math.floor(score * 2), `Hangman game reward (${score} points)`);
             }
         }
 
@@ -415,5 +387,3 @@ export async function updateHangmanStats(game, won) {
         logger.error('[Hangman] Error updating stats:', { error: error.message });
     }
 }
-
-export { activeHangmanGames };

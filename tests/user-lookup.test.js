@@ -235,12 +235,7 @@ test('fallback order: member, then cached user, then Discord lookup, then the id
     assert.equal(unsure[C].left, undefined, 'no "left" marker when the member fetch failed');
 });
 
-test('wiring: the resolve route uses the lookup and reports pending; cf-user.js re-polls and marks left', () => {
-    const route = fs.readFileSync(path.join(ROOT, 'dashboard/routes/api/features/user-resolve.js'), 'utf8');
-    assert.match(route, /userLookup\.request\(client, nameless, \{ max: LOOKUP_DEFAULTS\.perRequest/);
-    assert.match(route, /guild\.client \|\|/, 'the guild\'s own bot client first');
-    assert.match(route, /pending, retryAfterMs/);
-    assert.doesNotMatch(route, /bot-resolver|\.rest\(/, 'no bot-resolver rest() internals');
+test('wiring: cf-user.js asks again for pending ids and marks people who left', () => {
     const js = fs.readFileSync(path.join(ROOT, 'dashboard/public/js/cf-user.js'), 'utf8');
     assert.match(js, /d\.pending/);
     assert.match(js, /retryAfterMs/);

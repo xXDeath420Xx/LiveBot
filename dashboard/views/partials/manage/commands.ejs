@@ -29,12 +29,10 @@ const pConfig = typeof prefixConfig !== 'undefined' ? prefixConfig : {};
 const pAliases = typeof prefixAliases !== 'undefined' ? prefixAliases : [];
 const currentPrefix = pConfig.prefix || '!';
 
-// Categories that default to mod-only when no explicit restriction exists
-const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
-
-// Build category lookup: command name -> category
-const commandCategoryMap = {};
-commands.forEach(cmd => { commandCategoryMap[cmd.name] = cmd.category || 'General'; });
+// What a command is with no row (core/command-restrictions.js needsManageServer): Mod only, otherwise Everyone.
+const defaults = {};
+commands.forEach(cmd => { defaults[cmd.name] = cmd.modOnly ? 'mod_only' : 'everyone'; });
+const defaultState = (cmdName) => defaults[cmdName] || 'everyone';
 
 function getRestrictionState(cmdName) {
     const r = restrictions[cmdName];
@@ -43,15 +41,7 @@ function getRestrictionState(cmdName) {
         if (r.admin_only) return 'mod_only';
         return 'everyone';
     }
-    // No explicit restriction — use category default
-    const category = commandCategoryMap[cmdName] || 'General';
-    if (ADMIN_CATEGORIES.has(category)) return 'mod_only';
-    return 'everyone';
-}
-
-// What a command is with no row: Mod only for the admin categories, otherwise Everyone.
-function defaultState(cmdName) {
-    return ADMIN_CATEGORIES.has(commandCategoryMap[cmdName] || 'General') ? 'mod_only' : 'everyone';
+    return defaultState(cmdName);
 }
 
 // Pickers for the settings drawer: roles in Discord's order with their colour, channels with their kind.
@@ -105,7 +95,7 @@ function groupRunHow(cmd, group) {
 %>
 <style>
     .cmd-search.cf-search { width: 100%; margin: 0 0 var(--cf-6); }
-    #commandSaveBar { position: sticky; bottom: var(--cf-4); z-index: 100; margin: 0 0 var(--cf-6); padding: var(--cf-3) var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-accent); border-radius: var(--cf-radius-lg); }
+    #commandSaveBar { position: sticky; bottom: calc(var(--cfs-bar-h, 0px) + var(--cf-4)); z-index: 100; margin: 0 0 var(--cf-6); padding: var(--cf-3) var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-accent); border-radius: var(--cf-radius-lg); }
     .cmd-savebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--cf-2) var(--cf-4); }
     .cmd-savebar-text { font-size: var(--cf-text-sm); color: var(--cf-text-2); }
     .cmd-savebar-actions { display: flex; flex-wrap: wrap; gap: var(--cf-2); }
@@ -203,7 +193,7 @@ function groupRunHow(cmd, group) {
         <div>
             <div class="page-section-title">
                 <i class="fas fa-terminal"></i>
-                <span>Bot commands</span>
+                <h1><%= locals.pageTitle || 'Bot commands' %></h1>
             </div>
             <div class="page-section-subtitle">Settings on each command set roles, channels, cooldown and how it replies.</div>
         </div>
@@ -282,12 +272,12 @@ function groupRunHow(cmd, group) {
                                 data-original="<%= state %>"
                                 data-current="<%= state %>"
                                 data-default="<%= defaultState(command.name) %>">
-                            <option value="everyone" <%= state === 'everyone' ? 'selected' : '' %>>Everyone</option>
-                            <option value="mod_only" <%= state === 'mod_only' ? 'selected' : '' %>>Mod only</option>
+                            <option value="everyone" <%= state === 'everyone' ? 'selected' : '' %>><%= command.needs || 'Everyone' %></option>
+                            <option value="mod_only" <%= state === 'mod_only' ? 'selected' : '' %>><%= command.needs ? 'Manage Server' : 'Mod only' %></option>
                             <option value="disabled" <%= state === 'disabled' ? 'selected' : '' %>>Disabled</option>
                         </select>
                         <button type="button" class="btn btn-sm btn-secondary cmd-open-settings"
-                                data-cmd-key="<%= command.name %>" data-cmd-label="<%= label %>"
+                                data-cmd-key="<%= command.name %>" data-cmd-label="<%= label %>"<% if (command.needs) { %> data-cmd-needs="<%= command.needs %>"<% } %>
                                 data-cmd-run="<%= commandRunHow(command, shown) %>"
                                 data-cmd-desc="<%= command.description %>" aria-label="Settings for <%= label %>">Settings</button>
                     </div>
@@ -665,6 +655,8 @@ function checkForChanges() {
     saveBar.style.display = hasChanges ? '' : 'none';
 }
 
+(window.cfUnsavedWatch = window.cfUnsavedWatch || []).push(() => (document.getElementById('commandSaveBar').style.display === 'none' ? '' : 'Command access'));   // js/cf-unsaved.js asks before leaving
+
 function toggleCommandTree(btn) {
     const item = btn.closest('.cmd-tree-item');
     const children = item.querySelector('.cmd-tree-children');
@@ -829,6 +821,8 @@ function resetAllRestrictions() {
         $('cmdDrawerTitle').textContent = current.label;
         $('cmdDrawerDesc').textContent = btn.dataset.cmdDesc || '';
         $('cmdRunHow').textContent = btn.dataset.cmdRun || '';
+        // Discord shows such a command only to people with this permission (or to the roles set under Integrations).
+        $('cmdAccess').options[0].textContent = btn.dataset.cmdNeeds ? 'Everyone with ' + btn.dataset.cmdNeeds : 'Everyone';
         loadSeries(key);
         var s = CMD_SETTINGS[key] || null;
         if (current.parent) {
@@ -850,8 +844,8 @@ function resetAllRestrictions() {
         return true;
     };
 
-    function close(force) {
-        if (!force && dirty && !confirm('Close without saving these changes?')) return;
+    async function close(force) {
+        if (!force && dirty && !await CFDialog.ask('Close without saving these changes?', 'Close without saving', { keep: 'Go on editing', danger: true })) return;
         drawer.hidden = true;
         document.body.style.overflow = '';
         if (current && current.opener && current.opener.focus) current.opener.focus();
@@ -922,7 +916,7 @@ function resetAllRestrictions() {
 
     $('cmdDrawerReset').addEventListener('click', async function () {
         if (!current) return;
-        if (!confirm('Reset ' + current.label + ' to its defaults?')) return;
+        if (!await CFDialog.ask('Reset ' + current.label + ' to its defaults?', 'Reset it')) return;
         var key = current.key;
         var btn = this;
         btn.disabled = true;
@@ -1131,7 +1125,7 @@ async function addAlias() {
 }
 
 async function deleteAlias(alias) {
-    if (!confirm('Delete alias ' + CURRENT_PREFIX + alias + '?')) return;
+    if (!await CFDialog.ask('Delete the alias ' + CURRENT_PREFIX + alias + '?', 'Delete the alias')) return;
 
     try {
         var response = await fetch('/api/guilds/' + CMD_GUILD_ID + '/prefix-commands/aliases/' + encodeURIComponent(alias), {

@@ -1,12 +1,12 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import encryption from '../utils/encryption.js';
-import { platformClient, storefrontClient } from '../utils/fourthwall-api.js';
-import {
-    generateConnectionToken, pseudonymFor, sanitizeUserText, truncate, formatCurrency,
-    EVENT_CATEGORY_MAP, ALL_EVENT_TYPES, parseHexColor, EMBED_DEFAULT_COLOR
-} from './fourthwall-helpers.js';
-import { EmbedBuilder } from 'discord.js';
+import { platformClient } from '../utils/fourthwall-api.js';
+import { ALL_EVENT_TYPES, CATEGORIES, EVENT_CATEGORY_MAP, generateConnectionToken, shopHandleOf, webhooksOf } from './fourthwall-helpers.js';
+import { eventEmbed } from './fourthwall-events.js';
+import { channelIn } from '../utils/guild-channel.js';
+
+const siteUrl = () => (process.env.FOURTHWALL_WEBHOOK_BASE_URL || process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '');
 
 function encryptStr(value) {
     return JSON.stringify(encryption.encrypt(value));
@@ -22,117 +22,77 @@ function decryptStr(value) {
 }
 
 export default class FourthwallManager {
-    constructor(client) {
+    /** @param client the bot that posts; null where only settings are needed (the dashboard). @param api utils/fourthwall-api.js platformClient */
+    constructor(client, { api = platformClient } = {}) {
         this.client = client;
+        this.api = api;
     }
 
     // ── Connection lifecycle ─────────────────────────────────────────────────
 
-    async connectShop({ guildId, shopHandle, apiUser, apiPass, storefrontToken, connectedBy }) {
-        const webhookBase = process.env.FOURTHWALL_WEBHOOK_BASE_URL;
-        if (!webhookBase) throw new Error('FOURTHWALL_WEBHOOK_BASE_URL not configured');
-
-        const platform = platformClient(apiUser, apiPass);
+    /**
+     * Connect the shop an API login belongs to, or save a new login and signing secret for one that is connected
+     * already. The API makes the webhook but never tells the signing secret (docs: "Creating a Webhook"), so the owner
+     * copies that from the same settings page. A failure throws a sentence for people, marked `fourthwall`.
+     */
+    async connectShop({ guildId, apiUser, apiPass, signingSecret, storefrontToken = null, connectedBy }) {
+        const platform = this.api(apiUser, apiPass);
         const shop = await platform.getShop();
+        const handle = shopHandleOf(shop.domain) || shopHandleOf(shop.publicDomain) || String(shop.domain || shop.id || '').slice(0, 100);
+        if (!handle) throw Object.assign(new Error('Fourthwall did not say which shop this login is for. Try again in a minute.'), { fourthwall: true });
 
-        const connectionToken = generateConnectionToken();
-        const webhookUrl = `${webhookBase.replace(/\/+$/, '')}/webhooks/fourthwall/${connectionToken}`;
-
-        const [insert] = await pool.execute(
-            `INSERT INTO fourthwall_connections
-                (guild_id, shop_handle, shop_name, shop_id, api_username, api_password,
-                 storefront_token, connection_token, connected_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-                guildId, shopHandle, shop.name || shopHandle, shop.id || null,
-                encryptStr(apiUser), encryptStr(apiPass),
-                storefrontToken || null, connectionToken, connectedBy
-            ]
-        );
-        const connectionId = insert.insertId;
-
-        // Register webhooks. First successful create returns the shared HMAC secret.
-        const registered = [];
-        let webhookSecret = null;
-        for (const eventType of ALL_EVENT_TYPES) {
-            try {
-                const created = await platform.createWebhook({ url: webhookUrl, eventType });
-                registered.push({ id: created.id, eventType });
-                if (!webhookSecret && created.secret) webhookSecret = created.secret;
-            } catch (err) {
-                logger.warn('[FW Manager] webhook create failed', {
-                    connectionId, eventType, err: err.message
-                });
-            }
-        }
-        if (!webhookSecret) {
-            // Best-effort: try to delete any webhooks that did get created (they'd point at our
-            // 404 URL otherwise). If delete fails, orphan them so the daily cleanup retries.
-            const encUser = encryptStr(apiUser);
-            const encPass = encryptStr(apiPass);
-            for (const wh of registered) {
-                try {
-                    await platform.deleteWebhook(wh.id);
-                } catch (err) {
-                    await pool.execute(
-                        `INSERT INTO fourthwall_orphan_webhooks (connection_id, webhook_id, api_username, api_password) VALUES (?, ?, ?, ?)`,
-                        [connectionId, wh.id, encUser, encPass]
-                    ).catch(e => logger.error('[FW Manager] orphan insert on partial-fail', { err: e.message }));
-                }
-            }
-            await pool.execute(`DELETE FROM fourthwall_connections WHERE id = ?`, [connectionId]);
-            throw new Error('Fourthwall returned no webhook secret — webhook registration failed entirely.');
-        }
-
-        await pool.execute(
-            `UPDATE fourthwall_connections SET webhook_secret = ?, webhook_ids = ? WHERE id = ?`,
-            [encryptStr(webhookSecret), JSON.stringify(registered), connectionId]
-        );
-
-        // Seed default routing (cart_abandoned starts disabled — internal-only).
-        const categories = ['orders','donations','memberships','giveaways','promotions','newsletter','thank_you','cart_abandoned'];
-        for (const cat of categories) {
-            await pool.execute(
-                `INSERT IGNORE INTO fourthwall_event_routing (connection_id, event_category, enabled) VALUES (?, ?, ?)`,
-                [connectionId, cat, cat === 'cart_abandoned' ? 0 : 1]
+        const old = await this.getConnection(guildId, handle);
+        const token = old?.connection_token || generateConnectionToken();
+        let id = old?.id;
+        if (!old) {
+            // The row comes first: an event that finds no row makes Fourthwall delete the webhook again (410).
+            const [insert] = await pool.execute(
+                `INSERT INTO fourthwall_connections (guild_id, shop_handle, api_username, api_password, connection_token, connected_by)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                [guildId, handle, encryptStr(apiUser), encryptStr(apiPass), token, connectedBy]
             );
+            id = insert.insertId;
         }
-
-        return { connectionId, registeredEvents: registered.length, shopName: shop.name };
+        let webhook;
+        try {
+            webhook = await platform.createWebhook({ url: `${siteUrl()}/webhooks/fourthwall/${token}`, allowedTypes: ALL_EVENT_TYPES });
+        } catch (err) {
+            if (!old) await pool.execute('DELETE FROM fourthwall_connections WHERE id = ?', [id]);
+            throw err;
+        }
+        await pool.execute(
+            `UPDATE fourthwall_connections SET shop_name = ?, shop_id = ?, api_username = ?, api_password = ?, storefront_token = ?, webhook_secret = ?, webhook_ids = ? WHERE id = ?`,
+            [shop.name || handle, shop.id || null, encryptStr(apiUser), encryptStr(apiPass), storefrontToken || old?.storefront_token || null, encryptStr(signingSecret), JSON.stringify([{ id: webhook.id }]), id]
+        );
+        for (const w of webhooksOf(old)) await platform.deleteWebhook(w.id).catch((err) => logger.debug('[FW Manager] old webhook stays', { err: err.message }));
+        for (const c of CATEGORIES) {
+            await pool.execute(`INSERT IGNORE INTO fourthwall_event_routing (connection_id, event_category, enabled) VALUES (?, ?, ?)`, [id, c.key, c.on ? 1 : 0]);
+        }
+        return { connectionId: id, shopHandle: handle, shopName: shop.name || handle };
     }
 
     async disconnectShop({ guildId, shopHandle }) {
-        const [rows] = await pool.execute(
-            `SELECT id, api_username, api_password, webhook_ids
-             FROM fourthwall_connections WHERE guild_id = ? AND shop_handle = ?`,
-            [guildId, shopHandle]
-        );
-        if (rows.length === 0) throw new Error('Shop not connected to this guild');
-        const conn = rows[0];
+        const conn = await this.getConnection(guildId, shopHandle);
+        if (!conn) throw Object.assign(new Error('That shop is not connected to this server.'), { fourthwall: true });
 
-        const apiUser = decryptStr(conn.api_username);
-        const apiPass = decryptStr(conn.api_password);
-        const platform = platformClient(apiUser, apiPass);
-        const webhookIds = conn.webhook_ids ? (typeof conn.webhook_ids === 'string' ? JSON.parse(conn.webhook_ids) : conn.webhook_ids) : [];
-
-        let removed = 0, orphaned = 0;
-        for (const wh of webhookIds) {
+        const platform = this.platformForConnection(conn);
+        for (const w of webhooksOf(conn)) {
             try {
-                await platform.deleteWebhook(wh.id);
-                removed++;
+                await platform.deleteWebhook(w.id);
             } catch (err) {
-                orphaned++;
+                if (err.status === 404) continue;
+                // jobs/fourthwall-cleanup.js tries again. The receiver also answers 410 from now on, which removes it too.
                 await pool.execute(
                     `INSERT INTO fourthwall_orphan_webhooks (connection_id, webhook_id, api_username, api_password)
                      VALUES (?, ?, ?, ?)`,
-                    [conn.id, wh.id, conn.api_username, conn.api_password]
+                    [conn.id, w.id, conn.api_username, conn.api_password]
                 );
-                logger.warn('[FW Manager] webhook delete failed, orphaning', { id: wh.id, err: err.message });
+                logger.warn('[FW Manager] webhook delete failed, trying again later', { id: w.id, err: err.message });
             }
         }
 
         await pool.execute(`DELETE FROM fourthwall_connections WHERE id = ?`, [conn.id]);
-        return { removed, orphaned };
+        return { shopName: conn.shop_name || conn.shop_handle };
     }
 
     async listConnections(guildId) {
@@ -162,12 +122,15 @@ export default class FourthwallManager {
     platformForConnection(conn) {
         const user = decryptStr(conn.api_username);
         const pass = decryptStr(conn.api_password);
-        return platformClient(user, pass);
+        return this.api(user, pass);
     }
 
     // ── Routing ─────────────────────────────────────────────────────────────
 
-    async setRouting({ connectionId, category, channelId, enabled }) {
+    /** guildId: the server that owns the connection; a connection number of another server is refused. */
+    async setRouting({ guildId, connectionId, category, channelId, enabled }) {
+        const [[own]] = await pool.execute('SELECT id FROM fourthwall_connections WHERE id = ? AND guild_id = ?', [connectionId, guildId]);
+        if (!own) throw new Error('Shop not connected to this guild');
         await pool.execute(
             `INSERT INTO fourthwall_event_routing (connection_id, event_category, channel_id, enabled)
              VALUES (?, ?, ?, ?)
@@ -226,176 +189,21 @@ export default class FourthwallManager {
 
     // ── Event handling ──────────────────────────────────────────────────────
 
-    async handleEvent(eventType, payload, connection) {
-        const category = EVENT_CATEGORY_MAP[eventType];
-        if (!category) {
-            logger.info('[FW Manager] unmapped event type', { eventType, connectionId: connection.id });
-            return;
-        }
+    /** Post one event (core/fourthwall-events.js readEvent) in the channel the server chose for its kind. */
+    async handleEvent(event, connection) {
+        const category = EVENT_CATEGORY_MAP[event?.type];
+        const channelId = category ? await this.resolveChannelId(connection, category) : null;
+        if (!channelId) return;
 
-        const channelId = await this.resolveChannelId(connection, category);
-        if (!channelId) {
-            logger.info('[FW Manager] no channel routed', { category, connectionId: connection.id });
-            return;
-        }
-
-        const channel = await this.client.channels.fetch(channelId).catch(() => null);
+        const channel = await channelIn(this.client, connection.guild_id, channelId);
         if (!channel) {
             logger.warn('[FW Manager] channel not fetchable', { channelId, category });
             return;
         }
-
         const cfg = await this.getGuildConfig(connection.guild_id);
-        const embed = this.buildEmbed(eventType, payload, connection, cfg);
-        if (!embed) return;
-
-        await channel.send({
-            embeds: [embed],
-            allowedMentions: { parse: [] }
-        }).catch(err => {
+        await channel.send({ embeds: [eventEmbed(event, cfg)], allowedMentions: { parse: [] } }).catch(err => {
             logger.error('[FW Manager] send failed', { channelId, err: err.message });
         });
-
-        await pool.execute(
-            `UPDATE fourthwall_connections SET last_event_at = NOW() WHERE id = ?`,
-            [connection.id]
-        );
-    }
-
-    buildEmbed(eventType, payload, connection, cfg) {
-        const color = parseHexColor(cfg.embed_color);
-        const category = EVENT_CATEGORY_MAP[eventType];
-        switch (category) {
-            case 'orders': return this.buildOrderEmbed(eventType, payload, connection, cfg, color);
-            case 'donations': return this.buildDonationEmbed(payload, connection, cfg, color);
-            case 'memberships': return this.buildMembershipEmbed(eventType, payload, connection, cfg, color);
-            case 'giveaways': return this.buildGiveawayEmbed(eventType, payload, connection, cfg, color);
-            case 'promotions': return this.buildPromotionEmbed(eventType, payload, connection, cfg, color);
-            case 'newsletter': return this.buildNewsletterEmbed(payload, connection, cfg, color);
-            case 'thank_you': return this.buildThankYouEmbed(payload, connection, cfg, color);
-            case 'cart_abandoned': return this.buildCartAbandonedEmbed(eventType, payload, connection, cfg, color);
-            default: return null;
-        }
-    }
-
-    nameFor(customerId, customerName, cfg, connection) {
-        if (cfg.show_customer_names && customerName) return sanitizeUserText(customerName);
-        return pseudonymFor(customerId || 'anon', connection.guild_id);
-    }
-
-    buildOrderEmbed(eventType, p, connection, cfg, color) {
-        const name = this.nameFor(p.customerId, p.customerName, cfg, connection);
-        const items = (p.items || []).slice(0, 3).map(i => `• ${sanitizeUserText(i.name)} × ${sanitizeUserText(String(i.quantity ?? '?'))}`).join('\n');
-        const more = (p.items || []).length > 3 ? `\n…and ${p.items.length - 3} more` : '';
-        const embed = new EmbedBuilder()
-            .setColor(color)
-            .setTitle(eventType === 'GIFT_PURCHASE' ? '🎁 New gift purchase' : '🛒 New order')
-            .setDescription(`From **${name}**`)
-            .addFields({ name: 'Items', value: (items + more) || '_(unknown)_' });
-        if (cfg.show_amounts && p.total != null) {
-            embed.addFields({ name: 'Total', value: formatCurrency(p.total, p.currency), inline: true });
-        }
-        if (p.shippingCountry) embed.addFields({ name: 'Ships to', value: String(p.shippingCountry), inline: true });
-        if (p.orderNumber) embed.setFooter({ text: `Order …${String(p.orderNumber).slice(-4)}` });
-        embed.setTimestamp(new Date(p.createdAt || Date.now()));
-        return embed;
-    }
-
-    buildDonationEmbed(p, connection, cfg, color) {
-        const name = this.nameFor(p.customerId, p.customerName, cfg, connection);
-        const embed = new EmbedBuilder()
-            .setColor(color)
-            .setTitle('💝 New donation')
-            .setDescription(`**${name}** sent a donation!`);
-        if (cfg.show_amounts && p.amount != null) {
-            embed.addFields({ name: 'Amount', value: `**${formatCurrency(p.amount, p.currency)}**`, inline: true });
-        }
-        if (p.message) {
-            embed.addFields({ name: 'Message', value: truncate(sanitizeUserText(p.message), 500) });
-        }
-        embed.setTimestamp(new Date(p.createdAt || Date.now()));
-        return embed;
-    }
-
-    buildMembershipEmbed(eventType, p, connection, cfg, color) {
-        const name = this.nameFor(p.customerId, p.customerName, cfg, connection);
-        const verb = eventType === 'SUBSCRIPTION_PURCHASED' ? 'joined'
-                   : eventType === 'SUBSCRIPTION_CHANGED' ? 'changed tier'
-                   : 'expired';
-        const embed = new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`🎟 Membership ${verb}`)
-            .setDescription(`**${name}** — ${sanitizeUserText(p.tierName || 'unknown tier')}`);
-        if (p.period) embed.addFields({ name: 'Period', value: sanitizeUserText(p.period), inline: true });
-        embed.setTimestamp(new Date(p.eventAt || Date.now()));
-        return embed;
-    }
-
-    buildGiveawayEmbed(eventType, p, connection, cfg, color) {
-        const ended = eventType === 'GIVEAWAY_DRAW_ENDED';
-        const embed = new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`🎁 Giveaway ${ended ? 'ended' : 'started'}`)
-            .setDescription(sanitizeUserText(p.prize || 'Giveaway draw'))
-            .addFields(
-                { name: 'Draw ID', value: String(p.drawId || '—'), inline: true },
-                { name: 'Entries', value: String(p.entryCount ?? '—'), inline: true }
-            );
-        if (ended && p.winner) {
-            embed.addFields({ name: '🏆 Winner', value: sanitizeUserText(p.winner) });
-        }
-        return embed;
-    }
-
-    buildPromotionEmbed(eventType, p, connection, cfg, color) {
-        const statusVerb = eventType === 'PROMOTION_CREATED' ? 'created'
-                         : eventType === 'PROMOTION_STATUS_CHANGED' ? sanitizeUserText(String(p.status || 'updated'))
-                         : 'updated';
-        const embed = new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`🏷 Promo ${statusVerb}`)
-            .addFields(
-                { name: 'Code', value: '`' + sanitizeUserText(p.code || '—') + '`', inline: true },
-                { name: 'Discount', value: sanitizeUserText(String(p.discount || '—')), inline: true }
-            );
-        if (p.expiresAt) {
-            const ts = Math.floor(new Date(p.expiresAt).getTime() / 1000);
-            if (Number.isFinite(ts)) {
-                embed.addFields({ name: 'Expires', value: `<t:${ts}:R>`, inline: true });
-            }
-        }
-        return embed;
-    }
-
-    buildNewsletterEmbed(p, connection, cfg, color) {
-        return new EmbedBuilder()
-            .setColor(color)
-            .setTitle('📬 New newsletter subscriber')
-            .setDescription('A new subscriber joined the shop newsletter.');
-    }
-
-    buildThankYouEmbed(p, connection, cfg, color) {
-        const name = this.nameFor(p.customerId, p.customerName, cfg, connection);
-        const embed = new EmbedBuilder()
-            .setColor(color)
-            .setTitle('✨ Thank-you message sent')
-            .setDescription(`To **${name}**`);
-        if (p.message) {
-            embed.addFields({ name: 'Message', value: truncate(sanitizeUserText(p.message), 500) });
-        }
-        return embed;
-    }
-
-    buildCartAbandonedEmbed(eventType, p, connection, cfg, color) {
-        const after = eventType === 'CART_ABANDONED_72H' ? '72h'
-                    : eventType === 'CART_ABANDONED_24H' ? '24h' : '1h';
-        const embed = new EmbedBuilder()
-            .setColor(color)
-            .setTitle(`🛒 Abandoned cart (${after})`);
-        if (cfg.show_amounts && p.total != null) {
-            embed.addFields({ name: 'Cart total', value: formatCurrency(p.total, p.currency), inline: true });
-        }
-        return embed;
     }
 }
 

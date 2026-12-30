@@ -19,6 +19,7 @@ import multer from 'multer';
 import { PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
 import { liveConfigAccess } from '../../../../core/protection-exempt.js';
+import { refuseGiven } from '../../../services/given-roles.js';
 import ap from '../../../../core/avatar-protection.js';
 import { AVATAR_ACTIONS, MIN_THRESHOLD, MAX_PROTECTED, VARIANT_LABELS } from '../../../../core/avatar-match-logic.js';
 
@@ -81,21 +82,6 @@ const fail = (res, where, err) => {
     logger.error(`[API avatar-protection] ${where} failed: ${err.message}`);
     res.status(500).json({ error: `Could not ${where}. Try again in a moment.` });
 };
-/**
- * Why the bot cannot use a role as the flag role (managed by an integration, or at/above the bot's highest
- * role), or null. A role already saved may be re-saved unchanged, so saving other settings never fails on it.
- */
-async function flagRoleRefusal(guild, roleId) {
-    const role = guild.roles.cache.get(roleId);
-    const top = guild.members.me?.roles?.highest?.position;
-    if (!role || !(role.managed || (typeof top === 'number' && role.position >= top))) return null;
-    const saved = await ap.getSettings(guild.id).then(s => s.flagRoleId).catch(() => null);
-    if (String(saved || '') === roleId) return null;
-    return role.managed
-        ? 'That role is managed by an integration, so the bot cannot give it.'
-        : 'That role is not below the bot\'s highest role, so the bot cannot give it. Move the bot\'s role higher, or pick another role.';
-}
-
 const roleRow = (guild, id) => {
     const r = guild.roles.cache.get(id);
     return r ? { id, name: r.name, color: r.hexColor === '#000000' ? null : r.hexColor, deleted: false } : { id, name: null, color: null, deleted: true };
@@ -169,12 +155,7 @@ router.post('/settings', async (req, res) => {
         return res.status(400).json({ error: 'The review threshold cannot be above the act threshold.' });
     }
     if (AVATAR_ACTIONS.includes(b.action)) patch.action = b.action;
-    if (b.flagRoleId !== undefined) {
-        if (b.flagRoleId && !req.guildObject.roles.cache.has(String(b.flagRoleId))) return res.status(400).json({ error: 'That role is not in this server.' });
-        const refusal = b.flagRoleId ? await flagRoleRefusal(req.guildObject, String(b.flagRoleId)) : null;
-        if (refusal) return res.status(400).json({ error: refusal });
-        patch.flagRoleId = b.flagRoleId ? String(b.flagRoleId) : null;
-    }
+    if (b.flagRoleId !== undefined) patch.flagRoleId = b.flagRoleId ? String(b.flagRoleId) : null;
     if (b.timeoutMinutes !== undefined) {
         const n = Number(b.timeoutMinutes);
         if (!Number.isFinite(n) || n < 1 || n > 40320) return res.status(400).json({ error: 'Timeout must be 1 to 40320 minutes (28 days).' });
@@ -192,6 +173,8 @@ router.post('/settings', async (req, res) => {
         if (Array.isArray(a.roles)) patch.autopilot.roles = ids(a.roles).filter(id => req.guildObject.roles.cache.has(id));
     }
     try {
+        const no = await refuseGiven(req, 'flag role for avatars', { flag: patch.flagRoleId }, { on: patch.enabled });
+        if (no) return res.status(400).json({ error: no });
         const settings = await ap.saveSettings(req.guildObject, patch, req.user.id);
         logger.info(`[API avatar-protection] ${req.user.username} saved settings in ${req.guildObject.id}`);
         res.json({ ok: true, settings });
@@ -324,15 +307,15 @@ router.post('/autopilot/sync', async (req, res) => {
 
 // ── cleanse & review ────────────────────────────────────────────────────────
 
-router.get('/cleanse', (req, res) => {
-    res.json(ap.cleanseStatus(req.guildObject.id));
+router.get('/cleanse', async (req, res) => {
+    res.json(await ap.cleanseStatus(req.guildObject.id));
 });
 
 router.post('/cleanse', async (req, res) => {
     const mode = req.body?.mode === 'force' ? 'force' : 'review';
     // Force mode can carry out the configured actions, so it needs every permission those can need.
     if (!(await writer(req, res, mode === 'force' ? ['ban', 'kick', 'timeout', 'flag'] : []))) return;
-    const out = ap.startCleanse(req.guildObject, { mode }, req.user.id);
+    const out = await ap.startCleanse(req.guildObject, { mode }, req.user.id);
     if (!out.ok) return res.status(409).json({ error: out.error });
     logger.info(`[API avatar-protection] ${req.user.username} started a ${mode} avatar scan in ${req.guildObject.id}`);
     res.json({ ok: true });

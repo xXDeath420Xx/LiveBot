@@ -1,6 +1,6 @@
 /*
  * Game watcher (2026-12-13): the automation step that saves the last seconds of the game as examples, e.g. a !hit command
- * that a mod types when Member72 gets hit by the cart. The examples teach the detector what that moment looks like
+ * that a mod types when Maple gets hit by the cart. The examples teach the detector what that moment looks like
  * (frames.js keeps the pictures). Registered through actions.js registerActionType().
  *
  *   watch.example  "Game watcher: save the last seconds as examples"   target server   { label, seconds (1-10, default 4) }

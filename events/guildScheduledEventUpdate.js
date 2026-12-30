@@ -3,6 +3,8 @@ import logger from '../utils/logger.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { themeColor } from '../core/guild-theme.js';
+import { isScheduleEvent } from '../core/twitch-schedule-events.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
 import { handleEventUpdate } from '../core/event-reminder-manager.js';
 
 export default {
@@ -42,6 +44,8 @@ export default {
                 category: 'scheduledEvent'
             });
 
+            // Discord starts and ends an event by itself when its time comes: then nobody is named.
+            const by = await whoDid(guild, asks.thing(guild, 'event', 'Update', newEvent.id));
             const embed = new EmbedBuilder()
                 .setColor(themeColor(guild?.id, 'primary'))
                 .setTitle('📅 Scheduled Event Updated')
@@ -49,11 +53,13 @@ export default {
                 .addFields(
                     { name: 'Event', value: newEvent.name, inline: true },
                     { name: 'Event ID', value: newEvent.id, inline: true },
-                    { name: 'Changes', value: changes.join('\n'), inline: false }
+                    { name: 'Changes', value: changes.join('\n'), inline: false },
+                    ...whoFields(by)
                 )
-                .setTimestamp();
+                .setTimestamp(by.at);
 
-            await sendLogEmbed(guild, 'scheduledEventUpdate', embed);
+            // The events of a Twitch schedule come and go together; their log line is one for all (core/twitch-schedule-events.js).
+            if (!isScheduleEvent(newEvent)) await sendLogEmbed(guild, 'scheduledEventUpdate', embed);
 
             await saveAuditLog(
                 guild.id,
@@ -66,7 +72,8 @@ export default {
                 null,
                 oldEvent?.name,
                 newEvent.name,
-                { changes }
+                { changes },
+                by
             );
         } catch (error) {
             logger.error('[ScheduledEvent] Error logging event update:', { error: error.message });

@@ -61,7 +61,7 @@ function toRule(row) {
     };
 }
 
-async function loadRule(guildId) {
+export async function loadRule(guildId) {
     const hit = ruleCache.get(guildId);
     if (hit && Date.now() - hit.at < RULE_TTL_MS) return hit.rule;
     const [rows] = await pool.execute(
@@ -118,6 +118,19 @@ async function recordLine(guildId, userId) {
     return rows.map(r => `${r.type}: ${r.n}`).join(', ').slice(0, 1024);
 }
 
+/** Post the card in the channel chosen for it, with the roles to ping. Sets card.message; null when it did not arrive. */
+export async function sendCard(guild, rule, card) {
+    const channel = rule.flagChannelId ? guild.channels.cache.get(rule.flagChannelId) : null;
+    if (!channel?.isTextBased?.()) return;
+    const roles = rule.pingRoleIds.filter(id => guild.roles.cache.has(id));
+    card.message = await channel.send({
+        content: roles.map(id => `<@&${id}>`).join(' ') || undefined,
+        embeds: [cardEmbed(guild, card)],
+        components: [cardButtons(card.detectionId, card.user.id)],
+        allowedMentions: { roles, parse: [] },
+    }).catch((err) => { logger.warn(`[WordFilter] Card not posted in ${guild.id}: ${err.message}`); return null; });
+}
+
 async function postCard(guild, rule, card) {
     const [res] = await pool.execute(
         `INSERT INTO phishing_detections (guild_id, user_id, channel_id, matched_domain, source, action_taken, message_id, content, evidence)
@@ -131,16 +144,7 @@ async function postCard(guild, rule, card) {
     });
     card.record = await recordLine(guild.id, card.user.id).catch(() => 'Unavailable');
 
-    const channel = rule.flagChannelId ? guild.channels.cache.get(rule.flagChannelId) : null;
-    if (channel?.isTextBased?.()) {
-        const roles = rule.pingRoleIds.filter(id => guild.roles.cache.has(id));
-        card.message = await channel.send({
-            content: roles.map(id => `<@&${id}>`).join(' ') || undefined,
-            embeds: [cardEmbed(guild, card)],
-            components: [cardButtons(card.detectionId, card.user.id)],
-            allowedMentions: { roles, parse: [] },
-        }).catch((err) => { logger.warn(`[WordFilter] Card not posted in ${guild.id}: ${err.message}`); return null; });
-    }
+    await sendCard(guild, rule, card);
     if (!card.message) {
         await reportManualAction(guild, {
             action: 'flag', source: SOURCE, userId: card.user.id, channel: card.channel,
@@ -230,9 +234,9 @@ export async function settleCard(guildId, detectionId, outcome) {
 // ── the two ways in ──────────────────────────────────────────────────────────
 
 /**
- * Sent or edited message. @returns {Promise<boolean>} true when it was a hit: nothing else should process it
+ * Sent or edited message, or a text for others from a command (core/own-words.js: `unposted`, and `dry` to look only). @returns {Promise<boolean>} true when it was a hit: nothing else should process it
  */
-export async function checkMessage(message) {
+export async function checkMessage(message, { dry = false } = {}) {
     const guild = message.guild;
     if (!guild || !message.author || message.author.bot || message.webhookId) return false;
     const rule = await loadRule(guild.id);
@@ -245,9 +249,10 @@ export async function checkMessage(message) {
     const member = message.member ?? await guild.members.fetch(message.author.id).catch(() => null);
     if (!member || guild.ownerId === member.id || member.permissions.has(PermissionFlagsBits.Administrator)) return false;
     if (await isTicketChannel(message.channel) || await isIgnoredChannel(message.channel)) return false;
+    if (dry) return true;
     if (await protectionHold(member, 'delete', SOURCE)) return false;
 
-    const removed = await actOrReport(guild, 'delete', { member, channel: message.channel, source: SOURCE }, () => message.delete());
+    const removed = message.unposted ? !await message.delete() : await actOrReport(guild, 'delete', { member, channel: message.channel, source: SOURCE }, () => message.delete());
     await flag(guild, rule, { user: message.author, member, channel: message.channel, content, entry, messageId: message.id, removed, blocked: false });
     return true;
 }
@@ -269,6 +274,12 @@ export async function handleBlockedMessage(execution) {
     } catch (err) {
         logger.error(`[WordFilter] AutoMod execution not handled: ${err.message}`);
     }
+}
+
+/** The entry of the server's list in a text that is no message (the name or topic of a voice room), or null. */
+export async function blockedWordIn(guildId, text) {
+    const rule = await loadRule(guildId);
+    return rule?.enabled && text ? findEntry(text, rule.filter) : null;
 }
 
 // ── settings ─────────────────────────────────────────────────────────────────

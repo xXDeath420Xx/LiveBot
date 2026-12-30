@@ -38,7 +38,7 @@
  * per-day kick caps. And it drives the member-activity flush (core/member-
  * activity.js: last message / voice join per member, written once a minute).
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import {
@@ -277,29 +277,17 @@ export function startTempAccessReaper() {
     // start, a custom bot may still be logging in.
     setTimeout(() => { resyncAllInvites(); }, 60_000).unref?.();
 
-    let sweeping = false;
-    task = cron.schedule('* * * * *', () => {
-        if (sweeping) return;                   // a slow sweep is never stacked on itself
-        sweeping = true;
-        runTempAccessSweep()
-            .catch(err => logger.error(`[TempAccessReaper] sweep error: ${err.message}`))
-            .finally(() => { sweeping = false; });
-    }, { timezone: 'UTC' });
+    // A slow sweep is never stacked on itself (core/schedule.js).
+    task = cron.schedule('* * * * *', () => runTempAccessSweep()
+        .catch(err => logger.error(`[TempAccessReaper] sweep error: ${err.message}`)), { name: 'temp-access', timezone: 'UTC' });
 
     // Daily at 03:00 UTC: the "still Unverified after N days" rule (verify_config.unverified_kick_days).
-    dailyTask = cron.schedule('0 3 * * *', () => {
-        runUnverifiedSweep().catch(err => logger.error(`[UnverifiedReaper] sweep error: ${err.message}`));
-    }, { timezone: 'UTC' });
+    dailyTask = cron.schedule('0 3 * * *', () => runUnverifiedSweep()
+        .catch(err => logger.error(`[UnverifiedReaper] sweep error: ${err.message}`)), { name: 'unverified-members', timezone: 'UTC' });
 
     // Inactivity prune: each server at most every 6 hours (the module tracks per-server last sweeps).
-    let inactivitySweeping = false;
-    inactivityTask = cron.schedule('*/15 * * * *', () => {
-        if (inactivitySweeping) return;
-        inactivitySweeping = true;
-        sweepInactivityDue(resolveGuild)
-            .catch(err => logger.error(`[InactivityPrune] sweep error: ${err.message}`))
-            .finally(() => { inactivitySweeping = false; });
-    }, { timezone: 'UTC' });
+    inactivityTask = cron.schedule('*/15 * * * *', () => sweepInactivityDue(resolveGuild)
+        .catch(err => logger.error(`[InactivityPrune] sweep error: ${err.message}`)), { name: 'inactivity-prune', timezone: 'UTC' });
 
     // Last message / voice join per member, batched (core/member-activity.js).
     startActivityFlush();

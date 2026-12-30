@@ -5,7 +5,7 @@
  * Used for the server default (guilds.announcement_message), every subscription's custom_message (single
  * streamers, team members, CSV import, TikTok creators) and the dashboard previews / test alert.
  *
- * Why: an admin typed `{member27} is Flying High! {https://twitch.tv/member27}` as a server default, so every
+ * Why: an admin typed `{falconone0} is Flying High! {https://twitch.tv/falconone0}` as a server default, so every
  * streamer's go-live in that server showed one person's name and link with the braces visible. Saving now
  * rejects an unknown {token} (with a "did you mean" hint), and rendering a bad template that is already stored
  * swaps a URL-looking {token} for the real {url} and drops the braces of any other unknown one.

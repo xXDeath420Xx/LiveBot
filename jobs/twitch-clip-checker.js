@@ -12,7 +12,7 @@
  * alive (last_checked kept moving) while two real clips sat unposted for a day. Each
  * feed resolves its own client from the guild.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
@@ -26,12 +26,39 @@ let task = null;
 // went on a clipping spree. The rest wait for the next cycle.
 const MAX_PER_CYCLE = 5;
 
+const DAY_MS = 86_400_000;
+/**
+ * From when on a feed's clips are read: a while before the last check that got through, so a clip Twitch lists late, or one that
+ * waited its turn (MAX_PER_CYCLE), is still in it. A feed with a view minimum looks back further, because a clip needs time to
+ * get there. Never from before the feed was switched on.
+ *
+ * It used to be always from the day the feed was switched on. Twitch lists the most viewed first and at most 500 are read, so in a
+ * channel with more clips than that a new one was never seen (LIVE-44, 2026-12-29).
+ */
+export function readClipsFrom(feed, now = Date.now()) {
+    const switchedOn = new Date(feed.posted_from).getTime();
+    const lastCheck = feed.last_checked ? new Date(feed.last_checked).getTime() : switchedOn;
+    return new Date(Math.max(switchedOn, Math.min(lastCheck, now - (feed.min_views > 0 ? 30 : 2) * DAY_MS)));
+}
+
+/** Do the feed's own filters let this clip through? */
+export function wantsClip(feed, clip) {
+    return (feed.creators_filter !== 'broadcaster_only' || String(clip.creator_id) === String(feed.broadcaster_id)) && !(feed.min_views > 0 && (clip.view_count || 0) < feed.min_views);
+}
+
+/** The post for one clip; also what the Twitch clips page shows (core/post-previews/twitch-clip.js). */
+export function clipPost(clip, game, pingRoleId) {
+    // The feed's ping role (migration 480): a role, 'everyone' or none, let through and nothing else.
+    const { content, allowedMentions } = buildFeedContent({ template: null, vars: {}, pingRoleId });
+    return { content, allowedMentions, embeds: [clipEmbed(clip, game)] };
+}
+
 function clipEmbed(clip, game) {
     const e = new EmbedBuilder()
         .setColor(0x9146FF)
         .setTitle(clip.title?.slice(0, 250) || 'New clip')
         .setURL(clip.url)
-        .setImage(thumbnailUrl(clip))
+        .setImage(thumbnailUrl(clip) || null)
         .setTimestamp(new Date(clip.created_at));
 
     const fields = [];
@@ -57,18 +84,13 @@ function clientForFeed(feed, fallback) {
     return global.botManager?.getClientForGuild?.(feed.guild_id) || fallback;
 }
 
+/** Posts a feed's new clips. How many, or null when it could not post, which is no check: its clips keep waiting. */
 async function runFeed(feed, defaultClient) {
     const client = clientForFeed(feed, defaultClient);
     // getClientForGuild falls back to the main bot even when no bot is in the server (H-315):
     // don't ask Twitch for clips nobody can post.
-    if (!client?.guilds?.cache?.has(feed.guild_id)) return 0;
-    const since = new Date(feed.posted_from);
-    let clips = await clipsSince(feed.broadcaster_id, since);
-
-    if (feed.creators_filter === 'broadcaster_only') {
-        clips = clips.filter(c => String(c.creator_id) === String(feed.broadcaster_id));
-    }
-    if (feed.min_views > 0) clips = clips.filter(c => (c.view_count || 0) >= feed.min_views);
+    if (!client?.guilds?.cache?.has(feed.guild_id)) return null;
+    const clips = (await clipsSince(feed.broadcaster_id, readClipsFrom(feed))).filter(c => wantsClip(feed, c));
     if (!clips.length) return 0;
 
     const [seen] = await pool.execute('SELECT clip_id FROM twitch_clip_seen WHERE feed_id = ?', [feed.id]);
@@ -83,16 +105,14 @@ async function runFeed(feed, defaultClient) {
             `[TwitchClips] ${feed.username}: bot ${client?.user?.id || 'unknown'} cannot post to `
             + `${feed.channel_id} in guild ${feed.guild_id} (${problem}) — ${clips.length} clip(s) waiting`,
             { category: 'twitch' });
-        return 0;
+        return null;
     }
 
     const names = await gameNames(fresh.map(c => c.game_id));
-    // The feed's ping role (migration 480): a role, 'everyone' or none, let through and nothing else.
-    const { content, allowedMentions } = buildFeedContent({ template: null, vars: {}, pingRoleId: feed.ping_role_id });
     let posted = 0;
     for (const clip of fresh) {
         try {
-            await channel.send({ content, allowedMentions, embeds: [clipEmbed(clip, names[clip.game_id])] });
+            await channel.send(clipPost(clip, names[clip.game_id], feed.ping_role_id));
             // Record only after the post actually lands, or a failed send is never retried.
             await pool.execute(
                 'INSERT IGNORE INTO twitch_clip_seen (feed_id, clip_id) VALUES (?, ?)', [feed.id, clip.id]
@@ -122,7 +142,7 @@ async function checkClips(client) {
         try {
             const n = await runFeed(feed, client);
             if (n) logger.info(`[TwitchClips] posted ${n} clip(s) for ${feed.username}`, { category: 'twitch' });
-            await pool.execute('UPDATE twitch_clip_feeds SET last_checked = NOW() WHERE id = ?', [feed.id]);
+            if (n !== null) await pool.execute('UPDATE twitch_clip_feeds SET last_checked = NOW() WHERE id = ?', [feed.id]);
         } catch (e) {
             logger.error(`[TwitchClips] ${feed.username} failed: ${e.message}`, { category: 'twitch' });
         }
@@ -131,7 +151,7 @@ async function checkClips(client) {
 
 export function startTwitchClipChecker(client) {
     if (task) return;
-    task = cron.schedule('*/10 * * * *', () => checkClips(client));
+    task = cron.schedule('*/10 * * * *', () => checkClips(client), { name: 'twitch-clips' });
     logger.info('[TwitchClips] checker started (every 10 minutes)', { category: 'twitch' });
 }
 

@@ -8,7 +8,9 @@
 <%
   const raidOn = !!(antiRaidConfig && antiRaidConfig.enabled);
   const nukeOn = !!(antiNukeConfig && antiNukeConfig.enabled);
-  const gateOn = !!(joinGateConfig && joinGateConfig.enabled);
+  // Verification that is on but was never posted protects nobody, so it counts as off here.
+  const gateUnposted = !!(joinGateConfig && joinGateConfig.enabled && !joinGateConfig.verify_posted);
+  const gateOn = !!(joinGateConfig && joinGateConfig.enabled) && !gateUnposted;
   const securityScore = (raidOn ? 1 : 0) + (nukeOn ? 1 : 0) + (gateOn ? 1 : 0);
   const scoreText = securityScore === 3 ? 'High' : securityScore >= 1 ? 'Medium' : 'Low';
   // Alert/log pickers list text and announcement channels only (the channels local also has voice chats).
@@ -23,7 +25,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-shield-halved"></i>
-                <span>Security</span>
+                <h1><%= locals.pageTitle || 'Security' %></h1>
             </div>
             <div class="page-section-subtitle">Anti-nuke, verification, the age gate, Discord's spammer flag and network intel.</div>
         </div>
@@ -32,7 +34,7 @@
     <dl class="cf-kpis" aria-label="Security at a glance">
         <div class="cf-kpi"><dt>Anti-raid</dt><dd class="cf-kpi-value is-small"><span class="cf-pill <%= raidOn ? 'is-ok' : '' %>"><%= raidOn ? 'On' : 'Off' %></span></dd></div>
         <div class="cf-kpi"><dt>Anti-nuke</dt><dd class="cf-kpi-value is-small"><span class="cf-pill <%= nukeOn ? 'is-ok' : '' %>"><%= nukeOn ? 'On' : 'Off' %></span></dd></div>
-        <div class="cf-kpi"><dt>Verification</dt><dd class="cf-kpi-value is-small"><span class="cf-pill <%= gateOn ? 'is-ok' : '' %>"><%= gateOn ? (joinGateConfig.verify_mode === 'captcha' ? 'CAPTCHA' : 'On') : 'Off' %></span></dd></div>
+        <div class="cf-kpi"><dt>Verification</dt><dd class="cf-kpi-value is-small"><span class="cf-pill <%= gateOn ? 'is-ok' : gateUnposted ? 'is-warn' : '' %>"><%= gateOn ? (joinGateConfig.verify_mode === 'captcha' ? 'CAPTCHA' : 'On') : gateUnposted ? 'Not posted yet' : 'Off' %></span></dd></div>
         <div class="cf-kpi">
             <dt>Security score</dt>
             <dd class="cf-kpi-value is-small" id="securityScoreValue"><%= scoreText %></dd>
@@ -93,14 +95,14 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="antiNukeEnabled">Anti-nuke</label>
-                    <p class="cf-row-desc" id="antiNukeEnabled-desc">Stops one person or bot deleting channels, roles or messages, removing members or creating webhooks in bulk. Alerts go to the log channel and the alert channel below.</p>
+                    <p class="cf-row-desc" id="antiNukeEnabled-desc">Stops one person or bot deleting channels, roles or messages, removing members, or creating webhooks, channels or roles in bulk. Alerts go to the log channel and the alert channel below.</p>
                 </div>
                 <div class="cf-row-control">
                     <input class="cf-switch" type="checkbox" role="switch" id="antiNukeEnabled" name="enabled" aria-describedby="antiNukeEnabled-desc" <%= antiNukeConfig && antiNukeConfig.enabled ? 'checked' : '' %>>
                 </div>
             </div>
             <%
-              // Unsaved servers get the column defaults (limits 3, 3, 3, webhooks 5, messages 100; remove dangerous roles), as
+              // Unsaved servers get the column defaults (limits 3, 3, 3, webhooks 5, messages 100, creations 50; remove dangerous roles), as
               // /protection antinuke enable does. Rules: core/anti-nuke-logic.js.
               const an = antiNukeConfig || {};
               const anN = (v, d) => (v == null || v === '' ? d : Number(v));
@@ -115,6 +117,9 @@
                   ['max_webhook_creates', 'Webhooks created', 5, 1, 100, anPer],
                   ['max_message_deletes', 'Messages deleted', 100, 10, 10000,
                       'By one person or bot within 5 minutes, every message of a bulk delete counted. Our own bots\' purge commands are not counted. From 10 to 10,000.'],
+                  ['max_channel_creates', 'Channels created', 50, 1, 500,
+                      'By one person or bot within 5 minutes. High enough to set up a server by hand; what our own bots create is not counted. From 1 to 500.'],
+                  ['max_role_creates', 'Roles created', 50, 1, 250, 'As for channels. From 1 to 250.'],
               ];
             %>
             <% anLimits.forEach(([col, label, def, min, max, desc]) => { %>
@@ -142,6 +147,18 @@
                     </select>
                 </div>
             </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="an-create-action">When channels or roles are created in bulk</label>
+                    <p class="cf-row-desc" id="an-create-action-desc">Another bot that builds or restores your server creates many at once. Put it on the trusted list first (<code>/protection antinuke whitelist</code>), or choose Only alert.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select class="form-select" id="an-create-action" name="create_action" aria-describedby="an-create-action-desc">
+                        <option value="same" <%= an.create_action === 'alert' ? '' : 'selected' %>>Do the same as above</option>
+                        <option value="alert" <%= an.create_action === 'alert' ? 'selected' : '' %>>Only alert</option>
+                    </select>
+                </div>
+            </div>
             <input type="hidden" name="advanced" value="1">
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
@@ -164,22 +181,25 @@
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-security-alert_channel_id-2">Anti-nuke alert channel</label>
-                    <p class="cf-row-desc" id="f-security-alert_channel_id-2-desc">Where alerts go when destructive actions are detected.</p>
+                    <p class="cf-row-desc" id="f-security-alert_channel_id-2-desc">One more place for the alert card. It also goes to the server log (Bot AutoMod actions on the <a href="/manage/<%= guild.id %>?page=logging">Logging page</a>), and to the owner when the switch above is on. Every change of these settings is posted here and in the server log too, with who made it.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="f-security-alert_channel_id-2" class="form-select" name="alert_channel_id" aria-describedby="f-security-alert_channel_id-2-desc">
-                        <option value="">No alert channel (anti-nuke posts no alerts)</option>
+                        <option value="">None (server log and owner only)</option>
                         <% secText.forEach(ch => { %>
                         <option value="<%= ch.id %>" data-kind="text" <%= antiNukeConfig && antiNukeConfig.alert_channel_id === ch.id ? 'selected' : '' %>>#<%= ch.name %></option>
                         <% }); %>
                     </select>
                 </div>
             </div>
+            <%- include('../kit/_test-alert', { test: 'antinuke', name: 'anti-nuke', field: 'f-security-alert_channel_id-2' }) %>
             <div class="cf-section-foot">
                 <button type="submit" class="btn btn-primary">Save</button>
             </div>
         </form>
     </section>
+
+    <%- include('_trusted-people') %>
 
     <%# Leaked secrets, high-risk change alerts and the permission check (core/secret-scanner.js,
         core/high-risk-alerts.js, core/perm-drift.js); POST security/guard, core/security-guard-settings.js. %>
@@ -234,9 +254,12 @@
                 <h2 class="cf-section-title" id="sec-verify-title">Verification</h2>
                 <p class="cf-section-desc">A quick switch. The CAPTCHA, the setup wizard, stats and auto-prune are on the <a href="/manage/<%= guild.id %>?page=verification">Verification page</a>.</p>
             </div>
-            <div class="cf-section-actions"><span class="cf-pill<%= gateOn ? ' is-ok' : '' %>"><%= gateOn ? 'On' : 'Off' %></span></div>
+            <div class="cf-section-actions"><span class="cf-pill<%= gateOn ? ' is-ok' : gateUnposted ? ' is-warn' : '' %>"><%= gateOn ? 'On' : gateUnposted ? 'Not posted yet' : 'Off' %></span></div>
         </header>
         <form class="cf-rows" action="/manage/<%= guild.id %>/security/joingate" method="POST">
+            <% if (gateUnposted) { %>
+            <div class="cf-notice is-warn">Verification is on, but the message members verify with was never posted, so nothing happens when somebody joins. Post it on the <a href="/manage/<%= guild.id %>?page=verification">Verification page</a>.</div>
+            <% } %>
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="joinGateEnabled">Verification</label>
@@ -252,7 +275,7 @@
                     <p class="cf-row-desc" id="joinGateRole-desc">Given to members who complete verification. It must sit below the bot's highest role.</p>
                 </div>
                 <div class="cf-row-control">
-                    <select class="form-select" id="joinGateRole" name="roleId" aria-describedby="joinGateRole-desc">
+                    <select data-gives="everybody" class="form-select" id="joinGateRole" name="roleId" aria-describedby="joinGateRole-desc">
                         <option value="">Select a role to grant after verification</option>
                         <% roles.forEach(role => { const sel = !!(joinGateConfig && joinGateConfig.role_id === role.id); const high = secCantAssign(role); %>
                         <option value="<%= role.id %>"<% if (secRoleColor(role)) { %> data-color="<%= secRoleColor(role) %>"<% } %><%= sel ? ' selected' : '' %><%= (high && !sel) ? ' disabled' : '' %>><%= role.name %><%= high ? ' (above the bot)' : '' %></option>
@@ -383,6 +406,7 @@
                     </select>
                 </div>
             </div>
+            <%- include('../kit/_test-alert', { test: 'joingate', name: 'account age gate', field: 'logChannelId' }) %>
             <div class="cf-section-foot">
                 <% if (agMismatch) { %><span class="cf-foot-note">An older setting stored <%= agLegacyDays %> day<%= agLegacyDays === 1 ? '' : 's' %>, which does not match the hours above. Saving brings them back in step.</span><% } %>
                 <button type="submit" class="btn btn-primary">Save</button>
@@ -486,7 +510,7 @@
                         <p class="cf-row-desc">Used when the action is Flag.</p>
                     </div>
                     <div class="cf-row-control">
-                        <select class="form-select" id="spammerRoleId" name="spammerRoleId">
+                        <select data-gives="everybody" data-kept-out="spammers" class="form-select" id="spammerRoleId" name="spammerRoleId">
                             <option value="">Make a "Flagged Spammer" role when first needed</option>
                             <% (locals.roles || []).forEach(role => { const sel = sp.spammer_role_id === role.id; const high = secCantAssign(role); %>
                             <option value="<%= role.id %>"<% if (secRoleColor(role)) { %> data-color="<%= secRoleColor(role) %>"<% } %><%= sel ? ' selected' : '' %><%= (high && !sel) ? ' disabled' : '' %>><%= role.name %><%= high ? ' (above the bot)' : '' %></option>
@@ -588,7 +612,7 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="networkIntelEnabled">Act on blacklisted users when they join</label>
-                    <p class="cf-row-desc" id="networkIntelEnabled-desc">The list fills automatically when enough servers report the same user, so no entry is one server's opinion.</p>
+                    <p class="cf-row-desc" id="networkIntelEnabled-desc">The list fills automatically when enough servers report the same user and their staff confirm it, so no entry is one server's or one person's opinion.</p>
                 </div>
                 <div class="cf-row-control">
                     <input class="cf-switch" type="checkbox" role="switch" id="networkIntelEnabled" name="networkIntelEnabled" aria-describedby="networkIntelEnabled-desc" <%= niOn ? 'checked' : '' %>>
@@ -613,10 +637,10 @@
             <div class="cf-row cf-row--sub">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="networkReportThreshold">Reports needed to auto-blacklist</label>
-                    <p class="cf-row-desc">Counted in separate servers, not reports, and a report counts until it is marked a false positive. When several servers reported the same person, the lowest number any of them set applies.</p>
+                    <p class="cf-row-desc">This many servers, and as many different members, must have reported the person, and staff of each server must have confirmed it. When the servers set different numbers, the lowest applies.</p>
                 </div>
                 <div class="cf-row-control">
-                    <div class="cf-input-unit"><input class="form-control" type="number" min="1" max="20" id="networkReportThreshold" name="networkReportThreshold" value="<%= ni.network_report_threshold ?? 3 %>"><span class="cf-unit">servers</span></div>
+                    <div class="cf-input-unit"><input class="form-control" type="number" min="2" max="20" id="networkReportThreshold" name="networkReportThreshold" value="<%= Math.max(2, ni.network_report_threshold ?? 3) %>"><span class="cf-unit">servers</span></div>
                 </div>
             </div>
 
@@ -653,7 +677,7 @@
             <div class="cf-row cf-row--sub">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="networkLurkerMaxActivePct">Active in at most</label>
-                    <p class="cf-row-desc">The share of those servers they have posted in.</p>
+                    <p class="cf-row-desc">The share of those servers they have posted or talked in.</p>
                 </div>
                 <div class="cf-row-control">
                     <div class="cf-input-unit"><input class="form-control" type="number" min="0" max="100" id="networkLurkerMaxActivePct" name="networkLurkerMaxActivePct" value="<%= ni.network_lurker_max_active_pct ?? 10 %>"><span class="cf-unit">%</span></div>
@@ -689,7 +713,7 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="dmReportEnabled">Accept scam DM reports from members</label>
-                    <p class="cf-row-desc" id="dmReportEnabled-desc">Members run <code>/engage report-dm</code> to send evidence of a DM they received. Needed for this server to add to the blacklist.</p>
+                    <p class="cf-row-desc" id="dmReportEnabled-desc">Members run <code>/engage report-dm</code> to send evidence of a DM they received. Off means the command takes no reports here.</p>
                 </div>
                 <div class="cf-row-control">
                     <input class="cf-switch" type="checkbox" role="switch" id="dmReportEnabled" name="dmReportEnabled" aria-describedby="dmReportEnabled-desc" <%= niReportOn ? 'checked' : '' %>>
@@ -699,7 +723,7 @@
             <div class="cf-row cf-row--sub">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="dmReportChannelId">Review channel</label>
-                    <p class="cf-row-desc">Staff confirm or reject each report here, or on the Network intel page. Empty uses the account age gate's log channel (Log removals to); with neither set, reports are only on the Network intel page.</p>
+                    <p class="cf-row-desc">Staff confirm or reject each report here, or on the Network intel page. Only confirmed reports count towards the blacklist. Empty uses the account age gate's log channel (Log removals to); with neither set, reports are only on the Network intel page.</p>
                 </div>
                 <div class="cf-row-control">
                     <select class="form-select" id="dmReportChannelId" name="dmReportChannelId">
@@ -710,6 +734,7 @@
                     </select>
                 </div>
             </div>
+            <%- include('../kit/_test-alert', { test: 'dmreports', name: 'scam DM report', field: 'dmReportChannelId' }) %>
 
             <div class="cf-section-foot">
                 <button type="submit" class="btn btn-primary">Save</button>

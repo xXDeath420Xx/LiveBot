@@ -91,7 +91,7 @@ export function splitEmotes(parts, map) {
     if (!map || !map.size || !Array.isArray(parts)) return parts;
     const out = [];
     for (const p of parts) {
-        if (p?.t !== 'text' || !p.v) { out.push(p); continue; }
+        if (p?.t !== 'text' || !p.v || p.pic || p.gif) { out.push(p); continue; }
         let buf = '';
         for (const piece of String(p.v).split(/(\s+)/)) {
             const e = piece && !/^\s+$/.test(piece) ? map.get(piece) : null;

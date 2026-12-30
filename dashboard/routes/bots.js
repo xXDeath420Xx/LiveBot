@@ -3,9 +3,12 @@ import pool from '../../utils/db.js';
 import encryption from '../../utils/encryption.js';
 import { requireBotOwner, requireBotCreator, requireBotOwnerOrGuildAdmin } from '../../utils/auth-middleware.js';
 import logger from '../../utils/logger.js';
+import { channelIn } from '../../utils/guild-channel.js';
 import { Client } from 'discord.js';
 import { testBotConnection } from '../../utils/bot-validator.js';
 import { isSuperAdmin } from '../../utils/constants.js';
+import { botInvite } from '../../core/bot-permissions.js';
+import { resolvePeople, nameOf } from '../../core/user-resolve.js';
 
 const router = express.Router();
 
@@ -141,14 +144,7 @@ router.get('/api/bots/fleet', requireCreatorOrSuperAdmin, async (req, res) => {
 
         const bm = global.botManager;
         const mainClient = req.app.locals.client;
-        const ownerNames = new Map();
-        if (all) {
-            const owners = [...new Set(bots.map(b => b.owner_user_id).filter(Boolean))];
-            await Promise.all(owners.map(async id => {
-                const u = mainClient?.users.cache.get(id) || await mainClient?.users.fetch(id).catch(() => null);
-                ownerNames.set(id, u ? (u.globalName || u.username) : null);
-            }));
-        }
+        const owners = all ? (await resolvePeople(null, mainClient, bots.map(b => b.owner_user_id).filter(Boolean), { waitMs: 3000 })).users : {};
 
         const out = bots.map(bot => {
             const status = bm ? bm.getBotStatus(bot.bot_id) : null;
@@ -183,7 +179,7 @@ router.get('/api/bots/fleet', requireCreatorOrSuperAdmin, async (req, res) => {
                 name: (status?.isReady && status.username && status.username !== 'Unknown') ? status.username : bot.bot_name,
                 avatar: avatarFor(bot.bot_id, status),
                 owner_user_id: bot.owner_user_id,
-                owner_name: all ? (ownerNames.get(bot.owner_user_id) || null) : null,
+                owner_name: all ? nameOf(owners[bot.owner_user_id]) : null,
                 mine: bot.owner_user_id === req.user.id,
                 enabled: !!bot.enabled,
                 approved: !!bot.approved,
@@ -194,7 +190,7 @@ router.get('/api/bots/fleet', requireCreatorOrSuperAdmin, async (req, res) => {
                 error: (error && state !== 'disabled') ? error : null,
                 servers: list,
                 counts: { assigned: mapped.length, joined: list.filter(s => s.present).length, waiting: list.filter(s => s.mapped && !s.present).length },
-                invite_url: `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(appId)}&permissions=1643797540086&scope=bot+applications.commands`,
+                invite_url: botInvite(appId),
             };
         });
 
@@ -320,7 +316,7 @@ router.post('/api/bots', requireBotCreator, async (req, res) => {
 
         const statusMessage = approved
             ? 'Bot added successfully and is now active!'
-            : 'Bot added successfully! It is pending super admin approval before it can be used.';
+            : 'Bot added. It waits for approval by the CertiFried team before it can be used.';
 
         logger.info(`[API Bots] Custom bot ${bot_id} (${resolved_bot_name}) added by ${req.user.username} - ${approved ? 'auto-approved' : 'pending approval'}`);
 
@@ -545,7 +541,7 @@ router.post('/api/bots/:botId/assign', requireBotOwnerOrGuildAdmin, async (req, 
                 for (const announcement of announcements) {
                     try {
                         if (oldBotClient) {
-                            const channel = await oldBotClient.channels.fetch(announcement.channel_id).catch(() => null);
+                            const channel = await channelIn(oldBotClient, guildId, announcement.channel_id);
                             if (channel && channel.isTextBased()) {
                                 const message = await channel.messages.fetch(announcement.message_id).catch(() => null);
                                 if (message) {

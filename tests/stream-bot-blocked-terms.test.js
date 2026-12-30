@@ -99,7 +99,7 @@ test('only the owner\'s button sends words: a session route with a rate limit, a
     const i = js.indexOf("querySelectorAll('[data-twitch-terms]')");
     assert.ok(i > 0);
     const handler = js.slice(i, i + 1500);
-    assert.ok(handler.indexOf('window.confirm(') > 0 && handler.indexOf('window.confirm(') < handler.indexOf("send('POST'"), 'confirm before sending');
+    assert.ok(handler.indexOf('await CFDialog.ask(') > 0 && handler.indexOf('await CFDialog.ask(') < handler.indexOf("send('POST'"), 'it asks before it sends');
     assert.ok(read('dashboard/views/stream-bot/import.ejs').includes('data-twitch-terms="<%= w.id %>"'));
     // Nothing else in the code calls it (no automatic path).
     const callers = [];

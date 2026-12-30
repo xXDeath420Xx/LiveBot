@@ -10,7 +10,7 @@ import pool from '../utils/db.js';
 /*
  * The protection ignore list (protection_allowlist kind 'channel' / 'category', core/protection-exempt.js
  * isIgnoredChannel) covers EVERY automated message protection, not just the message-threat, phishing, link,
- * invite and scam-image checks. A server's scam-report category (TMC's "Red Flags") is full of quoted scam
+ * invite and scam-image checks. A server's scam-report category (that server's "Red Flags") is full of quoted scam
  * links, invites, screenshots and pings posted as evidence: nothing there may be deleted, warned, timed out,
  * kicked or banned, and nothing there may count towards the poster's spam history either.
  *
@@ -22,15 +22,15 @@ import pool from '../utils/db.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 
-const G = '100000000018917982';
-const RICKROLL_GUILD = '1000000000055205509';
-const CAT = '100000000017380760';          // "Red Flags": on the ignore list
-const REPORTS = '100000000021103479';      // a channel in it
-const THREAD = '100000000083303973';       // a thread under that channel
-const OTHER_CAT = '100000000035149514';
-const GENERAL = '100000000014739289';
-const GENERAL2 = '100000000044897345';
-const GENERAL3 = '100000000053556078';
+const G = '100000000000020005';
+const RICKROLL_GUILD = '100000000000020006';   // a server that removes rickrolls
+const CAT = '918080041609330738';          // "Red Flags": on the ignore list
+const REPORTS = '918080041609330752';      // a channel in it
+const THREAD = '918080041609330753';       // a thread under that channel
+const OTHER_CAT = '918080041609330852';
+const GENERAL = '918080041609330853';
+const GENERAL2 = '918080041609330854';
+const GENERAL3 = '918080041609330855';
 
 // ── stubbed database ─────────────────────────────────────────────────────────
 
@@ -44,11 +44,12 @@ const SPAM_CFG = { guild_id: G, enabled: 1, max_messages: 5, time_window: 30, ma
 const sql = [];
 const realExecute = pool.execute;
 const realQuery = pool.query;
-async function answer(q) {
+async function answer(q, args) {
     const flat = String(q).replace(/\s+/g, ' ').trim();
     sql.push(flat);
     if (/^SELECT kind, target_id, via_role_id FROM protection_allowlist/.test(flat)) return [[{ kind: 'category', target_id: CAT, via_role_id: null }]];
     if (/FROM commission_spam_config/.test(flat) && /^SELECT/.test(flat)) return [[COMMISSION_CFG]];
+    if (/FROM link_policy_config/.test(flat)) return [[{ guild_id: args?.[0], enabled: 0, rickroll_enabled: args?.[0] === RICKROLL_GUILD ? 1 : 0 }]];
     if (/FROM automod_rules WHERE guild_id = \? AND is_enabled = 1/.test(flat)) return [AUTOMOD_RULES];
     if (/FROM automod_spam_config/.test(flat)) return [[SPAM_CFG]];
     if (/^SELECT/i.test(flat)) return [[]];
@@ -61,7 +62,7 @@ after(async () => { pool.execute = realExecute; pool.query = realQuery; await po
 // ── fake Discord objects ─────────────────────────────────────────────────────
 
 function makeGuild(id = G) {
-    const modLog = { id: '100000000041546090', name: 'mod-log', sent: [], isTextBased: () => true, send: async function (p) { this.sent.push(p); return { id: 'm' }; } };
+    const modLog = { id: '918080041609331351', name: 'mod-log', sent: [], isTextBased: () => true, send: async function (p) { this.sent.push(p); return { id: 'm' }; } };
     const channels = new Collection([[modLog.id, modLog]]);
     return { id, name: 'Test server', ownerId: '1', client: { user: { id: '2' } }, channels: { cache: channels, fetch: async (cid) => channels.get(cid) ?? null }, members: { me: null, cache: new Collection(), fetch: async () => null }, roles: { cache: new Collection() }, modLog };
 }
@@ -294,9 +295,9 @@ test('anti-scam flagging: a wallet address quoted in a report is not sent to the
 test('marketplace account-age filter: honours the ignore list', async () => {
     const { default: marketplace } = await import('../events/marketplaceFilter.js');
     const w = world();
-    const reportMarket = makeChannel(w.guild, '100000000021165449', { parentId: CAT, name: 'marketplace-scam-reports' });
-    const reportThread = makeChannel(w.guild, '100000000036014633', { parentId: reportMarket.id, parentParentId: CAT, name: 'marketplace-report' });
-    const market = makeChannel(w.guild, '100000000036525732', { parentId: OTHER_CAT, name: 'marketplace' });
+    const reportMarket = makeChannel(w.guild, '918080041609330762', { parentId: CAT, name: 'marketplace-scam-reports' });
+    const reportThread = makeChannel(w.guild, '918080041609330763', { parentId: reportMarket.id, parentParentId: CAT, name: 'marketplace-report' });
+    const market = makeChannel(w.guild, '918080041609330862', { parentId: OTHER_CAT, name: 'marketplace' });
     for (const ch of [reportMarket, reportThread]) {
         const m = makeMessage(w.guild, ch, { userId: '600000000000000012', content: 'this seller scammed me', ageDays: 1 });
         await marketplace.execute(m);

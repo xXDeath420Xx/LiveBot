@@ -1,5 +1,5 @@
 /**
- * Wave 561 — Stream XP (core/stream-xp; owner request 2026-12-27, for Member72's server).
+ * Wave 561 — Stream XP (core/stream-xp; owner request 2026-12-27, for Maple's server).
  *
  * Servers give members server XP for supporting each other on Twitch: watching (lurking counts) and chatting in
  * another member's live stream, and raiding another member. Members take part by linking their Twitch account at

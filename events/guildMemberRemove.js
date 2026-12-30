@@ -8,12 +8,16 @@ import { handleGuildMemberRemove } from '../core/greeting-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { markLeft as markTempAccessLeft } from '../core/temp-access-manager.js';
 import { markDeparted as markStreamerDeparted } from '../core/streamer-departure.js';
+import { twitchMemberLinks } from '../core/streamer-links.js';
+import { forgetTellMe } from '../core/go-live-pings.js';
 import { saveOnLeave as saveStickyRoles } from '../core/sticky-roles-manager.js';
 import { waitForEntry } from '../utils/audit-log-correlator.js';
 import { AuditLogEvent } from 'discord.js';
 import { recordNetworkLeave } from '../core/network-intel.js';
 import { closeTicketsOnLeave } from '../core/ticket-manager.js';
+import { dropMember as dropFromEvents } from '../core/event-cards.js';
 import { recordRemoval as watchForAlts } from '../core/alt-detection.js';
+import { forgetMember as forgetFollowedWords } from '../core/word-alerts.js';
 
 export default {
   name: Events.GuildMemberRemove,
@@ -30,24 +34,33 @@ export default {
     // fires guildBanAdd which bumps guilds_banned_from separately — we don't double-classify here.
     recordNetworkLeave(member.id).catch(() => {});
 
+    // Word alerts: the words they followed here go with them.
+    forgetFollowedWords(member.guild.id, member.id).catch((error) => logger.debug(`[GuildMemberRemove] followed words: ${error.message}`));
+
     // Tickets: close this member's open tickets from panels with close_on_member_leave on (migration 514).
     // Not awaited: a transcript can take a while and the rest of the leave handling should not wait.
     closeTicketsOnLeave(member).catch((error) => {
       logger.warn(`[GuildMemberRemove] ticket close on leave failed for ${member.id}: ${error.message}`);
     });
 
+    // Their seats at events that are still to come go to whoever waits for one (core/event-cards.js).
+    dropFromEvents(member.guild, member.id).catch((error) => {
+      logger.warn(`[GuildMemberRemove] event sign-ups failed for ${member.id}: ${error.message}`);
+    });
+
     // Erase their traces, if this server has asked for that.
     //
     // Fires for BOTH a voluntary leave and a kick — Discord does not distinguish here, and the audit
     // log lookup that would is unreliable under load. The reason is resolved as 'kick' when the
-    // audit log says so and 'leave' otherwise; a ban raises guildBanAdd separately and the purge
-    // scheduler de-duplicates the two.
+    // audit log says so and 'leave' otherwise; a ban raises guildBanAdd separately, and
+    // core/member-erase.js counts the two as the one ban.
     // Resolved once and shared by the purge and the streamer-departure pause below, so a single
     // audit-log read serves both and the two cannot disagree about whether this was a kick.
     let reason = 'leave';
     let kickEntry = null;
+    let askedFor = null;   // the entry, where Discord had to be asked for it
     try {
-      const { schedulePurge } = await import('../core/member-purge.js');
+      const { eraseLater } = await import('../core/member-erase.js');
       // Correlator first (populated by guildAuditLogEntryCreate), then a direct
       // audit-log fetch as fallback for the rare race where the audit entry has
       // not landed yet by the time this fires.
@@ -55,9 +68,10 @@ export default {
       if (!kick) {
         const log = await member.guild.fetchAuditLogs({ type: AuditLogEvent.MemberKick, limit: 5 }).catch(() => null);
         kick = log?.entries?.find(e => e.target?.id === member.id && Date.now() - e.createdTimestamp < 10_000);
+        askedFor = kick || null;
       }
       if (kick) { reason = 'kick'; kickEntry = kick; }
-      await schedulePurge(member.guild, member.id, reason);
+      await eraseLater(member.guild, member.id, reason);
     } catch (error) {
       logger.warn(`[GuildMemberRemove] purge scheduling failed for ${member.id}: ${error.message}`);
     }
@@ -94,7 +108,7 @@ export default {
 
     try {
       // logMemberLeave internally handles both kicks and normal leaves
-      await logMemberLeave(member);
+      await logMemberLeave(member, { kick: askedFor });
     } catch (error) {
       logger.error('[GuildMemberRemove] Error logging member removal', {
         error: error.message,
@@ -115,26 +129,28 @@ export default {
       });
     }
 
+    // The streamers they wanted to be told about here (core/go-live-pings.js)
+    await forgetTellMe({ guildId: member.guild.id, userId: member.id })
+      .catch((err) => logger.warn('[GuildMemberRemove] go-live mentions not removed', { error: err.message, guildId: member.guild.id }));
+
     // Twitch VIP removal on leave
     try {
       const [syncConfig] = await pool.execute(
         'SELECT * FROM twitch_role_sync_config WHERE guild_id = ? AND enabled = 1 AND remove_vip_on_leave = 1',
         [member.guild.id]
       );
-      if (syncConfig.length > 0) {
+      if (syncConfig.length > 0 && Number(syncConfig[0].sync_roles ?? 1) === 1) {
         const config = syncConfig[0];
-        const [links] = await pool.execute(
-          'SELECT twitch_user_id FROM community_twitch_links WHERE guild_id = ? AND discord_user_id = ?',
-          [member.guild.id, member.id]
-        );
-        if (links.length > 0 && links[0].twitch_user_id) {
+        // Only an account that is known to be theirs: on a guess a stranger would lose their VIP on Twitch.
+        const link = (await twitchMemberLinks(member.guild.id)).find((l) => l.trusted && l.discord_user_id === member.id);
+        if (link) {
           const [memberSync] = await pool.execute(
             'SELECT is_vip FROM twitch_role_sync_members WHERE guild_id = ? AND discord_user_id = ?',
             [member.guild.id, member.id]
           );
           if (memberSync.length > 0 && memberSync[0].is_vip) {
             const accessToken = encryption.decrypt(JSON.parse(config.broadcaster_token));
-            await removeChannelVIP(config.broadcaster_twitch_id, links[0].twitch_user_id, accessToken);
+            await removeChannelVIP(config.broadcaster_twitch_id, link.twitch_user_id, accessToken);
             logger.info(`[TwitchRoleSync] Removed VIP for ${member.user.username} (left ${member.guild.name})`);
             await pool.execute('DELETE FROM twitch_role_sync_members WHERE guild_id = ? AND discord_user_id = ?', [member.guild.id, member.id]);
           }

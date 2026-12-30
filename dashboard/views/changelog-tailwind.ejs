@@ -1,12 +1,13 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Changelog · CertiFried', description: 'Changes to the CertiFried Discord bot that needed a database change, newest first.', path: '/changelog' }) %>
+<%- include('partials/site-head', { title: 'Changelog', description: 'What is new in the CertiFried Discord bot and on the website, newest first.', path: '/changelog' }) %>
     <style>
         .cl-month { margin: var(--cf-8) 0 var(--cf-3); font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text-2); }
         .cl-month:first-of-type { margin-top: 0; }
         .cl-entry { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--cf-3); padding: var(--cf-3) var(--cf-4); border-top: 1px solid var(--cf-border); }
         .cl-entry:first-child { border-top: 0; }
+        .cl-entry.is-plain { grid-template-columns: minmax(0, 1fr); }
         .cl-id { font-family: var(--cf-mono); font-size: var(--cf-text-xs); color: var(--cf-text-3); padding-top: 2px; }
         .cl-title { margin: 0; font-size: var(--cf-text-md); font-weight: 500; color: var(--cf-text); }
         .cl-title::first-letter { text-transform: uppercase; }
@@ -28,7 +29,9 @@
 <body class="cfs-body">
 <%- include('partials/site-header', { active: '', user: locals.user || null, returnTo: '/changelog' }) %>
 <%
-    const _entries = (typeof entries !== 'undefined' && Array.isArray(entries)) ? entries : [];
+    // Locals: entries (all of dashboard/services/changelog.js), updates, technical (the owner asked for the technical list), isOwner.
+    const _all = (typeof entries !== 'undefined' && Array.isArray(entries)) ? entries : [];
+    const _entries = locals.technical ? _all : _all.filter((e) => e.written);
     const _monthName = (iso) => {
         if (!iso) return 'Undated';
         const d = new Date(iso + 'T00:00:00Z');
@@ -46,11 +49,16 @@
     <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
         <div class="cfs-pagehead">
             <h1>Changelog</h1>
-            <p class="cfs-lede">Changes to the bot that needed a database change, newest first. Fixes and dashboard changes that did not touch the database are not listed here.</p>
+            <% if (locals.technical) { %>
+            <p class="cfs-lede">Every database change, from the notes in its file. Only you see this list. <a href="/changelog">Back to what visitors see</a></p>
             <p class="cfs-meta"><%= _entries.length.toLocaleString('en-US') %> changes</p>
+            <% } else { %>
+            <p class="cfs-lede">What is new in the bot and on the website, newest first. Fixes and small changes are not listed; the <a href="https://github.com/xXDeath420Xx/LiveBot" rel="noopener">source code</a> has all of them.</p>
+            <% if (locals.isOwner) { %><p class="cfs-meta"><a href="/changelog?technical=1">Technical list (<%= _all.length.toLocaleString('en-US') %>)</a>, for you only</p><% } %>
+            <% } %>
         </div>
 
-        <% if (_updates.length) { %>
+        <% if (_updates.length && !locals.technical) { %>
             <%# Published CertiFried updates (core/cf-updates.js). html is built escaped-first by bodyToHtml. %>
             <h2 class="cl-month">Announcements</h2>
             <div class="cfs-rows">
@@ -65,7 +73,6 @@
                 </article>
                 <% }); %>
             </div>
-            <h2 class="cl-month">Database changes</h2>
         <% } %>
 
         <% if (!_entries.length) { %>
@@ -75,8 +82,8 @@
                 <h2 class="cl-month"><%= g.month %></h2>
                 <div class="cfs-rows">
                     <% g.items.forEach(function (e) { %>
-                    <div class="cl-entry" id="m<%= e.id %>">
-                        <span class="cl-id">#<%= e.id %></span>
+                    <div class="cl-entry<%= locals.technical ? '' : ' is-plain' %>" id="m<%= e.anchor %>">
+                        <% if (locals.technical) { %><span class="cl-id">#<%= e.id %></span><% } %>
                         <div>
                             <p class="cl-title"><%= e.title %></p>
                             <% if (e.desc) { %><p class="cl-desc"><%= e.desc %></p><% } %>

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -145,7 +145,7 @@
         .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
         @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
     </style>
-<%- include('partials/site-head', { title: 'Vault · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Vault', noindex: true }) %>
     <style>
         /* After cf-ui.css: page-specific pieces on the design-system tokens */
         main { padding-top: 24px; }
@@ -294,7 +294,7 @@
                     </label>
                     <label class="field">
                         <span>Password (optional)</span>
-                        <input class="input" id="inbound-password" type="text" autocomplete="off" placeholder="Leave blank for none">
+                        <input class="input" id="inbound-password" type="password" autocomplete="new-password" placeholder="Leave blank for none" aria-label="Password (optional)" data-secret>
                     </label>
                 </div>
                 <label class="check check-plain">
@@ -326,8 +326,8 @@
                     <div id="member-list"></div>
                     <% if (locals.isOwner) { %>
                     <div style="display:flex; gap:0.5rem; margin-top:1rem;">
-                        <input class="input" id="member-id" placeholder="Discord user ID" inputmode="numeric">
-                        <input class="input" id="member-label" placeholder="Name" style="max-width:130px;">
+                        <input class="input" id="member-id" aria-label="Discord user ID" placeholder="Discord user ID" inputmode="numeric">
+                        <input class="input" id="member-label" aria-label="Name" placeholder="Name" style="max-width:130px;">
                         <button class="btn btn-primary btn-sm" id="member-add">Add</button>
                     </div>
                     <% } %>
@@ -351,7 +351,7 @@
         <div class="modal">
             <div class="modal-header">
                 <span>Share <span id="share-filename"></span></span>
-                <button class="modal-close" data-close><i class="fas fa-times"></i></button>
+                <button class="modal-close" data-close aria-label="Close"><i class="fas fa-times" aria-hidden="true"></i></button>
             </div>
             <div class="modal-body">
                 <div id="share-result" style="display:none;"></div>
@@ -370,7 +370,7 @@
                 </label>
                 <label class="field">
                     <span>Password (optional)</span>
-                    <input class="input" id="share-password" type="text" autocomplete="off" placeholder="Leave blank for none">
+                    <input class="input" id="share-password" type="password" autocomplete="new-password" placeholder="Leave blank for none" aria-label="Password (optional)" data-secret>
                 </label>
                 <label class="field">
                     <span>Label, for your own reference</span>
@@ -394,7 +394,7 @@
         <div class="modal" style="max-width: 400px;">
             <div class="modal-header">
                 <span>Auto-delete</span>
-                <button class="modal-close" data-close><i class="fas fa-times"></i></button>
+                <button class="modal-close" data-close aria-label="Close"><i class="fas fa-times" aria-hidden="true"></i></button>
             </div>
             <div class="modal-body">
                 <label class="field">
@@ -437,7 +437,7 @@
         <div class="modal" style="max-width: 560px;">
             <div class="modal-header">
                 <span>Downloads of <span id="downloads-filename"></span></span>
-                <button class="modal-close" data-close><i class="fas fa-times"></i></button>
+                <button class="modal-close" data-close aria-label="Close"><i class="fas fa-times" aria-hidden="true"></i></button>
             </div>
             <div class="modal-body">
                 <div id="downloads-list"><div class="empty">Loading...</div></div>
@@ -754,11 +754,14 @@
             dl.appendChild(document.createTextNode(' Download'));
             if (Number(f.delete_on_download)) {
                 // Clicking this destroys the file. Say so before it happens, not after.
-                dl.onclick = (e) => {
-                    if (!confirm('"' + f.original_name + '" is set to delete itself once a download '
-                        + 'finishes. Downloading it now will remove it from the vault. Continue?')) {
-                        e.preventDefault();
-                    }
+                let sure = false;
+                dl.onclick = async (e) => {
+                    if (sure) return;
+                    e.preventDefault();
+                    sure = await CFDialog.ask('Download "' + f.original_name + '" and delete it?', 'Download it',
+                        { text: 'It is set to delete itself: once the download is finished, it is gone from the vault.', keep: 'Keep it', danger: true });
+                    if (sure) dl.click();
+                    sure = false;
                 };
             }
             actions.appendChild(dl);
@@ -846,7 +849,7 @@
             } else if (isOwner && m.user_id !== ME.id) {
                 const btn = el('button', 'btn btn-danger btn-sm', 'Remove');
                 btn.onclick = async () => {
-                    if (!confirm('Remove ' + (m.username || m.user_id) + ' from the vault?')) return;
+                    if (!await CFDialog.ask('Remove ' + (m.username || m.user_id) + ' from the vault?', 'Remove them', { keep: 'Keep them' })) return;
                     try {
                         await api('/vault/api/members/' + m.user_id, { method: 'DELETE' });
                         toast('Removed.');
@@ -921,7 +924,7 @@
     // -----------------------------------------------------------------------
 
     async function removeFile(f) {
-        if (!confirm('Delete "' + f.original_name + '" permanently? Any share links for it die with it.')) return;
+        if (!await CFDialog.ask('Delete "' + f.original_name + '" for good?', 'Delete the file', 'Its share links stop working too.')) return;
         try {
             await api('/vault/api/files/' + f.file_id, { method: 'DELETE' });
             toast('Deleted.');
@@ -1173,7 +1176,7 @@
             if (!l.revokedAt) {
                 const btn = el('button', 'btn btn-danger btn-sm', 'Revoke');
                 btn.onclick = async () => {
-                    if (!confirm('Revoke "' + (l.label || 'Unlabelled') + '"? An upload still in progress on it stops too.')) return;
+                    if (!await CFDialog.ask(l.label ? 'Revoke "' + l.label + '"?' : 'Revoke this link?', 'Revoke the link', 'An upload that is still coming in on it stops too.')) return;
                     try {
                         const out = await api('/vault/api/inbound/links/' + l.tokenHash + '/revoke', { method: 'POST' });
                         toast(out && out.stopped ? 'Link revoked; ' + plural(out.stopped, 'upload') + ' stopped.' : 'Link revoked.');
@@ -1217,7 +1220,7 @@
                 const stop = el('button', 'btn btn-danger btn-sm', 'Stop');
                 stop.style.marginLeft = '0.5rem';
                 stop.onclick = async () => {
-                    if (!confirm('Stop "' + (u.finalName || u.name) + '"? The sender cannot continue it, and the part that arrived is deleted from your PC.')) return;
+                    if (!await CFDialog.ask('Stop "' + (u.finalName || u.name) + '"?', 'Stop the upload', { text: 'The sender cannot go on with it, and the part that arrived is deleted from your PC.', keep: 'Let it go on' })) return;
                     stop.disabled = true;
                     try {
                         await api('/vault/api/inbound/uploads/' + u.uploadId + '/stop', { method: 'POST' });

@@ -31,8 +31,8 @@ export const MOUNTS = {
     tree: { parent: 'arcade' },
     windrose: { parent: 'arcade' },
     stats: { parent: 'server', as: 'charts' },
-    sprites: { parent: 'tools' },
     ping: { parent: 'tools' },
+    words: { parent: 'settings' },   // and /words where word alerts are on (core/guild-shortcuts.js)
     cc: { parent: 'tools' },
     'owo-profile': { parent: 'owo2', as: 'profile' },
     autohunt: { parent: 'owo2' },
@@ -57,12 +57,14 @@ export const MOUNTS = {
     // /lockdown dm-pause and /lockdown discord were retired for /lockdown dms|invites (H-660, migration 447).
     livecheck: { parent: 'stream' },
     subs: { parent: 'stream' },
-    rumble: { parent: 'socials' },
     // Manage Messages
     'ai-reply': { parent: 'support' },
     // Administrator
     erase: { parent: 'utilities' },
     takeover: { parent: 'utilities' },
+    'channel-access': { parent: 'utilities' },   // these three were groups of /admin and /protection, which are nearly full
+    forum: { parent: 'utilities' },
+    selfbot: { parent: 'utilities' },
     orientation: { parent: 'systems' },
     shoutout: { parent: 'alerts' },
     // Aliases
@@ -70,9 +72,9 @@ export const MOUNTS = {
     lookup: { drop: true },
 };
 
-// Discord's per-command budget for names, descriptions and choice names/values is 8,000 (/admin is accepted at
-// 7,832). A parent that takes children must stay under 7,500, because each locale is counted on its own and
-// translated text runs longer than English. That is why nothing moves into /admin.
+// Discord's per-command budget for names, descriptions and choice names/values is 8,000, the longest translation of
+// each text counted. A parent that takes children must stay under 7,500 in English. tests/command-room.test.js
+// complains when any command has fewer than 600 characters left: then a group moves to a command of its own here.
 export const MAX_COMMAND_CHARS = 7500;
 const MAX_OPTIONS = 25;
 
@@ -96,7 +98,7 @@ export function slashPath(name) {
 }
 
 /**
- * True for a parent that exists only to hold moved commands (/creator, /moderation): it has no options of
+ * True for a parent that exists only to hold moved commands (/creator): it has no options of
  * its own, so listings show its children instead of an empty command.
  */
 export function isContainer(name, json) {

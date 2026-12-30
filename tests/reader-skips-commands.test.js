@@ -10,7 +10,7 @@ const msg = (content) => ({
     content,
     guild: { id: '999000000000000402' },
     guildId: '999000000000000402',
-    client: { user: { id: BOT, username: 'Member74' } },
+    client: { user: { id: BOT, username: 'Bramble' } },
 });
 
 after(() => pool.end().catch(() => {}));

@@ -12,7 +12,7 @@ const textChannels = locals.channels ? channels.filter(c => c.type === 0) : [];
         <div>
             <div class="page-section-title">
                 <i class="fas fa-fish"></i>
-                <span>Phishing detection</span>
+                <h1><%= locals.pageTitle || 'Phishing detection' %></h1>
             </div>
             <div class="page-section-subtitle">What happens to the sender, who is told, and where shared evidence is allowed.</div>
         </div>
@@ -30,7 +30,7 @@ const textChannels = locals.channels ? channels.filter(c => c.type === 0) : [];
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="phishing_enabled">Phishing detection</label>
-                        <p class="cf-row-desc" id="phishing_enabled-desc">Check every message for known phishing and scam links.</p>
+                        <p class="cf-row-desc" id="phishing_enabled-desc">Check every message for known phishing and scam links. A link to a site where anybody can publish, such as Google Sites, Pastebin or bit.ly, stays up and your moderators are asked to check it.</p>
                     </div>
                     <div class="cf-row-control">
                         <input type="checkbox" class="cf-switch" role="switch" id="phishing_enabled" data-feature-switch aria-describedby="phishing_enabled-desc" <%= (pc && pc.enabled) ? 'checked' : '' %>>
@@ -72,18 +72,37 @@ const textChannels = locals.channels ? channels.filter(c => c.type === 0) : [];
                         </div>
                     </div>
                 </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-phish-picture-ban">Ban for scam pictures</label>
+                        <p class="cf-row-desc" id="cfk-phish-picture-ban-desc">Known scam pictures (the list is at the end of this page) are always deleted, whatever you choose above. With this on, someone who posts them in three channels within two hours is banned as well, and their messages of the last day are deleted. On by default.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="cfk-phish-picture-ban" aria-describedby="cfk-phish-picture-ban-desc" <%= (!pc || pc.scam_picture_ban === undefined || pc.scam_picture_ban === null || Number(pc.scam_picture_ban)) ? 'checked' : '' %>>
+                    </div>
+                </div>
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-phishing-alert_channel_id">Alert channel</label>
-                        <p class="cf-row-desc" id="f-phishing-alert_channel_id-desc">Moderators are told about each detection here.</p>
+                        <p class="cf-row-desc" id="f-phishing-alert_channel_id-desc">Moderators are told about each detection here. With none chosen they are told in your mod log, or else the server log. The alert has a button to dispute a block that is wrong.</p>
                     </div>
                     <div class="cf-row-control">
                         <select id="f-phishing-alert_channel_id" name="alert_channel_id" class="form-select" aria-describedby="f-phishing-alert_channel_id-desc">
-                            <option value="">No alerts</option>
+                            <option value="">Mod log or server log</option>
                             <% textChannels.forEach(c => { %>
                                 <option value="<%= c.id %>" data-kind="text" <%= (pc && pc.alert_channel_id === c.id) ? 'selected' : '' %>>#<%= c.name %></option>
                             <% }); %>
                         </select>
+                    </div>
+                </div>
+                <%- include('../kit/_test-alert', { test: 'phishing', name: 'phishing', field: 'f-phishing-alert_channel_id' }) %>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="phishing_dm_user">Tell the member</label>
+                        <p class="cf-row-desc" id="phishing_dm_user-desc">Send a DM to whoever posted it when a message is removed: why, and what to do if their account was taken over or the site is safe. Until you choose, this is on only where the commission filter or the link filter sends a DM too.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="phishing_dm_user" aria-describedby="phishing_dm_user-desc" <%= (pc && pc.tells_member) ? 'checked' : '' %>>
                     </div>
                 </div>
                 <div class="cf-row cf-row--switch">
@@ -169,6 +188,8 @@ const textChannels = locals.channels ? channels.filter(c => c.type === 0) : [];
             </div>
         </section>
     </form>
+
+    <%- include('_scam-pictures') %>
 </div>
 
 <script>
@@ -189,10 +210,12 @@ const textChannels = locals.channels ? channels.filter(c => c.type === 0) : [];
         const data = {
             enabled: enabledBox.checked,
             scan_images: document.getElementById('phishing_scan_images').checked,
+            scam_picture_ban: document.getElementById('cfk-phish-picture-ban').checked,
             action: actionSelect.value,
             mute_duration_minutes: parseInt(form.querySelector('[name="mute_duration_minutes"]').value) || 30,
             alert_channel_id: form.querySelector('[name="alert_channel_id"]').value || null,
             whitelist_domains: JSON.stringify(whitelistRaw.split(',').map(d => d.trim()).filter(Boolean)),
+            dm_user: document.getElementById('phishing_dm_user').checked,
             log_detections: document.getElementById('log_detections').checked,
             exempt_channels: JSON.stringify(Array.from(exemptSelect.selectedOptions).map(o => o.value)),
             report_channel_id: form.querySelector('[name="report_channel_id"]').value || null

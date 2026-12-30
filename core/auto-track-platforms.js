@@ -4,9 +4,10 @@
  *   YouTube  a member's Discord "Streaming" status with a YouTube URL, on a mapping with track_youtube = 1, subscribes
  *            the channel that owns that stream the same way Twitch is subscribed (announcement channel, live role,
  *            stream-end setting from the mapping). Live checks are the existing ones (utils/platforms/youtube.js).
- *   Kick     Discord shows no Kick status, so mappings with track_kick = 1 are swept instead: members who linked a
- *            Kick channel (a streamers row carrying their Discord id) are subscribed on Kick. The sweep runs when a
- *            mapping is saved or turned on, at startup and every six hours. Live checks: utils/platforms/kick.js.
+ *   Kick     Discord shows no Kick status, so mappings with track_kick = 1 are swept instead: members who signed in to
+ *            their Kick account with us are subscribed on Kick. A Kick channel somebody only typed in another server
+ *            does not count here (core/streamer-links.js). The sweep runs when a mapping is saved or turned on, at
+ *            startup and every six hours. Live checks: utils/platforms/kick.js.
  *
  * Both are fallbacks, like Twitch auto-track: a member who already has a subscription on that platform in the server,
  * or a team subscription there, or was set up there by hand on any platform (utils/hand-added-subscription.js), is
@@ -18,6 +19,7 @@ import logger from '../utils/logger.js';
 import { findBlockedStreamer, isStreamerIdBlocked, isDiscordUserBlocked } from './streamer-blocklist.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { memberHasHandAddedSubscription } from '../utils/hand-added-subscription.js';
+import { linkedUserSql, linkInServer, signedInAccounts } from './streamer-links.js';
 import {
     normalizeAutoTrackConfig, matchAutoTrackConfig, findStreamerRole, shouldGrantStreamerRole, pickKickCandidates, rotate,
 } from './auto-track-rules.js';
@@ -61,7 +63,7 @@ async function memberAlreadyTracked(guildId, userId, platform) {
     const [rows] = await pool.execute(
         `SELECT sub.subscription_id FROM subscriptions sub
          JOIN streamers s ON sub.streamer_id = s.streamer_id
-         WHERE sub.guild_id = ? AND s.discord_user_id = ? AND (s.platform = ? OR sub.team_subscription_id IS NOT NULL)
+         WHERE sub.guild_id = ? AND ${await linkedUserSql()} = ? AND (s.platform = ? OR sub.team_subscription_id IS NOT NULL)
          LIMIT 1`,
         [guildId, userId, platform]
     );
@@ -106,10 +108,12 @@ export async function autoTrackYouTube({ guild, member, configs, parsed, client 
     if (await memberAlreadyTracked(guildId, userId, 'youtube')) return false;
 
     let channelId = parsed.channelId || null;
+    let name = null;
     try {
         const yt = await import('../utils/platforms/youtube-resolve.js');
         if (!channelId && parsed.videoId) channelId = await yt.resolveYouTubeVideoChannelId(parsed.videoId);
         if (!channelId && parsed.url) channelId = (await yt.resolveYouTubeChannelId(parsed.url).catch(() => null))?.channelId || null;
+        if (channelId) name = (await yt.youtubeHandles([channelId])).get(channelId) || null;
     } catch (err) {
         logger.debug(`[AutoTrack] YouTube: could not resolve the channel: ${err.message}`, { guildId, category: 'streams' });
     }
@@ -118,33 +122,33 @@ export async function autoTrackYouTube({ guild, member, configs, parsed, client 
         return false;
     }
 
-    if (await findBlockedStreamer(guildId, { platform: 'youtube', platformUserId: channelId, username: channelId })) {
+    // The post and the lists show the name. Without an answer it is the code for now; jobs/twitch-identity-sync.js puts the handle there.
+    name ||= channelId;
+
+    if (await findBlockedStreamer(guildId, { platform: 'youtube', platformUserId: channelId, username: name })) {
         logger.debug(`[AutoTrack] YouTube: ${channelId} is on the blocked streamers list of guild ${guildId}`, { category: 'streams' });
         return false;
     }
 
-    // The channel id is the YouTube identity everywhere (resolve-identity.js): platform_user_id and username both.
+    // One row per channel, whoever added it: by hand it is stored under its handle, which is its id there too (resolve-identity.js).
     const [found] = await pool.execute(
-        "SELECT streamer_id FROM streamers WHERE platform = 'youtube' AND (platform_user_id = ? OR username = ?) LIMIT 1",
-        [channelId, channelId]
+        "SELECT streamer_id FROM streamers WHERE platform = 'youtube' AND (platform_user_id IN (?, ?) OR username IN (?, ?)) LIMIT 1",
+        [channelId, name, channelId, name]
     );
     let streamerId;
     if (found.length) {
         streamerId = found[0].streamer_id;
-        await pool.execute(
-            'UPDATE streamers SET discord_user_id = ? WHERE streamer_id = ? AND (discord_user_id IS NULL OR discord_user_id = ?)',
-            [userId, streamerId, userId]
-        );
     } else {
         const [ins] = await pool.execute(
-            'INSERT INTO streamers (platform, platform_user_id, username, discord_user_id, guild_id) VALUES (?, ?, ?, ?, ?)',
-            ['youtube', channelId, channelId, userId, guildId]
+            'INSERT INTO streamers (platform, platform_user_id, username, guild_id) VALUES (?, ?, ?, ?)',
+            ['youtube', channelId, name, guildId]
         );
         streamerId = ins.insertId;
-        logger.info(`[AutoTrack] Auto-registered YouTube channel ${channelId} (${userId})`, { guildId, category: 'streams' });
+        logger.info(`[AutoTrack] Auto-registered YouTube channel ${name} (${channelId}, ${userId})`, { guildId, category: 'streams' });
     }
 
     if (!(await insertAutoTrackSubscription(guildId, streamerId, config))) return false;
+    await linkInServer({ guildId, streamerId, userId, source: 'seen' });
     logger.info(`[AutoTrack] Auto-subscribed guild ${guildId} to YouTube ${channelId} -> #${config.announcement_channel_id}`, {
         guildId, streamerId, category: 'streams',
     });
@@ -153,7 +157,7 @@ export async function autoTrackYouTube({ guild, member, configs, parsed, client 
 }
 
 /**
- * Kick: subscribe members of this server who linked a Kick channel, under mappings with track_kick = 1.
+ * Kick: subscribe members of this server who signed in to their Kick account, under mappings with track_kick = 1.
  * @returns {Promise<number>} subscriptions created
  */
 export async function sweepLinkedKick(client, guildId, configs) {
@@ -166,15 +170,17 @@ export async function sweepLinkedKick(client, guildId, configs) {
     sweepRunning.add(guildId);
     let created = 0;
     try {
-        const [rows] = await pool.execute(
-            "SELECT streamer_id, username, discord_user_id FROM streamers WHERE platform = 'kick' AND discord_user_id IS NOT NULL"
-        );
+        const kick = [...(await signedInAccounts()).values()].filter(a => a.platform === 'kick');
+        if (!kick.length) return 0;
+        const [known] = await pool.query("SELECT streamer_id, username, platform_user_id FROM streamers WHERE platform = 'kick' AND platform_user_id IN (?)", [kick.map(a => a.accountId)]);
+        const rows = known.map(s => ({ ...s, discord_user_id: kick.find(a => a.accountId === String(s.platform_user_id)).userId }));
         if (!rows.length) return 0;
+        const linked = await linkedUserSql();
         // Skipped: members with Kick or a team here, and members set up here by hand on any platform
         // (utils/hand-added-subscription.js, the same rule in bulk).
         const [skip] = await pool.execute(
-            `SELECT DISTINCT s.discord_user_id FROM subscriptions sub JOIN streamers s ON sub.streamer_id = s.streamer_id
-             WHERE sub.guild_id = ? AND s.discord_user_id IS NOT NULL AND (s.platform = 'kick' OR sub.team_subscription_id IS NOT NULL
+            `SELECT DISTINCT ${linked} AS discord_user_id FROM subscriptions sub JOIN streamers s ON sub.streamer_id = s.streamer_id
+             WHERE sub.guild_id = ? AND ${linked} IS NOT NULL AND (s.platform = 'kick' OR sub.team_subscription_id IS NOT NULL
                 OR (sub.tracking_origin <> 'member' AND sub.departed_at IS NULL))`,
             [guildId]
         );
@@ -184,7 +190,7 @@ export async function sweepLinkedKick(client, guildId, configs) {
             subscribedStreamerIds: new Set(subscribed.map(r => Number(r.streamer_id))),
         });
 
-        // Candidates are every Kick-linked user of every server. With the whole member list cached, nobody else
+        // Candidates are every member who signed in to Kick, of every server. With the whole member list cached, nobody else
         // is fetched; otherwise the fetch budget starts where the last sweep stopped, so the same non-members do
         // not use it up on every sweep.
         const fullCache = guild.members.cache.size >= (Number(guild.memberCount) || Infinity);

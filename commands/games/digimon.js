@@ -16,8 +16,9 @@ import logger from '../../utils/logger.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { getConfig, setConfig } from '../../core/feature-config.js';
+import { inTurn } from '../../core/only-once.js';
 import {
-    STAGES, HEARTS_MAX, applyDecay, careLeaning, evolveBlockers, chooseEvolution, nextStage, addXp,
+    STAGES, HEARTS_MAX, feedPlan, applyDecay, careLeaning, evolveBlockers, chooseEvolution, nextStage, addXp,
     nameMatches, japaneseName, englishName, normaliseName, findOwnDigimon, stageReset, marketPayout, cannotMove, stableHash,
     RARITY, rollRarity, rarityOfStage, STARTERS, starterForm,
     TEAM_SIZE, DAY_MS, DEFAULT_LIFESPAN_DAYS, lifespanMs, lifeOver, rebirthIvs, formsOf, previousForm, wornOutRevert,
@@ -359,8 +360,10 @@ export default {
         .addSubcommand(s => s.setName('start').setDescription(`Choose your ${TEAM_SIZE} starter Digi-Eggs, or the ones you have left`))
         .addSubcommand(s => s.setName('partner').setDescription('Check on a partner: hunger, strength, age and evolution')
             .addStringOption(o => partnerOpt(o, 'to check on')))
-        .addSubcommand(s => s.setName('feed').setDescription('Feed a partner one meat')
-            .addStringOption(o => partnerOpt(o, 'to feed')))
+        .addSubcommand(s => s.setName('feed').setDescription('Feed a partner, or your whole team')
+            .addStringOption(o => partnerOpt(o, 'to feed'))
+            .addStringOption(o => o.setName('amount').setDescription('How much to feed (leave out for one meat)')
+                .addChoices({ name: 'Until full', value: 'full' }, { name: 'My whole team, until full', value: 'team' })))
         .addSubcommand(s => s.setName('train').setDescription('Train a partner (each one every 30 minutes)')
             .addStringOption(o => partnerOpt(o, 'to train')))
         .addSubcommand(s => s.setName('evolve').setDescription('Digivolve, de-digivolve or DNA Digivolve a partner')
@@ -456,7 +459,8 @@ export default {
         const handler = group === 'market' ? MARKET[sub] : HANDLERS[sub];
         try {
             if (!handler) return await interaction.reply({ content: 'Unknown subcommand.', ...ephemeral });
-            await handler(interaction);
+            if (ONE_BY_ONE.has(sub)) await inTurn(`digimon:${interaction.guildId}:${interaction.user.id}`, () => handler(interaction));
+            else await handler(interaction);
         } catch (err) {
             logger.error(`[Digimon] /digimon ${sub} failed: ${err.message}`, { guildId: interaction.guildId, stack: err.stack });
             const reply = { content: 'Something went wrong. Please try again.', ...ephemeral };
@@ -465,6 +469,9 @@ export default {
         }
     },
 };
+
+/** Behind a waiting time: a second one in the same moment has to see that the first has started it. */
+const ONE_BY_ONE = new Set(['daily', 'explore', 'train']);
 
 const HANDLERS = {
     /*
@@ -598,15 +605,31 @@ const HANDLERS = {
 
     async feed(interaction) {
         const { guildId, user } = interaction;
+        const amount = interaction.options.getString('amount');
         const p = await pickPartner(interaction);
         if (!p) return;
-        if (p.hunger >= HEARTS_MAX) return interaction.reply({ content: `${displayName(p)} is full.`, ...ephemeral });
-        const [res] = await pool.execute(
-            'UPDATE digimon_inventory SET meat = meat - 1 WHERE guild_id = ? AND user_id = ? AND meat > 0', [guildId, user.id]);
+        const partners = amount === 'team' ? (await loadTeam(guildId, user.id)).team : [p];
+        if (partners.every(x => x.hunger >= HEARTS_MAX)) {
+            return interaction.reply({ content: amount === 'team' ? 'Everyone on your team is full.' : `${displayName(p)} is full.`, ...ephemeral });
+        }
+        const [[bag]] = await pool.execute('SELECT meat FROM digimon_inventory WHERE guild_id = ? AND user_id = ?', [guildId, user.id]);
+        const have = Number(bag?.meat) || 0;
+        const plan = feedPlan(partners, amount ? have : Math.min(1, have));
+        const total = plan.reduce((n, x) => n + x.meat, 0);
+        const [res] = total ? await pool.execute(
+            'UPDATE digimon_inventory SET meat = meat - ? WHERE guild_id = ? AND user_id = ? AND meat >= ?', [total, guildId, user.id, total]) : [{ affectedRows: 0 }];
         if (!res.affectedRows) return interaction.reply({ content: `You have no meat. Get some with \`/digimon daily\`, \`/digimon explore\` or \`/digimon buy\`.`, ...ephemeral });
-        await pool.execute('UPDATE user_digimon SET hunger = hunger + 1 WHERE id = ?', [p.id]);
-        const xp = await gainXp(p, XP.feed);
-        await interaction.reply(`${displayName(p)} ate the meat. Hunger ${hearts(p.hunger + 1)}${xp.leveled ? ` · Level ${xp.level}!` : ''}`);
+        const lines = [];
+        for (const { partner, meat } of plan) {
+            await pool.execute('UPDATE user_digimon SET hunger = LEAST(?, hunger + ?) WHERE id = ?', [HEARTS_MAX, meat, partner.id]);
+            const xp = await gainXp(partner, XP.feed * meat);
+            lines.push(`${displayName(partner)} ate ${meat === 1 ? 'the meat' : `${meat} meat`}. Hunger ${hearts(partner.hunger + meat)}${xp.leveled ? ` · Level ${xp.level}!` : ''}`);
+        }
+        if (amount) {
+            const hungry = partners.length - partners.filter(x => x.hunger + (plan.find(y => y.partner === x)?.meat ?? 0) >= HEARTS_MAX).length;
+            lines.push(`${have - total} meat left${hungry ? `. ${hungry === 1 ? 'One partner is' : `${hungry} partners are`} still hungry` : ''}.`);
+        }
+        await interaction.reply(lines.join('\n'));
     },
 
     async train(interaction) {

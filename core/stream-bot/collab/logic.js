@@ -1,15 +1,15 @@
 /*
- * Who the streamer is playing with (2026-12-14, Member72: "let chat know who I'm collabing with", detected by itself). Pure.
+ * Who the streamer is playing with (2026-12-14, Maple: "let chat know who I'm collabing with", detected by itself). Pure.
  *
  *   sharedPartners(lastEvent)   the channels in the current Twitch Shared Chat as { name, login }: the newest shared_chat.* event when
  *                               it is a begin or an update (an end, or none, means no session). Twitch lists every channel, the
  *                               streamer's own too. Events stored before 2026-12-28 have no logins: a name that is a login stands in.
- *   titleMentions(title)        the @names in the stream title, in order ("REPO w/ @member48 and @member51")
+ *   titleMentions(title)        the @names in the stream title, in order ("REPO w/ @Hazelwren and @pine_quill")
  *   collabPartners({ shared, mentioned, own })   both lists as { name, login }, without the streamer's own channels, each once (any case)
  *   collabValues(partners, { streamer })   { 'collab.names', 'collab.links', 'collab.channels', 'collab.count', 'collab.text' }
  *
  * 2026-12-28 (owner: "show the name of the streamer plus the link to their channel"): each name now carries its own link in
- * {collab.text} and {collab.channels} ("member19: https://twitch.tv/member19 and member21: https://twitch.tv/member21"), where the links used
+ * {collab.text} and {collab.channels} ("Otterglen: https://twitch.tv/otterglen and DJ_Bramble: https://twitch.tv/dj_bramble"), where the links used
  * to trail all together after the names. "Name: link" (owner, same day), not brackets, so Twitch never takes a ")" into the address.
  * Full https:// addresses (owner, same day: "an actual hyperlink"), so every chat, overlay and app makes them clickable.
  */

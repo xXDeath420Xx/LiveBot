@@ -7,12 +7,20 @@ import {
     TagError, listTags, findTag, createTag, updateTag, deleteTag, assignTag, unassignTag,
     getTagsForSuggestion, getTagsForSuggestions,
 } from '../../core/suggestion-tags.js';
-import { formatTagList } from '../../core/suggestion-tag-helpers.js';
+import { formatTagList, shownStatus, statusCondition } from '../../core/suggestion-tag-helpers.js';
 import {
-    submitSuggestion, approveSuggestion, rejectSuggestion, isSuggestionStaff as isStaffFor, getSuggestionConfig,
+    submitSuggestion, approveSuggestion, rejectSuggestion, implementSuggestion, isSuggestionStaff as isStaffFor, getSuggestionConfig,
 } from '../../core/suggestion-review.js';
+import { findSuggestion, suggestionLabel } from '../../core/suggestion-number.js';
 
 const STAFF_ONLY = 'You need **Manage Server** or the suggestions staff role to do that.';
+
+/** The suggestion the `id` option means (this server's number, or an old one). Says so and returns null when there is none. */
+async function askedSuggestion(interaction) {
+    const suggestion = await findSuggestion(interaction.guild.id, interaction.options.getInteger('id', true));
+    if (!suggestion) await interaction.reply({ content: 'Suggestion not found.', ephemeral: true });
+    return suggestion;
+}
 
 export async function handleSubmit(interaction) {
     const suggestion = interaction.options.getString('suggestion', true);
@@ -54,7 +62,7 @@ export async function handleSubmit(interaction) {
     try {
         // With approval required it waits for staff (review card in the staff review channel) and is
         // only posted for voting once approved (core/suggestion-review.js).
-        const { id: suggestionId, held } = await submitSuggestion({
+        const { label, held } = await submitSuggestion({
             client: interaction.client,
             guild: interaction.guild,
             user: interaction.user,
@@ -65,8 +73,8 @@ export async function handleSubmit(interaction) {
 
         await interaction.editReply({
             content: held
-                ? `Your suggestion (#${suggestionId}) was sent to staff. It will be posted for voting once they approve it.`
-                : `Your suggestion (#${suggestionId}) has been posted for voting.`
+                ? `Your suggestion (${label}) was sent to staff. It will be posted for voting once they approve it.`
+                : `Your suggestion (${label}) has been posted for voting.`
         });
 
     } catch (error) {
@@ -78,19 +86,9 @@ export async function handleSubmit(interaction) {
 }
 
 export async function handleView(interaction) {
-    const suggestionId = interaction.options.getInteger('id', true);
-
-    const [suggestions] = await pool.execute(
-        'SELECT * FROM suggestions WHERE id = ? AND guild_id = ?',
-        [suggestionId, interaction.guild.id]
-    );
-
-    const suggestion = suggestions[0];
-
-    if (!suggestion) {
-        await interaction.reply({ content: 'Suggestion not found.', ephemeral: true });
-        return;
-    }
+    const suggestion = await askedSuggestion(interaction);
+    if (!suggestion) return;
+    const suggestionId = suggestion.id;
 
     const [voteCounts] = await pool.execute(
         `SELECT
@@ -108,13 +106,12 @@ export async function handleView(interaction) {
     const manager = new SuggestionManager(interaction.client);
 
     const embed = new EmbedBuilder()
-        .setColor(manager.getStatusColor(suggestion.status))
-        .setTitle(`Suggestion #${suggestionId}`)
+        .setColor(manager.getStatusColor(shownStatus(suggestion)))
+        .setTitle(`Suggestion ${suggestionLabel(suggestion)}`)
         .setDescription(suggestion.suggestion_text)
         .addFields(
             { name: 'Submitted By', value: suggestion.is_anonymous ? 'Anonymous' : `<@${suggestion.user_id}>`, inline: true },
-            { name: 'Status', value: manager.getStatusDisplay(suggestion.status), inline: true },
-            { name: 'Date', value: new Date(suggestion.created_at).toLocaleDateString(), inline: true },
+            { name: 'Status', value: manager.getStatusDisplay(shownStatus(suggestion)), inline: true },
             { name: 'Upvotes', value: `${upvotes}`, inline: true },
             { name: 'Downvotes', value: `${downvotes}`, inline: true },
             { name: 'Net Votes', value: `${netVotes}`, inline: true }
@@ -136,7 +133,6 @@ export async function handleView(interaction) {
         embed.addFields({ name: 'Reviewed By', value: `<@${suggestion.reviewed_by}>`, inline: true });
     }
 
-    embed.setFooter({ text: `Suggestion ID: ${suggestionId}` });
     embed.setTimestamp(new Date(suggestion.created_at));
 
     await interaction.reply({ embeds: [embed] });
@@ -151,8 +147,9 @@ export async function handleList(interaction) {
     const params = [interaction.guild.id];
 
     if (status) {
-        query += ' AND status = ?';
-        params.push(status);
+        const is = statusCondition(status);
+        query += ` AND ${is.sql}`;
+        params.push(...is.params);
     }
 
     if (user) {
@@ -202,14 +199,14 @@ export async function handleList(interaction) {
         const rowTags = tagMap.get(Number(suggestion.id)) || [];
 
         embed.addFields({
-            name: `#${suggestion.id} - ${manager.getStatusDisplay(suggestion.status)}`,
+            name: `${suggestionLabel(suggestion)} - ${manager.getStatusDisplay(shownStatus(suggestion))}`,
             value: `${preview}\nBy: ${suggestion.is_anonymous ? 'Anonymous' : `<@${suggestion.user_id}>`} | \ud83d\udc4d ${suggestion.upvotes} \ud83d\udc4e ${suggestion.downvotes}`
                 + (rowTags.length ? `\nTags: ${formatTagList(rowTags)}` : ''),
             inline: false
         });
     }
 
-    embed.setFooter({ text: 'Use /engage suggest view <id> to see full details' });
+    embed.setFooter({ text: 'Use /engage suggest view with a number to see full details' });
 
     await interaction.reply({ embeds: [embed] });
 }
@@ -221,18 +218,19 @@ export async function handleApprove(interaction) {
         return;
     }
 
-    const suggestionId = interaction.options.getInteger('id', true);
     const response = interaction.options.getString('response');
+    const suggestion = await askedSuggestion(interaction);
+    if (!suggestion) return;
 
     await interaction.deferReply();
 
     // A held suggestion is posted for voting now.
     const result = await approveSuggestion({
-        client: interaction.client, guild: interaction.guild, suggestionId, reviewerId: interaction.user.id, response,
+        client: interaction.client, guild: interaction.guild, suggestionId: suggestion.id, reviewerId: interaction.user.id, response,
     });
     await interaction.editReply({
         content: result.ok
-            ? `Suggestion #${suggestionId} has been approved${result.posted ? ' and posted for voting' : ''}.`
+            ? `Suggestion ${suggestionLabel(suggestion)} has been approved${result.posted ? ' and posted for voting' : ''}.`
             : result.error
     });
 }
@@ -244,15 +242,16 @@ export async function handleReject(interaction) {
         return;
     }
 
-    const suggestionId = interaction.options.getInteger('id', true);
     const reason = interaction.options.getString('reason', true);
+    const suggestion = await askedSuggestion(interaction);
+    if (!suggestion) return;
 
     await interaction.deferReply();
 
     const result = await rejectSuggestion({
-        client: interaction.client, guild: interaction.guild, suggestionId, reviewerId: interaction.user.id, reason,
+        client: interaction.client, guild: interaction.guild, suggestionId: suggestion.id, reviewerId: interaction.user.id, reason,
     });
-    await interaction.editReply({ content: result.ok ? `Suggestion #${suggestionId} has been rejected.` : result.error });
+    await interaction.editReply({ content: result.ok ? `Suggestion ${suggestionLabel(suggestion)} has been rejected.` : result.error });
 }
 
 export async function handleImplement(interaction) {
@@ -261,37 +260,12 @@ export async function handleImplement(interaction) {
         return;
     }
 
-    const suggestionId = interaction.options.getInteger('id', true);
+    const suggestion = await askedSuggestion(interaction);
+    if (!suggestion) return;
 
-    const [suggestions] = await pool.execute(
-        'SELECT * FROM suggestions WHERE id = ? AND guild_id = ?',
-        [suggestionId, interaction.guild.id]
-    );
-
-    const suggestion = suggestions[0];
-
-    if (!suggestion) {
-        await interaction.reply({ content: 'Suggestion not found.', ephemeral: true });
-        return;
-    }
-
-    const manager = new SuggestionManager(interaction.client);
-
-    await manager.updateStatus(suggestionId, 'implemented', interaction.user.id);
-    await manager.updateSuggestionEmbed(interaction.guild, suggestion, 'implemented');
-
-    if (!suggestion.is_anonymous) {
-        await manager.notifyUser(
-            interaction.client,
-            suggestion.user_id,
-            interaction.guild.name,
-            suggestionId,
-            suggestion.suggestion_text,
-            'implemented'
-        );
-    }
-
-    await interaction.reply({ content: `Suggestion #${suggestionId} has been marked as implemented!` });
+    await interaction.deferReply();
+    const result = await implementSuggestion({ client: interaction.client, guild: interaction.guild, suggestionId: suggestion.id, reviewerId: interaction.user.id });
+    await interaction.editReply({ content: result.ok ? `Suggestion ${suggestionLabel(suggestion)} has been marked as implemented.` : result.error });
 }
 
 export async function handleDuplicate(interaction) {
@@ -300,42 +274,27 @@ export async function handleDuplicate(interaction) {
         return;
     }
 
-    const suggestionId = interaction.options.getInteger('id', true);
-    const originalId = interaction.options.getInteger('original_id', true);
+    const suggestion = await askedSuggestion(interaction);
+    if (!suggestion) return;
 
-    const [suggestions] = await pool.execute(
-        'SELECT * FROM suggestions WHERE id = ? AND guild_id = ?',
-        [suggestionId, interaction.guild.id]
-    );
-
-    const suggestion = suggestions[0];
-
-    if (!suggestion) {
-        await interaction.reply({ content: 'Suggestion not found.', ephemeral: true });
-        return;
-    }
-
-    const [originalSuggestions] = await pool.execute(
-        'SELECT * FROM suggestions WHERE id = ? AND guild_id = ?',
-        [originalId, interaction.guild.id]
-    );
-
-    if (originalSuggestions.length === 0) {
+    const originalNumber = interaction.options.getInteger('original_id', true);
+    const original = await findSuggestion(interaction.guild.id, originalNumber);
+    if (!original) {
         await interaction.reply({
-            content: `Original suggestion #${originalId} not found.`,
+            content: `Original suggestion #${originalNumber} not found.`,
             ephemeral: true
         });
         return;
     }
 
     const manager = new SuggestionManager(interaction.client);
-    const staffResponse = `Marked as duplicate of suggestion #${originalId}`;
+    const staffResponse = `Marked as duplicate of suggestion ${suggestionLabel(original)}`;
 
-    await manager.updateStatus(suggestionId, 'duplicate', interaction.user.id, staffResponse);
+    await manager.updateStatus(suggestion.id, 'duplicate', interaction.user.id, staffResponse);
     await manager.updateSuggestionEmbed(interaction.guild, suggestion, 'duplicate', staffResponse);
 
     await interaction.reply({
-        content: `Suggestion #${suggestionId} has been marked as a duplicate of #${originalId}.`
+        content: `Suggestion ${suggestionLabel(suggestion)} has been marked as a duplicate of ${suggestionLabel(original)}.`
     });
 }
 
@@ -454,7 +413,6 @@ export async function handleTag(interaction) {
         return;
     }
 
-    const suggestionId = interaction.options.getInteger('id', true);
     const tagInput = interaction.options.getString('tag', true);
     const remove = interaction.options.getBoolean('remove') || false;
 
@@ -467,12 +425,15 @@ export async function handleTag(interaction) {
         return;
     }
 
+    const suggestion = await askedSuggestion(interaction);
+    if (!suggestion) return;
+
     await interaction.deferReply({ ephemeral: true });
     let changed;
     try {
         changed = remove
-            ? await unassignTag(interaction.guild.id, suggestionId, tag.id)
-            : await assignTag(interaction.guild.id, suggestionId, tag.id, interaction.user.id);
+            ? await unassignTag(interaction.guild.id, suggestion.id, tag.id)
+            : await assignTag(interaction.guild.id, suggestion.id, tag.id, interaction.user.id);
     } catch (err) {
         if (err instanceof TagError) {
             await interaction.editReply({ content: err.message });
@@ -481,13 +442,14 @@ export async function handleTag(interaction) {
         throw err;
     }
 
-    if (changed) refreshEmbeds(interaction, [suggestionId]);
+    if (changed) refreshEmbeds(interaction, [suggestion.id]);
     const label = formatTagList([tag]);
+    const which = suggestionLabel(suggestion);
     let content;
     if (remove) {
-        content = changed ? `Removed **${label}** from suggestion #${suggestionId}.` : `Suggestion #${suggestionId} was not tagged **${label}**.`;
+        content = changed ? `Removed **${label}** from suggestion ${which}.` : `Suggestion ${which} was not tagged **${label}**.`;
     } else {
-        content = changed ? `Tagged suggestion #${suggestionId} as **${label}**.` : `Suggestion #${suggestionId} already has **${label}**.`;
+        content = changed ? `Tagged suggestion ${which} as **${label}**.` : `Suggestion ${which} already has **${label}**.`;
     }
     await interaction.editReply({ content });
 }

@@ -11,6 +11,7 @@ import RPGDiceEngine from './rpg-dice-engine.js';
 import RPGStateManager from './rpg-state-manager.js';
 import RPGWorldMemory from './rpg-world-memory.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
+import { recordKills } from './rpg-quest-goals.js';
 import { parseQuestTag, renderQuestEvent, buildWorldPromptSection, isRealLocation } from './rpg-world-tags.js';
 
 // Gemini through the shared client: free key first, paid key only on quota errors (utils/gemini-client.js).
@@ -84,6 +85,24 @@ const CAMPAIGN_SETTINGS = {
     }
 };
 
+/** What the story master needs to know about a ready-made adventure (a row of dnd_campaign_modules), or '' without one. */
+function adventureSection(module) {
+    if (!module) return '';
+    let more = {};
+    try { more = (typeof module.content === 'string' ? JSON.parse(module.content) : module.content) || {}; } catch { /* the description is enough */ }
+    const lines = [
+        ['Chapters', more.chapters], ['Ways into the story', more.hooks], ['Places', more.locations],
+        ['Starts in', more.starting_location], ['Main villain', more.villain || more.boss], ['Tone', more.theme]
+    ].filter(([, v]) => (Array.isArray(v) ? v.length : v)).map(([label, v]) => `${label}: ${Array.isArray(v) ? v.join('; ') : v}`);
+    return `
+## Adventure
+This campaign plays the adventure "${module.module_name}", for levels ${module.min_level} to ${module.max_level}, set in ${module.setting}.
+${module.description || ''}
+${lines.join('\n')}
+Follow its main story and use its places and people, at the party's pace. What the players choose may change how it goes. Where it differs from the world and theme above, the adventure is right.
+`;
+}
+
 class RPGAiDungeonMaster {
     /**
      * Get session state (delegates to RPGStateManager)
@@ -96,10 +115,12 @@ class RPGAiDungeonMaster {
      * Generate the system prompt for the AI DM
      * @param {object|null} world RPGWorldMemory.loadWorld() result — the campaign's persisted quest
      *        log, NPCs, places and environment. Null when unavailable (falls back to the session row).
+     * @param {object|null} adventure the ready-made adventure the campaign plays (dnd_campaign_modules)
      */
-    static buildSystemPrompt(campaign, session, characters, world = null) {
+    static buildSystemPrompt(campaign, session, characters, world = null, adventure = null) {
         const personality = DM_PERSONALITIES[campaign.ai_personality] || DM_PERSONALITIES.classic;
-        const setting = CAMPAIGN_SETTINGS[campaign.setting?.toLowerCase().replace(/ /g, '_')] || CAMPAIGN_SETTINGS.forgotten_realms;
+        const setting = CAMPAIGN_SETTINGS[campaign.setting?.toLowerCase().replace(/ /g, '_')]
+            || (adventure ? { name: adventure.setting, description: '' } : CAMPAIGN_SETTINGS.forgotten_realms);
 
         let prompt = `You are an expert Dungeon Master running a D&D 5th Edition campaign.
 
@@ -114,7 +135,7 @@ World: ${setting.name}
 ${setting.description}
 Campaign Theme: ${campaign.theme || 'Classic fantasy adventure'}
 Difficulty: ${campaign.difficulty || 'Normal'}
-
+${adventureSection(adventure)}
 ## Core Rules - AUTHENTIC D&D 5E
 1. NEVER break character as the DM
 2. ALWAYS respect player agency - let them attempt anything reasonable
@@ -1132,7 +1153,10 @@ ${char.backstory ? `- Background: ${char.backstory.substring(0, 200)}...` : ''}`
                 await RPGStateManager.hydrateSessionState(session.session_id, campaignId, session.current_location || null, world);
             }
 
-            const systemPrompt = this.buildSystemPrompt(campaign, session, characters, world);
+            const [adventure] = campaign?.module_id
+                ? (await pool.execute('SELECT * FROM dnd_campaign_modules WHERE module_id = ?', [campaign.module_id]))[0]
+                : [];
+            const systemPrompt = this.buildSystemPrompt(campaign, session, characters, world, adventure);
             const historyText = session?.session_id
                 ? await this.buildMessageHistory(session.session_id)
                 : '';
@@ -1287,7 +1311,7 @@ End with a hook for the player's next action.`;
     }
 
     /**
-     * Start a new campaign session
+     * Start a new campaign session, or go on with the one that is still open (/rpg session end closes it)
      */
     static async startSession(campaignId, channelId = null) {
         const [campaigns] = await pool.execute(
@@ -1300,6 +1324,9 @@ End with a hook for the player's next action.`;
         }
 
         const campaign = campaigns[0];
+        const open = await this.getActiveSession(campaignId);
+        if (open) return this._resumeSession(open, channelId);
+
         const sessionNumber = (campaign.session_count || 0) + 1;
 
         const [result] = await pool.execute(
@@ -1353,6 +1380,30 @@ End with a hook for the player's next action.`;
             session,
             opening: opening.narration,
             location: opening.location || 'Unknown Location',
+            character: players[0] || null
+        };
+    }
+
+    /** The open session goes on, here: what the story master said last, and where the party is. */
+    static async _resumeSession(session, channelId) {
+        await pool.execute(
+            "UPDATE dnd_campaigns SET last_session_at = NOW(), status = 'active', channel_id = COALESCE(?, channel_id) WHERE campaign_id = ?",
+            [channelId, session.campaign_id]
+        );
+        const [last] = await pool.execute(
+            "SELECT content FROM dnd_session_messages WHERE session_id = ? AND message_type = 'dm_narration' ORDER BY message_id DESC LIMIT 1",
+            [session.session_id]
+        );
+        const [players] = await pool.execute(
+            `SELECT c.* FROM dnd_characters c
+             JOIN dnd_campaign_players cp ON c.character_id = cp.character_id
+             WHERE cp.campaign_id = ?`,
+            [session.campaign_id]
+        );
+        return {
+            session: { session_id: session.session_id, campaign_id: session.campaign_id, session_number: session.session_number, status: 'active', resumed: true },
+            opening: last[0]?.content || session.current_scene || null,
+            location: session.current_location || 'Unknown Location',
             character: players[0] || null
         };
     }
@@ -1541,6 +1592,8 @@ Keep it to 2-3 paragraphs that could serve as a recap for next session.`;
             if (actingChar && defeated.length > 0) {
                 RPGLeaderboardManager.trackStat(actingChar.character_id, 'total_monsters_killed', defeated.length);
                 for (const kill of defeated) RPGLeaderboardManager.trackKill(actingChar.character_id, kill.name);
+                const quests = await recordKills(actingChar.character_id, defeated.map((kill) => kill.name));
+                if (quests.length) response.narration += `\n\n${quests.join('\n')}`;
             }
 
             // Apply XP changes

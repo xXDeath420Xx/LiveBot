@@ -11,8 +11,9 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import {
     MAX_TAGS_PER_GUILD, MAX_TAGS_PER_SUGGESTION, DEFAULT_TAG_COLOR,
-    normaliseTagName, normaliseTagColor, normaliseTagEmoji, normaliseFilters,
+    normaliseTagName, normaliseTagColor, normaliseTagEmoji, normaliseFilters, shownStatus, statusCondition,
 } from './suggestion-tag-helpers.js';
+import { suggestionNumber } from './suggestion-number.js';
 
 /** Error whose message is safe to show to the person who caused it. */
 export class TagError extends Error {}
@@ -111,7 +112,7 @@ async function suggestionIdsForTag(tagId) {
 
 async function assertSuggestion(guildId, suggestionId) {
     const [rows] = await pool.execute('SELECT id FROM suggestions WHERE id = ? AND guild_id = ?', [suggestionId, guildId]);
-    if (!rows.length) throw new TagError(`Suggestion #${suggestionId} not found.`);
+    if (!rows.length) throw new TagError('Suggestion not found.');
 }
 
 /** Returns true if the tag was added, false if it was already there. */
@@ -182,8 +183,9 @@ export async function listSuggestionsForDashboard(guildId, query = {}, { guild =
     const where = ['s.guild_id = ?'];
     const params = [guildId];
     if (status) {
-        where.push('s.status = ?');
-        params.push(status);
+        const is = statusCondition(status, 's');
+        where.push(is.sql);
+        params.push(...is.params);
     }
     if (tagId) {
         where.push(`EXISTS (SELECT 1 FROM suggestion_tag_assignments a JOIN suggestion_tags t ON t.id = a.tag_id
@@ -198,8 +200,7 @@ export async function listSuggestionsForDashboard(guildId, query = {}, { guild =
     const cap = Math.min(Math.max(Number(limit) || 50, 1), 200);
 
     const [rows] = await pool.execute(
-        `SELECT s.id, s.suggestion_text, s.user_id, s.is_anonymous, s.status, s.upvotes, s.downvotes,
-                s.staff_response, s.created_at
+        `SELECT s.*
            FROM suggestions s
           WHERE ${where.join(' AND ')}
           ORDER BY ${order}
@@ -212,6 +213,8 @@ export async function listSuggestionsForDashboard(guildId, query = {}, { guild =
         const user = member?.user || guild?.client?.users?.cache?.get(String(r.user_id));
         return {
             ...r,
+            number: suggestionNumber(r),
+            status: shownStatus(r),
             upvotes: Number(r.upvotes) || 0,
             downvotes: Number(r.downvotes) || 0,
             author_name: member?.displayName || user?.globalName || user?.username || null,

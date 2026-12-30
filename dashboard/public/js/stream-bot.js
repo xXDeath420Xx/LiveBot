@@ -2,10 +2,10 @@
  * Stream bot pages (/stream/bot, dashboard/views/stream-bot/). One script; <main data-sb-page> says which part runs.
  *
  *   overview     live feed from GET /stream/bot/api/feed (Server-Sent Events)
- *   automations  on/off switches
+ *   automations  on/off switches, search and filters, Copy, Run now
  *   editor       the automation editor: trigger, conditions, actions (with nested choices), save, delete, test
  *   connections  link / unlink channels, tip sources, settings
- *   devices      pairing codes, overlay tokens, revoke and delete
+ *   devices      pairing codes, revoke and delete
  *   sounds       the sound library: upload, play here, delete (Phase 2)
  *
  * The DOM is built with createElement and textContent only: event text, names and messages come from viewers
@@ -63,18 +63,6 @@
         node.classList.remove('is-ok', 'is-bad', 'is-warn', 'is-busy');
         if (tone) node.classList.add('is-' + tone);
     }
-    function localTime(iso) {
-        var d = new Date(iso);
-        if (isNaN(d.getTime())) return '';
-        try { return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); } catch (e) { return d.toLocaleString(); }
-    }
-    /** Server-rendered times are UTC; show them in the reader's own time zone. */
-    function localTimes(root) {
-        Array.prototype.forEach.call((root || document).querySelectorAll('main time[datetime]'), function (t) {
-            var s = localTime(t.getAttribute('datetime'));
-            if (s) t.textContent = s;
-        });
-    }
     function options(select, list, value) {
         list.forEach(function (o) {
             var opt = el('option', { text: o.label, attrs: { value: o.value } });
@@ -83,8 +71,6 @@
         });
         return select;
     }
-
-    localTimes(document);
 
     // ── overview: live feed ────────────────────────────────────────────────────────────────
     function initOverview() {
@@ -106,7 +92,7 @@
             var ev;
             try { ev = JSON.parse(m.data); } catch (e) { return; }
             if (!ev || !ev.type) return;
-            var meta = [ev.typeLabel || ev.type, ev.platformLabel || ev.platform, ev.test ? 'test' : null, localTime(ev.occurredAt)].filter(Boolean).join(' · ');
+            var meta = [ev.typeLabel || ev.type, ev.platformLabel || ev.platform, ev.test ? 'test' : null, CFTime.text(ev.occurredAt)].filter(Boolean).join(' · ');
             var li = el('li', { className: 'sb-feed-item is-new' }, [
                 el('span', { className: 'sb-feed-text', text: ev.text || ev.type }),
                 el('span', { className: 'sb-feed-meta', text: meta }),
@@ -121,9 +107,44 @@
     }
 
     // ── automations list ───────────────────────────────────────────────────────────────────
+    var RUN_STATUS = { ok: 'Finished', partial: 'Finished, some actions failed', failed: 'Failed', skipped: 'Skipped', running: 'Still running' };
     function initAutomations() {
         var status = document.getElementById('sb-auto-status');
         initVoiceLog();
+        initAutomationFilters();
+        /** A line in the row itself: the list can be long, and its own status line is at the top. */
+        function rowStatus(btn) {
+            var box = btn.closest('[data-auto]').querySelector('.cf-list-main');
+            var line = box.querySelector('.cf-status-line');
+            if (!line) { line = el('p', { className: 'cf-status-line', attrs: { role: 'status', 'aria-live': 'polite' } }); box.appendChild(line); }
+            return line;
+        }
+        Array.prototype.forEach.call(document.querySelectorAll('[data-copy-automation]'), function (b) {
+            b.addEventListener('click', function () {
+                b.disabled = true;
+                call('POST', '/stream/bot/api/automations/' + encodeURIComponent(b.getAttribute('data-copy-automation')) + '/copy').then(function (r) {
+                    b.disabled = false;
+                    if (r.ok) window.location.assign('/stream/bot/automations/' + encodeURIComponent(r.data.id));
+                    else setStatus(rowStatus(b), errorText(r, 'Could not copy it.'), 'bad');
+                });
+            });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-run-automation]'), function (b) {
+            b.addEventListener('click', async function () {
+                var name = b.closest('[data-auto]').querySelector('.sb-name-link').textContent;
+                if (!await CFDialog.ask('Run "' + name + '" now?', 'Run it', 'Its actions really happen: messages are sent and devices switch. To only see what it would do, open it and use Test.')) return;
+                var line = rowStatus(b);
+                b.disabled = true;
+                setStatus(line, 'Running', 'busy');
+                call('POST', '/stream/bot/api/automations/' + encodeURIComponent(b.getAttribute('data-run-automation')) + '/run').then(function (r) {
+                    b.disabled = false;
+                    if (!r.ok) { setStatus(line, errorText(r, 'Could not run it.'), 'bad'); return; }
+                    var s = r.data.status;
+                    setStatus(line, (RUN_STATUS[s] || s) + '. ', s === 'ok' ? 'ok' : s === 'running' || s === 'skipped' ? 'warn' : 'bad');
+                    if (r.data.runId) line.appendChild(el('a', { text: 'Open the run', attrs: { href: '/stream/bot/runs/' + encodeURIComponent(r.data.runId) } }));
+                });
+            });
+        });
         Array.prototype.forEach.call(document.querySelectorAll('[data-toggle-automation]'), function (sw) {
             sw.addEventListener('change', function () {
                 var id = sw.getAttribute('data-toggle-automation');
@@ -131,11 +152,57 @@
                 sw.disabled = true;
                 call('POST', '/stream/bot/api/automations/' + encodeURIComponent(id) + '/toggle', { enabled: want }).then(function (r) {
                     sw.disabled = false;
-                    if (r.ok) setStatus(status, want ? 'Turned on' : 'Turned off', 'ok');
+                    var also = (r.data && r.data.warnings) || [];
+                    if (r.ok) { setStatus(status, want ? 'Turned on' + (also.length ? '. ' + also.join(' ') : '') : 'Turned off', also.length ? 'warn' : 'ok'); sw.closest('[data-auto]').setAttribute('data-on', want ? '1' : '0'); }
                     else { sw.checked = !want; setStatus(status, errorText(r, 'Could not change it.'), 'bad'); }
                 });
             });
         });
+    }
+
+    /** Search, trigger, group, state and order. The choice is kept in the address, so that going back from an automation shows the same list. */
+    function initAutomationFilters() {
+        var form = document.getElementById('sb-auto-filters');
+        if (!form) return;
+        var list = document.getElementById('sb-auto-list');
+        var rows = Array.prototype.slice.call(list.querySelectorAll('[data-auto]'));
+        var count = document.getElementById('sb-auto-count');
+        var none = document.getElementById('sb-auto-none');
+        var f = {};
+        ['q', 'when', 'group', 'on', 'sort'].forEach(function (k) { var n = document.getElementById('sb-auto-' + k); if (n) f[k] = n; });
+        var val = function (k) { return f[k] ? f[k].value : ''; };
+        var asked = new URLSearchParams(window.location.search);
+        Object.keys(f).forEach(function (k) {
+            var v = asked.get(k);
+            if (v && (k === 'q' || Array.prototype.some.call(f[k].querySelectorAll('option'), function (o) { return o.value === v; }))) f[k].value = v;
+        });
+        function apply() {
+            var words = val('q').toLowerCase().split(/\s+/).filter(Boolean);
+            var shown = 0;
+            rows.forEach(function (r) {
+                var is = function (k, attr) { return !val(k) || r.getAttribute(attr) === val(k); };
+                var ok = is('when', 'data-trigger') && is('group', 'data-group') && is('on', 'data-on')
+                    && words.every(function (w) { return r.getAttribute('data-text').indexOf(w) >= 0; });
+                r.hidden = !ok;
+                if (ok) shown += 1;
+            });
+            var ordered = val('sort') === 'run' ? rows.slice().sort(function (a, b) { return b.getAttribute('data-run').localeCompare(a.getAttribute('data-run')); }) : rows;
+            ordered.forEach(function (r) { list.appendChild(r); });
+            count.textContent = shown === rows.length ? String(rows.length) : shown + ' of ' + rows.length;
+            none.hidden = shown > 0;
+        }
+        function changed() {
+            apply();
+            var p = new URLSearchParams();
+            Object.keys(f).forEach(function (k) { if (val(k)) p.set(k, val(k)); });
+            var s = p.toString();
+            try { window.history.replaceState(null, '', window.location.pathname + (s ? '?' + s : '')); } catch (e) { /* old browser */ }
+        }
+        form.addEventListener('submit', function (e) { e.preventDefault(); });
+        form.addEventListener('input', changed);
+        form.addEventListener('change', changed);
+        document.getElementById('sb-auto-clear').addEventListener('click', function () { ['q', 'when', 'group', 'on'].forEach(function (k) { if (f[k]) f[k].value = ''; }); changed(); f.q.focus(); });
+        apply();
     }
 
     // ── voice log (Studio 0.2.10): what CertiFried Studio heard, as Studio sent it; refreshed every 10 s ─────────────
@@ -325,12 +392,12 @@
         cooldown: function () { return { type: 'cooldown', scope: 'global', seconds: 30 }; },
         rate_limit: function () { return { type: 'rate_limit', scope: 'global', count: 3, windowSeconds: 60 }; },
     };
-    var MAX_CONDITIONS = 10, MAX_STEPS = 25, MAX_DEPTH = 3, MAX_BRANCHES = 10;
 
     function initEditor() {
         var D = readData();
         if (!D || !D.catalog) return;
         var C = D.catalog;
+        var MAX_CONDITIONS = C.limits.conditions, MAX_STEPS = C.limits.steps, MAX_DEPTH = C.limits.nesting, MAX_BRANCHES = C.limits.branches;
         var ACT = {};
         C.actions.forEach(function (a) { ACT[a.type] = a; });
         var EVT = {};
@@ -360,6 +427,32 @@
                 return DEV.data;
             });
             return DEV.loading;
+        }
+        // The channel's rewards for the channel points triggers, read once from /stream/bot/api/automations/rewards.
+        var RW = null;
+        /** "Which reward": keeps the saved one, even when it is gone from the channel or the list cannot be read. */
+        function rewardSelect(fd) {
+            var s = el('select');
+            var saved = S.extra[fd.name] && S.extra[fd.name].id ? S.extra[fd.name] : null;
+            function fill(r) {
+                var list = r.ok ? r.data.rewards : [];
+                var both = list.some(function (x) { return x.platform !== list[0].platform; });
+                var items = [{ value: '', label: 'Any reward' }].concat(list.map(function (x) { return { value: x.id, label: x.title + (both ? ' (' + PLATFORM[x.platform] + ')' : '') }; }));
+                if (saved && !list.some(function (x) { return x.id === saved.id; })) items.push({ value: saved.id, label: saved.title + (r.ok && !r.data.problem ? ' (no longer on your channel)' : '') });
+                clear(s);
+                options(s, items, saved ? saved.id : '');
+                var why = r.ok ? r.data.problem : 'Your rewards could not be read. Reload the page to try again.';
+                if (why && s.parentNode) s.parentNode.appendChild(el('p', { className: 'sb-field-hint', text: why }));
+                s.onchange = function () {
+                    var x = list.find(function (y) { return y.id === s.value; }) || (saved && saved.id === s.value ? saved : null);
+                    S.extra[fd.name] = x ? { id: x.id, title: x.title } : '';
+                    dirty = true;
+                };
+            }
+            options(s, saved ? [{ value: saved.id, label: saved.title }] : [{ value: '', label: 'Any reward' }], saved ? saved.id : '');
+            RW = RW || call('GET', '/stream/bot/api/automations/rewards');
+            RW.then(fill);
+            return s;
         }
         /** A select filled from deviceChoices(); keeps a saved value that is not reported now. */
         function deviceSelect(step, f, list, emptyText, missingText, allText) {
@@ -479,6 +572,7 @@
             return box;
         }
         var focusKey = null;
+        var renderTestFields = function () { /* set with the Test section below */ };
 
         var form = document.getElementById('sb-editor');
         var nameIn = document.getElementById('sb-name');
@@ -582,6 +676,7 @@
                 focusKey = 'trigger';
                 renderTrigger();
                 renderActions();
+                renderTestFields();
             });
             var linked = (D.linkedPlatforms || []).filter(function (p) { return def.platforms.indexOf(p) >= 0; });
             var TIPS = ['streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall', 'tipeee', 'patreon', 'shopify', 'donordrive'];
@@ -643,7 +738,16 @@
                 ])]));
             }
             // Wave 3: "Webhook received": this automation's own address, and an optional signing secret.
-            if (S.trigger === 'webhook.in') {
+            if (S.trigger === 'webhook.in' && D.hookHidden) {
+                trigBox.appendChild(el('div', { className: 'sb-block' }, [el('p', { className: 'sb-field-hint', text: 'Only the streamer sees the address this listens on. A new one is made when you save.' })]));
+            } else if (S.trigger === 'webhook.in') {
+                var covered = function (value, label) {
+                    var input = el('input', { className: 'sb-hook-url', attrs: { type: 'password', readonly: '', 'aria-label': label } });
+                    input.value = value;
+                    var box = el('div', {}, [input]);
+                    CFDialog.cover(input);
+                    return box;
+                };
                 var hookKey = function () {
                     var b = new Uint8Array(24);
                     window.crypto.getRandomValues(b);
@@ -658,8 +762,8 @@
                     (navigator.clipboard ? navigator.clipboard.writeText(hookUrl) : Promise.reject()).then(function () { setStatus(hookStatus, 'Copied', 'ok'); }, function () { setStatus(hookStatus, 'Select the address and copy it.', 'warn'); });
                 });
                 var newBtn = el('button', { className: 'btn btn-secondary btn-sm', text: 'New address', attrs: { type: 'button' } });
-                newBtn.addEventListener('click', function () {
-                    if (!window.confirm('Make a new address? The old one stops working once you save.')) return;
+                newBtn.addEventListener('click', async function () {
+                    if (!await CFDialog.ask('Make a new address?', 'Make a new address', { text: 'The old one stops working once you save.', keep: 'Keep this one', danger: true })) return;
                     S.extra.hook = { key: hookKey(), secret: hk.secret };
                     dirty = true; focusKey = 'trigger'; renderTrigger();
                 });
@@ -671,25 +775,25 @@
                     dirty = true; renderTrigger();
                 });
                 var hookFields = [
-                    el('div', { className: 'sb-field is-wide' }, [el('span', { className: 'sb-field-label', text: 'Address' }), el('code', { className: 'sb-hook-url', text: hookUrl }),
+                    el('div', { className: 'sb-field is-wide' }, [el('span', { className: 'sb-field-label', text: 'Address' }), covered(hookUrl, 'Webhook address'),
                         el('div', { className: 'sb-hook-tools' }, [copyBtn, newBtn, hookStatus]),
-                        el('p', { className: 'sb-field-hint', text: 'Send a POST with JSON, form fields or text. Top-level JSON fields become {args.name}, the whole body {webhook.body}. Save the automation before you use a new address.' })]),
+                        el('p', { className: 'sb-field-hint', text: 'Anyone with it can start this automation, so keep it private. Send a POST with JSON, form fields or text. Top-level JSON fields become {args.name}, the whole body {webhook.body}. Save the automation before you use a new address.' })]),
                     el('div', { className: 'sb-field' }, [el('span', { className: 'sb-field-label', text: 'Signature' }), el('label', { className: 'sb-check', attrs: { for: signCb.id } }, [signCb, 'Only accept signed requests'])]),
                 ];
                 if (hk.secret) {
-                    hookFields.push(el('div', { className: 'sb-field is-wide' }, [el('span', { className: 'sb-field-label', text: 'Signing secret' }), el('code', { className: 'sb-hook-url', text: hk.secret }),
+                    hookFields.push(el('div', { className: 'sb-field is-wide' }, [el('span', { className: 'sb-field-label', text: 'Signing secret' }), covered(hk.secret, 'Signing secret'),
                         el('p', { className: 'sb-field-hint', text: 'The sender adds the header X-CertiFried-Signature: sha256= and the hex HMAC-SHA256 of the raw body with this secret. Unsigned or wrongly signed requests are refused.' })]));
                 }
                 trigBox.appendChild(el('div', { className: 'sb-block' }, [el('div', { className: 'sb-fields' }, hookFields)]));
             }
-            // Trigger settings from the catalogue (core/stream-bot/control): number, select and text fields.
+            // Trigger settings from the catalogue (core/stream-bot/control): number, select, reward and text fields.
             if (def.config && def.config.length) {
                 var cfgFields = def.config.map(function (fd) {
                     if (S.extra[fd.name] === undefined && fd.default !== undefined) S.extra[fd.name] = fd.default;
                     var setX = function (v) { S.extra[fd.name] = v; dirty = true; };
                     var ctl = fd.kind === 'number' ? numberInput(S.extra[fd.name], setX, { min: fd.min, max: fd.max, step: 1 })
                         : fd.kind === 'select' ? selectInput(fd.options.map(function (o) { return { value: o, label: (fd.optionLabels || {})[o] || o }; }), S.extra[fd.name], setX)
-                            : textInput(S.extra[fd.name], setX, { maxlength: 200 });
+                            : fd.kind === 'reward' ? rewardSelect(fd) : textInput(S.extra[fd.name], setX, { maxlength: 200 });
                     return field(fd.label, ctl, { hint: fd.help || null });
                 });
                 trigBox.appendChild(el('div', { className: 'sb-block' }, [el('div', { className: 'sb-fields' }, cfgFields)]));
@@ -773,6 +877,13 @@
             return out;
         }
 
+        /** A new condition or check of this kind, with its defaults. */
+        function newCondition(type) {
+            if (COND_DEFAULT[type]) return COND_DEFAULT[type]();
+            var c = { type: type };
+            ((CONDLABEL[type] || {}).fields || []).forEach(function (fd) { if (fd.default !== undefined) c[fd.name] = fd.default; });
+            return c;
+        }
         function renderConditions() {
             clear(condBox);
             var list = el('div', { className: 'sb-steps' });
@@ -799,11 +910,7 @@
                 pick.setAttribute('data-focus', 'cond-add');
                 var add = el('button', { className: 'btn btn-secondary btn-sm', text: 'Add condition', attrs: { type: 'button' } });
                 add.addEventListener('click', function () {
-                    S.conditions.push(COND_DEFAULT[pick.value] ? COND_DEFAULT[pick.value]() : (function () {
-                        var c = { type: pick.value };
-                        ((CONDLABEL[pick.value] || {}).fields || []).forEach(function (fd) { if (fd.default !== undefined) c[fd.name] = fd.default; });
-                        return c;
-                    })());
+                    S.conditions.push(newCondition(pick.value));
                     dirty = true;
                     focusKey = 'cond-' + (S.conditions.length - 1);
                     renderConditions();
@@ -1005,12 +1112,12 @@
                     }
                     case 'check': {
                         if (!step.check || typeof step.check !== 'object') step.check = { type: 'metadata', path: '', op: 'eq', value: '' };
-                        var kinds = (C.ifChecks || ['role', 'amount', 'text', 'metadata']).map(function (k) { return { value: k, label: CHECK_LABEL[k] || k }; });
+                        var kinds = C.ifChecks.map(function (k) { return { value: k, label: CHECK_LABEL[k] || CONDLABEL[k].label }; });
                         out.push(field('Check', selectInput(kinds, step.check.type, function (v) {
-                            step.check = COND_DEFAULT[v] ? COND_DEFAULT[v]() : { type: v };
+                            step.check = newCondition(v);
                             dirty = true;
                             renderActions();
-                        }), { hint: step.check.type === 'metadata' ? 'An argument set earlier in the run is the detail args.name.' : null }));
+                        }), { hint: step.check.type === 'metadata' ? 'An argument set earlier in the run is the detail args.name.' : CHECK_LABEL[step.check.type] ? null : (CONDLABEL[step.check.type] || {}).help }));
                         conditionFields(step.check).forEach(function (n) { out.push(n); });
                         break;
                     }
@@ -1309,12 +1416,12 @@
                     if (testSec) testSec.hidden = false;
                 }
                 if (titleEl) titleEl.textContent = S.name.trim();
-                document.title = S.name.trim() + ' · Stream bot · CertiFried';
+                document.title = S.name.trim() + ' · Stream bot' + document.title.slice(document.title.lastIndexOf(' · '));
             });
         });
-        delBtn.addEventListener('click', function () {
+        delBtn.addEventListener('click', async function () {
             if (!S.id) return;
-            if (!window.confirm('Delete "' + (S.name || 'this automation') + '"? Its run history stays until it expires.')) return;
+            if (!await CFDialog.ask(S.name ? 'Delete "' + S.name + '"?' : 'Delete this automation?', 'Delete the automation', 'Its run history stays until it expires.')) return;
             setStatus(saveStatus, 'Deleting', 'busy');
             call('DELETE', '/stream/bot/api/automations/' + S.id).then(function (r) {
                 if (r.ok) window.location.assign('/stream/bot/automations');
@@ -1328,13 +1435,34 @@
         var testOut = document.getElementById('sb-test-result');
         var dryIn = document.getElementById('sb-dry');
         var STEP_STATUS = { ok: 'done', failed: 'failed', skipped: 'skipped', dry: 'dry run', sent: 'sent to a device', queued: 'waiting for a device' };
-        var RUN_STATUS = { ok: 'Finished', partial: 'Finished, some actions failed', failed: 'Failed', skipped: 'Skipped', running: 'Still running' };
+        // The fields under Test: only what the made-up event of this trigger carries. Left empty, the server fills in the made-up value.
+        var TEST = {};
+        ['amount', 'message', 'reward', 'role'].forEach(function (k) { TEST[k] = { row: document.getElementById('sb-test-' + k + '-row'), input: document.getElementById('sb-test-' + k), desc: document.getElementById('sb-test-' + k + '-desc') }; });
+        renderTestFields = function () {
+            var s = EVT[S.trigger].test || {};
+            var show = function (k, on, text) { TEST[k].row.hidden = !on; if (on) TEST[k].desc.textContent = text; };
+            show('amount', s.amount != null, 'Empty for ' + s.amount + (s.currency ? ' ' + s.currency : '') + '.');
+            show('message', s.message != null, S.trigger === 'chat' ? 'Empty for the command or text it listens for.' : 'Empty for "' + s.message + '".');
+            show('reward', s.reward != null, 'The name of a reward. Empty for the one this automation waits for.');
+            show('role', !!s.roles, 'For conditions about who may use it.');
+            var had = TEST.role.input.value;
+            clear(TEST.role.input);
+            options(TEST.role.input, [{ value: '', label: s.roles && s.roles.length ? 'A ' + s.roles.map(function (r) { return ROLE[r].toLowerCase(); }).join(' and ') + ' (made up)' : 'Somebody made up' },
+                { value: 'none', label: 'A viewer without a role' }].concat(C.roles.slice().reverse().map(function (r) { return { value: r, label: ROLE[r] || r }; })), had);
+        };
+        function testOverrides() {
+            var o = {};
+            ['amount', 'message', 'reward'].forEach(function (k) { if (!TEST[k].row.hidden && TEST[k].input.value.trim()) o[k] = TEST[k].input.value.trim(); });
+            if (!TEST.role.row.hidden && TEST.role.input.value) o.roles = TEST.role.input.value === 'none' ? [] : [TEST.role.input.value];
+            return o;
+        }
+        renderTestFields();
         if (testBtn) testBtn.addEventListener('click', function () {
             if (!S.id) return;
             clear(testOut);
             testBtn.disabled = true;
             setStatus(testStatus, dirty ? 'Testing the saved version (you have unsaved changes)' : 'Testing', 'busy');
-            call('POST', '/stream/bot/api/automations/' + S.id + '/test', { dryRun: !!dryIn.checked }).then(function (r) {
+            call('POST', '/stream/bot/api/automations/' + S.id + '/test', { dryRun: !!dryIn.checked, overrides: testOverrides() }).then(function (r) {
                 testBtn.disabled = false;
                 if (!r.ok) { setStatus(testStatus, errorText(r, 'The test could not run.'), 'bad'); return; }
                 var d = r.data;
@@ -1396,15 +1524,26 @@
             });
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-unlink-channel]'), function (b) {
-            b.addEventListener('click', function () {
-                // Twitch only: the chat bot row the stream bot added is switched off, with its commands kept (Task 6b).
-                var chatBotNote = b.getAttribute('data-platform') === 'twitch'
+            b.addEventListener('click', async function () {
+                // Twitch and Kick: the chat bot row the stream bot added is switched off, with its commands kept (Task 6b).
+                var chatBotNote = b.getAttribute('data-platform') !== 'youtube'
                     ? ' CertiFried\'s chat bot leaves its chat if the stream bot added it. Your chat commands are kept: link the channel again to bring them back.' : '';
-                if (!window.confirm('Unlink ' + (b.getAttribute('data-name') || 'this channel') + '? Its events stop reaching your automations.' + chatBotNote)) return;
+                if (!await CFDialog.ask('Unlink ' + (b.getAttribute('data-name') || 'this channel') + '?', 'Unlink the channel', 'Its events stop reaching your automations.' + chatBotNote)) return;
                 b.disabled = true;
                 call('DELETE', '/stream/bot/api/channels/' + encodeURIComponent(b.getAttribute('data-unlink-channel'))).then(function (r) {
                     if (r.ok) window.location.assign('/stream/bot/connections?' + (r.data && r.data.warning === 'own_account_kept' ? 'warn=own_account_kept' : 'ok=unlinked'));
                     else { b.disabled = false; say(errorText(r, 'Could not unlink it.'), 'bad'); }
+                });
+            });
+        });
+        // Kick: ask again for the events a linked channel does not send yet.
+        Array.prototype.forEach.call(document.querySelectorAll('[data-kick-subscribe]'), function (b) {
+            b.addEventListener('click', function () {
+                b.disabled = true;
+                call('POST', '/stream/bot/api/kick/subscribe', {}).then(function (r) {
+                    if (r.ok) { window.location.reload(); return; }
+                    b.disabled = false;
+                    say(errorText(r, 'Kick did not accept it. Try again in a minute.'), 'bad');
                 });
             });
         });
@@ -1441,12 +1580,37 @@
         }
         var hrRemove = document.getElementById('sb-pulsoid-remove');
         if (hrRemove) {
-            hrRemove.addEventListener('click', function () {
-                if (!window.confirm('Remove the Pulsoid token? CertiFried then uses only your watch through Studio.')) return;
+            hrRemove.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Remove the Pulsoid token?', 'Remove the token', 'CertiFried then uses only your watch through Studio.')) return;
                 hrRemove.disabled = true;
                 call('DELETE', '/stream/bot/api/heart/pulsoid').then(function (r) {
                     if (r.ok) window.location.reload();
                     else { hrRemove.disabled = false; setStatus(hrStatus, errorText(r, 'Could not remove it.'), 'bad'); }
+                });
+            });
+        }
+
+        // Bluesky: the streamer's own account (an app password), for the live badge and posts.
+        var skyForm = document.getElementById('sb-bsky-form');
+        var skyStatus = document.getElementById('sb-bsky-status');
+        if (skyForm) {
+            skyForm.addEventListener('submit', function (e) {
+                e.preventDefault();
+                setStatus(skyStatus, 'Connecting', 'busy');
+                call('POST', '/stream/bot/api/bluesky', { name: document.getElementById('sb-bsky-name').value, password: document.getElementById('sb-bsky-password').value }).then(function (r) {
+                    if (r.ok) { window.location.hash = 'sb-bsky-title'; window.location.reload(); }
+                    else setStatus(skyStatus, errorText(r, 'Could not connect.'), 'bad');
+                });
+            });
+        }
+        var skyRemove = document.getElementById('sb-bsky-remove');
+        if (skyRemove) {
+            skyRemove.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Disconnect Bluesky?', 'Disconnect', { text: 'The live badge goes, and CertiFried forgets the app password. The Bluesky steps in your automations then do nothing.', keep: 'Stay connected' })) return;
+                skyRemove.disabled = true;
+                call('DELETE', '/stream/bot/api/bluesky').then(function (r) {
+                    if (r.ok) window.location.reload();
+                    else { skyRemove.disabled = false; setStatus(skyStatus, errorText(r, 'Could not disconnect.'), 'bad'); }
                 });
             });
         }
@@ -1483,6 +1647,13 @@
                 });
             });
         }
+        Array.prototype.forEach.call(document.querySelectorAll('[data-copy-hook]'), function (b) {
+            b.addEventListener('click', function () {
+                var said = b.parentNode.querySelector('.cf-status-line');
+                (navigator.clipboard ? navigator.clipboard.writeText(document.getElementById(b.getAttribute('data-copy-hook')).textContent) : Promise.reject())
+                    .then(function () { setStatus(said, 'Copied', 'ok'); }, function () { setStatus(said, 'Select the address and copy it.', 'warn'); });
+            });
+        });
         Array.prototype.forEach.call(document.querySelectorAll('[data-toggle-tip]'), function (sw) {
             sw.addEventListener('change', function () {
                 var want = sw.checked;
@@ -1495,8 +1666,8 @@
             });
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-remove-tip]'), function (b) {
-            b.addEventListener('click', function () {
-                if (!window.confirm('Remove ' + (b.getAttribute('data-name') || 'this tip service') + '? A saved token is deleted with it.')) return;
+            b.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Remove ' + (b.getAttribute('data-name') || 'this tip service') + '?', 'Remove it', 'A saved token is deleted with it.')) return;
                 b.disabled = true;
                 call('DELETE', '/stream/bot/api/tip-sources/' + encodeURIComponent(b.getAttribute('data-remove-tip'))).then(function (r) {
                     if (r.ok) window.location.reload();
@@ -1528,41 +1699,20 @@
             setStatus(pairStatus, 'Making a code', 'busy');
             call('POST', '/stream/bot/api/devices/pairing-code', { name: document.getElementById('sb-pair-name').value }).then(function (r) {
                 if (!r.ok) { setStatus(pairStatus, errorText(r, 'Could not make a code.'), 'bad'); return; }
-                document.getElementById('sb-pair-code').textContent = r.data.code;
+                document.getElementById('sb-pair-code').value = r.data.code;
                 var until = new Date(r.data.expiresAt);
                 document.getElementById('sb-pair-expiry').textContent = 'Works once, until ' + until.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) + '. Making a new code does not cancel this one.';
                 document.getElementById('sb-pair-result').hidden = false;
                 var open = document.getElementById('sb-pair-open');
                 if (open) open.href = 'certifried-studio://pair?code=' + encodeURIComponent(r.data.code);
-                setStatus(pairStatus, 'Code ready: ' + r.data.code, 'ok');
+                setStatus(pairStatus, 'The code is ready.', 'ok');
             });
-        });
-        var tokenForm = document.getElementById('sb-token-form');
-        var tokenStatus = document.getElementById('sb-token-status');
-        var tokenValue = document.getElementById('sb-token-value');
-        if (tokenForm) tokenForm.addEventListener('submit', function (e) {
-            e.preventDefault();
-            setStatus(tokenStatus, 'Making a token', 'busy');
-            call('POST', '/stream/bot/api/devices/token', { kind: 'overlay', name: document.getElementById('sb-token-name').value }).then(function (r) {
-                if (!r.ok) { setStatus(tokenStatus, errorText(r, 'Could not make a token.'), 'bad'); return; }
-                tokenValue.value = r.data.token;
-                document.getElementById('sb-token-result').hidden = false;
-                tokenValue.focus();
-                tokenValue.select();
-                setStatus(tokenStatus, 'Token made. Copy it now: it is not shown again. Reload to see it in the list.', 'ok');
-            });
-        });
-        var copy = document.getElementById('sb-token-copy');
-        if (copy) copy.addEventListener('click', function () {
-            var done = function () { setStatus(tokenStatus, 'Copied', 'ok'); };
-            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(tokenValue.value).then(done, function () { tokenValue.select(); setStatus(tokenStatus, 'Select the token and copy it', 'warn'); });
-            else { tokenValue.select(); try { document.execCommand('copy'); done(); } catch (err) { setStatus(tokenStatus, 'Select the token and copy it', 'warn'); } }
         });
         var devStatus = document.getElementById('sb-dev-status');
-        function deviceAction(attr, method, suffix, question) {
+        function deviceAction(attr, method, suffix, does, what) {
             Array.prototype.forEach.call(document.querySelectorAll('[' + attr + ']'), function (b) {
-                b.addEventListener('click', function () {
-                    if (!window.confirm(question.replace('%s', b.getAttribute('data-name') || 'this device'))) return;
+                b.addEventListener('click', async function () {
+                    if (!await CFDialog.ask(does + ' ' + (b.getAttribute('data-name') || 'this device') + '?', does + ' it', what)) return;
                     b.disabled = true;
                     call(method, '/stream/bot/api/devices/' + encodeURIComponent(b.getAttribute(attr)) + suffix).then(function (r) {
                         if (r.ok) window.location.reload();
@@ -1571,8 +1721,8 @@
                 });
             });
         }
-        deviceAction('data-revoke-device', 'POST', '/revoke', 'Revoke %s? It is disconnected now and its token stops working.');
-        deviceAction('data-delete-device', 'DELETE', '', 'Remove %s? Its token stops working, it is disconnected now, and it is deleted from the list. This cannot be undone.');
+        deviceAction('data-revoke-device', 'POST', '/revoke', 'Revoke', 'It is disconnected now and its token stops working.');
+        deviceAction('data-delete-device', 'DELETE', '', 'Remove', 'It is disconnected now, its token stops working, and it goes from the list. To use it again, pair it again.');
     }
 
     // ── sounds ─────────────────────────────────────────────────────────────────────────────
@@ -1611,8 +1761,8 @@
             });
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-delete-sound]'), function (b) {
-            b.addEventListener('click', function () {
-                if (!window.confirm('Delete ' + (b.getAttribute('data-name') || 'this sound') + '? Actions that play it will fail until you upload one with the same name.')) return;
+            b.addEventListener('click', async function () {
+                if (!await CFDialog.ask('Delete ' + (b.getAttribute('data-name') || 'this sound') + '?', 'Delete the sound', 'Actions that play it will fail until you upload one with the same name.')) return;
                 b.disabled = true;
                 call('DELETE', '/stream/bot/api/sounds/' + encodeURIComponent(b.getAttribute('data-delete-sound'))).then(function (r) {
                     if (r.ok) window.location.reload();

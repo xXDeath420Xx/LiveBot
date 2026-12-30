@@ -45,6 +45,26 @@ test('an invalidation in process A runs the local invalidator in process B, not 
     assert.equal(b.status().applied, 1);
 });
 
+test('after a restore every process drops all it cached for the server, and starts nothing', async () => {
+    const hub = fakeRedisHub();
+    const a = createCacheBus({ origin: 'A', log: quiet });
+    const b = createCacheBus({ origin: 'B', log: quiet });
+    await a.attach({ pub: hub.conn(), sub: hub.conn() });
+    await b.attach({ pub: hub.conn(), sub: hub.conn() });
+    const calls = [];
+    a.register('core/x.js#invalidate', (g) => calls.push(`A x ${g}`));
+    b.register('core/x.js#invalidate', (g) => calls.push(`B x ${g}`));
+    b.register('core/y.js#_invalidateRules', () => { calls.push('B y'); throw new Error('one cache failing does not stop the rest'); });
+    b.register('core/z.js#invalidateZ', async () => { calls.push('B z'); throw new Error('nor does a late one'); });
+    b.register('core/bots.js#reload', () => calls.push('reload'));
+    b.register('core/feeds.js#announceNow', () => calls.push('announce'));
+    a.invalidateServer('g1');
+    await tick(); await tick();
+    assert.deepEqual(calls.sort(), ['A x g1', 'B x g1', 'B y', 'B z']);
+    assert.equal(hub.published.length, 1);
+    assert.equal(b.status().errors, 2);
+});
+
 test('the same invalidation asked for many times in one tick is published once', async () => {
     const hub = fakeRedisHub();
     const a = createCacheBus({ origin: 'A', log: quiet });

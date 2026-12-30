@@ -45,7 +45,7 @@ test('every selfcare text path is private; other commands are not', () => {
     for (const p of ['tools generate password', 'arcade greenhouse link']) assert.equal(isPrivateTextPath(p), true, p);
     for (const p of ['fun joke', 'selfcareless x', '', null]) assert.equal(isPrivateTextPath(p), false, String(p));
     const bridge = fs.readFileSync(path.join(root, 'core/universal-commands.js'), 'utf8');
-    assert.match(bridge, /privateDm: isPrivateTextPath\(path\)/);
+    assert.match(bridge, /privateDm: isPrivateTextPath\(path, args\)/);
 });
 
 test('typed /habit list replies by DM and says so in the channel', async () => {

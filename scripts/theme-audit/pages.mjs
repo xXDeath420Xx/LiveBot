@@ -6,21 +6,22 @@
  * or calls Discord. A template that needs a local the stubs below do not give gets it filled in as an
  * empty list (fillMissing), so a page renders its empty state rather than failing the run.
  *
- *   buildPages({ root }) -> { pages: [{ id, group, html(theme) }], api(pathname), greenhouse }
+ *   buildPages({ root, menus }) -> { pages: [{ id, group, path, html(theme) }], api(pathname), greenhouse }
  *
  * `theme` is what the preferences middleware would put in res.locals.uiTheme ('dark' | 'light' |
- * 'sand' | 'auto'). Groups: public, docs, manage, sub (sub-sites and account pages), error.
+ * 'sand' | 'auto'). Groups: public, docs, manage, sub (sub-sites and account pages), error. `menus` is 'new' (the default)
+ * or 'old': the menus of the signed-in pages (core/site-places.js).
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export async function buildPages({ root }) {
+export async function buildPages({ root, menus = 'new' }) {
     const imp = (rel) => import(pathToFileURL(path.join(root, rel)).href);
     const views = path.join(root, 'dashboard/views');
     const publicDir = path.join(root, 'dashboard/public');
-    const [{ createViewEngine }, nav, spec, prefs, help, guides, demo, kitA] = await Promise.all([
+    const [{ createViewEngine }, nav, spec, prefs, help, guides, demo, kitA, { layoutLocals }] = await Promise.all([
         imp('dashboard/services/view-engine.js'),
         imp('core/manage-nav.js'),
         imp('core/feature-config-spec.js'),
@@ -29,14 +30,17 @@ export async function buildPages({ root }) {
         imp('dashboard/content/guides/index.js'),
         imp('scripts/site-shots/demo-data.mjs'),
         imp('tests/fixtures/kit-rollout-a-stubs.js'),
+        imp('core/site-places.js'),
     ]);
     const engine = createViewEngine({ viewsDir: views, publicDir, cache: true });
     const { guild, user, roles, role, channels, channel, voiceChannels, categories, member: M, D } = demo;
     const manageNav = nav.buildManageNav(spec.FEATURE_SPECS);
     const siteGuides = Object.freeze({ GUIDES: guides.GUIDES, AREAS: guides.AREAS, getGuide: guides.getGuide, guideImage: guides.guideImage, inline: guides.inline });
 
-    const common = (theme, signedIn) => ({
-        user: signedIn ? user : null,
+    const common = (theme, signedIn, at) => ({
+        ...(signedIn ? layoutLocals(at, { prefs: { oldLayout: menus === 'old' }, everybody: true }) : {}), sitePath: at,
+        user: signedIn ? user : null, siteUser: signedIn ? user : undefined,
+        ...(signedIn && at.startsWith('/manage/') ? { placeName: guild.name, placeIcon: null } : {}),   // server.js, for every page about a server
         uiTheme: theme, uiStyle: 'cards', uiDensity: 'comfortable', uiLayout: 'grid',
         userPrefs: signedIn ? { pinnedPages: [], recentPages: ['leveling', 'streamers'], siteStyle: 'cards', theme, dashboardLayout: 'grid', density: 'comfortable' } : undefined,
         csrfToken: 'theme-audit', clientId: demo.BOT_ID, siteGuides,
@@ -63,10 +67,17 @@ export async function buildPages({ root }) {
     }
 
     const pages = [];
-    const add = (id, group, template, locals, { signedIn = true } = {}) => pages.push({
-        id, group, template,
-        html: (theme) => fillMissing(template, { ...common(theme, signedIn), ...(typeof locals === 'function' ? locals() : locals) }),
-    });
+    // Where a page lives, when its menu depends on it. Everything else is just "somewhere on the site".
+    const AT = { 'home-start': '/home', 'home-new-person': '/home', 'home-helper': '/home', 'home-kick-only': '/home', servers: '/dashboard', stream: '/stream', settings: '/settings', 'stream-bot-overview': '/stream/bot',
+        'audit-bot': `/manage/${guild.id}`, 'cah-guild-config': `/manage/${guild.id}/cah-config`, 'discord-native': `/manage/${guild.id}/discord-native`, 'api-overview': `/manage/${guild.id}/api-overview`,
+        'studio-web-alert-box': '/studio/web/alerts/11', 'stream-bot-overlay-edit': '/stream/bot/overlays/11',
+        'stream-bot-automation-edit': '/stream/bot/automations/32', 'stream-bot-automation-edit-flow': '/stream/bot/automations/36', 'stream-bot-run': '/stream/bot/runs/902' };
+    const whereIs = (id, group) => AT[id] || (id.startsWith('twitch-') ? `/manage/${guild.id}/${id.replace(/^twitch-analytics-/, 'twitch-analytics/')}` : id.startsWith('stream-bot-') ? `/stream/bot/${id.slice(11)}` : /^studio(-|$)/.test(id) ? '/studio' : group === 'manage' ? `/manage/${guild.id}?page=${id.slice(7)}` : `/${id}`);
+    const add = (id, group, template, locals, { signedIn = true } = {}) => {
+        const at = whereIs(id, group);
+        pages.push({ id, group, template, path: at,
+            html: (theme) => fillMissing(template, { ...common(theme, signedIn, at), ...(typeof locals === 'function' ? locals() : locals) }) });
+    };
 
     // ── manage pages: every page in core/manage-nav.js through manage-tailwind.ejs ──
     const stubA = kitA.stubs();
@@ -77,8 +88,8 @@ export async function buildPages({ root }) {
             subscriptions: [{ id: 13, subscription_id: 13, platform: 'kick', edit_on_end: 0 }, { id: 14, subscription_id: 14, platform: 'twitch', edit_on_end: 0 }] },
     ];
     const manageBase = {
-        classicCss: false, siteStyles: prefs.STYLES.map((s) => ({ value: s.value, label: s.label })),
-        guild, manageNav, settingsIndexVersion: 1, featureConfigKeys: spec.FEATURE_KEYS, featureConfigSpecs: spec.FEATURE_SPECS,
+        siteStyles: prefs.STYLES.map((s) => ({ value: s.value, label: s.label })),
+        guild, manageNav, manageAreas: nav.manageAreas(manageNav), areaSections: nav.areaSections(nav.manageAreas(manageNav)), settingsIndexVersion: 1, featureConfigKeys: spec.FEATURE_KEYS, featureConfigSpecs: spec.FEATURE_SPECS,
         roles, channels, voiceChannels, categories, guildMembers: [], consolidatedStreamers, teamSubscriptions: [], channelsData: {},
         totalSubscriptions: 3, prefixConfig: { prefix: '!' }, antiRaidConfig: {}, antiNukeConfig: {}, quarantineConfig: {},
         moderationConfig: {}, recentInfractions: [], escalationRules: [], channelSettingsMap: new Map(), auditLogs: [],
@@ -89,6 +100,9 @@ export async function buildPages({ root }) {
         tiktokSubs: [], tiktokConfig: {}, recentTiktokVideos: [], prefixAliases: [], channelSettings: [], throneNotifications: [],
         checklistHidden: false, serverAccentCss: '',
     };
+    // "From Discord" (partials/kit/_help.ejs): the commands core/page-commands.js names for each page, all as / commands.
+    const { commandsForPage, PAGE_COMMANDS } = await imp('core/page-commands.js');
+    const catalog = { commands: [{ name: 'demo', paths: [...new Set(Object.values(PAGE_COMMANDS).flat())].map((p) => ({ path: p, slash: p, description: 'What this command does' })) }] };
     const seen = new Set();
     for (const sec of manageNav) {
         for (const it of sec.items) {
@@ -96,7 +110,7 @@ export async function buildPages({ root }) {
             seen.add(it.page);
             add(`manage-${it.page}`, 'manage', 'manage-tailwind', () => ({
                 ...manageBase, ...(stubA[it.page] || {}), guild, page: it.page,
-                relatedPages: nav.relatedPages(it.page, manageNav), pageHelp: help.pageHelp(it.page),
+                relatedPages: nav.relatedPages(it.page, manageNav), pageHelp: help.pageHelp(it.page), pageCommands: commandsForPage(it.page, catalog),
             }));
         }
     }
@@ -106,8 +120,9 @@ export async function buildPages({ root }) {
         { key: 'role:1:above', feature: 'Verification', text: "@Verified (used by Verification) is at or above the bot's highest role @CertiFried, so the bot cannot give or remove it.", fix: "Drag the bot's role above it in Server Settings, Roles." },
     ] };
     add('manage-overview', 'manage', 'manage-tailwind', () => ({ ...manageBase, permDrift, page: 'overview', relatedPages: [], pageHelp: null }));
-    add('manage-classic-overview', 'manage', 'manage-classic', () => ({ ...manageBase, classicCss: true, uiStyle: 'classic', page: 'overview', relatedPages: [], pageHelp: null }));
-    add('manage-classic-leveling', 'manage', 'manage-classic', () => ({ ...manageBase, classicCss: true, uiStyle: 'classic', page: 'leveling', relatedPages: [], pageHelp: help.pageHelp('leveling') }));
+    // ?page= with a name nobody can guess (dashboard/services/server-page.js).
+    const { serverPage } = await imp('dashboard/services/server-page.js');
+    add('manage-no-such-page', 'manage', 'manage-tailwind', () => ({ ...manageBase, page: 'no-such-page', missingPage: serverPage('moderatoin').missing, relatedPages: [], pageHelp: null }));
 
     // ── public pages (signed out: what most visitors see) ──
     const pub = { signedIn: false };
@@ -119,7 +134,7 @@ export async function buildPages({ root }) {
         ], prefixes: ['!'], mentionForm: '@CertiFried help', stats: { total: 2, slash: 2, prefix: 2, categories: 2 } },
         categories: ['Levels', 'Moderation'],
     }, pub);
-    add('compare', 'public', 'feature-matrix-tailwind', {}, pub);
+    add('compare', 'public', 'feature-matrix-tailwind', { compare: (await imp('dashboard/content/compare/bots.js')).COMPARE }, pub);
     add('changelog', 'public', 'changelog-tailwind', {}, pub);
     add('status', 'public', 'status-tailwind', {}, pub);
     add('privacy', 'public', 'privacy-tailwind', {}, pub);
@@ -142,11 +157,7 @@ export async function buildPages({ root }) {
     add('leaderboard', 'public', 'public-leaderboard', { guild, leaderboard: [], guildName: guild.name }, pub);
     add('community-support', 'public', 'community-support-leaderboard', {}, pub);
     add('stream-team', 'public', 'stream-team-tailwind', {}, pub);
-    add('api-overview', 'public', 'api-overview', {}, pub);
-    add('discord-native', 'sub', 'discord-native', {
-        channels: [], guildId: guild.id, guildName: guild.name, activeTab: 'welcome-screen', isSuperAdmin: false,
-        tabs: [{ key: 'welcome-screen', label: 'Welcome Screen', icon: 'fa-hand-sparkles' }, { key: 'onboarding', label: 'Onboarding', icon: 'fa-door-open' }],
-    });
+    add('api-overview', 'public', 'api-overview', { guildId: '100000000000000001', guildName: 'Juniper Lounge' }, pub);
     add('cards-landing', 'public', 'cards-landing', {}, pub);
     add('schedule-list', 'public', 'public-schedule-list', { guild }, pub);
     add('tools-jwt', 'public', 'tools-jwt', {}, pub);
@@ -154,6 +165,7 @@ export async function buildPages({ root }) {
     // ── docs and guides ──
     add('docs', 'docs', 'docs-tailwind', {}, pub);
     add('docs-rpg', 'docs', 'docs-rpg', {}, pub);
+    add('open-data', 'docs', 'docs-open-data', { data: await imp('dashboard/content/open-data.js'), inline: guides.inline }, pub);
     add('guides', 'docs', 'docs-guides', { guide: null, guides: guides.GUIDES, areas: guides.AREAS, guideImage: guides.guideImage, inline: guides.inline }, pub);
     for (const slug of ['getting-started', 'go-live-alerts', 'moderation']) {
         add(`guide-${slug}`, 'docs', 'docs-guides', { guide: guides.getGuide(slug), guides: guides.GUIDES, areas: guides.AREAS, guideImage: guides.guideImage, inline: guides.inline }, pub);
@@ -162,6 +174,25 @@ export async function buildPages({ root }) {
     // ── account pages and sub-sites (signed in) ──
     const gs = [guild.name, ...demo.otherGuilds].map((name, i) => ({ id: `10000000000000010${i}`, name, icon: null, memberCount: [1284, 312, 96, 58][i], botCount: 3, liveCount: i === 0 ? 2 : 0, ownerName: 'juniper.vale', botJoinedAt: D(2026, 3 + i, 4), securityFeatures: i === 0 ? ['Raid protection'] : [], hasAnySecurity: i === 0 }));
     add('servers', 'sub', 'servers-tailwind', { guilds: gs, manageableGuilds: gs, totalMembers: 1750, totalHumanMembers: 1690, totalBots: 60, totalLiveStreams: 2, totalStreamersTracked: 6 });
+    const { song } = await imp('scripts/site-shots/guide-scenes/music-player.mjs');
+    add('music-player', 'sub', 'music-player', {
+        guildId: guild.id, closed: null, retry: false, settingsUrl: `/manage/${guild.id}?page=music`,
+        state: {
+            server: guild.name, channel: 'Campfire', at: 0, volume: 65, loop: 'queue', total: 3, vote: { votes: 1, needed: 2, voted: false, endsAt: 0 },
+            you: { inVoice: true, add: null, control: 'You need the @DJ role to control music here.', skip: 'vote' },
+            now: song(0, 'Juniper Vale', { position: 78_000, paused: true }), queue: [song(1, 'Rowan Pike'), song(2, 'Sorrel Quinn'), song(3, 'Juniper Vale')], history: [song(4, 'Bramble')],
+        },
+    });
+    // /home for different people (dashboard/routes/home.js): somebody with everything, somebody new, a helper on another channel, a Kick sign-in only.
+    const homeServers = gs.map((g, i) => ({ id: g.id, name: g.name, icon: null, own: i === 0, toFix: i === 0 ? 2 : i === 2 ? 1 : 0, members: g.memberCount }));
+    const nobody = { signIns: [], servers: { shown: [], total: 0, othersToFix: 0 }, channels: { list: [], studio: null }, helping: [], look: [], more: false };
+    const helps = [{ name: 'BrambleByte', areas: ['Commands', 'Timers'], profileId: 7, href: '/studio/web/commands', working: false }];
+    add('home-start', 'sub', 'home-places', { ...nobody, servers: { shown: homeServers, total: 12, othersToFix: 1 }, helping: helps,
+        channels: { list: [{ platform: 'Twitch', name: 'maplehollow_tv', live: true, broken: false }, { platform: 'Kick', name: 'maplehollow_kick', live: false, broken: true }], studio: { name: 'Gaming PC', on: true } },
+        look: [{ where: 'maplehollow_kick', text: 'The bot is not connected to your Kick channel.', href: '/stream/bot/connections' }, { where: guild.name, text: 'The bot is missing Ban Members, which Anti-nuke needs.', href: `/manage/${guild.id}?page=security` }] });
+    add('home-new-person', 'sub', 'home-places', nobody);
+    add('home-helper', 'sub', 'home-places', { ...nobody, helping: [{ ...helps[0], working: true }], channelEditing: { ownerName: 'BrambleByte', pages: ['/studio/web/commands', '/stream/bot/timers'] } });
+    add('home-kick-only', 'sub', 'home-places', { ...nobody, signIns: [{ platform: 'Kick', name: 'bramblebyte_live', text: 'Kick Defender for your channel', href: '/kick' }] }, { signedIn: false });
     add('settings', 'sub', 'settings-tailwind', { themes: prefs.THEMES, densities: prefs.DENSITIES, layouts: prefs.LAYOUTS, styles: prefs.STYLES, sections: prefs.SECTIONS });
     add('profile', 'sub', 'profile-tailwind', {});
     add('my-schedules', 'sub', 'my-schedules', {});
@@ -200,6 +231,10 @@ export async function buildPages({ root }) {
     add('bot-assignment', 'sub', 'bot-assignment', {});
     add('audit-bot', 'sub', 'audit-bot', { guild: { id: guild.id, name: guild.name, icon: null, memberCount: 1284 }, bot: { label: 'Audit', tag: 'Audit#0001', avatar: null }, status: {}, channels, roles, watchChannels: [], watchRoles: [], missingRoles: [], spam: null, exempt: [], recent: [], totals: { total: 0, last30: 0, unattributed: 0 }, categoryLabels: {}, categories: ['auto'] });
     add('link-twitch', 'sub', 'link-twitch', {});
+    const { linkedAccounts } = await imp('core/linked-accounts.js');
+    const linkedRows = { steam_links: [{ steam_id64: '76561190000000001', linked_at: D(2026, 11, 2), game_count: 214, sync_status: 'ok' }], community_twitch_links: [{ twitch_username: 'juniperplays', link_source: 'guess' }], stream_bot_channels: [{ platform: 'twitch', login: 'juniperplays' }] };
+    const linked = await linkedAccounts('100100000000000001', { db: { execute: async (sql) => [linkedRows[sql.match(/FROM\s+(\w+)/)[1]] || []] } });
+    add('settings-accounts', 'sub', 'settings-accounts', linked);
     add('buymeacoffee', 'sub', 'buymeacoffee-tailwind', {});
     add('super-admin', 'sub', 'super-admin-tailwind', {});
     add('super-admin-command-usage', 'sub', 'super-admin-command-usage', {});
@@ -218,19 +253,13 @@ export async function buildPages({ root }) {
     for (const [id, p] of Object.entries(streamBot)) add(id, 'sub', p.template, p.locals);
     const importDemo = await imp('scripts/site-shots/stream-bot-import-demo.mjs');
     { const p = await importDemo.importPage(demo, { root }); add(importDemo.IMPORT_PAGE_ID, 'sub', p.template, p.locals); }
-    { const p = importDemo.channelCommandsPage(); add(importDemo.CHANNEL_COMMANDS_PAGE_ID, 'sub', p.template, p.locals); }
+    // One alert box, as Studio Web opens it (/studio/web/alerts/:id) and as the stream bot does.
+    const { overlayDemo } = await imp('scripts/site-shots/stream-bot-overlays-demo.mjs');
+    { const p = (await overlayDemo({ root })).edit('alerts', {}); add('studio-web-alert-box', 'sub', p.template, { ...p.locals, hub: 'alerts' }); add('stream-bot-overlay-edit', 'sub', p.template, p.locals); }
 
     // ── pages built as strings and rendered through the shared frame (views/site-frame.ejs) ──
-    // The Sprite Tracker (its frame, section bar and the sign-in / account pages live in
-    // dashboard/services/sprites-pages.js; the collection pages need a synced Epic account) and the
-    // small public pages: scam lookup, status page, holiday countdown, Linked Roles, showcase,
+    // The small public pages: scam lookup, status page, holiday countdown, Linked Roles, showcase,
     // transcript viewer, schedule share page.
-    const spPages = await imp('dashboard/services/sprites-pages.js');
-    const spReq = { baseUrl: '/sprites', path: '/' };
-    const spFrame = (page, p = '/') => spPages.framedOptions({ baseUrl: '/sprites', path: p }, page[spPages.FRAMED_PAGE]);
-    add('sprites-login', 'sub', 'site-frame', () => spPages.framedOptions(spReq, spPages.renderLogin()[spPages.FRAMED_PAGE]), pub);
-    add('sprites-login-error', 'sub', 'site-frame', () => spFrame(spPages.renderLogin({ error: 'Username or password is incorrect.' })), pub);
-    add('sprites-account', 'sub', 'site-frame', () => spFrame(spPages.renderAccount({ displayName: 'JuniperVale', currentUsername: 'juniper', hasPassword: true, passwordSetAt: D(2026, 10, 2), success: 'Credentials saved.' }), '/account'), pub);
     const sfScams = await imp('dashboard/routes/public/scams.js');
     const sfStatus = await imp('dashboard/routes/public/status.js');
     const sfCd = await imp('dashboard/routes/public/countdown.js');
@@ -242,6 +271,7 @@ export async function buildPages({ root }) {
     add('scams', 'public', 'site-frame', () => sfScams.scamsPage(), pub);
     add('status-public-page', 'public', 'site-frame', () => sfStatus.publicStatusPage(), pub);
     add('countdown', 'public', 'site-frame', () => sfCd.countdownPage(cdInfo, { host: 'certifriedmultitool.com', slug: 'christmas' }), pub);
+    add('countdown-list', 'public', 'site-frame', () => sfCd.countdownListPage([{ ...cdInfo, isToday: true, daysRemaining: 0 }, cdInfo]), pub);
     add('countdown-unknown', 'error', 'site-frame', () => sfCd.unknownHolidayPage('not-a-holiday'), pub);
     add('linked-role', 'sub', 'site-frame', () => sfLr.linkedRolePage({ fieldCount: 4 }));
     add('linked-role-error', 'error', 'site-frame', () => sfLr.linkedRoleErrorPage('This sign-in link was already used or has expired. Start again from your server.'));

@@ -375,7 +375,7 @@ test('overlay actions go to the chosen overlay, wait in the queue while none is 
     for (const o of [a, canvas]) await ostore.remove(profile.id, o.id);
 });
 
-test('a picture alert (Member72\'s Digimon): its picture found by name, on a chosen Text and media overlay at its spot; a missing picture still shows the text', async () => {
+test('a picture alert (Maple\'s Digimon): its picture found by name, on a chosen Text and media overlay at its spot; a missing picture still shows the text', async () => {
     const { svc, media } = makeService();
     const gif = (await media.add(profile.id, { name: 'Gomamon.gif', buffer: Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(64)]) })).media;
     assert.equal(gif.name, 'Gomamon', 'the file name without its extension');
@@ -416,7 +416,7 @@ test('the alert action: picture, coloured words and overlay are kept only when s
     const old = { type: 'overlay.alert', title: '{user.name}', message: '{message}', durationMs: 5000, style: 'default' };
     const v1 = actionsMod.validateActions([old]);
     assert.ok(v1.ok, v1.errors.join(' '));
-    assert.deepEqual(Object.keys(v1.value[0]).sort(), ['durationMs', 'message', 'queueSeconds', 'style', 'title', 'type']);
+    assert.deepEqual(Object.keys(v1.value[0]).sort(), ['durationMs', 'message', 'queueSeconds', 'title', 'type'], 'the old Style box did nothing and is dropped');
     const v2 = actionsMod.validateActions([{ ...old, title: '{user.name} is a {args.digimon}!', media: ' {args.digimon} ', highlight: '{user.name}', highlightColor: '#F5D547', overlay: '12', position: 'top-left' }]);
     assert.ok(v2.ok, v2.errors.join(' '));
     assert.equal(v2.value[0].media, '{args.digimon}');

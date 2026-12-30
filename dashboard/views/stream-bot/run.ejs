@@ -4,18 +4,16 @@
 %>
 <%- include('_head', { pageTitle: 'Run ' + run.id, active: 'runs', sbPage: 'run' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '';
   const _status = { ok: ['is-ok', 'OK'], partial: ['is-warn', 'Partly failed'], failed: ['is-bad', 'Failed'], skipped: ['', 'Skipped'], running: ['is-info', 'Running'] };
   const _step = { ok: ['is-ok', 'Done'], failed: ['is-bad', 'Failed'], skipped: ['', 'Skipped'], dry: ['is-info', 'Dry run'], sent: ['is-ok', 'Sent'], queued: ['is-warn', 'Waiting for a device'] };
   const _disp = { queued: ['is-warn', 'Waiting'], sent: ['is-info', 'Sent, no answer yet'], acked: ['is-ok', 'Done'], failed: ['is-bad', 'Failed'], expired: ['is-bad', 'Expired'] };
-  const _source = { event: 'an event', test: 'a test', automation: 'another automation', studio: 'CertiFried Studio (a button or hotkey)', timer: 'a timer', dock: 'an OBS dock' };
   const st = _status[run.status] || ['', run.status];
 %>
 <a class="cf-back" href="/stream/bot/runs">Back to run history</a>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Run <%= run.id %>: <%= run.automationName %></h1>
-        <p class="cf-page-sub">Started by <%= _source[run.source] || run.source %> at <time datetime="<%= run.startedAt %>"><%= _when(run.startedAt) %></time><% if (run.ms != null) { %>, took <%= run.ms < 1000 ? run.ms + ' ms' : (run.ms / 1000).toFixed(1) + ' s' %><% } %>.</p>
+        <p class="cf-page-sub">Started by <%= run.sourceText %> at <%- cfTime(run.startedAt, { seconds: true }) %><% if (run.ms != null) { %>, took <%= run.ms < 1000 ? run.ms + ' ms' : (run.ms / 1000).toFixed(1) + ' s' %><% } %>.</p>
     </div>
     <div class="cf-page-actions">
         <span class="cf-pill <%= st[0] %>"><%= st[1] %></span><% if (run.dryRun) { %><span class="cf-pill is-info">Dry run</span><% } %>
@@ -88,7 +86,7 @@
                     <td><%= d.label %></td>
                     <td><span class="cf-pill <%= ds[0] %>"><%= ds[1] %></span></td>
                     <td><%= d.attempts %></td>
-                    <td class="sb-wrap"><% if (d.error) { %><%= d.error %><% } else if (d.ackedAt) { %>Done at <time datetime="<%= d.ackedAt %>"><%= _when(d.ackedAt) %></time><% } else if (d.status === 'queued') { %>Waits until <time datetime="<%= d.expiresAt %>"><%= _when(d.expiresAt) %></time><% } %></td>
+                    <td class="sb-wrap"><% if (d.error) { %><%= d.error %><% } else if (d.ackedAt) { %>Done at <%- cfTime(d.ackedAt, { seconds: true }) %><% } else if (d.status === 'queued') { %>Waits until <%- cfTime(d.expiresAt, { seconds: true }) %><% } %></td>
                 </tr>
                 <% }) %>
             </tbody>

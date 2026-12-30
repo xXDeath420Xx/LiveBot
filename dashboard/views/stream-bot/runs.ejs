@@ -4,9 +4,7 @@
 %>
 <%- include('_head', { pageTitle: 'Run history', active: 'runs' }) %>
 <%
-  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _status = { ok: ['is-ok', 'OK'], partial: ['is-warn', 'Partly failed'], failed: ['is-bad', 'Failed'], skipped: ['', 'Skipped'], running: ['is-info', 'Running'] };
-  const _source = { event: 'Event', test: 'Test', automation: 'Run by another automation', studio: 'CertiFried Studio', timer: 'Timer', dock: 'OBS dock' };
 %>
 <div class="cf-page-head">
     <div>
@@ -49,10 +47,10 @@
                 <tbody>
                     <% runs.forEach((r) => { const st = _status[r.status] || ['', r.status]; %>
                     <tr>
-                        <td class="cf-nowrap"><a href="/stream/bot/runs/<%= r.id %>"><time datetime="<%= r.startedAt %>"><%= _when(r.startedAt) %></time></a></td>
+                        <td class="cf-nowrap"><a href="/stream/bot/runs/<%= r.id %>"><%- cfTime(r.startedAt) %></a></td>
                         <td class="sb-wrap"><%= r.automationName %><% if (r.eventText) { %><div class="cf-cell-muted"><%= r.eventText %></div><% } %></td>
                         <td><span class="cf-pill <%= st[0] %>"><%= st[1] %></span><% if (r.dryRun) { %> <span class="cf-pill is-info">Dry run</span><% } %><% if (r.skipReason) { %><div class="cf-cell-muted"><%= r.skipReason %></div><% } %></td>
-                        <td><%= _source[r.source] || r.source %></td>
+                        <td><%= r.sourceLabel %></td>
                         <td class="cf-cell-end cf-nowrap"><%= r.ms == null ? '' : (r.ms < 1000 ? r.ms + ' ms' : (r.ms / 1000).toFixed(1) + ' s') %></td>
                     </tr>
                     <% }) %>

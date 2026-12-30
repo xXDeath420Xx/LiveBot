@@ -32,6 +32,11 @@
                 a.className = 'btn btn-secondary btn-sm'; a.href = d.clipEditUrl || d.clipUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
                 a.textContent = d.clipEditUrl ? 'Edit clip' : 'Open clip';
                 clip.replaceWith(a);
+                if (d.clipId) {
+                    var up = document.createElement('a');
+                    up.className = a.className; up.href = '/stream/bot/api/media/clips/file?shape=upright&id=' + encodeURIComponent(d.clipId); up.target = '_blank'; up.rel = 'noopener'; up.textContent = 'Download upright';
+                    a.after(' ', up);
+                }
                 say(d.existing ? 'That moment already has a clip.' : 'Clip made. Twitch takes a few seconds to finish it; edit the title and trim on Twitch.');
             }).catch(function () { clip.disabled = false; clip.textContent = label; say('No connection. Try again.', true); });
             return;

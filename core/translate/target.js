@@ -5,6 +5,7 @@
  */
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { LANGUAGE_META, localeToLang, lineTag, matchServerLang, MAX_TARGETS } from './langs.js';
+import { chunkText } from '../modmail-format.js';
 
 const MAX_TEXT = 1900;
 const FAILED = "Couldn't translate that right now — try again in a minute.";
@@ -47,9 +48,10 @@ function languageButtons(messageId, codes) {
 /**
  * Build the ephemeral reply for one message. `translate` is injected; a null result (both engines
  * down) gives the friendly failure notice. When the message is already in the target language the
- * reply offers buttons for the other server languages instead.
+ * reply offers buttons for the other server languages instead; `hint` says what to do where there are none.
+ * A translation longer than one message goes on in `more`.
  */
-export async function buildReply({ text, to, languages, messageId = '0', guildId = null, translate }) {
+export async function buildReply({ text, to, languages, messageId = '0', guildId = null, hint = null, translate }) {
     const result = await translate(text, { to, guildId, priority: 'user' });
     if (!result) return { content: FAILED, ephemeral: true };
 
@@ -59,7 +61,7 @@ export async function buildReply({ text, to, languages, messageId = '0', guildId
         if (others.length) {
             reply.content += ' Translate it into:';
             reply.components = [languageButtons(messageId, others)];
-        }
+        } else if (hint) reply.content += ` ${hint}`;
         return reply;
     }
 
@@ -67,5 +69,6 @@ export async function buildReply({ text, to, languages, messageId = '0', guildId
     const header = fromName
         ? `**Translated from ${fromName}** ${lineTag(result.from)}→${lineTag(to)}`
         : `**Translated** →${lineTag(to)}`;
-    return { content: `${header}\n${String(result.text).slice(0, MAX_TEXT)}`, ephemeral: true };
+    const [first, ...more] = chunkText(String(result.text), MAX_TEXT);
+    return { content: `${header}\n${first ?? ''}`, ephemeral: true, ...(more.length ? { more } : {}) };
 }

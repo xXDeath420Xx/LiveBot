@@ -2,6 +2,7 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
+import { refuseGiven } from '../../services/given-roles.js';
 
 const router = express.Router();
 
@@ -34,6 +35,8 @@ router.get('/:guildId/welcome', ensureAuth, ensureGuildPerms, async (req, res) =
 router.patch('/:guildId/welcome', ensureAuth, ensureGuildPerms, async (req, res) => {
   try {
     const { channel_id, message, auto_role_id } = req.body;
+    const no = await refuseGiven(req, 'welcome role', { people: auto_role_id });
+    if (no) return res.status(400).json({ error: no });
 
     // Check if config exists
     const [existing] = await pool.execute(

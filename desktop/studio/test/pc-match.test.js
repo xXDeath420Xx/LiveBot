@@ -382,7 +382,7 @@ test('web: WEB_FREE_SCORE is 0.75, below MIN_SIM, and every browser action is sa
 });
 
 test('web: every browser pattern, blanks filled, parses to its own action', () => {
-    const fill = { site: 'zoo planet', handle: 'member31 420', platform: 'twitch', topic: 'how to bake bread' };
+    const fill = { site: 'zoo planet', handle: 'juniper 420', platform: 'twitch', topic: 'how to bake bread' };
     for (const a of COMMANDS.actions.filter((x) => WEB_IDS.includes(x.id))) {
         for (const p of a.patterns) {
             const say = p.replace(/\{([a-z]+)\}/g, (_, s) => fill[s]);
@@ -403,7 +403,7 @@ test('web.go: a free {site}; "go to Discord" / "disc ord" stay app.focus, "go to
     assert.deepEqual(P('open the website zoo planet').targets, { site: 'zoo planet' });
     assert.deepEqual(P('go to the website zoo planet').targets, { site: 'zoo planet' });
     assert.deepEqual(P('open discord website'), { action: 'web.go', safety: 'safe', targets: { site: 'discord' } }, '"website" names the web');
-    assert.deepEqual(P('go to member31 four twenty').targets, { site: 'member31 4 20' }, 'numbers as digits, words as heard');
+    assert.deepEqual(P('go to juniper four twenty').targets, { site: 'juniper 4 20' }, 'numbers as digits, words as heard');
 });
 
 test('web.go (R4): "dot com" is part of the {site}, never a separate pattern and never web.goOn', () => {
@@ -441,11 +441,11 @@ test('web.go: "go to {site}" is never the rival of "go to {app}" (no false ambig
 });
 
 test('web.goOn: "go to {handle} on {platform}" only with "on"; twitter is x', () => {
-    assert.deepEqual(P('go to member31 420 on twitch'), { action: 'web.goOn', safety: 'safe', targets: { handle: 'member31 420', platform: 'twitch' } });
-    assert.deepEqual(P('open member31 on twitter').targets, { handle: 'member31', platform: 'x' });
-    assert.deepEqual(P('go to member31 on you tube').targets, { handle: 'member31', platform: 'youtube' });
-    assert.equal(P('go to member31 on myspace').action, 'web.go', 'not a platform: the whole is a {site}');
-    assert.equal(P('go to twitch member31').action, 'web.go', 'no "go to {platform} {handle}" pattern');
+    assert.deepEqual(P('go to juniper 420 on twitch'), { action: 'web.goOn', safety: 'safe', targets: { handle: 'juniper 420', platform: 'twitch' } });
+    assert.deepEqual(P('open juniper on twitter').targets, { handle: 'juniper', platform: 'x' });
+    assert.deepEqual(P('go to juniper on you tube').targets, { handle: 'juniper', platform: 'youtube' });
+    assert.equal(P('go to juniper on myspace').action, 'web.go', 'not a platform: the whole is a {site}');
+    assert.equal(P('go to twitch juniper').action, 'web.go', 'no "go to {platform} {handle}" pattern');
 });
 
 test('web.search: the Google forms; more literal words win ("this topic")', () => {
@@ -481,23 +481,23 @@ test('web (R7): no browser pattern starts with not / that\'s / look / back / for
 });
 
 test('web: a transcript ending inside a free web blank is not a held start', () => {
-    assert.equal(P('open member31'), null, '"open {handle} on {platform}" does not hold "open member31"');
+    assert.equal(P('open juniper'), null, '"open {handle} on {platform}" does not hold "open juniper"');
     assert.equal(P('open zoo planet'), null, '"open {site} website" does not hold either');
 });
 
-test('final fix 10: a pause mid-command holds the start instead of guessing ("go to member31 on", "google this")', () => {
-    assert.deepEqual(P('go to member31 on'), { incomplete: true }, 'waits for the platform');
-    assert.deepEqual(P('open member31 on'), { incomplete: true });
-    assert.deepEqual(P('go to member31 420 on'), { incomplete: true });
+test('final fix 10: a pause mid-command holds the start instead of guessing ("go to juniper on", "google this")', () => {
+    assert.deepEqual(P('go to juniper on'), { incomplete: true }, 'waits for the platform');
+    assert.deepEqual(P('open juniper on'), { incomplete: true });
+    assert.deepEqual(P('go to juniper 420 on'), { incomplete: true });
     assert.deepEqual(P('google this'), { incomplete: true }, 'not a search for "this"');
     assert.deepEqual(P('google this topic'), { incomplete: true }, 'not a search for "topic"');
     assert.deepEqual(P('google topic'), null, 'no pattern holds after a bare "topic": refused, never a search');
     // the rest said after the pause joins and is the command
-    assert.deepEqual(P('go to member31 on twitch'), { action: 'web.goOn', safety: 'safe', targets: { handle: 'member31', platform: 'twitch' } });
+    assert.deepEqual(P('go to juniper on twitch'), { action: 'web.goOn', safety: 'safe', targets: { handle: 'juniper', platform: 'twitch' } });
     assert.deepEqual(P('google this topic bread'), { action: 'web.search', safety: 'safe', targets: { topic: 'bread' } });
     assert.deepEqual(P('google this bread'), { action: 'web.search', safety: 'safe', targets: { topic: 'bread' } });
     // "on" inside a name is fine; a nickname ending in "on" still fits
-    assert.deepEqual(P('go to member31 on myspace').targets, { site: 'member31 on myspace' });
+    assert.deepEqual(P('go to juniper on myspace').targets, { site: 'juniper on myspace' });
     assert.deepEqual(parse('go to carry on', withSites([{ name: 'carry on', words: ['carry on'] }])).targets, { site: 'carry on', nickname: true });
 });
 

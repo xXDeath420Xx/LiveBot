@@ -3,9 +3,9 @@
   auto-track, twitch-schedules, role-sync and analytics pages; each opens on its own tab
   (window.MANAGE_PAGE_TAB, or ?tab=). Tabs: streamers (list with live / last notified, the stream-end
   defaults, the live role check and recently removed), teams, announcements (the server-wide defaults,
-  POST update-announcements, with a live preview and a test post; then the live style, live-style.ejs),
+  POST update-announcements, with what gets posted (kit/_post-preview); then the live style, live-style.ejs),
   auto-track and live channel routing, Twitch schedule syncs, Twitch role sync and analytics.
-  Built on the settings-row kit (cf-settings.css); the preview is /js/cf-msgpreview.js.
+  Built on the settings-row kit (cf-settings.css); posts are drawn by kit/_post-preview.
 %>
 <%
 const announcementSettings = settings || {};
@@ -80,9 +80,14 @@ const stAgo = (d) => {
     if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
     if (s < 86400) return `${Math.round(s / 3600)} h ago`;
     if (s < 86400 * 60) return `${Math.round(s / 86400)} days ago`;
-    return new Date(d).toISOString().slice(0, 10);
+    return cfTime.date(d);
 };
 const stLiveCount = (consolidatedStreamers || []).filter(s => s.is_live).length;
+// Followed but not announced (core/streamer-departure.js pauseState): a person counts when every account is paused.
+const stPausedOf = (s) => (s.subscriptions || []).filter(x => x.pause);
+const stAllPaused = (s) => stPausedOf(s).length > 0 && stPausedOf(s).length === s.subscriptions.length;
+const stPausedCount = (consolidatedStreamers || []).filter(stAllPaused).length;
+const stPauseLabel = (list) => (list.every(x => x.pause.kind === 'gone') ? 'account not found' : 'paused');
 const stRoleColor = Object.fromEntries(stRoles.map(r => [r.id, r.color]));
 const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
 %>
@@ -107,6 +112,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
 .eoe-toggle input:focus-visible ~ .eoe-toggle-track { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
 
 .st-name { font-weight: 600; color: var(--cf-text); overflow-wrap: anywhere; }
+td[data-label="Streamer"] { min-width: 10rem; }   /* a reason under Status must not squeeze the names */
 .st-meta { display: block; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
 .st-rule-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--cf-2) var(--cf-3); margin-bottom: var(--cf-3); }
 .st-rule-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 600; color: var(--cf-text); }
@@ -126,10 +132,8 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
 .st-plat-rumble i { color: #85c742; }
 .st-kick { display: inline-flex; align-items: center; justify-content: center; width: 1.1em; height: 1.1em; border-radius: 3px; background: #53fc18; color: #0b0e0f; font-size: 0.7em; font-weight: 800; line-height: 1; }
 .st-when { display: block; font-size: var(--cf-text-xs); color: var(--cf-text-3); margin-top: 2px; }
+.st-restart { margin-top: 6px; }
 
-/* Announcement defaults: settings on the left, the preview beside them on wide screens. */
-.st-preview-row { display: grid; gap: var(--cf-3); }
-.st-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2); }
 
 /* Live role check results and the Twitch mods/VIPs list: plain rows. */
 .st-check-list, .st-plain-list { display: grid; gap: 6px; }
@@ -153,9 +157,9 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
         <div>
             <div class="page-section-title">
                 <i class="fas fa-video"></i>
-                <span>Streaming</span>
+                <h1><%= locals.pageTitle || 'Streaming' %></h1>
             </div>
-            <div class="page-section-subtitle"><%= (consolidatedStreamers || []).length %> streamer<%= (consolidatedStreamers || []).length === 1 ? '' : 's' %> followed<% if (stLiveCount) { %>, <%= stLiveCount %> live now<% } %><% if (!defaultChannelId) { %> · no default channel set<% } %></div>
+            <div class="page-section-subtitle"><%= (consolidatedStreamers || []).length %> streamer<%= (consolidatedStreamers || []).length === 1 ? '' : 's' %> followed<% if (stLiveCount) { %>, <%= stLiveCount %> live now<% } %><% if (stPausedCount) { %>, <%= stPausedCount %> paused<% } %><% if (!defaultChannelId) { %> · no default channel set<% } %></div>
         </div>
         <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#add-streamer-modal">Add streamer</button>
     </div>
@@ -203,6 +207,17 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
         <div class="cf-notice is-warn" role="note"><i class="fas fa-triangle-exclamation" aria-hidden="true"></i><p class="cf-notice-body"><strong>No default announcement channel.</strong> Streamers left on the server default are not announced until one is chosen.</p><button type="button" class="btn btn-sm btn-secondary" onclick="switchStreamingTab('appearance')">Choose a channel</button></div>
         <% } %>
 
+        <%
+            // Platforms the bot may not check any more (core/paused-platforms.js): say so, with the names it is about.
+            const stPausedNotes = new Map();
+            (consolidatedStreamers || []).forEach(s => (s.subscriptions || []).forEach(sub => {
+                if (sub.pause && sub.pause.kind === 'platform') stPausedNotes.set(sub.pause.text, [...(stPausedNotes.get(sub.pause.text) || []), sub.platform_username || s.name]);
+            }));
+            stPausedNotes.forEach((names, note) => {
+        %>
+        <div class="cf-notice is-warn" role="note" data-st-platform-paused><i class="fas fa-triangle-exclamation" aria-hidden="true"></i><p class="cf-notice-body"><strong><%= note %></strong> Nothing is posted for <%= names.join(', ') %>. The entry and its settings stay on the list. If they also stream on Twitch, Kick, YouTube or TikTok, add that account with Edit.</p></div>
+        <% }); %>
+
         <div id="eoe-status" class="cf-notice" role="status" aria-live="polite" hidden></div>
 
 
@@ -221,7 +236,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                     <button type="button" class="btn btn-primary" id="cf-rescan-live-btn" title="Force a live-check for every tracked streamer in this server">
                         <i class="fas fa-rotate" aria-hidden="true"></i> <span>Rescan live</span>
                     </button>
-                    <button type="button" class="btn btn-secondary" id="cf-departed-btn" title="Recently removed / paused subscriptions — quick-restore accidental removals here">
+                    <button type="button" class="btn btn-secondary" id="cf-departed-btn" title="Streamers taken off the list in the last 30 days. Put one back from here.">
                         <i class="fas fa-rotate-left" aria-hidden="true"></i> <span>Recently removed</span>
                     </button>
                 </div>
@@ -258,7 +273,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 </td>
                                 <td data-label="Streamer">
                                     <div><span class="st-name"><%= streamer.name %></span>
-                                    <% if (streamer.discord_user_id) { %><span class="st-meta">Linked to Discord</span><% } %></div>
+                                    <% if (streamer.discord_user_id) { %><span class="st-meta"><%= { signin: 'Signed in to this account', name: 'Linked because the names match, please check' }[streamer.link_source] || 'Linked to Discord' %></span><% } %></div>
                                 </td>
                                 <td data-label="Platforms">
                                     <span class="cf-chips"><% streamer.platforms.forEach(platform => { const pl = String(platform).toLowerCase(); %><span class="cf-pill st-plat st-plat-<%= pl %>"><% if (pl === 'kick') { %><span class="st-kick" aria-hidden="true">K</span><% } else if (stIcon(pl)) { %><i class="<%= stIcon(pl) %>" aria-hidden="true"></i><% } %><%= stPlatform(platform) %></span><% }); %></span>
@@ -266,9 +281,15 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 <td data-label="Subscriptions"><span class="cf-em"><%= streamer.subscriptions.length %></span></td>
                                 <td data-label="Status">
                                     <% if (streamer.is_blacklisted) { %><span class="cf-pill is-bad">Blocked</span>
+                                    <% } else if (stAllPaused(streamer)) { %><span class="cf-pill is-warn"><%= stPauseLabel(stPausedOf(streamer)) === 'paused' ? 'Paused' : 'Account not found' %></span>
                                     <% } else if (streamer.is_live) { %><span class="cf-pill is-ok"><span class="cf-live-dot" aria-hidden="true"></span> Live now</span>
                                     <% } else { %><span class="cf-pill">Offline</span><% } %>
+                                    <% const pausedSubs = stPausedOf(streamer); if (pausedSubs.length && !stAllPaused(streamer)) { %><span class="cf-pill is-warn"><%= pausedSubs.map(x => stPlatform(x.platform)).join(', ') %> <%= stPauseLabel(pausedSubs) %></span><% } %>
                                     <span class="st-when"><%= streamer.last_announced_at ? `Last notified ${stAgo(streamer.last_announced_at)}` : 'Not notified yet' %></span>
+                                    <% [...new Set(pausedSubs.map(x => x.pause.text))].forEach(text => { %><span class="st-when" data-st-pause-why><%= text %></span><% }); %>
+                                    <% const canRestart = pausedSubs.filter(x => x.pause.canRestart).map(x => x.subscription_id); if (canRestart.length) { %>
+                                    <button type="button" class="btn btn-sm btn-secondary st-restart" data-st-restart="<%= canRestart.join(',') %>">Start again</button>
+                                    <% } %>
                                 </td>
                                 <td data-label="Edit on end">
                                     <% if (eoeSubIds.length) { %>
@@ -299,7 +320,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
             <% } else { %>
                 <div class="cf-state cf-state--empty">
                     <p class="cf-state-title">No streamers yet</p>
-                    <p class="cf-state-text">Add a streamer to announce them when they go live on Twitch, YouTube, Kick, TikTok or Rumble.</p>
+                    <p class="cf-state-text">Add a streamer to announce them when they go live on Twitch, YouTube, Kick or TikTok.</p>
                     <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#add-streamer-modal">Add streamer</button>
                 </div>
             <% } %>
@@ -324,7 +345,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="sed-edit">Edit on end</label>
-                        <p class="cf-row-desc">Rewrite the announcement as a "stream ended" summary, with the VOD link on Twitch.</p>
+                        <p class="cf-row-desc">Rewrite the announcement as a "stream ended" summary, with a link to the recording: the VOD on Twitch, the replay on YouTube, past streams on Kick.</p>
                     </div>
                     <div class="cf-row-control">
                         <label class="eoe-toggle" title="Default edit-on-end for new streamers">
@@ -347,6 +368,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         </label>
                     </div>
                 </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'stream-ended', fields: { edit: 'sed-edit', keep: 'sed-keep' }, label: 'What stays in the channel' } }) %>
                 <div class="cf-section-foot">
                     <span class="cf-foot-note" id="sed-outcome" aria-live="polite"></span>
                     <button type="button" class="btn btn-secondary" id="sed-apply-all">Apply to all streamers</button>
@@ -354,6 +376,8 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                 </div>
             </div>
         </section>
+
+        <%- include('_stream-roundup', { guild, channels }) %>
 
         <section class="cf-section" aria-labelledby="st-lrc-title">
             <header class="cf-section-head">
@@ -376,7 +400,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
             <header class="cf-section-head">
                 <div>
                     <h2 class="cf-section-title" id="st-departed-title">Recently removed</h2>
-                    <p class="cf-section-desc">Subscriptions taken off the list, by staff or because the member left, are kept here so they can be put back exactly as they were.</p>
+                    <p class="cf-section-desc">Streamers taken off the list, by staff or because the member left, are kept here for 30 days so they can be put back exactly as they were.</p>
                 </div>
                 <div class="cf-section-actions">
                     <button type="button" class="btn btn-sm btn-primary" id="cf-restore-all">Restore all</button>
@@ -387,11 +411,6 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
             <div class="cf-rows">
                 <div class="cf-row cf-row--stack">
                     <div id="cf-departed-list" class="st-plain-list">Loading</div>
-                </div>
-                <div class="cf-rows-head">Removed before this list existed</div>
-                <div class="cf-row cf-row--stack">
-                    <p class="cf-row-desc">Streamers announced here before who no longer have a subscription. Subscribing again posts to the last channel they were announced in.</p>
-                    <div id="cf-history-list" class="st-plain-list"></div>
                 </div>
             </div>
         </section>
@@ -430,7 +449,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                     data-bs-toggle="modal"
                                     data-bs-target="#teamSettingsModal"
                                     data-team='<%= JSON.stringify(team) %>'>Settings</button>
-                            <form action="/manage/<%= guild.id %>/delete-team" method="POST" class="d-inline" onsubmit="return confirm('Are you sure? This will remove all associated streamers.');">
+                            <form action="/manage/<%= guild.id %>/delete-team" method="POST" class="d-inline" data-ask="Remove the team <%= team.team_name %>?" data-ask-go="Remove the team" data-ask-text="All streamers that came with it are removed too.">
                                 <input type="hidden" name="teamId" value="<%= team.id %>">
                                 <button type="submit" class="btn btn-sm btn-danger">Remove</button>
                             </form>
@@ -447,12 +466,38 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
             <% } %>
             </div>
         </section>
+
+        <section class="cf-section" aria-labelledby="st-left-out-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="st-left-out-title">Left out of every team</h2>
+                    <p class="cf-section-desc">A team member listed here is not followed through a team, even while they are on it. Somebody you added to Streamers yourself stays there.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <div class="cf-list" id="cfk-left-out-list"><%- include('../kit/_state', { kind: 'loading', title: 'Loading the list', text: null, id: null, boxed: false, compact: true }) %></div>
+                <div class="cf-row cf-row--stack">
+                    <div class="cf-fields">
+                        <div class="cf-field">
+                            <label for="cfk-left-out-name">Twitch name</label>
+                            <input type="text" id="cfk-left-out-name" class="form-control" maxlength="80" autocomplete="off" data-no-savebar>
+                        </div>
+                        <div class="cf-field">
+                            <label for="cfk-left-out-reason">Reason (optional)</label>
+                            <input type="text" id="cfk-left-out-reason" class="form-control" maxlength="255" autocomplete="off" data-no-savebar>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-section-foot">
+                    <span class="cf-status-line" id="cfk-left-out-status" role="status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-secondary" id="cfk-left-out-add">Leave out</button>
+                </div>
+            </div>
+        </section>
     </div>
 
     <!-- Announcements: the server-wide defaults and how live announcements are drawn -->
     <%
-        let stBotName = 'Bot', stBotAvatar = '';
-        try { stBotName = guild.members.me.displayName || stBotName; stBotAvatar = guild.members.me.displayAvatarURL({ size: 64 }) || ''; } catch (e) { /* bot member not cached */ }
     %>
     <div class="streaming-tab-content<%= stTab('appearance') %>" data-tab="appearance">
         <form action="/manage/<%= guild.id %>/update-announcements" method="POST">
@@ -484,7 +529,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <p class="cf-row-desc" id="f-streaming-live_role_id-desc">Given to linked Discord members while they are live and taken back when they stop. Roles above the bot's own role cannot be given.</p>
                         </div>
                         <div class="cf-row-control">
-                            <select id="f-streaming-live_role_id" class="form-select" name="live_role_id" aria-describedby="f-streaming-live_role_id-desc">
+                            <select data-gives="some" id="f-streaming-live_role_id" class="form-select" name="live_role_id" aria-describedby="f-streaming-live_role_id-desc">
                                 <%- stRoleOpts(defaultLiveRoleId || null, { empty: 'No role', gate: true }) %>
                             </select>
                         </div>
@@ -495,7 +540,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <p class="cf-row-desc" id="f-streaming-presence_live_role_id-desc">Given to any member whose Discord status shows Streaming, tracked here or not, and taken back when it ends. Nothing is posted. Use a different role from the Live role above.</p>
                         </div>
                         <div class="cf-row-control">
-                            <select id="f-streaming-presence_live_role_id" class="form-select" name="presence_live_role_id" aria-describedby="f-streaming-presence_live_role_id-desc">
+                            <select data-gives="some" id="f-streaming-presence_live_role_id" class="form-select" name="presence_live_role_id" aria-describedby="f-streaming-presence_live_role_id-desc">
                                 <%- stRoleOpts(presenceLiveRoleId || null, { empty: 'Off', gate: true }) %>
                             </select>
                         </div>
@@ -512,7 +557,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                     <div class="cf-row cf-row--switch">
                         <div class="cf-row-text">
                             <label class="cf-row-label" for="cfk-cross-pollinate">Add members tracked in other servers</label>
-                            <p class="cf-row-desc" id="cfk-cross-pollinate-desc">Off: only streamers added here are announced. On: members of this server who are tracked in another CertiFried server are added to the default channel, now and whenever it happens later. Switching it off adds no more; ones already added stay until you remove them.</p>
+                            <p class="cf-row-desc" id="cfk-cross-pollinate-desc">Off: only streamers added here are announced. On: members of this server who are tracked in another CertiFried server and signed in to their streaming account themselves are added to the default channel, now and whenever it happens later. Switching it off adds no more; ones already added stay until you remove them.</p>
                         </div>
                         <div class="cf-row-control">
                             <input type="hidden" name="cross_pollinate_form" value="1">
@@ -528,23 +573,11 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <textarea id="f-streaming-announcement_message" data-announce-template class="form-control" name="announcement_message" rows="2" maxlength="2000" placeholder="{streamer} is live on {platform}: {title}" aria-describedby="f-streaming-announcement_message-desc"><%= defaultMessage %></textarea>
                         </div>
                     </div>
-                    <div class="cf-row cf-row--stack">
-                        <div class="cf-row-text">
-                            <span class="cf-row-label">Preview</span>
-                            <p class="cf-row-desc">With made-up stream details. A test post uses the channel above and does not ping anyone.</p>
-                        </div>
-                        <div class="cf-row-control st-preview-row">
-                            <div class="cf-mp-frame" data-st="def-preview" data-bot-name="<%= stBotName %>" data-bot-avatar="<%= stBotAvatar %>"></div>
-                            <div class="st-preview-actions">
-                                <button type="button" class="btn btn-sm btn-secondary" data-st="def-test">Send test</button>
-                                <span class="cf-status-line" data-st="def-test-status" aria-live="polite"></span>
-                            </div>
-                        </div>
-                    </div>
+                    <%- include('../kit/_post-preview', { pp: { feature: 'go-live', form: 'form', label: 'Go-live post', open: true } }) %>
                     <div class="cf-row">
                         <div class="cf-row-text">
                             <label class="cf-row-label" for="ignored-roles-select-streaming">Roles never announced</label>
-                            <p class="cf-row-desc" id="ignored-roles-select-streaming-desc">Members with any of these roles do not trigger go-live posts.<span id="ignored-roles-count-streaming"></span></p>
+                            <p class="cf-row-desc" id="ignored-roles-select-streaming-desc">Members with any of these roles do not trigger go-live posts and do not get the live role.<span id="ignored-roles-count-streaming"></span></p>
                         </div>
                         <div class="cf-row-control">
                             <select class="form-select" name="stream_ignored_roles" multiple size="4" id="ignored-roles-select-streaming" aria-describedby="ignored-roles-select-streaming-desc">
@@ -560,6 +593,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
         </form>
 
         <%- include('partials/manage/live-style', { guild }) %>
+        <%- include('partials/manage/live-shared', { guild }) %>
     </div>
 
     <!-- Auto-track -->
@@ -691,7 +725,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
             <header class="cf-section-head">
                 <div>
                     <h2 class="cf-section-title" id="st-at-title">Auto-track mappings</h2>
-                    <p class="cf-section-desc">A fallback: when a member starts streaming on Twitch (seen through their Discord status), a streamer subscription is created for them. Members already covered by self-promo, a team or a manual subscription are skipped, so nobody is announced twice. A mapping can also cover YouTube (a Discord status pointing at YouTube) and Kick (members who linked a Kick channel through stream signup or self-promo; checked when you save and every few hours).</p>
+                    <p class="cf-section-desc">A fallback: when a member starts streaming on Twitch (seen through their Discord status), a streamer subscription is created for them. Members already covered by self-promo, a team or a manual subscription are skipped, so nobody is announced twice. A mapping can also cover YouTube (a Discord status pointing at YouTube) and Kick (members who signed in to their Kick account on certifriedmultitool.com/stream; checked when you save and every few hours).</p>
                 </div>
             </header>
             <div class="cf-rows">
@@ -739,7 +773,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             </div>
                             <div class="cf-field">
                                 <label for="at-liverole-<%= config.auto_id %>">Live role</label>
-                                <select id="at-liverole-<%= config.auto_id %>" class="form-select">
+                                <select data-gives="some" id="at-liverole-<%= config.auto_id %>" class="form-select">
                                     <option value="" <%= !config.live_role_id ? 'selected' : '' %>>Server default</option>
                                     <% atRoles.forEach(role => { %>
                                         <option value="<%= role.id %>" data-kind="role" data-color="<%= stRoleColor[role.id] || '' %>" <%= config.live_role_id === role.id ? 'selected' : '' %><%= stCanGive[role.id] === false && config.live_role_id !== role.id ? ' disabled' : '' %>><%= role.name %><%= stCanGive[role.id] === false ? ' (above the bot)' : '' %></option>
@@ -773,7 +807,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         <div class="cf-check-grid" role="group" aria-label="Mapping <%= index + 1 %> options">
                             <label class="cf-choice"><input type="checkbox" id="at-streamerrole-<%= config.auto_id %>"<%= (config.grant_streamer_role === undefined || config.grant_streamer_role === null || Number(config.grant_streamer_role)) ? ' checked' : '' %>><span>Give the "Streamer" role</span></label>
                             <label class="cf-choice"><input type="checkbox" id="at-youtube-<%= config.auto_id %>"<%= Number(config.track_youtube) ? ' checked' : '' %>><span>Also YouTube</span></label>
-                            <label class="cf-choice"><input type="checkbox" id="at-kick-<%= config.auto_id %>"<%= Number(config.track_kick) ? ' checked' : '' %>><span>Also linked Kick channels</span></label>
+                            <label class="cf-choice"><input type="checkbox" id="at-kick-<%= config.auto_id %>"<%= Number(config.track_kick) ? ' checked' : '' %>><span>Also Kick, for members who signed in to it</span></label>
                         </div>
                     </div>
                     <% }); %>
@@ -804,7 +838,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             </div>
                             <div class="cf-field">
                                 <label for="f-streaming-live_role_id-2">Live role</label>
-                                <select id="f-streaming-live_role_id-2" name="live_role_id" class="form-select">
+                                <select data-gives="some" id="f-streaming-live_role_id-2" name="live_role_id" class="form-select">
                                     <option value="">Server default</option>
                                     <% atRoles.forEach(role => { %>
                                         <option value="<%= role.id %>" data-kind="role" data-color="<%= stRoleColor[role.id] || '' %>"<%= stCanGive[role.id] === false ? ' disabled' : '' %>><%= role.name %><%= stCanGive[role.id] === false ? ' (above the bot)' : '' %></option>
@@ -838,7 +872,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         <div class="cf-check-grid" role="group" aria-label="New mapping options">
                             <label class="cf-choice"><input type="checkbox" name="grant_streamer_role" checked><span>Give the "Streamer" role</span></label>
                             <label class="cf-choice"><input type="checkbox" name="track_youtube"><span>Also YouTube</span></label>
-                            <label class="cf-choice"><input type="checkbox" name="track_kick"><span>Also linked Kick channels</span></label>
+                            <label class="cf-choice"><input type="checkbox" name="track_kick"><span>Also Kick, for members who signed in to it</span></label>
                         </div>
                         <span class="cf-field-hint">"Streamer" role: the first time a member is tracked they get the server's role named "Streamer" (or "Twitch Streamer"); dividers and roles like "Live Streamer" are never given. Turn it off when that role is one members pick themselves.</span>
                     </div>
@@ -918,6 +952,15 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <input type="checkbox" class="cf-switch" role="switch" name="weeklyRefresh" id="cfk-weekly-new">
                         </div>
                     </div>
+                    <div class="cf-row cf-row--switch">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-events-new">Also add the next streams to Discord events</label>
+                            <p class="cf-row-desc" id="cfk-events-new-desc">Every planned stream becomes an event in this server. It changes with the schedule, and is cancelled when the streamer takes the stream out or you switch this off. Events you made yourself are left alone, and a stream that has one gets no second. The bot needs the permission Create Events.</p>
+                        </div>
+                        <div class="cf-row-control">
+                            <input type="checkbox" class="cf-switch" role="switch" name="discordEvents" id="cfk-events-new" aria-describedby="cfk-events-new-desc">
+                        </div>
+                    </div>
                     <div class="cf-section-foot">
                         <button type="submit" class="btn btn-primary">Create sync</button>
                     </div>
@@ -932,6 +975,11 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                     <p class="cf-section-desc">Schedules this server keeps posted.</p>
                 </div>
             </header>
+            <% const evOn = syncs.filter(s => Number(s.discord_events) && Number(s.is_enabled ?? 1)); %>
+            <% const evMissing = evOn.length ? syncs[0].events_missing : null; %>
+            <% const evWaiting = evOn.reduce((n, s) => n + (s.events_problem === 'full' ? Number(s.events_waiting) || 0 : 0), 0); %>
+            <% if (evMissing) { %><div class="cf-notice is-warn" id="cfk-events-permission"><%= evMissing %> Then press Sync now.</div><% } %>
+            <% if (evWaiting) { %><div class="cf-notice is-warn" id="cfk-events-full"><%= evWaiting === 1 ? '1 stream waits' : `${evWaiting} streams wait` %> for a place in this server's events. Discord allows 100 open events per server, and all are taken. The next streams come first.</div><% } %>
             <div class="cf-rows">
             <% if (syncs.length > 0) { %>
                 <div class="cf-table-wrap">
@@ -953,17 +1001,20 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 <% const pausedLabel = { channel_deleted: 'Paused: channel deleted', guild_left: 'Paused: bot not in this server' }[sync.paused_reason] || (sync.paused_reason ? 'Paused' : null); %>
                                 <% const syncOff = sync.is_enabled !== null && sync.is_enabled !== undefined && !sync.is_enabled; %>
                                 <tr>
-                                    <td data-label="Streamer"><a class="st-name" href="https://twitch.tv/<%= sync.twitch_username || '' %>" target="_blank" rel="noopener"><%= sync.twitch_username || 'Unknown streamer' %></a></td>
+                                    <td data-label="Streamer"><a class="st-name" href="https://twitch.tv/<%= sync.twitch_username || '' %>" target="_blank" rel="noopener"><%= sync.twitch_username || 'Unknown streamer' %></a>
+                                        <span class="st-when"><%= sync.last_synced ? `Last posted ${stAgo(sync.last_synced)}` : 'Nothing posted yet' %></span>
+                                        <% if (sync.schedule_hash === 'none' && !syncOff) { %><span class="cf-pill is-warn" title="Streams they add to their schedule on Twitch are posted here by themselves.">Nothing planned on Twitch</span><% } %></td>
                                     <td data-label="Channel">
                                         <% if (channel) { %>#<%= channel.name %><% } else { %><span class="text-muted">Channel deleted</span><% } %>
                                         <% if (pausedLabel) { %><br><span class="cf-pill is-warn"><%= pausedLabel %></span><% } else if (syncOff) { %><br><span class="cf-pill">Off</span><% } %>
                                     </td>
                                     <td data-label="Checks">Every <%= intervalLabel %></td>
-                                    <td data-label="Mode"><span class="cf-pill <%= sync.weekly_refresh ? 'is-info' : '' %>"><%= sync.weekly_refresh ? 'Fresh post weekly' : 'Edited in place' %></span></td>
+                                    <td data-label="Mode"><span class="cf-pill <%= sync.weekly_refresh ? 'is-info' : '' %>"><%= sync.weekly_refresh ? 'Fresh post weekly' : 'Edited in place' %></span>
+                                        <% if (Number(sync.discord_events) && !syncOff) { %><span class="st-when">Discord events: <%= sync.events_coming || 0 %> coming<%= Number(sync.events_waiting) ? `, ${sync.events_waiting} waiting` : '' %></span><% } %></td>
                                     <td class="cf-cell-end">
                                         <div class="st-actions">
                                             <button type="button" class="btn btn-sm btn-secondary"
-                                                onclick='openTwitchSchedEdit(<%= JSON.stringify({ id: String(sync.id), interval: intervalMin, weekly: !!sync.weekly_refresh, channel: channel ? String(sync.channel_id) : "", role: String(sync.mention_role_id || ""), message: sync.custom_message || "", enabled: sync.paused_reason ? true : (sync.is_enabled === null || sync.is_enabled === undefined ? true : !!sync.is_enabled), paused: !!sync.paused_reason }).replace(/</g, "\\u003c") %>)'><%= pausedLabel ? 'Pick a new channel' : 'Edit' %></button>
+                                                onclick='openTwitchSchedEdit(<%= JSON.stringify({ id: String(sync.id), interval: intervalMin, weekly: !!sync.weekly_refresh, events: !!Number(sync.discord_events), channel: channel ? String(sync.channel_id) : "", role: String(sync.mention_role_id || ""), message: sync.custom_message || "", enabled: sync.paused_reason ? true : (sync.is_enabled === null || sync.is_enabled === undefined ? true : !!sync.is_enabled), paused: !!sync.paused_reason }).replace(/</g, "\\u003c") %>)'><%= pausedLabel ? 'Pick a new channel' : 'Edit' %></button>
                                             <form action="/manage/<%= guild.id %>/twitch-schedules/force-sync" method="POST" class="d-inline">
                                                 <input type="hidden" name="syncId" value="<%= sync.id %>">
                                                 <button type="submit" class="btn btn-sm btn-secondary" title="Sync now">Sync now</button>
@@ -971,7 +1022,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                             <a class="btn btn-sm btn-secondary" href="/manage/<%= guild.id %>/calendar">Calendar</a>
                                             <form action="/manage/<%= guild.id %>/twitch-schedules/delete" method="POST" class="d-inline">
                                                 <input type="hidden" name="syncId" value="<%= sync.id %>">
-                                                <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Remove this schedule sync?');">Remove</button>
+                                                <button type="submit" class="btn btn-sm btn-danger" data-ask="Remove this schedule sync?" data-ask-go="Remove it">Remove</button>
                                             </form>
                                         </div>
                                     </td>
@@ -1032,10 +1083,18 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 </div>
                                 <div class="cf-row cf-row--switch">
                                     <div class="cf-row-text">
+                                        <label class="cf-row-label" for="cfk-events-edit">Also add the next streams to Discord events</label>
+                                        <p class="cf-row-desc" id="cfk-events-edit-desc">Every planned stream becomes an event in this server. It changes with the schedule, and is cancelled when the streamer takes the stream out or you switch this off. Events you made yourself are left alone, and a stream that has one gets no second. The bot needs the permission Create Events.</p>
+                                    </div>
+                                    <div class="cf-row-control"><input type="hidden" name="discordEvents" value="0"><input type="checkbox" class="cf-switch" role="switch" name="discordEvents" id="cfk-events-edit" aria-describedby="cfk-events-edit-desc"></div>
+                                </div>
+                                <div class="cf-row cf-row--switch">
+                                    <div class="cf-row-text">
                                         <label class="cf-row-label" for="twitch-sched-edit-enabled">Keep this schedule updating</label>
                                     </div>
                                     <div class="cf-row-control"><input type="hidden" name="isEnabled" value="0"><input type="checkbox" class="cf-switch" role="switch" name="isEnabled" id="twitch-sched-edit-enabled"></div>
                                 </div>
+                                <%- include('../kit/_post-preview', { pp: { feature: 'twitch-schedule', form: '#twitch-sched-edit-form', label: 'Schedule post', later: true, scripts: false } }) %>
                                 <div class="cf-section-foot">
                                     <button type="button" class="btn btn-secondary" onclick="closeTwitchSchedEdit()">Cancel</button>
                                     <button type="submit" class="btn btn-primary">Save</button>
@@ -1051,6 +1110,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                     document.getElementById('twitch-sched-edit-interval').value = sync.interval;
                     document.getElementById('twitch-sched-edit-weekly').checked = !!sync.weekly;
                     document.getElementById('twitch-sched-edit-enabled').checked = !!sync.enabled;
+                    document.getElementById('cfk-events-edit').checked = !!sync.events;
                     document.getElementById('twitch-sched-edit-message').value = sync.message || '';
                     var ch = document.getElementById('twitch-sched-edit-channel');
                     if (ch) ch.value = sync.channel || '';
@@ -1058,7 +1118,10 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                     if (hint) hint.style.display = sync.paused ? '' : 'none';
                     var role = document.getElementById('twitch-sched-edit-role');
                     if (role) role.value = sync.role || '';
+                    var preview = document.querySelector('#twitch-sched-edit-form [data-post-preview]');
+                    preview.setAttribute('data-pp-id', sync.id);
                     document.getElementById('twitch-sched-edit-modal').style.display = 'flex';
+                    CFPostPreview.reset(preview);
                 }
                 function closeTwitchSchedEdit() {
                     document.getElementById('twitch-sched-edit-modal').style.display = 'none';
@@ -1071,7 +1134,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
         </section>
 
         <% syncs.forEach(sync => { %>
-        <form action="/manage/<%= guild.id %>/twitch-schedules/style" method="POST" enctype="multipart/form-data">
+        <form action="/manage/<%= guild.id %>/twitch-schedules/style" method="POST" enctype="multipart/form-data" data-ajax>
             <input type="hidden" name="syncId" value="<%= sync.id %>">
             <section class="cf-section" aria-labelledby="st-look-<%= sync.id %>-title">
                 <header class="cf-section-head">
@@ -1085,6 +1148,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         <div class="cf-row-text">
                             <label class="cf-row-label" for="sched-layout-<%= sync.id %>">Layout</label>
                             <p class="cf-row-desc">The posters show one week; the grid and the month poster show the month. The Canva-style poster needs a backdrop below other than "Drawn by the bot"; without one it is posted as the calendar grid.</p>
+                            <% if (sync.has_own_poster) { %><p class="cf-row-desc">Your own poster keeps your picture as it is: the bot only writes each day's times and puts in the games, and the settings below are not used.</p><% } %>
                         </div>
                         <div class="cf-row-control">
                             <select id="sched-layout-<%= sync.id %>" class="form-select" name="layout">
@@ -1093,6 +1157,8 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 <option value="rows"    <%= sync.layout === 'rows' ? 'selected' : '' %>>Poster: day rows down the page (tall)</option>
                                 <option value="poster"  <%= sync.layout === 'poster' ? 'selected' : '' %>>Poster: Canva-style over your backdrop (wide, needs a backdrop)</option>
                                 <option value="calendar" <%= sync.layout === 'calendar' ? 'selected' : '' %>>Month poster: peach calendar with your art (wide)</option>
+                                <% if (sync.has_own_poster) { %><option value="own_poster" <%= sync.layout === 'own_poster' ? 'selected' : '' %>>Your own poster (tall)</option><% } %>
+                                <% if (sync.layout === 'exact') { %><option value="exact" selected>My own schedule picture, with the times written into it</option><% } %>
                             </select>
                         </div>
                     </div>
@@ -1128,6 +1194,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 <option value="upload"  <%= sync.background_mode === 'upload' ? 'selected' : '' %>>Use my image exactly as it is</option>
                                 <option value="style"   <%= sync.background_mode === 'style' ? 'selected' : '' %>>Copy the look of my image</option>
                                 <option value="prompt"  <%= sync.background_mode === 'prompt' ? 'selected' : '' %>>Generate from a theme I describe</option>
+                                <% if (sync.background_mode === 'exact') { %><option value="exact" selected>My image, with the times written into its boxes</option><% } %>
                             </select>
                         </div>
                     </div>
@@ -1211,6 +1278,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <input type="checkbox" class="cf-switch" role="switch" name="apply_now" id="cfk-apply-<%= sync.id %>" checked>
                         </div>
                     </div>
+                    <%- include('../kit/_post-preview', { pp: { feature: 'twitch-schedule', id: sync.id, form: 'form', label: 'Schedule post', scripts: false } }) %>
                     <div class="cf-section-foot">
                         <button type="submit" class="btn btn-primary">Save the look</button>
                     </div>
@@ -1227,7 +1295,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                 </div>
             </header>
             <div class="cf-rows">
-                <form action="/manage/<%= guild.id %>/twitch-schedules/templates/add" method="POST" enctype="multipart/form-data">
+                <form action="/manage/<%= guild.id %>/twitch-schedules/templates/add" method="POST" enctype="multipart/form-data" data-ajax>
                     <div class="cf-rows-head" id="st-tpl-add-head">Add examples</div>
                     <div class="cf-row cf-row--stack">
                         <div class="cf-fields">
@@ -1290,7 +1358,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                         <button type="submit" name="action" value="regenerate" class="btn btn-sm btn-secondary" title="Discard the generated artwork and make it again">Redraw</button>
                                         <% } %>
                                         <button type="submit" name="action" value="delete" class="btn btn-sm btn-danger"
-                                                onclick="return confirm('Remove this example?');">Remove</button>
+                                                data-ask="Remove this example?" data-ask-go="Remove it">Remove</button>
                                     </div>
                                 </form>
                             </div>
@@ -1330,12 +1398,12 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <span class="cf-row-label">Broadcaster account</span>
-                        <p class="cf-row-desc"><% if (trsOn) { %>Connected as <strong><%= twitchRoleSyncConfig.broadcaster_twitch_username %></strong>.<% if (twitchRoleSyncConfig.broadcaster_token_status === 'needs_reauth') { %> Twitch no longer accepts this connection, so role sync and analytics have stopped. Choose Reconnect.<% } %><% } else { %>Not connected. The broadcaster needs to sign in with Twitch.<% } %></p>
+                        <p class="cf-row-desc"><% if (trsOn) { %>Connected as <strong><%= twitchRoleSyncConfig.broadcaster_twitch_username %></strong>.<% if (twitchRoleSyncConfig.broadcaster_token_status === 'needs_reauth') { %> Twitch no longer accepts this connection, so role sync and analytics have stopped. Choose Reconnect.<% } else if (!twitchRoleSyncConfig.enabled) { %> The connection is paused: role sync, Twitch analytics and <code>/stream</code> have stopped. Choose Reconnect to start them again.<% } %><% } else { %>Not connected. The broadcaster needs to sign in with Twitch.<% } %></p>
                     </div>
                     <div class="cf-row-control">
                         <div class="cf-inline">
                             <% if (trsOn) { %>
-                            <form action="/manage/<%= guild.id %>/twitch-role-sync/disconnect" method="POST" class="d-inline" onsubmit="return confirm('Disconnect broadcaster account? This will stop role sync.')">
+                            <form action="/manage/<%= guild.id %>/twitch-role-sync/disconnect" method="POST" class="d-inline" data-ask="Disconnect the Twitch channel?" data-ask-go="Disconnect" data-ask-text="Role sync, Twitch analytics and /stream stop." data-ask-keep="Stay connected">
                                 <button type="submit" class="btn btn-sm btn-danger">Disconnect</button>
                             </form>
                             <% } %>
@@ -1351,7 +1419,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <p class="cf-row-desc">Given to the broadcaster's Twitch VIPs.</p>
                         </div>
                         <div class="cf-row-control">
-                            <select id="f-streaming-vip_role_id" name="vip_role_id" class="form-select">
+                            <select data-gives="some" id="f-streaming-vip_role_id" name="vip_role_id" class="form-select">
                                 <%- include('../kit/_options', { items: roles, selected: twitchRoleSyncConfig.vip_role_id || null, prefix: '', empty: 'None' }) %>
                             </select>
                         </div>
@@ -1362,7 +1430,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <p class="cf-row-desc">Given to the broadcaster's Twitch moderators.</p>
                         </div>
                         <div class="cf-row-control">
-                            <select id="f-streaming-mod_role_id" name="mod_role_id" class="form-select">
+                            <select data-gives="some" id="f-streaming-mod_role_id" name="mod_role_id" class="form-select">
                                 <%- include('../kit/_options', { items: roles, selected: twitchRoleSyncConfig.mod_role_id || null, prefix: '', empty: 'None' }) %>
                             </select>
                         </div>
@@ -1379,13 +1447,14 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                     <div class="cf-row cf-row--switch">
                         <div class="cf-row-text">
                             <label class="cf-row-label" for="cfk-trs-enabled">Sync roles</label>
+                            <p class="cf-row-desc">Every 15 minutes. Switched off, nobody gets or loses these roles; Twitch analytics and <code>/stream</code> go on.</p>
                         </div>
                         <div class="cf-row-control">
-                            <input type="checkbox" class="cf-switch" role="switch" id="cfk-trs-enabled" name="enabled" value="1" <%= twitchRoleSyncConfig.enabled ? 'checked' : '' %>>
+                            <input type="checkbox" class="cf-switch" role="switch" id="cfk-trs-enabled" name="sync_roles" value="1" <%= (twitchRoleSyncConfig.sync_roles ?? twitchRoleSyncConfig.enabled) ? 'checked' : '' %>>
                         </div>
                     </div>
                     <div class="cf-section-foot">
-                        <span class="cf-foot-note"><% if (twitchRoleSyncConfig.last_synced) { %>Last synced <%= new Date(twitchRoleSyncConfig.last_synced).toLocaleString() %><% } else { %>Never synced<% } %></span>
+                        <span class="cf-foot-note"><% if (twitchRoleSyncConfig.last_synced) { %>Last synced <%- cfTime(twitchRoleSyncConfig.last_synced) %><% } else { %>Never synced<% } %></span>
                         <button type="submit" class="btn btn-primary">Save settings</button>
                     </div>
                 </form>
@@ -1405,11 +1474,12 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
         </section>
 
         <% if (trsOn) { %>
+        <%- include('role-guesses') %>
         <section class="cf-section" aria-labelledby="st-trs-live-title">
             <header class="cf-section-head">
                 <div>
                     <h2 class="cf-section-title" id="st-trs-live-title">Twitch moderators and VIPs</h2>
-                    <p class="cf-section-desc">Read live from Twitch through the broadcaster's account. Link anyone unmatched to a Discord member and the next sync gives them the role.</p>
+                    <p class="cf-section-desc">Read live from Twitch through the broadcaster's account. Link anyone unmatched to a Discord member and the next sync gives them the role. A member can also sign in themselves at certifriedmultitool.com/link/twitch. Where the bot only guessed who somebody is, confirm it or remove it: nobody is given a role on a guess.</p>
                 </div>
                 <div class="cf-section-actions">
                     <button type="button" id="trs-autolink-btn" class="btn btn-sm btn-primary" hidden title="Apply every suggestion scoring 90 or more">Link high-confidence matches</button>
@@ -1473,6 +1543,26 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
         </section>
         <% } %>
         <% } %>
+
+        <%# Discord Linked Roles (core/discord-linked-roles.js): set up in Discord, so there is nothing to save here. %>
+        <section class="cf-section" aria-labelledby="st-links-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="st-links-title">A role for a Twitch fact</h2>
+                    <p class="cf-section-desc">Discord can give a role by itself to members who are a Twitch partner, or a VIP or moderator on a Twitch channel the bot knows. You set it up in Discord.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <div class="cf-row"><div class="cf-row-text">
+                    <span class="cf-row-label">You</span>
+                    <p class="cf-row-desc">In Discord, open Server Settings, then Roles, and pick the role. Under Links, select Add requirement and choose CertiFried Utility. A server that runs on a bot of its own cannot use this.</p>
+                </div></div>
+                <div class="cf-row"><div class="cf-row-text">
+                    <span class="cf-row-label">Your members</span>
+                    <p class="cf-row-desc">Each connects once: they select the server's name in Discord, then Linked Roles and the role. Their Twitch account has to be linked as well, on <a href="/settings/accounts">Linked accounts</a>.</p>
+                </div></div>
+            </div>
+        </section>
     </div>
 </div>
 
@@ -1538,7 +1628,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-an-channel">Alert channel</label>
-                        <p class="cf-row-desc">Anomaly alerts post here. Choose a mod-only channel for best signal.</p>
+                        <p class="cf-row-desc">View bots, follow bots, moderation surges and harassment are reported here. Choose a channel for moderators. Hype trains, records, goals, raids, unfollows and the weekly summary are set on the <a href="/manage/<%= guild.id %>/twitch-analytics#tab=admin">analytics page</a>.</p>
                     </div>
                     <div class="cf-row-control">
                         <select id="f-an-channel" name="alert_channel_id" class="form-select">
@@ -1627,7 +1717,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         <span class="cf-alert-name"><%= a.alert_type %></span>
                         <span class="cf-alert-meta"><%= ev.interpretation || ('score ' + Number(a.score || 0).toFixed(3)) %></span>
                     </div>
-                    <time class="cf-alert-time" datetime="<%= new Date(a.created_at).toISOString() %>"><%= new Date(a.created_at).toLocaleString() %></time>
+                    <span class="cf-alert-time"><%- cfTime(a.created_at) %></span>
                     <form method="POST" action="/manage/<%= guild.id %>/twitch-analytics/anomaly/<%= a.id %>/false-positive?next=streamers" class="d-inline"><button type="submit" class="btn btn-sm btn-secondary">False alarm</button></form>
                     <form method="POST" action="/manage/<%= guild.id %>/twitch-analytics/anomaly/<%= a.id %>/resolve?next=streamers" class="d-inline"><button type="submit" class="btn btn-sm btn-secondary">Real, handled</button></form>
                 </div>
@@ -1752,7 +1842,6 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
               const sign = pct > 0 ? '+' : '';
               return sign + pct.toFixed(1) + '%';
           }
-          function fmtDate(d) { if (!d) return '—'; try { return new Date(d).toLocaleString(); } catch { return String(d); } }
           function fmtDuration(min) { if (!min) return '—'; const h = Math.floor(min/60); const m = min%60; return h ? `${h}h ${m}m` : `${m}m`; }
         %>
 
@@ -1777,7 +1866,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                 <li class="cf-list-item">
                     <div class="cf-list-main">
                         <div class="cf-list-title">
-                            <%= fmtDate(s.started_at) %>
+                            <%- cfTime(s.started_at) %>
                             <% if (!s.ended_at) { %><span class="cf-pill is-ok">Live now</span><% } else { %><span class="cf-pill"><%= fmtDuration(s.duration_minutes) %></span><% } %>
                         </div>
                         <div class="cf-list-meta">
@@ -1859,7 +1948,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         <div class="cf-list-title"><%= c.title || '(no title)' %></div>
                         <div class="cf-list-meta"><%= c.category_name || 'uncategorized' %><% if (c.language) { %> · <%= c.language %><% } %></div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(c.changed_at).toISOString() %>"><%= fmtDate(c.changed_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(c.changed_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -1885,7 +1974,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         </div>
                         <div class="cf-list-meta"><%= h.total_bits || 0 %> bits · <%= h.total_subs || 0 %> subs<% if (h.goal) { %> · goal <%= h.goal %><% } %></div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(h.occurred_at).toISOString() %>"><%= fmtDate(h.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(h.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -1916,7 +2005,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         </div>
                         <div class="cf-list-meta"><%= g.current_amount ?? 0 %> / <%= g.target_amount ?? '?' %> (<%= pct %>%)</div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(g.occurred_at).toISOString() %>"><%= fmtDate(g.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(g.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -1945,7 +2034,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                     <div class="cf-list-main">
                         <div class="cf-list-title"><%= a.duration_seconds || 0 %>s · <%= a.is_automatic ? 'auto' : (a.requester_user_login || 'manual') %></div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(a.started_at).toISOString() %>"><%= fmtDate(a.started_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(a.started_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -1984,7 +2073,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <% if (cur && tgt) { %> · <%= sym %><%= cur %> / <%= sym %><%= tgt %><% } %>
                         </div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(c.occurred_at).toISOString() %>"><%= fmtDate(c.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(c.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -2015,7 +2104,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             · <%= totalVotes %> total · status: <%= p.status || p.event_type %>
                         </div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(p.occurred_at).toISOString() %>"><%= fmtDate(p.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(p.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -2046,7 +2135,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             · <%= totalPts.toLocaleString() %> channel points wagered
                         </div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(p.occurred_at).toISOString() %>"><%= fmtDate(p.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(p.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -2067,7 +2156,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                 <li class="cf-list-item">
                     <div class="cf-list-main">
                         <div class="cf-list-title"><%= r.reward_title %> <span class="cf-pill"><%= r.reward_cost || 0 %> pts</span></div>
-                        <div class="cf-list-meta"><%= r.redemption_count %> redemption<%= Number(r.redemption_count) === 1 ? '' : 's' %> · last <%= fmtDate(r.last_redeemed) %></div>
+                        <div class="cf-list-meta"><%= r.redemption_count %> redemption<%= Number(r.redemption_count) === 1 ? '' : 's' %> · last <%- cfTime(r.last_redeemed) %></div>
                     </div>
                 </li>
                 <% }) %>
@@ -2097,7 +2186,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <% if (s.direction === 'sent' && s.moderator_user_login) { %> · by <%= s.moderator_user_login %><% } %>
                         </div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(s.occurred_at).toISOString() %>"><%= fmtDate(s.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(s.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -2141,7 +2230,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         </div>
                         <div class="cf-list-meta">"<%= String(r.message || '').slice(0, 180) %>"</div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(r.occurred_at).toISOString() %>"><%= fmtDate(r.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(r.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -2166,7 +2255,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         </div>
                         <div class="cf-list-meta">User: <%= v.target_user_login || '(unknown)' %></div>
                     </div>
-                    <div class="cf-list-side"><time datetime="<%= new Date(v.occurred_at).toISOString() %>"><%= fmtDate(v.occurred_at) %></time></div>
+                    <div class="cf-list-side"><%- cfTime(v.occurred_at) %></div>
                 </li>
                 <% }) %>
             </ul>
@@ -2177,7 +2266,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
     </div>
 
 <%- include('partials/manage/edit-streamer-modal', { guild, roles, channels }) %>
-<%- include('partials/manage/bulk-actions-modal', { channels, roles }) %>
+<%- include('partials/manage/bulk-actions-modal', { channels, roleOptions: stRoleOpts }) %>
 <%- include('partials/add-team-modal', { guild, channels, roles }) %>
 <%- include('partials/manage-team-modal', { guild, channels, roles }) %>
 
@@ -2201,7 +2290,7 @@ function switchStreamingTab(tabName) {
     url.searchParams.set('tab', tabName);
     history.replaceState(null, '', url);
     // Lazy-load the Twitch mods/VIPs mapping panel when the role-sync tab is opened
-    if (tabName === 'role-sync') trsLoadModsVips();
+    if (tabName === 'role-sync') { trsLoadModsVips(); window.loadRoleGuesses?.(); }
 }
 
 /* =============================================
@@ -2221,7 +2310,7 @@ function trsEl(tag, attrs = {}, ...children) {
         else if (k === 'text') e.textContent = v;
         else e.setAttribute(k, v);
     }
-    for (const c of children.flat()) {
+    for (const c of children.flat(Infinity)) {
         if (c == null || c === false) continue;
         e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
     }
@@ -2242,14 +2331,16 @@ async function trsLoadModsVips() {
             return;
         }
         const all = [...data.mods, ...data.vips];
-        const linked   = all.filter(x => x.discord_user_id).length;
+        const linked   = all.filter(x => x.discord_user_id && x.link_trusted).length;
+        const guesses  = all.filter(x => x.discord_user_id && !x.link_trusted && !x.is_known_bot).length;
         const bots     = all.filter(x => x.is_known_bot).length;
-        const unlinked = all.length - linked - bots;
+        const unlinked = all.length - linked - guesses - bots;
 
         summary.replaceChildren(
             trsEl('strong', { text: String(data.counts.mods_total) }), ' Twitch mods, ',
             trsEl('strong', { text: String(data.counts.vips_total) }), ' VIPs',
             ' · ', trsEl('span', { className: 'cf-pill is-ok', text: `${linked} linked` }),
+            ' ', trsEl('span', { className: 'cf-pill' + (guesses ? ' is-warn' : ''), text: `${guesses} to confirm` }),
             ' ', trsEl('span', { className: 'cf-pill' + (unlinked ? ' is-warn' : ''), text: `${unlinked} not linked` }),
             ' ', trsEl('span', { className: 'cf-pill', text: `${bots} bot${bots === 1 ? '' : 's'}` }),
             ' · broadcaster ', trsEl('strong', { text: data.broadcaster.twitch_username }),
@@ -2279,7 +2370,7 @@ async function trsLoadModsVips() {
 }
 
 async function trsAutoLinkAll(candidates) {
-    if (!confirm(`Link ${candidates.length} Twitch moderator${candidates.length === 1 ? '' : 's'} or VIP${candidates.length === 1 ? '' : 's'} to the Discord member with the same or almost the same name?\n\nYou can unlink any of them afterwards if a match is wrong.`)) return;
+    if (!await CFDialog.ask(candidates.length === 1 ? 'Link one Twitch moderator or VIP?' : `Link ${candidates.length} Twitch moderators and VIPs?`, candidates.length === 1 ? 'Link them' : 'Link them all', 'Each is linked to the Discord member with the same or almost the same name. You can unlink any of them afterwards if a match is wrong.')) return;
     const btn = document.getElementById('trs-autolink-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Linking'; }
     let succeeded = 0, failed = 0;
@@ -2298,7 +2389,7 @@ async function trsAutoLinkAll(candidates) {
             if (j.success) succeeded++; else failed++;
         } catch { failed++; }
     }
-    alert(`${succeeded} linked${failed ? `, ${failed} could not be linked` : ''}.`);
+    CFDialog.say(`${succeeded} linked${failed ? `, ${failed} could not be linked` : ''}.`, failed ? 'error' : 'success');
     trsLoadModsVips();
 }
 
@@ -2314,18 +2405,30 @@ function trsBuildRow(row) {
     if (row.is_known_bot) {
         action = trsEl('span', { className: 'st-meta', text: 'Known Twitch bot, not linked to anyone' });
     } else if (row.discord_user_id) {
+        // How the link came about (core/streamer-links.js twitchMemberLinks). Only the first two give a role.
+        const HOW = {
+            signin: 'They signed in to it', staff: 'Linked by staff',
+            guess: 'A guess from the name', seen: 'Discord showed them streaming on it', streamer: 'From the streamer list',
+        };
         const children = [
-            trsEl('span', { className: 'cf-status-line is-ok' },
-                'Linked to ',
+            trsEl('span', { className: 'cf-status-line ' + (row.link_trusted ? 'is-ok' : 'is-warn') },
+                row.link_trusted ? 'Linked to ' : 'Probably ',
                 window.CFUser ? CFUser.cell(row.discord_user_id, { size: 'sm' }) : trsEl('code', { text: row.discord_user_id })),
-            trsEl('span', { className: 'st-meta', text: 'via ' + row.link_source }),
+            trsEl('span', { className: 'st-meta', text: (HOW[row.link_source] || HOW.guess) + (row.link_trusted ? '' : '. No new role until you confirm it') }),
         ];
-        if (row.link_source === 'community_twitch_links') {
-            const unlinkBtn = trsEl('button',
+        if (!row.link_trusted) {
+            children.push(trsEl('button',
+                { type: 'button', className: 'btn btn-sm btn-primary', 'aria-label': 'Confirm who ' + row.twitch_username + ' is',
+                  dataset: { twitchId: row.twitch_user_id, twitchUsername: row.twitch_username, discordId: row.discord_user_id }, onClick: (e) => trsLink(e.currentTarget) },
+                'Confirm'));
+            children.push(trsEl('button',
+                { type: 'button', className: 'btn btn-sm btn-secondary', 'aria-label': 'This is not ' + row.twitch_username,
+                  dataset: { twitchId: row.twitch_user_id, discordId: row.discord_user_id }, onClick: (e) => trsNotSame(e.currentTarget) },
+                'Not the same'));
+        } else if (row.link_removable) {
+            children.push(trsEl('button',
                 { type: 'button', className: 'btn btn-sm btn-secondary', dataset: { discordId: row.discord_user_id }, onClick: (e) => trsUnlink(e.currentTarget) },
-                'Unlink'
-            );
-            children.push(unlinkBtn);
+                'Remove'));
         }
         action = trsEl('div', { className: 'st-plain-actions' }, ...children);
     } else {
@@ -2403,7 +2506,7 @@ async function trsRevokeRole(btn) {
     const role = btn.dataset.role;
     const login = btn.dataset.login;
     const userId = btn.dataset.userId;
-    if (!confirm(`Remove ${role.toUpperCase()} from @${login} on Twitch?`)) return;
+    if (!await CFDialog.ask(`Remove ${role.toUpperCase()} from @${login} on Twitch?`, 'Remove it')) return;
     btn.disabled = true;
     try {
         // Pass user_id — handles platform-banned Twitch users whose login no longer resolves.
@@ -2416,11 +2519,11 @@ async function trsRevokeRole(btn) {
         if (data.ok) {
             setTimeout(() => trsLoadModsVips(), 400);
         } else {
-            alert(`Revoke failed: ${data.error || 'unknown'}${data.scope_missing ? ' (scope ' + data.scope_missing + ' not granted — reauth broadcaster-write)' : ''}`);
+            CFDialog.say(data.scope_missing ? 'Not removed: CertiFried may not do this on your Twitch channel yet. Press Reconnect at the top of this page and allow it.' : `Not removed: ${data.error || 'Twitch gave no reason'}`, 'error');
             btn.disabled = false;
         }
     } catch (e) {
-        alert('Revoke failed: ' + e.message);
+        CFDialog.say('Not removed: ' + e.message, 'error');
         btn.disabled = false;
     }
 }
@@ -2428,9 +2531,9 @@ async function trsRevokeRole(btn) {
 async function trsLink(btn) {
     const row = btn.closest('div');
     const input = row?.querySelector('input[data-trs-input="discord_id"]');
-    const discord_user_id = input?.value?.trim();
+    const discord_user_id = btn.dataset.discordId || input?.value?.trim();   // set on Confirm, typed on Link
     if (!discord_user_id || !/^\d{15,21}$/.test(discord_user_id)) {
-        alert('Pick a Discord user from the dropdown (or paste a numeric user ID).');
+        CFDialog.say('Pick a member from the list, or paste their user ID.', 'error');
         return;
     }
     btn.disabled = true;
@@ -2445,16 +2548,30 @@ async function trsLink(btn) {
             }),
         });
         const j = await r.json();
-        if (j.success) trsLoadModsVips();
-        else { alert(`Link failed: ${j.error || 'unknown'} ${j.message || ''}`); btn.disabled = false; }
+        if (j.success) { trsLoadModsVips(); window.loadRoleGuesses?.(); }
+        else { CFDialog.say(`Not linked: ${j.message || j.error || 'try again in a minute'}`, 'error'); btn.disabled = false; }
     } catch (err) {
-        alert('Link failed: ' + err.message);
+        CFDialog.say('Not linked: ' + err.message, 'error');
+        btn.disabled = false;
+    }
+}
+
+// "Not the same": the guess goes and does not come back (partials/manage/role-guesses.ejs)
+async function trsNotSame(btn) {
+    btn.disabled = true;
+    try {
+        const { said, stillHas } = await window.notTheSamePerson(btn.dataset.discordId, btn.dataset.twitchId);
+        if (stillHas.length) CFDialog.say(said);
+        trsLoadModsVips();
+        window.loadRoleGuesses();
+    } catch (err) {
+        CFDialog.say(err.message, 'error');
         btn.disabled = false;
     }
 }
 
 async function trsUnlink(btn) {
-    if (!confirm('Remove this Twitch ↔ Discord link?')) return;
+    if (!await CFDialog.ask('Remove this link?', 'Remove the link', 'The Twitch account no longer counts as this member\'s here.')) return;
     btn.disabled = true;
     try {
         const r = await fetch(`/manage/${TRS_GUILD_ID}/twitch-role-sync/unlink`, {
@@ -2463,10 +2580,13 @@ async function trsUnlink(btn) {
             body: JSON.stringify({ discord_user_id: btn.dataset.discordId }),
         });
         const j = await r.json();
-        if (j.success) trsLoadModsVips();
-        else { alert(`Unlink failed: ${j.error}`); btn.disabled = false; }
+        if (j.success) {
+            if (j.still_has?.length) CFDialog.tell('The link is gone', `They still have the ${j.still_has.join(' and ')} role here. Take it from them in Discord if it is not theirs.`);
+            trsLoadModsVips();
+        }
+        else { CFDialog.say(`Could not remove the link: ${j.error}`, 'error'); btn.disabled = false; }
     } catch (err) {
-        alert('Unlink failed: ' + err.message);
+        CFDialog.say('Could not remove the link: ' + err.message, 'error');
         btn.disabled = false;
     }
 }
@@ -2722,9 +2842,9 @@ document.addEventListener('change', function(e) {
 
     document.getElementById('sed-save').addEventListener('click', () => saveDefaults(false));
 
-    document.getElementById('sed-apply-all').addEventListener('click', () => {
+    document.getElementById('sed-apply-all').addEventListener('click', async () => {
         const label = editCb.checked ? 'Edit on End' : (keepCb.checked ? 'Keep on End' : 'Delete on End');
-        if (!confirm(`Set EVERY streamer in this server to "${label}"?\n\nThis overwrites per-streamer settings you have already changed.`)) return;
+        if (!await CFDialog.ask(`Set every streamer in this server to "${label}"?`, 'Set them all', { text: 'This overwrites what you have set for single streamers.', danger: true })) return;
         saveDefaults(true);
     });
 })();
@@ -2867,7 +2987,7 @@ async function lrToggle(ruleId) {
 }
 
 async function lrDelete(ruleId) {
-    if (!confirm('Delete this routing rule?')) return;
+    if (!await CFDialog.ask('Delete this routing rule?', 'Delete the rule')) return;
     await lrRequest(`rules/${ruleId}`, { method: 'DELETE' }, 'Routing rule removed', true);
 }
 
@@ -2974,7 +3094,7 @@ async function atToggle(autoId) {
 }
 
 async function atDelete(autoId) {
-    if (!confirm('Remove this auto-track mapping?')) return;
+    if (!await CFDialog.ask('Remove this auto-track mapping?', 'Remove it')) return;
     try {
         const res = await fetch(`/api/guilds/${atGuildId}/auto-track/configs/${autoId}`, { method: 'DELETE' });
         if (!res.ok) {
@@ -2998,11 +3118,9 @@ async function atDelete(autoId) {
 
 <script>
 (function(){
-  const guildId = (window.location.pathname.match(/manage\/(\d+)/) || [])[1];
-  if (!guildId) return;
+  const guildId = '<%= guild.id %>';
   const base = `/api/guilds/${guildId}/streaming`;
   const PLATFORM_LABEL = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo' };
-  const CHANNEL_NAMES = <%- (JSON.stringify(Object.fromEntries((channels || []).map(c => [c.id, c.name]))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
   function el(tag, props) {
     const node = document.createElement(tag);
@@ -3045,18 +3163,36 @@ async function atDelete(autoId) {
         if (label) label.textContent = `Scanning… ${Math.round((Date.now() - j.startedAt) / 1000)}s`;
         if (Date.now() > deadline) throw new Error('still running after 10 minutes; check back later');
       }
-      const summary = (j.scope ? `${j.scope} scanned` : 'none to scan')
+      const summary = (j.scope ? `${j.scanned} scanned` : 'none to scan')
         + (j.announced ? ` · ${j.announced} newly announced` : ' · nothing new')
+        + (j.noAnswer ? ` · ${j.noAnswer} without an answer from their platform` : '')
         + (j.errors ? ` · ${j.errors} error(s)` : '');
-      alert('Rescan complete — ' + summary);
+      CFDialog.say('Scan finished: ' + summary, 'success');
     } catch (e) {
-      alert('Rescan failed: ' + e.message);
+      CFDialog.say('The scan failed: ' + e.message, 'error');
     } finally {
       btn.disabled = false;
       btn.innerHTML = original;
     }
   }
 
+  // "Start again" beside a paused streamer (this list and the edit window).
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-st-restart]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch(base + '/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscriptionIds: btn.dataset.stRestart.split(',') }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+      location.reload();
+    } catch (err) {
+      btn.disabled = false;
+      CFDialog.say(err.message, 'error');
+    }
+  });
+
+  let changed = false;   // somebody was put back: the page is loaded again when the panel closes
   async function loadDeparted() {
     const list = document.getElementById('cf-departed-list');
     list.replaceChildren(el('p', { className: 'cf-row-desc', text: 'Loading' }));
@@ -3069,12 +3205,15 @@ async function atDelete(autoId) {
         list.appendChild(el('p', { className: 'cf-row-desc', text: 'Nothing has been removed.' }));
         return;
       }
+      // A team's member stays removed while the team is followed: the hourly team sync would add them back otherwise.
+      const keptFor = (d) => d.departed_reason === 'manual' && d.team_subscription_id ? 'stays removed while their team is followed'
+        : `deleted for good in ${d.days_left} day${d.days_left === 1 ? '' : 's'}`;
       const REASONS = { manual: 'removed by staff', leave: 'member left', kick: 'member was kicked', ban: 'member was banned', sweep: 'member no longer in the server', guild_left: 'bot left the server' };
       for (const d of j.departed) {
         const row = el('div', { className: 'st-plain-item' });
         const info = el('div', { className: 'st-plain-main' });
         info.append(el('span', { className: 'st-check-name', text: d.username || 'Unknown' }),
-          el('span', { className: 'st-meta', text: `${PLATFORM_LABEL[d.platform] || d.platform || 'Unknown platform'} · ${REASONS[d.departed_reason] || d.departed_reason || 'removed'} · ${d.days_gone} day${d.days_gone === 1 ? '' : 's'} ago` }));
+          el('span', { className: 'st-meta', text: `${PLATFORM_LABEL[d.platform] || d.platform || 'Unknown platform'} · ${REASONS[d.departed_reason] || d.departed_reason || 'removed'} ${d.days_gone ? `${d.days_gone} day${d.days_gone === 1 ? '' : 's'} ago` : 'today'} · ${keptFor(d)}` }));
         const btn = el('button', { className: 'btn btn-sm btn-secondary', type: 'button', text: 'Restore' });
         btn.addEventListener('click', async () => {
             btn.disabled = true;
@@ -3083,9 +3222,10 @@ async function atDelete(autoId) {
                 const j2 = await r2.json();
                 if (!r2.ok) throw new Error(j2.error || 'Restore failed');
                 row.remove();
+                changed = true;
             } catch (e) {
                 btn.disabled = false;
-                alert('Restore failed: ' + e.message);
+                CFDialog.say('Not put back: ' + e.message, 'error');
             }
         });
         row.append(info, btn);
@@ -3096,140 +3236,97 @@ async function atDelete(autoId) {
     }
   }
 
-  async function loadHistory() {
-    const list = document.getElementById('cf-history-list');
-    list.replaceChildren(el('p', { className: 'cf-row-desc', text: 'Loading' }));
-    try {
-      const r = await fetch(base + '/removed-history');
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || 'load failed');
-      list.replaceChildren();
-      if (!j.history?.length) {
-        list.appendChild(el('p', { className: 'cf-row-desc', text: 'Nothing to recover.' }));
-        return;
-      }
-      for (const h of j.history) {
-        const row = el('div', { className: 'st-plain-item' });
-        const info = el('div', { className: 'st-plain-main' });
-        const ch = CHANNEL_NAMES[h.last_channel_id];
-        info.append(el('span', { className: 'st-check-name', text: h.username || 'Unknown' }),
-          el('span', { className: 'st-meta', text: `${PLATFORM_LABEL[h.platform] || h.platform || 'Unknown platform'} · ${h.announce_count} earlier announcement${h.announce_count === 1 ? '' : 's'} · last in ${ch ? '#' + ch : 'a deleted channel'}` }));
-        const btn = el('button', { className: 'btn btn-sm btn-secondary', type: 'button', text: 'Subscribe again' });
-        btn.addEventListener('click', async () => {
-          btn.disabled = true;
-          try {
-            const r2 = await fetch(base + '/resubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ streamerId: h.streamer_id, channelId: h.last_channel_id }) });
-            const j2 = await r2.json();
-            if (!r2.ok) throw new Error(j2.error || 'Resubscribe failed');
-            row.remove();
-          } catch (e) {
-            btn.disabled = false;
-            alert('Resubscribe failed: ' + e.message);
-          }
-        });
-        row.append(info, btn);
-        list.appendChild(row);
-      }
-    } catch (e) {
-      list.replaceChildren(document.createTextNode('Load failed: ' + e.message));
-    }
-  }
-
   async function restore(mode, btn) {
-    if (!confirm(mode === 'all' ? 'Put back every removed subscription?' : 'Put back every removed subscription except the ones staff removed?')) return;
+    if (!await CFDialog.ask(mode === 'all' ? 'Put back every removed streamer?' : 'Put back every removed streamer except the ones staff removed?', 'Put them back')) return;
     btn.disabled = true;
     try {
       const r = await fetch(base + '/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || 'Restore failed');
-      alert(`Restored ${j.restored} subscription${j.restored === 1 ? '' : 's'}.`);
+      CFDialog.say(`Put back ${j.restored} streamer${j.restored === 1 ? '' : 's'}.`, 'success');
+      if (j.restored) changed = true;
       await loadDeparted();
     } catch (e) {
-      alert('Restore failed: ' + e.message);
+      CFDialog.say('Not put back: ' + e.message, 'error');
     } finally {
       btn.disabled = false;
     }
   }
 
+  // Left out of every team (core/team-sync.js excludeStreamer).
+  const leftOut = { list: document.getElementById('cfk-left-out-list'), status: document.getElementById('cfk-left-out-status'), add: document.getElementById('cfk-left-out-add') };
+  const say = (text, tone) => { leftOut.status.textContent = text; leftOut.status.className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
+  const teamsApi = async (method, path, body) => {
+    const r = await fetch(base + '/teams/excluded' + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+    return j;
+  };
+  async function loadLeftOut() {
+    try {
+      const { excluded } = await teamsApi('GET', '');
+      leftOut.list.replaceChildren();
+      if (!excluded.length) leftOut.list.appendChild(el('p', { className: 'cf-list-item cf-row-desc', text: 'Nobody.' }));
+      for (const x of excluded) {
+        const main = el('div', { className: 'cf-list-main' });
+        main.append(el('span', { className: 'st-name', text: x.login }),
+          el('span', { className: 'st-meta', text: [x.everywhere ? 'Left out in every server by the bot owner' : null, x.reason, x.since ? 'since ' + CFTime.text(x.since, 'day') : null].filter(Boolean).join(' \u00b7 ') }));
+        const row = el('div', { className: 'cf-list-item' });
+        row.append(main);
+        if (!x.everywhere) {
+          const back = el('button', { className: 'btn btn-sm btn-secondary', type: 'button', text: 'Allow again' });
+          back.addEventListener('click', async () => {
+            back.disabled = true;
+            try { await teamsApi('DELETE', '/' + encodeURIComponent(x.login)); await loadLeftOut(); say(`${x.login} comes back with the next hourly check, if they are still on the team.`, 'ok'); }
+            catch (e) { back.disabled = false; say(e.message, 'bad'); }
+          });
+          row.append(back);
+        }
+        leftOut.list.appendChild(row);
+      }
+    } catch (e) {
+      leftOut.list.replaceChildren(el('p', { className: 'cf-list-item cf-row-desc', text: e.message }));
+    }
+  }
+  leftOut.add?.addEventListener('click', async () => {
+    const name = document.getElementById('cfk-left-out-name'), reason = document.getElementById('cfk-left-out-reason');
+    if (!name.value.trim()) { name.focus(); return say('Enter a Twitch name.', 'bad'); }
+    leftOut.add.disabled = true;
+    say('Saving', 'busy');
+    try {
+      const j = await teamsApi('POST', '', { streamer: name.value, reason: reason.value });
+      name.value = reason.value = '';
+      await loadLeftOut();
+      say(j.message, 'ok');
+    } catch (e) { say(e.message, 'bad'); }
+    finally { leftOut.add.disabled = false; }
+  });
+  if (leftOut.list) loadLeftOut();
+
   document.getElementById('cf-rescan-live-btn')?.addEventListener('click', e => rescan(e.currentTarget));
   document.getElementById('cf-departed-btn')?.addEventListener('click', () => {
     const card = document.getElementById('cf-departed-card');
     card.hidden = !card.hidden;
-    if (!card.hidden) { loadDeparted(); loadHistory(); card.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    if (!card.hidden) { loadDeparted(); card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } else if (changed) location.reload();
   });
   document.getElementById('cf-departed-close')?.addEventListener('click', () => {
     document.getElementById('cf-departed-card').hidden = true;
+    if (changed) location.reload();   // the list above still misses whoever was put back
   });
   document.getElementById('cf-restore-all')?.addEventListener('click', e => restore('all', e.currentTarget));
   document.getElementById('cf-restore-except-manual')?.addEventListener('click', e => restore('except-manual', e.currentTarget));
 })();
 </script>
 
-<script src="/js/cf-msgpreview.js"></script>
 <script type="module" src="/js/announce-template-check.js"></script>
 <script>
-/* Announcement defaults: live preview, test post; and the live role check. DOM is built with
-   createElement/textContent throughout (role and member names are server data). */
+/* The live role check. DOM is built with createElement/textContent throughout (role and member names are server data). */
 (function () {
     const GUILD = '<%= guild.id %>';
-    const CTX = {
-        channels: <%- (JSON.stringify((channels || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
-        roles: <%- (JSON.stringify(stRoles.map(r => ({ id: r.id, name: r.name, color: r.color }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
-    };
     const $ = (id) => document.getElementById(id);
     const $st = (k) => document.querySelector(`[data-st="${k}"]`);
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const setStatus = (node, text, tone) => { node.textContent = text; node.className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
-
-    // ---- Announcement defaults preview ----
-    const frame = $st('def-preview');
-    const msg = $('f-streaming-announcement_message');
-    const persona = $('webhook-persona-check');
-    const SAMPLE = { streamer: 'SampleStreamer', username: 'SampleStreamer', platform: 'Twitch', game: 'Just Chatting', title: 'Sample stream title', url: 'https://twitch.tv/samplestreamer', everyone: '@everyone' };
-    function drawDefault() {
-        if (!frame || !window.CFMsgPreview) return;
-        const asStreamer = !!persona?.checked;
-        CFMsgPreview.render(frame, {
-            username: asStreamer ? SAMPLE.streamer : frame.dataset.botName,
-            avatarUrl: asStreamer ? '' : frame.dataset.botAvatar,
-            content: window.CFAnnounceTemplate ? CFAnnounceTemplate.render(msg?.value || '', SAMPLE) : CFMsgPreview.fill(msg?.value || '', SAMPLE),
-            embeds: [{
-                color: '#9146FF',
-                author: { name: `${SAMPLE.streamer} is LIVE on Twitch!` },
-                title: SAMPLE.title, url: SAMPLE.url,
-                fields: [{ name: 'Playing', value: SAMPLE.game, inline: true }, { name: 'Viewers', value: '123', inline: true }],
-                thumbnail: { placeholder: '' },
-                image: { placeholder: 'Live stream preview' },
-                timestamp: true,
-            }],
-        }, CTX);
-    }
-    msg?.addEventListener('input', drawDefault);
-    persona?.addEventListener('change', drawDefault);
-    document.addEventListener('cf-announce-template-ready', drawDefault);
-    drawDefault();
-
-    $st('def-test')?.addEventListener('click', async (e) => {
-        const btn = e.currentTarget;
-        const status = $st('def-test-status');
-        const channelId = $('f-streaming-announcement_channel_id')?.value || '';
-        if (!channelId) { setStatus(status, 'Choose a default channel first.', 'warn'); return; }
-        btn.disabled = true;
-        setStatus(status, 'Sending', '');
-        try {
-            const r = await fetch(`/api/guilds/${GUILD}/streaming/test-alert`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ channel_id: channelId, message: msg?.value || '' }),
-            });
-            const j = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
-            setStatus(status, `Test posted in #${j.channel}.`, 'ok');
-        } catch (err) {
-            setStatus(status, err.message, 'bad');
-        } finally {
-            btn.disabled = false;
-        }
-    });
 
     // ---- Live role check ----
     const out = $st('lrc-out');
@@ -3271,7 +3368,7 @@ async function atDelete(autoId) {
                 const item = el('div', 'st-check-item');
                 const main = el('div', 'st-check-main');
                 main.appendChild(el('span', 'st-check-name', m.user || `Member ${m.userId}`));
-                const since = m.grantedAt ? new Date(m.grantedAt).toLocaleString() : 'unknown';
+                const since = m.grantedAt ? CFTime.text(m.grantedAt) : 'unknown';
                 main.appendChild(el('span', 'st-meta', `${m.role ? '@' + m.role : 'Deleted role'} since ${since}. Not live now: the next stream check takes it back. If it stays, remove it by hand.`));
                 item.append(main, el('span', 'cf-pill is-warn', 'Not live'));
                 list.appendChild(item);

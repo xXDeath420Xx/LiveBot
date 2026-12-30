@@ -18,31 +18,8 @@
     .sm-send-choices .btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; white-space: normal; padding: var(--cf-3) var(--cf-4); }
     .sm-send-choices .sm-send-sub { font-size: var(--cf-text-xs); font-weight: 400; opacity: .85; }
     .sm-total { margin-left: 4px; font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
-    .sm-msg { display: grid; gap: 6px; padding: var(--cf-3) var(--cf-4); background: var(--cf-inset, var(--cf-surface-2)); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); min-width: 0; }
-    .sm-msg-text { font-size: var(--cf-text-sm); color: var(--cf-text); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .sm-msg-text:empty { display: none; }
-    .sm-mention { padding: 0 2px; border-radius: 3px; font-weight: 500; color: var(--cf-accent-fg, var(--cf-accent)); background: color-mix(in srgb, var(--cf-accent) 18%, transparent); }
-    .sm-preview-body { display: flex; gap: var(--cf-3); align-items: flex-start; min-width: 0; }
-    .sm-preview-main { flex: 1 1 auto; min-width: 0; }
-    .sm-preview-author { display: flex; align-items: center; gap: 6px; }
-    .sm-preview-author img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
-    .sm-preview-title a { color: var(--cf-info, #00a8fc); text-decoration: none; }
-    .sm-preview-thumb { flex: none; width: 64px; height: 64px; border-radius: var(--cf-radius-sm, 4px); object-fit: cover; }
-    .sm-preview-image { display: block; max-width: 100%; max-height: 240px; margin-top: var(--cf-2); border-radius: var(--cf-radius-sm, 4px); }
-    .sm-preview { max-width: 32rem; padding: var(--cf-3) var(--cf-4); background: var(--cf-surface-2); border: 1px solid var(--cf-border); border-left-width: 4px; border-radius: var(--cf-radius); min-width: 0; }
-    .sm-preview-author { font-size: var(--cf-text-xs); color: var(--cf-text-2); margin-bottom: 4px; }
-    .sm-preview-title { font-weight: 600; color: var(--cf-text); font-size: var(--cf-text-sm); margin-bottom: 4px; overflow-wrap: anywhere; }
-    .sm-preview-desc { font-size: var(--cf-text-sm); color: var(--cf-text-2); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .sm-preview-foot { font-size: var(--cf-text-xs); color: var(--cf-text-3); margin-top: 6px; }
-    .sm-preview-empty { font-size: var(--cf-text-sm); color: var(--cf-text-3); }
     .cf-rows input[type="color"].sm-color { width: 100%; height: 38px; padding: 3px; cursor: pointer; }
     .sm-field-wide { grid-column: 1 / -1; }
-    .sm-poll { max-width: 32rem; padding: var(--cf-3) var(--cf-4); background: var(--cf-surface-2); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); min-width: 0; }
-    .sm-poll-q { font-weight: 600; font-size: var(--cf-text-sm); color: var(--cf-text); overflow-wrap: anywhere; }
-    .sm-poll-hint { font-size: var(--cf-text-xs); color: var(--cf-text-3); margin: 2px 0 var(--cf-2); }
-    .sm-poll-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-    .sm-poll-list li { padding: 6px 10px; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-sm, 4px); font-size: var(--cf-text-sm); color: var(--cf-text); overflow-wrap: anywhere; }
-    .sm-poll-foot { font-size: var(--cf-text-xs); color: var(--cf-text-3); margin-top: var(--cf-2); }
     .sm-tag { margin-left: 6px; vertical-align: 1px; }
 </style>
 
@@ -51,7 +28,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-clock"></i>
-                <span>Scheduled messages</span>
+                <h1><%= locals.pageTitle || 'Scheduled messages' %></h1>
             </div>
             <div class="page-section-subtitle">
                 Repeating and one-off posts, such as a rules reminder every Monday.
@@ -131,7 +108,7 @@
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="sm-channel">Channel</label>
-                        <p class="cf-row-desc" id="sm-channel-desc">Where the message is posted.</p>
+                        <p class="cf-row-desc" id="sm-channel-desc">Where the message is posted: a channel you can write in yourself.</p>
                     </div>
                     <div class="cf-row-control">
                         <select class="form-select" id="sm-channel" aria-describedby="sm-channel-desc"></select>
@@ -140,7 +117,7 @@
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="sm-ping">Ping</label>
-                        <p class="cf-row-desc" id="sm-ping-desc">Optional. Mentioned at the start of the message. Other role mentions in the text do not ping.</p>
+                        <p class="cf-row-desc" id="sm-ping-desc">Optional. Mentioned at the start of the message: a role you could mention yourself. Other role mentions in the text do not ping.</p>
                     </div>
                     <div class="cf-row-control">
                         <select class="form-select" id="sm-ping" aria-describedby="sm-ping-desc"></select>
@@ -244,19 +221,7 @@
             </div>
 
             <div class="cf-rows">
-                <div class="cf-row cf-row--stack">
-                    <div class="cf-row-text">
-                        <span class="cf-row-label">Preview</span>
-                        <p class="cf-row-desc">Mentions show as names. Nobody is pinged by the preview.</p>
-                    </div>
-                    <div class="cf-row-control">
-                        <div class="sm-msg" aria-live="polite">
-                            <div class="sm-msg-text" id="smMsgText"></div>
-                            <div class="sm-preview" id="smPreview" hidden></div>
-                            <div class="sm-poll" id="smPollPreview" hidden></div>
-                        </div>
-                    </div>
-                </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'scheduled-message', form: '#smForm', later: true } }) %>
             </div>
 
             <div class="cf-rows">
@@ -375,7 +340,6 @@
             </div>
         </form>
         <footer class="cf-modal-foot">
-            <span class="cf-foot-note" id="smNext"></span>
             <button type="button" class="btn btn-secondary" id="smCancel">Cancel</button>
             <button type="submit" class="btn btn-primary" form="smForm" id="smSave">Save</button>
         </footer>
@@ -565,7 +529,7 @@
     }
 
     async function remove(p) {
-        if (!confirm('Delete this scheduled message? Messages it already posted stay in Discord.')) return;
+        if (!await CFDialog.ask('Delete this scheduled message?', 'Delete it', 'Messages it already posted stay in Discord.')) return;
         try {
             await call(api + '/' + p.id, { method: 'DELETE' });
             state.posts = state.posts.filter(function (x) { return x.id !== p.id; });
@@ -609,91 +573,12 @@
         if (changed === 'embed' && $('sm-embed-on').checked) $('sm-poll-on').checked = false;
         $('smEmbedRow').hidden = !$('sm-embed-on').checked;
         $('smPollRow').hidden = !$('sm-poll-on').checked;
-        updatePreview();
     }
 
     function embedValues() {
         var out = { color: $('sm-embed-color').value };
         EMBED_KEYS.forEach(function (k) { out[k] = $('sm-embed-' + k).value; });
         return out;
-    }
-
-    // Text with Discord mentions shown as names: <#channel>, <@&role>, <@user>, @everyone, @here.
-    var MENTION = /<#(\d{15,25})>|<@&(\d{15,25})>|<@!?(\d{15,25})>|@(everyone|here)\b/g;
-    function withMentions(text) {
-        var frag = document.createDocumentFragment();
-        var at = 0;
-        Array.from(text.matchAll(MENTION)).forEach(function (m) {
-            if (m.index > at) frag.appendChild(document.createTextNode(text.slice(at, m.index)));
-            var label;
-            if (m[1]) label = channelName(m[1]) || '#unknown-channel';
-            else if (m[2]) { var r = state.roles.find(function (x) { return x.id === m[2]; }); label = '@' + (r ? r.name : 'unknown-role'); }
-            else if (m[3]) label = '@user';
-            else label = '@' + m[4];
-            frag.appendChild(el('span', { class: 'sm-mention', text: label }));
-            at = m.index + m[0].length;
-        });
-        if (at < text.length) frag.appendChild(document.createTextNode(text.slice(at)));
-        return frag;
-    }
-    function img(url, cls, alt) {
-        if (!/^https?:\/\//i.test(url || '')) return null;
-        var i = el('img', { class: cls, src: url, alt: alt || '', referrerpolicy: 'no-referrer', loading: 'lazy' });
-        i.addEventListener('error', function () { i.hidden = true; });
-        return i;
-    }
-
-    // The whole post as Discord shows it: the ping and text, then the embed.
-    function updatePreview() {
-        var text = $('sm-content').value;
-        var ping = $('sm-ping').value;
-        var line = $('smMsgText');
-        line.replaceChildren();
-        if (ping) {
-            var pr = ping === 'everyone' ? null : state.roles.find(function (x) { return x.id === ping; });
-            line.appendChild(el('span', { class: 'sm-mention', text: ping === 'everyone' ? '@everyone' : '@' + (pr ? pr.name : 'role') }));
-            if (text.trim()) line.appendChild(document.createTextNode(' '));
-        }
-        if (text.trim()) line.appendChild(withMentions(text));
-
-        var pollOn = $('sm-poll-on').checked;
-        var pollBox = $('smPollPreview');
-        pollBox.hidden = !pollOn;
-        if (pollOn) {
-            var pv = pollValues();
-            var hours = Number(pv.hours) || 24;
-            pollBox.replaceChildren(
-                el('div', { class: 'sm-poll-q', text: pv.question.trim() || 'Your question' }),
-                el('div', { class: 'sm-poll-hint', text: pv.multi ? 'Select one or more answers' : 'Select one answer' }),
-                pv.answers.length
-                    ? el.apply(null, ['ul', { class: 'sm-poll-list' }].concat(pv.answers.map(function (a) { return el('li', { text: a }); })))
-                    : el('div', { class: 'sm-preview-empty', text: 'Add an answer on each line.' }),
-                el('div', { class: 'sm-poll-foot', text: 'Open for ' + hours + (hours === 1 ? ' hour' : ' hours') + ' after each post' }));
-        }
-
-        var box = $('smPreview');
-        var on = $('sm-embed-on').checked;
-        box.hidden = !on;
-        if (!line.childNodes.length && !on && !pollOn) {
-            line.appendChild(el('span', { class: 'sm-preview-empty', text: 'Write a message, or add an embed or a poll, to see it here.' }));
-        }
-        if (!on) return;
-        var v = embedValues();
-        box.style.borderLeftColor = v.color || '#5865f2';
-        var main = el('div', { class: 'sm-preview-main' });
-        if (v.author_name.trim()) main.appendChild(el('div', { class: 'sm-preview-author' }, img(v.author_icon_url, '', ''), el('span', { text: v.author_name })));
-        if (v.title.trim()) {
-            var t = el('div', { class: 'sm-preview-title' });
-            if (/^https?:\/\//i.test(v.url)) t.appendChild(el('a', { href: v.url, target: '_blank', rel: 'noopener', text: v.title }));
-            else t.textContent = v.title;
-            main.appendChild(t);
-        }
-        if (v.description.trim()) { var d = el('div', { class: 'sm-preview-desc' }); d.appendChild(withMentions(v.description)); main.appendChild(d); }
-        var image = img(v.image_url, 'sm-preview-image', 'Embed image');
-        if (image) main.appendChild(image);
-        if (v.footer_text.trim()) main.appendChild(el('div', { class: 'sm-preview-foot', text: v.footer_text }));
-        if (!main.childNodes.length) main.appendChild(el('div', { class: 'sm-preview-empty', text: 'Fill in a title or description to see the embed.' }));
-        box.replaceChildren(el('div', { class: 'sm-preview-body' }, main, img(v.thumbnail_url, 'sm-preview-thumb', 'Thumbnail')));
     }
 
     function showError(msg) {
@@ -737,14 +622,15 @@
         $('sm-end-date').value = p && p.end_date ? p.end_date : '';
         $('sm-max-runs').value = p && p.max_runs ? p.max_runs : '';
         $('sm-enabled').checked = p ? !!p.enabled : true;
-        $('smNext').textContent = p && p.enabled && p.next_run ? 'Next post: ' + fmt(p.next_run) : '';
         setMode(s.mode || 'interval');
         // Values set by script: let the field kit's character counters catch up.
         ['sm-name', 'sm-content'].concat(EMBED_KEYS.map(function (k) { return 'sm-embed-' + k; })).forEach(function (id) {
             $(id).dispatchEvent(new Event('change'));
         });
-        updatePreview();
         $('smModal').hidden = false;
+        var post = $('smForm').querySelector('[data-post-preview]');
+        post.setAttribute('data-pp-id', p ? p.id : '');
+        window.CFPostPreview.show(post);
         $('sm-name').focus();
     }
 
@@ -814,18 +700,12 @@
     $('smModal').addEventListener('click', function (e) { if (e.target === $('smModal')) closeEditor(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('smModal').hidden) closeEditor(); });
     $('smForm').addEventListener('submit', save);
-    $('sm-content').addEventListener('input', updatePreview);
-    $('sm-ping').addEventListener('change', updatePreview);
+    $('smForm').cfForm = collect;   // "What gets posted" shows what would be saved
     $('smSearch').addEventListener('input', render);
     $('sm-embed-on').addEventListener('change', function () { syncKind('embed'); });
     $('sm-poll-on').addEventListener('change', function () { syncKind('poll'); });
-    ['sm-poll-question', 'sm-poll-answers', 'sm-poll-hours', 'sm-poll-multi'].forEach(function (id) {
-        $(id).addEventListener('input', updatePreview);
-        $(id).addEventListener('change', updatePreview);
-    });
-    ['color'].concat(EMBED_KEYS).forEach(function (k) { $('sm-embed-' + k).addEventListener('input', updatePreview); });
     Array.prototype.forEach.call($('smModes').querySelectorAll('button'), function (b) {
-        b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); });
+        b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); $('smForm').dispatchEvent(new Event('change', { bubbles: true })); });   // draws "What gets posted" again
     });
 
     load();

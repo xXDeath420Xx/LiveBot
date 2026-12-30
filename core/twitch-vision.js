@@ -25,6 +25,12 @@ export async function cloudConsent(broadcasterId) {
     }
 }
 
+/** True only when the channel switched "take personal details out of what the AI writes" off (ai_pii_redaction = 0). */
+async function keepsDetails(broadcasterId) {
+    const [[row]] = await pool.execute('SELECT ai_pii_redaction FROM twitch_analytics_alerts_config WHERE broadcaster_id = ? LIMIT 1', [String(broadcasterId)]).catch(() => [[]]);
+    return !!row && Number(row.ai_pii_redaction) === 0;
+}
+
 /**
  * Analyze a clip thumbnail with Gemini vision. Caches result in twitch_clip_vision_analyses.
  */
@@ -77,7 +83,8 @@ export async function analyzeClipThumbnail(clipId) {
             prompt,
             { inlineData: { data: imageBase64, mimeType } },
         ]);
-        const text = result.response.text();
+        const { redactAnswer } = await import('./twitch-ai.js');
+        const text = await keepsDetails(clip.broadcaster_id) ? result.response.text() : redactAnswer(result.response.text());
         let parsed = null; try { parsed = JSON.parse(text); } catch {}
 
         await pool.execute(

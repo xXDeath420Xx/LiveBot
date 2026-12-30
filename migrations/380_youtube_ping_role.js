@@ -1,6 +1,6 @@
 /**
  * Wave 380 — youtube_feeds.ping_role_id (nullable). The feed handler was
- * hardcoded to @everyone which the KK owner rightly flagged as too noisy.
+ * hardcoded to @everyone which a server owner rightly flagged as too noisy.
  * NULL = no ping (just the embed), otherwise ping that role.
  */
 export async function up(pool) {

@@ -23,6 +23,9 @@
  *    report which invite a joiner used, so the only signal is "this code's use
  *    count went up". Two joins landing concurrently would both read the same
  *    pre-increment snapshot and both claim the invite, so joins queue per guild.
+ *    Guest links made since 29 December 2026 give the guest role themselves
+ *    (core/role-invites.js), so for those nothing depends on it any more: whoever
+ *    has the role is on trial, and the diff only says which link it was.
  *
  * `temp_access_members` is also THE queue of members on a deadline (migration 328): besides trials
  * (kind 'trial') it holds auto-prune deadlines (kind 'prune', core/auto-prune.js) and CAPTCHA
@@ -31,8 +34,10 @@
  * (jobs/temp-access-reaper.js) sweeps all of them.
  */
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
+import { AuditLogEvent, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { waitForEntry } from '../utils/audit-log-correlator.js';
 
 // guild_id -> config row (null when the guild has no config at all)
 const configCache = new Map();
@@ -456,6 +461,35 @@ export async function untrackInvite(guildId, code) {
 }
 
 /**
+ * Somebody joined (events/guildMemberAdd.js): on trial when they came through a guest link. Such a link gives them the guest role; for one
+ * made before links could do that, its use count says so. The role can also arrive a moment later (events/guildMemberUpdate.js).
+ */
+export async function startGuestTrial(member) {
+    const cfg = await getConfig(member.guild.id);
+    if (!cfg?.enabled || member.user.bot) return 'skipped';
+    const inviteCode = await attributeJoin(member.guild);
+    if (!inviteCode && !member.roles.cache.has(cfg.temp_role_id)) return 'skipped';
+    return startTrial(member, { source: 'invite', inviteCode, cfg });
+}
+
+const JUST_JOINED_MS = 5 * 60_000;
+/**
+ * Did this member get the guest role by opening a guest link, although they were here already? Discord gives the roles of a link to whoever
+ * opens it, members included, and a trial would end with a member of long standing being thrown out. Somebody who hands the role out leaves
+ * an entry in the audit log, and that starts a trial as before. Where the bot cannot read the audit log nobody knows, and then there is no
+ * trial: what the link gave goes again after the time of a guest (events/guildMemberUpdate.js), and nobody is removed by mistake.
+ */
+export async function openedGuestLink(member) {
+    if (!member.joinedTimestamp || Date.now() - member.joinedTimestamp < JUST_JOINED_MS) return false;
+    if (!(await getTrackedInvites(member.guild.id)).length) return false;
+    if (!member.guild.members.me?.permissions?.has(PermissionFlagsBits.ViewAuditLog)) return true;
+    const entry = await waitForEntry(member.guild.id, AuditLogEvent.MemberRoleUpdate, member.id);
+    const by = entry?.executorId ?? entry?.executor?.id;
+    // The link is the bot's own, so Discord may name the bot or the member for it. What the bot gives by a command has a reason.
+    return !by || by === member.id || (by === member.client?.user?.id && !entry.reason);
+}
+
+/**
  * Decide whether this join came through a tracked invite.
  *
  * Serialized per guild: concurrent joins would otherwise read the same use-count
@@ -473,6 +507,9 @@ export function attributeJoin(guild) {
     attributionChains.set(guild.id, next.then(() => {}, () => {}));
     return next;
 }
+
+/** Has the time of this invite passed? */
+const ranOut = (row) => row.max_age > 0 && new Date(row.created_at).getTime() + row.max_age * 1000 <= Date.now();
 
 async function attributeJoinInner(guild) {
     const tracked = await getTrackedInvites(guild.id);
@@ -495,10 +532,11 @@ async function attributeJoinInner(guild) {
     for (const row of tracked) {
         const inv = byCode.get(row.invite_code);
         if (!inv) {
-            // Gone from the guild. A single-use invite that was just consumed
-            // looks exactly like this, so it stays a candidate for THIS join and
-            // is then retired.
-            vanished.push(row);
+            // Gone from the guild. An invite whose last use was just taken looks
+            // exactly like this, so it stays a candidate for THIS join and is then
+            // retired. One that ran out, or had uses left, ended some other way:
+            // whoever joins now came by another invite and is no guest.
+            vanished.push({ row, usedUp: row.max_uses > 0 && row.uses_seen + 1 >= row.max_uses && !ranOut(row) });
             continue;
         }
         if ((inv.uses ?? 0) > row.uses_seen) grew.push({ row, uses: inv.uses ?? 0 });
@@ -515,7 +553,7 @@ async function attributeJoinInner(guild) {
     for (const v of vanished) {
         await pool.execute(
             'UPDATE temp_access_invites SET active = 0 WHERE guild_id = ? AND invite_code = ?',
-            [guild.id, v.invite_code]
+            [guild.id, v.row.invite_code]
         ).catch(() => {});
     }
 
@@ -527,9 +565,10 @@ async function attributeJoinInner(guild) {
         logger.warn(`[TempAccess] ${guild.id}: ${grew.length} tracked invites advanced at once, attributing to ${grew[0].row.invite_code}`);
         return grew[0].row.invite_code;
     }
-    if (!grew.length && vanished.length === 1) {
-        logger.info(`[TempAccess] ${guild.id}: attributing join to consumed invite ${vanished[0].invite_code}`);
-        return vanished[0].invite_code;
+    const usedUp = vanished.filter((v) => v.usedUp);
+    if (!grew.length && usedUp.length === 1) {
+        logger.info(`[TempAccess] ${guild.id}: attributing join to consumed invite ${usedUp[0].row.invite_code}`);
+        return usedUp[0].row.invite_code;
     }
     return null;
 }
@@ -589,7 +628,7 @@ export async function postLog(guild, cfg, outcome, userId, detail = null) {
 export default {
     primeTempAccess, getConfig, invalidateConfig, startTrial, hasPendingTrial,
     markActivity, markExempt, markLeft, pardon, hasForeignRole,
-    getTrackedInvites, trackInvite, untrackInvite, attributeJoin, resyncInviteCounts, postLog,
+    getTrackedInvites, trackInvite, untrackInvite, attributeJoin, startGuestTrial, resyncInviteCounts, postLog,
     hasDeadline, upsertDeadline, getDeadline, addAttempt, closeDeadline, listDeadlines, countDeadlines, cancelDeadlines,
 };
 

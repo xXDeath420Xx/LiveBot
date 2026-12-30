@@ -73,8 +73,7 @@ test('the client script builds the DOM with createElement and textContent only',
     const js = read('dashboard/public/js/stream-bot-import.js');
     for (const re of [/innerHTML/, /outerHTML/, /insertAdjacentHTML/, /document\.write/, /\beval\s*\(/, /\bnew\s+Function\b/]) assert.equal(re.test(js), false, `no ${re}`);
     assert.match(js, /JSON\.parse\(n\.textContent\)/);
-    assert.match(js, /window\.confirm\(/, 'recreating a reward asks first');
-    assert.equal((js.match(/window\.confirm\(/g) || []).length >= 2, true, 'applying banned words asks first too');
+    for (const what of ['Create the reward', 'Add the words', 'Remove them']) assert.match(js, new RegExp(`if \\([^\\n]*!await CFDialog\\.ask\\([^\\n]*'${what}'`), `${what}: asked first`);
 });
 
 const routerSrc = read('dashboard/routes/stream-bot-import.js');

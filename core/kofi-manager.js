@@ -328,6 +328,34 @@ function resolveClient(guildId, client) {
   return client || global.botManager?.getClientForGuild?.(guildId) || global.client || null;
 }
 
+/**
+ * What is posted for a payment, one or two messages: the thank-you, and the supporter's public note as a quote. Also what the Ko-fi page
+ * shows (core/post-previews/supporters.js).
+ */
+export function thankYouMessages(config, payload, userId = null) {
+  // `is_public` false means the supporter asked to stay private.
+  const who = payload.isPublic ? (userId ? `<@${userId}>` : (payload.fromName || 'Someone')) : 'Someone';
+  const amount = payload.amount ? `**${payload.currency ? `${payload.currency} ` : ''}${payload.amount.toFixed(2)}**` : '';
+  const what = payload.isSubscription
+    ? (payload.isFirst ? 'started a monthly membership' : 'renewed their membership')
+    : 'sent a tip';
+  const tier = payload.tierName ? ` (${payload.tierName})` : '';
+
+  const template = config.thank_you_message;
+  const content = template
+    ? template
+      .replace(/{user}/g, who)
+      .replace(/{amount}/g, amount)
+      .replace(/{tier}/g, payload.tierName || '')
+    : `☕ ${who} ${what}${tier}${amount ? ` — ${amount}` : ''}. Thank you!`;
+
+  const messages = [{ content, allowedMentions: { users: userId ? [userId] : [] } }];
+  if (payload.isPublic && payload.message && !payload.message.match(/\bCF-[A-Z2-9]{6}\b/i)) {
+    messages.push({ content: `> ${payload.message.slice(0, 500).replace(/\n/g, '\n> ')}`, allowedMentions: { parse: [] } });
+  }
+  return messages;
+}
+
 /** Add a role, checking we actually can before we try. */
 export async function grantRole(guildId, userId, roleId, client, reason = 'Ko-fi supporter') {
   const c = resolveClient(guildId, client);

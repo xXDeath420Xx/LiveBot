@@ -2,19 +2,17 @@
  * Weekly Auto-Polls
  * Posts engaging community polls on a schedule
  *
- * IMPORTANT: This feature is ONLY enabled for the Growmie server
- * Server ID: 1000000000050660673
- * Bot ID: 1000000000031379280
+ * IMPORTANT: only for one server, with its own bot (weeklyPolls in config/private/values.js). Without that value nothing is posted.
  */
 
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import { themeColor } from '../core/guild-theme.js';
 import { isFeatureOn } from '../core/feature-config.js';
+import { privateValue } from '../core/private-values.js';
 
 // STRICT RESTRICTION: Only these IDs are allowed
-const ALLOWED_GUILD_ID = '1000000000050660673';
-const ALLOWED_BOT_ID = '1000000000031379280';
+const { server: ALLOWED_GUILD_ID, bot: ALLOWED_BOT_ID } = privateValue('weeklyPolls', {});
 
 // Poll topics for the grow community
 const POLL_TOPICS = [
@@ -76,6 +74,7 @@ export default {
     name: 'ready',
     once: true,
     async execute(client) {
+        if (!ALLOWED_GUILD_ID) return;
         // Check every hour if it's time to post
         setInterval(() => checkAndPostPoll(client), 60 * 60 * 1000);
 
@@ -175,7 +174,7 @@ async function postWeeklyPoll(guild) {
     } catch (error) {
         // Fallback to embed-based poll if native polls not supported
         const embed = new EmbedBuilder()
-            .setColor(themeColor(message.guild?.id, 'accent'))
+            .setColor(themeColor(guild.id, 'accent'))
             .setTitle(`📊 Weekly Poll`)
             .setDescription(`**${poll.question}**\n\n${poll.options.map((opt, i) => `${['1️⃣', '2️⃣', '3️⃣', '4️⃣'][i]} ${opt}`).join('\n')}`)
             .setFooter({ text: 'React to vote!' })
@@ -197,9 +196,9 @@ async function postWeeklyPoll(guild) {
 // STRICT: Only allowed in the specified guild
 export async function postPollNow(channel) {
     // STRICT CHECK: Only allowed guild
-    if (channel.guild?.id !== ALLOWED_GUILD_ID) {
+    if (!ALLOWED_GUILD_ID || channel.guild?.id !== ALLOWED_GUILD_ID) {
         logger.warn(`[WeeklyPolls] BLOCKED postPollNow: Unauthorized guild ${channel.guild?.id}`);
-        throw new Error('Weekly grow polls are only enabled for the Growmie server');
+        throw new Error('Weekly grow polls are only enabled for one server');
     }
 
     // STRICT CHECK: Only allowed bot
@@ -227,7 +226,7 @@ export async function postPollNow(channel) {
     } catch {
         // Fallback
         const embed = new EmbedBuilder()
-            .setColor(themeColor(message.guild?.id, 'accent'))
+            .setColor(themeColor(channel.guild.id, 'accent'))
             .setTitle(`📊 Community Poll`)
             .setDescription(`**${poll.question}**\n\n${poll.options.map((opt, i) => `${['1️⃣', '2️⃣', '3️⃣', '4️⃣'][i]} ${opt}`).join('\n')}`)
             .setFooter({ text: 'React to vote!' });

@@ -5,8 +5,9 @@ import fetch from 'node-fetch';
 import logger from '../../utils/logger.js';
 import { encryptToken, hashForLogging } from '../../utils/token-encryption.js';
 import { logSessionEvent } from '../config/session.js';
-import { KICK_CHANNEL_BOT_SCOPES } from '../../core/stream-bot/kick-scopes.js';
-import { ensureChatChannel } from '../../services/certifried-bot/chat-channels.js';
+import { KICK_CHANNEL_BOT_SCOPES, KICK_BOT_RETURN_PATH, KICK_LINK_PATH } from '../../core/stream-bot/kick-scopes.js';
+import { forgetUnlinkedChatChannel } from '../../core/stream-bot/unlinked-chat-channels.js';
+import { ensureChatChannel, resumeChatChannel, NEW_KICK_FEATURES } from '../../services/certifried-bot/chat-channels.js';
 
 const router = express.Router();
 
@@ -224,9 +225,13 @@ router.get('/tokes-bot/auth/twitch/callback', async (req, res) => {
 // KICK OAUTH (PKCE)
 // ============================================================
 
+/** The sign-in started on Stream bot > Connections. */
+const fromConnections = (returnTo) => returnTo.startsWith(KICK_BOT_RETURN_PATH);
+
 /**
  * GET /tokes-bot/auth/kick
  * Initiate Kick OAuth flow with PKCE
+ * link=1 ("Sign in with Kick" on Stream bot > Connections): the channel is linked to the signed-in person's stream bot too.
  */
 router.get('/tokes-bot/auth/kick', (req, res) => {
     if (!KICK_CLIENT_ID) {
@@ -234,9 +239,13 @@ router.get('/tokes-bot/auth/kick', (req, res) => {
     }
 
     const returnTo = sanitizeReturnTo(req.query.returnTo);
+    const link = req.query.link === '1' && fromConnections(returnTo);
+    if (link && !req.user?.id) return res.redirect('/auth/discord?returnTo=' + encodeURIComponent(KICK_LINK_PATH));
+    if (link && req.session.cfEditFor) return res.redirect(returnTo);   // working on someone else's channel: that page says it is not shared
 
     if (req.session) {
         req.session.tokesReturnTo = returnTo;
+        req.session.kickLinkStreamBot = link;
         if (req.session.tokesUser?.id) {
             req.session.tokesLinkUserId = req.session.tokesUser.id;
             logger.info('[Tokes Bot Auth] Linking Kick to existing user', { userId: req.session.tokesUser.id });
@@ -278,7 +287,7 @@ router.get('/tokes-bot/auth/kick/callback', async (req, res) => {
 
     // Auth errors go back to /kick, or to Stream bot > Connections when the sign-in started there (its "Kick channel
     // bot" row; dashboard/services/stream-bot-view.js CONNECTION_MESSAGES explains these codes there).
-    const errorBase = sanitizeReturnTo(req.session?.tokesReturnTo).startsWith('/stream/bot/connections') ? '/stream/bot/connections' : '/kick';
+    const errorBase = fromConnections(sanitizeReturnTo(req.session?.tokesReturnTo)) ? KICK_BOT_RETURN_PATH : '/kick';
 
     if (!state || state !== req.session?.kickOAuthState) {
         logger.warn('[Tokes Bot Auth] Invalid Kick OAuth state');
@@ -384,15 +393,18 @@ router.get('/tokes-bot/auth/kick/callback', async (req, res) => {
         // tokes dashboard — without it, brand-new users land on an empty panel
         // with no way to enroll. Idempotent and best-effort: a failure here must
         // never block login.
-        await ensureKickChannel(userId, kickUser);
+        await ensureKickChannel(userId, kickUser, { streamBot: errorBase === KICK_BOT_RETURN_PATH });
 
         // Log the login event
         const ipAddress = req.ip || req.connection?.remoteAddress;
         const userAgent = req.headers['user-agent'];
         await logSessionEvent(userId, req.sessionID, 'login', ipAddress, userAgent, `Kick login: ${kickUser.name}`);
 
-        const returnTo = sanitizeReturnTo(req.session.tokesReturnTo);
+        let returnTo = sanitizeReturnTo(req.session.tokesReturnTo);
         delete req.session.tokesReturnTo;
+        const link = req.session.kickLinkStreamBot === true && !!req.user?.id;
+        delete req.session.kickLinkStreamBot;
+        if (link) returnTo = `${KICK_BOT_RETURN_PATH}?${await linkKickToStreamBot(req.user, kickUser)}`;
 
         logger.info('[Tokes Bot Auth] Kick login successful', { user: kickUser.name });
         res.redirect(returnTo);
@@ -586,7 +598,23 @@ function subscribeKickChat(channelId) {
         .catch(err => logger.warn('[Tokes Bot Auth] Kick event subscription error (non-fatal)', { channelId, error: err.message }));
 }
 
-async function ensureKickChannel(userId, kickUser) {
+/**
+ * Link the Kick channel someone just signed in with to their stream bot. → the Connections page's code: 'ok=kick_ready',
+ * or 'error=channel_taken' when another CertiFried account has it.
+ */
+export async function linkKickToStreamBot(user, kickUser, { sb = null, db = pool } = {}) {
+    const bot = sb || await (await import('../../core/stream-bot/index.js')).getStreamBot();
+    const channelId = String(kickUser.user_id);
+    const profile = await bot.store.ensureProfile(user.id, user.global_name || user.username || null);
+    const linked = await bot.store.linkChannel(profile.id, { platform: 'kick', platformUserId: channelId, login: String(kickUser.name || '').toLowerCase() || null, displayName: kickUser.name || null, verifiedVia: 'kick_chat_bot' });
+    if (!linked.ok) return 'error=channel_taken';
+    if (await forgetUnlinkedChatChannel(bot.store, profile.id, { platform: 'kick', channelId }, { log: logger })) await resumeChatChannel(db, { platform: 'kick', channelId });
+    bot.ingest.invalidate(profile.id);
+    bot.io.invalidate(profile.id);
+    return 'ok=kick_ready';
+}
+
+async function ensureKickChannel(userId, kickUser, { streamBot = false } = {}) {
     try {
         const channelId = String(kickUser.user_id);
         const channelName = String(kickUser.name || '').toLowerCase();
@@ -605,12 +633,15 @@ async function ensureKickChannel(userId, kickUser) {
         // Already provisioned? (Match on channel_id — the stable identifier.) Then ownership/name are kept fresh in case the
         // user reconnected or renamed (services/certifried-bot/chat-channels.js, shared with the stream bot's Twitch connect).
         //
-        // Auto-enable the defender on first add. The Kick OAuth grant already
-        // includes moderation:ban + moderation:chat_message:manage, so a brand-new
-        // channel is immediately protected without a second manual step. This only
-        // fires on INSERT — a later manual "disable" is never overridden (the
-        // UPDATE branch leaves defender_enabled untouched).
-        const r = await ensureChatChannel(pool, { platform: 'kick', ownerId: userId, connectionId: conn.id, channelId, channelName, defenderEnabled: 1 });
+        // Auto-enable the defender on first add from the Kick Defender page. The
+        // Kick OAuth grant already includes moderation:ban +
+        // moderation:chat_message:manage, so a brand-new channel is immediately
+        // protected without a second manual step. This only fires on INSERT — a
+        // later manual "disable" is never overridden (the UPDATE branch leaves
+        // defender_enabled untouched). A sign-in for the stream bot asked for no
+        // protection: everything on the new channel is off (NEW_KICK_FEATURES).
+        const r = await ensureChatChannel(pool, { platform: 'kick', ownerId: userId, connectionId: conn.id, channelId, channelName,
+            defenderEnabled: streamBot ? 0 : 1, featuresEnabled: streamBot ? NEW_KICK_FEATURES : null });
         if (r.created) logger.info('[Tokes Bot Auth] Auto-provisioned + enrolled Kick channel', { userId, channelName });
 
         // Chat reaches the bot through Kick's webhook, one subscription per channel.

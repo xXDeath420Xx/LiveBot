@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Stream stats · Studio Web · CertiFried', description: 'Followers, subs, Bits, tips and top supporters for this stream or the last 7, 30 or 90 days.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Stream stats · Studio Web', description: 'Followers, subs, Bits, tips and top supporters for this stream or the last 7, 30 or 90 days.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
 </head>
@@ -31,6 +31,7 @@
             <div class="sw-kpi"><dt><%= l %></dt><dd data-kpi="<%= k %>">0</dd></div>
             <% }) %>
         </dl>
+        <p class="sw-tops" id="sws-youtube" hidden>YouTube does not allow adding its numbers to others, so it has a number of its own.</p>
         <p class="sw-tops" id="sws-truncated" hidden>Only the newest 5,000 events in this period are counted.</p>
     </section>
 
@@ -38,7 +39,7 @@
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="sws-day-title">Per day</h2>
             <p class="cf-section-desc" id="sws-day-desc">Days in your time zone.</p></div>
             <div class="cf-section-actions"><label class="sw-sr" for="sws-metric">Show</label>
-                <select id="sws-metric"><option value="followers">New followers</option><option value="subs">Subs</option><option value="bits">Bits</option><option value="tips">Tips</option></select></div></header>
+                <select id="sws-metric"><option value="followers">New followers</option><option value="subs">Subs</option><option value="bits">Bits</option><option value="tips">Tips</option><optgroup label="YouTube" id="sws-metric-youtube" hidden disabled><option value="youtube.followers">New YouTube subscribers</option><option value="youtube.members">YouTube members</option><option value="youtube.tips">Super Chats</option></optgroup></select></div></header>
         <figure class="sw-chart" id="sws-chart" aria-describedby="sws-day-desc"></figure>
         <details class="cf-expand">
             <summary>As a table</summary>

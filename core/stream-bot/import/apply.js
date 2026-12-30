@@ -27,6 +27,11 @@
  */
 import { SOURCE_LABEL } from './mapper.js';
 import { reportOf } from './report.js';
+import { mapSteps, hasStep, LIMITS } from '../actions.js';
+import { findMade } from '../ready-made.js';
+import { RAW_NOTE } from '../devices/studio-extras.js';
+import { followReward } from '../effects/rewards.js';
+import { optionsText } from '../../../services/certifried-bot/command-options.js';
 import crypto from 'node:crypto';
 import { createViewerStore } from '../viewers/store.js';
 import { withDefaults as viewerSettings } from '../viewers/settings.js';
@@ -34,14 +39,32 @@ import { createCommunityStore } from '../community/store.js';
 import { createGroupStore } from '../wave4/groups.js';
 import { validateCommandResponse } from '../../../utils/input-validation.js';
 
-/** What an automation does (name, trigger, conditions, steps): compared to tell an untouched import from an edited one. */
-export function automationHash(a) {
+const hashOf = (value) => {
     const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
-    return crypto.createHash('sha256').update(JSON.stringify(canon({ name: a.name, trigger_type: a.trigger_type, trigger_config: a.trigger_config || {}, conditions: a.conditions || [], actions: a.actions || [] }))).digest('hex').slice(0, 32);
-}
+    return crypto.createHash('sha256').update(JSON.stringify(canon(value))).digest('hex').slice(0, 32);
+};
+/** What an automation does (name, trigger, conditions, steps): compared to tell an untouched import from an edited one. */
+export const automationHash = (a) => hashOf({ name: a.name, trigger_type: a.trigger_type, trigger_config: a.trigger_config || {}, conditions: a.conditions || [], actions: a.actions || [] });
 const sameTime = (a, b) => a && b && Math.abs(new Date(a).getTime() - new Date(b).getTime()) < 1500;
+const byImporter = (r) => /^Imported from /.test(String(r?.created_by || ''));
 
-export const MAX_AUTOMATIONS = 200;
+/*
+ * Has nobody touched an imported thing since? `row` is its line in stream_bot_import_items. The import updates only such things, and
+ * "Remove what this import added" (remove.js) removes only such things.
+ */
+/** Still off, not linked by hand, and exactly what the importer last wrote (rows from before hashes were kept: never saved again). */
+export const untouchedAutomation = (a, row) => !a.enabled && !row?.data?.keep && (row?.data?.hash ? automationHash(a) === row.data.hash : !!sameTime(a.created_at, a.updated_at));
+/** Still off, never used, still the importer's and never saved again (updated_at stays empty until then). */
+export const untouchedCommand = (c) => !Number(c.is_enabled) && !Number(c.use_count) && byImporter(c) && (c.updated_at == null || !!sameTime(c.created_at, c.updated_at));
+/** A stream bot timer row (tokes_timers) as the importer writes one, and what it does as one short text. */
+const timerOf = (r) => ({ name: r.name, message: r.message, extraMessages: parse(r.extra_messages, []), rotation: r.rotation, intervalMin: Number(r.interval_min), onlyLive: !!Number(r.only_live),
+    minChatLines: Number(r.min_chat_lines), platforms: r.platforms, automationId: r.automation_id == null ? null : Number(r.automation_id) });
+export const timerHash = (v) => hashOf({ name: v.name, message: v.message, extraMessages: v.extraMessages, rotation: v.rotation, intervalMin: v.intervalMin, onlyLive: v.onlyLive, minChatLines: v.minChatLines, platforms: v.platforms, automationId: v.automationId });
+/** Still off, never sent, still the importer's, and what the importer wrote when that was kept (since 2026-12-29). */
+export const untouchedTimer = (t, profileId, row) => !Number(t.is_enabled) && !Number(t.send_count) && Number(t.profile_id) === Number(profileId) && byImporter(t)
+    && (!row?.data?.hash || timerHash(timerOf(t)) === row.data.hash);
+
+const MAX_AUTOMATIONS = LIMITS.automations;
 const IMPORTED_BY = (source) => `Imported from ${SOURCE_LABEL[source] || source}`;
 const json = (v) => (v == null ? null : JSON.stringify(v));
 const parse = (v, d) => { if (v == null) return d; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch { return d; } };
@@ -98,6 +121,8 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
                 [profileId, source, kind, String(sourceId).slice(0, 191), String(name || '').slice(0, 150), json({ dismissedAt: new Date().toISOString(), reason: String(reason).slice(0, 300),
                     ...(Array.isArray(everRefs) && everRefs.length ? { everRefs } : {}) })]);
         },
+        /** Forget an item, so that a new import of the same file brings it back (remove.js). */
+        async deleteItem(profileId, id) { await q(`DELETE FROM ${T('import_items')} WHERE profile_id = ? AND id = ?`, [profileId, id]); },
         async setItemData(profileId, id, data) {
             await q(`UPDATE ${T('import_items')} SET data = ? WHERE profile_id = ? AND id = ?`, [json(data), profileId, id]);
         },
@@ -120,9 +145,9 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
         async getReadymade(channelId, key) {
             return (await q(`SELECT channel_id, command_key, is_enabled, custom_response FROM ${RM} WHERE channel_id = ? AND command_key = ?`, [channelId, key]))[0] || null;
         },
-        /** A new row, switched off, with the imported reply. custom_aliases stays NULL so the command keeps its default aliases (as "Add the starter set"). */
+        /** A new row, switched off, with the imported reply. What the import does not choose stays NULL: the command's default aliases, and its own limit on who may use it. */
         async insertReadymade({ channelId, key, response }) {
-            await q(`INSERT INTO ${RM} (channel_id, command_key, is_enabled, custom_response) VALUES (?, ?, 0, ?)`, [channelId, key, response]);
+            await q(`INSERT INTO ${RM} (channel_id, command_key, is_enabled, custom_response, mod_only, broadcaster_only) VALUES (?, ?, 0, ?, NULL, NULL)`, [channelId, key, response]);
         },
         /** Fill an existing row's empty reply; whether it is on is not changed, and a reply set meanwhile is never overwritten. */
         async setReadymadeResponse(channelId, key, response) {
@@ -133,12 +158,13 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
             await q(`UPDATE ${RM} SET custom_response = ? WHERE channel_id = ? AND command_key = ? AND TRIM(custom_response) = ?`, [response, channelId, key, from]);
         },
         async channelCommandExists(id) { return (await q(`SELECT 1 FROM ${CC} WHERE id = ?`, [id])).length > 0; },
-        async getChannelCommand(id) { return (await q(`SELECT id, is_enabled, use_count, created_by FROM ${CC} WHERE id = ?`, [id]))[0] || null; },
+        async getChannelCommand(id) { return (await q(`SELECT id, is_enabled, use_count, created_by, created_at, updated_at FROM ${CC} WHERE id = ?`, [id]))[0] || null; },
         async deleteChannelCommand(id) { await q(`DELETE FROM ${CC} WHERE id = ?`, [id]); },
         async channelCommandByName(channelId, name) { return (await q(`SELECT id, created_by FROM ${CC} WHERE channel_id = ? AND command_name = ?`, [channelId, name]))[0] || null; },
-        async insertChannelCommand({ channelId, name, response, cooldown, modOnly, broadcasterOnly, createdBy }) {
-            const r = await q(`INSERT INTO ${CC} (channel_id, command_name, response, is_enabled, cooldown, mod_only, broadcaster_only, created_by) VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
-                [channelId, name, response, cooldown, modOnly ? 1 : 0, broadcasterOnly ? 1 : 0, createdBy]);
+        /** options: how it answers and when it works (services/certifried-bot/command-options.js), or null for the usual way. */
+        async insertChannelCommand({ channelId, name, response, cooldown, modOnly, broadcasterOnly, createdBy, options = null }) {
+            const r = await q(`INSERT INTO ${CC} (channel_id, command_name, response, is_enabled, cooldown, mod_only, broadcaster_only, created_by${options ? ', cmd_options' : ''}) VALUES (?, ?, ?, 0, ?, ?, ?, ?${options ? ', ?' : ''})`,
+                [channelId, name, response, cooldown, modOnly ? 1 : 0, broadcasterOnly ? 1 : 0, createdBy, ...(options ? [optionsText(options)] : [])]);
             return Number(r.insertId);
         },
         /** A Kick channel's automod word list (tokes_channels.features_enabled.automod.words, comma-separated). */
@@ -165,6 +191,24 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
             return Number(r.insertId);
         },
         async getBotTimerFull(id) { return (await q(`SELECT id, profile_id, name, message, extra_messages, rotation, interval_min, is_enabled, only_live, min_chat_lines, automation_id, platforms, send_count, created_by FROM ${TM} WHERE id = ?`, [id]))[0] || null; },
+        async deleteTimer(profileId, id) { await q(`DELETE FROM ${TM} WHERE id = ? AND profile_id = ? AND is_enabled = 0`, [id, profileId]); },
+        /**
+         * What uses the profile's automations besides other automations → { timers: [{ id, automationId }], other: Set(automation id) }:
+         * loyalty store items, deck buttons, overlays (goal tiers) and settings (the effect board).
+         */
+        async automationUses(profileId) {
+            const timers = (await q(`SELECT id, automation_id FROM ${TM} WHERE profile_id = ? AND automation_id IS NOT NULL`, [profileId])).map((r) => ({ id: Number(r.id), automationId: Number(r.automation_id) }));
+            const other = new Set();
+            for (const [table, column, own] of [['store_items', 'automation_id', 'profile_id'], ['decks', 'layout', 'profile_id'], ['overlays', 'config', 'profile_id'], ['profiles', 'settings', 'id']]) {
+                let rows = [];
+                try { rows = await q(`SELECT ${column} AS v FROM ${T(table)} WHERE ${own} = ? AND ${column} IS NOT NULL`, [profileId]); } catch { /* a table a later migration makes */ }
+                for (const { v } of rows) {
+                    if (column === 'automation_id') other.add(Number(v));
+                    else for (const m of (typeof v === 'string' ? v : JSON.stringify(v)).matchAll(/"automationId"\s*:\s*"?(\d{1,15})/g)) other.add(Number(m[1]));
+                }
+            }
+            return { timers, other };
+        },
         /** Turn an imported Kick channel timer into a stream bot timer, in place (still off). Also refreshes an untouched bot timer. */
         async convertToBotTimer(id, profileId, v) {
             await q(`UPDATE ${TM} SET channel_id = NULL, profile_id = ?, name = ?, message = ?, extra_messages = ?, rotation = ?, next_index = 0, interval_min = ?, is_enabled = 0,
@@ -270,6 +314,11 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
             }
             return out;
         },
+        /** Is anyone in this viewer group already (an earlier import, or made by hand)? */
+        async hasGroup(profileId, group) {
+            const gs = createGroupStore({ db, prefix });
+            return (await gs.available()) && (await gs.members(profileId, group, 1)).length > 0;
+        },
         /** Quotes (W2.8, migration 475): switched off, numbered after the ones there, never twice. → { created, existing, skipped } */
         async importQuotes(profileId, rows, source) {
             const cs = createCommunityStore({ db, prefix });
@@ -300,6 +349,17 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
     };
 }
 
+const refKey = (ref) => `${ref.source}|${ref.kind}|${ref.sourceId}`;
+/** A planned automation as it is saved, switched off. idOf(ref) → the automation a step points at; a step whose automation is not there is left out. */
+function bodyOf(draft, idOf) {
+    const actions = mapSteps(draft.actions, ({ _ref, ...s }) => {
+        if (!_ref) return s;
+        const automationId = idOf(_ref);
+        return automationId ? { ...s, automationId } : null;
+    });
+    return { name: draft.name, enabled: false, trigger_type: draft.trigger_type, trigger_config: draft.trigger_config, conditions: draft.conditions, actions: actions.length ? actions : [{ type: 'delay', seconds: 0.1 }] };
+}
+
 /**
  * Apply a plan. `categories` limits what is written (the page's checkboxes). Returns per-item results:
  * { source, kind, sourceId, name, category, result: 'created'|'updated'|'already'|'skipped'|'failed', detail, links: [{ label, href }] }
@@ -328,7 +388,7 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
         if (id && await store.getAutomation(profileId, id)) created.set(`${row.source}|${row.kind}|${row.source_id}`, id);
     }
     const pendingRefs = [];
-    let byName = null; // automation name → id, read once when a song request command needs it
+    let mine = null; // the profile's automations, read once when a song request command needs them
     let automationCount = await store.countAutomations(profileId);
     const pageFor = (c) => (channelPageHref ? channelPageHref(c) : null);
 
@@ -346,29 +406,20 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                     const existing = prevId ? await store.getAutomation(profileId, prevId) : null;
                     const draft = t.draft;
                     const unresolved = [];
-                    const resolve = (acts) => acts.map((s) => {
-                        if (s.type === 'random') return { ...s, branches: s.branches.map((br) => ({ ...br, actions: resolve(br.actions) })) };
-                        if (s.type === 'automation.run' && s._ref) {
-                            const id = created.get(`${s._ref.source}|${s._ref.kind}|${s._ref.sourceId}`);
-                            if (id) return { type: 'automation.run', automationId: id };
-                            unresolved.push(s._ref);
-                            return null;
-                        }
-                        return s;
-                    }).filter(Boolean);
-                    const actions = resolve(draft.actions);
-                    const body = { name: draft.name, enabled: false, trigger_type: draft.trigger_type, trigger_config: draft.trigger_config, conditions: draft.conditions, actions: actions.length ? actions : [{ type: 'delay', seconds: 0.1 }] };
+                    const body = bodyOf(draft, (ref) => { const id = created.get(refKey(ref)); if (!id) unresolved.push(ref); return id; });
+                    // Its web address was made up when it was first imported: a new preview makes up another one, which is no change.
+                    const raw = hasStep(body.actions, 'obs.raw') ? `. ${RAW_NOTE}` : '';
+                    if (existing && body.trigger_config?.hook && existing.trigger_config?.hook) body.trigger_config = { ...body.trigger_config, hook: existing.trigger_config.hook };
                     if (existing) {
                         created.set(keyOf(it), prevId);
                         const links = [{ label: 'Open', href: `/stream/bot/automations/${prevId}` }];
                         if (prev.data?.keep) { record(it, 'already', 'Linked to an automation made by hand; left as it is', links); break; }
-                        // Refresh an imported automation only while nobody has touched it: still off, and either exactly what
-                        // the importer last wrote (hash) or, for rows from before hashes were kept, never updated since creation.
-                        const untouched = !existing.enabled && (prev.data?.hash ? automationHash(existing) === prev.data.hash : sameTime(existing.created_at, existing.updated_at));
+                        // Refresh an imported automation only while nobody has touched it.
+                        const untouched = untouchedAutomation(existing, prev);
                         if (refresh && untouched && automationHash(body) !== automationHash(existing) && !unresolved.length) {
                             await store.updateAutomation(profileId, prevId, body);
                             await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'automation', targetRef: `automation:${prevId}`, data: { hash: automationHash(body) } });
-                            record(it, 'updated', 'Updated to the current mapping (it was not edited since the import), switched off', links);
+                            record(it, 'updated', `Updated to the current mapping (it was not edited since the import), switched off${raw}`, links);
                         } else {
                             if (!prev.data?.hash && untouched) await importStore.upsertItem(profileId, { importId: prev.import_id, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'automation', targetRef: `automation:${prevId}`, data: { hash: automationHash(existing) } });
                             record(it, 'already', untouched ? 'Already imported' : 'Already imported (you changed it, so it was left as it is)', links);
@@ -378,12 +429,13 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                     if (draft.adoptByName) {
                         // Song request commands (musicCommandDraft): the Music page may have made this automation already.
                         // Use it, marked keep, so imports never make a second one or change it.
-                        byName ||= new Map((await store.listAutomations(profileId)).map((a) => [a.name, a.id]));
-                        const have = byName.get(draft.name);
-                        if (have) {
+                        mine ||= await store.listAutomations(profileId);
+                        const hit = findMade(draft, mine);
+                        if (hit) {
+                            const have = hit.id;
                             created.set(keyOf(it), have);
                             await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'automation', targetRef: `automation:${have}`, data: { keep: true, linkedBy: 'name' } });
-                            record(it, 'already', `Covered by song requests: uses "${draft.name}" (made on the Music page), left as it is`, [{ label: 'Open', href: `/stream/bot/automations/${have}` }]);
+                            record(it, 'already', `Covered by song requests: uses "${hit.name}" (made on the Music page), left as it is`, [{ label: 'Open', href: `/stream/bot/automations/${have}` }]);
                             break;
                         }
                     }
@@ -396,7 +448,7 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                             const row = await importStore.getChannelCommand(Number(x.slice(3)));
                             if (row) rows.push(row);
                         }
-                        const untouched = rows.every((r) => !Number(r.is_enabled) && !Number(r.use_count) && /^Imported from /.test(String(r.created_by || '')));
+                        const untouched = rows.every((r) => !Number(r.is_enabled) && !Number(r.use_count) && byImporter(r));
                         if (!untouched) { record(it, 'already', 'Already imported as a channel command (you changed it, so it was left as it is)'); break; }
                         if (automationCount >= MAX_AUTOMATIONS) { record(it, 'skipped', `You have ${MAX_AUTOMATIONS} automations, the most a profile can have`); break; }
                         for (const r of rows) await importStore.deleteChannelCommand(r.id);
@@ -409,8 +461,8 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                     created.set(keyOf(it), id);
                     if (unresolved.length) pendingRefs.push({ it, id, draft });
                     await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'automation', targetRef: `automation:${id}`, data: { hash: automationHash(body) } });
-                    if (movedFrom) record(it, 'updated', `Moved from ${movedFrom} channel command row${movedFrom === 1 ? '' : 's'} to an automation (it now does more than reply), switched off`, [{ label: 'Open', href: `/stream/bot/automations/${id}` }]);
-                    else record(it, 'created', it.status === 'changed' ? 'Created with changes, switched off' : 'Created, switched off', [{ label: 'Open', href: `/stream/bot/automations/${id}` }]);
+                    if (movedFrom) record(it, 'updated', `Moved from ${movedFrom} channel command row${movedFrom === 1 ? '' : 's'} to an automation (it now does more than reply), switched off${raw}`, [{ label: 'Open', href: `/stream/bot/automations/${id}` }]);
+                    else record(it, 'created', `${it.status === 'changed' ? 'Created with changes, switched off' : 'Created, switched off'}${raw}`, [{ label: 'Open', href: `/stream/bot/automations/${id}` }]);
                     break;
                 }
                 case 'channel_command': {
@@ -427,7 +479,7 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                                 if (!alive.includes(Number(existing.id))) clashes.push(`!${name} on ${ch.platform}`);
                                 continue;
                             }
-                            ids.push(await importStore.insertChannelCommand({ channelId: ch.id, name, response: t.response, cooldown: t.cooldown, modOnly: t.modOnly, broadcasterOnly: t.broadcasterOnly, createdBy: IMPORTED_BY(it.source) }));
+                            ids.push(await importStore.insertChannelCommand({ channelId: ch.id, name, response: t.response, cooldown: t.cooldown, modOnly: t.modOnly, broadcasterOnly: t.broadcasterOnly, options: t.options || null, createdBy: IMPORTED_BY(it.source) }));
                         }
                     }
                     if (!ids.length) { record(it, 'skipped', `A command with this name already exists (${clashes.join(', ')}); it was left as it is`); break; }
@@ -526,19 +578,20 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                     if (!v.message && !v.automationId) { record(it, 'skipped', 'Nothing to send'); break; }
                     const prevTimer = String(prev?.target_ref || '').startsWith('timer:') ? Number(String(prev.target_ref).split(',')[0].slice(6)) : null;
                     const row = prevTimer ? await importStore.getTimer(prevTimer) : null;
-                    const ref = (id) => ({ importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'bot_timer', targetRef: `timer:${id}` });
+                    const ref = (id) => ({ importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'bot_timer', targetRef: `timer:${id}`, data: { ...(prev?.target_kind === 'bot_timer' ? prev.data || {} : {}), hash: timerHash(v) } });
                     if (row && prev.target_kind === 'bot_timer') {
                         // Refresh it to the current mapping only while nobody touched it: off, never sent, still the importer's.
                         const full = await importStore.getBotTimerFull(row.id);
-                        const untouched = full && !Number(full.is_enabled) && !Number(full.send_count) && Number(full.profile_id) === Number(profileId) && /^Imported from /.test(String(full.created_by || ''));
-                        const same = full && full.name === v.name && full.message === v.message && JSON.stringify(parse(full.extra_messages, [])) === JSON.stringify(v.extraMessages)
-                            && full.rotation === v.rotation && Number(full.interval_min) === v.intervalMin && !!Number(full.only_live) === v.onlyLive
-                            && Number(full.min_chat_lines) === v.minChatLines && (full.automation_id == null ? null : Number(full.automation_id)) === v.automationId && full.platforms === v.platforms;
+                        const untouched = full && untouchedTimer(full, profileId, prev);
+                        const same = full && timerHash(timerOf(full)) === timerHash(v);
                         if (refresh && untouched && !same) {
                             await importStore.convertToBotTimer(row.id, profileId, v);
                             await importStore.upsertItem(profileId, ref(row.id));
                             record(it, 'updated', 'Updated to the current mapping (it was not changed since the import), switched off', [{ label: 'Timers', href: '/stream/bot/timers' }]);
-                        } else record(it, 'already', untouched ? 'Already imported' : 'Already imported (you changed it, so it was left as it is)');
+                        } else {
+                            if (untouched && same && !prev.data?.hash) await importStore.setItemData(profileId, prev.id, { ...(prev.data || {}), hash: timerHash(v) });
+                            record(it, 'already', untouched ? 'Already imported' : 'Already imported (you changed it, so it was left as it is)');
+                        }
                         break;
                     }
                     if (row && prev.target_kind === 'channel_timer') {
@@ -639,17 +692,8 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
 
     // automation.run steps whose target was created later in this run
     for (const { it, id, draft } of pendingRefs) {
-        const resolve = (acts) => acts.map((s) => {
-            if (s.type === 'random') return { ...s, branches: s.branches.map((br) => ({ ...br, actions: resolve(br.actions) })) };
-            if (s.type === 'automation.run' && s._ref) {
-                const target = created.get(`${s._ref.source}|${s._ref.kind}|${s._ref.sourceId}`);
-                return target && target !== id ? { type: 'automation.run', automationId: target } : null;
-            }
-            return s;
-        }).filter(Boolean);
-        const actions = resolve(draft.actions);
         try {
-            const body = { name: draft.name, enabled: false, trigger_type: draft.trigger_type, trigger_config: draft.trigger_config, conditions: draft.conditions, actions: actions.length ? actions : [{ type: 'delay', seconds: 0.1 }] };
+            const body = bodyOf(draft, (ref) => { const target = created.get(refKey(ref)); return target === id ? null : target; });
             await store.updateAutomation(profileId, id, body);
             await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'automation', targetRef: `automation:${id}`,
                 data: { hash: automationHash(body), ...(typeof it.sourceOn === 'boolean' ? { sourceOn: it.sourceOn } : {}) } });
@@ -717,20 +761,8 @@ export async function recreateReward({ store, importStore, profileId, itemId, de
     const newId = String(out.data[0].id);
     await importStore.setItemData(profileId, item.id, { ...item.data, recreated: { id: newId, at: new Date().toISOString() } });
     // Imported automations that waited for the old reward now wait for the new one.
-    let moved = 0;
-    const oldId = String(def.twitchId || '');
-    if (oldId) {
-        for (const a of await store.listAutomations(profileId)) {
-            if (a.trigger_type !== 'redemption') continue;
-            let hit = false;
-            const conditions = (a.conditions || []).map((c) => {
-                if (c.type === 'metadata' && c.path === 'rewardId' && c.op === 'eq' && String(c.value) === oldId) { hit = true; return { ...c, value: newId }; }
-                return c;
-            });
-            if (hit) { await store.updateAutomation(profileId, a.id, { ...a, conditions }); moved++; }
-        }
-    }
-    return { ok: true, rewardId: newId, automationsUpdated: moved };
+    const moved = def.twitchId ? await followReward(store, profileId, String(def.twitchId), newId) : { changed: 0 };
+    return { ok: true, rewardId: newId, automationsUpdated: moved.changed };
 }
 
 // ── banned words (H-742) ──────────────────────────────────────────────────────────────────────
@@ -776,4 +808,4 @@ export async function applyPendingWords({ importStore, profileId, itemId, channe
     return { ok: true, added: add.length, total: current.length + add.length };
 }
 
-export default { createImportStore, applyPlan, recreateReward, pendingWordsView, applyPendingWords, MAX_AUTOMATIONS };
+export default { createImportStore, applyPlan, recreateReward, pendingWordsView, applyPendingWords };

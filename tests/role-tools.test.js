@@ -16,7 +16,7 @@ import { buildDeployJson, commandChars, MAX_COMMAND_CHARS } from '../core/comman
 import { registrationOf, isSlashPath } from '../core/command-registration.js';
 import server from '../commands/info/server.js';
 
-const GUILD = '100000000018917982';
+const GUILD = '100000000000020005';
 const roles = [
     { id: GUILD, name: '@everyone', position: 0 },
     { id: '111111111111111111', name: 'Moderators', position: 5 },
@@ -106,7 +106,7 @@ test('member list: sorted, escaped, no pings, inside the embed limits', () => {
     // Symbols sort before letters; case is ignored.
     assert.deepEqual(lines.map(l => l.replace(/^`\s*\d+` /, '')), [
         '\\_\\_Shadow\\*Ninja\\_\\_ (shadow\\_ninja)',
-        '@\u200beveryone \\<@\u200b123> \\[x\\](https://e.x) (pinger)',
+        '@\u200beveryone \\<@\u200b123> \\[x\\](https:\u200b//e.x) (pinger)',
         'Alice',
         'zed',
     ]);
@@ -115,6 +115,9 @@ test('member list: sorted, escaped, no pings, inside the embed limits', () => {
     assert.equal(view.content, '', 'every view sets content, so a page turn clears an earlier note');
     assert.equal(view.embeds[0].title, 'Members with Moderators');
     assert.equal(safeName('a\nb'), 'a b');
+    assert.equal(safeName('https://x.example/a'), 'https:\u200b//x.example/a', 'Discord links a bare address by itself');
+    assert.equal(safeName('x'.repeat(200)).length, 80);
+    assert.equal(safeName('x'.repeat(200), 120).length, 120);
     assert.equal(safeName('ab‮cd​ef⁦g‏h'), 'abcdefgh', 'direction and zero-width characters are removed');
 });
 
@@ -236,7 +239,7 @@ test('role info for several roles: one embed each, one member load', async () =>
 
 test('role info: every field, managed-by-bot, colours, created date from the id', () => {
     const role = {
-        id: '1000000000044221814', name: 'Stream Pings', position: 12, hoist: true, mentionable: false,
+        id: '1466950362702282822', name: 'Stream Pings', position: 12, hoist: true, mentionable: false,
         managed: true, colors: { primaryColor: 0xFF0000, secondaryColor: null, tertiaryColor: null },
         tags: { botId: '377796671113003008' },
     };
@@ -244,7 +247,7 @@ test('role info: every field, managed-by-bot, colours, created date from the id'
     assert.deepEqual(allowedMentions, { parse: [], repliedUser: false });
     const f = Object.fromEntries(e.fields.map(x => [x.name, x.value]));
     assert.deepEqual(Object.keys(f), ['ID', 'Colour', 'Position', 'Hoisted', 'Mentionable', 'Managed', 'Members', 'Created']);
-    assert.equal(f.ID, '`1000000000044221814`');
+    assert.equal(f.ID, '`1466950362702282822`');
     assert.equal(f.Colour, '#FF0000');
     assert.equal(f.Position, '12 (3rd from the top of 40)');
     assert.match(f.Hoisted, /^Yes/);
@@ -254,7 +257,7 @@ test('role info: every field, managed-by-bot, colours, created date from the id'
     const ts = Math.floor(snowflakeTime(role.id) / 1000);
     assert.equal(f.Created, `<t:${ts}:D> (<t:${ts}:R>)`);
     assert.equal(e.color, 0xFF0000);
-    assert.equal(e.description, '<@&1000000000044221814>');
+    assert.equal(e.description, '<@&1466950362702282822>');
 
     assert.equal(roleInfoView({ ...role, managed: false, tags: null }, { memberCount: 5, complete: false }).embeds[0].fields[6].value, 'at least 5');
     assert.equal(colourText({ color: 0 }), 'Default (no colour)');
@@ -302,7 +305,7 @@ test('typed as text: `/server role members A B, C` and the bare `/role info` rea
     }
 });
 
-test('takeover catalog: the four TMC bots resolve, and every feature a bot lists is a real one', () => {
+test('takeover catalog: the four MAPLE bots resolve, and every feature a bot lists is a real one', () => {
     const expect = {
         '377796671113003008': ['Lurker.tv', ['streams'], 'partial'],
         '739823232651100180': ['Auto Publisher', ['auto_publish'], 'full'],

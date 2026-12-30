@@ -30,7 +30,7 @@ const stNames = {
         <div>
             <div class="page-section-title">
                 <i class="fas fa-thumbtack"></i>
-                <span>Sticky messages</span>
+                <h1><%= locals.pageTitle || 'Sticky messages' %></h1>
             </div>
             <div class="page-section-subtitle">One per channel, plain text up to 2,000 characters.</div>
         </div>
@@ -277,7 +277,7 @@ async function createStickyMessage(event) {
 }
 
 async function deleteStickyMessage(channelId) {
-    if (!confirm('Delete this sticky message? The bot stops reposting it.')) {
+    if (!await CFDialog.ask('Delete this sticky message?', 'Delete it', 'The bot stops reposting it.')) {
         return;
     }
 

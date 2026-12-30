@@ -1,12 +1,16 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
+import { banMany } from './mass-moderation.js';
+import { actorIn, refuseAction } from './staff-rights.js';
+import { whyNotRemove, leftOutText } from './alert-removal.js';
 import { insertInfraction } from './infraction-cases.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import configCache from '../utils/configCache.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { themeColor } from './guild-theme.js';
 import { protectionHold } from './protection-exempt.js';
+import { alertChannel } from './protection-alert.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
 import { getActive as getActiveLockdown, enforceJoin as enforceLockdown, startLockdown, actOnGroup } from './raid-lockdown.js';
 import { lockdownSettings, autoTrigger, sameNameGroups, memberNameKeys, raidStillHot } from './raid-lockdown-logic.js';
@@ -28,6 +32,21 @@ const RAID_PURGE_LIMIT = 100;
 
 /** Outcomes that take a joiner out of the normal join pipeline (no welcome, no roles). */
 const STOPPING = new Set(['banned', 'kicked', 'timed_out', 'quarantined']);
+
+/** The reason on every ban raid detection makes, so "False positive" lifts those and no other. */
+const RAID_BAN_REASON = 'Raid Detection: Suspicious join pattern';
+
+/** What "False positive" put right, for the alert and the answer. kept: bans the person who pressed may not lift. */
+export function undoneText({ timeouts = 0, unbanned = 0, failed = 0, gone = 0, kept = 0 }) {
+    const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+    const done = [timeouts ? `${n(timeouts, 'timeout', 'timeouts')} lifted` : null, unbanned ? `${n(unbanned, 'member', 'members')} unbanned` : null].filter(Boolean);
+    return [
+        done.length ? `${done.join(', ')}.` : kept ? null : 'There was nothing to undo.',
+        failed ? `${n(failed, 'member', 'members')} could not be unbanned: check that I have Ban Members, or unban them in Server Settings > Bans.` : null,
+        kept ? `${n(kept, 'ban stays', 'bans stay')}: lifting a ban needs the Ban Members permission. Somebody who has it can press False Positive too.` : null,
+        gone ? `${n(gone, 'member is', 'members are')} not in the server any more and can join again with an invite.` : null,
+    ].filter(Boolean).join(' ');
+}
 
 /** The configured raid timeout, in minutes — always a usable positive number. */
 function raidMuteMinutes(config) {
@@ -77,6 +96,9 @@ class RaidDetectionManager {
         // is only acted on for its newcomers.
         this.sameNameActed = new Map();
 
+        // `${guildId}:${userId}` -> ms: removed, timed out or quarantined by one of the rules here, for wasActedOn
+        this.actedOn = new Map();
+
         // Clean up old join entries every 30 seconds
         this.cleanupInterval = setInterval(() => this.cleanupOldJoins(), 30000);
 
@@ -96,14 +118,24 @@ class RaidDetectionManager {
         this.raidCutoff.clear();
         this.lockdownCutoff.clear();
         this.sameNameActed.clear();
+        this.actedOn.clear();
         logger.info('[RaidDetection] Manager stopped and cleaned up');
+    }
+
+    /** Was this member removed, timed out or quarantined here a moment ago (possibly by a later join of the same raid)? */
+    wasActedOn(guildId, userId) {
+        return this.actedOn.has(`${guildId}:${userId}`);
+    }
+
+    noteActedOn(guildId, userId) {
+        this.actedOn.set(`${guildId}:${userId}`, Date.now());
     }
 
     /**
      * Track a member join and check for raid conditions.
      * @param {GuildMember} member - The member who joined
-     * @returns {Promise<'stop'|null>} 'stop' when a lockdown or flood rule removed, timed out or
-     *          quarantined them and the rest of the join pipeline should not run for them
+     * @returns {Promise<'stop'|null>} 'stop' when a lockdown, a flood rule or raid detection removed, timed
+     *          out or quarantined them and the rest of the join pipeline should not run for them
      */
     async trackJoin(member) {
         const { guild, user } = member;
@@ -156,8 +188,7 @@ class RaidDetectionManager {
             }
 
             // Check for raid conditions
-            if (raidOn) await this.checkRaidConditions(guild, config, member.id);
-            return null;
+            return raidOn ? await this.checkRaidConditions(guild, config, member.id) : null;
 
         } catch (error) {
             logger.error('[RaidDetection] Error tracking join', {
@@ -194,6 +225,7 @@ class RaidDetectionManager {
             logger.error('[RaidDetection] auto-lockdown did not start', { guildId: guild.id, error: started.error });
             return undefined;
         }
+        for (const [id, outcome] of started.burst) if (STOPPING.has(outcome)) this.noteActedOn(guild.id, id);
         return STOPPING.has(started.burst.get(currentUserId)) ? 'stop' : null;
     }
 
@@ -215,6 +247,7 @@ class RaidDetectionManager {
             const { results } = await actOnGroup(guild, config, group, already);
             for (const r of results) {
                 acted.set(r.id, Date.now());
+                if (STOPPING.has(r.outcome)) this.noteActedOn(guild.id, r.id);
                 if (r.id === currentUserId) mine = r.outcome;
             }
         }
@@ -252,6 +285,7 @@ class RaidDetectionManager {
 
     /**
      * Check if raid conditions are met
+     * @returns {Promise<'stop'|null>} 'stop' when the member who just joined was acted on
      */
     async checkRaidConditions(guild, config, joinedUserId = null) {
         // A raid in progress: this join is part of it and gets the raid's action now. (It used to be
@@ -267,15 +301,16 @@ class RaidDetectionManager {
                     logger.info('[RaidDetection] Join during an active raid actioned', {
                         guildId: guild.id, userId: joinedUserId, action: config.action, results
                     });
+                    if (results.acted.includes(joinedUserId)) return 'stop';
                 }
             }
-            return;
+            return null;
         }
 
         const recentJoins = this.getRecentJoins(guild.id, config.join_timeframe_seconds);
 
         // Not enough joins to trigger
-        if (recentJoins.length < config.join_threshold) return;
+        if (recentJoins.length < config.join_threshold) return null;
 
         // Calculate ratio of new accounts
         const newAccountCount = recentJoins.filter(
@@ -284,11 +319,12 @@ class RaidDetectionManager {
         const newAccountRatio = newAccountCount / recentJoins.length;
 
         // Check if ratio exceeds threshold
-        if (newAccountRatio < config.new_account_ratio) return;
+        if (newAccountRatio < config.new_account_ratio) return null;
 
         // An older raid that has gone quiet stays open for its alert's buttons; a new spike is a new raid.
         // Trigger raid response
-        await this.triggerRaidResponse(guild, config, recentJoins, newAccountCount);
+        const results = await this.triggerRaidResponse(guild, config, recentJoins, newAccountCount);
+        return joinedUserId && results.acted.includes(joinedUserId) ? 'stop' : null;
     }
 
     /**
@@ -325,10 +361,12 @@ class RaidDetectionManager {
         // These joins were this raid's: they must not count towards another one. (Clearing the tracker
         // did that too, but also blinded the same-name and auto-lockdown rules.)
         this.raidCutoff.set(guild.id, Date.now());
+        return actionResults;
     }
 
     /**
-     * Execute raid response actions on affected users
+     * Execute raid response actions on affected users. `acted`: who was timed out, kicked or banned. Who is to be banned is
+     * collected first and goes in one request (core/mass-moderation.js), with everybody protected already taken out.
      */
     async executeRaidActions(guild, config, userIds) {
         const results = {
@@ -337,8 +375,11 @@ class RaidDetectionManager {
             banned: 0,
             purged: 0,
             failed: 0,
-            held: 0
+            held: 0,
+            acted: []
         };
+        const toBan = new Map();
+        const stayed = [];   // whom a ban did not reach: their messages are still there
 
         for (const userId of userIds) {
             try {
@@ -363,8 +404,9 @@ class RaidDetectionManager {
                     }
                 }
 
-                // Purge messages if enabled
-                if (config.purge_messages) {
+                // Purge messages if enabled. A ban deletes their last day by itself, so it never waits for this: it reads every
+                // channel for every raider.
+                if (config.purge_messages && config.action !== 'ban') {
                     const purged = await this.purgeUserMessages(guild, userId, RAID_PURGE_LIMIT);
                     results.purged += purged;
                 }
@@ -375,6 +417,7 @@ class RaidDetectionManager {
                 const cannot = verb ? whyCannot(guild, verb, { member }) : null;
                 if (cannot) {
                     results.failed++;
+                    stayed.push(userId);
                     await reportManualAction(guild, { action: verb, member, source: 'Raid detection', problem: cannot, count: userIds.length });
                     continue;
                 }
@@ -390,6 +433,7 @@ class RaidDetectionManager {
                                 'Raid Detection: Suspicious join pattern'
                             );
                             results.muted++;
+                            results.acted.push(userId);
                             await this.logInfractionForRaid(guild, member.user, 'mute', muteMinutes);
                         }
                         break;
@@ -398,19 +442,13 @@ class RaidDetectionManager {
                         if (member.kickable) {
                             await member.kick('Raid Detection: Suspicious join pattern');
                             results.kicked++;
+                            results.acted.push(userId);
                             await this.logInfractionForRaid(guild, member.user, 'kick');
                         }
                         break;
 
                     case 'ban':
-                        if (member.bannable) {
-                            await member.ban({
-                                reason: 'Raid Detection: Suspicious join pattern',
-                                deleteMessageSeconds: 86400
-                            });
-                            results.banned++;
-                            await this.logInfractionForRaid(guild, member.user, 'ban');
-                        }
+                        if (member.bannable) toBan.set(userId, member);
                         break;
 
                     case 'lockdown':
@@ -425,6 +463,7 @@ class RaidDetectionManager {
                                 'Raid Detection: Server lockdown'
                             );
                             results.muted++;
+                            results.acted.push(userId);
                             await this.logInfractionForRaid(guild, member.user, 'lockdown', lockdownMinutes);
                         }
                         break;
@@ -447,6 +486,26 @@ class RaidDetectionManager {
             }
         }
 
+        if (toBan.size) {
+            const { failed } = await banMany(guild, [...toBan.values()], {
+                reason: RAID_BAN_REASON, deleteMessageSeconds: 86400,
+                onBanned: async (id) => {
+                    results.banned++;
+                    results.acted.push(id);
+                    await this.logInfractionForRaid(guild, toBan.get(id).user, 'ban');
+                },
+            });
+            for (const { id, error } of failed) {
+                logger.error('[RaidDetection] Error executing action on user', { error: error.message, userId: id, guildId: guild.id });
+                results.failed++;
+                stayed.push(id);
+                const cause = whyFailed(error, guild, 'ban', { member: toBan.get(id) });
+                if (cause) await reportManualAction(guild, { action: 'ban', userId: id, source: 'Raid detection', problem: cause, count: userIds.length });
+            }
+        }
+        if (config.action === 'ban' && config.purge_messages) for (const id of stayed) results.purged += await this.purgeUserMessages(guild, id, RAID_PURGE_LIMIT);
+
+        for (const id of results.acted) this.noteActedOn(guild.id, id);
         return results;
     }
 
@@ -556,13 +615,45 @@ class RaidDetectionManager {
                 'SELECT affected_users FROM raid_incidents WHERE id = ? AND guild_id = ? AND resolved_at IS NULL',
                 [incidentId, guildId]
             );
-            if (rows.length === 0) return activeRaid ? activeRaid.affectedUsers : null;
+            if (rows.length === 0) return null;
             const ids = JSON.parse(rows[0].affected_users || '[]');
             return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
         } catch (error) {
             logger.error('[RaidDetection] Error loading incident users', { error: error.message, guildId, incidentId });
-            return activeRaid ? activeRaid.affectedUsers : null;
+            return null;
         }
+    }
+
+    /**
+     * One decision per raid: true for the press that gets it. Two moderators can press within the same second, and an alert can be
+     * older than the decision (/protection raid resolve).
+     */
+    async claimIncident(guildId, incidentId, userId) {
+        if (!/^\d+$/.test(incidentId)) return false;
+        const [res] = await pool.execute(
+            'UPDATE raid_incidents SET resolved_by = ?, resolved_at = NOW() WHERE id = ? AND guild_id = ? AND resolved_at IS NULL',
+            [userId, incidentId, guildId]);
+        return res.affectedRows === 1;
+    }
+
+    /** Nothing came of it: the alert's buttons work again. */
+    async reopenIncident(guildId, incidentId) {
+        await pool.execute('UPDATE raid_incidents SET resolved_by = NULL, resolved_at = NULL WHERE id = ? AND guild_id = ?', [incidentId, guildId]);
+    }
+
+    /** What the others read. */
+    async alreadyDone(guildId, incidentId) {
+        const [[row]] = /^\d+$/.test(incidentId)
+            ? await pool.execute('SELECT resolved_by FROM raid_incidents WHERE id = ? AND guild_id = ?', [incidentId, guildId]) : [[]];
+        if (!row) return 'This alert is no longer valid.';
+        return row.resolved_by ? `Already done: <@${row.resolved_by}> has decided on this raid.` : 'Already done: this raid is closed.';
+    }
+
+    /** What was decided, on the alert; its buttons go. */
+    async closeAlert(interaction, field, change = (embed) => embed) {
+        const { message } = interaction;
+        const embed = change(EmbedBuilder.from(message.embeds[0] ?? {})).addFields(field);
+        await message.edit({ embeds: [embed], components: [] }).catch((err) => logger.warn('[RaidDetection] Could not update an alert', { error: err.message }));
     }
 
     /**
@@ -595,9 +686,7 @@ class RaidDetectionManager {
      * Send raid alert with action buttons
      */
     async sendRaidAlert(guild, config, recentJoins, newAccountCount, incidentId, actionResults) {
-        if (!config.alert_channel_id) return;
-
-        const channel = await guild.channels.fetch(config.alert_channel_id).catch(() => null);
+        const channel = await alertChannel(guild, config.alert_channel_id);
         if (!channel) return;
 
         const actionDescriptions = {
@@ -630,7 +719,7 @@ class RaidDetectionManager {
                 { name: 'New Accounts', value: `${newAccountCount} (${Math.round(newAccountCount / recentJoins.length * 100)}%)`, inline: true },
                 { name: 'Timeframe', value: `${config.join_timeframe_seconds}s`, inline: true },
                 { name: 'Action Taken', value: actionDescriptions[config.action] || config.action, inline: false },
-                { name: 'Messages Purged', value: `${actionResults.purged}`, inline: true },
+                { name: 'Messages Purged', value: actionResults.banned ? 'Their last day, with the ban' : `${actionResults.purged}`, inline: true },
                 { name: 'Failed Actions', value: `${actionResults.failed}`, inline: true },
                 ...(actionResults.held ? [{ name: 'Held (exempt or paused)', value: `${actionResults.held}`, inline: true }] : []),
                 { name: 'Affected Users', value: affectedList || 'None', inline: false }
@@ -682,7 +771,8 @@ class RaidDetectionManager {
         const [action, ...rest] = interaction.customId.split('_').slice(1);
         const incidentId = rest.pop();
 
-        // Check permissions
+        // Kick All and Ban All need the right to kick or ban; the rest is fine with Timeout Members.
+        if (action === 'kick' || action === 'ban') return this.escalateRaidAction(interaction, incidentId, action);
         if (!interaction.member.permissions.has('ModerateMembers')) {
             return interaction.reply({
                 content: 'You need the Moderate Members permission to use these controls.',
@@ -690,17 +780,7 @@ class RaidDetectionManager {
             });
         }
 
-        const activeRaid = this.activeRaids.get(interaction.guild.id);
-
         switch (action) {
-            case 'kick':
-                await this.escalateRaidAction(interaction, incidentId, 'kick');
-                break;
-
-            case 'ban':
-                await this.escalateRaidAction(interaction, incidentId, 'ban');
-                break;
-
             case 'false':
                 await this.handleFalsePositive(interaction, incidentId);
                 break;
@@ -712,103 +792,110 @@ class RaidDetectionManager {
     }
 
     /**
-     * Escalate raid action to kick/ban all affected users
+     * Kick All / Ban All: the person who pressed needs the same right as in Discord, whoever they could not remove themselves or the
+     * server has marked is left out one by one (core/alert-removal.js), and everybody removed gets a case.
      */
     async escalateRaidAction(interaction, incidentId, actionType) {
         await interaction.deferReply({ ephemeral: true });
+        const { guild, user } = interaction;
+        const done = actionType === 'ban' ? 'Banned' : 'Kicked';
+        const actor = await actorIn(guild, user.id, { member: interaction.member, permissions: interaction.memberPermissions });
+        const refused = refuseAction(actor, actionType);
+        if (refused) return interaction.editReply(refused);
+        const cannot = whyCannot(guild, actionType);
+        if (cannot?.cause === 'missing_permission') return interaction.editReply(cannot.text);
 
-        const affectedUsers = await this.getIncidentUsers(interaction.guild.id, incidentId);
-        if (!affectedUsers) {
-            return interaction.editReply('No active raid found for this server.');
+        const affectedUsers = await this.getIncidentUsers(guild.id, incidentId);
+        if (!affectedUsers || !(await this.claimIncident(guild.id, incidentId, user.id))) {
+            return interaction.editReply(await this.alreadyDone(guild.id, incidentId));
         }
 
-        let count = 0;
+        const n = { done: 0, rank: 0, kept: 0, bot: 0, gone: 0, failed: 0 };
+        const chosen = [];
         for (const userId of affectedUsers) {
-            try {
-                const member = await interaction.guild.members.fetch(userId).catch(() => null);
-                if (!member || member.id === interaction.guild.ownerId) continue;
-                if (isProtectedFromBanCommands(member.id)) continue;
-
-                if (actionType === 'kick' && member.kickable) {
-                    await member.kick(`Raid escalation by ${interaction.user.tag}`);
-                    count++;
-                } else if (actionType === 'ban' && member.bannable) {
-                    await member.ban({
-                        reason: `Raid escalation by ${interaction.user.tag}`,
-                        deleteMessageSeconds: BAN_DELETE_SECONDS
-                    });
-                    purgeAfterBanInBackground(interaction.guild, member.id);   // H-879
-                    count++;
-                }
-            } catch {
-                // Continue with next user
-            }
+            const member = await guild.members.fetch(userId).catch(() => null);
+            const why = member ? await whyNotRemove(actor, actionType, member) : { kind: 'gone' };
+            if (why) n[why.kind]++;
+            else chosen.push(member);
         }
 
-        // Update incident
-        await pool.execute(
-            `UPDATE raid_incidents SET action_taken = ?, resolved_by = ?, resolved_at = NOW() WHERE id = ?`,
-            [`Escalated to ${actionType}: ${count} users`, interaction.user.id, incidentId]
-        );
+        const reason = `Raid escalation by ${user.tag}`;
+        const removed = async (id) => {
+            n.done++;
+            await insertInfraction({
+                guildId: guild.id, userId: id, moderatorId: user.id, type: actionType === 'ban' ? 'Ban' : 'Kick',
+                reason: `Raid: removed with everybody of raid #${incidentId}`,
+            }).catch((err) => logger.error(`[RaidDetection] no case for ${id} in ${guild.id}: ${err.message}`));
+        };
+        if (actionType === 'ban') {
+            const { banned } = await banMany(guild, chosen, { reason, deleteMessageSeconds: BAN_DELETE_SECONDS, onBanned: removed });
+            for (const id of banned) purgeAfterBanInBackground(guild, id);   // H-879
+        } else {
+            for (const member of chosen) await member.kick(reason).then(() => removed(member.id), () => {});
+        }
+        n.failed = chosen.length - n.done;
 
-        // Update embed
-        const message = interaction.message;
-        const embed = EmbedBuilder.from(message.embeds[0])
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .addFields({ name: 'Escalated Action', value: `${actionType.toUpperCase()}: ${count} users by ${interaction.user.tag}` });
-
-        await message.edit({ embeds: [embed], components: [] });
-        await interaction.editReply(`Successfully ${actionType}ed ${count} users.`);
-
-        // Clear active raid
-        this.clearActiveRaid(interaction.guild.id, incidentId);
+        if (!n.done) {
+            await this.reopenIncident(guild.id, incidentId);
+            return interaction.editReply(`Nobody was ${done.toLowerCase()}.${leftOutText(n)}`);
+        }
+        await pool.execute('UPDATE raid_incidents SET action_taken = ? WHERE id = ? AND guild_id = ?',
+            [`Escalated to ${actionType}: ${n.done} users`, incidentId, guild.id]);
+        await this.closeAlert(interaction, { name: 'Escalated Action', value: `${actionType.toUpperCase()}: ${n.done} users by ${user.tag}.${leftOutText(n)}` },
+            (embed) => embed.setColor(themeColor(guild.id, 'success')));
+        await interaction.editReply(`${done} ${n.done} of ${affectedUsers.length}.${leftOutText(n)}`);
+        this.clearActiveRaid(guild.id, incidentId);
     }
 
     /**
-     * Handle false positive - unmute all affected users
+     * Handle false positive: lift the timeouts and the bans raid detection gave the people of this raid. A ban
+     * somebody else made (its reason says so) stays, and so do the bans when the person who pressed may not lift one.
      */
     async handleFalsePositive(interaction, incidentId) {
         await interaction.deferReply({ ephemeral: true });
+        const { guild, user } = interaction;
 
-        const affectedUsers = await this.getIncidentUsers(interaction.guild.id, incidentId);
-        if (!affectedUsers) {
-            return interaction.editReply('No active raid found for this server.');
+        const affectedUsers = await this.getIncidentUsers(guild.id, incidentId);
+        if (!affectedUsers || !(await this.claimIncident(guild.id, incidentId, user.id))) {
+            return interaction.editReply(await this.alreadyDone(guild.id, incidentId));
         }
+        const mayUnban = !refuseAction(await actorIn(guild, user.id, { member: interaction.member, permissions: interaction.memberPermissions }), 'unban');
 
-        let count = 0;
+        const undone = { timeouts: 0, unbanned: 0, failed: 0, gone: 0, kept: 0 };
         for (const userId of affectedUsers) {
             try {
-                const member = await interaction.guild.members.fetch(userId).catch(() => null);
-                if (!member) continue;
+                const member = await guild.members.fetch(userId).catch(() => null);
+                if (!member) {
+                    const ban = await guild.bans.fetch(userId).catch(() => null);
+                    if (ban?.reason !== RAID_BAN_REASON) { undone.gone += ban ? 0 : 1; continue; }
+                    if (!mayUnban) { undone.kept++; continue; }
+                    const ok = await guild.members.unban(userId, `Raid false positive - cleared by ${user.tag}`).then(() => true).catch(() => false);
+                    undone[ok ? 'unbanned' : 'failed']++;
+                    continue;
+                }
 
                 // Remove timeout
                 if (member.communicationDisabledUntil) {
-                    await member.timeout(null, `False positive - cleared by ${interaction.user.tag}`);
-                    count++;
+                    await member.timeout(null, `False positive - cleared by ${user.tag}`);
+                    undone.timeouts++;
                 }
             } catch {
                 // Continue with next user
             }
         }
+        const text = undoneText(undone);
+        if (undone.kept) {
+            // Somebody who may lift the bans has to finish it: the alert keeps its buttons.
+            await this.reopenIncident(guild.id, incidentId);
+            return interaction.editReply(text);
+        }
 
-        // Update incident
-        await pool.execute(
-            `UPDATE raid_incidents SET action_taken = 'False Positive', notes = ?, resolved_by = ?, resolved_at = NOW() WHERE id = ?`,
-            [`Marked as false positive by ${interaction.user.tag}. Unmuted ${count} users.`, interaction.user.id, incidentId]
-        );
-
-        // Update embed
-        const message = interaction.message;
-        const embed = EmbedBuilder.from(message.embeds[0])
-            .setColor(0xffff00)
-            .setTitle('⚠️ RAID - FALSE POSITIVE')
-            .addFields({ name: 'Resolution', value: `Marked as false positive by ${interaction.user.tag}. Unmuted ${count} users.` });
-
-        await message.edit({ embeds: [embed], components: [] });
-        await interaction.editReply(`Marked as false positive. Unmuted ${count} users.`);
-
-        // Clear active raid
-        this.clearActiveRaid(interaction.guild.id, incidentId);
+        await pool.execute("UPDATE raid_incidents SET action_taken = 'False Positive', notes = ? WHERE id = ? AND guild_id = ?",
+            [`Marked as false positive by ${user.tag}. ${text}`.slice(0, 500), incidentId, guild.id]);
+        await this.closeAlert(interaction, { name: 'Resolution', value: `Marked as false positive by ${user.tag}. ${text}`.slice(0, 1024) },
+            (embed) => embed.setColor(0xffff00).setTitle('⚠️ RAID - FALSE POSITIVE'));
+        await interaction.editReply(`Marked as false positive. ${text}`);
+        this.clearActiveRaid(guild.id, incidentId);
     }
 
     /**
@@ -816,24 +903,13 @@ class RaidDetectionManager {
      */
     async resolveRaid(interaction, incidentId) {
         await interaction.deferReply({ ephemeral: true });
+        const { guild, user } = interaction;
+        if (!(await this.claimIncident(guild.id, incidentId, user.id))) return interaction.editReply(await this.alreadyDone(guild.id, incidentId));
 
-        // Update incident
-        await pool.execute(
-            `UPDATE raid_incidents SET resolved_by = ?, resolved_at = NOW() WHERE id = ?`,
-            [interaction.user.id, incidentId]
-        );
-
-        // Update embed
-        const message = interaction.message;
-        const embed = EmbedBuilder.from(message.embeds[0])
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .addFields({ name: 'Resolved', value: `Incident resolved by ${interaction.user.tag}` });
-
-        await message.edit({ embeds: [embed], components: [] });
+        await this.closeAlert(interaction, { name: 'Resolved', value: `Incident resolved by ${user.tag}` },
+            (embed) => embed.setColor(themeColor(guild.id, 'success')));
         await interaction.editReply('Raid incident marked as resolved.');
-
-        // Clear active raid
-        this.clearActiveRaid(interaction.guild.id, incidentId);
+        this.clearActiveRaid(guild.id, incidentId);
     }
 
     /**
@@ -851,6 +927,7 @@ class RaidDetectionManager {
                 this.joinTracker.set(guildId, filtered);
             }
         }
+        for (const [key, at] of this.actedOn) if (now - at > 2 * 60 * 1000) this.actedOn.delete(key);
     }
 
     /**

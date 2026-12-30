@@ -2,7 +2,7 @@
  * A Twitch team's announcement channels announce that team's members only: the hourly team sync
  * (core/team-sync.js) decides who is in them. Automatic subscriptions that use a server's default
  * channel (utils/streamer-cross-pollinate.js) must not land there, or a streamer from another server
- * is announced as if they were on the team (owner, 2026-12-01: member37).
+ * is announced as if they were on the team (owner, 2026-12-01: a third team).
  *
  * Pure: no database. The caller reads the twitch_teams rows.
  */

@@ -1,6 +1,7 @@
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { pingsOf } from './ping-rules.js';
 
 // The text lives in `tags.tag_content` (the dashboard's Tags page reads that column too). Callers of
 // this manager — /engage tags and the `!name` trigger in events/messageCreate.js — read `tag.content`,
@@ -8,6 +9,23 @@ import pool from '../utils/db.js';
 // 265; updated_at stays NULL until a tag is first edited, so it falls back to created_at.
 const TAG_COLUMNS = `id, guild_id, tag_name, tag_content, tag_content AS content, embed_data, creator_id,
   use_count, created_at, COALESCE(updated_at, created_at) AS updated_at`;
+
+/**
+ * The message a tag posts. Any member can save a tag, so it pings what the member who wrote it may ping themselves in that
+ * channel (core/ping-rules.js): a tag saying @everyone notifies nobody unless its author could have done the same.
+ */
+export async function tagMessage(tag, { guild, channel }) {
+  const message = { allowedMentions: await pingsOf(tag.content, { guild, channel, authorId: tag.creator_id }) };
+  if (tag.content) message.content = tag.content;
+  if (tag.embed_data) {
+    try {
+      message.embeds = [new EmbedBuilder(JSON.parse(tag.embed_data))];
+    } catch (error) {
+      logger.error('[TagsManager] Failed to parse tag embed data', { error: error.message, tagName: tag.tag_name, guildId: guild.id });
+    }
+  }
+  return message;
+}
 
 /**
  * Tags Manager - Handles tag creation, retrieval, and management
@@ -139,52 +157,26 @@ class TagsManager {
   }
 
   /**
-   * Send a tag to a channel
-   * @param {TextChannel} channel - Discord text channel
-   * @param {string} guildId - Guild ID
-   * @param {string} tagName - Tag name
-   * @param {string} requestedBy - User ID who requested the tag
-   * @returns {Promise<boolean>} - Whether the tag was sent successfully
+   * Answer a chat message that starts with ! and the name of a tag (events/messageCreate.js).
+   * @param {import('discord.js').Message} message
+   * @returns {Promise<boolean>} - Whether a tag was posted
    */
-  async sendTag(channel, guildId, tagName, requestedBy) {
-    try {
-      const tag = await this.getTag(guildId, tagName);
-      if (!tag) {
-        await channel.send(`❌ Tag \`${tagName}\` not found.`);
-        return false;
-      }
+  async answer(message) {
+    if (!message.content.startsWith('!')) return false;
+    const tagName = message.content.slice(1).trim().split(' ')[0].toLowerCase();
+    if (!tagName) return false;
+    const tag = await this.getTag(message.guild.id, tagName);
+    if (!tag) return false;
 
-      const messageOptions = {};
+    await message.channel.send(await tagMessage(tag, message));
 
-      if (tag.content) {
-        messageOptions.content = tag.content;
-      }
-
-      if (tag.embed_data) {
-        try {
-          const embedData = JSON.parse(tag.embed_data);
-          const embed = new EmbedBuilder(embedData);
-          messageOptions.embeds = [embed];
-        } catch (embedError) {
-          const errorMessage = embedError instanceof Error ? embedError.message : String(embedError);
-          logger.error(`[TagsManager] Failed to parse embed data: ${errorMessage}`);
-        }
-      }
-
-      await channel.send(messageOptions);
-
-      logger.info(`[TagsManager] Sent tag "${tagName}" to channel ${channel.id}`, {
-        guildId,
-        tagName,
-        requestedBy
-      });
-
-      return true;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      logger.error(`[TagsManager] Failed to send tag: ${errorMessage}`, { guildId, tagName });
-      return false;
-    }
+    logger.debug('[TagsManager] Tag triggered by message', {
+      tagName,
+      guildId: message.guild.id,
+      userId: message.author.id,
+      channelId: message.channel.id
+    });
+    return true;
   }
 
   /**

@@ -1,14 +1,14 @@
-// Localhost-only, secret-gated endpoint the relay calls at go-live.
+// Localhost-only, secret-gated endpoints the relay calls: the destinations at go-live, and a destination that is not getting the stream.
 import crypto from 'crypto';
 import express from 'express';
 import { resolveDestinations } from '../services/platforms/resolver.js';
-import { checkRtmpDestination } from '../services/stream-store.js';
+import { checkRtmpDestination, discordOwnerOfKey } from '../services/stream-store.js';
+import { tellStreamer } from '../../core/restream-alerts.js';
+import { query } from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { fromThisMachine } from '../../utils/local-request.js';
 
-const router = express.Router();
 const SECRET = process.env.RELAY_INTERNAL_SECRET;
-
-const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 /** Constant-time secret compare (audit 2026-11-22 L6). */
 export function secretMatches(given, expected) {
@@ -35,16 +35,16 @@ export async function filterReachable(destinations, failed, check = checkRtmpDes
   return out;
 }
 
-router.post('/internal/resolve-destinations', async (req, res) => {
-  // The relay runs on this host and calls 127.0.0.1:3001 directly; anything that came through nginx/Cloudflare
-  // arrives from nginx on loopback too, but with X-Forwarded-For set, so that is refused as well.
-  const peer = req.socket?.remoteAddress || '';
-  if (!LOOPBACK.has(peer) || req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip']) {
-    return res.status(404).end();
-  }
-  if (!secretMatches(req.headers['x-relay-secret'], SECRET)) {
-    return res.status(403).json({ error: 'forbidden' });
-  }
+/** Only the relay on this host: it calls 127.0.0.1:3001 directly. */
+function relayOnly(req, res, next) {
+  if (!fromThisMachine(req)) return res.status(404).end();
+  if (!secretMatches(req.headers['x-relay-secret'], SECRET)) return res.status(403).json({ error: 'forbidden' });
+  return next();
+}
+
+export function createStreamInternalRouter({ ownerOf = (key) => discordOwnerOfKey({ query }, key), tell = tellStreamer } = {}) {
+const router = express.Router();
+router.post('/internal/resolve-destinations', relayOnly, async (req, res) => {
   const streamKey = req.body && req.body.streamKey;
   if (!streamKey) return res.status(400).json({ error: 'streamKey required' });
   try {
@@ -59,4 +59,19 @@ router.post('/internal/resolve-destinations', async (req, res) => {
   }
 });
 
-export default router;
+// { streamKey, ref, destinations: [{ name, platform, error, downAt, backAt }] } -> { ref } (core/restream-alerts.js)
+router.post('/internal/stream-problem', relayOnly, async (req, res) => {
+  const { streamKey, ref, destinations } = req.body || {};
+  if (!streamKey || !Array.isArray(destinations)) return res.status(400).json({ error: 'streamKey and destinations required' });
+  try {
+    const userId = await ownerOf(String(streamKey));
+    return res.json(userId ? await tell({ userId, destinations, ref: ref ? String(ref) : null }) : { ref: null });
+  } catch (err) {
+    logger.error('[stream-internal] telling the streamer failed: ' + err.message);
+    return res.status(500).json({ error: 'failed' });
+  }
+});
+return router;
+}
+
+export default createStreamInternalRouter();

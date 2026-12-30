@@ -107,15 +107,20 @@
 
 /* Sticky save bar (cf-manage.js): only for forms that already submit somewhere */
 .cf-savebar {
-    position: sticky; bottom: var(--cf-4); z-index: 50;
-    display: flex; align-items: center; gap: var(--cf-3);
+    position: sticky; bottom: calc(var(--cfs-bar-h, 0px) + var(--cf-4)); z-index: 50;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--cf-2) var(--cf-3);
     margin-top: var(--cf-4); padding: 10px var(--cf-3) 10px var(--cf-4);
     background: var(--cf-surface); border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius-lg);
     box-shadow: var(--cf-shadow-pop);
     font-size: var(--cf-text-sm); color: var(--cf-text-2);
 }
 .cf-savebar[hidden] { display: none; }
-.cf-savebar-text { flex: 1; min-width: 0; }
+.cf-savebar-text { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.cf-savebar-said { margin: 0; }
+.cf-savebar-wrong { list-style: none; margin: var(--cf-1) 0 0; padding: 0; max-height: 30vh; overflow-y: auto; }
+.cf-savebar-wrong[hidden] { display: none; }
+.cf-savebar-wrong .btn-link { padding: 0; min-height: 0; font-size: inherit; vertical-align: baseline; text-align: left; }
+.cf-savebar [aria-disabled="true"] { opacity: 0.6; cursor: progress; }
 .cf-savebar-text strong { color: var(--cf-text); font-weight: 600; }
 
 /* ---------------------------------------------------------------- overview */
@@ -361,6 +366,7 @@ mark.cf-hit { background: var(--cf-accent-soft); color: inherit; border-radius: 
     .cf-sidenav.is-open { transform: none; visibility: visible; transition: transform var(--cf-base) var(--cf-ease); box-shadow: 8px 0 32px rgb(0 0 0 / 0.35); }
     .cf-sidenav-backdrop:not([hidden]) { display: block; position: fixed; inset: var(--cf-header-h) 0 0 0; z-index: 1000; background: rgb(0 0 0 / 0.5); }
     .cf-mobilebar { display: flex; align-items: center; gap: var(--cf-3); margin-bottom: var(--cf-4); }
+    @media (prefers-reduced-motion: reduce) { .cf-sidenav, .cf-sidenav * { transition: none !important; } }   /* or its links cannot take the focus: see .cfs-sheet in cf-site.css */
     .cf-mobilebar-server { font-size: var(--cf-text-sm); color: var(--cf-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (max-width: 640px) {
@@ -479,10 +485,10 @@ mark.cf-hit { background: var(--cf-accent-soft); color: inherit; border-radius: 
    ==========================================================================
    Everything above this line is the Compact style, kept as it shipped on
    2026-10-13 (only the section hues follow the new sections). Cards (the
-   default, also used when the attribute is missing) and Classic restyle the
-   same markup below; Classic builds on Cards. Every rule reads the --cf-*
-   tokens, so each style works with every colour theme. Markup only Cards and
-   Classic show (stat icons, the "Open" line) is hidden in Compact here. */
+   default, also used when the attribute is missing) restyles the same markup
+   below. Every rule reads the --cf-* tokens, so each style works with every
+   colour theme. Markup only Cards shows (stat icons, the "Open" line) is
+   hidden in Compact here. */
 
 /* Shared by all styles */
 .module-badges { display: contents; }
@@ -491,10 +497,10 @@ mark.cf-hit { background: var(--cf-accent-soft); color: inherit; border-radius: 
 .cf-style-pick {
     position: relative; display: inline-flex; align-items: center; gap: 6px;
     height: 32px; padding: 0 8px 0 10px;
-    border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-surface);
+    border: 1px solid var(--cf-field-line); border-radius: var(--cf-radius); background: var(--cf-surface);
     color: var(--cf-text-3); font-size: 12px; cursor: pointer; margin: 0;
 }
-.cf-style-pick:hover { border-color: var(--cf-border-strong); color: var(--cf-text); }
+.cf-style-pick:hover { border-color: var(--cf-text-3); color: var(--cf-text); }
 .cf-style-pick:focus-within { border-color: var(--cf-accent); box-shadow: 0 0 0 3px var(--cf-accent-soft); }
 .cf-style-pick select {
     appearance: none; -webkit-appearance: none; border: 0; outline: none; background-color: transparent;
@@ -743,59 +749,9 @@ mark.cf-hit { background: var(--cf-accent-soft); color: inherit; border-radius: 
     :root:not([data-style="compact"]) .cf-manage .page-content .page-section-title { font-size: 1.25rem !important; }
 }
 
-/* ---------------------------------------------------------------- Classic
-   The look before 2026-10-13: purple accent (tokens in cf-ui.css), each
-   section a rounded panel with an accent edge, upper-case coloured section
-   titles, glowing gradient tiles and horizontal cards. Builds on Cards. */
-:root[data-style="classic"] .cf-manage {
-    background:
-        radial-gradient(900px 520px at 100% -8%, color-mix(in srgb, var(--cf-accent) 13%, transparent), transparent 62%),
-        radial-gradient(700px 460px at -8% 38%, color-mix(in srgb, var(--cf-accent) 7%, transparent), transparent 60%);
-}
-:root[data-style="classic"] :is(.cf-manage, [data-sec], .modules-section[data-category], .sov h3) {
-    --cf-tile-bg: linear-gradient(140deg, color-mix(in srgb, var(--sec, var(--cf-accent)) 34%, var(--cf-surface)) 0%, color-mix(in srgb, var(--sec, var(--cf-accent)) 14%, var(--cf-surface)) 100%);
-    --cf-tile-hi: 0 4px 14px color-mix(in srgb, var(--sec, var(--cf-accent)) 22%, transparent);
-}
-:root[data-style="classic"] .cf-sidenav-link[aria-current="page"], :root[data-style="classic"] .cf-sidenav-link.is-active { box-shadow: inset 3px 0 0 var(--cf-accent); }
-:root[data-style="classic"] .cf-ov-title { font-weight: 800; font-size: 2rem; }
-:root[data-style="classic"] .cf-stat { border-left: 3px solid var(--sec, var(--cf-accent)) !important; border-radius: 4px 14px 14px 4px; flex-direction: column-reverse; }
-:root[data-style="classic"] .cf-stat dt { text-transform: uppercase; letter-spacing: 0.08em; font-size: 11.5px; font-weight: 600; margin: 2px 0 0; }
-:root[data-style="classic"] .cf-stat dd { font-weight: 800; }
-:root[data-style="classic"] .cf-manage .sov { border-radius: 16px; }
-:root[data-style="classic"] .modules-section {
-    padding: 22px 24px 24px; border: 1px solid var(--cf-border); border-left: 3px solid var(--cf-accent);
-    border-radius: 4px 16px 16px 4px; background: color-mix(in srgb, var(--cf-surface) 82%, transparent);
-}
-:root[data-style="classic"] .section-title {
-    font-size: var(--cf-text-md); font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em;
-    color: var(--sec-ink, var(--sec, var(--cf-text)));
-}
-:root[data-style="classic"] .section-desc { font-size: var(--cf-text-sm); }
-:root[data-style="classic"] .section-count { background: var(--cf-accent-soft); border-color: var(--cf-accent-line); color: var(--cf-accent-fg); font-weight: 600; }
-:root[data-style="classic"] .modules-section[data-category] .section-title i { border-color: transparent; }
-:root[data-style="classic"] .module-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
-:root[data-style="classic"] .module-card {
-    grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto 1fr;
-    grid-template-areas: "icon text" "icon badges" ". .";
-    gap: 6px 16px; min-height: 124px; padding: 22px 20px;
-    border-radius: 12px; background: var(--cf-surface-2);
-}
-:root[data-style="classic"] .module-card::before { display: none; }
-:root[data-style="classic"] .module-card:hover { border-color: var(--cf-accent-line); background: var(--cf-surface-2); }
-:root[data-style="classic"] .modules-section[data-category] .module-icon { border-color: transparent; }
-:root[data-style="classic"] .module-badges { justify-self: start; justify-content: flex-start; margin-top: 4px; }
-:root[data-style="classic"] .module-title { font-weight: 700; }
-:root[data-style="classic"] .module-open { display: none; }
-:root[data-style="classic"] .cf-manage .page-content .page-section-title { font-weight: 800 !important; }
-@media (max-width: 640px) {
-    :root[data-style="classic"] .modules-section { padding: 16px 14px; }
-    :root[data-style="classic"] .module-card { grid-template-areas: "icon text badges"; padding: 14px; min-height: 68px; }
-}
-
 /* ---------------------------------------------------------------- settings search + jump (wave 17)
    Matching individual settings under the overview search (cf-field-search.js mountResults) and
-   the highlight on the field a result (or a setup-checklist step) opened (?field=). Classic draws
-   the same classes from its own copy in manage-classic.ejs. */
+   the highlight on the field a result (or a setup-checklist step) opened (?field=). */
 .cf-field-results {
     margin: 0 0 var(--cf-5); padding: var(--cf-2); background: var(--cf-surface);
     border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg);
@@ -884,7 +840,8 @@ mark.cf-hit { background: var(--cf-accent-soft); color: inherit; border-radius: 
 /* ---------- Page state (manage-tailwind.ejs pageState, core/page-status.js) ----------
    Sidebar: a dot after each page that has a state. Filled accent = on; hollow ring = set up but
    switched off; nothing = never set up or unknown. The overview's badges reuse .cf-status. */
-.cf-sidenav-items a.has-dot { position: relative; padding-right: 22px; }
+/* Stronger than the padding of a menu entry in each style: a long name wraps before the dot. */
+:root .cf-sidenav-items a.has-dot.has-dot { position: relative; padding-right: 24px; overflow-wrap: break-word; }
 .cf-nav-dot { position: absolute; right: 9px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--cf-accent); }
 .cf-nav-dot.is-off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--cf-text-3); }
 .cf-status.is-off::before { display: inline-block !important; background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; opacity: 1; }
@@ -911,3 +868,15 @@ mark.cf-hit { background: var(--cf-accent-soft); color: inherit; border-radius: 
 .cf-ov-days .is-today { color: var(--cf-text-2); font-weight: 500; }
 @media (max-width: 760px) { .cf-ov-charts { grid-template-columns: minmax(0, 1fr); } }
 @media (forced-colors: active) { .cf-ov-bar, .cf-nav-dot { forced-color-adjust: none; } }
+
+/* The eight areas (partials/manage/_area-menu.ejs): the names of their groups head the pages. */
+.cf-sidenav-sub { margin: 8px 0 2px; padding-left: 2.35rem; font-size: 0.6875rem; color: var(--cf-text-3); }
+/* A page's name is a real heading; it looks like the title row around it. */
+.page-section-title h1 { margin: 0; font: inherit; line-height: inherit; letter-spacing: inherit; color: inherit; }
+.cf-manage.is-places { padding-top: 0 !important; }   /* its header takes its own space; the old bar floats above the page */
+.is-places .section-area { margin: 0 0 2px; font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text-3); }   /* overview: the area above the group's name */
+.is-places .modules-section { scroll-margin-top: calc(var(--cf-header-h) + 5rem); }   /* below the header and the search that sticks under it */
+@media (max-width: 1023.98px) {
+    :root .is-places .cf-sidenav-nav .cf-sidenav-link, :root .is-places .cf-sidenav-items a, .is-places .cf-sidenav-foot a { min-height: 44px; display: flex; align-items: center; }
+    .is-places .cf-sidenav-foot a { font-size: var(--cf-text-sm); }
+}

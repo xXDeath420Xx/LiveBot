@@ -5,14 +5,17 @@
   stylesheets must stay under the design system include it LAST in <head> instead, after those.
   Page-specific stylesheets (Font Awesome, /css/cf-settings.css, a page's own CSS) are plain
   <link> tags in the page, right after this include.
-  Locals: title (required; the full <title> text), description, path (canonical path, e.g. '/docs'), noindex.
-  Optional share-card overrides (pages that unfurl per item, e.g. /sprites/u/:id): ogTitle, ogImage (absolute URL), ogType.
+  Locals: title (required; the page's own name, the site's is added here: core/names.js), description, path (canonical path, e.g. '/docs'), noindex.
+  Optional share-card overrides (pages that unfurl per item): ogTitle, ogImage (absolute URL), ogType.
+  discordCard: a rich preview for links shared in Discord, only as built by dashboard/services/discord-card.js.
   The <html> tag itself stays in the page, with data-theme / data-density / data-style
   taken from locals.uiTheme, locals.uiDensity and locals.uiStyle (set by the preferences middleware).
 %>
 <%
-  const _siteTitle = (typeof title !== 'undefined' && title) ? title : 'CertiFried';
-  const _siteDesc = (typeof description !== 'undefined' && description) ? description : 'CertiFried: a free Discord bot for moderation, protection, stream alerts, levels, music and games, managed from a web dashboard.';
+  const _siteName = locals.SITE_NAME || 'CertiFried';
+  const _pageName = (typeof title !== 'undefined' && title) ? title : '';
+  const _siteTitle = locals.siteTitle ? locals.siteTitle(_pageName) : (_pageName || _siteName);
+  const _siteDesc = (typeof description !== 'undefined' && description) ? description : _siteName + ': a free Discord bot for moderation, protection, stream alerts, levels, music and games, managed from a web dashboard.';
   const _sitePath = (typeof path !== 'undefined' && path) ? path : null;
   const _ogTitle = (typeof ogTitle !== 'undefined' && ogTitle) ? ogTitle : _siteTitle;
   const _ogImage = (typeof ogImage !== 'undefined' && /^https:\/\//.test(String(ogImage))) ? ogImage : 'https://certifriedmultitool.com/images/CertiFried.png';
@@ -42,19 +45,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="darkreader-lock">
     <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+    <script src="/js/errors.js"></script>
     <script src="/js/csrf.js"></script>
     <title><%= _siteTitle %></title>
     <meta name="description" content="<%= _siteDesc %>">
     <% if (typeof noindex !== 'undefined' && noindex) { %><meta name="robots" content="noindex"><% } %>
-    <meta property="og:site_name" content="CertiFried">
+    <meta property="og:site_name" content="<%= _siteName %>">
     <% if (typeof ogType !== 'undefined' && ogType) { %><meta property="og:type" content="<%= ogType %>"><% } %>
     <meta property="og:title" content="<%= _ogTitle %>">
     <meta property="og:description" content="<%= _siteDesc %>">
     <meta property="og:image" content="<%= _ogImage %>">
     <% if (_sitePath) { %><link rel="canonical" href="https://certifriedmultitool.com<%= _sitePath %>"><meta property="og:url" content="https://certifriedmultitool.com<%= _sitePath %>"><% } %>
+    <% if (typeof discordCard !== 'undefined' && discordCard) { %><script id="discord:component-embed" type="application/json"><%- discordCard %></script><% } %>
     <% const _tcMeta = { light: '#f6f7f8', sand: '#faf6ef' }[locals.uiTheme] || '#0e0f11'; %>
     <% if (locals.uiTheme === 'auto') { %><meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f8"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0f11"><% } else { %><meta name="theme-color" content="<%= _tcMeta %>"><% } %>
-    <link rel="icon" type="image/png" href="/images/CertiFried.png">
+    <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48.png">
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
     <meta name="mobile-web-app-capable" content="yes">

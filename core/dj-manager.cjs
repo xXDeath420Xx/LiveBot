@@ -50,7 +50,6 @@ var path = require("path");
 var logger_1 = require("../utils/logger.cjs");
 var child_process_1 = require("child_process");
 var geminiApi = require("../utils/gemini-api.cjs");
-var musicMetrics = require("./music-metrics.cjs");
 var db_1 = require("../utils/db.cjs");
 var musicErrorReasons = require("../utils/music-error-reasons.cjs");
 var djLibrary = require("./dj-blocklist.cjs");
@@ -107,7 +106,7 @@ var DJManager = /** @class */ (function () {
         var hit = this._favoritesCache.get(guildId);
         if (hit && Date.now() - hit.at < DJ_LIBRARY_TTL_MS) return hit.rows;
         try {
-            var result = await db_1.default.execute("SELECT id, song_title, artist, url, priority FROM ai_dj_favorites WHERE guild_id = ? ORDER BY priority DESC, id ASC LIMIT 200", [guildId]);
+            var result = await db_1.default.execute("SELECT id, song_title, artist, url, priority FROM ai_dj_favorites WHERE guild_id = ? ORDER BY priority DESC, id ASC", [guildId]);
             var rows = result[0] || [];
             this._favoritesCache.set(guildId, { at: Date.now(), rows: rows });
             return rows;
@@ -116,7 +115,7 @@ var DJManager = /** @class */ (function () {
             return hit ? hit.rows : [];
         }
     };
-    /** Called after /music settings djblock|djfavorite changes so the next batch sees them immediately. */
+    /** Called after the block list or the favourites changed (core/dj-library.js), so the next batch sees them immediately. */
     DJManager.prototype.invalidateDJLibrary = function (guildId) {
         this._blocklistCache.delete(guildId);
         this._favoritesCache.delete(guildId);
@@ -188,6 +187,8 @@ var DJManager = /** @class */ (function () {
      * Piper's raw output has no header, so ffmpeg is told the model's own sample rate (22.05 kHz for
      * medium/high voices, 16 kHz for low ones) — it used to be told 22050 for every voice, which
      * played the low-quality voices ~38% too fast and high.
+     * The DJ's words are the bot's own, so a voice made from a real person never says them (core/voice-clone/policy.js):
+     * the default Piper voice does.
      */
     DJManager.prototype.generatePiperAudio = async function (text, modelName, finalOutputPath) {
         if (String(modelName).startsWith('kokoro:')) {
@@ -205,6 +206,10 @@ var DJManager = /** @class */ (function () {
             }
         }
         var modelPath = path.join(PIPER_MODEL_DIR, modelName);
+        if (modelName !== PIPER_DEFAULT_MODEL && require('../utils/piper-tts.cjs').modelOwnerId(modelPath)) {
+            logger_1.default.info("[DJ] The saved voice belongs to a person and never speaks for the DJ; using the default Piper voice");
+            return this.generatePiperAudio(text, PIPER_DEFAULT_MODEL, finalOutputPath);
+        }
         if (!fs.existsSync(modelPath)) {
             throw new Error("Piper model not found at: ".concat(modelPath));
         }
@@ -294,6 +299,7 @@ var DJManager = /** @class */ (function () {
                         (_b = (_a = this.client.musicPanelManager) === null || _a === void 0 ? void 0 : _a.get(queue.guild.id)) === null || _b === void 0 ? void 0 : _b.updatePanel();
                         return [2 /*return*/];
                     case 7: return [4 /*yield*/, this.player.search(audioFilePath, {
+                            searchEngine: 'ext:com.certifried.local-file',
                             requestedBy: this.client.user,
                             metadata: { isDJCommentary: true }
                         })];
@@ -395,6 +401,7 @@ var DJManager = /** @class */ (function () {
 
             // Search for the audio file as a playable track
             var searchResult = await this.player.search(audioFilePath, {
+                searchEngine: 'ext:com.certifried.local-file',
                 requestedBy: this.client.user,
                 metadata: { isDJCommentary: true, isSkipBanter: true }
             });
@@ -434,9 +441,9 @@ var DJManager = /** @class */ (function () {
     };
     DJManager.prototype.onPlayerFinish = function (queue, finishedTrack) {
         return __awaiter(this, void 0, void 0, function () {
-            var localPath_1, requester, djInitiatorId, finalUserId;
+            var localPath_1;
             var _this = this;
-            var _a, _b, _c, _d, _e;
+            var _a, _b, _c, _d;
             return __generator(this, function (_f) {
                 switch (_f.label) {
                     case 0:
@@ -464,17 +471,8 @@ var DJManager = /** @class */ (function () {
                                     logger_1.default.info("[Cleanup] Deleted commentary temp file: ".concat(localPath_1));
                             });
                         }
-                        return [3 /*break*/, 3];
+                        return [3 /*break*/, 1];
                     case 1:
-                        if (!finishedTrack.requestedBy) return [3 /*break*/, 3];
-                        requester = finishedTrack.requestedBy;
-                        djInitiatorId = (_e = queue.metadata) === null || _e === void 0 ? void 0 : _e.djInitiatorId;
-                        finalUserId = (requester.id === this.client.user.id && djInitiatorId) ? djInitiatorId : requester.id;
-                        return [4 /*yield*/, musicMetrics.incrementPlayCount(finishedTrack.url, queue.guild.id, finalUserId)];
-                    case 2:
-                        _f.sent();
-                        _f.label = 3;
-                    case 3:
                         // Pre-fetch logic: Only trigger if NOT already generating
                         // The queueEnd event handler will also trigger onQueueEnd, so we skip pre-fetch here
                         // to avoid race conditions and duplicate playlist generation
@@ -525,7 +523,7 @@ var DJManager = /** @class */ (function () {
                         djUser_1 = _c.sent();
                         if (!!djUser_1) return [3 /*break*/, 6];
                         logger_1.default.error("[DJ] Could not fetch the DJ initiator user (ID: ".concat(djInitiatorId, "). Ending session."));
-                        return [4 /*yield*/, this.client.channels.cache.get(queue.metadata.channelId)];
+                        return [4 /*yield*/, queue.guild.channels.cache.get(queue.metadata.channelId)];
                     case 5:
                         channel = _c.sent();
                         if (channel && channel.isTextBased())
@@ -666,7 +664,7 @@ var DJManager = /** @class */ (function () {
                     case 19: return [3 /*break*/, 22];
                     case 20:
                         logger_1.default.warn("[DJ] No playable tracks found for new recommendations.");
-                        return [4 /*yield*/, this.client.channels.cache.get(queue.metadata.channelId)];
+                        return [4 /*yield*/, queue.guild.channels.cache.get(queue.metadata.channelId)];
                     case 21:
                         channel = _c.sent();
                         if (channel && channel.isTextBased())
@@ -677,7 +675,7 @@ var DJManager = /** @class */ (function () {
                     case 22: return [3 /*break*/, 25];
                     case 23:
                         logger_1.default.info("[DJ] Gemini AI did not return new recommendations. Ending DJ session.");
-                        return [4 /*yield*/, this.client.channels.cache.get(queue.metadata.channelId)];
+                        return [4 /*yield*/, queue.guild.channels.cache.get(queue.metadata.channelId)];
                     case 24:
                         channel = _c.sent();
                         if (channel && channel.isTextBased())
@@ -778,7 +776,7 @@ var DJManager = /** @class */ (function () {
                             return [2 /*return*/];
                         }
                         logger_1.default.error("[Player Error] Guild: ".concat(queue.guild.id, ", Error: ").concat(error.message));
-                        return [4 /*yield*/, this.client.channels.cache.get(queue.metadata.channelId)];
+                        return [4 /*yield*/, queue.guild.channels.cache.get(queue.metadata.channelId)];
                     case 1:
                         channel = _a.sent();
                         if (channel && channel.isTextBased()) {

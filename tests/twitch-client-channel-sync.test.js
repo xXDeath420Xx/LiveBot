@@ -25,11 +25,11 @@ function makeBot(rows, { joined = [], query, now } = {}) {
 }
 
 test('a newly enabled row is joined (names normalised)', async () => {
-    const { bot, calls } = makeBot([{ channel_name: '#member20', is_enabled: 1 }]);
+    const { bot, calls } = makeBot([{ channel_name: '#mapletide18', is_enabled: 1 }]);
     const r = await bot.syncChannels();
-    assert.deepEqual(calls.join, ['member20']);
-    assert.deepEqual(r.joined, ['member20']);
-    assert.ok(bot.channels.has('member20'));
+    assert.deepEqual(calls.join, ['mapletide18']);
+    assert.deepEqual(r.joined, ['mapletide18']);
+    assert.ok(bot.channels.has('mapletide18'));
 });
 
 test('an already joined enabled channel is not joined again', async () => {

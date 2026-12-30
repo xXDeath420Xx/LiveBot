@@ -1,9 +1,9 @@
 import { SlashCommandBuilder, PermissionsBitField, EmbedBuilder } from 'discord.js';
-import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
-import { findBlockedStreamer } from '../../core/streamer-blocklist.js';
-import { validateAnnounceTemplate } from '../../utils/announce-template.js';
+import { resolvePeople } from '../../core/user-resolve.js';
+import { SHOUTOUT_DAYS } from '../../core/streamer-departure.js';
+import { addShoutouts, clearShoutouts, listShoutouts, shoutoutChannel } from '../../core/shoutout-list.js';
 
 export default {
     category: 'admin',
@@ -58,17 +58,10 @@ export default {
 
         await interaction.deferReply({ ephemeral: true });
 
-        // Get community support config for shoutout channel
-        const [configs] = await pool.execute(
-            'SELECT shoutout_channel_id FROM community_support_config WHERE guild_id = ?',
-            [guildId]
-        );
-
-        if (!configs.length || !configs[0].shoutout_channel_id) {
+        const shoutoutChannelId = await shoutoutChannel(guildId);
+        if (!shoutoutChannelId) {
             return interaction.editReply('No shoutout channel configured. Set up the community support system first.');
         }
-
-        const shoutoutChannelId = configs[0].shoutout_channel_id;
 
         if (sub === 'list') {
             return handleList(interaction, guildId, shoutoutChannelId);
@@ -83,14 +76,7 @@ export default {
 };
 
 async function handleList(interaction, guildId, shoutoutChannelId) {
-    const [subs] = await pool.execute(
-        `SELECT s.permanent, st.username
-         FROM subscriptions s
-         JOIN streamers st ON s.streamer_id = st.streamer_id
-         WHERE s.guild_id = ? AND s.announcement_channel_id = ?
-         ORDER BY s.permanent DESC, st.username ASC`,
-        [guildId, shoutoutChannelId]
-    );
+    const subs = await listShoutouts(guildId, shoutoutChannelId);
 
     if (subs.length === 0) {
         return interaction.editReply('No streamers in the shoutout list.');
@@ -104,47 +90,29 @@ async function handleList(interaction, guildId, shoutoutChannelId) {
         desc += '**Permanent:**\n' + permanent.map(s => `\u2B50 ${s.username}`).join('\n') + '\n\n';
     }
     if (rotating.length > 0) {
-        desc += '**Rotation (removable):**\n' + rotating.map(s => `\u25CB ${s.username}`).join('\n');
+        desc += '**Rotation (removable):**\n' + rotating.map(s => `\u25CB ${s.username}${s.shoutout_until ? `, until <t:${Math.floor(new Date(s.shoutout_until).getTime() / 1000)}:D>` : ''}`).join('\n');
     }
 
     const embed = new EmbedBuilder()
         .setColor(0x9146FF)
         .setTitle('Auto-Shoutout List')
-        .setDescription(desc)
+        .setDescription(desc.slice(0, 4096))
         .setFooter({ text: `${subs.length} total (${permanent.length} permanent, ${rotating.length} rotation)` });
 
     return interaction.editReply({ embeds: [embed] });
 }
 
 async function handleClear(interaction, guildId, shoutoutChannelId) {
-    // Get non-permanent subscriptions for this channel
-    const [toRemove] = await pool.execute(
-        `SELECT s.subscription_id, st.username, s.streamer_id
-         FROM subscriptions s
-         JOIN streamers st ON s.streamer_id = st.streamer_id
-         WHERE s.guild_id = ? AND s.announcement_channel_id = ? AND s.permanent = 0`,
-        [guildId, shoutoutChannelId]
-    );
-
-    if (toRemove.length === 0) {
+    const names = await clearShoutouts(guildId, shoutoutChannelId);
+    if (names.length === 0) {
         return interaction.editReply('No non-permanent streamers to remove. Only permanent entries exist.');
     }
-
-    // Delete them
-    const ids = toRemove.map(r => r.subscription_id);
-    await pool.execute(
-        // Soft-delete so the Dashboard "Recently removed" panel can quick-restore accidental removals.
-        `UPDATE subscriptions SET paused = 1, departed_at = NOW(), departed_reason = 'manual' WHERE subscription_id IN (${ids.map(() => '?').join(',')})`,
-        ids
-    );
-
-    const names = toRemove.map(r => r.username).join(', ');
-    logger.info(`[Shoutout] Cleared ${toRemove.length} non-permanent subscriptions in guild ${guildId}`);
+    logger.info(`[Shoutout] Cleared ${names.length} non-permanent subscriptions in guild ${guildId}`);
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'danger'))
         .setTitle('Shoutout List Cleared')
-        .setDescription(`Removed **${toRemove.length}** non-permanent streamer(s):\n${names}`)
+        .setDescription(`Removed **${names.length}** non-permanent streamer(s):\n${names.join(', ')}`.slice(0, 4096))
         .setFooter({ text: 'Permanent streamers were not affected' });
 
     return interaction.editReply({ embeds: [embed] });
@@ -152,87 +120,8 @@ async function handleClear(interaction, guildId, shoutoutChannelId) {
 
 async function handleAdd(interaction, guildId, shoutoutChannelId) {
     const usernamesRaw = interaction.options.getString('usernames');
-    const customMessage = interaction.options.getString('message') || null;
-    const msgCheck = validateAnnounceTemplate(customMessage);
-    if (!msgCheck.ok) return interaction.editReply(`❌ ${msgCheck.error}\nNothing was added.`);
-
-    const usernames = usernamesRaw
-        .split(/[,\n]+/)
-        .map(u => u.trim().toLowerCase().replace(/^@/, ''))
-        .filter(u => u.length > 0);
-
-    if (usernames.length === 0) {
-        return interaction.editReply('No valid usernames provided.');
-    }
-
-    const { getTwitchUser } = await import('../../utils/platforms/twitch-api.js');
-
-    const added = [];
-    const failed = [];
-    const existing = [];
-
-    const defaultMessage = 'Top supporter of the month is live! Go show them love and support';
-
-    for (const username of usernames) {
-        try {
-            const twitchUser = await getTwitchUser(username);
-            if (!twitchUser) {
-                failed.push({ username, reason: 'not found on Twitch' });
-                continue;
-            }
-            if (await findBlockedStreamer(guildId, { platform: 'twitch', platformUserId: twitchUser.id, username: twitchUser.login })) {
-                failed.push({ username: twitchUser.login, reason: "on this server's blocked streamers list (dashboard: Blocked streamers)" });
-                continue;
-            }
-
-            // Check/create streamer
-            const [existingStreamer] = await pool.execute(
-                'SELECT streamer_id FROM streamers WHERE platform = ? AND platform_user_id = ?',
-                ['twitch', twitchUser.id]
-            );
-
-            let streamerId;
-            if (existingStreamer.length > 0) {
-                streamerId = existingStreamer[0].streamer_id;
-            } else {
-                const [result] = await pool.execute(
-                    `INSERT INTO streamers (platform, platform_user_id, username, profile_image_url)
-                     VALUES ('twitch', ?, ?, ?)`,
-                    [twitchUser.id, twitchUser.login, twitchUser.profile_image_url || null]
-                );
-                streamerId = result.insertId;
-            }
-
-            // Check if already subscribed
-            const [existingSub] = await pool.execute(
-                'SELECT subscription_id FROM subscriptions WHERE guild_id = ? AND streamer_id = ?',
-                [guildId, streamerId]
-            );
-
-            if (existingSub.length > 0) {
-                existing.push(twitchUser.login);
-                continue;
-            }
-
-            // Add subscription (non-permanent, self-cleaning).
-            // 'external': a shoutout is staff promoting a streamer, who need not be — and often
-            // is not — a member of this server. Departure tracking must never retire these.
-            await pool.execute(
-                `INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, custom_message, delete_on_end, permanent, tracking_origin)
-                 VALUES (?, ?, ?, ?, 1, 0, 'external')`,
-                [guildId, streamerId, shoutoutChannelId, customMessage || defaultMessage]
-            );
-
-            added.push(twitchUser.login);
-
-            // Small delay for Twitch API rate limits
-            await new Promise(r => setTimeout(r, 200));
-        } catch (error) {
-            failed.push({ username, reason: error.message });
-        }
-    }
-
-    logger.info(`[Shoutout] Added ${added.length} streamers to shoutout in guild ${guildId}`);
+    const { error, added, existing, failed } = await addShoutouts(guildId, shoutoutChannelId, usernamesRaw, interaction.options.getString('message') || null);
+    if (error) return interaction.editReply(`${error}\nNothing was added.`);
 
     let desc = '';
     if (added.length > 0) {
@@ -249,7 +138,7 @@ async function handleAdd(interaction, guildId, shoutoutChannelId) {
         .setColor(added.length > 0 ? 0x57F287 : 0xED4245)
         .setTitle('Shoutout Add Results')
         .setDescription(desc)
-        .setFooter({ text: 'These are non-permanent and can be cleared with /alerts shoutout clear' });
+        .setFooter({ text: `They stay for ${SHOUTOUT_DAYS} days. /alerts shoutout clear takes them off earlier` });
 
     return interaction.editReply({ embeds: [embed] });
 }
@@ -307,15 +196,10 @@ async function handleLeaderboard(interaction, guildId) {
 
     // Resolve display names
     const entries = [];
+    const { users } = await resolvePeople(interaction.guild, interaction.client, leaderboard.map((e) => e.user_id));
     for (let i = 0; i < leaderboard.length; i++) {
         const entry = leaderboard[i];
-        let displayName = `<@${entry.user_id}>`;
-        try {
-            const member = await interaction.guild.members.fetch(entry.user_id);
-            displayName = member.displayName;
-        } catch {
-            // Fallback to mention
-        }
+        const displayName = users[entry.user_id]?.displayName ?? `<@${entry.user_id}>`;
 
         const rankBadge = i === 0 ? '\uD83E\uDD47' : i === 1 ? '\uD83E\uDD48' : i === 2 ? '\uD83E\uDD49' : `\`${i + 1}.\``;
         entries.push(

@@ -1,7 +1,7 @@
 /*
  * Re-announcement cooldown (core/feeds/reannounce-cooldown.js) and the GoLiveSlow p95 leaving out cooldown-held posts
  * (jobs/go-live-speed-watch.js, core/insights/insights-data.js loadGoLiveSpeed, core/feeds/latency-ledger.js recordGoLive).
- * Incident 2026-11-23: member58's post was deleted after 6 offline checks at 06:17:08, the stream restarted at
+ * Incident 2026-11-23: gravelpath's post was deleted after 6 offline checks at 06:17:08, the stream restarted at
  * 06:17:28 (new started_at) and the cooldown held the new post until 06:29:10; that one post fired GoLiveSlow.
  */
 import test from 'node:test';
@@ -12,7 +12,7 @@ import { checkGoLiveSpeed } from '../jobs/go-live-speed-watch.js';
 import { loadGoLiveSpeed } from '../core/insights/insights-data.js';
 
 const T = (s) => Date.parse(s);
-const SLOT = '100000000006961696-twitch-member58-1000000000065180465';
+const SLOT = '100000000000020009-twitch-gravelpath-1415373602068365473';
 const OLD_START = '2026-11-23T04:02:11Z';
 const NEW_START = '2026-11-23T06:17:28Z';
 
@@ -86,7 +86,7 @@ test('recordGoLive stores note cooldown and logs delay=cooldown', async () => {
     const calls = [];
     const db = { async execute(sql, a) { calls.push([sql, a]); return [{ affectedRows: 1 }]; } };
     await recordGoLive({
-        platform: 'twitch', streamerId: 6501, startedAt: NEW_START, channelId: '1000000000065180465', guildId: '100000000006961696',
+        platform: 'twitch', streamerId: 6501, startedAt: NEW_START, channelId: '1415373602068365473', guildId: '100000000000020009',
         messageId: null, detectedAt: T('2026-11-23T06:17:43Z'), path: 'push', note: COOLDOWN_NOTE,
     }, { db });
     const ins = calls.find(([sql]) => sql.includes('INSERT IGNORE INTO feed_latency_ledger'));

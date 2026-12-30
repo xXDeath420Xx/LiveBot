@@ -3,8 +3,9 @@
   into folding sections: the level-up announcement (with a live preview and "Send a test", POST
   /api/guilds/:id/leveling-admin/test-message), role rewards (the list posts to add-/remove-role-
   reward through two small forms after the main one, so the reward list can sit with its rules),
-  XP rate, boosts, no-XP channels and roles, and the periodic reset. Below the form, two
-  script-driven panels on /api/guilds/:id/leveling-admin: XP events and member XP.
+  XP rate, boosts, no-XP channels and roles, and the periodic reset. Below the form, four
+  script-driven panels on /api/guilds/:id/leveling-admin: XP events, member XP, "Levels from another bot"
+  (core/level-import.js) and "Reset all levels".
   Built on the settings-row kit (cf-settings.css); field names and ids from before are unchanged.
 %>
 <%
@@ -16,7 +17,7 @@ const lvBoostRoles = lvParse(lc.xp_boost_roles);
 const lvBoostChannels = lvParse(lc.xp_boost_channels);
 const lvOn = (v, dflt) => (v === undefined || v === null ? dflt : (v === true || Number(v) === 1));
 const lvMessage = typeof lc.level_up_message === 'string' && lc.level_up_message.trim() ? lc.level_up_message : 'Congrats {user}! You reached **Level {level}**!';
-const lvCurve = lc.xp_curve === 'arcane_linear' ? 'arcane_linear' : 'default';
+const lvCurve = ['arcane_linear', 'mee6'].includes(lc.xp_curve) ? lc.xp_curve : 'default';
 const lvXpMax = lc.xp_per_message_max !== undefined && lc.xp_per_message_max !== null && Number(lc.xp_per_message_max) > 0 ? Number(lc.xp_per_message_max) : '';
 const lvReactAwards = ['giver', 'receiver', 'both'].includes(lc.reaction_xp_awards) ? lc.reaction_xp_awards : 'both';
 // Stream XP (migration 561; core/stream-xp/rules.js holds the same defaults and ranges).
@@ -54,7 +55,7 @@ const lvSample = JSON.stringify({
         <div>
             <div class="page-section-title">
                 <i class="fas fa-trophy"></i>
-                <span>Leveling</span>
+                <h1><%= locals.pageTitle || 'Leveling' %></h1>
             </div>
             <div class="page-section-subtitle">Announcements, role rewards and how fast XP comes in.</div>
         </div>
@@ -218,6 +219,14 @@ const lvSample = JSON.stringify({
                         </tbody>
                     </table>
                 </div>
+                <div class="cf-row" data-no-savebar>
+                    <div class="cf-row-text">
+                        <span class="cf-row-label">Members who are past a level already</span>
+                        <p class="cf-row-desc">A reward is given when a member levels up past it. This gives it to everybody who got there before it was added, about one role a second. Nothing is announced.</p>
+                        <p class="cf-status-line" id="cfk-lv-give-result" aria-live="polite"></p>
+                    </div>
+                    <div class="cf-row-control"><button type="button" class="btn btn-secondary" id="cfk-lv-give">Give to everyone who qualifies</button></div>
+                </div>
                 <% } else { %>
                 <%- include('../kit/_state', { kind: 'empty', title: 'No role rewards yet', text: 'Add one below to give a role when members reach a level.', id: null, boxed: false, compact: true }) %>
                 <% } %>
@@ -230,14 +239,14 @@ const lvSample = JSON.stringify({
                         </div>
                         <div class="cf-field">
                             <label for="f-leveling-role_id">Role to give</label>
-                            <select id="f-leveling-role_id" name="role_id" form="cfk-lv-add-reward" class="form-select" required>
+                            <select data-gives="some" id="f-leveling-role_id" name="role_id" form="cfk-lv-add-reward" class="form-select" required>
                                 <%- include('../kit/_pick-options', { items: lvRoles, selected: null, kind: 'role', botTop: lvBotTop, empty: 'Choose a role' }) %>
                             </select>
                         </div>
                     </div>
                 </div>
                 <div class="cf-section-foot" data-no-savebar>
-                    <span class="cf-foot-note">Saved straight away. Members already past the level do not get it from levelling up; changing their XP under Member XP below gives it.</span>
+                    <span class="cf-foot-note">Saved straight away. Only a role you could give yourself in Discord can be a reward. Members who are past the level already get it with "Give to everyone who qualifies". <span class="cf-status-line" id="cfk-lv-reward-result" aria-live="polite"></span></span>
                     <button type="button" class="btn btn-primary" data-lv-add-reward>Add reward</button>
                 </div>
             </div>
@@ -264,6 +273,10 @@ const lvSample = JSON.stringify({
                         <label class="cf-opt">
                             <input type="radio" name="xp_curve" value="arcane_linear"<% if (lvCurve === 'arcane_linear') { %> checked<% } %>>
                             <span class="cf-opt-body"><span class="cf-opt-title">Linear</span><span class="cf-opt-desc">Level 1 costs 75 XP and each level after costs 100 more: level 10 costs 975. The same as Arcane's Linear curve.</span></span>
+                        </label>
+                        <label class="cf-opt">
+                            <input type="radio" name="xp_curve" value="mee6"<% if (lvCurve === 'mee6') { %> checked<% } %>>
+                            <span class="cf-opt-body"><span class="cf-opt-title">Like MEE6</span><span class="cf-opt-desc">Level 1 costs 100 XP, level 10 costs 955, level 50 costs 14,555. The same XP gives the same level as with MEE6.</span></span>
                         </label>
                     </div>
                 </div>
@@ -577,7 +590,7 @@ const lvSample = JSON.stringify({
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="monthly_reset_enabled">Reset levels on a schedule</label>
-                        <p class="cf-row-desc" id="monthly_reset_enabled-desc">Off unless you switch it on.</p>
+                        <p class="cf-row-desc" id="monthly_reset_enabled-desc"><% if (lv.next_reset_at) { %>Next reset: <%= cfTime.date(lv.next_reset_at) %>, just after midnight UTC.<% } else { %>Off. When you switch it on, the first reset comes after the days below, not straight away.<% } %></p>
                     </div>
                     <div class="cf-row-control">
                         <input type="checkbox" class="cf-switch" role="switch" id="monthly_reset_enabled" name="monthly_reset_enabled" aria-describedby="monthly_reset_enabled-desc" <%= lv.monthly_reset_enabled ? 'checked' : '' %>>
@@ -586,7 +599,7 @@ const lvSample = JSON.stringify({
                 <div class="cf-row cf-row--sub">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-leveling-reset_interval_days">Reset every</label>
-                        <p class="cf-row-desc" id="f-leveling-reset_interval_days-desc">The least time between resets, from 7 to 365 days.<% if (lv.last_reset_at) { %> Last reset: <%= new Date(lv.last_reset_at).toUTCString() %>.<% } %></p>
+                        <p class="cf-row-desc" id="f-leveling-reset_interval_days-desc">From 7 to 365 days, counted from the last reset or from the day you switch it on.</p>
                     </div>
                     <div class="cf-row-control">
                         <div class="cf-input-unit">
@@ -719,6 +732,94 @@ const lvSample = JSON.stringify({
             </div>
         </div>
     </details>
+
+    <details class="cf-section cf-fold" id="cfk-lv-import-fold">
+        <summary class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="lv-import-title">Levels from another bot</h2>
+                <p class="cf-section-desc">Members keep the levels they earned with MEE6 or another bot. You see what changes before it is saved, and no level-up is posted for it.</p>
+            </div>
+        </summary>
+        <div class="cf-rows" id="cfk-lv-import">
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <span class="cf-row-label">From MEE6</span>
+                    <p class="cf-row-desc">Open your board, select everything (Ctrl+A), copy it and paste it below. MEE6 does not let bots read its boards, so this step is yours. One page holds 1,000 members; if there are more, you are told which page to add.</p>
+                    <p class="cf-row-desc">Does it say you are not allowed? Then your board is private. In MEE6's dashboard, open Leaderboard and switch on <strong>Make my server's leaderboard public</strong>.</p>
+                </div>
+                <div class="cf-row-control"><a class="btn btn-secondary" id="cfk-lv-import-open" href="https://mee6.xyz/api/plugins/levels/leaderboard/<%= guild.id %>?limit=1000&amp;page=0" target="_blank" rel="noopener noreferrer">Open your MEE6 board</a></div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-lv-import-text">The list</label>
+                    <p class="cf-row-desc" id="cfk-lv-import-text-desc">What you copied from MEE6. For any other bot, one member per line: an ID, a mention or a username, and then the number, such as <code>juniper.vale 25</code>. A CSV file with a heading works too.</p>
+                </div>
+                <div class="cf-row-control">
+                    <textarea id="cfk-lv-import-text" class="form-control" rows="5" spellcheck="false" aria-describedby="cfk-lv-import-text-desc" data-no-savebar></textarea>
+                    <input type="file" id="cfk-lv-import-file" class="form-control" accept=".json,.csv,.tsv,.txt" aria-label="Or pick a file with the list" data-no-savebar>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-lv-import-numbers">Numbers in a plain list</label>
+                    <p class="cf-row-desc">Data from MEE6 and a CSV with headings say this themselves.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-lv-import-numbers" class="form-select" data-no-savebar><option value="level">Levels</option><option value="xp">Total XP</option></select></div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text"><span class="cf-row-label" id="cfk-lv-import-keep-title">What stays as it was there</span></div>
+                <div class="cf-opts" role="radiogroup" aria-labelledby="cfk-lv-import-keep-title">
+                    <label class="cf-opt"><input type="radio" name="lv_import_keep" value="level" checked data-no-savebar><span class="cf-opt-body"><span class="cf-opt-title">The level</span><span class="cf-opt-desc">Everybody has the level they had there. What the next levels cost stays as you set it above.</span></span></label>
+                    <label class="cf-opt"><input type="radio" name="lv_import_keep" value="both" data-no-savebar><span class="cf-opt-body"><span class="cf-opt-title">Level and XP</span><span class="cf-opt-desc">This server takes over MEE6's level curve, for everybody. The next levels cost what they cost there.</span></span></label>
+                    <label class="cf-opt"><input type="radio" name="lv_import_keep" value="xp" data-no-savebar><span class="cf-opt-body"><span class="cf-opt-title">The XP</span><span class="cf-opt-desc">The XP decides the level on this server's curve, which can be a little lower or higher than it was there.</span></span></label>
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-lv-import-replace">Replace what members have here</label>
+                    <p class="cf-row-desc" id="cfk-lv-import-replace-desc">Off, levels only go up: who has more here keeps it. On, everybody on the list gets exactly what it says, also when that is lower.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-lv-import-replace" aria-describedby="cfk-lv-import-replace-desc" data-no-savebar></div>
+            </div>
+            <div id="cfk-lv-import-result" hidden>
+                <div class="cf-rows-head" id="cfk-lv-import-head"></div>
+                <div class="cf-table-wrap">
+                    <table class="cf-table cf-table--stack">
+                        <thead><tr><th scope="col">Member</th><th scope="col">Level now</th><th scope="col">Level after</th><th scope="col">Total XP after</th></tr></thead>
+                        <tbody id="cfk-lv-import-rows"></tbody>
+                    </table>
+                </div>
+                <div class="cf-row cf-row--stack" id="cfk-lv-import-notes"></div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line cf-foot-note" id="cfk-lv-import-status" aria-live="polite"></span>
+                <button type="button" class="btn btn-secondary" id="cfk-lv-import-show">Show what changes</button>
+                <button type="button" class="btn btn-primary" id="cfk-lv-import-save" hidden>Save these levels</button>
+            </div>
+        </div>
+    </details>
+
+    <details class="cf-section cf-section--danger cf-fold">
+        <summary class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="lv-resetall-title">Reset all levels</h2>
+                <p class="cf-section-desc">Everybody starts at level 0 again, now. Level reward roles are taken back, and stream alerts are paused for members below the stream sign-up level. It cannot be undone.</p>
+            </div>
+        </summary>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-lv-resetall-word">Type RESET to confirm</label>
+                    <p class="cf-row-desc"><%= lv.reset_exempt_staff ? 'Staff are left out, as chosen under Periodic reset.' : 'Staff are reset too. To leave them out, switch that on under Periodic reset and save first.' %></p>
+                </div>
+                <div class="cf-row-control"><input type="text" id="cfk-lv-resetall-word" class="form-control" autocomplete="off" data-no-savebar></div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line cf-foot-note" id="cfk-lv-resetall-result" aria-live="polite"></span>
+                <button type="button" class="btn btn-danger" id="cfk-lv-resetall">Reset all levels</button>
+            </div>
+        </div>
+    </details>
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
@@ -820,14 +921,25 @@ const lvSample = JSON.stringify({
     const addForm = $('cfk-lv-add-reward');
     const addBtn = document.querySelector('[data-lv-add-reward]');
     if (addBtn && addForm) {
-        const submitAdd = () => { if (addForm.reportValidity()) { addBtn.disabled = true; addForm.submit(); } };
+        const addLine = $('cfk-lv-reward-result');
+        // Sent with fetch, so a refused role is explained here instead of the page reloading as if it had worked.
+        const submitAdd = async () => {
+            if (!addForm.reportValidity()) return;
+            addBtn.disabled = true; setLine(addLine, 'Saving...');
+            try {
+                const res = await fetch(addForm.action, { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: new URLSearchParams(new FormData(addForm)) });
+                if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || ('Request failed (' + res.status + ')'));
+                if (new URL(res.url).searchParams.has('error')) throw new Error('The reward could not be saved. Try again.');
+                location.reload();
+            } catch (e) { setLine(addLine, e.message, 'is-bad'); addBtn.disabled = false; }
+        };
         addBtn.addEventListener('click', submitAdd);
         const lvlInput = $('f-leveling-level');
         if (lvlInput) lvlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAdd(); } });
     }
     document.querySelectorAll('[data-lv-remove-reward]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-            if (!confirm('Remove this role reward?')) return;
+        btn.addEventListener('click', async () => {
+            if (!await CFDialog.ask('Remove this role reward?', 'Remove it')) return;
             $('cfk-lv-reward-id').value = btn.getAttribute('data-lv-remove-reward');
             btn.disabled = true;
             $('cfk-lv-remove-reward').submit();
@@ -842,7 +954,7 @@ const lvSample = JSON.stringify({
             const tpl = document.querySelector('template[data-lv-tpl="' + kind + '"]');
             const list = document.querySelector('[data-lv-boosts="' + kind + '"]');
             if (!tpl || !list) return;
-            if (list.children.length >= 25) { alert('Up to 25 boosted ' + kind + 's.'); return; }
+            if (list.children.length >= 25) { CFDialog.say('Up to 25 boosted ' + kind + 's.', 'error'); return; }
             const row = tpl.content.firstElementChild.cloneNode(true);
             list.append(row);
             const sel = row.querySelector('select');
@@ -859,6 +971,56 @@ const lvSample = JSON.stringify({
         if (owner) owner.dispatchEvent(new CustomEvent('cf:dirty', { bubbles: true }));
     });
 
+    // ── Rewards for everybody who qualifies: runs in the background, so the page asks how far it is ──
+    const gvBtn = $('cfk-lv-give'), gvLine = $('cfk-lv-give-result');
+    async function watchGiving(asked) {
+        let r = null;
+        try { r = (await call('/give-rewards')).run; } catch (e) { setLine(gvLine, e.message, 'is-bad'); }
+        gvBtn.disabled = !!(r && r.running);
+        if (r && r.running) {
+            setLine(gvLine, 'Checked ' + num(r.checked) + ' of ' + num(r.total) + ' members, ' + num(r.given) + ' roles given.');
+            setTimeout(() => watchGiving(true), 2000);
+        } else if (asked && r) {
+            const failed = r.failed ? ' ' + num(r.failed) + ' could not be given: the role was deleted or is above the bot\'s role.' : '';
+            setLine(gvLine, r.error || ('Done: ' + num(r.given) + ' roles given, ' + num(r.checked) + ' members checked.' + failed), r.error ? 'is-bad' : r.failed ? 'is-warn' : 'is-ok');
+        }
+    }
+    if (gvBtn) {
+        gvBtn.addEventListener('click', async () => {
+            if (!await CFDialog.ask('Give the reward roles now?', 'Give the roles', 'Every member who has reached their level gets them.')) return;
+            gvBtn.disabled = true; setLine(gvLine, 'Starting...');
+            try { await call('/give-rewards', { method: 'POST' }); watchGiving(true); }
+            catch (e) { setLine(gvLine, e.message, 'is-bad'); gvBtn.disabled = false; }
+        });
+        watchGiving(false);
+    }
+
+    // ── Reset all levels: runs in the background, so the page asks how far it is ──
+    const rsWord = $('cfk-lv-resetall-word'), rsBtn = $('cfk-lv-resetall'), rsLine = $('cfk-lv-resetall-result');
+    const rsCounts = (r) => num(r.members) + ' members, ' + num(r.roles) + ' roles taken back'
+        + (r.rolesKept ? ', ' + num(r.rolesKept) + ' roles the bot could not take' : '') + (r.paused ? ', ' + num(r.paused) + ' stream alerts paused' : '') + '.';
+    async function watchReset(asked) {
+        let r = null;
+        try { r = (await call('/reset')).reset; } catch (e) { setLine(rsLine, e.message, 'is-bad'); }
+        if (r && r.running) {
+            rsBtn.disabled = true; rsBtn.closest('details').open = true;
+            setLine(rsLine, 'Resetting: ' + rsCounts(r));
+            setTimeout(() => watchReset(true), 2000);
+            return;
+        }
+        rsBtn.disabled = false;
+        if (!asked || !r) return;
+        if (r.error) setLine(rsLine, 'Stopped: ' + r.error, 'is-bad');
+        else { setLine(rsLine, 'Done: ' + rsCounts(r), 'is-ok'); rsWord.value = ''; mSearch.value = ''; searchMembers(); }
+    }
+    rsBtn.addEventListener('click', async () => {
+        if (rsWord.value.trim() !== 'RESET') { setLine(rsLine, 'Type RESET in the box first.', 'is-bad'); rsWord.focus(); return; }
+        rsBtn.disabled = true; setLine(rsLine, 'Starting...');
+        try { await call('/reset', { method: 'POST', body: JSON.stringify({ confirm: 'RESET' }) }); watchReset(true); }
+        catch (e) { setLine(rsLine, e.message, 'is-bad'); rsBtn.disabled = false; }
+    });
+    watchReset(false);
+
     // ── XP events ───────────────────────────────────────────────────────────────────────────
     const evStatus = $('lv-event-status');
     const evStop = $('lv-event-stop');
@@ -867,7 +1029,7 @@ const lvSample = JSON.stringify({
     function showEvent(current) {
         if (current && current.endsAt > Date.now()) {
             const live = current.startsAt <= Date.now();
-            evStatus.textContent = (live ? 'Running: ' : 'Starting soon: ') + current.name + ', ' + current.multiplier + ' times XP, until ' + new Date(current.endsAt).toLocaleString() + '.';
+            evStatus.textContent = (live ? 'Running: ' : 'Starting soon: ') + current.name + ', ' + current.multiplier + ' times XP, until ' + CFTime.text(current.endsAt) + '.';
             evStop.hidden = false;
         } else {
             evStatus.textContent = 'No XP event is running.';
@@ -892,7 +1054,7 @@ const lvSample = JSON.stringify({
         finally { evStart.disabled = false; }
     });
     evStop.addEventListener('click', async () => {
-        if (!confirm('End the XP event now?')) return;
+        if (!await CFDialog.ask('End the XP event now?', 'End the event', { keep: 'Let it run' })) return;
         evStop.disabled = true;
         try { await call('/xp-event/stop', { method: 'POST' }); showEvent(null); setLine(evResult, 'Ended', 'is-ok'); }
         catch (e) { setLine(evResult, e.message, 'is-bad'); }
@@ -950,7 +1112,7 @@ const lvSample = JSON.stringify({
         const amount = Number(mAmount.value);
         if (!Number.isInteger(amount) || amount < 0) { setLine(mResult, 'Enter a whole number.', 'is-bad'); return; }
         const verb = mAction.options[mAction.selectedIndex].textContent.toLowerCase();
-        if (!confirm(nameOf(chosen.user) + ': ' + verb + ' ' + num(amount) + '?')) return;
+        if (!await CFDialog.ask(nameOf(chosen.user) + ': ' + verb + ' ' + num(amount) + '?', 'Save it')) return;
         mApply.disabled = true; setLine(mResult, 'Saving...');
         try {
             const out = await call('/members/' + encodeURIComponent(chosen.user.id), { method: 'POST', body: JSON.stringify({ action: mAction.value, amount }) });
@@ -966,5 +1128,72 @@ const lvSample = JSON.stringify({
         finally { mApply.disabled = false; }
     });
     searchMembers();
+
+    // ── Levels from another bot ─────────────────────────────────────────────────────────────
+    const im = (id) => $('cfk-lv-import-' + id);
+    const FIRST_ROWS = 15;
+    const many = (n, one, more) => num(n) + ' ' + (n === 1 ? one : more);
+    async function sendList(path) {
+        const file = im('file').files[0];
+        const body = new FormData();
+        body.append('list', file && !im('text').value.trim() ? file : new Blob([im('text').value], { type: 'text/plain' }), 'list.txt');
+        body.append('numbers', im('numbers').value);
+        body.append('keep', document.querySelector('input[name="lv_import_keep"]:checked').value);
+        body.append('replace', im('replace').checked ? '1' : '0');
+        const res = await fetch(api + path, { method: 'POST', credentials: 'same-origin', body });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(out.error || ('Request failed (' + res.status + ')'));
+        return out;
+    }
+    function showImport(out) {
+        const changes = out.rows.filter((r) => r.change !== 'same');
+        const line = (r) => el('tr', {},
+            el('td', { label: 'Member' }, window.CFUser ? CFUser.cell(r.user) : el('span', { textContent: nameOf(r.user) })),
+            el('td', { label: 'Level now' }, el('span', { className: 'lv-num', textContent: String(r.before) })),
+            el('td', { label: 'Level after' }, el('span', { className: 'lv-level', textContent: String(r.after) + (r.after < r.before ? ' (lower)' : '') })),
+            el('td', { label: 'Total XP after' }, el('span', { className: 'lv-num', textContent: num(r.total) })));
+        im('rows').replaceChildren(...changes.slice(0, FIRST_ROWS).map(line));
+        im('head').textContent = out.saved ? 'Saved' : (changes.length ? 'What changes' : 'Nothing changes');
+        const notes = [];
+        if (out.up) notes.push(out.saved ? many(out.up, 'member went up.', 'members went up.') : many(out.up, 'member goes up.', 'members go up.'));
+        if (out.down) notes.push(out.saved ? many(out.down, 'member went down.', 'members went down.') : many(out.down, 'member goes down.', 'members go down.'));
+        if (out.same) notes.push(many(out.same, 'member on the list already has', 'members on the list already have') + ' at least that much here.');
+        if (out.others.up || out.others.down) notes.push('With the new curve, members who are not on the list change level too: ' + num(out.others.up) + ' up, ' + num(out.others.down) + ' down.');
+        if (out.gone) notes.push(many(out.gone, 'person on the list is not in this server any more and is left out.', 'people on the list are not in this server any more and are left out.'));
+        if (out.unknown.length) notes.push('No member has the username ' + out.unknown.slice(0, 8).join(', ') + (out.unknown.length > 8 ? ' and ' + num(out.unknown.length - 8) + ' more' : '') + '.');
+        if (out.unread.length) notes.push((out.unread.length === 1 ? 'Line ' : 'Lines ') + out.unread.slice(0, 12).join(', ') + (out.unread.length > 12 ? ' and ' + num(out.unread.length - 12) + ' more' : '') + ' could not be read.');
+        const box = [el('p', { className: 'cf-row-desc', textContent: notes.join(' ') })];
+        if (out.nextPage) {
+            box.push(el('p', { className: 'cf-row-desc' }, 'That page is full, so there are more members. Open ',
+                el('a', { href: out.nextPage.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'page ' + out.nextPage.number }), ', copy it too and paste it under the first.'));
+        }
+        if (out.saved && out.rewarded) box.push(el('p', { className: 'cf-row-desc', textContent: many(out.rewarded, 'of them has', 'of them have') + ' reached a level with a role. "Give to everyone who qualifies", under Role rewards, gives out the roles.' }));
+        if (changes.length > FIRST_ROWS) {
+            const more = el('button', { type: 'button', className: 'btn btn-sm btn-secondary', textContent: 'Show all ' + num(changes.length) });
+            more.addEventListener('click', () => { im('rows').append(...changes.slice(FIRST_ROWS).map(line)); more.remove(); });
+            box.push(el('div', {}, more));
+        }
+        im('notes').replaceChildren(...box);
+        im('result').hidden = false;
+        im('save').hidden = out.saved || !changes.length && !out.others.up && !out.others.down;
+    }
+    async function runImport(path, busy) {
+        im('show').disabled = im('save').disabled = true;
+        setLine(im('status'), busy);
+        try {
+            const out = await sendList(path);
+            showImport(out);
+            setLine(im('status'), out.saved ? 'Saved.' : '', out.saved ? 'is-ok' : undefined);
+            if (out.saved) searchMembers();
+        } catch (e) { im('save').hidden = true; if (path !== '/import') im('result').hidden = true; setLine(im('status'), e.message, 'is-bad'); }
+        finally { im('show').disabled = im('save').disabled = false; }
+    }
+    im('show').addEventListener('click', () => runImport('/import/preview', 'Comparing...'));
+    im('save').addEventListener('click', async () => { if (await CFDialog.ask('Save these levels?', 'Save them')) runImport('/import', 'Saving...'); });
+    // What is shown belongs to what was sent: after a change it has to be asked again.
+    const stale = () => { im('result').hidden = im('save').hidden = true; setLine(im('status'), ''); };
+    $('cfk-lv-import').addEventListener('input', stale);
+    im('file').addEventListener('change', () => { if (im('file').files.length) im('text').value = ''; stale(); });
+    if (location.hash === '#cfk-lv-import') { im('fold').open = true; $('cfk-lv-import').scrollIntoView(); }
 })();
 </script>

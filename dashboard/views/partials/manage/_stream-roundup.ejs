@@ -1,0 +1,106 @@
+<%#
+  The monthly round-up, a section of the Streamers page (included by streaming.ejs). The settings are the `stream-roundup`
+  spec, saved through /feature-config/stream-roundup. The last post is /stream-roundup (core/stream-roundup.js); what the next one looks
+  like and when it comes is the row kit/_post-preview.
+%>
+<section class="cf-section" id="cfk-stream-roundup" aria-labelledby="cfk-ru-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-ru-title">Monthly round-up</h2>
+            <p class="cf-section-desc">A post on the 1st about the month that ended: who was live for how long, the favourite games and the longest stream. A month without streams is skipped.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text"><label class="cf-row-label" for="cfk-ru-enabled">Post it every month</label></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-ru-enabled" data-no-savebar></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="cfk-ru-channel">Post in</label></div>
+            <div class="cf-row-control"><select id="cfk-ru-channel" class="form-select" data-no-savebar><option value="">Choose a channel</option><% (channels || []).filter(c => c.type === 0 || c.type === 5 || c.type === undefined).forEach(c => { %><option value="<%= c.id %>">#<%= c.name %></option><% }) %></select></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-ru-hour">Time</label>
+                <p class="cf-row-desc" id="cfk-ru-zone-desc">In the server's timezone.</p>
+            </div>
+            <div class="cf-row-control"><select id="cfk-ru-hour" class="form-select" aria-describedby="cfk-ru-zone-desc" data-no-savebar><% for (let h = 0; h < 24; h++) { %><option value="<%= h %>"><%= String(h).padStart(2, '0') %>:00</option><% } %></select></div>
+        </div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-ru-viewers">Viewer numbers</label>
+                <p class="cf-row-desc">Adds the most viewers each streamer had. The list is still ordered by time live, so nobody is ranked by size.</p>
+            </div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-ru-viewers" data-no-savebar></div>
+        </div>
+        <div class="cf-row cf-row--stack">
+            <p class="cf-row-desc">Left out: streamers who are paused or blocked here, members with a role that is never announced, and everybody who opted out of leaderboards with /privacy or of tracking on the viewer privacy page. A stream counts for the game it ended with.</p>
+            <p class="cf-row-desc" id="cfk-ru-last-desc" hidden></p>
+        </div>
+        <%- include('../kit/_post-preview', { pp: { feature: 'stream-roundup', fields: { enabled: 'cfk-ru-enabled', channel_id: 'cfk-ru-channel', hour: 'cfk-ru-hour', show_viewers: 'cfk-ru-viewers' }, later: true } }) %>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="cfk-ru-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-primary" id="cfk-ru-save" disabled>Save round-up</button>
+        </div>
+    </div>
+</section>
+<script>
+(function () {
+    const $ = (id) => document.getElementById('cfk-ru-' + id);
+    if (!$('save')) return;
+    const api = '/api/guilds/<%= guild.id %>';
+    const say = (text, tone) => { $('status').textContent = text; $('status').className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
+    async function call(method, path, body) {
+        const r = await fetch(api + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+        return j;
+    }
+    const isOn = (v) => v === true || v === 1 || v === '1';
+    /** The line about the next post, for what is saved now. */
+    const saved = () => window.CFPostPreview.reset(document.querySelector('[data-post-preview="stream-roundup"]'));
+
+    async function loadStatus() {
+        const s = await call('GET', '/stream-roundup');
+        $('zone-desc').textContent = `In the server's timezone (${s.zone}).`;
+        $('last-desc').textContent = s.last || '';
+        $('last-desc').hidden = !s.last;
+    }
+
+    async function load() {
+        try {
+            const { config } = await call('GET', '/feature-config/stream-roundup');
+            $('enabled').checked = isOn(config.enabled);
+            $('viewers').checked = isOn(config.show_viewers);
+            const channel = config.channel_id ? String(config.channel_id) : '';
+            // A saved channel that is gone stays visible, so saving something else does not drop it without a word.
+            if (channel && ![...$('channel').querySelectorAll('option')].some((o) => o.value === channel)) {
+                const gone = document.createElement('option');
+                gone.value = channel;
+                gone.textContent = 'Deleted channel';
+                $('channel').appendChild(gone);
+            }
+            $('channel').value = channel;
+            $('hour').value = String(config.hour ?? 12);
+            $('save').disabled = false;
+            saved();
+            await loadStatus();
+        } catch (e) { say(e.message, 'bad'); }
+    }
+
+    $('save').addEventListener('click', async () => {
+        const body = { enabled: $('enabled').checked, channel_id: $('channel').value, hour: $('hour').value, show_viewers: $('viewers').checked };
+        if (body.enabled && !body.channel_id) return say('Choose a channel first.', 'bad');
+        $('save').disabled = true;
+        say('Saving', 'busy');
+        try {
+            const j = await call('PUT', '/feature-config/stream-roundup', body);
+            say(String(j.message || '').replace(/^Monthly round-up updated\.?\s*/, 'Saved. ').trim(), 'ok');
+            saved();
+        } catch (e) { say(e.message, 'bad'); }
+        finally { $('save').disabled = false; }
+    });
+
+    load();
+})();
+</script>

@@ -10,12 +10,15 @@
  *   keyHash(key)                    SHA-256 hex, what is looked up
  *   createSigner({ secret, now })   .sign({ profileId, keyHash, playId, ttlMs }) → { exp, sig }; .verify({ … exp, sig }) → bool
  *   audioPath(key, playId, { exp, sig })
- *   proxyAudio(req, res, upstreamUrl, { fetchImpl, timeoutMs })   pipe one request (Range kept) → resolves when done
+ *   proxyAudio(req, res, upstreamUrl, { fetchImpl, open, timeoutMs })   pipe one request (Range kept) → resolves when done
  *
- * Tested in tests/stream-bot-music-audio.test.js (a local upstream server, Range and errors).
+ * Tested in tests/stream-bot-music-audio.test.js (a local upstream server, Range and errors) and tests/song-link-addresses.test.js
+ * (whose audio is opened at all).
  */
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
+import { openPublic } from '../../../utils/safe-fetch.js';
+import { isResolverAudio } from '../../../utils/music-resolver-config.js';
 
 export const KEY_SHAPE = /^sbm_[A-Za-z0-9_-]{32}$/;
 export const newOverlayKey = () => `sbm_${crypto.randomBytes(24).toString('base64url')}`;
@@ -50,15 +53,26 @@ export function createSigner({ secret, now = () => Date.now() } = {}) {
 
 export const audioPath = (key, playId, { exp, sig }) => `/stream/bot/overlay/music/${encodeURIComponent(key)}/audio/${encodeURIComponent(playId)}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
 
-const PASS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag'];
+const PASS = ['content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag'];
 const RANGE = /^bytes=\d*-\d*$/;
+const SOUND = /^(?:(?:audio|video)\/|application\/(?:ogg|octet-stream)\b)/i;
+
+/**
+ * A song may be requested by link, and that link can name any address. Our own resolver relay is opened as it is; everything else only on
+ * the public internet, each redirect checked again, so that nobody has this server read its own services out to them.
+ */
+async function openAudio(url, { headers, signal, fetchImpl, open }) {
+    if (!isResolverAudio(url)) return open(url, { headers, signal });
+    const r = await fetchImpl(url, { headers, redirect: 'follow', signal });
+    return { status: r.status, headers: Object.fromEntries(r.headers), body: r.body && Readable.fromWeb(r.body) };
+}
 
 /**
  * Stream `upstreamUrl` to the response. Only the Range header goes upstream; only media headers come back.
- * 502 when the upstream answers with an error or cannot be reached; nothing is retried here (the player reports
- * the failure and the engine resolves the song again).
+ * 502 when the upstream answers with an error or with something that is no sound (a page would open as one of ours), or cannot be
+ * reached; nothing is retried here (the player reports the failure and the engine resolves the song again).
  */
-export async function proxyAudio(req, res, upstreamUrl, { fetchImpl = globalThis.fetch, timeoutMs = 15_000 } = {}) {
+export async function proxyAudio(req, res, upstreamUrl, { fetchImpl = globalThis.fetch, open = openPublic, timeoutMs = 15_000 } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const onClose = () => controller.abort();
@@ -68,7 +82,7 @@ export async function proxyAudio(req, res, upstreamUrl, { fetchImpl = globalThis
         const headers = { 'user-agent': 'CertiFried stream music' };
         const range = String(req.headers?.range || '');
         if (RANGE.test(range)) headers.range = range;
-        upstream = await fetchImpl(upstreamUrl, { headers, redirect: 'follow', signal: controller.signal });
+        upstream = await openAudio(upstreamUrl, { headers, signal: controller.signal, fetchImpl, open });
     } catch {
         clearTimeout(timer);
         req.off?.('close', onClose);
@@ -76,21 +90,23 @@ export async function proxyAudio(req, res, upstreamUrl, { fetchImpl = globalThis
         return false;
     }
     clearTimeout(timer);   // the connect timeout; the body streams for as long as the song
-    if (!upstream.ok && upstream.status !== 206) {
-        try { await upstream.body?.cancel(); } catch { /* ignore */ }
+    const { status, headers: got, body } = upstream;
+    const type = got['content-type'] || 'application/octet-stream';
+    if (status < 200 || status > 299 || !SOUND.test(type)) {
+        body?.destroy();
         req.off?.('close', onClose);
-        if (!res.headersSent) res.status(upstream.status === 416 ? 416 : 502).json({ ok: false, error: 'audio_upstream' });
+        if (!res.headersSent) res.status(status === 416 ? 416 : 502).json({ ok: false, error: 'audio_upstream' });
         return false;
     }
-    res.status(upstream.status);
-    for (const h of PASS) { const v = upstream.headers.get(h); if (v) res.setHeader(h, v); }
-    if (!upstream.headers.get('accept-ranges')) res.setHeader('accept-ranges', 'bytes');
+    res.status(status);
+    res.setHeader('content-type', type);
+    for (const h of PASS) { const v = got[h]; if (v) res.setHeader(h, v); }
+    if (!got['accept-ranges']) res.setHeader('accept-ranges', 'bytes');
     res.setHeader('cache-control', 'no-store');
     res.setHeader('x-accel-buffering', 'no');
     res.setHeader('x-content-type-options', 'nosniff');
-    if (!upstream.body) { res.end(); return true; }
+    if (!body) { res.end(); return true; }
     return new Promise((resolve) => {
-        const body = Readable.fromWeb(upstream.body);
         body.on('error', () => { try { res.destroy(); } catch { /* gone */ } resolve(false); });
         res.on('close', () => { req.off?.('close', onClose); body.destroy(); resolve(true); });
         body.pipe(res);

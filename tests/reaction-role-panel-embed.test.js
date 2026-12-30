@@ -408,7 +408,7 @@ test('takeover: the rebuild maps the original embed onto the panel columns, and 
         name: 'Pick your region', mode: 'multiple', color: 0x2ecc71,
         description: ORIGINAL.description, fields: [],
         embedExtras: originalEmbedExtras(ORIGINAL),
-        roles: [['🇪🇺', '1000000000007429908', 'Europe'], ['🦅', '1000000000061188413', 'North America']],
+        roles: [['🇪🇺', '1466950885136400708', 'Europe'], ['🦅', '1466950886134644788', 'North America']],
     };
     const data = takeover.rebuiltPanelEmbedData(panel);
     assert.equal(data.title, 'Pick your region');
@@ -605,7 +605,8 @@ function fakeBot({ sendFails = false } = {}) {
             return msg;
         },
     };
-    return { sent, botClient: { channels: { fetch: async () => channel }, guilds: { cache: { get: () => null } } } };
+    const guild = { channels: { fetch: async () => channel }, roles: { cache: new Map(), fetch: async () => null } };
+    return { sent, channel, botClient: { guilds: { cache: { get: () => guild } } } };
 }
 
 async function withPanelRows(panelRow, mappings, fn) {
@@ -715,10 +716,9 @@ test('postPanelMessage: a message whose id cannot be recorded is deleted, or log
         assert.equal(sent[0].deleted, true);
 
         const stuckBot = fakeBot();
-        const ch = await stuckBot.botClient.channels.fetch();
+        const ch = stuckBot.channel;
         const send = ch.send.bind(ch);
         ch.send = async (p) => { const m = await send(p); m.delete = async () => { throw new Error('Missing Permissions'); }; return m; };
-        stuckBot.botClient.channels.fetch = async () => ch;
         const errors = await captureErrors(async () => {
             await assert.rejects(rr.postPanelMessage({ panel: STORED, mappings: STORED_MAPS, botClient: stuckBot.botClient }));
         });

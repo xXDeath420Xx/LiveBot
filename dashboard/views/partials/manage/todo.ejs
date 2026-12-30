@@ -35,7 +35,7 @@
 <div class="page-section" id="cfk-todo-page">
     <div class="page-section-header">
         <div>
-            <div class="page-section-title"><i class="fas fa-tasks"></i> <span>Task lists</span></div>
+            <div class="page-section-title"><i class="fas fa-tasks"></i> <h1><%= locals.pageTitle || 'Task lists' %></h1></div>
             <div class="page-section-subtitle">Manage them here or with <code>/todo</code> in Discord.</div>
         </div>
     </div>
@@ -291,7 +291,7 @@
     }
 
     async function deleteList(listId) {
-        if (!confirm('Delete this task list? Its message in Discord is deleted too.')) return;
+        if (!await CFDialog.ask('Delete this task list?', 'Delete the list', 'Its message in Discord is deleted too.')) return;
         try { await send(API + '/' + listId, 'DELETE'); }
         catch (e) { toast(e.message, 'error'); }
         loadLists();

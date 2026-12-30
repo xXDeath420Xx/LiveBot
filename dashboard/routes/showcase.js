@@ -30,7 +30,7 @@ const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp
 // `title` is plain text (the frame escapes it); `body` and `script` are trusted HTML.
 export function showcasePage({ title, body, script = '', narrow = false }) {
   return {
-    title: `${title} · CertiFried`,
+    title,
     description: 'CertiFried Creator Showcase: protected playback for creator content shared in Discord.',
     noindex: true,
     headHtml: stylesheetTag('/css/cf-public-pages.css'),
@@ -120,7 +120,7 @@ router.post('/showcase/upload/:token', upload.single('file'), async (req, res) =
     });
     res.json({ ok: true });
   } catch (e) {
-    res.status(500).json({ error: 'Processing failed' });
+    res.status(500).json({ error: e.say || 'Processing failed' });
   } finally { cleanup(); }
 });
 
@@ -145,7 +145,7 @@ export function showcasePlayerPage({ rawTitle, src }) {
  <p class="sc-sub">Creator content. Streaming only; downloading is turned off.</p>
  <div class="sc-player"><video id="p" controls playsinline controlsList="nodownload noplaybackrate" disablePictureInPicture oncontextmenu="return false"></video></div>
  <p class="sc-note">Please respect the creator: recording or sharing this content is not allowed.</p>`,
-    script: `<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+    script: `<script src="/vendor/hls.js-1.5.13/hls.min.js"></script>
 <script>
  var src = ${src};
  var el = document.getElementById('p');

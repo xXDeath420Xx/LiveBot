@@ -13,6 +13,10 @@
  *   recordNetworkBan(userId)         on GUILD_BAN_ADD           bumps guilds_banned_from
  *   recordNetworkMessage(message)    on MESSAGE_CREATE          sets last_message_at (debounced)
  *   getNetworkActivity(userId)       read side; join-gate uses this (Wave 367)
+ *   serversOf(userIds)               in how many different servers they joined and were active
+ *
+ * guilds_joined and guilds_active in the table are rough: a rejoin counts as another server, and active stops at 1. What
+ * people are shown and judged by comes from serversOf().
  *
  * Every writer is a single upsert; every reader is a single keyed row read. Debounce is in-memory
  * and bounded so a message-heavy guild cannot blow up the hot path.
@@ -160,6 +164,29 @@ export async function recordNetworkMessage(message) {
   }
 }
 
+/**
+ * In how many different servers each person joined and was active (posted or talked), from the records kept anyway: the
+ * join history and each member's last activity. Only joins the bot saw itself, in the year activity is kept for: of an
+ * older one nobody knows whether they posted there.
+ * @param {string[]} userIds
+ * @returns {Promise<Map<string, { joined: number, active: number }>>}
+ */
+export async function serversOf(userIds) {
+  const ids = [...new Set((userIds || []).map(String))];
+  const servers = new Map(ids.map((id) => [id, { joined: 0, active: 0 }]));
+  if (!ids.length) return servers;
+  const [joined] = await pool.query(
+    `SELECT user_id, COUNT(DISTINCT guild_id) AS n FROM member_join_history
+      WHERE user_id IN (?) AND source = 'live' AND joined_at >= NOW() - INTERVAL 365 DAY GROUP BY user_id`, [ids]);
+  const [active] = await pool.query(
+    `SELECT user_id, COUNT(*) AS n FROM member_activity
+      WHERE user_id IN (?) AND (last_message_at IS NOT NULL OR last_voice_at IS NOT NULL) GROUP BY user_id`, [ids]);
+  for (const r of joined) servers.get(String(r.user_id)).joined = Number(r.n);
+  for (const r of active) servers.get(String(r.user_id)).active = Number(r.n);
+  return servers;
+}
+
+/** What is known about a person across our servers, or null (also when it cannot be read: then nobody is judged by it). */
 export async function getNetworkActivity(userId) {
   if (!userId) return null;
   try {
@@ -167,6 +194,8 @@ export async function getNetworkActivity(userId) {
       `SELECT * FROM network_member_activity WHERE user_id = ? LIMIT 1`,
       [userId]
     );
-    return row || null;
+    if (!row) return null;
+    const { joined, active } = (await serversOf([userId])).get(String(userId));
+    return { ...row, guilds_joined: joined, guilds_active: active };
   } catch { return null; }
 }

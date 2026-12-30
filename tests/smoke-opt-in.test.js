@@ -71,10 +71,20 @@ test('featureGateFailure refuses cannabis/grow only', async () => {
     assert.equal(featureGateFailure(null), null);
 });
 
-test('slash and chat gates refuse cannabis/grow when the check throws', () => {
-    for (const f of ['events/interactionCreate.js', 'core/universal-commands.js']) {
-        assert.match(read(f), /featureGateFailure\(gate\)/);
-    }
+test('slash and chat gates refuse cannabis/grow when the check throws', async () => {
+    assert.match(read('events/interactionCreate.js'), /featureGateFailure\(gate\)/);
+    // Typed commands and buttons share core/command-access.js. A server whose settings cannot be read:
+    const { default: pool } = await import('../utils/db.js');
+    const { commandRefusal } = await import('../core/command-access.js');
+    const execute = pool.execute;
+    pool.execute = async () => [[]];
+    try {
+        const source = { member: { permissions: { has: () => true } }, user: { id: '100000000000000001' }, guildId: '200000000000000041', channelId: '3', guild: { get id() { throw new Error('no answer'); } } };
+        const ask = (name) => commandRefusal(source, { command: { category: 'community', data: { name, toJSON: () => ({}) } } }, { path: name });
+        assert.match(await ask('grow'), /unavailable right now/);
+        assert.match(await ask('cheers'), /unavailable right now/);
+        assert.equal(await ask('fun'), null, 'the rest stay open');
+    } finally { pool.execute = execute; }
 });
 
 test('legacy cannabis prefix commands apply the feature settings', () => {

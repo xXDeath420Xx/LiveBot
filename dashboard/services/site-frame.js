@@ -1,7 +1,7 @@
 /**
  * The shared site frame (views/site-frame.ejs: site head, header, footer, theme) for routes that
- * build their page as a string instead of rendering a template: the Sprite Tracker
- * (routes/sprites.js), the scam lookup, holiday countdowns, the showcase player and a few
+ * build their page as a string instead of rendering a template: the scam
+ * lookup, holiday countdowns, the showcase player and a few
  * one-off public pages.
  *
  *   await sendFramed(req, res, { title, description, path, headHtml, bodyHtml, scriptsHtml }, status)
@@ -17,6 +17,8 @@
  * through a view engine with it.
  */
 import { getPreferences, customThemeCss } from '../../core/user-preferences.js';
+import { layoutLocals } from '../../core/site-places.js';
+import { hasOwnVoice } from '../../core/voice-clone/people.js';
 import { isSuperAdmin } from '../../utils/constants.js';
 import logger from '../../utils/logger.js';
 
@@ -43,6 +45,8 @@ export async function ensureUiLocals(req, res) {
         }
         user.isSuperAdmin = isSuperAdmin(user.id);
         L.siteUser = user;
+        L.ownVoice = await hasOwnVoice(user.id);
+        Object.assign(L, layoutLocals(req.originalUrl, { prefs: L.userPrefs, owner: user.isSuperAdmin, ownVoice: L.ownVoice, editing: L.cfEditAs }));
     }
     if (req.method === 'GET' && !L.sitePath) L.sitePath = req.originalUrl;
     return L;

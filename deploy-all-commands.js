@@ -10,6 +10,7 @@ import encryption from './utils/encryption.js';
 // commands (core/command-registration.js). Raw module JSON went over Discord's 100 cap.
 import { buildDeployJson } from './core/command-mounts.js';
 import { withEntryPoint } from './utils/entry-point-command.js';
+import { forGlobalList, isPersonalCommand } from './core/personal-install.js';
 
 dotenv.config();
 
@@ -71,18 +72,22 @@ async function loadCommands() {
     }
 }
 
+/** Without the commands for people's own accounts: only the main application has those (core/personal-install.js). */
+const forServers = () => commands.filter((c) => !isPersonalCommand(c));
+
 /**
  * Deploy commands globally for the main bot
  */
-async function deployGlobal(token, clientId, botName) {
+async function deployGlobal(token, clientId, botName, { main = false } = {}) {
+    const list = main ? forGlobalList(commands) : forServers();
     try {
         const rest = new REST().setToken(token);
 
-        console.log(`\n[${botName}] Deploying ${commands.length} commands globally...`);
+        console.log(`\n[${botName}] Deploying ${list.length} commands globally...`);
 
         const data = await rest.put(
             Routes.applicationCommands(clientId),
-            { body: await withEntryPoint(rest, clientId, commands) } // keeps the Discord Activity's Entry Point command
+            { body: await withEntryPoint(rest, clientId, list) } // keeps the Discord Activity's Entry Point command
         );
 
         console.log(`[${botName}] Successfully deployed ${data.length} global commands`);
@@ -107,7 +112,7 @@ async function deployToGuilds(token, clientId, botName, guildIds) {
             try {
                 const data = await rest.put(
                     Routes.applicationGuildCommands(clientId, guildId),
-                    { body: commands }
+                    { body: forServers() }
                 );
                 console.log(`[${botName}]   Guild ${guildId}: ${data.length} commands`);
                 successCount++;
@@ -172,7 +177,8 @@ async function deployAll() {
     const mainResult = await deployGlobal(
         process.env.DISCORD_TOKEN,
         process.env.DISCORD_CLIENT_ID,
-        'CertiFried Utility (Main)'
+        'CertiFried Utility (Main)',
+        { main: true }
     );
     if (mainResult) success++; else failed++;
 

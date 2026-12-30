@@ -11,13 +11,14 @@
  *      harassment, raid-in) against this minute's snapshot + recent baseline.
  *   6. Posts fresh alerts to the broadcaster's configured Discord channel.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import axios from 'axios';
 import pool from '../utils/db.js';
 import encryption from '../utils/encryption.js';
 import { getBroadcasterAccessToken } from '../core/twitch-broadcaster-auth.js';
 import logger from '../utils/logger.js';
 import botManager from '../core/bot-manager.js';
+import { resolveFeedTarget } from '../core/feed-target.js';
 import { getAccessToken } from '../utils/platforms/twitch-api.js';
 import { drainBuckets, drainMentions, mentionTargets } from '../core/twitch-analytics-ingest.js';
 import { levelOf as viewerOptOut } from '../core/viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
@@ -35,7 +36,7 @@ export function startTwitchAnalyticsAggregator() {
         try { await runCycle(); }
         catch (e) { logger.error(`${LOG} cycle error`, { err: e.message }); }
         finally { running = false; }
-    });
+    }, { name: 'twitch-analytics' });
     logger.info(`${LOG} started (every minute)`);
 }
 export function stopTwitchAnalyticsAggregator() {
@@ -304,6 +305,14 @@ async function closeSession(broadcasterId, sessionId, startedAt, endedAt) {
          Number(changes.tc) || 0, Number(changes.cc) || 0,
          row.login || null,
          sessionId]);
+
+    // A new viewer record is told in the alert channel (notify_record_peak), measured against the streams we still have (a year).
+    try {
+        const [[before]] = await pool.execute(
+            'SELECT MAX(peak_viewers) AS peak FROM twitch_stream_sessions WHERE broadcaster_id = ? AND id <> ? AND ended_at IS NOT NULL', [broadcasterId, sessionId]);
+        const { dispatchRecordPeak } = await import('../core/twitch-analytics-alerts.js');
+        await dispatchRecordPeak(broadcasterId, Number(row.peak_viewers) || 0, Number(before?.peak) || 0);
+    } catch (err) { logger.warn(`[Aggregator] record check failed for session ${sessionId}: ${err.message}`); }
 
     // Wave 372 — fire-and-forget AI session recap on close. Opt-in per guild via
     // ai_auto_recap flag; the AI module itself gates on ai_enabled + daily call cap.
@@ -619,7 +628,7 @@ async function postPendingAlerts() {
         try {
             const client = botManager.getClientForGuild(row.alert_discord_guild_id);
             if (!client) continue;
-            const channel = await client.channels.fetch(row.alert_discord_channel_id).catch(() => null);
+            const { channel } = await resolveFeedTarget(client, row.alert_discord_channel_id, { guildId: row.alert_discord_guild_id });
             if (!channel) continue;
             const evidence = JSON.parse(row.evidence_json || '{}');
             const color = row.severity === 'critical' ? 0xE35858 : (row.severity === 'warning' ? 0xE2B23A : 0x5865F2);
@@ -655,4 +664,5 @@ async function postPendingAlerts() {
     if (seen.size) logger.info(`${LOG} posted ${seen.size} alert(s)`);
 }
 
+export const _test = { closeSession };
 export default { startTwitchAnalyticsAggregator, stopTwitchAnalyticsAggregator };

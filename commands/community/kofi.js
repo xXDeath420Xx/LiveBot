@@ -10,6 +10,7 @@ import {
   setup, getConfig, getTiers, addTier, removeTier, issueCode, unlink,
   getSupporter, listSupporters, DEFAULT_DURATION_DAYS,
 } from '../../core/kofi-manager.js';
+import { refuseReward } from '../../core/reward-roles.js';
 import pool from '../../utils/db.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
@@ -90,12 +91,9 @@ export default {
       if (!tierName && (minAmount === null || minAmount <= 0)) {
         return interaction.reply({ content: 'Give me a `tier-name` or a `min-amount` above 0.', ...EPHEMERAL });
       }
-      // We must be able to hand the role out.
-      const me = interaction.guild.members.me;
-      if (role.managed) return interaction.reply({ content: `**${role.name}** is managed by an integration and cannot be assigned.`, ...EPHEMERAL });
-      if (role.position >= me.roles.highest.position) {
-        return interaction.reply({ content: `**${role.name}** sits above my highest role — move mine up, or I can never grant it.`, ...EPHEMERAL });
-      }
+      // We must be able to hand the role out, and so must the person who sets it.
+      const no = await refuseReward(interaction.guild, interaction.user.id, role.id);
+      if (no) return interaction.reply({ content: no, allowedMentions: { parse: [] }, ...EPHEMERAL });
 
       await addTier(guildId, { roleId: role.id, tierName, minAmount: minAmount ?? 0 });
       return interaction.reply({

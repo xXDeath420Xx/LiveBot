@@ -140,10 +140,129 @@ test('a refusal whose retry comes back to what Discord holds writes nothing and 
     assert.match(r.message, /up to date/);
 });
 
+// ── questions piling up (two servers, 23 and 27 December 2026) ────────────────
+
+/** A Discord that hands out ids of its own to new questions, and refuses more than 15. */
+function discord(t, { prompts = [], member = { status: 200, body: { roles: ['500'] } }, ownIds = true } = {}) {
+    const remote = { enabled: true, mode: 1, default_channel_ids: [], prompts };
+    const world = { remote, puts: 0, member };
+    let n = 0;
+    t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+        const answer = (body, status = 200) => ({ status, text: async () => JSON.stringify(body) });
+        if (/\/onboarding$/.test(url) && init.method === 'PUT') {
+            world.puts++;
+            const sent = JSON.parse(init.body).prompts;
+            if (sent.length > 15) return answer({ code: 50035, errors: { prompts: { _errors: [{ code: 'BASE_TYPE_MAX_LENGTH' }] } } }, 400);
+            const known = new Set(remote.prompts.map((p) => p.id));
+            remote.prompts = sent.map((p) => ({ ...p, id: known.has(p.id) || !ownIds ? p.id : `900${++n}`, options: p.options.map((o) => ({ ...o, emoji: null })) }));
+            return answer(remote);
+        }
+        if (/\/onboarding$/.test(url)) return answer(remote);
+        if (/\/members\//.test(url)) return answer(world.member.body, world.member.status);
+        const log = /\/audit-logs\?action_type=(\d+)/.exec(url);
+        if (log) return world.audit ? answer({ audit_log_entries: world.audit.filter((e) => e.type === Number(log[1])) }) : answer({ message: 'Missing Permissions' }, 403);
+        return answer({ roles: [role(G, '@everyone', { position: 0 }), role('500', 'Bot', { position: 20 }), role('201', 'Fortnite'), role('202', 'Minecraft')], emojis: [] });
+    });
+    return world;
+}
+const quiet = { info() {}, warn() {}, error() {} };
+const GAMES = { panels: [{ id: 7, panel_name: 'Games', panel_mode: 'normal', onboarding_sync: 1 }], maps: [m('201', { panel_id: 7 }), m('202', { panel_id: 7 })] };
+const run = (db, extra = {}) => syncGuildOnboarding(G, { db, bot: { token: 't', botId: BOT }, log: quiet, gate: new Set(), ...extra });
+const copy = (id, title = 'Games', roleIds = ['201', '202']) => ({
+    id, type: 0, title, single_select: false, required: false, in_onboarding: true,
+    options: roleIds.map((r, i) => ({ id: `${id}-${i}`, title: r === '201' ? 'Fortnite' : r === '202' ? 'Minecraft' : 'X', description: null, emoji: null, role_ids: [r], channel_ids: [] })),
+});
+
+test('Discord does not say which roles the bot has: nothing is taken away, and the page is told', async (t) => {
+    const world = discord(t);
+    const db = fakeDb(GAMES);
+    await run(db);
+    const id = world.remote.prompts[0].id;
+    for (const member of [{ status: 503, body: { message: 'try later' } }, { status: 429, body: { retry_after: 1 } }, { status: 200, body: {} }]) {
+        world.member = member;
+        const r = await run(db);
+        assert.equal(r.ok, false);
+        assert.match(db.state.saved.message, /did not say which roles the bot has/);
+    }
+    assert.equal(world.puts, 1, 'no write after the first');
+    assert.equal(world.remote.prompts[0].id, id);
+    assert.equal(db.state.owned.length, 1);
+});
+
+test('Discord gives a question an id of its own: it is recorded under that id and never added again', async (t) => {
+    const world = discord(t);
+    const db = fakeDb(GAMES);
+    await run(db);
+    assert.deepEqual(db.state.owned.map((o) => o.prompt_id), ['9001']);
+    for (let i = 0; i < 5; i++) await run(db);
+    assert.equal(world.puts, 1);
+    assert.equal(world.remote.prompts.length, 1);
+});
+
+test('a question of ours that is not on record is taken over, not added beside', async (t) => {
+    const world = discord(t, { prompts: [copy('T1', 'Games', ['1']), copy('A1'), copy('A2')] });
+    const db = fakeDb(GAMES);
+    const r = await run(db);
+    assert.equal(r.ok, true);
+    assert.deepEqual(world.remote.prompts.map((p) => p.id), ['T1', 'A2', 'A1'], 'the server\'s own "Games" (other roles) and the second copy stay');
+    assert.deepEqual(db.state.owned.map((o) => o.prompt_id), ['A1']);
+    await run(db);
+    assert.equal(world.puts, 1, 'and that is the end of it');
+});
+
+test('a server already full of copies: no more are added, and the refusal is in words', async (t) => {
+    const world = discord(t, { prompts: Array.from({ length: 15 }, (_, i) => copy(`C${i}`)) });
+    const db = fakeDb(GAMES);
+    const r = await run(db);
+    assert.equal(r.ok, true, 'the first copy is ours again');
+    assert.equal(world.remote.prompts.length, 15);
+    const full = discord(t, { prompts: Array.from({ length: 15 }, (_, i) => copy(`T${i}`, `Theirs ${i}`, ['1'])) });
+    const db2 = fakeDb(GAMES);
+    const refused = await run(db2);
+    assert.equal(refused.ok, false);
+    assert.match(db2.state.saved.message, /as many onboarding questions as Discord allows/);
+    assert.equal(full.remote.prompts.length, 15);
+});
+
+test('the one-time repair: a dry run says what goes and writes nothing, then only our copies go', async (t) => {
+    const world = discord(t, { prompts: [copy('T1', 'About you', ['1']), ...Array.from({ length: 13 }, (_, i) => copy(`C${i}`)), copy('T2', 'Games', ['1'])] });
+    const db = fakeDb(GAMES);
+    world.member = { status: 503, body: { message: 'try later' } };
+    assert.equal((await run(db, { removeCopies: true, dryRun: true })).ok, false);
+    assert.equal(db.state.saved, null, 'not even why it could not look');
+    world.member = { status: 200, body: { roles: ['500'] } };
+    const { plan } = await run(db, { removeCopies: true, dryRun: true });
+    assert.equal(world.puts, 0);
+    assert.equal(db.state.saved, null);
+    assert.deepEqual(plan.keep.map((q) => q.id), ['T1', 'T2', 'C0']);
+    assert.deepEqual(plan.remove.map((q) => q.id), Array.from({ length: 12 }, (_, i) => `C${i + 1}`));
+    await run(db, { removeCopies: true });
+    assert.deepEqual(world.remote.prompts.map((p) => p.id), ['T1', 'T2', 'C0']);
+    assert.deepEqual(db.state.owned.map((o) => o.prompt_id), ['C0']);
+});
+
+test('the one-time repair finds copies whose panel was renamed since, from the audit log, and nothing a person made or changed', async (t) => {
+    const REASON = 'CertiFried: role panels shown in onboarding';
+    const old = (id) => copy(id, 'Old name');
+    const world = discord(t, { prompts: [copy('T1', 'About you', ['1']), ...['C1', 'C2', 'C3', 'C4', 'C5'].map(old)] });
+    const made = (id, extra = {}) => ({ id: `e${id}`, type: 163, target_id: id, user_id: BOT, reason: REASON, ...extra });
+    const db = fakeDb(GAMES);
+    let { plan } = await run(db, { removeCopies: true, dryRun: true });
+    assert.deepEqual(plan.remove, [], 'without the audit log nobody can tell whose they are');
+    world.audit = [made('C1'), made('C2'), made('C3'), made('C4', { reason: null }), made('C5'), { id: 'u5', type: 164, target_id: 'C5', user_id: '100000000000000777', reason: null }];
+    ({ plan } = await run(db, { removeCopies: true, dryRun: true }));
+    assert.deepEqual(plan.keep.map((q) => [q.id, q.title]), [['T1', 'About you'], ['C4', 'Old name'], ['C5', 'Old name'], ['C1', 'Games']], 'the first one becomes the panel question; C4 was made on the dashboard, C5 changed by a person');
+    assert.deepEqual(plan.remove.map((q) => q.id), ['C2', 'C3']);
+    await run(db, { removeCopies: true });
+    assert.deepEqual(db.state.owned.map((o) => o.prompt_id), ['C1']);
+    assert.equal(world.remote.prompts.length, 4);
+});
+
 test('wiring: switch on the panel card, API route, re-sync after panel changes, reconcile in the bot', () => {
     const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
     assert.match(read('dashboard/views/partials/manage/reaction-roles.ejs'), /data-onb-panel="<%= panel\.id %>"/);
     assert.match(read('dashboard/routes/api/features/reactionRoles.js'), /router\.post\('\/panels\/:panelId\/onboarding'/);
+    assert.match(read('dashboard/views/partials/manage/reaction-roles.ejs'), /reaction-roles\/onboarding-status/, 'the last result is shown under the box');
     assert.match(read('dashboard/routes/features/reaction-roles.js'), /scheduleOnboardingSync\(guildId\)/);
     assert.match(read('index.js'), /startOnboardingReconcile\(\);/);
 });

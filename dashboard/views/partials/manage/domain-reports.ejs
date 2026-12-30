@@ -4,7 +4,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-flag"></i>
-                <span>Domain reports</span>
+                <h1><%= locals.pageTitle || 'Domain reports' %></h1>
             </div>
             <div class="page-section-subtitle">Check a link, send it to the reviewers, and follow what happened to it.</div>
         </div>
@@ -158,7 +158,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const empty = (title) => el('div', { class: 'cf-state cf-state--empty cf-state--compact' }, el('p', { class: 'cf-state-title', text: title }));
@@ -189,11 +189,11 @@
     box.dataset.search = `${r.domain} ${r.url || ''} ${r.reason || ''}`.toLowerCase();
     if (review && r.status === 'pending') {
       const note = el('input', { class: 'form-control form-control-sm', placeholder: 'Note for the reporter (optional)', maxlength: '500', 'aria-label': `Note for the reporter of #${r.id}` });
-      const decide = (decision) => {
+      const decide = async (decision) => {
         const what = decision === 'approve'
           ? (r.kind === 'domain_dispute' ? `Lift the block on ${r.domain} in every server?` : `Block ${r.domain} in every server?`)
           : `Reject #${r.id}?`;
-        if (!confirm(`${what} Every other pending entry for this domain is decided the same way, and the reporters are told.`)) return;
+        if (!await CFDialog.ask(what, decision !== 'approve' ? 'Reject it' : r.kind === 'domain_dispute' ? 'Lift the block' : 'Block it', 'Every other pending entry for this domain is decided the same way, and the reporters are told.')) return;
         run(() => req(api(`/${r.id}/decide`), { method: 'POST', body: JSON.stringify({ decision, note: note.value.trim() || null }) }),
           (o) => `#${r.id} ${o.status}: ${o.decided} entr${o.decided === 1 ? 'y' : 'ies'} decided, ${o.notified} reporter(s) told by DM.`);
       };
@@ -233,8 +233,8 @@
     $('drQueue').replaceChildren(...(rv.rows.length ? rv.rows.map(r => item(r, true)) : [empty('Nothing here.')]));
     const line = (kind, d, extra) => el('div', { class: 'cf-list-item' },
       el('div', { class: 'cf-list-main dr-override-name' }, el('div', { text: d.domain }), el('div', { class: 'dr-meta', text: extra })),
-      el('div', { class: 'cf-list-actions' }, el('button', { type: 'button', class: 'btn btn-sm btn-secondary', 'aria-label': `Remove ${d.domain}`, onclick: () => {
-        if (!confirm(kind === 'block' ? `Stop blocking ${d.domain} everywhere?` : `Take ${d.domain} off the global allow list (the feeds may block it again)?`)) return;
+      el('div', { class: 'cf-list-actions' }, el('button', { type: 'button', class: 'btn btn-sm btn-secondary', 'aria-label': `Remove ${d.domain}`, onclick: async () => {
+        if (!await CFDialog.ask(kind === 'block' ? `Stop blocking ${d.domain} everywhere?` : `Take ${d.domain} off the global allow list?`, kind === 'block' ? 'Stop blocking it' : 'Take it off', { text: kind === 'block' ? '' : 'The feeds may block it again.', keep: 'Leave it' })) return;
         run(() => req(api(`/overrides/${kind}/${encodeURIComponent(d.domain)}`), { method: 'DELETE' }), `${d.domain} removed.`);
       } }, 'Remove')));
     $('drBlockCount').textContent = String(rv.overrides.blocks.length);

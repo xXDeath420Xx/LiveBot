@@ -2,11 +2,11 @@
  * Global Ban Report Watcher
  *
  * Connects a dedicated AuditBot client (separate from all CertiFried bots) to
- * guild 100000000018917982, where human moderators post reports containing
+ * one server, where human moderators post reports containing
  * Discord user IDs + evidence in private channels. The AuditBot reads those
  * messages and creates/updates global ban entries in real-time.
  *
- * Requires AUDIT_BOT_TOKEN in .env — the token for bot 1000000000008143842.
+ * Requires AUDIT_BOT_TOKEN in .env
  * If missing, the watcher is silently disabled.
  */
 
@@ -15,34 +15,17 @@ import { Client, GatewayIntentBits, Partials, Events } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import AdaptiveSpamManager from '../core/adaptive-spam-manager.js';
+import { PEOPLE_ONLY } from '../core/ping-rules.js';
 import { REPORT_PATTERNS } from '../utils/report-patterns.js';
+import { EVIDENCE_DIR, moveOldEvidence } from '../core/ban-evidence.js';
 import { mkdirSync } from 'fs';
 import { join, extname } from 'path';
-import { fileURLToPath } from 'url';
-import { dirname } from 'path';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = join(__dirname, '..');
-const EVIDENCE_DIR = join(PROJECT_ROOT, 'dashboard', 'public', 'evidence');
 const BASE_URL = 'https://certifriedmultitool.com/evidence';
 
 // Watched channels and authorised reporter roles live in audit_watch_channels / audit_watch_roles
-// (migration 414) and are edited on the dashboard (dashboard/routes/audit-bot.js). These constants
-// are what the code held before, used only when those tables cannot be read at all.
+// (migration 414) and are edited on the dashboard (dashboard/routes/audit-bot.js).
 // category: 'auto' = inferCategory() works it out from the report, anything else is fixed.
-const CHANNELS = {
-    '100000000095496256': { category: 'auto', label: 'Various red flags' },
-    '1000000000069894299': { category: 'spam', label: 'GFX spammer' }
-};
-
-const AUTHORIZED_ROLES = new Set([
-    '100000000086185874',
-    '1000000000041177962',
-    '100000000041394682',
-    '1000000000066599781',
-    '100000000054292987'
-]);
-
 const CONFIG_TTL_MS = 60 * 1000;
 let liveConfig = null; // { channels: {id: {category,label,guildId}}, roles: Set, loadedAt }
 
@@ -50,7 +33,7 @@ let liveConfig = null; // { channels: {id: {category,label,guildId}}, roles: Set
  * Current watcher settings. Reads the DB at most once a minute; the dashboard calls
  * invalidateWatcherConfig() after a save so a change applies to the next message.
  * An empty table is respected (nothing watched / nobody authorised); only a failed read
- * falls back — to the last good settings, or to the constants above if there are none yet.
+ * falls back to the last good settings, or to nothing if there are none yet (a report could not be saved then either).
  */
 export async function loadWatcherConfig({ force = false } = {}) {
     if (!force && liveConfig && Date.now() - liveConfig.loadedAt < CONFIG_TTL_MS) return liveConfig;
@@ -64,7 +47,7 @@ export async function loadWatcherConfig({ force = false } = {}) {
         logger.warn('[GlobalBanWatcher] Could not read watcher settings - using last known', { error: err.message });
         liveConfig = liveConfig
             ? { ...liveConfig, loadedAt: Date.now() }
-            : { channels: { ...CHANNELS }, roles: new Set(AUTHORIZED_ROLES), loadedAt: Date.now(), source: 'fallback' };
+            : { channels: {}, roles: new Set(), loadedAt: Date.now(), source: 'fallback' };
     }
     return liveConfig;
 }
@@ -75,14 +58,6 @@ function invalidateWatcherConfigInProcess() { liveConfig = null; }
 const ID_REGEX = /\b\d{17,19}\b/g;
 const MENTION_REGEX = /<@!?(\d{17,19})>/g;
 const DISCORD_LINK_REGEX = /discord\.com\/channels\/\d{17,19}\/\d{17,19}(?:\/\d{17,19})?/g;
-
-// IDs that should never be treated as offender user IDs
-const KNOWN_NON_USER_IDS = new Set([
-    '100000000018917982',  // Server ID
-    '100000000095496256',  // Channel: various red flags
-    '1000000000069894299', // Channel: GFX spammers
-    '1000000000008143842', // Audit bot
-]);
 
 // Watcher status exposed via global for dashboard API
 function updateWatcherStatus(updates) {
@@ -102,13 +77,14 @@ const CONVERSATION_PATTERNS = [
 
 // ─── Shared helpers ──────────────────────────────────────────
 
-function classifyId(id, content, authorId) {
-    if (id === authorId) return 'is_author';
+function classifyId(id, message) {
+    const { content } = message;
+    if (id === message.author.id) return 'is_author';
     const links = content.match(DISCORD_LINK_REGEX) || [];
     for (const link of links) {
         if (link.includes(id)) return 'in_link';
     }
-    if (KNOWN_NON_USER_IDS.has(id) || (liveConfig && liveConfig.channels[id])) return 'known_non_user';
+    if (id === message.guild.id || id === message.client.user?.id || (liveConfig && liveConfig.channels[id])) return 'known_non_user';
     const hasReportSignal = REPORT_PATTERNS.some(p => p.test(content));
     const hasConversationSignal = CONVERSATION_PATTERNS.some(p => p.test(content));
     if (hasConversationSignal && !hasReportSignal) return 'conversation';
@@ -193,7 +169,7 @@ async function processReportMessage(message) {
     if (allIds.length === 0) return;
 
     const reportedIds = allIds.filter(
-        id => classifyId(id, content, message.author.id) === 'reported'
+        id => classifyId(id, message) === 'reported'
     );
     if (reportedIds.length === 0) return;
 
@@ -450,6 +426,8 @@ let auditClient = null;
  * in the watched channels. Also runs a catch-up scan on startup.
  */
 export async function startAuditWatcher() {
+    const old = moveOldEvidence();   // out of the public folder, once
+    if (old.moved || old.failed) logger.info(`[GlobalBanWatcher] ${old.moved} evidence pictures moved to data/ban-evidence${old.failed ? `, ${old.failed} could not be moved` : ''}`);
     const token = process.env.AUDIT_BOT_TOKEN;
     if (!token) {
         logger.warn('[GlobalBanWatcher] No AUDIT_BOT_TOKEN in .env — live watcher disabled');
@@ -457,6 +435,7 @@ export async function startAuditWatcher() {
     }
 
     auditClient = new Client({
+        allowedMentions: PEOPLE_ONLY,   // core/ping-rules.js
         intents: [
             GatewayIntentBits.Guilds,
             GatewayIntentBits.GuildMessages,
@@ -534,7 +513,7 @@ export async function startAuditWatcher() {
  * Export for the one-time processing script.
  * Allows external callers to process a message through the same logic.
  */
-export { processReportMessage, catchUpMessages, CHANNELS };
+export { processReportMessage, catchUpMessages };
 
 // Not a standard event handler — started via startAuditWatcher() from index.js.
 // loadEvents() skips modules marked notAnEvent instead of warning once per bot on every boot.

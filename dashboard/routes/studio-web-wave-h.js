@@ -9,10 +9,10 @@
  *     POST /prize/:token                           show the key, once, to the winning account
  *   API (session; 401 JSON without one; CSRF through the site's middleware)
  *     GET    /stream/bot/api/commands                                     channels, their own commands, built-in options, chat editing, variables
- *     POST   /stream/bot/api/commands/:channelRowId                       { name, response, cooldown, modOnly, options }
+ *     POST   /stream/bot/api/commands/:channelRowId                       { name, response, cooldown, modOnly, broadcasterOnly, options }
  *     PUT    /stream/bot/api/commands/:channelRowId/chat-edit             { mode: off | mods | broadcaster }
  *     PUT    /stream/bot/api/commands/:channelRowId/builtin/:key          { options }   (#45 on a built-in command)
- *     PUT    /stream/bot/api/commands/:channelRowId/:name                 { response, cooldown, modOnly, enabled, options }
+ *     PUT    /stream/bot/api/commands/:channelRowId/:name                 { response, cooldown, modOnly, broadcasterOnly, enabled, options }
  *     DELETE /stream/bot/api/commands/:channelRowId/:name
  *     GET    /stream/bot/api/activity                                     ?area=&kind=&before=   (owner only)
  *     GET    /stream/bot/api/editors                                      editors, open invites, Twitch editors (suggestions), channels you edit
@@ -42,7 +42,11 @@ import { VARS2 } from '../../services/certifried-bot/vars2.js';
 import { templateVariables } from '../../services/certifried-bot/template-processor.js';
 import { invalidateChannelCache } from '../../services/certifried-bot/command-registry.js';
 import { createActivityLog, recordActivity, AREAS, ACTOR_KINDS, ACTOR_LABELS } from '../../core/stream-bot/activity/log.js';
-import { createEditorStore, EDITOR_AREAS, AREA_KEYS, cleanAreas, INVITE_DAYS } from '../../core/stream-bot/activity/editors.js';
+import { createEditorStore, EDITOR_AREAS, AREA_KEYS, cleanAreas, areaOfPath, ownerOnly, INVITE_DAYS } from '../../core/stream-bot/activity/editors.js';
+import { ownChannelMenu } from '../../core/site-places.js';
+import { renewCsrfToken } from '../../utils/csrf-protection.js';
+import { kickWaiting } from './studio-web-basics.js';
+import { alsoAnswers } from '../../core/stream-bot/chat-words.js';
 import { createPrizeStore, createScheduleStore, cleanSchedule, cleanPool, PRIZE_LIMITS, LINK_DAYS } from '../../services/certifried-bot/giveaway-prizes.js';
 import { sessionAccounts } from './privacy-viewer.js';
 
@@ -60,8 +64,6 @@ function needApi(req, res, next) {
     if (signedIn(req)) return next();
     return res.status(401).json({ ok: false, error: 'signed_out', message: 'You are signed out. Sign in again and retry.' });
 }
-/** Owner-only routes refuse while the request runs for another streamer (never the case for these paths, but checked anyway). */
-const ownerOnly = (req, res, next) => (req.cfEditor ? res.status(403).json({ ok: false, error: 'owner_only', message: 'Only the streamer can do this.' }) : next());
 
 export function createWaveHRouter({ getSb = getStreamBot, db = realPool, encryption = null, limits = {}, now = () => Date.now() } = {}) {
     const router = express.Router();
@@ -102,8 +104,11 @@ export function createWaveHRouter({ getSb = getStreamBot, db = realPool, encrypt
 
     // ── pages ──
     router.get('/studio/web/editors', needPage, (req, res) => {
+        const menu = ownChannelMenu(res.locals).flatMap((s) => s.pages);
         res.setHeader('Cache-Control', 'no-store');
-        res.render('studio-web-editors', { user: req.user, areas: AREA_KEYS.map((k) => ({ key: k, label: EDITOR_AREAS[k].label })), inviteDays: INVITE_DAYS,
+        res.render('studio-web-editors', { user: req.user, inviteDays: INVITE_DAYS,
+            areas: AREA_KEYS.map((k) => ({ key: k, label: EDITOR_AREAS[k].label, pages: menu.filter((p) => areaOfPath(p.href) === k).map((p) => p.label) })),
+            kept: menu.filter((p) => !areaOfPath(p.href)).map((p) => p.label),
             logAreas: Object.entries(AREAS).map(([k, label]) => ({ key: k, label })), kinds: ACTOR_KINDS.map((k) => ({ key: k, label: ACTOR_LABELS[k] })) });
     });
     router.get('/studio/web/editors/accept/:code', needPage, async (req, res) => {
@@ -151,25 +156,27 @@ export function createWaveHRouter({ getSb = getStreamBot, db = realPool, encrypt
     });
 
     // ── commands (#44, #45, #46) ──
-    router.get('/stream/bot/api/commands', needApi, readLimiter, route(async (req, res, { profile }) => {
+    router.get('/stream/bot/api/commands', needApi, readLimiter, route(async (req, res, { sb, profile }) => {
         const list = await commandChannelsForProfile(db, profile.id);
         const channels = [];
         for (const c of list) {
             const f = await featuresOf(c.id);
             const [builtins] = await db.query(`SELECT g.command_key, o.cmd_options FROM tokes_global_command_config g LEFT JOIN tokes_channel_commands o ON o.command_key = g.command_key AND o.channel_id = ?
                 WHERE g.is_enabled = 1 AND g.command_key NOT IN ('cfx', 'cfxdaily', 'cfxmarket', 'cfxleaderboard', 'cfxsell') ORDER BY g.command_key`, [c.id]);
-            channels.push({ id: c.id, platform: c.platform, name: c.name, commandsOn: f.commands === true, chatEdit: CHAT_EDIT_MODES.includes(f.chat_cmd_edit) ? f.chat_cmd_edit : 'off',
+            channels.push({ id: c.id, platform: c.platform, channelId: c.channelId, name: c.name, commandsOn: f.commands === true, chatEdit: CHAT_EDIT_MODES.includes(f.chat_cmd_edit) ? f.chat_cmd_edit : 'off',
                 commands: await listCustomCommands(db, c.id), builtins: builtins.map((b) => ({ key: b.command_key, options: parseOptions(b.cmd_options) })) });
         }
-        return res.json({ ok: true, channels, choices: { reply: REPLY_STYLES, when: WHEN, onExpiry: ON_EXPIRY, crowd: CROWD },
+        return res.json({ ok: true, channels, kickWaiting: await kickWaiting(sb.store, profile.id, list), choices: { reply: REPLY_STYLES, when: WHEN, onExpiry: ON_EXPIRY, crowd: CROWD },
             variables: [...Object.entries(templateVariables).map(([k, d]) => ({ token: `{{${k}}}`, description: d })), ...VARS2.map(([k, d]) => ({ token: `{{${k}}}`, description: d, isNew: true }))] });
     }));
-    router.post('/stream/bot/api/commands/:channelRowId', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { profile }) => {
+    /** What else answers a command's word in chat (core/stream-bot/chat-words.js). */
+    const also = (sb, profile, c, name) => alsoAnswers({ db, store: sb.store, profile }, { command: { platform: c.platform, names: [String(name || '').replace(/^!/, '').trim()] } });
+    router.post('/stream/bot/api/commands/:channelRowId', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb, profile }) => {
         const c = await ownedRow(profile, req.params.channelRowId);
         if (!c) return notYours(res);
         const b = req.body || {};
-        const r = await addCustomCommand(db, c.id, { name: b.name, response: b.response, cooldown: b.cooldown, modOnly: b.modOnly === true, options: b.options ?? undefined }, { profileId: profile.id });
-        return r.ok ? res.json({ ok: true, id: r.id, commands: await listCustomCommands(db, c.id) }) : bad(res, r.error);
+        const r = await addCustomCommand(db, c.id, { name: b.name, response: b.response, cooldown: b.cooldown, modOnly: b.modOnly === true, broadcasterOnly: b.broadcasterOnly === true, options: b.options ?? undefined }, { profileId: profile.id });
+        return r.ok ? res.json({ ok: true, id: r.id, commands: await listCustomCommands(db, c.id), also: await also(sb, profile, c, b.name) }) : bad(res, r.error);
     }));
     router.put('/stream/bot/api/commands/:channelRowId/chat-edit', needApi, saveLimiter, express.json({ limit: '1kb' }), route(async (req, res, { profile }) => {
         const c = await ownedRow(profile, req.params.channelRowId);
@@ -188,17 +195,16 @@ export function createWaveHRouter({ getSb = getStreamBot, db = realPool, encrypt
         const r = await setBuiltinOptions(db, c.id, String(req.params.key), req.body?.options ?? null, { profileId: profile.id });
         return r.ok ? res.json({ ok: true }) : bad(res, r.error);
     }));
-    router.put('/stream/bot/api/commands/:channelRowId/:name', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { profile }) => {
+    router.put('/stream/bot/api/commands/:channelRowId/:name', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb, profile }) => {
         const c = await ownedRow(profile, req.params.channelRowId);
         if (!c) return notYours(res);
         const b = req.body || {};
         const patch = {};
         for (const k of ['response', 'cooldown']) if (b[k] !== undefined) patch[k] = b[k];
-        if (b.modOnly !== undefined) patch.modOnly = b.modOnly === true;
-        if (b.enabled !== undefined) patch.enabled = b.enabled === true;
+        for (const k of ['modOnly', 'broadcasterOnly', 'enabled']) if (b[k] !== undefined) patch[k] = b[k] === true;
         if (b.options !== undefined) patch.options = b.options;
         const r = await editCustomCommand(db, c.id, String(req.params.name), patch, { profileId: profile.id });
-        return r.ok ? res.json({ ok: true, command: r.command }) : bad(res, r.error);
+        return r.ok ? res.json({ ok: true, command: r.command, also: b.enabled === false ? [] : await also(sb, profile, c, req.params.name) }) : bad(res, r.error);
     }));
     router.delete('/stream/bot/api/commands/:channelRowId/:name', needApi, saveLimiter, route(async (req, res, { profile }) => {
         const c = await ownedRow(profile, req.params.channelRowId);
@@ -229,10 +235,12 @@ export function createWaveHRouter({ getSb = getStreamBot, db = realPool, encrypt
     }));
     router.post('/stream/bot/api/editors/work', needApi, ownerOnly, saveLimiter, express.json({ limit: '1kb' }), route(async (req, res) => {
         const want = req.body?.profileId == null ? null : rowId(req.body.profileId);
-        if (!want) { if (req.session) delete req.session.cfEditFor; return res.json({ ok: true, working: null, message: 'You are back on your own channel.' }); }
+        // Pages that are open now show the channel they were opened for: after the switch they can no longer save.
+        if (!want) { if (req.session) { delete req.session.cfEditFor; renewCsrfToken(req, res); } return res.json({ ok: true, working: null, message: 'You are back on your own channel.' }); }
         const g = await editors.grantFor(want, req.user.id);
         if (!g) return res.status(403).json({ ok: false, error: 'not_editor', message: 'You are not an editor of that channel.' });
         req.session.cfEditFor = { profileId: want };
+        renewCsrfToken(req, res);
         return res.json({ ok: true, working: want, message: `You are now working on ${g.ownerName}'s channel: ${g.areas.map((a) => EDITOR_AREAS[a].label).join(', ')}.` });
     }));
     router.post('/stream/bot/api/editors/accept', needApi, ownerOnly, saveLimiter, express.json({ limit: '1kb' }), route(async (req, res) => {

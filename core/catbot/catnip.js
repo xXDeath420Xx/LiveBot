@@ -7,6 +7,10 @@
  */
 import pool from '../../utils/db.js';
 import { addCoins, spendCoins, getWallet } from './economy.js';
+import { inTurn } from '../only-once.js';
+
+/** Two changes of one member's perks in the same moment: one after the other, so nothing is refunded twice or bought at the old price. */
+const oneByOne = (change) => (guildId, userId, ...args) => inTurn(`cat:${guildId}:${userId}`, () => change(guildId, userId, ...args));
 
 export const MAX_LEVEL = 5;
 export const ACTIVE_SLOTS = 3;
@@ -92,7 +96,7 @@ export async function activeEffects(guildId, userId) {
 }
 
 /** Buy a perk, or level it up. Spends coins atomically. */
-export async function buyPerk(guildId, userId, perkId) {
+export const buyPerk = oneByOne(async (guildId, userId, perkId) => {
   const perk = getPerk(perkId);
   if (!perk) return { ok: false, reason: 'unknown' };
 
@@ -114,9 +118,9 @@ export async function buyPerk(guildId, userId, perkId) {
     [guildId, userId, perkId]);
 
   return { ok: true, perk, level: nextLevel, cost };
-}
+});
 
-export async function setActive(guildId, userId, perkId, active) {
+export const setActive = oneByOne(async (guildId, userId, perkId, active) => {
   const perk = getPerk(perkId);
   if (!perk) return { ok: false, reason: 'unknown' };
 
@@ -136,10 +140,10 @@ export async function setActive(guildId, userId, perkId, active) {
     'UPDATE catbot_catnip SET active = ? WHERE guild_id = ? AND user_id = ? AND perk_id = ?',
     [active ? 1 : 0, guildId, userId, perkId]);
   return { ok: true, perk, active };
-}
+});
 
 /** Refund a perk for half of everything paid into it. */
-export async function refundPerk(guildId, userId, perkId) {
+export const refundPerk = oneByOne(async (guildId, userId, perkId) => {
   const perk = getPerk(perkId);
   if (!perk) return { ok: false, reason: 'unknown' };
   const [[row]] = await pool.execute(
@@ -155,4 +159,4 @@ export async function refundPerk(guildId, userId, perkId) {
     'DELETE FROM catbot_catnip WHERE guild_id = ? AND user_id = ? AND perk_id = ?', [guildId, userId, perkId]);
   await addCoins(guildId, userId, refund);
   return { ok: true, refund, perk };
-}
+});

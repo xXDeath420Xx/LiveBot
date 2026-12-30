@@ -17,6 +17,8 @@ import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import logger from '../../../../utils/logger.js';
 import pool from '../../../../utils/db.js';
 import { liveConfigAccess } from '../../../../core/protection-exempt.js';
+import { rowName } from '../../../../core/hidden-channels.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
 import {
     getRaidConfig, saveSettings, getActive, startLockdown, endLockdown, extendLockdown,
     syncIncidents, readIncidents, history,
@@ -90,7 +92,7 @@ function lockdownView(guild, row) {
         endReason: row.end_reason,
         pauseInvites: !!row.pause_invites,
         invitesPaused: !!row.invites_paused,
-        channelsLocked: channels.map(id => ({ id, name: guild.channels.cache.get(id)?.name ?? null })),
+        channelsLocked: channels.map(id => ({ id, name: rowName(guild.channels.cache.get(id)) })),
         counts: { blocked: sum.blocked, held: sum.held, failed: sum.failed, logged: sum.logged, total: sum.total },
         users: sum.users.map(u => ({ id: u.id, username: u.n ?? null, outcome: u.r, at: u.t ? new Date(u.t).toISOString() : null })),
     };
@@ -143,10 +145,7 @@ router.get('/', async (req, res) => {
                 log: true,
                 channels: !!me?.permissions.has(PermissionFlagsBits.ManageChannels) || !!me?.permissions.has(PermissionFlagsBits.ManageRoles),
             },
-            channels: guild.channels.cache
-                .filter(c => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement)
-                .sort((a, b) => a.rawPosition - b.rawPosition)
-                .map(c => ({ id: c.id, name: c.name })),
+            channels: (await pickerChannels(guild, c => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement)).map(c => ({ id: c.id, name: c.name })),
             limits: LIMITS,
             actions: LOCKDOWN_ACTIONS.map(a => ({ value: a, label: ACTION_LABEL[a] })),
         });

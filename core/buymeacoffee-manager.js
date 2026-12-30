@@ -2,8 +2,11 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import encryption from '../utils/encryption.js';
+import { channelIn, noteNoChannel } from '../utils/guild-channel.js';
 
 const LOG_TAG = '[BMC]';
+/** What can be changed about a creator's posts in one server (bmc_announce). */
+const ANNOUNCE_COLUMNS = ['channel_id', 'enabled', 'show_names', 'show_amounts', 'embed_color'];
 
 /** Did this Discord user turn Buy Me a Coffee on as a stream bot tip source (core/stream-bot)? */
 async function streamBotWantsUser(userId) {
@@ -287,7 +290,7 @@ export default class BuyMeACoffeeManager {
     async setAnnounce(userId, guildId, channelId, addedBy) {
         const link = await this.getLink(userId);
         if (!link) {
-            throw new Error('Link your Buy Me a Coffee first with /creator buymeacoffee link.');
+            throw new Error('Link your Buy Me a Coffee account first: on your Buy Me a Coffee page on this site, or with /creator buymeacoffee link.');
         }
         await pool.execute(
             `INSERT INTO bmc_announce (user_id, guild_id, channel_id, enabled, added_by)
@@ -305,6 +308,32 @@ export default class BuyMeACoffeeManager {
             'UPDATE bmc_announce SET enabled = 0 WHERE user_id = ? AND guild_id = ?',
             [userId, guildId]
         );
+    }
+
+    /** Change a creator's posts in one server. Unknown keys are ignored. Returns how many rows matched. */
+    async changeAnnounce(userId, guildId, patch) {
+        const cols = ANNOUNCE_COLUMNS.filter((c) => c in patch);
+        if (!cols.length) return 0;
+        const [result] = await pool.execute(
+            `UPDATE bmc_announce SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE user_id = ? AND guild_id = ?`,
+            [...cols.map((c) => patch[c]), userId, guildId]
+        );
+        return result.affectedRows;
+    }
+
+    /**
+     * The same change made by somebody who manages the server. They can move the posts, change how they look and
+     * switch them off; switching them on again is for the creator, whose supporters are named in them.
+     */
+    async changeAnnounceAsAdmin(userId, guildId, patch, adminId) {
+        const [rows] = await pool.execute('SELECT enabled FROM bmc_announce WHERE user_id = ? AND guild_id = ?', [userId, guildId]);
+        if (!rows.length) return { ok: false, error: 'This creator no longer announces here. Reload the page.' };
+        if (patch.enabled && !Number(rows[0].enabled) && String(adminId) !== String(userId)) {
+            return { ok: false, error: 'Only the creator can switch their posts on again, on their Buy Me a Coffee page or with /creator buymeacoffee announce.' };
+        }
+        if ('channel_id' in patch && !patch.channel_id) return { ok: false, error: 'Choose a channel.' };
+        await this.changeAnnounce(userId, guildId, patch);
+        return { ok: true };
     }
 
     /** Enabled announce targets for a user. */
@@ -431,7 +460,7 @@ export default class BuyMeACoffeeManager {
             for (const target of targets) {
                 const channel = await this.findChannel(target.guild_id, target.channel_id);
                 if (!channel) {
-                    logger.debug(`${LOG_TAG} Channel ${target.channel_id} not found for guild ${target.guild_id} (user ${userId})`);
+                    noteNoChannel(target.guild_id, target.channel_id, 'a Buy Me a Coffee supporter');
                     continue;
                 }
                 try {
@@ -493,23 +522,16 @@ export default class BuyMeACoffeeManager {
     }
 
     /**
-     * Resolve a channel across the multi-bot fleet, then fall back to a fetch.
+     * The channel of this server, through whichever of our bots is in it.
      */
     async findChannel(guildId, channelId) {
         if (global.botManager?.clients) {
             for (const [, botClient] of global.botManager.allClientEntries()) {
-                const guild = botClient.guilds.cache.get(guildId);
-                if (guild) {
-                    const ch = guild.channels.cache.get(channelId);
-                    if (ch) return ch;
-                }
+                const ch = await channelIn(botClient, guildId, channelId);
+                if (ch) return ch;
             }
         }
-        try {
-            return await this.client?.channels?.fetch(channelId);
-        } catch {
-            return null;
-        }
+        return channelIn(this.client, guildId, channelId);
     }
 
     // ─── Aggregations (for slash command read-outs) ──────────────────

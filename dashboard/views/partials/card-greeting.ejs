@@ -23,6 +23,7 @@
         transition: opacity 0.3s ease;
     }
     .gc-page.active { display: block !important; }
+    .gc-cover.active, .gc-back.active { display: flex !important; }
 
     /* Cover page */
     .gc-cover {
@@ -149,11 +150,11 @@
                     <div class="gc-msg-name"><%= sig.signer_username || 'Anonymous' %></div>
                     <div class="gc-msg-text" style="<% if (sig.font_color) { %>color: <%= sig.font_color %>;<% } %><% if (sig.font_family) { %>font-family: '<%= sig.font_family %>', sans-serif;<% } %><% if (sig.font_size) { %>font-size: <%= sig.font_size %>px;<% } %>"><%= sig.message %></div>
                     <% if (sig.video && sig.video.embedUrl) { %>
-                    <div class="sig-video" data-embed="<%= sig.video.embedUrl %>" onclick="playVideo(this)" title="Play video">
+                    <div class="sig-video" data-embed="<%= sig.video.embedUrl %>" role="button" tabindex="0" aria-label="Play the video<%= sig.signer_username ? ' from ' + sig.signer_username : '' %>" onclick="playVideo(this)" onkeydown="playVideoKey(event, this)" title="Play video">
                         <% if (sig.video.thumbnailUrl || sig.gif_url) { %>
                         <img src="<%= sig.video.thumbnailUrl || sig.gif_url %>" alt="" loading="lazy">
                         <% } %>
-                        <span class="sig-video-play"><i class="fas fa-play"></i></span>
+                        <span class="sig-video-play" aria-hidden="true"><i class="fas fa-play"></i></span>
                     </div>
                     <% } else if (sig.gif_url) { %>
                     <img src="<%= sig.gif_url %>" class="gc-msg-gif" alt="" loading="lazy">
@@ -163,19 +164,19 @@
                     <% } %>
                     <div class="gc-msg-actions">
                         <% const isLiked = likesSet.has(sig.id); const hasLikes = (sig.likes || 0) > 0; %>
-                        <button type="button" class="<%= isLiked || hasLikes ? 'liked' : '' %>" onclick="toggleLike(this, <%= sig.id %>)">
-                            <i class="<%= isLiked || hasLikes ? 'fas' : 'far' %> fa-heart"></i> <span><%= sig.likes || 0 %></span>
+                        <button type="button" class="<%= isLiked || hasLikes ? 'liked' : '' %>" data-user-liked="<%= isLiked ? '1' : '0' %>" aria-pressed="<%= isLiked ? 'true' : 'false' %>" onclick="toggleLike(this, <%= sig.id %>)">
+                            <i class="<%= isLiked || hasLikes ? 'fas' : 'far' %> fa-heart" aria-hidden="true"></i> <span class="visually-hidden">Like. Likes:</span> <span class="like-count"><%= sig.likes || 0 %></span>
                         </button>
-                        <button type="button" onclick="toggleReply(<%= sig.id %>)"><i class="far fa-comment"></i></button>
+                        <button type="button" onclick="toggleReply(<%= sig.id %>, this)" title="Reply" aria-label="Reply" aria-expanded="false" aria-controls="reply-form-<%= sig.id %>"><i class="far fa-comment" aria-hidden="true"></i></button>
                         <% const isMod = typeof canModerate !== 'undefined' && canModerate; %>
                         <% const canMove = user && (user.id === sig.signer_user_id || isMod); %>
                         <% if (canMove && !card.is_posted) { %>
-                        <button type="button" onclick="moveSig(<%= sig.id %>, <%= (sig.page_number || 1) - 1 %>)" title="Move to previous page" <%= (sig.page_number || 1) <= 1 ? 'disabled style="opacity:0.3;"' : '' %>><i class="fas fa-chevron-left"></i><i class="fas fa-chevron-left"></i></button>
-                        <button type="button" onclick="moveSig(<%= sig.id %>, <%= (sig.page_number || 1) + 1 %>)" title="Move to next page"><i class="fas fa-chevron-right"></i><i class="fas fa-chevron-right"></i></button>
+                        <button type="button" onclick="moveSig(<%= sig.id %>, <%= (sig.page_number || 1) - 1 %>)" title="Move to previous page" aria-label="Move to previous page" <%= (sig.page_number || 1) <= 1 ? 'disabled style="opacity:0.3;"' : '' %>><i class="fas fa-chevron-left"></i><i class="fas fa-chevron-left"></i></button>
+                        <button type="button" onclick="moveSig(<%= sig.id %>, <%= (sig.page_number || 1) + 1 %>)" title="Move to next page" aria-label="Move to next page"><i class="fas fa-chevron-right"></i><i class="fas fa-chevron-right"></i></button>
                         <% } %>
                         <% const canDelete = user && (user.id === sig.signer_user_id || isMod); %>
                         <% if (canDelete) { %>
-                        <button type="button" onclick="deleteSig(<%= sig.id %>, false)" title="Delete"><i class="far fa-trash-alt"></i></button>
+                        <button type="button" onclick="deleteSig(<%= sig.id %>, false)" title="Delete" aria-label="Delete the message<%= sig.signer_username ? ' from ' + sig.signer_username : '' %>"><i class="far fa-trash-alt" aria-hidden="true"></i></button>
                         <% } %>
                     </div>
                     <!-- Replies -->
@@ -191,8 +192,8 @@
                     <!-- Reply form -->
                     <div id="reply-form-<%= sig.id %>" style="display: none; margin-top: 6px;">
                         <div style="display: flex; gap: 4px;">
-                            <input type="text" id="reply-input-<%= sig.id %>" placeholder="Write a reply..." maxlength="500" style="flex: 1; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px 8px; font-size: 0.75rem; color: #111;">
-                            <button type="button" onclick="sendReply(<%= sig.id %>)" style="background: #a78bfa; border: none; border-radius: 6px; padding: 4px 8px; color: white; cursor: pointer; font-size: 0.7rem;"><i class="fas fa-paper-plane"></i></button>
+                            <input type="text" id="reply-input-<%= sig.id %>" aria-label="Your reply<%= sig.signer_username ? ' to ' + sig.signer_username : '' %>" placeholder="Write a reply..." maxlength="500" style="flex: 1; background: #f9fafb; border: 1px solid #878c95; border-radius: 6px; padding: 4px 8px; font-size: 0.75rem; color: #111;">
+                            <button type="button" onclick="sendReply(<%= sig.id %>)" style="background: #a78bfa; border: none; border-radius: 6px; padding: 4px 8px; color: white; cursor: pointer; font-size: 0.7rem;" title="Send the reply" aria-label="Send the reply"><i class="fas fa-paper-plane" aria-hidden="true"></i></button>
                         </div>
                     </div>
                 </div>
@@ -220,9 +221,9 @@
 
     <!-- Navigation -->
     <div class="gc-nav">
-        <button id="gc-prev" onclick="gcNavigate(-1)" disabled><i class="fas fa-chevron-left"></i></button>
-        <div class="gc-nav-label" id="gc-label">Cover</div>
-        <button id="gc-next" onclick="gcNavigate(1)"><i class="fas fa-chevron-right"></i></button>
+        <button type="button" id="gc-prev" onclick="gcNavigate(-1)" title="Previous page" aria-label="Previous page" disabled><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
+        <div class="gc-nav-label" id="gc-label" role="status">Cover</div>
+        <button type="button" id="gc-next" onclick="gcNavigate(1)" title="Next page" aria-label="Next page"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
     </div>
 
     <!-- Actions -->
@@ -273,7 +274,7 @@
         .then(function(r) { return r.json(); })
         .then(function(data) {
             if (data.success) window.location.reload();
-            else alert(data.error || 'Failed to move');
+            else CFDialog.say(data.error || 'It was not moved. Try again.', 'error');
         });
     };
 
@@ -282,8 +283,9 @@
         if (next >= 0 && next < totalPages) showPage(next);
     };
 
-    // Keyboard navigation
+    // The arrow keys turn the pages, except where they already do something: in a text, a list, a slider, a player or an open window.
     document.addEventListener('keydown', function(e) {
+        if (e.target.closest && e.target.closest('input, textarea, select, audio, video, [role="slider"], [role="dialog"]')) return;
         if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); window.gcNavigate(1); }
         if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); window.gcNavigate(-1); }
     });

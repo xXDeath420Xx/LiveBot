@@ -23,9 +23,12 @@ import { applyFindings, applyBuild, undoRun, listRuns } from '../../../../core/t
 import { QUESTIONS, layouts, markExisting, buildPlan } from '../../../../core/tune-up/build-layouts.js';
 import { getSettings, saveSettings } from '../../../../core/tune-up/tune-up-watch.js';
 import { findingKeys } from '../../../../core/tune-up/tune-up-logic.js';
+import { visibleChannels } from '../../../../core/hidden-channels.js';
+import { pickerChannels } from '../../../services/channel-picker.js';
+import { jobBoard } from '../../../../core/job-progress.js';
 
 const router = express.Router({ mergeParams: true });
-const busy = new Set();          // guild ids with an apply / build / undo in progress
+const runs = jobBoard('tune-up');   // an apply / build / undo in progress, in either dashboard process
 const lastScan = new Map();      // guildId -> { at, findings } (for "start the weekly re-scan from what I just saw")
 
 function resolveGuild(req, res) {
@@ -36,9 +39,9 @@ function resolveGuild(req, res) {
 const isOwner = (req, guild) => req.user?.id === guild.ownerId || isSuperAdmin(req.user?.id);
 
 async function exclusive(guildId, res, fn) {
-    if (busy.has(guildId)) return res.status(409).json({ error: 'A tune-up is already running on this server. Wait for it to finish.' });
-    busy.add(guildId);
-    try { return await fn(); } finally { busy.delete(guildId); }
+    const run = await runs.start(guildId);
+    if (!run) return res.status(409).json({ error: 'A tune-up is already running on this server. Wait for it to finish.' });
+    try { return await fn(); } finally { await runs.finish(guildId, run); }
 }
 
 const publicFinding = (f) => ({ id: f.id, fp: f.fp, kind: f.kind, severity: f.severity, recommended: f.recommended, ownerOnly: f.ownerOnly, blocked: f.blocked || null,
@@ -52,8 +55,7 @@ router.get('/scan', async (req, res) => {
         lastScan.set(guild.id, { at: Date.now(), findings: result.findings });
         if (lastScan.size > 500) lastScan.clear();
         const settings = await getSettings(guild.id).catch(() => null);
-        const channels = [...guild.channels.cache.values()].filter(c => c.isTextBased?.() && !c.isThread?.() && !c.isVoiceBased?.())
-            .sort((a, b) => a.rawPosition - b.rawPosition).map(c => ({ id: c.id, name: c.name }));
+        const channels = (await pickerChannels(guild, c => c.isTextBased?.() && !c.isThread?.() && !c.isVoiceBased?.())).map(c => ({ id: c.id, name: c.name }));
         const heldRoles = new Set(guild.members.cache.get(req.user?.id)?.roles?.cache?.keys?.() || []);
         res.set('Cache-Control', 'no-store').json({
             findings: result.findings.map(f => ({ ...publicFinding(f), youHold: f.target?.type === 'role' && heldRoles.has(f.target.id) })),
@@ -67,6 +69,9 @@ router.get('/scan', async (req, res) => {
     }
 });
 
+/** "6 changes", for the list of recent changes. */
+const counted = (items) => { const n = (items || []).filter((i) => i.status === 'applied').length; return `${n} ${n === 1 ? 'change' : 'changes'}`; };
+
 router.post('/apply', async (req, res) => {
     const guild = resolveGuild(req, res);
     if (!guild) return;
@@ -77,6 +82,7 @@ router.post('/apply', async (req, res) => {
         try {
             const result = await applyFindings(guild, { db: pool, selected: items, by: req.user?.id ?? null, byOwner: isOwner(req, guild) });
             lastScan.delete(guild.id);
+            res.locals.changeSummary = `Applied ${counted(result.items)} from Server tune-up`;
             res.json(result);
         } catch (err) {
             logger.warn('[TuneUp] apply failed', { guildId: guild.id, error: err.message });
@@ -97,6 +103,7 @@ router.post('/runs/:runId/undo', async (req, res) => {
     if (!guild) return;
     if (!/^\d+$/.test(req.params.runId)) return res.status(400).json({ error: 'Bad run id' });
     await exclusive(guild.id, res, async () => {
+        res.locals.changeSummary = `Undid run #${req.params.runId} of Server tune-up`;
         try { res.json(await undoRun(guild, { db: pool, runId: Number(req.params.runId), by: req.user?.id ?? null })); }
         catch (err) { res.status(err.status || 500).json({ error: err.message }); }
     });
@@ -106,7 +113,7 @@ router.get('/build/questions', (req, res) => res.json({ questions: QUESTIONS }))
 
 function liveModel(guild) {
     return {
-        channels: [...guild.channels.cache.values()].map(c => ({ id: c.id, name: c.name, type: c.type, parentId: c.parentId || null, threadParentId: c.isThread?.() ? c.parentId : null })),
+        channels: [...visibleChannels(guild).values()].map(c => ({ id: c.id, name: c.name, type: c.type, parentId: c.parentId || null, threadParentId: c.isThread?.() ? c.parentId : null })),
         roles: [...guild.roles.cache.values()].map(r => ({ id: r.id, name: r.name })),
     };
 }
@@ -129,7 +136,11 @@ router.post('/build/apply', async (req, res) => {
     const plan = buildPlan(layout, liveModel(guild), exclude);
     if (!plan.create.length) return res.status(400).json({ error: 'The server already has everything in this layout' });
     await exclusive(guild.id, res, async () => {
-        try { res.json(await applyBuild(guild, { db: pool, plan, by: req.user?.id ?? null })); }
+        try {
+            const result = await applyBuild(guild, { db: pool, plan, by: req.user?.id ?? null });
+            res.locals.changeSummary = `Built the ${String(layout.name || layout.key).toLowerCase()} layout: ${counted(result.items)}`;
+            res.json(result);
+        }
         catch (err) { logger.warn('[TuneUp] build failed', { guildId: guild.id, error: err.message }); res.status(500).json({ error: err.message }); }
     });
 });

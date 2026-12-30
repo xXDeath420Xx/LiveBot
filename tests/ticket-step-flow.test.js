@@ -19,7 +19,7 @@ const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 test('the ticket button: more than 5 questions start the step-by-step flow tied to the panel; 5 or fewer keep the pop-up', () => {
     const src = read('interactions/buttons/ticket_create.js');
     const branch = src.slice(src.indexOf('const panelFormId = panel.form_id;'), src.indexOf("} else if (customId.startsWith('ticket_create_form_'))"));
-    assert.match(branch, /if \(loaded && loaded\.questions\.length > MODAL_FIELD_LIMIT\) \{\n\s+const session = await openSession\(guildId, panelFormId, userId, panel\.panel_id\);\n\s+await interaction\.reply\(\{ \.\.\.renderStep\(\{ \.\.\.loaded, session, guildId \}\), ephemeral: true \}\);\n\s+return;/);
+    assert.match(branch, /if \(loaded && loaded\.questions\.length > MODAL_FIELD_LIMIT\) \{\n\s+const session = await openSession\(guildId, panelFormId, userId, panel\.panel_id\);\n\s+await interaction\.reply\(\{ \.\.\.renderStep\(\{ \.\.\.loaded, session, guild: interaction\.guild \}\), ephemeral: true \}\);\n\s+return;/);
     assert.ok(branch.indexOf('loaded.questions.length > MODAL_FIELD_LIMIT') < branch.indexOf('showModal('), 'decided before the pop-up');
     // the open-ticket limit is still checked before any form starts
     assert.ok(src.indexOf('const blocked = await openTicketLimitMessage(interaction.guild, userId') < src.indexOf('const panelFormId = panel.form_id;'));
@@ -29,7 +29,7 @@ test('a ticket shows every answer: one field per question, no single "Form Respo
     const src = read('interactions/buttons/ticket_create.js');
     assert.doesNotMatch(src, /name: 'Form Responses'/);
     assert.match(src, /embeds = answerEmbeds\(embed, responses, \(\) => new EmbedBuilder\(\)/);
-    assert.match(src, /content: messageContent,\n\s+embeds,\n\s+components: \[row\]/);
+    assert.match(src, /content: messageContent,\n\s+embeds: firstEmbeds,\n\s+components: \[row\]/);
     assert.doesNotMatch(read('dashboard/routes/public/stream-team.js'), /function (answerEmbeds|parseTwitchHandle)/, 'one copy, in core/ticket-answers.js');
 });
 
@@ -47,7 +47,7 @@ test('Submit of a ticket panel session: checks first, keeps the answers on a ref
     assert.match(fn, /if \(Number\(panel\.web_twitch_required\) === 1\)/);
     assert.ok(at('checkTwitchAnswer(') < at('closeSession(session.session_id);\n    await createTicket'), 'Twitch checked while the answers are kept');
     assert.ok(at('openTicketLimitMessage(') < at('closeSession(session.session_id);\n    await createTicket'), 'limit checked while the answers are kept');
-    assert.match(fn, /await closeSession\(session\.session_id\);\n\s+await createTicket\(interaction, JSON\.stringify\(answers\), form\.form_id, panel\.panel_id\);/);
+    assert.match(fn, /await closeSession\(session\.session_id\);\n\s+await createTicket\(interaction, JSON\.stringify\(answers\), form\.form_id, panel\.panel_id, uploads\);/);
 });
 
 test('a session remembers which panel started it, and resuming from the other kind of button switches it', () => {
@@ -59,7 +59,7 @@ test('a session remembers which panel started it, and resuming from the other ki
 });
 
 test('Twitch answers: links, @names and bare names; a channel must resolve', async () => {
-    assert.equal(parseTwitchHandle('https://www.twitch.tv/member20?x=1'), 'member20');
+    assert.equal(parseTwitchHandle('https://www.twitch.tv/mapletide18?x=1'), 'mapletide18');
     assert.equal(parseTwitchHandle('@some_one'), 'some_one');
     assert.equal(parseTwitchHandle('  plainname  '), 'plainname');
     assert.equal(parseTwitchHandle(''), '');

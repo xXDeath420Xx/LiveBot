@@ -50,7 +50,7 @@
     }
 
     function enhance(field) {
-        if (field.dataset[DONE] || field.hasAttribute('data-no-fieldkit') || field.closest('.cf-pk')) return;
+        if (field.dataset[DONE] || field.hasAttribute('data-no-fieldkit')) return;
         if (field.tagName === 'INPUT' && !/^(text|search|)$/.test(field.type)) return;
         var limit = parseInt(field.getAttribute('maxlength') || field.dataset.limit || '0', 10);
         var isArea = field.tagName === 'TEXTAREA';

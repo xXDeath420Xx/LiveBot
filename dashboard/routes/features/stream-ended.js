@@ -7,6 +7,7 @@ import {
     setStreamEndDefaults,
     applyStreamEndDefaultsToExisting,
 } from '../../../core/stream-end-defaults.js';
+import { ON_LIST_SQL } from '../../../core/streamer-departure.js';
 
 const router = express.Router();
 
@@ -74,7 +75,7 @@ router.get('/:guildId/stream-ended/subscriptions', ensureAuth, ensureGuildPerms,
             JOIN streamers s ON sub.streamer_id = s.streamer_id
             LEFT JOIN twitch_teams ts ON sub.team_subscription_id = ts.id
             LEFT JOIN guild_config gc ON sub.guild_id COLLATE utf8mb4_unicode_ci = gc.guild_id COLLATE utf8mb4_unicode_ci
-            WHERE sub.guild_id = ?
+            WHERE sub.guild_id = ? AND ${ON_LIST_SQL}
             ORDER BY sub.edit_on_end DESC, s.username
         `, [req.guildId]);
 

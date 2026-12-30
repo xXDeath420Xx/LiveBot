@@ -1,12 +1,13 @@
 // Checked against: dashboard/routes/stream-bot.js (sign-in), dashboard/views/stream-bot/connections.ejs (Connect Twitch),
 // core/stream-bot/import/public-lists.js (the three public lists, statuses), moobot.js (built-ins dropped, no cooldown or roles),
-// dedupe.js (one command per name, newest wins), variables.js (Nightbot, StreamElements and Moobot variables), mapper.js
+// dedupe.js (one command per name, newest wins), variables.js (Nightbot, StreamElements and Moobot variables), typed-list.js (Paste a
+// list of commands: signs, timers, tables), mapper.js
 // (built-in names skipped, channel command or automation, switched off), index.js (fromPublic, 30-minute preview, channelBuiltins),
 // apply.js (created switched off, nothing twice), dashboard/routes/stream-bot-import.js (?from=bots), views/stream-bot/import.ejs and
 // public/js/stream-bot-import.js (labels and status lines), core/stream-bot/switchover.js, routes/stream-bot-switchover.js and
 // views/stream-bot/switchover.ejs (Switch over, Undo, OBS part needs Studio; turns on imported channel commands and the Chat
-// commands switch), views/stream-bot/automations.ejs and channel-commands.ejs (switches, Answer chat commands on this channel),
-// routes/stream-bot-channel.js (channel list), core/stream-bot/channel-basics/defaults.js, migrations/503 and 529 (the ready-made
+// commands switch), views/stream-bot/automations.ejs and studio-web-commands.ejs (switches, Answer chat commands, Your own commands),
+// core/stream-bot/channel-basics/defaults.js, migrations/503 and 529 (the ready-made
 // commands, !redeems), routes/studio-web-basics.js, views/studio-web-commands.ejs and public/js/studio-web/commands.js (ready-made
 // commands, Add the starter set, Your own bot account), services/certifried-bot/chat-channels.js, routes/auth-twitch-streambot.js
 // (connecting Twitch adds the chat bot, everything off), core/stream-bot/channel-basics/bot-accounts.js, own-bot-send.js,
@@ -55,6 +56,7 @@ export default {
                 'A command that is in more than one bot is imported once. When the replies differ, the preview says which one it used, usually the one changed most recently, and a button such as **Use StreamElements\'s instead** lets you pick the other one.',
                 'Variables are changed to CertiFried\'s own: Nightbot\'s `$(user)`, StreamElements\' `${user}` and Moobot\'s `<user>` all become `{user.name}`, and `$(uptime)` becomes `{stream.uptime}`. A variable CertiFried has no match for is kept as written, and the preview says so.',
                 'Some commands are not copied, and **Not imported** says why: Moobot\'s built-in commands, which have no reply text of their own, and commands with the same name as one of CertiFried\'s ready-made commands, such as `!uptime`, `!followage`, `!lurk` or `!commands`. CertiFried\'s own version replaces those, so switch it on in step 5 instead.',
+                'Any other bot, such as Streamlabs Cloudbot: copy your commands into **Paste a list of commands**, one per line, as `!discord = Join us at discord.gg/example`, and press **Read the list**. A line such as `every 20 minutes = Drink some water` becomes a timer. A table you copied from a page or a sheet works too, when its first line names the columns. The preview names every line it could not read; correct it in the box and read the list again.',
                 'Nothing is saved until you press **Import, switched off**.',
             ],
         },
@@ -62,16 +64,16 @@ export default {
             title: 'Check them and switch them on',
             text: [
                 'Everything you import arrives switched off. Until you switch it on, only your old bots answer, so chat never gets two replies. The **Imported** list shows what was created, with a button to open each one.',
-                'Most commands that are just one reply go to your channel\'s [Commands](/stream/bot/commands) list, because CertiFried\'s chat bot is now in your channel. The rest, such as a command with several steps or one for subscribers only, become automations.',
-                'The quickest way to switch them all on is [Switch over](/stream/bot/import/switchover): it lists what it will turn on, and **Switch over** does it, including **Answer chat commands on this channel**. The page is written for Firebot and Streamer.bot, but it turns on commands imported from any bot. Its OBS part needs CertiFried Studio and does nothing without it. **Undo the last switchover** turns off exactly what it turned on.',
-                'Or switch them on one by one. On **Commands**, switch on **Answer chat commands on this channel** and then each command. On **Automations**, each imported command has its own switch, and its name starts with the bot it came from, such as `Nightbot: !discord`.',
+                'Most commands that are just one reply go to **Your own commands** on [Commands](/studio/web/commands#swo) in Studio Web, because CertiFried\'s chat bot is now in your channel. The rest, such as a command with several steps or one for subscribers only, become automations.',
+                'The quickest way to switch them all on is [Switch over](/stream/bot/import/switchover): it lists what it will turn on, and **Switch over** does it, including **Answer chat commands**. The page is written for Firebot and Streamer.bot, but it turns on commands imported from any bot. Its OBS part needs CertiFried Studio and does nothing without it. **Undo the last switchover** turns off exactly what it turned on.',
+                'Or switch them on one by one. On **Commands**, switch on **Answer chat commands** and then each command under **Your own commands**. On **Automations**, each imported command has its own switch, and its name starts with the bot it came from, such as `Nightbot: !discord`.',
             ],
         },
         {
             title: 'Turn on CertiFried\'s ready-made commands',
             text: [
                 'CertiFried\'s chat bot has ready-made commands: `!uptime`, `!followage`, `!accountage`, `!title`, `!game`, `!lurk`, `!commands`, `!redeems` (step 8) and a few fun ones such as `!8ball`. They are on [Commands](/studio/web/commands) in Studio Web, under **Ready-made commands**. Each one is off until you switch it on, so it never answers next to your old bot\'s version.',
-                '**Add the starter set** switches them all on, and chat commands for your channel with them. Or switch on only the ones you want; then chat commands must be on too, and the page tells you when they are not. Each command can be renamed, given a different reply or a cooldown.',
+                '**Add the starter set** switches them all on, and chat commands for your channel with them. Or switch on only the ones you want; then **Answer chat commands** must be on too, and the page tells you when it is not. That switch is under **How this channel answers**, with the command sign, how long viewers wait between commands and a greeting for a first message. Each command can be renamed, given a different reply or a cooldown, and you choose who can use it: everyone, moderators and you, or only you. `!winner` starts as one for moderators and you.',
             ],
         },
         {
@@ -86,7 +88,7 @@ export default {
             text: [
                 'CertiFried\'s replies come from CertiFried\'s chat bot. To have them come from a name of your own instead, such as `yourname_bot`, make a second Twitch account for it. Then open [Commands](/studio/web/commands) in Studio Web and find **Your own bot account**.',
                 'Before you press **Link a bot account**, sign out of Twitch in this browser and sign in as the bot account, or use the "Not you?" link on Twitch\'s sign-in page.',
-                'You can also link your channel\'s own Twitch account: stay signed in as yourself when you press **Link a bot account**. The replies then come from you, with your name and badge and no bot badge, and your own commands in chat still work. On Kick only a separate bot account can be linked for now.',
+                'You can also link your channel\'s own Twitch account: stay signed in as yourself when you press **Link a bot account**. The replies then come from you, with your name and badge and no bot badge, and your own commands in chat still work. On Kick, choose **Reply as me** in the same section; it uses the Kick sign-in you already have.',
                 'The bot account does not need to be a moderator: the Twitch grant you approved in step 2 lets it post in your channel with the bot badge. If your grant lacks that permission, the section says so, and then the bot must be a moderator to post reliably.',
                 'Your bot then posts the ready-made commands, your imported commands and automations, and timers. If it is not linked or stops working, CertiFried\'s bot posts instead and the section says why; **Link again** fixes it, and **Remove** goes back to CertiFried\'s bot.',
             ],

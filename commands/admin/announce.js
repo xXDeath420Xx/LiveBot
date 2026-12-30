@@ -1,12 +1,13 @@
 import {
     SlashCommandBuilder, PermissionFlagsBits, ChannelType,
-    ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder,
 } from 'discord.js';
 import crypto from 'node:crypto';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { readAnnouncement, parseHexColor, TEXT_LIMIT } from '../../core/announcement-card.js';
-import { publishAnnouncement, MAX_IMAGE_BYTES } from '../../core/announcement-manager.js';
+import { publishAnnouncement, refuseAnnouncementPing, IMAGE_TOO_BIG, MAX_IMAGE_BYTES } from '../../core/announcement-manager.js';
+import { refusePostBy } from '../../core/staff-rights.js';
+import { modalForm } from '../../core/modal-form.js';
 
 /**
  * /announce post|edit — a one-off announcement with an uploaded picture on top and
@@ -34,7 +35,7 @@ function imageFromOption(attachment) {
         return { ok: false, error: 'The picture has to be an image file (PNG, JPG, GIF or WebP).' };
     }
     if (attachment.size > MAX_IMAGE_BYTES) {
-        return { ok: false, error: 'That picture is over 10 MB. Shrink it and try again.' };
+        return { ok: false, error: `${IMAGE_TOO_BIG} Shrink it and try again.` };
     }
     return { ok: true, image: { url: attachment.url, name: attachment.name } };
 }
@@ -45,23 +46,12 @@ function pingFromRole(role, guildId) {
 }
 
 function buildModal(key, heading, prefill = {}) {
-    const title = new TextInputBuilder().setCustomId('title').setLabel('Title (optional)')
-        .setStyle(TextInputStyle.Short).setMaxLength(256).setRequired(false);
-    const body = new TextInputBuilder().setCustomId('body').setLabel('Announcement text')
-        .setStyle(TextInputStyle.Paragraph).setMaxLength(TEXT_LIMIT).setRequired(true)
-        .setPlaceholder('Line breaks, **bold**, ### headings and emoji all work.');
-    const footer = new TextInputBuilder().setCustomId('footer').setLabel('Small print at the bottom (optional)')
-        .setStyle(TextInputStyle.Short).setMaxLength(500).setRequired(false);
-    if (prefill.title) title.setValue(prefill.title);
-    if (prefill.body) body.setValue(prefill.body);
-    if (prefill.footer) footer.setValue(prefill.footer);
-
-    return new ModalBuilder().setCustomId(`announce_modal:${key}`).setTitle(heading)
-        .addComponents(
-            new ActionRowBuilder().addComponents(title),
-            new ActionRowBuilder().addComponents(body),
-            new ActionRowBuilder().addComponents(footer),
-        );
+    return modalForm(`announce_modal:${key}`, heading, [
+        { id: 'title', label: 'Title (optional)', required: false, value: prefill.title, max: 256 },
+        { id: 'body', label: 'Announcement text', help: 'Line breaks, **bold**, ### headings and emoji all work.', type: 'paragraph',
+            value: prefill.body, max: TEXT_LIMIT },
+        { id: 'footer', label: 'Small print at the bottom (optional)', required: false, value: prefill.footer, max: 500 },
+    ]);
 }
 
 function parseMessageRef(input, fallbackChannelId) {
@@ -102,12 +92,15 @@ export default {
 
         if (sub === 'post') {
             const channel = interaction.options.getChannel('channel');
+            const pingRoleId = pingFromRole(interaction.options.getRole('ping'), interaction.guildId);
+            const no = await refusePostBy(interaction, channel) || await refuseAnnouncementPing(channel, pingRoleId, interaction.user.id);
+            if (no) return interaction.reply({ content: no, ephemeral: true });
             const key = stash({
                 mode: 'post',
                 userId: interaction.user.id,
                 channelId: channel.id,
                 image: img.image,
-                pingRoleId: pingFromRole(interaction.options.getRole('ping'), interaction.guildId),
+                pingRoleId,
                 color: color ?? themeColor(interaction.guildId, 'primary'),
             });
             return interaction.showModal(buildModal(key, 'New announcement'));
@@ -117,13 +110,15 @@ export default {
         const ref = parseMessageRef(interaction.options.getString('message'), interaction.channelId);
         if (!ref) return interaction.reply({ content: 'Paste the message link (right-click the post → Copy Message Link).', ephemeral: true });
 
-        let message;
+        let message, channel;
         try {
-            const channel = await interaction.guild.channels.fetch(ref.channelId);
+            channel = await interaction.guild.channels.fetch(ref.channelId);
             message = await channel.messages.fetch(ref.messageId);
         } catch {
             return interaction.reply({ content: "I can't find that message. Check the link, and that I can see that channel.", ephemeral: true });
         }
+        const no = await refusePostBy(interaction, channel);
+        if (no) return interaction.reply({ content: no, ephemeral: true });
         const current = message.author.id === interaction.client.user.id ? readAnnouncement(message) : null;
         if (!current) {
             return interaction.reply({ content: 'That message isn\'t an announcement I posted with `/manage announce`, so I can\'t edit it.', ephemeral: true });

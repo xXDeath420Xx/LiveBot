@@ -93,6 +93,8 @@
 .sa .gb-row-clickable td:last-child { cursor: default; }
 .sa .gb-sortable { cursor: pointer; user-select: none; }
 .sa .gb-sortable:hover { color: var(--cf-text) !important; }
+.sa .gb-sort-btn { all: unset; cursor: pointer; }
+.sa .gb-sort-btn:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 3px; border-radius: var(--cf-radius-sm); }
 .sa .gb-sort-icon { font-size: 10px; margin-left: 3px; opacity: 0.35; }
 .sa .gb-sort-icon.gb-sort-active { opacity: 1; color: var(--cf-accent-fg); }
 .sa .gb-chevron { display: inline-block; font-size: 10px; color: var(--cf-text-3); transition: transform var(--cf-fast) var(--cf-ease); }

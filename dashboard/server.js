@@ -1,4 +1,5 @@
 import express from 'express';
+import { changeLogMiddleware, manageReferrerPolicy } from '../core/dashboard-changes.js';
 import http from 'http';
 import passport from 'passport';
 import { sealSecret, openSecret } from '../utils/secret-field.js';
@@ -8,12 +9,14 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import pool from '../utils/db.js';
-import { makeFinalHandler, pageSet } from './middleware/not-found.js';
+import { makeFinalHandler, pageSet, pageBeforeData } from './middleware/not-found.js';
 import { pageMeta as teamApplyPageMeta, WEB_SLUG_RE as TEAM_APPLY_SLUG_RE } from './routes/public/stream-team.js';
 import { PHRASE_GROUPS as COMMISSION_GROUPS, getGlobalStats as getCommissionGlobalStats, SOFT_SELL_SIGNALS, invalidate as invalidateCommission } from '../core/commission-spam-filter.js';
 import { SOCIAL_PLATFORMS, MEDIA_HOSTS, BLOCKED_HOSTS, MONETISATION_HOSTS, registrable as linkRegistrable } from '../core/link-policy.js';
 import { invalidate as invalidateLinkPolicy } from '../core/link-filter.js';
 import { liveConfigAccess } from '../core/protection-exempt.js';
+import { saveSpamSettings } from '../core/adaptive-spam-settings.js';
+import { saveSelfbotSettings, selfbotForm } from '../core/selfbot-settings.js';
 import { dashboardChannelChoice, channelIdsForDb } from '../core/auto-publisher-rules.js';
 import logger from '../utils/logger.js';
 import { captureError } from '../utils/error-tracking.js';
@@ -24,33 +27,48 @@ import fs from 'fs';
 import multer from 'multer';
 import helmet from 'helmet';
 import cspReportRouter from './routes/csp-report.js';
+import pageErrorRouter from './routes/page-error.js';
+import { evidencePictures } from './routes/evidence.js';
+import { EVIDENCE_DIR } from '../core/ban-evidence.js';
+import { sameServer, foreignId } from './middleware/same-server.js';
+import { guildChannel, channelIn } from '../utils/guild-channel.js';
+import { pageParts } from './middleware/page-parts.js';
 import { turnstileCardGuard, turnstileSiteKey } from '../utils/turnstile.js';
 import rateLimit from 'express-rate-limit';
+import { levelRewardGuard } from './middleware/level-reward.js';
 import { ZONES as FOURTWENTY_ZONES } from '../utils/fourtwenty.js';
-import { getInstalledVoices } from '../utils/piper-tts.js';
+import { getInstalledVoices, getVoiceInfo } from '../utils/piper-tts.js';
 import { isSuperAdmin } from '../utils/constants.js';
+import { isOwnAddress } from '../utils/local-request.js';
 import { csrfProtection, csrfToken } from '../utils/csrf-protection.js';
 import { editorMiddleware, createEditorStore } from '../core/stream-bot/activity/editors.js';
 import { activityActorMiddleware } from '../core/stream-bot/activity/log.js';
 import { validateAnnounceTemplate } from '../utils/announce-template.js';
+import { pausedPlatformText } from '../core/paused-platforms.js';
+import { ON_LIST_SQL, pauseState, removeSubscription, restartSubscriptions } from '../core/streamer-departure.js';
 import { parseRecoCardsUrl, guardBrowserRequests, RECOCARDS_HOSTS } from '../utils/browser-guard.js';
-import { liveGuildAccess } from './services/guild-access.js';
-import { safeCardUrl, safeCssColor, safeFontName, sanitizeCardForRender, isCardOwner, ownedCardIds, rememberOwnedCard, forgetOwnedCard, LEGACY_OWNER_COOKIE } from '../utils/card-safety.js';
-import { cfxProxy, attachCfxUpgrade, cfxDiscordSession } from '../services/certifried-extension/integration/dashboard-proxy.js';
+import { liveGuildAccess, askableServer, onlyLooks, NOT_ASKED } from './services/guild-access.js';
+import { safeCardUrl, safeCssColor, safeFontName, sanitizeCardForRender, isCardOwner, ownedCardIds, rememberOwnedCard, forgetOwnedCard, unlockCard, LEGACY_OWNER_COOKIE } from '../utils/card-safety.js';
 import { oldGameRoutes } from '../services/cfx/integrations/cutover.js';
 import greenhouseRouter from './routes/greenhouse.js';
+import createOpenPageRouter from './routes/open-page.js';
+import linkedAccountsRouter from './routes/linked-accounts.js';
+import { phoneOffer } from '../core/web-push/index.js';
 import activitiesRouter from './routes/activities/index.js';
 import { allLocaleMeta, localeMeta, isSupportedLocale, setLocale, getStoredLocale } from '../utils/i18n.js';
 import { getTheme, setTheme, resetTheme, DEFAULT_THEME, THEME_SLOTS } from '../core/guild-theme.js';
 import { serverAccentCss } from '../core/accent-tint.js';
-import { LOG_ACTIONS, NOT_POSTED as LOG_NOT_POSTED, actionColorRows, defaultActionColors, planActionColorChanges, planDisabledActions, planActionChannels, isOptInCategory } from '../core/log-actions.js';
+import { LOG_CATEGORIES, categoriesOn, actionColorRows, defaultActionColors, planActionColorChanges, planDisabledActions, planActionChannels } from '../core/log-actions.js';
 import { invalidateLogActionColors, _invalidateModlogV2Cache } from '../core/log-manager.js';
 import { logFeatureEvent, userLabel } from '../core/feature-log.js';
+import { linkedUserSql, linkSourceSql, linkInServer, linkAccounts, refusedLinks, twitchMemberLinks } from '../core/streamer-links.js';
+import { roleSyncConfig, syncedRolesOf } from '../core/twitch-role-sync.js';
 import { profileView as botProfileView, loadProfileRow as loadBotProfileRow, BIO_MAX as BOT_PROFILE_BIO_MAX } from '../core/bot-server-profile.js';
 import { registerBotMessageEditorRoutes } from './routes/bot-message-editor.js';
 import { preparePanelSave, isPanelColumnsUnknown } from '../core/reaction-role-embed.js';
 import {
     TYPES as FORM_QUESTION_TYPES,
+    choicesProblem as formChoicesProblem,
     MODAL_FIELD_LIMIT as FORM_MODAL_FIELD_LIMIT,
     SELECT_OPTION_LIMIT as FORM_SELECT_OPTION_LIMIT,
     isValidType as isValidFormQuestionType,
@@ -60,7 +78,7 @@ import {
 import {
     parseRecipients as parseDmRecipients,
     serialiseRecipients as serialiseDmRecipients,
-    buildResponseEmbed as buildFormResponseEmbed,
+    buildResponseEmbeds as buildFormResponseEmbeds,
     deliverToRecipients as deliverFormDm
 } from '../core/form-dm.js';
 import {
@@ -77,11 +95,16 @@ import {
     REPLY_BODY_LIMIT
 } from '../core/form-reply.js';
 import { catalogByCategory } from '../core/feature-flags.js';
-import { getPreferences, setPreferences, togglePin, noteVisit, resolveSectionOrder, customThemeCss, THEMES, DENSITIES, LAYOUTS, SECTIONS, STYLES, normaliseStyle } from '../core/user-preferences.js';
+import { countDrift } from '../core/security-guard-settings.js';
+import { getPreferences, setPreferences, togglePin, noteServer, resolveSectionOrder, customThemeCss, THEMES, DENSITIES, LAYOUTS, SECTIONS, STYLES, normaliseStyle } from '../core/user-preferences.js';
 import { validateCustomTheme, buildCustomTheme } from '../core/custom-theme.js';
 import { parseVideoUrl } from '../utils/video-embed.js';
 import { randomDropkick } from '../utils/dropkick-places.js';
-import { createSessionMiddleware, sessionActivityMiddleware } from './config/session.js';
+import { createSessionMiddleware, sessionActivityMiddleware, getSessionStore } from './config/session.js';
+import { watchLiveConnections } from './config/live-connections.js';
+import { finishSignIn } from './config/sign-in.js';
+import { siteFiles } from './config/site-files.js';
+import { counterHeaders, counterSource } from './config/visitor-counter.js';
 import fourthwallWebhookRouter from './routes/webhooks/fourthwall.js';
 import kofiWebhookRouter from './routes/webhooks/kofi.js';
 import kickWebhooksRouter from './routes/kick-webhooks.js';
@@ -93,10 +116,12 @@ import streamBotHooksRouter from './routes/stream-bot-hooks.js';
 import publicCheckurlRouter from './routes/public/checkurl.js';
 import publicStatusRouter from './routes/public/status.js';
 import publicScamsRouter from './routes/public/scams.js';
+import { threatsRouter } from './routes/public/threats.js';
+import * as openData from './content/open-data.js';
 import publicCountdownRouter from './routes/public/countdown.js';
 import streamRouter from './routes/stream.js';
 import showcaseRouter from './routes/showcase.js';
-import spritesRouter from './routes/sprites.js';
+import closedPages from './routes/closed-pages.js';
 import steamLinkRouter from './routes/steam-link.js';
 import musicHealthRouter from './routes/music-health.js';
 import featureAdoptionRouter from './routes/feature-adoption.js';
@@ -106,35 +131,76 @@ import commandUsageReportRouter from './routes/command-usage-report.js';
 import streamInternalRouter from './routes/stream-internal.js';
 import streamConnectRouter from './routes/stream-connect.js';
 import twitchAnalyticsPageRouter from './routes/twitch-analytics-page.js';
-import discordNativePageRouter from './routes/discord-native-page.js';
-import { GUIDES, AREAS, getGuide, guideImage, inline as guideInline } from './content/guides/index.js';
+import { featureChannels } from './services/discord-features.js';
+import { resolvePeople, membersOf, ownersOf, nameOf } from '../core/user-resolve.js';
+import { GUIDES, AREAS, getGuide, guideImage, inline as guideInline, pagesOf, pageNamesOf, channelPagesOf, guidesForPage, guidesForChannelPage } from './content/guides/index.js';
 import { COMPARE } from './content/compare/bots.js';
 import { createDocsSearch } from './services/docs-search.js';
 import apiOverviewPageRouter from './routes/api-overview-page.js';
-import { renderAuditBotPage, registerAuditBotRoutes } from './routes/audit-bot.js';
+import { renderAuditBotPage, registerAuditBotRoutes, auxBotFor } from './routes/audit-bot.js';
 import { registerAltDetectionRoutes } from './routes/alt-detection.js';
+import { registerMassActionRoutes } from './routes/mass-actions.js';
+import { registerQuarantineReleaseRoute } from './routes/quarantine-release.js';
+import { registerAdultChannelRoute } from './routes/adult-channels.js';
+import { registerQuizSongRoutes } from './routes/quiz-songs.js';
+import { registerAutomodRuleSwitch } from './routes/automod-rule-switch.js';
+import { registerEconomyPageRoutes } from './routes/economy-pages.js';
+import { refuseNewRewards, refuseReward } from '../core/reward-roles.js';
+import { refuseGiven, refusePanel, refuseSwitchOn } from './services/given-roles.js';
 import { registerPermDriftRoutes, RECHECK_PATH } from './routes/perm-drift-recheck.js';
+import { setEscalationCountsSpam } from '../core/moderation-manager.js';
 import { scheduleRecheck } from '../core/perm-drift-recheck.js';
-import { invalidateMusicConfigCache } from '../utils/music_helpers.js';
+import { invalidateMusicConfigCache, updateMusicConfig } from '../utils/music_helpers.js';
+import { redrawPanel } from '../core/music-panel.js';
+import { playersOf } from './routes/music-player.js';
+import { musicGeneralFrom, musicPlaybackFrom, webPlayerFrom } from './services/music-settings.js';
 import encryption from '../utils/encryption.js';
 import cookieParser from 'cookie-parser';
 import { loadManageSection, parseOverrideId, overrideColumn } from './services/manage-sections.js';
-import { manageTemplateFor } from './services/classic-style.js';
+import { cardDesignColumns } from '../utils/welcome-card-palettes.js';
+import { boostColumns, refuseBoostForm } from '../core/boost-thanks.js';
+import { managesGuild, staffReadLog } from './services/staff-read-log.js';
+import { SITE_NAME } from '../core/names.js';
+import { healthRouter } from './routes/health.js';
 import { createViewEngine } from './services/view-engine.js';
+import { listedPaths, sitemapXml } from './content/sitemap.js';
+import { securityTxt } from './content/security-txt.js';
+import { layoutLocals, menusUpdate } from '../core/site-places.js';
+import { hasOwnVoice } from '../core/voice-clone/people.js';
+import { serverPage, NO_SUCH_PAGE } from './services/server-page.js';
 import { watchReloadRequests } from './services/dashboard-reload.js';
+import { importCardPdf } from './services/card-pdf-import.js';
+import { readBody } from './middleware/read-body.js';
+import { AvatarError, avatarPng } from '../core/proxy/avatars.js';
 import { pendingReason, sendReconnecting } from './services/bot-readiness.js';
+import { refreshGuild } from './services/guild-refresh.js';
+import { oneAddress } from './middleware/one-address.js';
+import { shortAddresses } from './middleware/short-addresses.js';
 import { invalidate as invalidateCommandRestriction } from '../core/command-restrictions.js';
 import { MOUNTS, slashPath, isContainer } from '../core/command-mounts.js';
+import { isPersonalCommand } from '../core/personal-install.js';
 // Slash or text, and what to type, for the Commands page (slash/text split, 2026-11-18).
 import { describePath as describeCommandPath } from '../core/universal-commands.js';
 import { commandType } from '../core/command-registration.js';
+import { needsManageServer, ownPermissionName } from '../core/command-restrictions.js';
 // Reliability phase 2: the same dashboard also runs as its own app (cf-dashboard) with the bots behind the bridge.
 import { isDashboardProcess } from '../utils/process-role.js';
-import { correlationMiddleware } from '../core/correlation.js';
+import { LOG_MS, drainer, runPhase, savesOnStop, takeExit } from '../core/shutdown.js';
+import { correlationMiddleware, setRequester } from '../core/correlation.js';
+import { startPageTimes } from '../core/page-times.js';
 import { shadowMiddleware, shadowSessionGuard } from '../core/bot-bridge/shadow.js';
 import { guildHydrationMiddleware } from '../core/bot-bridge/consumer.js';
 import { listenHost as listenHostFor } from '../utils/listen-host.js';
 import { scamDomainCount } from '../core/scam-domain-count.js';
+import { channelName, pickable } from '../core/hidden-channels.js';
+import { botInvite } from '../core/bot-permissions.js';
+import { uploadLimit, uploadSize } from '../core/upload-limit.js';
+import { usedHidden } from './services/channel-picker.js';
+import { privateValue } from '../core/private-values.js';
+import { silentAmong } from '../core/protection-alert.js';
+
+/** The first address of the takeover page, for links that were sent then (config/private/values.js). */
+const OLD_TAKEOVER_PATH = [privateValue('oldTakeoverPath')].filter(Boolean);
 
 dotenv.config();
 
@@ -259,6 +325,11 @@ const uploadLarge = multer({
 
 // Multer error handler
 const handleMulterError = (err, req, res, next) => {
+    // public/js/cf-forms.js sends the form without leaving the page and shows this sentence.
+    if (err && req.get('x-requested-with') === 'XMLHttpRequest') {
+        logger.warn('[Upload Error]', { error: err.message });
+        return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'That file is too large.' : 'That file could not be uploaded.' });
+    }
     if (err instanceof multer.MulterError) {
         logger.error('[Multer Error]', { error: err.message });
         return res.status(400).send(`Multer Error: ${err.message}`);
@@ -299,6 +370,9 @@ function start(botClient) {
     // One correlation id per request (core/correlation.js; X-CF-Cid from cf-edge or made here): every line logged while
     // handling it, and the bot-bridge calls it makes to the bot process, carry the field cid.
     app.use(correlationMiddleware());
+    startPageTimes(app, pool);
+    app.use(oneAddress());   // www goes to the address without it, before anything is started there
+    app.use(pageBeforeData);
 
     // Get real client IP (Cloudflare sets CF-Connecting-IP, bypasses trust proxy hop issues)
     const getClientIp = (req) => req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip;
@@ -308,10 +382,12 @@ function start(botClient) {
         contentSecurityPolicy: {
             directives: {
                 defaultSrc: ["'self'"],
-                scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net", "https://cdnjs.cloudflare.com", "https://challenges.cloudflare.com"],
+                // Libraries are served from /vendor (dashboard/public/vendor), so no public script host can run code here.
+                // counterSource: Cloudflare's visitor counter, on the public pages only (config/visitor-counter.js).
+                scriptSrc: ["'self'", "'unsafe-inline'", "https://challenges.cloudflare.com", counterSource],
                 scriptSrcAttr: ["'unsafe-inline'"],
-                styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net"],
-                fontSrc: ["'self'", "https://fonts.gstatic.com", "https://cdnjs.cloudflare.com"],
+                styleSrc: ["'self'", "'unsafe-inline'"],
+                fontSrc: ["'self'"],
                 imgSrc: ["'self'", "data:", "https:", "blob:"],
                 connectSrc: ["'self'", "https://api.twitch.tv", "https://kick.com", "https://api.giphy.com", "blob:"],
                 mediaSrc: ["'self'", "blob:", "https:"],
@@ -331,17 +407,19 @@ function start(botClient) {
             preload: true
         }
     }));
+    app.use('/manage', manageReferrerPolicy);   // after helmet, whose no-referrer it replaces for these pages
+    app.use(counterHeaders);
     app.use(cspReportRouter);   // POST /csp-report (see reportUri above)
+    app.use(pageErrorRouter);   // POST /page-error: a script on a page failed (public/js/errors.js)
+    app.locals.botInvite = botInvite;   // the "Add to Discord" links in the views
+    Object.assign(app.locals, { uploadLimit, uploadSize });   // what Discord takes as a file, for pages that name it
     app.locals.turnstileSiteKey = turnstileSiteKey();   // public site key for the Turnstile widget, null when off
 
-    // CertiFried Tycoon (H-411): /game and /cfx/{api,dist,health} are forwarded to the game server on
-    // 127.0.0.1:CFX_PORT. Mounted before the session, rate limiter and body parsers so bodies stream
-    // through untouched, the dashboard cookie never reaches the game, and the game's own JWT auth and
-    // per-player rate limit apply. /cfx/session/discord is a dashboard route (after passport).
-    // Once Greenhouse Tycoon is live (GREENHOUSE_LIVE=1, phase 5) oldGameRoutes answers /game and everything under
-    // /game, /cfx and /cfx-api first: pages 301 to /greenhouse, API calls 410. Without the flag it only calls next().
-    app.use(oldGameRoutes());
-    app.use(cfxProxy());
+    // The addresses of CertiFried Tycoon, which closed on 19 November 2026 (its code is gone, links to it are not):
+    // pages under /game, /cfx and /cfx-api go to /greenhouse (301), API calls and files answer 410 with the new
+    // address. GREENHOUSE_LIVE asked whether the old game still ran beside the new one; it never does any more, so it
+    // is always 1 here. Before the session, rate limiter and body parsers: these answers need none of them.
+    app.use(oldGameRoutes({ env: { GREENHOUSE_LIVE: '1', CFX2_PUBLIC_URL: process.env.CFX2_PUBLIC_URL } }));
 
     // Discord Activities (Watch Together, Greenhouse Tycoon in Discord; docs/activities.md). Before the site's per-IP
     // limiter, session and CSRF check: the Activity has no cookies, sends a bearer token, and everyone in it arrives
@@ -358,25 +436,18 @@ function start(botClient) {
         keyGenerator: getClientIp,
         skip: (req) => {
             // Skip static assets and API routes (API has its own dedicated limiter).
-            // /sprites is a public showcase — auth endpoints under /sprites/auth and
-            // /sprites/resync still get individually rate-limited by other layers
-            // (Epic side), and the /auth-prefixed authLimiter above covers actual
-            // login mutation paths. Throttling /sprites/u/<slug> here just blocks
-            // friendly profile views.
             // Static files never count: a docs page alone pulls dozens of /img thumbnails.
-            if (/^\/(css|js|images|img|icons|backgrounds|fonts|uploads|Havendock-Mods)\//.test(req.path) ||
-                /^\/(favicon\.ico|manifest\.json|manifest\.webmanifest|sw\.js|offline\.html|robots\.txt)$/.test(req.path)) return true;
+            if (/^\/(css|js|images|img|icons|backgrounds|fonts|uploads|vendor|Havendock-Mods)\//.test(req.path) ||
+                /^\/(favicon\.ico|manifest\.json|manifest\.webmanifest|sw\.js|offline\.html|robots\.txt|sitemap\.xml)$/.test(req.path)) return true;
             // Staging only: the deploy smoke test runs from this server's own addresses.
-            if (process.env.CF_STAGING === '1' && /^(147\.135\.31\.209|2604:2dc0:100:16d1:)/.test(getClientIp(req) || '')) return true;
+            if (process.env.CF_STAGING === '1' && isOwnAddress(getClientIp(req))) return true;
             // Vault "Send to my PC" sender API: a 250 GB upload is thousands of chunk requests, and the router brings its
             // own per-IP limiter (dashboard/routes/vault-inbound.js). Its page still counts here.
             if (/^\/vault\/in\/[^/]+\/api\//.test(req.path)) return true;
             return req.path.startsWith('/css') ||
                    req.path.startsWith('/js') ||
                    req.path.startsWith('/images') ||
-                   req.path.startsWith('/ebook') ||
                    req.path.startsWith('/api') ||
-                   req.path.startsWith('/sprites') ||
                    // 4:20 OBS overlay: static, no DB, and a 429 would render as
                    // raw JSON on someone's live stream.
                    req.path === '/420' || req.path === '/420-clock';
@@ -410,6 +481,12 @@ function start(botClient) {
         skip: (req) => req.user && isSuperAdmin(req.user.id)
     });
 
+    // Styles, scripts, pictures and libraries come before the session. After it, each file read the visitor's session from
+    // the database, wrote it back and set the session cookie, and Cloudflare does not cache an answer that sets a cookie.
+    app.use(siteFiles(path.join(__dirname, 'public')));
+    app.get(['/.well-known/security.txt', '/security.txt'], (_req, res) => res.type('text/plain; charset=utf-8').set('Cache-Control', 'public, max-age=86400').send(securityTxt()));
+    app.get('/sitemap.xml', async (_req, res) => res.type('application/xml').set('Cache-Control', 'public, max-age=3600').send(sitemapXml(await listedPaths(pool))));
+
     // Cookie parser for non-session cookies (card management, etc.)
     app.use(cookieParser());
 
@@ -422,6 +499,7 @@ function start(botClient) {
 
     // Session activity tracking (timeouts, IP/user agent logging)
     app.use(sessionActivityMiddleware);
+    watchLiveConnections((ids) => getSessionStore().stillSignedIn(ids));
 
     // Passport configuration
     // The Discord access token is sealed in the session store (tokes_web_sessions.data; privacy 2026-11-22) and opened
@@ -446,6 +524,8 @@ function start(botClient) {
 
     app.use(passport.initialize());
     app.use(passport.session());
+    // What the bot does in Discord for this request, it does for this person: the logs say so (core/log-who.js).
+    app.use((req, res, next) => { if (req.user?.id) setRequester(req.user.id, /^\/(?:manage|api\/guilds)\//.test(req.path) ? 'dashboard' : 'website'); next(); });
 
     // Absolute session lifetime (audit 2026-11-22 H4): the cookie rolls on every request, so without this a
     // session lived forever as long as it was used weekly. Seven days after sign-in, sign in again. Sessions
@@ -467,10 +547,6 @@ function start(botClient) {
         });
     });
 
-    // CertiFried Tycoon: game tokens for the logged-in Discord user (the website's "Continue with Discord")
-    app.get('/cfx/session/discord', cfxDiscordSession());
-    // /game/* reaches the dashboard publicly; /cfx/* is sent to the game server by the front server (H-628).
-    app.get('/game/session/discord', cfxDiscordSession());
     // Greenhouse Tycoon (v2 game, phase 3): /greenhouse page + assets and the Discord hand-off
     // /greenhouse/session/discord (dashboard/routes/greenhouse.js). The game API is /gh-api/ (its own process).
     app.use(greenhouseRouter());
@@ -488,11 +564,6 @@ function start(botClient) {
         .split('/').filter(seg => seg && !/^\d+$/.test(seg) && !/^[0-9a-f-]{20,}$/i.test(seg))
         .map(seg => decodeURIComponent(seg).replace(/[-_]+/g, ' '))
         .join(' › ') || 'settings';
-    const managesGuild = (user, guildId) => {
-        const entry = (user?.guilds || []).find(g => g.id === guildId);
-        if (!entry) return false;
-        try { return entry.owner || (BigInt(entry.permissions || 0) & 0x28n) !== 0n; } catch { return !!entry.owner; } // ADMINISTRATOR | MANAGE_GUILD
-    };
     const flushDashboardActions = (key) => {
         const batch = dashboardActionBuffer.get(key);
         dashboardActionBuffer.delete(key);
@@ -536,6 +607,7 @@ function start(botClient) {
         });
         next();
     });
+    app.use(staffReadLog());   // the same for CertiFried staff who only read: Message lookup, Modmail, tickets, transcripts
 
     // Fourthwall webhook receiver — mounted BEFORE body parser to preserve raw body for HMAC verify
     app.use('/webhooks/fourthwall', fourthwallWebhookRouter);
@@ -580,6 +652,7 @@ function start(botClient) {
     // Public pricing page — HTML only, no billing flow yet. Ko-fi handles Supporter tier.
     // Nothing is sold (owner rule): the old tier page is retired; donations are voluntary.
     app.get('/pricing', (_req, res) => res.redirect(301, '/donate'));
+    app.use(shortAddresses);   // /login, /help, /privacy-policy and other words people try
 
     // Public holiday countdown pages — /countdown/:slug (HTML, OG unfurl), .png, .json.
     // Mounted at '/' because the router owns the full /countdown/* path prefix.
@@ -593,9 +666,8 @@ function start(botClient) {
     // access is gated by the per-playback signed token, not login).
     app.use('/', showcaseRouter);
 
-    // Fortnite Sprite Tracker — public; users connect their own Epic account (no Discord
-    // login). Epic session lives in req.session.epicAccountId; images served from public/sprites/img.
-    app.use('/sprites', spritesRouter);
+    // The sprite tracker, closed on 30 December 2026: its old addresses say so.
+    app.use(closedPages);
 
     // Steam library tally — Steam OpenID sign-in (needs the Discord session, so after passport)
     // and the public, frameable /steam-library/<token> list. Admin API is under /api/guilds.
@@ -621,18 +693,7 @@ function start(botClient) {
     // Apply API rate limiter after passport so req.user is available for admin bypass
     app.use('/api', (req, res, next) =>
         (CHAT_ACTION_PATHS.includes(`/api${req.path}`) ? next() : apiLimiter(req, res, next)));
-    // Skip body parsing for multipart/form-data routes (handled by multer)
-    app.use((req, res, next) => {
-        const contentType = req.headers['content-type'] || '';
-        if (contentType.includes('multipart/form-data')) {
-            // Skip body parsing - multer will handle it
-            return next();
-        }
-        // Apply body parsers for other content types
-        express.json()(req, res, () => {
-            express.urlencoded({ extended: true })(req, res, next);
-        });
-    });
+    app.use(readBody());
 
     // CSRF Protection for state-changing requests
     // Exempt OAuth callbacks, webhooks, and API endpoints that use other auth
@@ -659,9 +720,9 @@ function start(botClient) {
             // session — the only credential is the 256-bit token in the path, which an attacking
             // page has no way to obtain. If it somehow had it, it could POST directly and a CSRF
             // token would change nothing. The real gates here are the unguessable token, a strict
-            // key/value whitelist, and a rate limit. See routes/member30.js.
+            // key/value whitelist, and a rate limit. See routes/owner-answers.js.
             '/owner',
-            '/member30',
+            ...OLD_TAKEOVER_PATH,
             // CertiFried Studio pairing (no session, no cookie): a 10-minute single-use code is the credential,
             // with per-IP and global rate limits (dashboard/routes/stream-bot.js, core/stream-bot/pairing.js).
             '/stream/bot/api/pair',
@@ -735,15 +796,22 @@ function start(botClient) {
         ]
     }));
 
+    // Only this server's own channels and roles, on every page and route of a server (middleware/same-server.js). Here, as soon as
+    // the body is read, so that no such route can stand in front of it.
+    app.use(['/manage/:guildId', '/api/guilds/:guildId'], sameServer());
+
     // Make CSRF token available to all templates
     app.use(csrfToken);
+    // Change history: every successful save under /api/guilds/:id and /manage/:id (core/dashboard-changes.js).
+    app.use(changeLogMiddleware());
 
     // Wave H (#54): delegated editors and the activity log. An editor working on another streamer's channel runs that streamer's pages
     // in the areas they were given (core/stream-bot/activity/editors.js); every request then carries its actor (log.js), so changes
     // made while handling it are logged with who made them. Both are no-ops for signed-out requests.
     {
         let editorStore = null;
-        app.use(editorMiddleware({ storeP: async () => (editorStore ||= createEditorStore({ db: (await import('../utils/db.js')).default })) }));
+        app.use(editorMiddleware({ storeP: async () => (editorStore ||= createEditorStore({ db: (await import('../utils/db.js')).default })),
+            beforePage: async (req, res) => (await import('./services/site-frame.js')).ensureUiLocals(req, res) }));
         app.use(activityActorMiddleware);
     }
 
@@ -766,8 +834,10 @@ function start(botClient) {
         res.locals.uiStyle = 'cards';
 
         if (req.user?.id) {
+            // On a streamer's page an editor keeps their own look and rights (core/stream-bot/activity/editors.js).
+            const me = req.cfEditor?.by.id || req.user.id;
             try {
-                const prefs = await getPreferences(req.user.id);
+                const prefs = await getPreferences(me);
                 res.locals.uiTheme = prefs.theme || 'dark';
                 res.locals.uiDensity = prefs.density || 'comfortable';
                 res.locals.uiLayout = prefs.dashboardLayout || 'grid';
@@ -796,7 +866,7 @@ function start(botClient) {
             // the allowlist itself and never trusts this flag.
             try {
                 const [vaultRows] = await pool.execute(
-                    'SELECT 1 FROM vault_members WHERE user_id = ?', [req.user.id]);
+                    'SELECT 1 FROM vault_members WHERE user_id = ?', [me]);
                 req.user.isVaultMember = vaultRows.length > 0;
             } catch (error) {
                 req.user.isVaultMember = false;
@@ -805,8 +875,11 @@ function start(botClient) {
             // Site header (views/partials/site-header.ejs): the signed-in user for pages whose
             // route passes no Discord user, and the Owner console link. Display only — the owner
             // routes check isSuperAdmin themselves.
-            req.user.isSuperAdmin = isSuperAdmin(req.user.id);
+            req.user.isSuperAdmin = isSuperAdmin(me);
             res.locals.siteUser = req.user;
+            // Which menus this person has, and what they need (core/site-places.js).
+            res.locals.ownVoice = await hasOwnVoice(me);
+            Object.assign(res.locals, layoutLocals(req.originalUrl, { prefs: res.locals.userPrefs, owner: req.user.isSuperAdmin, ownVoice: res.locals.ownVoice, editing: res.locals.cfEditAs }));
         }
         // Where "Log in" in the site header comes back to.
         if (req.method === 'GET') res.locals.sitePath = req.originalUrl;
@@ -911,12 +984,11 @@ function start(botClient) {
                 // Auxiliary bots (core/bot-manager.js auxClients, e.g. the audit bot) are not
                 // regular clients. Their servers are reachable for super-admins only, and only on
                 // their own page (dashboard/routes/audit-bot.js): every other feature page would
-                // edit settings no running bot reads there.
-                let auxBot = null;
-                if (!guildObject && global.botManager?.getAuxiliaryForGuild) {
-                    auxBot = global.botManager.getAuxiliaryForGuild(req.params.guildId);
-                    guildObject = auxBot?.client.guilds.cache.get(req.params.guildId) || null;
-                }
+                // edit settings no running bot reads there. That page is also there when one of the
+                // regular bots is in the same server.
+                const aux = auxBotFor(global.botManager, req.params.guildId, req.originalUrl, guildObject);
+                const auxBot = aux?.bot || null;
+                if (auxBot) guildObject = auxBot.client.guilds.cache.get(req.params.guildId) || null;
 
                 if (!guildObject) {
                     return notInGuild(req, res, 'The bot is not in this server.');
@@ -925,7 +997,7 @@ function start(botClient) {
                 if (auxBot) {
                     const base = `/manage/${req.params.guildId}`;
                     const path = (req.originalUrl || '').split('?')[0].replace(/\/+$/, '');
-                    const allowed = (req.method === 'GET' && path === base) || path.startsWith(`${base}/${auxBot.page}/`);
+                    const allowed = (req.method === 'GET' && path === base) || aux.ownPage;
                     if (!allowed) {
                         if (req.method === 'GET' && req.accepts(['html', 'json']) === 'html') return res.redirect(base);
                         return res.status(404).json({ error: 'not_available', message: `This server is run by the ${auxBot.label}, which does not run this feature.` });
@@ -978,7 +1050,10 @@ function start(botClient) {
             // (5-minute cache, dashboard/services/guild-access.js) that they still manage this server.
             return liveGuildAccess(guildObject, req.user.id).then(live => {
                 if (live.ok === false) return denyAccess(req, res, 403, 'You no longer have permission to manage this server.');
-                if (live.ok === null) logger.warn(`[checkGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+                if (live.ok === null) {
+                    logger.warn(`[checkGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+                    if (!onlyLooks(req)) return denyAccess(req, res, 503, NOT_ASKED);
+                }
                 req.guildObject = guildObject;
                 req._checkGuildAdminFor = req.params.guildId;
                 return next();
@@ -1005,7 +1080,9 @@ function start(botClient) {
         setHeaders: (res) => res.type('text/plain; charset=utf-8'), fallthrough: true,
     }));
 
-    // Serve static files
+    // Serve the other static files (styles, scripts and pictures: siteFiles above)
+    // Before the public folder it lies in: evidence pictures are for people who run a server (routes/evidence.js).
+    app.use('/evidence', evidencePictures(EVIDENCE_DIR));
     app.use(express.static(path.join(__dirname, 'public')));
 
     // Ticket transcripts (H-654). These were served as public static files at guessable addresses
@@ -1032,8 +1109,7 @@ function start(botClient) {
         return checkGuildAdmin(req, res, send);
     });
 
-    // View engine (services/view-engine.js): include() resolves caller-relative first, then from
-    // views/; the Classic manage page's includes get their original CSS back (classicCss).
+    // View engine (services/view-engine.js): include() resolves caller-relative first, then from views/.
     // Compiled templates are cached until a reload request (scripts/reload-dashboard.mjs), which
     // also re-hashes the ?v= on local css/js links, so views/public changes go live without a
     // restart. Express's own view-path cache is cleared with it.
@@ -1113,94 +1189,7 @@ function start(botClient) {
         app.get(`/api/${action}`, chatActionCounter(action, format));
     }
 
-    // message_logs has no time limit since migration 488 (2026-11-22): its size goes out on /api/health so the
-    // monitoring collector can alert at 20 GB. information_schema figures (TABLE_ROWS is InnoDB's estimate), cached 5 min.
-    let messageLogsSize = { at: 0, value: null };
-    const messageLogsStorage = async () => {
-        if (Date.now() - messageLogsSize.at < 5 * 60_000) return messageLogsSize.value;
-        messageLogsSize.at = Date.now();
-        try {
-            const [rows] = await pool.execute(
-                `SELECT TABLE_ROWS AS approxRows, DATA_LENGTH AS dataBytes, INDEX_LENGTH AS indexBytes
-                   FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'message_logs'`);
-            const r = rows?.[0];
-            messageLogsSize.value = r ? { approxRows: Number(r.approxRows) || 0, dataBytes: Number(r.dataBytes) || 0, indexBytes: Number(r.indexBytes) || 0 } : null;
-        } catch { messageLogsSize.value = null; }
-        return messageLogsSize.value;
-    };
-
-    // Health monitoring endpoint (no auth)
-    app.get('/api/health', async (req, res) => {
-        try {
-            const botManager = global.botManager;
-            const uptime = process.uptime();
-
-            // DB check
-            let dbOk = false;
-            let dbLatency = 0;
-            try {
-                const start = Date.now();
-                await pool.execute('SELECT 1');
-                dbLatency = Date.now() - start;
-                dbOk = true;
-            } catch { /* db down */ }
-
-            // Main bot gateway
-            const mainBot = client;
-            const mainStatus = mainBot?.ws?.status === 0 ? 'connected' : 'disconnected';
-            const mainPing = mainBot?.ws?.ping || -1;
-
-            // Custom bots
-            const customBots = [];
-            if (botManager) {
-                // custom bots whose session is in a worker (botManager.remoteClients) count too (reliability phase 2)
-                for (const [botId, botClient] of (botManager.allClientEntries?.() || botManager.clients)) {
-                    if (botId === 'default') continue;
-                    customBots.push({
-                        id: botId,
-                        name: botClient.user?.username || 'unknown',
-                        status: botClient.ws?.status === 0 ? 'connected' : 'disconnected',
-                        ping: botClient.ws?.ping || -1,
-                        guilds: botClient.guilds?.cache?.size || 0
-                    });
-                }
-            }
-
-            const allConnected = mainStatus === 'connected' && customBots.every(b => b.status === 'connected');
-            const disconnected = customBots.filter(b => b.status !== 'connected');
-
-            res.json({
-                status: dbOk && allConnected ? 'healthy' : dbOk ? 'degraded' : 'unhealthy',
-                uptime: Math.floor(uptime),
-                uptimeFormatted: `${Math.floor(uptime / 86400)}d ${Math.floor((uptime % 86400) / 3600)}h ${Math.floor((uptime % 3600) / 60)}m`,
-                database: { ok: dbOk, latencyMs: dbLatency },
-                gateway: {
-                    main: { status: mainStatus, ping: mainPing, guilds: mainBot?.guilds?.cache?.size || 0 },
-                    customBots: customBots.length,
-                    allConnected,
-                    disconnected: disconnected.length > 0 ? disconnected.map(b => b.name) : [],
-                    // per-bot restarts with backoff (core/bot-supervisor.js): counts only
-                    supervisor: botManager?.supervisor?.summary?.() || null
-                },
-                // bot bridge (core/bot-bridge/, reliability phase 2): counts only
-                bridge: global.botBridge ? { port: global.botBridge.port, requests: global.botBridge.counters.requests, rpc: global.botBridge.counters.rpc, deltasActive: !!global.botBridge.publisher?.stats?.active } : null,
-                remoteBots: botManager?.remoteClients?.size || 0,
-                // custom bots per worker process (reliability phase 3 rollout): { w0: n, w1: n }, connected ones only
-                workerBots: (() => { const o = {}; for (const c of botManager?.remoteClients?.values?.() || []) { if (c.isDefaultBot || !c.bridgeEndpoint) continue; const k = c.bridgeEndpoint; o[k] = (o[k] || 0) + (c.isReady?.() ? 1 : 0); } return o; })(),
-                bridgeConsumer: global.bridgeConsumer ? (({ stateOk, stateErrors, deltas, rpc, rpcErrors, lastStateAt }) => ({ stateOk, stateErrors, deltas, rpc, rpcErrors, lastStateAt }))(global.bridgeConsumer.stats) : null,
-                // cross-process cache invalidation (core/cache-bus.js, reliability phase 2): counts only
-                cacheBus: await import('../core/cache-bus.js').then((m) => m.cacheBusStatus()).catch(() => null),
-                storage: { messageLogs: await messageLogsStorage() },
-                memory: {
-                    rss: Math.round(process.memoryUsage().rss / 1024 / 1024),
-                    heap: Math.round(process.memoryUsage().heapUsed / 1024 / 1024)
-                },
-                timestamp: new Date().toISOString()
-            });
-        } catch (error) {
-            res.status(500).json({ status: 'error', error: error.message });
-        }
-    });
+    app.use(healthRouter({ pool, client: () => client }));   // GET /api/health: before the /api/* sign-in check
 
     // Public status API — bypass auth for /api/status/* endpoints
     // Loaded synchronously to avoid race condition with auth-protected /api/* routes
@@ -1244,11 +1233,10 @@ function start(botClient) {
         try {
             const username = req.params.username.replace(/\.png$/i, '').trim();
             if (!/^[A-Za-z0-9_]{3,25}$/.test(username)) return res.status(400).send('bad username');
-            const { getTwitchUser, getStreamSchedule } = await import('../utils/platforms/twitch-api.js');
-            const user = await getTwitchUser(username);
-            if (!user?.id) return res.status(404).send('Twitch user not found');
-            const resp = await getStreamSchedule(user.id);
-            const scheduleData = resp?.data?.data || { segments: [] };
+            const { readTwitchSchedule } = await import('./services/public-twitch-schedule.js');
+            const { state, user, segments = [] } = await readTwitchSchedule(username);
+            if (state === 'unknown') return res.status(user ? 503 : 404).type('text').send(user ? 'Twitch did not answer. Try again in a few minutes.' : 'Twitch has no account with this name.');
+            const scheduleData = { segments };
 
             // Grab cancellation info from whichever guild sync row is most recent
             let canceled = [];
@@ -1266,7 +1254,7 @@ function start(botClient) {
             const TSM = (await import('../core/twitch-schedule-manager.js')).default;
             const mgr = new TSM({ isDefaultBot: true });
             const png = await mgr.buildScheduleImage({ username, profile_image_url: user.profile_image_url }, scheduleData, canceled);
-            if (!png) return res.status(503).send('canvas module unavailable');
+            if (!png) return state === 'none' ? res.status(404).type('text').send('Nothing is planned on Twitch at the moment.') : res.status(503).type('text').send('The picture cannot be drawn right now.');
             res.set('Content-Type', 'image/png');
             res.set('Cache-Control', 'public, max-age=600'); // 10 min
             res.send(png);
@@ -1295,8 +1283,11 @@ function start(botClient) {
         // site header can carry the signed-in user's name and avatar.
         res.set('Cache-Control', 'private, max-age=60');
         try {
-            const [{ scheduleSharePage }, { sendFramed }] = await Promise.all([import('./services/schedule-share-page.js'), import('./services/site-frame.js')]);
-            return await sendFramed(req, res, scheduleSharePage(username));
+            const [{ scheduleSharePage }, { sendFramed }, { readTwitchSchedule }] = await Promise.all([
+                import('./services/schedule-share-page.js'), import('./services/site-frame.js'), import('./services/public-twitch-schedule.js')]);
+            // A slow Twitch does not hold up the page: after four seconds it is shown with its picture, as before.
+            const { state } = await Promise.race([readTwitchSchedule(username).catch(() => ({ state: 'unknown' })), new Promise((r) => setTimeout(r, 4000, { state: 'planned' }).unref())]);
+            return await sendFramed(req, res, scheduleSharePage(username, { state }));
         } catch (err) { return next(err); }
     });
 
@@ -1372,7 +1363,7 @@ function start(botClient) {
             clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID,
             discordLoggedIn,
             kickLoggedIn,
-            discordHref: discordLoggedIn ? '/dashboard' : '/auth/discord',
+            discordHref: discordLoggedIn ? '/home' : '/auth/discord',
             kickHref: kickLoggedIn ? '/kick' : '/tokes-bot/auth/kick',
             discordServers,
             discordUsers,
@@ -1395,9 +1386,9 @@ function start(botClient) {
             // inline page so the front door is never a 500.
             logger.error('[Landing Chooser] Render failed:', { error: err.message, stack: err.stack });
             return res.status(200).type('html').send(
-                `<!DOCTYPE html><html><head><meta charset="utf-8"><title>CertiFried Utility</title></head>`
+                `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${SITE_NAME}</title></head>`
                 + `<body style="font-family:system-ui;background:#0b0a12;color:#ececec;text-align:center;padding:4rem">`
-                + `<h1>CertiFried Utility</h1><p>Pick the bot you're here for.</p>`
+                + `<h1>${SITE_NAME}</h1><p>Pick the bot you're here for.</p>`
                 + `<p style="margin-top:2rem"><a style="color:#5865F2" href="${viewData.discordHref}">Discord Bot</a>`
                 + ` &nbsp;·&nbsp; <a style="color:#53FC18" href="${viewData.kickHref}">Kick Bot</a></p>`
                 + `</body></html>`
@@ -1455,18 +1446,17 @@ function start(botClient) {
                 return res.status(500).render('error-tailwind', { user: null, error: 'Authentication failed: ' + err.message });
             }
             if (!user) {
-                logger.warn('[Auth Callback] No user returned from Discord OAuth');
-                return res.redirect('/');
+                // Cancelled at Discord, an old Discord page opened again, or a sign-in started in another tab since.
+                logger.warn('[Auth Callback] No user returned from Discord OAuth', { reason: String(req.query.error || info?.message || '').slice(0, 120) });
+                if (req.user) return res.redirect('/home');   // another tab finished it already
+                return res.status(400).render('error-tailwind', { user: null, signInAgain: true, title: 'You are not signed in yet',
+                    error: req.query.error === 'access_denied' ? 'The sign-in was cancelled at Discord. Nothing has changed.' : 'Discord sent you back, but this browser no longer had the sign-in you started. That happens with an old Discord page or a second tab. Trying again usually works.' });
             }
-            req.logIn(user, (loginErr) => {
-                if (loginErr) {
+            finishSignIn(req, res, user, {
+                onError: (loginErr) => {
                     logger.error('[Auth Callback] Login error:', { error: loginErr.message, stack: loginErr.stack });
-                    return res.status(500).render('error-tailwind', { user: null, error: 'Login failed: ' + loginErr.message });
-                }
-                const returnTo = req.session.returnTo;
-                delete req.session.returnTo;
-                req.session.loginAt = Date.now();
-                res.redirect(returnTo || '/dashboard');
+                    res.status(500).render('error-tailwind', { user: null, error: 'Login failed: ' + loginErr.message });
+                },
             });
         })(req, res, next);
     });
@@ -1698,19 +1688,14 @@ function start(botClient) {
             // No cookies (audit 2026-11-22 M4): anyone who opens a card reaches this, so it must not spend the owner's
             // YouTube session. YouTube also refuses that cookie jar here ("The page needs to be reloaded") while it
             // serves card music without it.
-            const { spawn } = await import('child_process');
+            // Through the pool like every other link: a page that leads to another site goes through our own proxy.
+            const { default: ytdlpPool } = await import('../utils/processPool.js');
             const args = ['-f', 'bestaudio/best', '-g', '--no-playlist', '--no-check-formats', '--no-warnings', '--', parsed.href];
 
-            const result = await new Promise((resolve, reject) => {
-                const proc = spawn('yt-dlp', args, { timeout: 15000 });
-                let stdout = '', stderr = '';
-                proc.stdout.on('data', d => stdout += d);
-                proc.stderr.on('data', d => stderr += d);
-                proc.on('close', code => code === 0 && stdout.trim() ? resolve(stdout.trim()) : reject(new Error(stderr || 'yt-dlp failed')));
-                proc.on('error', reject);
-            });
+            const { stdout, stderr, code } = await ytdlpPool.execute(args, { timeout: 15000, noRotate: true });
+            if (code !== 0 || !stdout.trim()) throw new Error(stderr || 'yt-dlp failed');
 
-            res.json({ audioUrl: result });
+            res.json({ audioUrl: stdout.trim() });
         } catch (error) {
             logger.error(`[Cards] Audio resolve error: ${String(error.message || error).slice(0, 300)}`);
             res.status(500).json({ error: 'Could not resolve audio' });
@@ -1875,20 +1860,10 @@ function start(botClient) {
     // Unlock password-protected card
     app.post('/card/:shareToken/unlock', async (req, res) => {
         try {
-            const { shareToken } = req.params;
-            const { password } = req.body;
-            const [cards] = await pool.execute('SELECT id, password_hash FROM birthday_cards WHERE share_token = ?', [shareToken]);
-            if (!cards.length) return res.redirect('/card/' + shareToken);
-
-            const crypto = await import('crypto');
-            const hash = crypto.createHash('sha256').update(password || '').digest('hex');
-            if (hash === cards[0].password_hash) {
-                if (req.session) req.session[`card_unlocked_${cards[0].id}`] = true;
-                return res.redirect('/card/' + shareToken);
-            }
-            return res.redirect('/card/' + shareToken + '?error=wrong_password');
-        } catch {
-            return res.redirect('/card/' + req.params.shareToken);
+            return res.redirect(await unlockCard(pool, { address: req.params.shareToken, password: req.body?.password, session: req.session }));
+        } catch (error) {
+            logger.error('[Birthday Card] Unlock error:', error);
+            return res.redirect(`/card/${encodeURIComponent(req.params.shareToken)}?error=try_again`);
         }
     });
 
@@ -2289,9 +2264,9 @@ function start(botClient) {
                 [ticketId, guildId]);
             if (!ticket) return res.status(404).json({ ok: false, error: 'ticket not found' });
             if (ticket.status !== 'open') return res.status(409).json({ ok: false, error: 'ticket is closed' });
-            const client = botManager?.getClientForGuild?.(String(guildId));
+            const client = global.botManager?.getClientForGuild?.(String(guildId));
             if (!client) return res.status(503).json({ ok: false, error: 'no bot client for this guild' });
-            const channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
+            const channel = await guildChannel(req.guildObject, ticket.channel_id);
             if (!channel) return res.status(404).json({ ok: false, error: 'ticket channel is gone' });
             const posted = await channel.send({
                 content: `**Staff reply** (from dashboard, <@${req.user.id}>):\n${content}`,
@@ -2315,7 +2290,7 @@ function start(botClient) {
                 [threadId, guildId]);
             if (!thread) return res.status(404).json({ ok: false, error: 'thread not found' });
             if (thread.status !== 'open') return res.status(409).json({ ok: false, error: 'thread is closed' });
-            const client = botManager?.getClientForGuild?.(String(guildId));
+            const client = global.botManager?.getClientForGuild?.(String(guildId));
             if (!client) return res.status(503).json({ ok: false, error: 'no bot client for this guild' });
             const guild = await client.guilds.fetch(guildId).catch(() => null);
             if (!guild) return res.status(503).json({ ok: false, error: 'guild unavailable' });
@@ -2334,11 +2309,11 @@ function start(botClient) {
             } catch (err) {
                 dmOk = false;
                 dmErr = err.code === 50007
-                    ? "member isn't accepting DMs (closed, or no shared server)"
+                    ? "the member isn't accepting DMs (closed, or no shared server)"
                     : err.message;
             }
             // Mirror to staff channel so the modmail log stays complete.
-            const channel = await client.channels.fetch(thread.channel_id).catch(() => null);
+            const channel = await guildChannel(guild, thread.channel_id);
             if (channel) {
                 const mirror = new EmbedBuilder()
                     .setColor(dmOk ? 0x2ECC71 : 0xE35858)
@@ -2353,9 +2328,8 @@ function start(botClient) {
                    (thread_id, author_id, author_type, message_content, attachments, is_internal, is_anonymous)
                  VALUES (?, ?, 'staff', ?, NULL, 0, 0)`,
                 [thread.id, req.user.id, content]);
-            await pool.execute(
-                'UPDATE modmail_threads SET last_staff_reply_at = NOW(), last_activity_at = NOW() WHERE id = ?',
-                [thread.id]);
+            const { staffReplied } = await import('../core/modmail-manager.js');
+            await staffReplied(thread.id, dmOk);
             res.json({ ok: true, delivered: dmOk, error: dmErr });
         } catch (err) {
             logger.warn(`[modmail-reply] ${err.message}`);
@@ -2491,6 +2465,10 @@ function start(botClient) {
             const { shareToken } = req.params;
             const { guild_id, user_id, card_channel_id, announcement_channel_id, birthday_role_id } = req.body;
             if (!req.user) return res.status(401).json({ error: 'Please log in' });
+            // The bot posts in the channel named here, so it has to be one of that server (middleware/same-server.js
+            // checks this for the pages under /manage only).
+            const foreign = foreignId([card_channel_id, announcement_channel_id, birthday_role_id], String(guild_id));
+            if (foreign) return res.status(400).json({ error: `That ${foreign.kind} is not in this server.` });
 
             const [cards] = await pool.execute('SELECT * FROM birthday_cards WHERE slug = ? OR share_token = ? LIMIT 1', [shareToken, shareToken]);
             if (!cards.length) return res.status(404).json({ error: 'Card not found' });
@@ -2501,11 +2479,16 @@ function start(botClient) {
                 return res.status(403).json({ error: 'Only the card creator can connect to Discord' });
             }
 
-            // Verify the user has manage_guild permission on this guild
-            const userGuild = req.user.guilds?.find(g => g.id === guild_id);
-            if (!userGuild || (parseInt(userGuild.permissions) & 0x20) !== 0x20) {
-                return res.status(403).json({ error: 'You need Manage Server permission on that guild' });
+            // Discord says who manages that server now, not the list from the sign-in. Nothing is saved for a server no bot can ask in.
+            const { guild: cardGuild, status, error: notNow } = askableServer(guild_id);
+            if (!cardGuild) return res.status(status).json({ error: notNow });
+            if (!(await liveConfigAccess(cardGuild, req.user.id)).ok) return res.status(403).json({ error: 'You need Manage Server permission on that guild' });
+            // Only that server's own channels and role, and only a role this person could give there (core/reward-roles.js).
+            for (const id of [card_channel_id, announcement_channel_id]) {
+                if (id && !(await guildChannel(cardGuild, id))) return res.status(400).json({ error: 'That channel is not in this server.' });
             }
+            const roleProblem = birthday_role_id ? await refuseReward(cardGuild, req.user.id, birthday_role_id) : null;
+            if (roleProblem) return res.status(400).json({ error: roleProblem });
 
             // Update the card with Discord connection
             await pool.execute(`
@@ -2529,8 +2512,7 @@ function start(botClient) {
             // If an announcement channel was specified, post a signing embed there
             if (announcement_channel_id) {
                 try {
-                    const botClient = global.botManager?.getClientForGuild(guild_id) || global.botManager?.getDefaultClient() || client;
-                    const channel = await botClient.channels.fetch(announcement_channel_id).catch(() => null);
+                    const channel = await guildChannel(cardGuild, announcement_channel_id);
                     if (channel) {
                         const baseUrl = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
                         const cardUrl = `${baseUrl}/card/${card.slug || card.share_token}`;
@@ -2579,6 +2561,9 @@ function start(botClient) {
         try {
             const { cardId, prompt } = req.body;
             if (!prompt || !cardId) return res.redirect(`/manage/${guildId}?page=birthday&error=missing_prompt`);
+            // Its number becomes part of the picture's file name, so it has to be the number of a card of this server.
+            const [[card]] = await pool.execute('SELECT id FROM birthday_cards WHERE id = ? AND guild_id = ?', [cardId, guildId]);
+            if (!card) return res.redirect(`/manage/${guildId}?page=birthday&error=card_not_found`);
 
             // Same shared generator as every other picture the bot makes.
             const { generateImage, persistImage } = await import('../utils/image-generation.js');
@@ -2588,7 +2573,7 @@ function start(botClient) {
             try {
                 const made = await generateImage({ prompt: safePrompt, aspect: 'portrait' });
                 imageUrl = (await persistImage(made.buffer,
-                    { prefix: `ai_cover_${cardId}`, contentType: made.contentType })).url;
+                    { prefix: `ai_cover_${card.id}`, contentType: made.contentType })).url;
             } catch (e) {
                 logger.warn(`[Birthday Card] AI cover generation failed: ${e.message}`);
             }
@@ -2912,88 +2897,18 @@ function start(botClient) {
         { name: 'pdf_file', maxCount: 1 }
     ]), handleMulterError, async (req, res) => {
         const guildId = req.params.guildId;
+        const back = (word, text) => res.redirect(`/manage/${guildId}?page=birthday&${word}=${encodeURIComponent(text)}`);
         try {
-            const { user_id, card_id } = req.body;
-            const uploadedFile = req.files?.pdf_file?.[0];
-
-            if (!uploadedFile || !user_id) {
-                return res.redirect(`/manage/${guildId}?page=birthday&error=missing_fields`);
-            }
-
-            const crypto = await import('crypto');
-            const fs = await import('fs');
-
-            // Save PDF to public uploads for viewing
-            const pdfFilename = `birthday_card_${guildId}_${Date.now()}.pdf`;
-            const uploadDir = path.join(__dirname, 'public', 'uploads');
-            fs.writeFileSync(path.join(uploadDir, pdfFilename), uploadedFile.buffer);
-            const baseUrl = (process.env.DASHBOARD_URL || '').replace(/\/$/, '');
-            const pdfUrl = `${baseUrl}/uploads/${pdfFilename}`;
-
-            // Try to extract text (works for text-based PDFs)
-            const { execFileSync } = await import('child_process');
-
-            // Create or use existing card
-            let targetCardId = card_id;
-            if (!targetCardId) {
-                const token = crypto.randomBytes(16).toString('hex');
-                const now = new Date();
-                const [result] = await pool.execute(
-                    'INSERT INTO birthday_cards (guild_id, user_id, birthday_month, birthday_day, share_token, is_posted, card_background_url) VALUES (?, ?, ?, ?, ?, 0, ?)',
-                    [guildId, user_id, now.getMonth() + 1, now.getDate(), token, pdfUrl]
-                );
-                targetCardId = result.insertId;
-            } else {
-                await pool.execute('UPDATE birthday_cards SET card_background_url = ? WHERE id = ?', [pdfUrl, targetCardId]);
-            }
-
-            // Save PDF to temp file for ImageMagick processing
-            const tmpPdf = path.join(uploadDir, `_tmp_import_${Date.now()}.pdf`);
-            fs.writeFileSync(tmpPdf, uploadedFile.buffer);
-
-            // Count pages using identify
-            let pageCount = 0;
-            try {
-                const countOutput = execFileSync('identify', [tmpPdf], { timeout: 60000 }).toString();
-                pageCount = countOutput.trim().split('\n').length;
-            } catch { pageCount = 0; }
-
-            let imported = 0;
-            if (pageCount > 0) {
-                // Convert each page to an image and create a signature entry
-                // Skip page 0 (cover page) — start from page 1
-                const startPage = pageCount > 2 ? 1 : 0;
-                for (let p = startPage; p < pageCount; p++) {
-                    try {
-                        const imgFilename = `card_${targetCardId}_page_${p}.png`;
-                        const imgPath = path.join(uploadDir, imgFilename);
-                        execFileSync('convert', [
-                            '-density', '200',
-                            `${tmpPdf}[${p}]`,
-                            '-quality', '90',
-                            imgPath
-                        ], { timeout: 30000 });
-
-                        const imgUrl = `${baseUrl}/uploads/${imgFilename}`;
-                        await pool.execute(
-                            'INSERT INTO birthday_card_signatures (card_id, signer_user_id, signer_username, message, gif_url) VALUES (?, ?, ?, ?, ?)',
-                            [targetCardId, `imported_${p}`, `Page ${p + 1}`, 'Imported from RecoCards', imgUrl]
-                        );
-                        imported++;
-                    } catch (pageErr) {
-                        logger.warn(`[Birthday Card] Failed to convert page ${p}: ${pageErr.message}`);
-                    }
-                }
-            }
-
-            // Clean up temp PDF
-            try { fs.unlinkSync(tmpPdf); } catch { /* ignore */ }
-
-            logger.info(`[Birthday Card] Imported ${imported} pages from PDF for guild ${guildId}, card ${targetCardId}`);
-            res.redirect(`/manage/${guildId}?page=birthday&success=imported_${imported}`);
+            const done = await importCardPdf({
+                db: pool, pdf: req.files?.pdf_file?.[0]?.buffer, guildId, userId: req.body.user_id, cardId: req.body.card_id || null,
+                folder: path.join(__dirname, 'public', 'uploads'), baseUrl: (process.env.DASHBOARD_URL || '').replace(/\/$/, ''),
+            });
+            if (done.error) return back('error', done.error);
+            logger.info(`[Birthday Card] PDF import for guild ${guildId}, card ${done.cardId}: ${done.text}`);
+            return back('success', done.text);
         } catch (error) {
             logger.error('[Birthday Card] PDF import error:', error);
-            res.redirect(`/manage/${guildId}?page=birthday&error=import_failed`);
+            return back('error', 'The PDF could not be imported. Try again in a minute.');
         }
     });
 
@@ -3129,11 +3044,8 @@ function start(botClient) {
     // Profile page
     app.get('/profile', checkAuth, async (req, res) => {
         try {
-            // Get user's guilds
-            const userGuilds = req.user.guilds || [];
-            const manageableGuilds = userGuilds.filter(guild =>
-                (parseInt(guild.permissions) & 0x20) === 0x20 || (parseInt(guild.permissions) & 0x8) === 0x8
-            );
+            // The servers /dashboard lists: the bot is in them, and the person may manage it there.
+            const manageableGuilds = await manageableGuildsFor(req);
 
             // Calculate total members and streamers across manageable guilds
             let totalMembers = 0;
@@ -3187,7 +3099,7 @@ function start(botClient) {
         const aux = global.botManager?.auxClients ? [...global.botManager.auxClients.values()].find(a => a.page === 'audit-bot' || a.key === 'audit') : null;
         const guildId = aux?.client?.isReady?.() ? aux.client.guilds.cache.first()?.id : null;
         if (!guildId) return res.status(503).render('error-tailwind', { user: req.user, error: 'The audit bot is not connected right now.' });
-        res.redirect(`/manage/${guildId}`);
+        res.redirect(`/manage/${guildId}/audit-bot`);
     });
 
     app.get('/super-admin', checkAuth, async (req, res) => {
@@ -3262,7 +3174,7 @@ function start(botClient) {
                     enabled: !!bot.enabled,
                     approved: !!bot.approved,
                     servers: status?.guilds || 0,
-                    inviteBase: `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(bot.client_id || bot.bot_id)}&permissions=1643797540086&scope=bot+applications.commands`,
+                    inviteBase: botInvite(bot.client_id || bot.bot_id),
                 },
                 userGuilds,
                 csrfToken: res.locals.csrfToken
@@ -3276,8 +3188,13 @@ function start(botClient) {
     // The servers a user may manage, as Discord's partial guild objects ({ id, name, icon, ... }):
     // super-admins see every server any bot is in; everyone else the servers where they have
     // Manage Server and a bot is present, plus those where they hold a bot-manager role
-    // (core/protection-exempt.js). Used by /dashboard and the manage sidebar's server switcher.
-    async function manageableGuildsFor(req) {
+    // (core/protection-exempt.js). Used by /dashboard, /home and the server switcher.
+    // Whether somebody holds such a role only Discord can say. With { ask: false } the list has what is known at once, and
+    // `unasked` is true on it when a server is missing for that reason (the answers are remembered for ten minutes, for the
+    // list only: opening a server always checks again).
+    const managerAnswers = new Map();   // `${userId}:${guildId}` -> { ok, at }
+    const MANAGER_ANSWER_MS = 10 * 60_000;
+    async function manageableGuildsFor(req, { ask = true } = {}) {
         let manageableGuilds;
 
         // Super-admin gets ALL bot guilds
@@ -3367,8 +3284,16 @@ function start(botClient) {
                             ? global.botManager.getClientForGuild(id)?.guilds.cache.get(id)
                             : client.guilds.cache.get(id);
                         if (!botGuild) continue;
-                        const access = await liveConfigAccess(botGuild, req.user.id).catch(() => null);
-                        if (access?.ok) manageableGuilds.push(candidates.find(g => g.id === id));
+                        const key = `${req.user.id}:${id}`;
+                        let known = managerAnswers.get(key);
+                        if (!known || Date.now() - known.at > MANAGER_ANSWER_MS) known = null;
+                        if (!known && !ask) { manageableGuilds.unasked = true; continue; }
+                        if (!known) {
+                            known = { ok: !!(await liveConfigAccess(botGuild, req.user.id).catch(() => null))?.ok, at: Date.now() };
+                            if (managerAnswers.size > 5000) managerAnswers.clear();
+                            managerAnswers.set(key, known);
+                        }
+                        if (known.ok) manageableGuilds.push(candidates.find(g => g.id === id));
                     }
                 } catch (err) {
                     logger.warn(`[Dashboard] bot-manager server lookup failed: ${err.message}`);
@@ -3492,7 +3417,8 @@ function start(botClient) {
                 guildData.liveCount = livePerGuild.get(guildData.id) || 0;
             }
 
-            // Fetch guild owner + bot joined date for each guild
+            // Guild owner + bot joined date for each guild
+            const botGuilds = [];
             for (const guildData of manageableGuilds) {
                 try {
                     let botGuild = null;
@@ -3504,15 +3430,9 @@ function start(botClient) {
                         botGuild = client.guilds.cache.get(guildData.id);
                     }
                     if (botGuild) {
-                        // Guild owner
                         if (botGuild.ownerId) {
-                            try {
-                                const ownerUser = await botGuild.members.fetch(botGuild.ownerId).catch(() => null);
-                                guildData.ownerName = ownerUser?.user?.username || null;
-                                guildData.ownerId = botGuild.ownerId;
-                            } catch {
-                                guildData.ownerId = botGuild.ownerId;
-                            }
+                            botGuilds.push(botGuild);
+                            guildData.ownerId = botGuild.ownerId;
                         }
                         // Bot joined date (the bot's own member join timestamp)
                         const botMember = botGuild.members.me;
@@ -3522,6 +3442,8 @@ function start(botClient) {
                     }
                 } catch { /* best effort */ }
             }
+            const guildOwners = await ownersOf(botGuilds, client);
+            for (const guildData of manageableGuilds) guildData.ownerName = guildOwners[guildData.id]?.username ?? null;
 
             // Fetch security feature status per guild
             const securityPerGuild = new Map();
@@ -3551,13 +3473,25 @@ function start(botClient) {
                 }
             }
 
+            // What the daily check found (core/perm-drift.js): shown here too, because the banner with the details is only
+            // on the server's own page.
+            const toFix = await countDrift(manageableGuilds.map((g) => g.id)).catch((error) => {
+                logger.warn('[Dashboard] Could not read what needs fixing', { error: error.message });
+                return new Map();
+            });
+            for (const guildData of manageableGuilds) guildData.toFix = toFix.get(String(guildData.id)) || 0;
+
             // Sort servers alphabetically by name. Coerced because a nameless guild must cost
             // the user its position in the list, never the entire list.
             manageableGuilds.sort((a, b) => String(a?.name ?? '').localeCompare(String(b?.name ?? '')));
 
+            // For members too, who may have no server to manage: the web players they can open (dashboard/routes/music-player.js).
+            const players = await playersOf(req.user).catch((error) => { logger.warn('[Dashboard] Could not look up the web players', { error: error.message }); return []; });
+
             res.render('servers-tailwind', {
                 guilds: manageableGuilds,
                 manageableGuilds,
+                players,
                 user: req.user,
                 totalMembers,
                 totalHumanMembers,
@@ -3619,7 +3553,7 @@ function start(botClient) {
     // so the overview banner stops showing a problem the save just fixed.
     app.use(['/manage/:guildId', '/api/guilds/:guildId'], (req, res, next) => {
         const gid = req.params.guildId;
-        if (req.method !== 'GET' && req.method !== 'HEAD' && /^\d{17,20}$/.test(gid)) {
+        if (req.method !== 'GET' && req.method !== 'HEAD' && /^\d{17,20}$/.test(gid) && !/^\/preview\//.test(req.path)) {   // showing or testing a post changes nothing
             const recheck = req.path !== RECHECK_PATH;   // the button runs its own check
             res.on('finish', () => {
                 if (res.statusCode >= 400) return;
@@ -3631,33 +3565,39 @@ function start(botClient) {
     });
 
     app.use('/manage/:guildId', checkAuth, checkGuildAdmin);
+    app.use('/manage/:guildId', (req, res, next) => {
+        // The switcher in the header names the server on every page about it, not only on the pages of its own menu.
+        const g = req.guildObject;
+        if (g) Object.assign(res.locals, { placeName: g.name, placeIcon: g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.webp?size=64` : null });
+        next();
+    });
 
     // Server management page
     registerAuditBotRoutes(app, { checkAuth, checkGuildAdmin });
     registerPermDriftRoutes(app, { checkAuth, checkGuildAdmin });   // the overview banner's "Re-check now"
 
-    app.get('/manage/:guildId', checkAuth, checkGuildAdmin, async (req, res) => {
+    app.get('/manage/:guildId', checkAuth, checkGuildAdmin, pageParts(), async (req, res) => {
         // A server run only by an auxiliary bot gets that bot's own page (dashboard/routes/audit-bot.js).
         if (req.auxBot) return renderAuditBotPage(req, res);
+        // A name we do not have: an old one or a good guess goes to its page, any other gets a page that says so.
+        const asked = serverPage(req.query.page);
+        if (asked.goTo) return res.redirect(asked.goTo(req.params.guildId, req.query));
+        if (asked.missing) {
+            res.status(404);
+            res.locals.missingPage = asked.missing;
+            req.query.page = NO_SUCH_PAGE;
+        }
+        noteServer(req.user.id, req.params.guildId);   // for links that cannot know the server (/open/<page>); never waited for
+        res.locals.phoneOffer = await phoneOffer(req.user.id, req.query.page || 'overview');   // one line on the page, for those without it (core/web-push)
         try {
             const guildId = req.params.guildId;
             const guild = req.guildObject;
 
-            // Refresh from REST before reading the cache. The gateway cache
-            // goes stale when the bot misses GUILD_ROLE_* / GUILD_CHANNEL_*
-            // events (offline at the moment of the change, dropped events),
-            // which causes admin dropdowns to render an incomplete list.
-            // The fetch* methods hit the API and update the cache in place.
-            try {
-                await Promise.all([
-                    guild.roles.fetch(),
-                    guild.channels.fetch(),
-                ]);
-            } catch (err) {
-                logger.warn('[Manage] role/channel refresh failed, falling back to cache', { guildId, error: err.message });
-            }
+            // Roles and channels the bot may have missed while it was away (dashboard/services/guild-refresh.js: never waits long).
+            await refreshGuild(guild);
             const allRoles = guild.roles.cache;
             const allChannels = guild.channels.cache;
+            const hiddenInUse = await usedHidden(guild).catch(() => new Set());
 
             // Fetch channel settings from database
             const [channelSettingsRows] = await pool.execute(
@@ -3694,44 +3634,8 @@ function start(botClient) {
             });
 
             // Format logConfig for the template
-            // When enabled_events is NULL, ALL events are enabled (log-manager treats null as "allow all")
-            // But also respect log_event_config.enabled = 0 for explicitly disabled events
-            let enabledLogs = logConfigRaw.enabled_events || null;
-            if (!enabledLogs || enabledLogs === '[]') {
-                // NULL or empty = all events enabled — start with full list
-                const allEvents = [
-                    "messageDelete","messageUpdate","memberUpdate","memberLeave","memberKick",
-                    "voiceUpdate","channelCreate","channelDelete","channelUpdate",
-                    "ban","unban","moderation","roleCreate","roleDelete","roleUpdate",
-                    "tickets","xp","giveaway","starboard","http","commandUsage",
-                    "memberJoin","memberTimeout","automodAction",
-                    "reactionAdd","reactionRemove","reactionRemoveAll","reactionRemoveEmoji",
-                    "pollVoteAdd","pollVoteRemove","channelPinsUpdate",
-                    "threadCreate","threadDelete","threadUpdate","threadMembersUpdate",
-                    "guildUpdate","emojiCreate","emojiDelete","emojiUpdate",
-                    "stickerCreate","stickerDelete","stickerUpdate",
-                    "inviteCreate","inviteDelete",
-                    "webhookUpdate","integrationUpdate","integrationsUpdate",
-                    "scheduledEventCreate","scheduledEventUpdate","scheduledEventDelete",
-                    "scheduledEventUserAdd","scheduledEventUserRemove",
-                    "soundboardSoundCreate","soundboardSoundDelete","soundboardSoundUpdate",
-                    "voiceChannelEffect","stageInstanceCreate","stageInstanceDelete","stageInstanceUpdate",
-                    "automodRuleCreate","automodRuleUpdate","automodRuleDelete","automod",
-                    "system","sticky-roles","temp-channels","join-gate","poll"
-                ];
-                // Remove events explicitly disabled in log_event_config
-                const disabledEvents = new Set(
-                    logEventConfigRows.filter(r => r.enabled === 0).map(r => r.event_type)
-                );
-                enabledLogs = JSON.stringify(allEvents.filter(e => !disabledEvents.has(e)));
-            }
-            // Categories wired on 2026-10-06 show unticked until this page has been saved since then
-            // (core/log-actions.js OPT_IN_CATEGORIES): old saved lists had them ticked by default, not by choice.
-            if (!logConfigRaw.events_saved_at) {
-                let list = [];
-                try { list = Array.isArray(enabledLogs) ? enabledLogs : (JSON.parse(enabledLogs) || []); } catch { list = []; }
-                enabledLogs = JSON.stringify(list.filter(e => !isOptInCategory(e)));
-            }
+            // The switches show what the bot does: the same rule as the log manager's (core/log-actions.js categoryOn).
+            const enabledLogs = JSON.stringify(categoriesOn(logConfigRaw, logEventConfigRows));
             // Per-action colour pickers: the colour each action logs with (the server's pick, else its default).
             let customActionColors = {};
             try {
@@ -3820,8 +3724,8 @@ function start(botClient) {
 
             // Daily server stats for the Analytics page: the last 30 days, each day carrying the same
             // day of the 30 before it (prev_*) so the page can compare periods. Messages come from
-            // activity_logs; joins, leaves, commands and voice minutes from activity_stats
-            // (core/server-stats-manager.js). Member totals are worked back from today's count with the
+            // activity_logs; joins, leaves and commands from activity_stats (core/server-stats-manager.js);
+            // voice minutes from the recorded sessions (core/voice-time.js). Member totals are worked back from today's count with the
             // recorded joins and leaves, so they are an estimate where the bot missed events.
             const serverStats = [];
             try {
@@ -3845,7 +3749,7 @@ function start(botClient) {
                 const activityMap = new Map();
                 try {
                     const [activityRows] = await pool.execute(
-                        `SELECT stat_date, members_joined, members_left, commands_used, voice_minutes
+                        `SELECT stat_date, members_joined, members_left, commands_used
                          FROM activity_stats
                          WHERE guild_id = ? AND stat_date >= DATE_SUB(CURDATE(), INTERVAL 60 DAY)`,
                         [guildId]
@@ -3856,6 +3760,9 @@ function start(botClient) {
                 } catch (error) {
                     logger.error('Error fetching daily activity stats:', error);
                 }
+
+                const { voiceMinutesByDay } = await import('../core/voice-time.js');
+                const voiceMap = await voiceMinutesByDay(guildId, 60);
 
                 // 60 days, oldest first.
                 const days = [];
@@ -3870,7 +3777,7 @@ function start(botClient) {
                         joins: parseInt(a.members_joined) || 0,
                         leaves: parseInt(a.members_left) || 0,
                         commands: parseInt(a.commands_used) || 0,
-                        voice_minutes: parseInt(a.voice_minutes) || 0,
+                        voice_minutes: voiceMap.get(dateStr) || 0,
                     });
                 }
                 // Members at the end of each day, worked back from today's count.
@@ -3928,17 +3835,25 @@ function start(botClient) {
             try {
                 const [streamersData] = await pool.execute(
                     `SELECT
-                        s.streamer_id, s.platform, s.username, s.platform_user_id, s.discord_user_id,
+                        s.streamer_id, s.platform, s.username, s.platform_user_id,
+                        ${await linkedUserSql()} AS discord_user_id, ${await linkSourceSql()} AS link_source,
                         sub.subscription_id, sub.announcement_channel_id, sub.live_role_id, sub.ping_role_id,
                         sub.custom_message, sub.delete_on_end, sub.override_nickname, sub.override_avatar_url, sub.post_as_streamer,
-                        sub.team_subscription_id, sub.notify_videos, sub.video_announcement_channel_id,
+                        sub.team_subscription_id, sub.tiktok_vod_notifications, sub.video_announcement_channel_id,
+                        sub.paused, sub.departed_at, sub.departed_reason,
                         (SELECT COUNT(*) FROM live_announcements WHERE streamer_id = s.streamer_id AND guild_id = ? AND offline_check_count < 4) as is_live
                     FROM subscriptions sub
                     JOIN streamers s ON sub.streamer_id = s.streamer_id
-                    WHERE sub.guild_id = ?
+                    WHERE sub.guild_id = ? AND ${ON_LIST_SQL}
                     ORDER BY s.username`,
                     [guildId, guildId]
                 );
+                // A pause without a leaving date is the monthly level rule of the stream sign-up, where a server has one.
+                let levelGate = null;
+                if (streamersData.some(r => Number(r.paused) && !r.departed_at)) {
+                    const [[signup]] = await pool.execute('SELECT level_gate FROM stream_signup_config WHERE guild_id = ?', [guildId]);
+                    levelGate = Number(signup?.level_gate) || null;
+                }
 
                 // Transform flat data into grouped structure
                 // Group by discord_user_id if available, otherwise by streamer_id
@@ -3956,6 +3871,7 @@ function start(botClient) {
                             username: row.username,
                             _namePriority: platformPriority[row.platform] || 0,
                             discord_user_id: row.discord_user_id,
+                            link_source: row.discord_user_id ? row.link_source || 'old' : null,   // core/streamer-links.js
                             platforms: [row.platform],
                             subscriptions: [],
                             is_live: row.is_live > 0,
@@ -3990,11 +3906,28 @@ function start(botClient) {
                         override_avatar_url: row.override_avatar_url || null,
                         post_as_streamer: row.post_as_streamer ?? null,
                         team_subscription_id: row.team_subscription_id,
-                        notify_videos: row.notify_videos,
+                        tiktok_vod_notifications: row.tiktok_vod_notifications,
                         video_announcement_channel_id: row.video_announcement_channel_id,
+                        pause: pauseState(row, { levelGate }),   // why they are not announced, or null
                         is_live: row.is_live > 0
                     });
                 });
+
+                // Accounts Twitch no longer has (streamers.gone_since, migration 635; jobs/twitch-identity-sync.js).
+                try {
+                    const [goneRows] = await pool.execute(
+                        `SELECT s.streamer_id, s.gone_since FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id
+                          WHERE sub.guild_id = ? AND s.gone_since IS NOT NULL`, [guildId]);
+                    const goneById = new Map(goneRows.map(r => [String(r.streamer_id), r.gone_since]));
+                    for (const s of goneById.size ? streamerMap.values() : []) {
+                        for (const sub of s.subscriptions) {
+                            const since = goneById.get(String(sub.streamer_id));
+                            if (since) sub.pause = sub.pause || pauseState({ platform: sub.platform, gone_since: since });
+                        }
+                    }
+                } catch (goneErr) {
+                    if (goneErr.code !== 'ER_BAD_FIELD_ERROR') logger.warn('[Streamers] Could not load gone accounts:', goneErr.message);
+                }
 
                 // "Last notified" for the streamer list and the edit dialog (subscriptions.last_announced_at,
                 // migration 426). Read on its own so the list still loads before the column exists.
@@ -4209,7 +4142,7 @@ function start(botClient) {
                            1 AS has_live
                     FROM subscriptions sub
                     JOIN streamers s ON sub.streamer_id = s.streamer_id
-                    WHERE s.platform = 'tiktok' AND sub.guild_id = ?
+                    WHERE s.platform = 'tiktok' AND sub.guild_id = ? AND ${ON_LIST_SQL}
                     ORDER BY s.username
                 `, [guildId]);
                 tiktokSubs = subs;
@@ -4368,7 +4301,7 @@ function start(botClient) {
                 monthly_reset_enabled: levelingConfig.monthly_reset_enabled,
                 reset_interval_days: levelingConfig.reset_interval_days,
                 reset_exempt_staff: levelingConfig.reset_exempt_staff,
-                last_reset_at: levelingConfig.last_reset_at,
+                next_reset_at: (await import('../core/leveling-settings.js')).nextScheduledReset(levelingConfig),
                 // Whole level_config row: the page's announcement, voice, boost and reward options
                 leveling_config: levelingConfig,
                 // Appearance settings from guild_config
@@ -4402,6 +4335,11 @@ function start(botClient) {
                     [guildId]
                 );
                 twitchScheduleSyncs = syncsData;
+                // Their Discord events: how many are coming, and whether the bot may make them (core/twitch-schedule-events.js).
+                const coming = await (await import('../core/twitch-schedule-events.js')).eventCounts(guildId);
+                const missing = (await import('../core/bot-permissions.js')).whatIsMissing(guild, 'add Discord events', ['CreateEvents']);
+                const { OWN_POSTER, layoutsOf } = await import('../core/schedule-own-poster.js');
+                for (const sync of twitchScheduleSyncs) Object.assign(sync, { has_own_poster: layoutsOf(sync, []).includes(OWN_POSTER), events_coming: coming.get(Number(sync.id)) || 0, events_missing: missing });
             } catch (error) {
                 logger.error('Error fetching Twitch schedule syncs:', error);
             }
@@ -4423,11 +4361,15 @@ function start(botClient) {
             let twitchRoleSyncConfig = null;
             let twitchRoleSyncMembers = [];
             try {
-                // sub_role_id is deliberately not selected — Discord's native Twitch integration
-                // grants subscriber roles itself, and nothing here has ever synced them. See the
+                // No subscriber role here: Discord's native Twitch integration grants those itself. See the
                 // settings POST handler below.
                 const [configRows] = await pool.execute('SELECT guild_id, broadcaster_twitch_id, broadcaster_twitch_username, vip_role_id, mod_role_id, remove_vip_on_leave, enabled, last_synced, token_scopes, broadcaster_token_status FROM twitch_role_sync_config WHERE guild_id = ?', [guildId]);
-                if (configRows.length > 0) twitchRoleSyncConfig = configRows[0];
+                if (configRows.length > 0) {
+                    twitchRoleSyncConfig = configRows[0];
+                    // The role sync's own switch (migration 639); before it, `enabled` was both.
+                    const [[own]] = await pool.execute('SELECT sync_roles FROM twitch_role_sync_config WHERE guild_id = ?', [guildId]).catch(() => [[]]);
+                    twitchRoleSyncConfig.sync_roles = own?.sync_roles ?? twitchRoleSyncConfig.enabled;
+                }
                 const [memberRows] = await pool.execute('SELECT * FROM twitch_role_sync_members WHERE guild_id = ? ORDER BY twitch_username', [guildId]);
                 twitchRoleSyncMembers = memberRows;
             } catch {}
@@ -4683,16 +4625,12 @@ function start(botClient) {
                 }
             }
 
-            // Fetch temp channel configuration
-            let tempChannelConfig = {};
+            // Temporary voice channels: every creator channel, and the switch for the buttons in a new room.
+            let tempChannelConfig = null;
             try {
-                const [tempChannelData] = await pool.execute(
-                    'SELECT * FROM temp_channel_config WHERE guild_id = ?',
-                    [guildId]
-                );
-                // The page edits the first creator channel; the others (/admin temp-channel) are counted (H-810).
-                tempChannelConfig = tempChannelData[0] ? { ...tempChannelData[0], extra_creators: tempChannelData.length - 1 } : {};
-                logger.info('[GET /manage/:guildId] Temp channel config:', tempChannelConfig);
+                const { listCreators } = await import('../core/temp-channel-config.js');
+                const { getConfig } = await import('../core/feature-config.js');
+                tempChannelConfig = { creators: await listCreators(guildId, guild), room_buttons: (await getConfig('utilities', guildId)).room_buttons };
             } catch (error) {
                 logger.error('Error fetching temp channel config:', error);
             }
@@ -4759,7 +4697,8 @@ function start(botClient) {
                     'SELECT * FROM polls WHERE guild_id = ? ORDER BY id DESC',
                     [guildId]
                 );
-                polls = pollsData;
+                const { pollResults } = await import('../core/poll-votes.js');
+                polls = pollsData.map(p => ({ ...p, results: pollResults(p) }));
                 logger.info('[GET /manage/:guildId] Loaded polls:', polls.length);
             } catch (error) {
                 logger.error('Error fetching polls:', error);
@@ -5058,10 +4997,24 @@ function start(botClient) {
             try {
                 const navModule = await import('../core/manage-nav.js');
                 manageNav = navModule.buildManageNav(featureConfigSpecs);
+                if (res.locals.newLayout) {
+                    res.locals.manageAreas = navModule.manageAreas(manageNav);
+                    res.locals.areaSections = navModule.areaSections(res.locals.manageAreas);
+                }
                 // "Related pages" at the bottom of a feature page (core/manage-nav.js RELATED).
                 if (req.query.page && req.query.page !== 'overview') relatedPageList = navModule.relatedPages(String(req.query.page), manageNav);
             } catch (error) {
                 logger.error('Error building manage navigation:', error);
+            }
+
+            // "What do you want to do?" on the overview (core/manage-goals.js): goals with their pages, from this menu.
+            let overviewGoals = null;
+            if (!req.query.page || req.query.page === 'overview') {
+                try {
+                    overviewGoals = (await import('../core/manage-goals.js')).resolveGoals(manageNav);
+                } catch (error) {
+                    logger.error('Error loading overview goals:', error);
+                }
             }
 
             // "What this does" and the Recommended settings values for a feature page (core/page-help.js).
@@ -5071,6 +5024,15 @@ function start(botClient) {
                     pageHelpEntry = (await import('../core/page-help.js')).pageHelp(String(req.query.page));
                 } catch (error) {
                     logger.error('Error loading page help:', error);
+                }
+            }
+            // "From Discord": the commands that do this page's job (core/page-commands.js), read from the live catalog.
+            let pageCommandsEntry = null;
+            if (req.query.page && req.query.page !== 'overview') {
+                try {
+                    pageCommandsEntry = (await import('../core/page-commands.js')).commandsForPage(String(req.query.page), getCatalog(client));
+                } catch (error) {
+                    logger.error('Error loading page commands:', error);
                 }
             }
 
@@ -5085,12 +5047,7 @@ function start(botClient) {
             // being viewed is loaded. Spread last so it wins over the placeholders.
             const manageSection = await loadManageSection(req.query.page || 'overview', guildId, guild, req.query);
 
-            // Site style "classic" (saved, or ?style=classic) renders the original pre-redesign
-            // page from the same locals; cards and compact share manage-tailwind.ejs.
-            const manageTemplate = manageTemplateFor(res.locals.uiStyle);
-            const classic = manageTemplate === 'manage-classic';
-            res.render(manageTemplate, {
-                classicCss: classic,
+            res.render('manage-tailwind', {
                 siteStyles: STYLES.map((s) => ({ value: s.value, label: s.label })),
                 user: req.user,
                 guild: guild,
@@ -5100,13 +5057,15 @@ function start(botClient) {
                 manageNav,
                 relatedPages: relatedPageList,
                 pageHelp: pageHelpEntry,
-                serverAccentCss: serverAccentStyle,
+                overviewGoals,
+                pageCommands: pageCommandsEntry,
+                serverAccentCss: serverAccentStyle, embedThemeColor: guildThemeNow.primary || DEFAULT_THEME.primary,
                 checklistHidden: Array.isArray(navPrefs.hiddenChecklists) && navPrefs.hiddenChecklists.includes(guildId),
                 settingsIndexVersion: views.stats().generation,
                 roles: Array.from(allRoles.filter(r => !r.managed && r.name !== '@everyone').values()).sort((a, b) => a.name.localeCompare(b.name)),
-                channels: Array.from(allChannels.filter(c => c.isTextBased()).values()).sort((a, b) => a.name.localeCompare(b.name)),
-                voiceChannels: Array.from(allChannels.filter(c => c.isVoiceBased()).values()).sort((a, b) => a.name.localeCompare(b.name)),
-                categories: Array.from(allChannels.filter(c => c.type === 4).values()).sort((a, b) => a.name.localeCompare(b.name)),
+                channels: pickable(Array.from(allChannels.filter(c => c.isTextBased()).values()).sort((a, b) => a.name.localeCompare(b.name)), hiddenInUse),
+                voiceChannels: pickable(Array.from(allChannels.filter(c => c.isVoiceBased()).values()).sort((a, b) => a.name.localeCompare(b.name)), hiddenInUse),
+                categories: pickable(Array.from(allChannels.filter(c => c.type === 4).values()).sort((a, b) => a.name.localeCompare(b.name)), hiddenInUse),
                 // Non-bot members, mapped to a lean shape for the Twitch link UI's autocomplete.
                 // We expose the full list so a Twitch broadcaster can map all 22+ mods on-page
                 // without round-tripping a search endpoint per row.
@@ -5269,7 +5228,7 @@ function start(botClient) {
                         // Verification itself is verify_config (core/verification.js; migration 328 folded
                         // join_gate_config.is_enabled / verification_role_id into it — nothing enforced those).
                         const [[verify]] = await pool.execute(
-                            'SELECT enabled, verified_role_id, mode FROM verify_config WHERE guild_id = ?',
+                            'SELECT enabled, verified_role_id, mode, gate_message_id FROM verify_config WHERE guild_id = ?',
                             [guildId]
                         ).catch(() => [[null]]);
                         if (rows[0] || verify) {
@@ -5279,7 +5238,8 @@ function start(botClient) {
                                 ...(rows[0] || {}),
                                 enabled: verify ? !!verify.enabled : false,
                                 role_id: verify ? verify.verified_role_id : null,
-                                verify_mode: verify ? verify.mode : null
+                                verify_mode: verify ? verify.mode : null,
+                                verify_posted: !!verify?.gate_message_id
                             };
                         }
                         return {};
@@ -5335,6 +5295,9 @@ function start(botClient) {
                                 // migration 496 (absent until it runs)
                                 max_webhook_creates: rows[0].max_webhook_creates,
                                 max_message_deletes: rows[0].max_message_deletes, // migration 555
+                                max_channel_creates: rows[0].max_channel_creates, // migration 651
+                                max_role_creates: rows[0].max_role_creates,
+                                create_action: rows[0].create_action ?? 'alert',
                                 lockdown_on_trigger: rows[0].lockdown_on_trigger,
                                 notify_owner: rows[0].notify_owner
                             };
@@ -5384,7 +5347,8 @@ function start(botClient) {
                             'SELECT * FROM phishing_config WHERE guild_id = ?',
                             [guildId]
                         );
-                        return rows[0] || {};
+                        const { tellsMember } = await import('../core/phishing-notice.js');
+                        return { ...rows[0], tells_member: await tellsMember(guildId, rows[0]) };
                     } catch (error) {
                         logger.error('Error fetching phishing config:', error);
                         return {};
@@ -5498,16 +5462,13 @@ function start(botClient) {
                 // Birthday & Weather
                 birthdayUsers: await (async () => {
                     try {
-                        const [rows] = await pool.execute('SELECT user_id, month, day FROM user_birthdays WHERE guild_id = ? ORDER BY month, day', [guildId]);
-                        // Resolve usernames from Discord cache
+                        const [rows] = await pool.execute('SELECT user_id, month, day, year FROM user_birthdays WHERE guild_id = ? ORDER BY month, day', [guildId]);
                         const botClient = global.botManager?.getClientForGuild(guildId) || client;
                         const guildObj = botClient?.guilds.cache.get(guildId);
+                        const { users } = await resolvePeople(guildObj, botClient, rows.map((row) => row.user_id));
                         for (const row of rows) {
-                            try {
-                                const member = guildObj?.members.cache.get(row.user_id) || await guildObj?.members.fetch(row.user_id).catch(() => null);
-                                row.username = member?.displayName || member?.user?.username || null;
-                                row.avatar_url = member?.user?.displayAvatarURL({ size: 64 }) || null;
-                            } catch { row.username = null; row.avatar_url = null; }
+                            row.username = nameOf(users[row.user_id]);
+                            row.avatar_url = users[row.user_id]?.avatar ?? null;
                         }
                         return rows;
                     } catch { return []; }
@@ -5592,12 +5553,7 @@ function start(botClient) {
                 })(),
                 // Misc
                 events: [],
-                backups: await (async () => {
-                    try {
-                        const [rows] = await pool.execute('SELECT id, guild_id, snapshot_name, created_by_id, created_at FROM server_backups WHERE guild_id = ? ORDER BY created_at DESC', [guildId]);
-                        return rows;
-                    } catch { return []; }
-                })(),
+                backups: [],   // filled on the Backups page (services/manage-sections.js)
                 permissionOverrides: [],
                 // Channel reminders still to come (a row is deleted after its last send). DM reminders stay private.
                 reminders: await (async () => {
@@ -5658,8 +5614,9 @@ function start(botClient) {
                     // Get only installed voices (voices with actual model files)
                     const installedVoices = getInstalledVoices();
 
-                    // Transform installed voices into dashboard format
-                    return Object.entries(installedVoices).map(([voiceId, voiceData]) => {
+                    // Transform installed voices into dashboard format. A voice made from a real person never speaks
+                    // for the DJ (core/voice-clone/policy.js), so it is not offered.
+                    return Object.entries(installedVoices).filter(([, voiceData]) => !voiceData.ownerId).map(([voiceId, voiceData]) => {
                         // Kokoro voices (the second engine) get their own groups, after Piper's English ones.
                         if (voiceData.engine === 'kokoro') {
                             return {
@@ -5682,6 +5639,11 @@ function start(botClient) {
                         };
                     });
                 })(),
+                djVoiceNotice: req.query.page === 'music' && musicConfig.dj_voice
+                    ? await import('../core/voice-clone/personal-voices.js').then((m) => m.savedVoiceNotice(musicConfig.dj_voice, { place: m.PLACES.AI_DJ })).catch(() => null)
+                    : null,
+                // "Show the song under the voice channel" needs a permission older invites did not ask for (core/music-voice-status.js).
+                maySetVoiceStatus: !!guild?.members?.me?.permissions?.has?.('SetVoiceChannelStatus'),
                 quarantinedUsers: [],
                 actionLogs: [],
                 analyticsData: analyticsData,
@@ -5692,13 +5654,16 @@ function start(botClient) {
                 blueskyFeeds:   await pool.execute('SELECT * FROM bluesky_feeds   WHERE guild_id = ? ORDER BY id DESC', [guildId]).then(r => r[0]).catch(() => []),
                 rssFeeds:       await pool.execute('SELECT * FROM rss_feeds       WHERE guild_id = ? ORDER BY id DESC', [guildId]).then(r => r[0]).catch(() => []),
                 fortniteFeeds:  await pool.execute('SELECT * FROM fortnite_feeds  WHERE guild_id = ? ORDER BY id DESC', [guildId]).then(r => r[0]).catch(() => []),
+                discordFeatureChannels: req.query.page === 'discord-native' ? await featureChannels(guild) : [],
                 // Feeds page: the Post-to picker (text channels and their active threads) and the ping checks
                 // (core/feed-target.js). Only built for that page; it asks Discord for the active threads.
                 ...(req.query.page === 'feeds' ? await (async () => {
                     const ft = await import('../core/feed-target.js');
-                    const feedTargets = await ft.loadFeedTargets(guild).catch(() => null);
+                    const feedTargets = await ft.loadFeedTargets(guild, hiddenInUse).catch(() => null);
+                    const { feedStates } = await import('../core/feed-problems.js');
                     return {
                         feedTargets,
+                        feedStates: await feedStates(guildId).catch(() => ({})),   // last post, and what is wrong now
                         feedCanMentionAll: !ft.pingProblem(guild, null, 'everyone'),
                         feedPingWarning: (channelId, roleId) => {
                             const ch = channelId ? guild.channels.cache.get(String(channelId)) || null : null;
@@ -5755,6 +5720,7 @@ function start(botClient) {
                             // Dropped aliases are no longer commands, and /creator and /moderation only hold
                             // moved ones, which list on their own (core/command-mounts.js).
                             if (MOUNTS[data.name]?.drop || isContainer(data.name, data.toJSON?.())) return;
+                            if (isPersonalCommand(data)) return;   // /my is people's own, not the server's
 
                             // { type, slash, text } for one chat path; null if the bridge index is not ready.
                             const formOf = (p) => { try { return describeCommandPath(p); } catch { return null; } };
@@ -5768,6 +5734,9 @@ function start(botClient) {
                                 form: formOf(data.name),
                                 description: data.description,
                                 category: cmd.category || 'General',
+                                // What it is without a rule of the server's own, and the Discord permission it asks for itself.
+                                modOnly: needsManageServer(cmd),
+                                needs: ownPermissionName(cmd),
                                 subcommands: []
                             };
 
@@ -5855,6 +5824,8 @@ function start(botClient) {
                 selfbotConfig: selfbotConfig,
                 selfbotDetections: selfbotDetections,
                 adaptiveSpamConfig: adaptiveSpamConfig,
+                silentProtections: req.query.page === 'advanced-protection'
+                    ? await silentAmong(guildId, { raid: raidConfig, selfbot: selfbotConfig, spam: adaptiveSpamConfig }) : [],
                 // Invite link filter (loaded from link-whitelist helper)
                 inviteFilterConfig: inviteFilterConfig,
                 inviteFilterEntries: inviteFilterEntries,
@@ -5912,7 +5883,7 @@ function start(botClient) {
                             JOIN streamers s ON sub.streamer_id = s.streamer_id
                             LEFT JOIN twitch_teams ts ON sub.team_subscription_id = ts.id
                             LEFT JOIN guild_config gc ON sub.guild_id COLLATE utf8mb4_unicode_ci = gc.guild_id COLLATE utf8mb4_unicode_ci
-                            WHERE sub.guild_id = ?
+                            WHERE sub.guild_id = ? AND ${ON_LIST_SQL}
                             ORDER BY sub.edit_on_end DESC, s.username
                         `, [guildId]);
                         return rows;
@@ -5983,6 +5954,10 @@ function start(botClient) {
                 // ui_options (migration 335): the server-colour switch and the overview setup
                 // checklist's per-server dismissal.
                 ...(req.body.serverAccent !== undefined ? { serverAccent: req.body.serverAccent === true } : {}),
+                ...(req.body.signInMessages !== undefined ? { signInMessages: req.body.signInMessages === true } : {}),
+                ...(req.body.restreamMessages !== undefined ? { restreamMessages: req.body.restreamMessages === true } : {}),
+                ...menusUpdate(req.body.menus, { owner: isSuperAdmin(req.user.id) }),
+                ...(req.body.menusNoteClosed !== undefined ? { menusNoteClosed: req.body.menusNoteClosed === true } : {}),
                 ...(req.body.hideChecklist !== undefined ? { hideChecklist: String(req.body.hideChecklist) } : {}),
                 ...(req.body.showChecklist !== undefined ? { showChecklist: String(req.body.showChecklist) } : {}),
                 ...(req.body.showAllChecklists === true ? { showAllChecklists: true } : {}),
@@ -6012,10 +5987,11 @@ function start(botClient) {
     app.get('/api/me/servers', checkAuth, async (req, res) => {
         try {
             const list = await manageableGuildsFor(req);
+            const own = new Set((req.user.guilds || []).filter((g) => g.owner === true).map((g) => String(g.id)));
             const servers = list
                 .filter((g) => g && g.id)
-                .map((g) => ({ id: String(g.id), name: String(g.name || g.id), icon: g.icon || null }))
-                .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+                .map((g) => ({ id: String(g.id), name: String(g.name || g.id), icon: g.icon || null, own: own.has(String(g.id)) }))
+                .sort((a, b) => Number(b.own) - Number(a.own) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));   // yours first, as on /home
             res.set('Cache-Control', 'private, max-age=60');
             return res.json({ servers });
         } catch (error) {
@@ -6146,26 +6122,29 @@ function start(botClient) {
     app.post('/manage/:guildId/music/config', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { enabled, djRoleId } = req.body;
-
-            logger.info(`[Music Config] Received: enabled=${enabled}, djRoleId=${djRoleId}`);
-
-            // Upsert music_config
-            await pool.execute(`
-                INSERT INTO music_config (guild_id, enabled, dj_role_id)
-                VALUES (?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    enabled = VALUES(enabled),
-                    dj_role_id = VALUES(dj_role_id)
-            `, [guildId, enabled === 'on' ? 1 : 0, djRoleId || null]);
-
-            logger.info(`[Music Config] Saved to DB: enabled=${enabled === 'on' ? 1 : 0}, djRoleId=${djRoleId || null}`);
-            invalidateMusicConfigCache(guildId);
+            await updateMusicConfig(guildId, musicGeneralFrom(req.body));
+            logger.info(`[Music Config] Saved for guild ${guildId}`);
 
             res.redirect(`/manage/${guildId}?page=music&success=config`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/music/config Error]', error);
-            res.redirect(`/manage/${guildId}?page=music&error=config`);
+            res.redirect(`/manage/${req.params.guildId}?page=music&error=config`);
+        }
+    });
+
+    // The web player for members (/player/:guildId; core/music-web.js). The panel in Discord shows or drops its button at once.
+    app.post('/manage/:guildId/music/web-player', checkAuth, checkGuildAdmin, async (req, res) => {
+        const { guildId } = req.params;
+        try {
+            const saved = webPlayerFrom(req.body);
+            await updateMusicConfig(guildId, saved);
+            await redrawPanel(guildId);
+            res.locals.changeSummary = `Switched the web player ${saved.web_player ? 'on' : 'off'}`;
+            logger.info(`[Music Config] Web player ${saved.web_player ? 'on' : 'off'} for guild ${guildId}`);
+            res.redirect(`/manage/${guildId}?page=music&success=saved`);
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/music/web-player Error]', error);
+            res.redirect(`/manage/${guildId}?page=music&error=${encodeURIComponent('The web player could not be switched. Try again in a minute.')}`);
         }
     });
 
@@ -6179,7 +6158,12 @@ function start(botClient) {
             const isEnabled = djEnabled === 'on' ? 1 : 0;
             // 'female'/'male' were placeholders, not voices (the DJ fell back to Amy); 'amy' is the default voice.
             const voice = String(djVoice || '').trim().slice(0, 255);
-            const djVoiceValue = !voice || voice === 'female' || voice === 'male' ? 'amy' : voice;
+            let djVoiceValue = !voice || voice === 'female' || voice === 'male' ? 'amy' : voice;
+            // A voice made from a real person never speaks for the DJ; the one saved before may stay (Amy speaks for it).
+            if (getVoiceInfo(djVoiceValue)?.ownerId) {
+                const [[saved]] = await pool.execute('SELECT dj_voice FROM music_config WHERE guild_id = ?', [guildId]);
+                if (saved?.dj_voice !== djVoiceValue) djVoiceValue = 'amy';
+            }
 
             await pool.execute(`
                 INSERT INTO music_config (guild_id, dj_voice)
@@ -6200,7 +6184,7 @@ function start(botClient) {
             res.redirect(`/manage/${guildId}?page=music&success=dj`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/music/dj Error]', error);
-            res.redirect(`/manage/${guildId}?page=music&error=dj`);
+            res.redirect(`/manage/${req.params.guildId}?page=music&error=dj`);
         }
     });
 
@@ -6208,38 +6192,19 @@ function start(botClient) {
     app.post('/manage/:guildId/music/advanced', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { autoplayEnabled, autoplaySource, requestChannelId, voteSkipEnabled, voteSkipPercentage } = req.body;
-
-            logger.info(`[Music Advanced] Received: autoplay=${autoplayEnabled}, source=${autoplaySource}, requestChannel=${requestChannelId}, voteSkip=${voteSkipEnabled}, percentage=${voteSkipPercentage}`);
-
-            // Upsert music_config with advanced features. Staying in voice (24/7 and the stay channel) is the
-            // Stay in voice page's (core/voice-stay.js) and is never written here.
-            await pool.execute(`
-                INSERT INTO music_config (guild_id, autoplay_enabled, autoplay_source, request_channel_id, vote_skip_enabled, vote_skip_percentage)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    autoplay_enabled = VALUES(autoplay_enabled),
-                    autoplay_source = VALUES(autoplay_source),
-                    request_channel_id = VALUES(request_channel_id),
-                    vote_skip_enabled = VALUES(vote_skip_enabled),
-                    vote_skip_percentage = VALUES(vote_skip_percentage)
-            `, [
-                guildId,
-                autoplayEnabled === 'on' ? 1 : 0,
-                autoplaySource || 'youtube',
-                requestChannelId || null,
-                voteSkipEnabled === 'on' ? 1 : 0,
-                // 1-100, as the page and /music settings voteskip allow.
-                Math.min(100, Math.max(1, parseInt(voteSkipPercentage, 10) || 50))
-            ]);
-
-            logger.info(`[Music Advanced] Saved to DB for guild ${guildId}`);
-            invalidateMusicConfigCache(guildId);
+            // Staying in voice (24/7 and the stay channel) is the Stay in voice page's (core/voice-stay.js) and is never
+            // written here.
+            const { start_volume, song_status, ...playback } = musicPlaybackFrom(req.body);
+            await updateMusicConfig(guildId, playback);
+            const later = (values) => updateMusicConfig(guildId, values).catch((err) => { if (err.code !== 'ER_BAD_FIELD_ERROR') throw err; });
+            if (start_volume !== undefined) await later({ start_volume });   // before migration 582
+            if (song_status !== undefined) await later({ song_status });     // before migration 691
+            logger.info(`[Music Advanced] Saved for guild ${guildId}`);
 
             res.redirect(`/manage/${guildId}?page=music&success=advanced`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/music/advanced Error]', error);
-            res.redirect(`/manage/${guildId}?page=music&error=advanced`);
+            res.redirect(`/manage/${req.params.guildId}?page=music&error=advanced`);
         }
     });
 
@@ -6350,16 +6315,17 @@ function start(botClient) {
     // ===========================
 
     // --- Leveling: Role Rewards ---
-    app.post('/manage/:guildId/add-role-reward', checkAuth, checkGuildAdmin, async (req, res) => {
+    app.post('/manage/:guildId/add-role-reward', checkAuth, checkGuildAdmin, levelRewardGuard, async (req, res) => {
         const guildId = req.params.guildId;
         try {
             const { level, role_id } = req.body;
             const lvl = parseInt(level, 10);
-            const roleGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
-            if (!Number.isInteger(lvl) || lvl < 1 || lvl > 1000 || !/^\d{15,25}$/.test(String(role_id || ''))
-                || (roleGuild && !roleGuild.roles.cache.has(String(role_id)))) {
+            if (!Number.isInteger(lvl) || lvl < 1 || lvl > 1000 || !/^\d{15,25}$/.test(String(role_id || ''))) {
                 return res.redirect(`/manage/${guildId}?page=leveling&error=missing_fields`);
             }
+            // The bot gives it to everybody who reaches the level: only a role this person could give by hand (core/reward-roles.js).
+            const roleProblem = await refuseReward(req.guildObject, req.user.id, role_id);
+            if (roleProblem) return res.redirect(`/manage/${guildId}?page=leveling&error=${encodeURIComponent(roleProblem)}`);
             await pool.execute('INSERT INTO level_role_rewards (guild_id, level, role_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE role_id = VALUES(role_id)', [guildId, lvl, String(role_id)]);
             res.redirect(`/manage/${guildId}?page=leveling&success=created`);
         } catch (error) { logger.error('[LevelReward] Error:', error.message); res.redirect(`/manage/${guildId}?page=leveling&error=failed`); }
@@ -6458,16 +6424,14 @@ function start(botClient) {
             // The form sends a delay like "30m", "2h", "1d" or "1w" in `when`, and optionally
             // `repeat` (seconds between sends) and `repeat_count` (sends in all; empty = until deleted).
             const { channel_id, message, when, repeat, repeat_count } = req.body;
-            const m = String(when || '').trim().toLowerCase().match(/^(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?|w|weeks?)$/);
-            const unitMs = m && { m: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 }[m[2][0]];
-            const delayMs = m ? Number(m[1]) * unitMs : 0;
+            const { REPEATS, delayOf } = await import('../core/reminder-manager.js');
+            const delayMs = delayOf(when);
             const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || req.guildObject || null;
             const channel = guild && /^\d{17,20}$/.test(String(channel_id || '')) ? guild.channels.cache.get(String(channel_id)) : null;
-            if (!channel || !channel.isTextBased?.() || !String(message || '').trim() || !delayMs || delayMs > 365 * 86400e3) {
+            if (!channel || !channel.isTextBased?.() || !String(message || '').trim() || !delayMs) {
                 return res.redirect(`/manage/${guildId}?page=reminders&error=missing_fields`);
             }
-            const REPEATS = new Set([3600, 86400, 604800, 1209600, 2419200]);
-            const interval = REPEATS.has(Number(repeat)) ? Number(repeat) : null;
+            const interval = Object.hasOwn(REPEATS, repeat) ? Number(repeat) : null;
             let count = null;
             if (interval) {
                 const n = Number.parseInt(repeat_count, 10);
@@ -6506,7 +6470,8 @@ function start(botClient) {
             if (!config?.panel_channel_id || !config?.ticket_category_id) {
                 return res.redirect(`/manage/${guildId}?page=tickets&error=missing_fields`);
             }
-            const channel = await client.channels.fetch(config.panel_channel_id).catch(() => null);
+            // req.guildObject: the server as its own bot sees it. The main bot is not in a server with a custom bot.
+            const channel = await req.guildObject.channels.fetch(config.panel_channel_id).catch(() => null);
             if (!channel?.isTextBased?.() || String(channel.guildId) !== String(guildId)) {
                 return res.redirect(`/manage/${guildId}?page=tickets&error=channel_not_found`);
             }
@@ -6527,91 +6492,9 @@ function start(botClient) {
     });
 
     // --- Economy Shop ---
-    // Fields as the Economy page's add/edit forms post them, mapped onto shop_items' columns.
-    const SHOP_ITEM_TYPES = ['role', 'consumable', 'collectible', 'tool', 'decoration'];
-    function shopItemFromForm(body) {
-        const stock = String(body.stock ?? '').trim();
-        const role = /^\d{5,25}$/.test(body.role_id || '') ? body.role_id : null;
-        const type = SHOP_ITEM_TYPES.includes(body.item_type) ? body.item_type : 'decoration';
-        return {
-            name: String(body.item_name || '').trim().slice(0, 100),
-            description: String(body.item_description || '').trim() || null,
-            emoji: String(body.item_emoji || '').trim().slice(0, 100) || null,
-            type,
-            price: Math.max(0, parseInt(body.price, 10) || 0),
-            stock: stock === '' ? -1 : Math.max(0, parseInt(stock, 10) || 0),
-            roleId: type === 'role' ? role : null,
-            usable: body.usable ? 1 : 0,
-            tradeable: body.tradeable ? 1 : 0,
-            sellable: body.sellable ? 1 : 0,
-            sellValue: body.sellable ? Math.max(0, parseInt(body.sell_value, 10) || 0) : 0,
-            // "Per member" on the Economy page: blank = no limit (-1, what core/shop-manager.js treats as none).
-            maxPerUser: String(body.max_per_user ?? '').trim() === '' ? -1 : Math.min(1000000, Math.max(1, parseInt(body.max_per_user, 10) || 1)),
-        };
-    }
-    // A role item must name a role in this server (when the bot can see the server).
-    function shopRoleProblem(guildId, roleId) {
-        if (!roleId) return null;
-        const g = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId);
-        if (g && !g.roles.cache.has(roleId)) return 'invalid_role';
-        return null;
-    }
+    registerEconomyPageRoutes(app, { checkAuth, checkGuildAdmin });
 
-    app.post('/manage/:guildId/economy/shop/add', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        try {
-            const item = shopItemFromForm(req.body);
-            if (!item.name || req.body.price === undefined || req.body.price === '' || (item.type === 'role' && !item.roleId)) {
-                return res.redirect(`/manage/${guildId}?page=economy&error=missing_fields`);
-            }
-            const addRoleProblem = shopRoleProblem(guildId, item.roleId);
-            if (addRoleProblem) return res.redirect(`/manage/${guildId}?page=economy&error=${addRoleProblem}`);
-            await pool.execute(
-                `INSERT INTO shop_items (guild_id, item_name, item_description, item_emoji, item_type, price, stock,
-                                         role_id, usable, tradeable, sellable, sell_value, max_per_user)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [guildId, item.name, item.description, item.emoji, item.type, item.price, item.stock,
-                    item.roleId, item.usable, item.tradeable, item.sellable, item.sellValue, item.maxPerUser]);
-            res.redirect(`/manage/${guildId}?page=economy&success=created`);
-        } catch (error) { logger.error('[Economy] Error:', error.message); res.redirect(`/manage/${guildId}?page=economy&error=failed`); }
-    });
-
-    app.post('/manage/:guildId/economy/shop/edit', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        try {
-            const item = shopItemFromForm(req.body);
-            if (!item.name || (item.type === 'role' && !item.roleId)) {
-                return res.redirect(`/manage/${guildId}?page=economy&error=missing_fields`);
-            }
-            const editRoleProblem = shopRoleProblem(guildId, item.roleId);
-            if (editRoleProblem) return res.redirect(`/manage/${guildId}?page=economy&error=${editRoleProblem}`);
-            await pool.execute(
-                `UPDATE shop_items SET item_name = ?, item_description = ?, item_emoji = ?, item_type = ?, price = ?, stock = ?,
-                                       role_id = ?, usable = ?, tradeable = ?, sellable = ?, sell_value = ?
-                 WHERE guild_id = ? AND id = ?`,
-                [item.name, item.description, item.emoji, item.type, item.price, item.stock,
-                    item.roleId, item.usable, item.tradeable, item.sellable, item.sellValue, guildId, req.body.item_id]);
-            // Fields the 2026-11-18 edit dialog added; an older form that does not send them leaves them alone.
-            if (req.body.max_per_user !== undefined) {
-                await pool.execute('UPDATE shop_items SET max_per_user = ? WHERE guild_id = ? AND id = ?', [item.maxPerUser, guildId, req.body.item_id]);
-            }
-            if (req.body.has_active) {
-                await pool.execute('UPDATE shop_items SET is_active = ? WHERE guild_id = ? AND id = ?', [req.body.is_active ? 1 : 0, guildId, req.body.item_id]);
-            }
-            res.redirect(`/manage/${guildId}?page=economy&success=updated`);
-        } catch (error) { logger.error('[Economy] Error:', error.message); res.redirect(`/manage/${guildId}?page=economy&error=failed`); }
-    });
-
-    app.post('/manage/:guildId/economy/shop/delete', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        try {
-            const { item_id } = req.body;
-            await pool.execute('DELETE FROM shop_items WHERE guild_id = ? AND id = ?', [guildId, item_id]);
-            res.redirect(`/manage/${guildId}?page=economy&success=deleted`);
-        } catch (error) { logger.error('[Economy] Error:', error.message); res.redirect(`/manage/${guildId}?page=economy&error=failed`); }
-    });
-
-    // --- RPG play channel --- (same setting as /rpg settings channel; setRPGChannel keeps the bot's cache in step)
+    // --- RPG play channel --- (same setting as /rpg settings channel; setRPGChannel tells the bot over the cache bus)
     app.post('/manage/:guildId/rpg/channel', checkAuth, checkGuildAdmin, async (req, res) => {
         const guildId = req.params.guildId;
         try {
@@ -6631,24 +6514,6 @@ function start(botClient) {
         } catch (error) { logger.error('[RPG] Error saving the play channel:', error.message); res.redirect(`/manage/${guildId}?page=rpg&error=failed`); }
     });
 
-    // --- Gambling ---
-    app.post('/manage/:guildId/gambling/config', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        try {
-            const { enabled, min_bet, max_bet, cooldown } = req.body;
-            // house_edge is not read by any game, so the page no longer sends it and it is left alone here.
-            const minBet = Math.max(1, parseInt(min_bet, 10) || 10);
-            const maxBet = Math.max(minBet, parseInt(max_bet, 10) || 10000);
-            await pool.execute('INSERT INTO gambling_config (guild_id, enabled, min_bet, max_bet) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), min_bet = VALUES(min_bet), max_bet = VALUES(max_bet)', [guildId, enabled ? 1 : 0, minBet, maxBet]);
-            // "Wait between games", enforced by core/gambling-manager.js validateBet.
-            if (cooldown !== undefined && String(cooldown).trim() !== '') {
-                const cd = Math.min(3600, Math.max(0, parseInt(cooldown, 10) || 0));
-                await pool.execute('UPDATE gambling_config SET cooldown_seconds = ? WHERE guild_id = ?', [cd, guildId]);
-            }
-            res.redirect(`/manage/${guildId}?page=gambling&success=saved`);
-        } catch (error) { logger.error('[Gambling] Error:', error.message); res.redirect(`/manage/${guildId}?page=gambling&error=failed`); }
-    });
-
     // --- Stat Roles ---
     // Validated + saved by core/statrole-manager.js (form posts configs[i][role_id|stat_type|required_amount|remove_below]);
     // a background sweep applies new rules immediately.
@@ -6656,7 +6521,7 @@ function start(botClient) {
         const guildId = req.params.guildId;
         try {
             const { replaceGuildRules } = await import('../core/statrole-manager.js');
-            const { errors } = await replaceGuildRules(guildId, req.body.configs, { guild: req.guildObject });
+            const { errors } = await replaceGuildRules(guildId, req.body.configs, { guild: req.guildObject, userId: req.user.id });
             if (errors.length) {
                 logger.warn('[StatRoles] Rejected stat role save', { guildId, errors });
                 return res.redirect(`/manage/${guildId}?page=stat-roles&error=${encodeURIComponent(errors[0])}`);
@@ -6691,213 +6556,11 @@ function start(botClient) {
         } catch (error) { res.redirect(`/manage/${guildId}?page=suggestions&error=failed`); }
     });
 
-    // --- Mass Actions ---
-    // The forms in views/partials/manage/mass.ejs post camelCase `roleId` plus a
-    // comma/newline-separated `userIds` textarea. Older callers used snake_case, so accept both.
-    const massRoleId = (body) => String(body?.roleId || body?.role_id || '').trim();
-    const massUserIds = (body) => {
-        const tokens = String(body?.userIds ?? body?.user_ids ?? '').split(/[\s,]+/).filter(Boolean);
-        const valid = tokens.filter(t => /^\d{17,20}$/.test(t));
-        return { valid, invalid: tokens.length - valid.length };
-    };
-    // X-Audit-Log-Reason is ASCII-only — anything else makes Discord reject the whole request.
-    const massReason = (reason, fallback) => {
-        const clean = String(reason || '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 400);
-        return clean || fallback;
-    };
-    const massResolveMembers = async (guild, ids) => {
-        const members = [];
-        const notFound = [];
-        for (const id of ids) {
-            const member = guild.members.cache.get(id) || await guild.members.fetch(id).catch(() => null);
-            if (member) members.push(member); else notFound.push(id);
-        }
-        return { members, notFound };
-    };
-
-    app.post('/manage/:guildId/mass-assign-role', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        const back = (params) => res.redirect(`/manage/${guildId}?page=mass&${params}`);
-        try {
-            const roleId = massRoleId(req.body);
-            const { valid: userIds, invalid } = massUserIds(req.body);
-            const targetRoleId = String(req.body.target_role_id || req.body.targetRoleId || '').trim();
-            if (!roleId) return back('error=no_role_selected');
-            // Explicit user IDs, or an explicit target-role filter, are the only two ways to name
-            // recipients. Neither one present would mean "every member in the guild" — never intended.
-            if (!userIds.length && !targetRoleId) return back(invalid ? 'error=no_valid_user_ids' : 'error=no_user_ids_given');
-
-            const botClient = global.botManager?.getClientForGuild(guildId) || req.app.locals.client;
-            const guild = botClient?.guilds?.cache?.get(guildId);
-            if (!guild) return back('error=guild_not_found');
-            const role = guild.roles.cache.get(roleId);
-            if (!role) return back('error=role_not_found');
-            if (!role.editable) return back('error=role_is_above_the_bot');
-
-            let members;
-            let notFound = [];
-            if (userIds.length) {
-                ({ members, notFound } = await massResolveMembers(guild, userIds));
-            } else {
-                await guild.members.fetch();
-                members = [...guild.members.cache.values()].filter(m => m.roles.cache.has(targetRoleId));
-            }
-
-            let count = 0, failed = 0, alreadyHad = 0;
-            const reason = massReason(req.body.reason, 'Mass assign via dashboard');
-            for (const member of members) {
-                if (member.roles.cache.has(role.id)) { alreadyHad++; continue; }
-                try { await member.roles.add(role, reason); count++; }
-                catch (err) { failed++; logger.warn(`[MassAction] Assign failed for ${member.id}: ${err.message}`); }
-            }
-            logger.info(`[MassAction] Assigned role ${role.name} to ${count} members in ${guild.name} (already had: ${alreadyHad}, failed: ${failed}, not in guild: ${notFound.length}, invalid ids: ${invalid})`);
-            if (!count && failed) return back('error=every_assignment_failed');
-            if (!count && !alreadyHad) return back('error=no_matching_members_found');
-            return back('success=created');
-        } catch (error) { logger.error('[MassAction] Error:', error.message); return back('error=failed'); }
-    });
-
-    app.post('/manage/:guildId/mass-remove-role', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        const back = (params) => res.redirect(`/manage/${guildId}?page=mass&${params}`);
-        try {
-            const roleId = massRoleId(req.body);
-            const { valid: userIds, invalid } = massUserIds(req.body);
-            if (!roleId) return back('error=no_role_selected');
-            if (invalid && !userIds.length) return back('error=no_valid_user_ids');
-
-            const botClient = global.botManager?.getClientForGuild(guildId) || req.app.locals.client;
-            const guild = botClient?.guilds?.cache?.get(guildId);
-            if (!guild) return back('error=guild_not_found');
-            const role = guild.roles.cache.get(roleId);
-            if (!role) return back('error=role_not_found');
-            if (!role.editable) return back('error=role_is_above_the_bot');
-
-            // No IDs given here is a coherent request: strip the role from everyone who has it.
-            let members, notFound = [];
-            if (userIds.length) {
-                ({ members, notFound } = await massResolveMembers(guild, userIds));
-            } else {
-                await guild.members.fetch();
-                members = [...role.members.values()];
-            }
-
-            let count = 0, failed = 0, didNotHave = 0;
-            const reason = massReason(req.body.reason, 'Mass remove via dashboard');
-            for (const member of members) {
-                if (!member.roles.cache.has(role.id)) { didNotHave++; continue; }
-                try { await member.roles.remove(role, reason); count++; }
-                catch (err) { failed++; logger.warn(`[MassAction] Remove failed for ${member.id}: ${err.message}`); }
-            }
-            logger.info(`[MassAction] Removed role ${role.name} from ${count} members in ${guild.name} (didn't have it: ${didNotHave}, failed: ${failed}, not in guild: ${notFound.length}, invalid ids: ${invalid})`);
-            if (!count && failed) return back('error=every_removal_failed');
-            if (!count && !didNotHave) return back('error=no_matching_members_found');
-            return back('success=deleted');
-        } catch (error) { logger.error('[MassAction] Error:', error.message); return back('error=failed'); }
-    });
-
-    app.post('/manage/:guildId/mass-kick', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        const back = (params) => res.redirect(`/manage/${guildId}?page=mass&${params}`);
-        try {
-            const roleId = massRoleId(req.body);
-            const { valid: userIds, invalid } = massUserIds(req.body);
-            // The form names targets by ID; role_id is the older API shape. One of the two is required.
-            if (!userIds.length && !roleId) return back(invalid ? 'error=no_valid_user_ids' : 'error=no_user_ids_given');
-
-            const botClient = global.botManager?.getClientForGuild(guildId) || req.app.locals.client;
-            const guild = botClient?.guilds?.cache?.get(guildId);
-            if (!guild) return back('error=guild_not_found');
-
-            let members, notFound = [];
-            if (userIds.length) {
-                ({ members, notFound } = await massResolveMembers(guild, userIds));
-            } else {
-                const role = guild.roles.cache.get(roleId);
-                if (!role) return back('error=role_not_found');
-                await guild.members.fetch();
-                members = [...role.members.values()];
-            }
-
-            let count = 0, failed = 0, notKickable = 0;
-            const reason = massReason(req.body.reason, 'Mass kick via dashboard');
-            for (const member of members) {
-                if (!member.kickable) { notKickable++; continue; }
-                try { await member.kick(reason); count++; }
-                catch (err) { failed++; logger.warn(`[MassAction] Kick failed for ${member.id}: ${err.message}`); }
-            }
-            logger.info(`[MassAction] Kicked ${count} members in ${guild.name} (not kickable: ${notKickable}, failed: ${failed}, not in guild: ${notFound.length}, invalid ids: ${invalid})`);
-            if (count) {
-                void logFeatureEvent(() => (guild), 'moderation.kick', () => ({
-                    title: '👢 Members Kicked (Mass Action)',
-                    fields: [['Kicked', count], ['Not kickable', notKickable || null], ['Failed', failed || null],
-                        ['Not in server', notFound.length || null], ['Moderator', userLabel(req.user)], ['Where', 'Web dashboard'],
-                        ['Reason', reason, false]],
-                }));
-            }
-            if (!count) return back(notKickable ? 'error=those_members_are_above_the_bot' : 'error=no_members_kicked');
-            return back('success=deleted');
-        } catch (error) { logger.error('[MassAction] Error:', error.message); return back('error=failed'); }
-    });
-
-    app.post('/manage/:guildId/mass-ban', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        const back = (params) => res.redirect(`/manage/${guildId}?page=mass&${params}`);
-        try {
-            const roleId = massRoleId(req.body);
-            const { valid: userIds, invalid } = massUserIds(req.body);
-            const deleteDays = Math.min(7, Math.max(0, parseInt(req.body.deleteMessageDays, 10) || 0));
-            if (!userIds.length && !roleId) return back(invalid ? 'error=no_valid_user_ids' : 'error=no_user_ids_given');
-
-            const botClient = global.botManager?.getClientForGuild(guildId) || req.app.locals.client;
-            const guild = botClient?.guilds?.cache?.get(guildId);
-            if (!guild) return back('error=guild_not_found');
-
-            let members, notFound = [];
-            if (userIds.length) {
-                ({ members, notFound } = await massResolveMembers(guild, userIds));
-            } else {
-                const role = guild.roles.cache.get(roleId);
-                if (!role) return back('error=role_not_found');
-                await guild.members.fetch();
-                members = [...role.members.values()];
-            }
-
-            let count = 0, failed = 0, notBannable = 0;
-            const reason = massReason(req.body.reason, 'Mass ban via dashboard');
-            for (const member of members) {
-                if (!member.bannable) { notBannable++; continue; }
-                try { await member.ban({ reason, deleteMessageSeconds: deleteDays * 86400 }); count++; }
-                catch (err) { failed++; logger.warn(`[MassAction] Ban failed for ${member.id}: ${err.message}`); }
-            }
-            // IDs of people who already left are banned by ID, as the page says (core/mass-moderation.js).
-            const { banAbsentIds } = await import('../core/mass-moderation.js');
-            const absent = await banAbsentIds(guild, notFound, { reason, deleteMessageSeconds: deleteDays * 86400 });
-            count += absent.banned;
-            failed += absent.failed;
-            logger.info(`[MassAction] Banned ${count} in ${guild.name} (of them not in guild: ${absent.banned}, not bannable: ${notBannable}, failed: ${failed}, invalid ids: ${invalid})`);
-            if (count) {
-                void logFeatureEvent(() => (guild), 'moderation.ban', () => ({
-                    title: '🔨 Members Banned (Mass Action)',
-                    fields: [['Banned', count], ['Not bannable', notBannable || null], ['Failed', failed || null],
-                        ['Banned by ID (not in the server)', absent.banned || null], ['Messages deleted', deleteDays ? `${deleteDays} day(s)` : null],
-                        ['Moderator', userLabel(req.user)], ['Where', 'Web dashboard'], ['Reason', reason, false]],
-                }));
-            }
-            if (!count) return back(notBannable ? 'error=those_members_are_above_the_bot' : 'error=no_members_banned');
-            return back('success=deleted');
-        } catch (error) { logger.error('[MassAction] Error:', error.message); return back('error=failed'); }
-    });
+    // Mass actions page (dashboard/routes/mass-actions.js): give or take a role, kick or ban a list of members. Each route asks what
+    // the person may do in Discord, not only whether they can open the dashboard.
+    registerMassActionRoutes(app, { checkAuth, checkGuildAdmin });
 
     // Self-assignable "Ranks" routes (table joinable_ranks) removed 2026-11-18: no page posted to them.
-
-    app.post('/manage/:guildId/update-rank-config', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        try {
-            // Rank config is typically just the self-assignable role settings — redirect back
-            res.redirect(`/manage/${guildId}?page=ranks&success=saved`);
-        } catch (error) { res.redirect(`/manage/${guildId}?page=ranks&error=failed`); }
-    });
 
     // --- Music Playlists ---
     app.post('/manage/:guildId/music/playlists', checkAuth, checkGuildAdmin, async (req, res) => {
@@ -6974,7 +6637,7 @@ function start(botClient) {
             const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || null;
             // The platforms the live checker polls. Facebook has no checker (and Meta platforms are
             // not supported), so a Facebook row would be added and never announced.
-            const PLATFORMS = ['twitch', 'youtube', 'kick', 'tiktok', 'rumble'];
+            const PLATFORMS = ['twitch', 'youtube', 'kick', 'tiktok'];
             const snowflake = (v) => /^\d{17,20}$/.test(v);
             // Undo the export's formula guard (a leading ' before = + - @).
             const clean = (v) => { const s = String(v ?? '').trim(); return /^'[=+\-@]/.test(s) ? s.slice(1) : s; };
@@ -6989,7 +6652,7 @@ function start(botClient) {
                 cols.forEach((c, i) => { if (c && rec[c] === undefined) rec[c] = clean(dataRows[n][i]); });
                 const platform = String(rec.platform || '').toLowerCase();
                 const username = String(rec.username || '').slice(0, 100);
-                if (!PLATFORMS.includes(platform)) { result.errors.push({ line, reason: `Unknown platform "${String(rec.platform || '').slice(0, 30)}"` }); continue; }
+                if (!PLATFORMS.includes(platform)) { result.errors.push({ line, reason: pausedPlatformText(platform) || `Unknown platform "${String(rec.platform || '').slice(0, 30)}"` }); continue; }
                 if (!username) { result.errors.push({ line, reason: 'No username' }); continue; }
                 const discordUserId = rec.discord_user_id && snowflake(rec.discord_user_id) ? rec.discord_user_id : null;
                 if (rec.discord_user_id && !discordUserId) { result.errors.push({ line, reason: 'Discord user ID is not an ID' }); continue; }
@@ -7012,17 +6675,23 @@ function start(botClient) {
                 if (!msgCheck.ok) { result.errors.push({ line, reason: msgCheck.error }); continue; }
                 const identity = await resolveStreamerIdentity(platform, username);
                 if (!identity) { result.errors.push({ line, reason: `${username} was not found on ${platform}` }); continue; }
-                const streamerId = await upsertStreamerByIdentity(pool, platform, identity, discordUserId);
+                const streamerId = await upsertStreamerByIdentity(pool, platform, identity);
                 const [existing] = await pool.execute(
-                    'SELECT subscription_id FROM subscriptions WHERE guild_id = ? AND streamer_id = ? LIMIT 1',
+                    'SELECT subscription_id, live_role_id FROM subscriptions WHERE guild_id = ? AND streamer_id = ? LIMIT 1',
                     [guildId, streamerId]);
+                // The live role is given by the bot: only one this person could give by hand (core/reward-roles.js).
+                const roleProblem = await refuseNewRewards(guild, req.user.id, { live: roleId }, { live: existing[0]?.live_role_id });
+                if (roleProblem) { result.errors.push({ line, reason: roleProblem }); continue; }
                 if (existing.length) {
+                    const restarted = await restartSubscriptions(guildId, { streamerId });
                     if (channelId || roleId || message) {
                         await pool.execute(
                             `UPDATE subscriptions SET announcement_channel_id = COALESCE(?, announcement_channel_id),
                                     live_role_id = COALESCE(?, live_role_id), custom_message = COALESCE(?, custom_message)
                               WHERE subscription_id = ? AND guild_id = ?`,
                             [channelId, roleId, message, existing[0].subscription_id, guildId]);
+                        result.updated++;
+                    } else if (restarted) {
                         result.updated++;
                     } else {
                         result.skipped++;
@@ -7034,6 +6703,8 @@ function start(botClient) {
                         [guildId, streamerId, channelId, roleId, message, streamEnd.edit_on_end ? 1 : streamEnd.delete_on_end, streamEnd.edit_on_end]);
                     result.added++;
                 }
+                // The member they are, for this server only.
+                if (discordUserId) await linkInServer({ guildId, streamerId, userId: discordUserId, source: 'staff' });
             }
             logger.info('[CSV import] streamers', { guildId, added: result.added, updated: result.updated, skipped: result.skipped, errors: result.errors.length });
             if (wantsJson) return res.json({ success: true, ...result });
@@ -7043,16 +6714,6 @@ function start(botClient) {
             if (wantsJson) return res.status(500).json({ success: false, error: 'The import stopped part-way. Rows before the failure were imported.' });
             return res.redirect(`/manage/${guildId}?page=csv&error=import_failed`);
         }
-    });
-
-    app.post('/manage/:guildId/import-team', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        try {
-            const { team_url } = req.body;
-            if (!team_url) return res.redirect(`/manage/${guildId}?page=mass&error=missing_fields`);
-            // Team import logic would go here
-            res.redirect(`/manage/${guildId}?page=mass&success=created`);
-        } catch (error) { res.redirect(`/manage/${guildId}?page=mass&error=failed`); }
     });
 
     // --- Trading ---
@@ -7067,29 +6728,6 @@ function start(botClient) {
             logger.error('[Trading] Dashboard cancel failed', { guildId, error: error.message });
             res.redirect(`/manage/${guildId}?page=trading&error=failed`);
         }
-    });
-
-    // --- Teams (edit) ---
-    app.post('/manage/:guildId/edit-team', checkAuth, checkGuildAdmin, async (req, res) => {
-        const guildId = req.params.guildId;
-        try {
-            // The Edit Team modal edits a team subscription (twitch_teams row) plus the per-member
-            // announcement message / keep-summary setting, which live on the members' subscriptions.
-            const { teamSubscriptionId, announcementChannelId, liveRoleId, webhookName, webhookAvatarUrl, customMessage, keepSummary } = req.body;
-            if (!teamSubscriptionId) return res.redirect(`/manage/${guildId}?page=streamers&error=missing_fields`);
-            const teamMsgCheck = validateAnnounceTemplate(customMessage);
-            if (!teamMsgCheck.ok) return rejectTemplate(req, res, guildId, 'streamers', teamMsgCheck);
-            const [result] = await pool.execute(
-                `UPDATE twitch_teams
-                    SET announcement_channel_id = ?, live_role_id = ?, webhook_name = ?, webhook_avatar_url = ?
-                  WHERE id = ? AND guild_id = ?`,
-                [announcementChannelId || null, liveRoleId || null, webhookName || null, webhookAvatarUrl || null, teamSubscriptionId, guildId]);
-            if (!result.affectedRows) return res.redirect(`/manage/${guildId}?page=streamers&error=not_found`);
-            await pool.execute(
-                'UPDATE subscriptions SET custom_message = ?, delete_on_end = ? WHERE team_subscription_id = ? AND guild_id = ?',
-                [customMessage || null, keepSummary ? 0 : 1, teamSubscriptionId, guildId]);
-            res.redirect(`/manage/${guildId}?page=streamers&success=updated`);
-        } catch (error) { logger.error('[Teams] Error:', error.message); res.redirect(`/manage/${guildId}?page=streamers&error=failed`); }
     });
 
     // Voice preview endpoint - serves pre-generated preview audio files
@@ -7122,6 +6760,16 @@ function start(botClient) {
                 return res.status(404).json({ error: 'Voice preview not found' });
             }
 
+            // A voice made from a real person: only that person hears it here, and the clip carries its hidden mark.
+            if (getVoiceInfo(voiceId)?.ownerId) {
+                const { mayVoiceSpeak, markedPreview, PLACES } = await import('../core/voice-clone/personal-voices.js');
+                if (!(await mayVoiceSpeak(voiceId, { place: PLACES.PREVIEW, speakerId: req.user.id })).ok) return res.status(404).json({ error: 'Voice preview not found' });
+                const clip = await markedPreview(voiceId, previewPath).catch(() => null);
+                if (!clip) return res.status(503).json({ error: 'This preview is not available right now. Try again in a minute.' });
+                res.setHeader('Cache-Control', 'private, no-store');
+                return res.type('audio/wav').send(clip);
+            }
+
             // Serve the audio file
             res.setHeader('Content-Type', 'audio/wav');
             res.setHeader('Cache-Control', 'public, max-age=86400'); // Cache for 24 hours
@@ -7137,8 +6785,10 @@ function start(botClient) {
             const guildId = req.params.guildId;
             const channelWebhooks = req.body.channel_webhooks || {};
 
-            // Process each channel webhook
+            // The channel's id is the name of its field. The bot posts through these links, so only this server's channels count;
+            // one that was deleted since the page was opened is left out.
             for (const [channelId, webhookUrl] of Object.entries(channelWebhooks)) {
+                if (!(await guildChannel(req.guildObject, channelId))) continue;
                 if (webhookUrl && webhookUrl.trim()) {
                     // Insert or update webhook URL
                     await pool.execute(`
@@ -7160,7 +6810,7 @@ function start(botClient) {
             res.redirect(`/manage/${guildId}?page=logging&success=webhooks`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/update-channel-webhooks Error]', error);
-            res.redirect(`/manage/${guildId}?page=logging&error=webhooks`);
+            res.redirect(`/manage/${req.params.guildId}?page=logging&error=webhooks`);
         }
     });
 
@@ -7188,22 +6838,8 @@ function start(botClient) {
             const enabledArray = Array.isArray(enabled_logs) ? enabled_logs : (enabled_logs ? [enabled_logs] : []);
             const categoryOverrides = log_categories || {};
 
-            // Every category on the page (log-actions lists them all), so each one's switch and channel are
-            // saved — the old hard-coded list missed the voice-state, invite and OwO rows.
-            const allCategories = [...new Set([
-                'memberJoin', 'messageDelete', 'messageUpdate', 'memberUpdate', 'memberLeave', 'memberKick',
-                'voiceUpdate', 'channelCreate', 'channelDelete', 'channelUpdate',
-                'threadCreate', 'threadDelete', 'threadUpdate', 'guildUpdate',
-                'ban', 'unban', 'roleCreate', 'roleDelete', 'roleUpdate',
-                'emojiCreate', 'emojiDelete', 'emojiUpdate', 'stickerCreate', 'stickerDelete', 'stickerUpdate',
-                'webhookUpdate', 'integrationUpdate', 'moderation', 'join-gate', 'system',
-                'xp', 'giveaway', 'poll', 'starboard', 'sticky-roles', 'temp-channels',
-                'twitch-schedule', 'auto-publisher', 'autorole', 'tickets', 'backup', 'team-sync', 'http',
-                ...Object.keys(LOG_ACTIONS), ...Object.keys(LOG_NOT_POSTED)
-            ])];
-
             // embed_color (one colour per category) is legacy and no longer written; colours are per action below.
-            for (const eventType of allCategories) {
+            for (const eventType of LOG_CATEGORIES) {
                 const isEnabled = enabledArray.includes(eventType);
                 const channelOverride = categoryOverrides[eventType] || null;
 
@@ -7247,7 +6883,7 @@ function start(botClient) {
             res.redirect(`/manage/${guildId}?page=logging&success=config`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/update-logging Error]', error);
-            res.redirect(`/manage/${guildId}?page=logging&error=config`);
+            res.redirect(`/manage/${req.params.guildId}?page=logging&error=config`);
         }
     });
 
@@ -7301,7 +6937,7 @@ function start(botClient) {
                 postFailed = true;
                 try {
                     const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
-                    const channel = await botClient.channels.fetch(channel_id).catch(() => null);
+                    const channel = await channelIn(botClient, guildId, channel_id);
                     if (channel && channel.isTextBased()) {
                         const embed = new EmbedBuilder()
                             .setColor(color || '#a78bfa');
@@ -7343,7 +6979,7 @@ function start(botClient) {
             if (emb.message_id) return res.json({ success: false, error: 'Already posted' });
 
             const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
-            const channel = await botClient.channels.fetch(emb.channel_id).catch(() => null);
+            const channel = await channelIn(botClient, guildId, emb.channel_id);
             if (!channel || !channel.isTextBased()) return res.json({ success: false, error: 'Channel not found' });
 
             const embed = new EmbedBuilder().setColor(emb.color || '#a78bfa');
@@ -7374,7 +7010,7 @@ function start(botClient) {
             if (embeds.length && embeds[0].message_id) {
                 try {
                     const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
-                    const channel = await botClient.channels.fetch(embeds[0].channel_id).catch(() => null);
+                    const channel = await channelIn(botClient, guildId, embeds[0].channel_id);
                     if (channel) {
                         const msg = await channel.messages.fetch(embeds[0].message_id).catch(() => null);
                         if (msg) await msg.delete().catch(() => {});
@@ -7408,7 +7044,7 @@ function start(botClient) {
                 if (embeds.length) {
                     try {
                         const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
-                        const channel = await botClient.channels.fetch(embeds[0].channel_id).catch(() => null);
+                        const channel = await channelIn(botClient, guildId, embeds[0].channel_id);
                         if (channel) {
                             const embed = new EmbedBuilder().setColor(embeds[0].color || '#a78bfa');
                             if (embeds[0].title) embed.setTitle(embeds[0].title);
@@ -7542,6 +7178,13 @@ function start(botClient) {
             const b = req.body;
             if (!b.channel_id || !/^\d{15,25}$/.test(b.channel_id)) return back('error=missing_channel');
 
+            // The rule deletes messages in this channel and reports in the other: both have to be this server's.
+            const logChannelId = /^\d{15,25}$/.test(String(b.log_channel_id || '')) ? String(b.log_channel_id) : null;
+            const purgeGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
+            if (purgeGuild) for (const id of [b.channel_id, logChannelId]) {
+                if (id && !(await guildChannel(purgeGuild, id))?.isTextBased?.()) return back('error=pick_a_text_channel_in_this_server');
+            }
+
             // TTL is entered as value + unit so people do not have to do
             // seconds arithmetic to say "3 days".
             const unit = parseInt(b.ttl_unit, 10);
@@ -7609,7 +7252,7 @@ function start(botClient) {
                     b.exempt_bots ? 1 : 0,
                     JSON.stringify(purgeIdList(b.exempt_role_ids)),
                     JSON.stringify(purgeLines(b.exempt_user_ids, { digitsOnly: true })),
-                    b.log_channel_id && /^\d{15,25}$/.test(b.log_channel_id) ? b.log_channel_id : null,
+                    logChannelId,
                     req.user.id,
                 ]
             );
@@ -7764,13 +7407,16 @@ function start(botClient) {
                 if (wantsJson) return res.status(400).json({ error: 'Missing required fields: twitter_username, channel_id' });
                 return res.redirect(`/manage/${guildId}?page=feeds&error=missing_fields`);
             }
-            const cleanUsername = twitter_username.trim().replace(/^@/, '');
+            const { xNameFrom, lookUpXAccount, X_NAME_HELP, xNotFoundNote } = await import('../core/twitter-feed.js');
+            const typedName = xNameFrom(twitter_username);
+            if (!typedName) return rejectTemplate(req, res, guildId, 'feeds', { error: X_NAME_HELP });
+            const { name: cleanUsername, found } = await lookUpXAccount(typedName);
             await pool.execute(
                 'INSERT INTO twitter_feeds (guild_id, twitter_username, channel_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id)',
                 [guildId, cleanUsername, channelId]
             );
-            logger.info(`[Feeds] Twitter feed added: @${cleanUsername} → ${channelId} in guild ${guildId}`);
-            if (wantsJson) return res.json({ success: true, twitter_username: cleanUsername, channel_id: channelId });
+            logger.info(`[Feeds] Twitter feed added: @${cleanUsername} → ${channelId} in guild ${guildId}${found ? '' : ' (X did not confirm the name)'}`);
+            if (wantsJson || req.xhr) return res.json({ success: true, twitter_username: cleanUsername, channel_id: channelId, message: found ? `@${cleanUsername} added.` : `Added. ${xNotFoundNote(cleanUsername)}` });
             res.redirect(`/manage/${guildId}?page=feeds&success=twitter_added`);
         } catch (error) {
             logger.error('[POST add-twitter-feed Error]', error);
@@ -7954,7 +7600,7 @@ function start(botClient) {
                 // Multi-bot: this guild may be served by a custom bot, so the default client is not
                 // necessarily in it. Resolve through the bot manager like every other route does.
                 const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
-                const ch = botClient?.channels?.cache?.get(row.channel_id);
+                const ch = await channelIn(botClient, guildId, row.channel_id);
                 if (ch?.isTextBased?.() && (row.content || row.attachments)) {
                     const member = await ch.guild.members.fetch(row.user_id).catch(() => null);
                     await ch.send({
@@ -8036,6 +7682,8 @@ function start(botClient) {
                  pick(req.body.blocked_action, ['delete', 'review'], 'delete'),
                  req.body.dm_user ? 1 : 0,
                  /^\d{17,20}$/.test(String(req.body.review_channel_id || '')) ? String(req.body.review_channel_id) : null]);
+            const { setRickrolls } = await import('../core/link-filter.js');
+            await setRickrolls(guildId, !!req.body.rickroll).catch((e) => { if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e; });   // migration 653 has not run yet
             invalidateLinkPolicy(guildId);
             res.redirect(`/manage/${guildId}?page=link-filter&success=link_saved`);
         } catch (e) { logger.error('[link settings]', e); res.redirect(`/manage/${guildId}?page=link-filter&error=link`); }
@@ -8102,7 +7750,7 @@ function start(botClient) {
                     // Multi-bot: this guild may be served by a custom bot, so the default client is
                     // not necessarily in it. Resolve through the bot manager.
                     const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
-                    const ch = botClient?.channels?.cache?.get(row.channel_id);
+                    const ch = await channelIn(botClient, guildId, row.channel_id);
                     if (ch?.isTextBased?.() && row.message_id) {
                         await ch.messages.delete(row.message_id);
                         removed = true;
@@ -8161,11 +7809,14 @@ function start(botClient) {
             // Create subscription with video feed enabled, custom message, and the role to ping. The
             // form's "Role to ping" used to be written to live_role_id, so it was handed out as a live
             // role and nobody was pinged; it belongs in ping_role_id (read by jobs/tiktok-video-checker.js).
+            const { streamEndForNew } = await import('../core/stream-end-defaults.js');
+            const streamEnd = await streamEndForNew(guildId);
             await pool.execute(`
-                INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, video_announcement_channel_id, tiktok_vod_notifications, delete_on_end, custom_message, ping_role_id)
-                VALUES (?, ?, ?, ?, 1, 1, ?, ?)
+                INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, video_announcement_channel_id, tiktok_vod_notifications, delete_on_end, edit_on_end, custom_message, ping_role_id)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE video_announcement_channel_id = VALUES(video_announcement_channel_id), tiktok_vod_notifications = 1, custom_message = VALUES(custom_message), ping_role_id = VALUES(ping_role_id)
-            `, [guildId, streamerId, channel_id, channel_id, custom_message || null, mention_role_id || null]);
+            `, [guildId, streamerId, channel_id, channel_id, streamEnd.delete_on_end, streamEnd.edit_on_end, custom_message || null, mention_role_id || null]);
+            await restartSubscriptions(guildId, { streamerId });   // paused or removed here before: announced again
 
             logger.info(`[TikTok] Creator @${username} added with video feed to channel ${channel_id} in guild ${guildId}`);
             res.redirect(`/manage/${guildId}?page=tiktok&success=creator_added`);
@@ -8208,6 +7859,8 @@ function start(botClient) {
             const custom_message = typeof req.body.custom_message === 'string' && req.body.custom_message.trim() ? req.body.custom_message.trim().slice(0, 2000) : null;
             const ttEditCheck = validateAnnounceTemplate(custom_message, { tiktok: true });
             if (!ttEditCheck.ok) return rejectTemplate(req, res, guildId, 'tiktok', ttEditCheck);
+            const no = await refuseGiven(req, 'streamer live roles', { [subscription_id]: live_role_id });
+            if (no) return res.redirect(`/manage/${guildId}?page=tiktok&error=${encodeURIComponent(no)}`);
             await pool.execute(`
                 UPDATE subscriptions SET
                     announcement_channel_id = ?,
@@ -8243,16 +7896,9 @@ function start(botClient) {
     app.post('/manage/:guildId/tiktok/remove', checkAuth, checkGuildAdmin, async (req, res) => {
         const guildId = req.params.guildId;
         try {
-            const { subscription_id, streamer_id } = req.body;
-            // Delete the subscription
-            await pool.execute('DELETE FROM subscriptions WHERE subscription_id = ? AND guild_id = ?', [subscription_id, guildId]);
-            // Check if any other guilds still track this streamer
-            const [remaining] = await pool.execute('SELECT COUNT(*) as c FROM subscriptions WHERE streamer_id = ?', [streamer_id]);
-            if (remaining[0].c === 0) {
-                // No other guilds track this streamer — clean up streamer record
-                await pool.execute('DELETE FROM streamers WHERE streamer_id = ? AND platform = ?', [streamer_id, 'tiktok']).catch(() => {});
-            }
-            logger.info(`[TikTok] Removed sub ${subscription_id} (streamer ${streamer_id}) from guild ${guildId}`);
+            const { subscription_id } = req.body;
+            const streamerId = await removeSubscription(guildId, subscription_id);
+            logger.info(`[TikTok] Removed sub ${subscription_id} (streamer ${streamerId}) from guild ${guildId}`);
             res.redirect(`/manage/${guildId}?page=tiktok&success=removed`);
         } catch (error) {
             logger.error('[TikTok remove Error]', error);
@@ -8288,22 +7934,14 @@ function start(botClient) {
     // We sync VIPs and MODERATORS only. Subscriber roles are NOT ours to do: Discord's own Twitch
     // integration already grants them natively (Server Settings → Integrations → Twitch), it is more
     // reliable than anything we could build on top, and it needs no token from us.
-    //
-    // `sub_role_id` still exists on the table from migration 076, but nothing has ever read it — the
-    // scheduler only fetches VIPs and mods, and the broadcaster OAuth flow does not even request
-    // channel:read:subscriptions. It was therefore a field that saved happily and silently did
-    // nothing. It is no longer accepted here, so nobody can configure a ghost. The column is left in
-    // place (0 guilds ever set it) rather than dropped.
     app.post('/manage/:guildId/twitch-role-sync/settings', checkAuth, checkGuildAdmin, async (req, res) => {
         const guildId = req.params.guildId;
-        const { vip_role_id, mod_role_id, remove_vip_on_leave, enabled } = req.body;
+        const { vip_role_id, mod_role_id, remove_vip_on_leave, sync_roles } = req.body;
         try {
-            await pool.execute(`
-                UPDATE twitch_role_sync_config SET
-                    vip_role_id = ?, mod_role_id = ?,
-                    remove_vip_on_leave = ?, enabled = ?
-                WHERE guild_id = ?
-            `, [vip_role_id || null, mod_role_id || null, remove_vip_on_leave ? 1 : 0, enabled ? 1 : 0, guildId]);
+            const no = await refuseGiven(req, 'Twitch roles', { moderators: mod_role_id, vips: vip_role_id }, { on: sync_roles });
+            if (no) return res.redirect(`/manage/${guildId}?page=streamers&error=${encodeURIComponent(no)}`);
+            const { saveRoleSync } = await import('../jobs/twitch-role-sync-scheduler.js');
+            await saveRoleSync(pool, guildId, { vipRoleId: vip_role_id, modRoleId: mod_role_id, removeVipOnLeave: remove_vip_on_leave, syncRoles: sync_roles });
             logger.info(`[TwitchRoleSync] Updated settings for guild ${guildId}`);
             res.redirect(`/manage/${guildId}?page=streamers&success=sync_settings_saved`);
         } catch (err) {
@@ -8345,22 +7983,9 @@ function start(botClient) {
                 getChannelModerators(config.broadcaster_twitch_id, accessToken).catch(() => []),
             ]);
 
-            // Build link map from both sources
-            const linkMap = new Map(); // twitch_user_id → { discord_user_id, twitch_username, source }
-            const [communityLinks] = await pool.execute(
-                'SELECT discord_user_id, twitch_user_id, twitch_username FROM community_twitch_links WHERE guild_id = ? AND twitch_user_id IS NOT NULL',
-                [guildId]
-            );
-            for (const l of communityLinks) linkMap.set(l.twitch_user_id, { ...l, source: 'community_twitch_links' });
-            const [streamerLinks] = await pool.execute(
-                `SELECT DISTINCT s.discord_user_id, s.platform_user_id AS twitch_user_id, s.username AS twitch_username
-                 FROM streamers s JOIN subscriptions sub ON s.streamer_id = sub.streamer_id
-                 WHERE sub.guild_id = ? AND s.platform = 'twitch' AND s.discord_user_id IS NOT NULL AND s.platform_user_id IS NOT NULL`,
-                [guildId]
-            );
-            for (const l of streamerLinks) {
-                if (!linkMap.has(l.twitch_user_id)) linkMap.set(l.twitch_user_id, { ...l, source: 'streamers' });
-            }
+            // Who each Twitch account is, the surest link first (core/streamer-links.js, the same list the sync uses)
+            const linkMap = new Map(); // twitch_user_id → link
+            for (const l of await twitchMemberLinks(guildId)) if (!linkMap.has(l.twitch_user_id)) linkMap.set(l.twitch_user_id, l);
 
             // Known Twitch bot accounts that can never be Discord-linked
             const KNOWN_TWITCH_BOTS = new Set([
@@ -8382,7 +8007,7 @@ function start(botClient) {
             //   normalize() — deStyle + lowercase + strip all non-[a-z0-9].
             //                 Used for fuzzy comparisons (substring, edit-distance).
             //
-            // Source for the small-caps map: same trick `scripts/kitsune-lockdown.mjs`
+            // Source for the small-caps map: same trick a one-off script used
             // already uses for matching staff-role names.
             const SMALL_CAPS_MAP = {
                 'ᴀ':'a','ʙ':'b','ᴄ':'c','ᴅ':'d','ᴇ':'e','ꜰ':'f','ɢ':'g','ʜ':'h','ɪ':'i',
@@ -8504,19 +8129,24 @@ function start(botClient) {
 
             // Members already linked to a Twitch user shouldn't be suggested for another
             const alreadyLinkedMemberIds = new Set([...linkMap.values()].map(l => l.discord_user_id));
+            // Nor somebody of whom staff said "Not the same"
+            const refused = [...await refusedLinks(guildId)].map((pair) => pair.split(':'));
+            const notFor = (twitchId) => new Set([...alreadyLinkedMemberIds, ...refused.filter(([, id]) => id === String(twitchId)).map(([memberId]) => memberId)]);
 
             const enrich = (entry, type) => {
                 const link = linkMap.get(entry.user_id);
                 const username = entry.user_login || entry.user_name?.toLowerCase();
                 const isBot = KNOWN_TWITCH_BOTS.has((entry.user_login || '').toLowerCase());
-                const suggestion = (link || isBot) ? null : suggestForTwitch(username, entry.user_name, alreadyLinkedMemberIds);
+                const suggestion = (link || isBot) ? null : suggestForTwitch(username, entry.user_name, notFor(entry.user_id));
                 return {
                     twitch_user_id: entry.user_id,
                     twitch_username: username,
                     twitch_display_name: entry.user_name,
                     type,
                     discord_user_id: link?.discord_user_id || null,
-                    link_source: link?.source || null,
+                    link_source: link?.kind || null,
+                    link_trusted: !!link?.trusted,      // false: a guess; no role is given on it until staff confirm it
+                    link_removable: !!link?.own,
                     is_known_bot: isBot,
                     suggestion,
                 };
@@ -8551,6 +8181,9 @@ function start(botClient) {
             const guild = req.guildObject;
             const member = await guild.members.fetch(discord_user_id).catch(() => null);
             if (!member) return res.status(400).json({ error: 'discord_user_not_in_guild' });
+            const { refuseSyncedRoles } = await import('../jobs/twitch-role-sync-scheduler.js');
+            const no = await refuseSyncedRoles(guild, req.user.id);
+            if (no) return res.status(403).json({ error: `${no} Whoever is linked here gets that role while the Twitch account is a moderator or VIP.` });
 
             // 'admin': a server admin made this link (core/stream-xp/rules.js TRUSTED_LINK_SOURCES). The member's own
             // sign-in to the same account keeps 'oauth'; link_source first so it compares the row's old twitch_user_id.
@@ -8579,7 +8212,9 @@ function start(botClient) {
                 'DELETE FROM community_twitch_links WHERE guild_id = ? AND discord_user_id = ?',
                 [guildId, discord_user_id]
             );
-            res.json({ success: true });
+            // The sync no longer looks at them, so a role they have stays: say so, staff decide.
+            const member = await req.guildObject?.members.fetch(String(discord_user_id)).catch(() => null);
+            res.json({ success: true, still_has: syncedRolesOf(await roleSyncConfig(guildId), member) });
         } catch (err) {
             res.status(500).json({ error: 'unlink_failed', message: err.message });
         }
@@ -8731,13 +8366,13 @@ function start(botClient) {
             const guildId = req.params.guildId;
             const { suggestion_id } = req.body;
 
-            await pool.execute(
-                'DELETE FROM suggestions WHERE id = ? AND guild_id = ?',
-                [suggestion_id, guildId]
-            );
+            const { deleteSuggestion } = await import('../core/suggestion-review.js');
+            const result = await deleteSuggestion({ guildId, suggestionId: Number(suggestion_id) });
+            if (!result.ok) return res.redirect(`/manage/${guildId}?page=suggestions&error=${encodeURIComponent(result.error)}`);
 
-            logger.info(`[Suggestions] Deleted suggestion ${suggestion_id}`);
-            res.redirect(`/manage/${guildId}?page=suggestions&success=deleted`);
+            logger.info(`[Suggestions] Deleted suggestion ${suggestion_id}`, { guildId, postLeft: result.postLeft });
+            res.redirect(`/manage/${guildId}?page=suggestions&${result.postLeft
+                ? `error=${encodeURIComponent('The suggestion is deleted, but its post could not be removed. Delete that message in Discord.')}` : 'success=deleted'}`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/suggestions/delete Error]', error);
             res.redirect(`/manage/${req.params.guildId}?page=suggestions&error=delete`);
@@ -8764,7 +8399,9 @@ function start(botClient) {
 
             // Validation, the DM / off announcement choices and every option on the page:
             // core/leveling-settings.js (shared with nothing else, so the page and the save stay in step).
-            const { saveLevelingForm } = await import('../core/leveling-settings.js');
+            const { on, saveLevelingForm } = await import('../core/leveling-settings.js');
+            const no = await refuseSwitchOn(req, 'leveling', { on: on(leveling_enabled) });
+            if (no) return res.redirect(`/manage/${guildId}?page=leveling&error=${encodeURIComponent(no)}`);
             const { extended } = await saveLevelingForm(guildId, req.body);
             if (!extended && req.body.leveling_form_v2) {
                 logger.warn(`[Leveling Config] ${guildId}: the newer options were not saved (migration 418 not run yet)`);
@@ -8784,6 +8421,11 @@ function start(botClient) {
         try {
             const guildId = req.params.guildId;
             const { timezone, live_role_id, prefix, prefix_enabled, delete_trigger, cleanup_delay, private_categories } = req.body;
+            // The live role only when a form actually sends it. The Core page does not, and writing NULL here on every Core save
+            // cleared the server-wide live role.
+            const liveRole = !Object.prototype.hasOwnProperty.call(req.body, 'live_role_id') ? undefined : /^\d{17,20}$/.test(String(live_role_id || '')) ? String(live_role_id) : null;
+            const no = await refuseGiven(req, 'server live roles', { live: liveRole });
+            if (no) return res.redirect(`/manage/${guildId}?page=core&error=${encodeURIComponent(no)}`);
 
             // Update guild_settings (timezone). Only an IANA zone (or a legacy UTC+N value) is stored;
             // anything else falls back to UTC rather than breaking every scheduler that reads it.
@@ -8798,10 +8440,7 @@ function start(botClient) {
                 [guildId, tzSafe]
             );
 
-            // Update guilds (live_role_id) only when a form actually sends it. The Core page does not,
-            // and writing NULL here on every Core save cleared the server-wide live role.
-            if (Object.prototype.hasOwnProperty.call(req.body, 'live_role_id')) {
-                const liveRole = /^\d{17,20}$/.test(String(live_role_id || '')) ? String(live_role_id) : null;
+            if (liveRole !== undefined) {
                 await pool.execute(
                     `INSERT INTO guilds (guild_id, live_role_id) VALUES (?, ?)
                      ON DUPLICATE KEY UPDATE live_role_id = VALUES(live_role_id)`,
@@ -8939,13 +8578,16 @@ function start(botClient) {
             // Messages deleted (anti-purge, migration 555) are counted one by one: 10-10,000 (MESSAGE_DELETE_LIMITS).
             const nukeLimit = (v, min, max) => { const n = Number(v); return Number.isInteger(n) && n >= min && n <= max ? n : null; };
             for (const [col, min, max] of [['max_channel_deletes', 1, 100], ['max_role_deletes', 1, 100], ['max_kick_bans', 1, 100],
-                ['max_webhook_creates', 1, 100], ['max_message_deletes', 10, 10000]]) {
+                ['max_webhook_creates', 1, 100], ['max_message_deletes', 10, 10000], ['max_channel_creates', 1, 500], ['max_role_creates', 1, 250]]) {
                 if (req.body[col] === undefined) continue;
                 const n = nukeLimit(req.body[col], min, max);
                 if (n !== null) { nukeSets.push(`${col} = ?`); nukeVals.push(n); }
             }
             if (['strip', 'kick', 'ban', 'alert'].includes(req.body.action_on_trigger)) {
                 nukeSets.push('action_on_trigger = ?'); nukeVals.push(req.body.action_on_trigger);
+            }
+            if (['same', 'alert'].includes(req.body.create_action)) {
+                nukeSets.push('create_action = ?'); nukeVals.push(req.body.create_action);
             }
             if (req.body.advanced === '1') {
                 nukeSets.push('lockdown_on_trigger = ?', 'notify_owner = ?');
@@ -8956,13 +8598,16 @@ function start(botClient) {
                     await pool.execute(`UPDATE anti_nuke_config SET ${nukeSets.join(', ')} WHERE guild_id = ?`, [...nukeVals, guildId]);
                 } catch (err) {
                     if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;
-                    // migration 496 not run yet: save what the old columns hold
-                    const oldCols = nukeSets.map((s, i) => [s, nukeVals[i]]).filter(([s]) => !/max_webhook_creates|max_message_deletes|lockdown_on_trigger|notify_owner/.test(s));
+                    // migration 496, 555 or 651 not run yet: save what the old columns hold
+                    const oldCols = nukeSets.map((s, i) => [s, nukeVals[i]]).filter(([s]) => !/max_webhook_creates|max_message_deletes|lockdown_on_trigger|notify_owner|max_channel_creates|max_role_creates|create_action/.test(s));
                     if (oldCols.length) await pool.execute(`UPDATE anti_nuke_config SET ${oldCols.map(([s]) => s).join(', ')} WHERE guild_id = ?`, [...oldCols.map(([, v]) => v), guildId]);
                 }
             }
             // Applies at once instead of after the 30 s config cache (H-803).
             global.botManager?.getClientForGuild?.(guildId)?.antiNukeManager?.invalidateConfigCache?.(guildId);
+            // Posted in the server log and the alert channel: what changed and who did it (core/anti-nuke-settings.js).
+            const { logAntiNukeChange } = await import('../core/anti-nuke-settings.js');
+            void logAntiNukeChange(req.guildObject, existing[0] || null, { by: req.user, where: 'Dashboard' });
 
             res.redirect(`/manage/${guildId}?page=security&success=antinuke`);
         } catch (error) {
@@ -9005,6 +8650,8 @@ function start(botClient) {
                 if (!enabled) return res.redirect(`/manage/${guildId}?page=security&success=joingate`);
                 return res.redirect(`/manage/${guildId}?page=verification`);
             }
+            const no = await refuseGiven(req, 'verified roles', { verified: role ?? undefined }, { on: enabled });
+            if (no) return res.redirect(`/manage/${guildId}?page=security&error=${encodeURIComponent(no)}`);
             try {
                 await saveVerifyConfig(guildId, { enabled: enabled ? 1 : 0, ...(role ? { verified_role_id: role } : {}) });
             } catch (err) {
@@ -9057,12 +8704,15 @@ function start(botClient) {
             const guildId = req.params.guildId;
             const b = req.body;
             const { setConfig } = await import('../core/join-gate.js');
-            await setConfig(guildId, {
+            const save = {
                 spammer_enabled: b.spammerEnabled ? 1 : 0,
                 spammer_action: ['kick', 'ban', 'flag', 'none'].includes(b.spammerAction) ? b.spammerAction : 'kick',
-                spammer_role_id: /^\d{15,25}$/.test(b.spammerRoleId || '') ? b.spammerRoleId : null,
+                spammer_role_id: /^\d{15,25}$/.test(b.spammerRoleId || '') ? String(b.spammerRoleId) : null,
                 spammer_silent: b.spammerSilent ? 1 : 0,
-            });
+            };
+            const no = await refuseGiven(req, 'flag role for spammers', { flag: save.spammer_role_id }, { on: save.spammer_enabled && save.spammer_action === 'flag' });
+            if (no) return res.redirect(`/manage/${guildId}?page=security&error=${encodeURIComponent(no)}`);
+            await setConfig(guildId, save);
             res.redirect(`/manage/${guildId}?page=security&success=spammer`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/security/spammer Error]', error);
@@ -9127,7 +8777,7 @@ function start(botClient) {
             await setConfig(guildId, {
                 network_intel_enabled: b.networkIntelEnabled ? 1 : 0,
                 network_blacklist_action: action(b.networkBlacklistAction, 'ban'),
-                network_report_threshold: num(b.networkReportThreshold, 1, 20, 3),
+                network_report_threshold: num(b.networkReportThreshold, 2, 20, 3),   // core/dm-spam-reports.js MIN_REPORT_THRESHOLD
                 network_report_window_hours: num(b.networkReportWindowHours, 1, 720, 72),
                 network_lurker_enabled: b.networkLurkerEnabled ? 1 : 0,
                 network_lurker_min_guilds: num(b.networkLurkerMinGuilds, 2, 50, 5),
@@ -9336,85 +8986,14 @@ function start(botClient) {
 
     // Self-Bot Detection Configuration
     app.post('/manage/:guildId/advanced-protection/selfbot', checkAuth, checkGuildAdmin, async (req, res) => {
+        const { guildId } = req.params;
         try {
-            const guildId = req.params.guildId;
-            let {
-                enabled,
-                min_response_time_ms,
-                message_burst_threshold,
-                message_burst_window_ms,
-                pattern_threshold,
-                action,
-                alert_channel_id,
-                exempt_roles
-            } = req.body;
-            // The page's limits, the same as /protection selfbot config's (out-of-range numbers are clamped).
-            const sbInt = (v, lo, hi, d) => { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
-            min_response_time_ms = sbInt(min_response_time_ms, 10, 500, 50);
-            message_burst_threshold = sbInt(message_burst_threshold, 5, 100, 20);
-            message_burst_window_ms = sbInt(message_burst_window_ms, 100, 5000, 1000);
-            pattern_threshold = sbInt(pattern_threshold, 1, 10, 3);
-            action = ['mute', 'kick', 'ban', 'alert'].includes(action) ? action : 'alert';
-
-            // Parse exempt roles
-            let rolesArray = [];
-            if (exempt_roles) {
-                rolesArray = Array.isArray(exempt_roles) ? exempt_roles : [exempt_roles];
-            }
-
-            // Check if config exists
-            const [existing] = await pool.execute(
-                'SELECT * FROM selfbot_detection_config WHERE guild_id = ?',
-                [guildId]
-            );
-
-            if (existing.length === 0) {
-                // Insert new config
-                await pool.execute(
-                    `INSERT INTO selfbot_detection_config
-                     (guild_id, enabled, min_response_time_ms, message_burst_threshold,
-                      message_burst_window_ms, pattern_threshold, action, alert_channel_id, exempt_roles)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [
-                        guildId,
-                        enabled ? 1 : 0,
-                        parseInt(min_response_time_ms) || 50,
-                        parseInt(message_burst_threshold) || 20,
-                        parseInt(message_burst_window_ms) || 1000,
-                        parseInt(pattern_threshold) || 3,
-                        action || 'alert',
-                        alert_channel_id || null,
-                        JSON.stringify(rolesArray)
-                    ]
-                );
-            } else {
-                // Update existing config
-                await pool.execute(
-                    `UPDATE selfbot_detection_config
-                     SET enabled = ?, min_response_time_ms = ?, message_burst_threshold = ?,
-                         message_burst_window_ms = ?, pattern_threshold = ?, action = ?,
-                         alert_channel_id = ?, exempt_roles = ?
-                     WHERE guild_id = ?`,
-                    [
-                        enabled ? 1 : 0,
-                        parseInt(min_response_time_ms) || 50,
-                        parseInt(message_burst_threshold) || 20,
-                        parseInt(message_burst_window_ms) || 1000,
-                        parseInt(pattern_threshold) || 3,
-                        action || 'alert',
-                        alert_channel_id || null,
-                        // The page has no exempt-role field: keep the roles set with /protection selfbot exempt.
-                        exempt_roles === undefined ? (existing[0].exempt_roles ?? '[]') : JSON.stringify(rolesArray),
-                        guildId
-                    ]
-                );
-            }
-
-            logger.info(`[Self-Bot Detection] Config updated for guild ${guildId}: enabled=${enabled}`);
+            await saveSelfbotSettings(guildId, selfbotForm(req.body));   // the same limits as /utilities selfbot config
+            logger.info(`[Self-Bot Detection] Config updated for guild ${guildId}: enabled=${!!req.body.enabled}`);
             res.redirect(`/manage/${guildId}?page=advanced-protection&success=selfbot`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/advanced-protection/selfbot Error]', error);
-            res.redirect(`/manage/${req.params.guildId}?page=advanced-protection&error=selfbot`);
+            res.redirect(`/manage/${guildId}?page=advanced-protection&error=selfbot`);
         }
     });
 
@@ -9422,85 +9001,17 @@ function start(botClient) {
     app.post('/manage/:guildId/advanced-protection/adaptive-spam', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            let {
-                enabled,
-                cross_channel_threshold,
-                cross_channel_timeframe_minutes,
-                deviation_multiplier,
-                new_account_multiplier_7d,
-                new_account_multiplier_24h,
-                action,
-                alert_channel_id
-            } = req.body;
-            // The page's limits, the same as /protection spam config's (out-of-range numbers are clamped).
-            const asNum = (v, lo, hi, d, int) => { const n = int ? Number.parseInt(v, 10) : Number.parseFloat(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
-            cross_channel_threshold = asNum(cross_channel_threshold, 2, 10, 3, true);
-            cross_channel_timeframe_minutes = asNum(cross_channel_timeframe_minutes, 1, 30, 5, true);
-            deviation_multiplier = asNum(deviation_multiplier, 1.5, 5, 2.0);
-            new_account_multiplier_7d = asNum(new_account_multiplier_7d, 1, 3, 1.5);
-            new_account_multiplier_24h = asNum(new_account_multiplier_24h, 1, 5, 2.0);
-            // 'delete+warn': core/adaptive-spam-manager.js deleteAndWarn (H-716).
-            action = ['mute', 'kick', 'ban', 'delete+warn', 'alert'].includes(action) ? action : 'alert';
-            // Exempt channels: the page sends exempt_channels_sent with the list (none selected sends no
-            // list, which clears it). Without the marker the stored list is kept.
-            const exemptSent = req.body.exempt_channels_sent !== undefined;
-            const exemptList = [].concat(req.body.exempt_channels || []).map(String).filter(id => /^\d{15,25}$/.test(id));
-
-            // Check if config exists
-            const [existing] = await pool.execute(
-                'SELECT * FROM adaptive_spam_config WHERE guild_id = ?',
-                [guildId]
-            );
-
-            if (existing.length === 0) {
-                // Insert new config
-                await pool.execute(
-                    `INSERT INTO adaptive_spam_config
-                     (guild_id, enabled, cross_channel_threshold, cross_channel_timeframe_minutes,
-                      deviation_multiplier, new_account_multiplier_7d, new_account_multiplier_24h,
-                      action, alert_channel_id)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [
-                        guildId,
-                        enabled ? 1 : 0,
-                        parseInt(cross_channel_threshold) || 3,
-                        parseInt(cross_channel_timeframe_minutes) || 5,
-                        parseFloat(deviation_multiplier) || 2.0,
-                        parseFloat(new_account_multiplier_7d) || 1.5,
-                        parseFloat(new_account_multiplier_24h) || 2.0,
-                        action || 'alert',
-                        alert_channel_id || null
-                    ]
-                );
-            } else {
-                // Update existing config
-                await pool.execute(
-                    `UPDATE adaptive_spam_config
-                     SET enabled = ?, cross_channel_threshold = ?, cross_channel_timeframe_minutes = ?,
-                         deviation_multiplier = ?, new_account_multiplier_7d = ?,
-                         new_account_multiplier_24h = ?, action = ?, alert_channel_id = ?
-                     WHERE guild_id = ?`,
-                    [
-                        enabled ? 1 : 0,
-                        parseInt(cross_channel_threshold) || 3,
-                        parseInt(cross_channel_timeframe_minutes) || 5,
-                        parseFloat(deviation_multiplier) || 2.0,
-                        parseFloat(new_account_multiplier_7d) || 1.5,
-                        parseFloat(new_account_multiplier_24h) || 2.0,
-                        action || 'alert',
-                        alert_channel_id || null,
-                        guildId
-                    ]
-                );
-            }
-            if (exemptSent) {
-                await pool.execute('UPDATE adaptive_spam_config SET exempt_channels = ? WHERE guild_id = ?',
-                    [JSON.stringify([...new Set(exemptList)]), guildId]);
-            }
-
-            // The bot reads this row through a 60s cache (also for the exempt channels); apply the change now.
-            configCache.invalidate('adaptive_spam_config', guildId);
-            logger.info(`[Adaptive Spam] Config updated for guild ${guildId}: enabled=${enabled}`);
+            const b = req.body;
+            // Limits, defaults and the write: core/adaptive-spam-settings.js. An unselected list and a switch that is off
+            // are not sent, so the page sends a marker with each; without it what is stored is kept.
+            await saveSpamSettings(guildId, {
+                ...b,
+                enabled: !!b.enabled,
+                near_duplicate_matching: b.near_duplicate_sent === undefined ? undefined : !!b.near_duplicate_matching,
+                exempt_channels: b.exempt_channels_sent === undefined ? undefined
+                    : [].concat(b.exempt_channels || []).map(String).filter(id => /^\d{15,25}$/.test(id)),
+            });
+            logger.info(`[Adaptive Spam] Config updated for guild ${guildId}: enabled=${!!b.enabled}`);
             res.redirect(`/manage/${guildId}?page=advanced-protection&success=adaptive-spam`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/advanced-protection/adaptive-spam Error]', error);
@@ -9513,6 +9024,8 @@ function start(botClient) {
         try {
             const guildId = req.params.guildId;
             const { is_enabled, quarantine_role_id } = req.body;
+            const no = await refuseGiven(req, 'quarantine role', { quarantine: quarantine_role_id || null }, { on: is_enabled });
+            if (no) return res.redirect(`/manage/${guildId}?page=quarantine&error=${encodeURIComponent(no)}`);
 
             // Check if config exists
             const [existing] = await pool.execute(
@@ -9542,83 +9055,19 @@ function start(botClient) {
         }
     });
 
-    // Release User from Quarantine
-    app.post('/manage/:guildId/release-quarantine', checkAuth, checkGuildAdmin, async (req, res) => {
-        try {
-            const guildId = req.params.guildId;
-            const { userId } = req.body;
+    // Release a member from quarantine (dashboard/routes/quarantine-release.js).
+    registerQuarantineReleaseRoute(app, { checkAuth, checkGuildAdmin });
 
-            if (!userId) {
-                return res.redirect(`/manage/${guildId}?page=quarantine&error=no_user`);
-            }
+    // Mark a channel as age-restricted from the Cannabis community and Grow toolkit pages (dashboard/routes/adult-channels.js).
+    registerAdultChannelRoute(app, { checkAuth, checkGuildAdmin });
 
-            // Read the roles saved at quarantine time BEFORE removing the row (this used to delete
-            // first, so nothing could ever be restored).
-            const [savedRoles] = await pool.execute(
-                'SELECT previous_roles FROM quarantined_users WHERE guild_id = ? AND user_id = ?',
-                [guildId, userId]
-            );
-
-            // Get guild and remove quarantine role
-            const guild = client.guilds.cache.get(guildId);
-            if (guild) {
-                try {
-                    const member = await guild.members.fetch(userId);
-
-                    // Get quarantine config to find the role
-                    const [config] = await pool.execute(
-                        'SELECT quarantine_role_id FROM quarantine_config WHERE guild_id = ?',
-                        [guildId]
-                    );
-
-                    if (config.length > 0 && config[0].quarantine_role_id) {
-                        const quarantineRole = guild.roles.cache.get(config[0].quarantine_role_id);
-                        if (quarantineRole && member.roles.cache.has(quarantineRole.id)) {
-                            await member.roles.remove(quarantineRole);
-                        }
-                    }
-
-                    // Restore previous roles if they were saved (skipping deleted, managed and
-                    // roles above the bot, which Discord would refuse).
-                    if (savedRoles.length > 0 && savedRoles[0].previous_roles) {
-                        let roleIds = [];
-                        try { roleIds = JSON.parse(savedRoles[0].previous_roles); } catch { roleIds = []; }
-                        const rolesToAdd = (Array.isArray(roleIds) ? roleIds : [])
-                            .map(id => guild.roles.cache.get(String(id)))
-                            .filter(role => role && role.id !== guild.id && !role.managed && role.editable);
-
-                        if (rolesToAdd.length > 0) {
-                            await member.roles.add(rolesToAdd, 'Released from quarantine (dashboard)');
-                        }
-                    }
-                } catch (err) {
-                    logger.warn('[Release Quarantine] Could not modify member roles:', err.message);
-                }
-            }
-
-            // Remove from quarantine table
-            const [released] = await pool.execute(
-                'DELETE FROM quarantined_users WHERE guild_id = ? AND user_id = ?',
-                [guildId, userId]
-            );
-            if (released.affectedRows && (req.guildObject || guild)) {
-                void logFeatureEvent(() => (req.guildObject || guild), 'moderation.release', () => ({
-                    title: '🔓 Released From Quarantine',
-                    fields: [['Member', userLabel(userId)], ['Moderator', userLabel(req.user)], ['Where', 'Web dashboard']],
-                }));
-            }
-
-            res.redirect(`/manage/${guildId}?page=quarantine&success=released`);
-        } catch (error) {
-            logger.error('[POST /manage/:guildId/release-quarantine Error]', error);
-            res.redirect(`/manage/${req.params.guildId}?page=quarantine&error=release`);
-        }
-    });
+    // The server's own songs for the music quiz (dashboard/routes/quiz-songs.js).
+    registerQuizSongRoutes(app, { checkAuth, checkGuildAdmin });
 
     // Bot Appearance
-    app.post('/manage/:guildId/update-bot-appearance', upload.fields([
+    app.post('/manage/:guildId/update-bot-appearance', checkAuth, checkGuildAdmin, upload.fields([
         { name: 'bot_avatar_file', maxCount: 1 }
-    ]), handleMulterError, checkAuth, checkGuildAdmin, async (req, res) => {
+    ]), handleMulterError, async (req, res) => {
         try {
             const guildId = req.params.guildId;
             const { bot_nickname, bot_avatar_url, reset_bot_avatar, embed_color, modlog_components_v2 } = req.body;
@@ -9639,39 +9088,16 @@ function start(botClient) {
             let finalAvatarUrl = bot_avatar_url || null;
 
             if (uploadedFile) {
-                const ext = path.extname(uploadedFile.originalname).toLowerCase() || '.png';
-                const allowedExts = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
-                if (allowedExts.includes(ext)) {
-                    const fs = await import('fs');
-                    const { execFileSync } = await import('child_process');
-                    const uploadDir = path.join(__dirname, 'public', 'uploads');
-                    const ts = Date.now();
-
-                    // Save original
-                    const origPath = path.join(uploadDir, `avatar_${guildId}_${ts}_orig${ext}`);
-                    fs.writeFileSync(origPath, uploadedFile.buffer);
-
-                    // Resize to 256x256 PNG for Discord webhook avatar compatibility
-                    // Always convert to static PNG — Discord webhook avatar_url doesn't reliably support animated GIFs
-                    const filename = `avatar_${guildId}_${ts}.png`;
-                    const outputPath = path.join(uploadDir, filename);
-                    try {
-                        if (ext === '.gif') {
-                            // Flatten GIF to static PNG (composite all frames)
-                            execFileSync('convert', [origPath, '-coalesce', '-flatten', '-resize', '256x256', outputPath], { timeout: 15000 });
-                        } else {
-                            execFileSync('convert', [origPath, '-resize', '256x256', outputPath], { timeout: 10000 });
-                        }
-                        fs.unlinkSync(origPath);
-                    } catch (resizeErr) {
-                        logger.warn(`[Appearance] Resize failed, using original: ${resizeErr.message}`);
-                        fs.renameSync(origPath, outputPath);
-                    }
-
-                    const baseUrl = (process.env.DASHBOARD_URL || '').replace(/\/$/, '');
-                    finalAvatarUrl = `${baseUrl}/uploads/${filename}`;
-                    logger.info(`[Appearance] Avatar uploaded and resized: ${filename} → ${finalAvatarUrl} for guild ${guildId}`);
+                // Discord's webhook avatars are still pictures, so of an animated one the first frame is kept.
+                let picture;
+                try { picture = await avatarPng(uploadedFile.buffer); } catch (err) {
+                    if (!(err instanceof AvatarError)) throw err;
+                    return res.redirect(`/manage/${guildId}?page=appearance&error=${encodeURIComponent(err.message)}`);
                 }
+                const filename = `avatar_${guildId}_${Date.now()}.png`;
+                await fs.promises.writeFile(path.join(__dirname, 'public', 'uploads', filename), picture);
+                finalAvatarUrl = `${(process.env.DASHBOARD_URL || '').replace(/\/$/, '')}/uploads/${filename}`;
+                logger.info(`[Appearance] Avatar uploaded: ${filename} for guild ${guildId}`);
             }
 
             // modlog_components_v2 arrives as 'on' when checked, undefined when unchecked.
@@ -9807,6 +9233,8 @@ function start(botClient) {
                 const referer = req.get('Referer') || '';
                 return rejectTemplate(req, res, guildId, referer.includes('page=streamers') ? 'streamers' : 'announcements', annMsgCheck);
             }
+            const no = await refuseGiven(req, 'server live roles', { live: live_role_id, presence: 'presence_live_role_id' in req.body ? presence_live_role_id : undefined });
+            if (no) return res.redirect(`/manage/${guildId}?page=${(req.get('Referer') || '').includes('page=streamers') ? 'streamers' : 'announcements'}&error=${encodeURIComponent(no)}`);
             const ignoredRoleList = [].concat(req.body.stream_ignored_roles || []).map(String).filter(annRoleOk).slice(0, 100);
             const ignoredRolesJson = ignoredRoleList.length ? JSON.stringify(ignoredRoleList) : null;
 
@@ -9871,9 +9299,9 @@ function start(botClient) {
     });
 
     // Welcome & Farewell Settings
-    app.post('/manage/:guildId/update-welcome', upload.fields([
-        { name: 'card_background_file', maxCount: 1 }
-    ]), handleMulterError, checkAuth, checkGuildAdmin, async (req, res) => {
+    app.post('/manage/:guildId/update-welcome', checkAuth, checkGuildAdmin, upload.fields([
+        { name: 'card_background_file', maxCount: 1 }, { name: 'boost_background_file', maxCount: 1 }
+    ]), sameServer(), handleMulterError, async (req, res) => {
         try {
             const guildId = req.params.guildId;
             const {
@@ -9888,9 +9316,9 @@ function start(botClient) {
                 goodbye_message
             } = req.body;
 
-            // Channels must be text channels in this server. When the bot's view of the server is not
-            // available (still starting), a well-formed id is kept rather than wiping the setting.
-            const vGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || null;
+            // Channels must be text channels in this server (checkGuildAdmin found it). When the bot's view of the
+            // server is not available (still starting), a well-formed id is kept rather than wiping the setting.
+            const vGuild = req.guildObject || null;
             const channelOf = (raw) => {
                 const id = String(raw || '').trim();
                 if (!/^\d{17,20}$/.test(id)) return null;
@@ -9909,30 +9337,25 @@ function start(botClient) {
                 return m ? `#${m[1].toLowerCase()}` : null;
             };
 
-            // Handle file upload — save to public/uploads/ for static serving
-            let finalBackgroundUrl = card_background_url || null;
+            // An uploaded picture is saved to public/uploads/ for static serving and used instead of the link.
             const uploadedFile = req.files?.card_background_file?.[0];
-            if (uploadedFile) {
-                const ext = path.extname(uploadedFile.originalname).toLowerCase() || '.png';
-                const allowedExts = ['.png', '.jpg', '.jpeg'];
-                if (allowedExts.includes(ext)) {
-                    const filename = `welcome_${guildId}_${Date.now()}${ext}`;
-                    const uploadDir = path.join(__dirname, 'public', 'uploads');
-                    const filePath = path.join(uploadDir, filename);
-                    const fs = await import('fs');
-                    fs.writeFileSync(filePath, uploadedFile.buffer);
-                    const baseUrl = (process.env.DASHBOARD_URL || '').replace(/\/$/, '');
-                    finalBackgroundUrl = `${baseUrl}/uploads/${filename}`;
-                    logger.info(`[Welcome] Banner uploaded: ${filename} → ${finalBackgroundUrl} for guild ${guildId}`);
-                } else {
-                    logger.warn(`[Welcome] Rejected upload with extension ${ext}`);
+            const pictureOf = async (file, link, n = 0) => {
+                const ext = file && (path.extname(file.originalname).toLowerCase() || '.png');
+                if (!file || !['.png', '.jpg', '.jpeg'].includes(ext)) {
+                    if (file) logger.warn(`[Welcome] Rejected upload with extension ${ext}`);
+                    return String(link || '').trim() || null;
                 }
-            }
+                const filename = `welcome_${guildId}_${Date.now() + n}${ext}`;
+                const fs = await import('fs');
+                fs.writeFileSync(path.join(__dirname, 'public', 'uploads', filename), file.buffer);
+                logger.info(`[Welcome] Banner uploaded: ${filename} for guild ${guildId}`);
+                return `${(process.env.DASHBOARD_URL || '').replace(/\/$/, '')}/uploads/${filename}`;
+            };
 
             // A {choice:a|b|...} or {random:1-9} list with no closing brace is posted raw, every option at once.
             // That happens when a long list is pasted: the box stops at 2000 characters and cuts the closing }
-            // off (Server 17, 2026-11-21). Refuse it, so the owner sees it before a new member does.
-            for (const f of ['message', 'dm_welcome_message', 'goodbye_message', 'ban_message', 'role_reminder_message']) {
+            // off (one server, 2026-11-21). Refuse it, so the owner sees it before a new member does.
+            for (const f of ['message', 'dm_welcome_message', 'goodbye_message', 'ban_message', 'boost_message', 'role_reminder_message']) {
                 const v = String(req.body[f] ?? '');
                 if (/\{(choice|random):[^}]*$/.test(v) || v.length > 2000) {
                     logger.warn(`[POST /manage/:guildId/update-welcome] ${f} refused: unclosed {choice:}/{random:} or over 2000 characters (${v.length})`);
@@ -9950,6 +9373,14 @@ function start(botClient) {
                 hasUpload: !!uploadedFile
             });
 
+            // What this save replaces (H-706: uploaded pictures nothing points at any more are deleted after it).
+            const [[prevWelcome]] = await pool.execute('SELECT * FROM welcome_settings WHERE guild_id = ?', [guildId]);
+            // Boost thanks: only a role this person could give by hand, and a channel they can write in.
+            const refused = await refuseBoostForm({ body: req.body, saved: prevWelcome, guild: vGuild, userId: req.user.id });
+            if (refused) return res.redirect(`/manage/${guildId}?page=welcome&error=${encodeURIComponent(refused)}`);
+            const finalBackgroundUrl = await pictureOf(uploadedFile, card_background_url);
+            const boostBackground = await pictureOf(req.files?.boost_background_file?.[0], req.body.boost_card_background_url, 1);
+
             // Every column this form owns. The newer ones (migration 419) are only written once they
             // exist, so the page keeps saving on a database that has not been migrated yet.
             const fields = [
@@ -9959,6 +9390,7 @@ function start(botClient) {
                 ['card_title_text', card_title_text ? String(card_title_text).slice(0, 255) : null],
                 ['card_subtitle_text', card_subtitle_text ? String(card_subtitle_text).slice(0, 255) : null],
                 ['card_background_url', finalBackgroundUrl],
+                ...cardDesignColumns(req.body),
                 ['goodbye_enabled', goodbye_enabled ? 1 : 0],
                 ['goodbye_channel_id', channelOf(goodbye_channel_id)],
                 ['goodbye_message', textOf(goodbye_message)],
@@ -9975,23 +9407,21 @@ function start(botClient) {
                 ['ban_channel_id', channelOf(req.body.ban_channel_id)],
                 ['ban_message', textOf(req.body.ban_message)],
                 ['ban_message_type', styleOf(req.body.ban_message_type)],
+                ...boostColumns(req.body, { channelOf, textOf, styleOf, colourOf, background: boostBackground }),
             ];
             const [colRows] = await pool.query('SHOW COLUMNS FROM welcome_settings');
             const known = new Set(colRows.map((c) => c.Field));
             const use = fields.filter(([col]) => known.has(col));
             const cols = use.map(([col]) => col);
-            // H-706: the banner this save replaces; its uploaded file is deleted after the save.
-            const [[prevWelcome]] = await pool.execute('SELECT card_background_url FROM welcome_settings WHERE guild_id = ?', [guildId]);
             await pool.execute(
                 `INSERT INTO welcome_settings (guild_id, ${cols.join(', ')})
                  VALUES (?, ${cols.map(() => '?').join(', ')})
                  ON DUPLICATE KEY UPDATE ${cols.map((c) => `${c} = VALUES(${c})`).join(', ')}`,
                 [guildId, ...use.map(([, v]) => v)]
             );
-            if (prevWelcome?.card_background_url) {
-                const { discardReplacedUpload } = await import('../core/server-image-uploads.js');
-                await discardReplacedUpload(prevWelcome.card_background_url, finalBackgroundUrl);
-            }
+            const { discardReplacedUpload } = await import('../core/server-image-uploads.js');
+            if (prevWelcome?.card_background_url) await discardReplacedUpload(prevWelcome.card_background_url, finalBackgroundUrl);
+            if (req.body.boost_form && prevWelcome?.boost_card_background_url) await discardReplacedUpload(prevWelcome.boost_card_background_url, boostBackground);
 
             res.redirect(`/manage/${guildId}?page=welcome&success=updated`);
         } catch (error) {
@@ -10010,7 +9440,7 @@ function start(botClient) {
                 guildId,
                 question,
                 channel_id,
-                duration,
+                durationTyped: duration,
                 duration_type: typeof duration
             });
 
@@ -10054,7 +9484,7 @@ function start(botClient) {
                     });
                 } else {
                     // Refused rather than ignored: a typo used to start a poll with no time limit.
-                    logger.warn('[Create Poll] Invalid duration format:', { duration: trimmedDuration });
+                    logger.warn('[Create Poll] Invalid duration format:', { typed: trimmedDuration });
                     return res.redirect(`/manage/${guildId}?page=polls&error=duration_must_look_like_30m_2h_or_1d`);
                 }
             }
@@ -10075,7 +9505,7 @@ function start(botClient) {
                 creator_id: req.user.id,
                 question,
                 options: optionsArray,
-                duration: durationSeconds,
+                durationSeconds,
                 allow_multiple,
                 anonymous,
                 allow_write_in,
@@ -10134,17 +9564,17 @@ function start(botClient) {
             }
 
             // End the poll
-            const success = await pollsManager.endPoll(parseInt(pollId), 'Ended manually from dashboard', req.user);
+            const success = await pollsManager.endPoll(parseInt(pollId), guildId, 'Ended manually from dashboard', req.user);
 
             if (success) {
                 logger.info('[POST /manage/:guildId/end-poll] Poll ended successfully:', { pollId });
                 res.redirect(`/manage/${guildId}?page=polls&success=ended`);
             } else {
-                res.redirect(`/manage/${guildId}?page=polls&error=end_failed`);
+                res.redirect(`/manage/${req.params.guildId}?page=polls&error=end_failed`);
             }
         } catch (error) {
             logger.error('[POST /manage/:guildId/end-poll Error]', error);
-            res.redirect(`/manage/${guildId}?page=polls&error=end_failed`);
+            res.redirect(`/manage/${req.params.guildId}?page=polls&error=end_failed`);
         }
     });
 
@@ -10249,7 +9679,7 @@ function start(botClient) {
             res.redirect(`/manage/${guildId}?page=polls&success=deleted`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/delete-poll Error]', error);
-            res.redirect(`/manage/${guildId}?page=polls&error=delete_failed`);
+            res.redirect(`/manage/${req.params.guildId}?page=polls&error=delete_failed`);
         }
     });
 
@@ -10295,6 +9725,12 @@ function start(botClient) {
                 ['ignore_roles', JSON.stringify(ignoreRoles)],
                 ['delay_minutes', delay],
             ];
+            // Everybody who joins gets these roles: only ones this person could give by hand. The older single role counts again while these are
+            // off or empty, so switching these off can switch that one on.
+            const no = await refuseGiven(req, 'autoroles', { people: roles, bots: botRoles }, { on: enabled, who: [requireRoles, ignoreRoles] })
+                || await refuseGiven(req, 'welcome role', {}, { on: !enabled || !roles.length });
+            if (no) return back(`error=${encodeURIComponent(no)}`);
+
             // bot_roles and the rest arrive with migration 419; until then only the original columns are written.
             const [colRows] = await pool.query('SHOW COLUMNS FROM autoroles_config');
             const known = new Set(colRows.map((c) => c.Field));
@@ -10321,40 +9757,6 @@ function start(botClient) {
         }
     });
 
-    // Weather Config
-    app.post('/manage/:guildId/weather/config', checkAuth, checkGuildAdmin, async (req, res) => {
-        try {
-            const guildId = req.params.guildId;
-            const { enabled, alert_channel_id, monitor_regions, alert_types } = req.body;
-
-            logger.info('[POST /manage/:guildId/weather/config] Updating:', {
-                guildId,
-                enabled: Boolean(enabled)
-            });
-
-            await pool.execute(`
-                INSERT INTO weather_config (guild_id, enabled, alert_channel_id, monitor_regions, alert_types)
-                VALUES (?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    enabled = VALUES(enabled),
-                    alert_channel_id = VALUES(alert_channel_id),
-                    monitor_regions = VALUES(monitor_regions),
-                    alert_types = VALUES(alert_types)
-            `, [
-                guildId,
-                enabled ? 1 : 0,
-                alert_channel_id || null,
-                monitor_regions || null,
-                alert_types || null
-            ]);
-
-            res.redirect(`/manage/${guildId}?page=weather&success=updated`);
-        } catch (error) {
-            logger.error('[POST /manage/:guildId/weather/config Error]', error);
-            res.redirect(`/manage/${req.params.guildId}?page=weather&error=update`);
-        }
-    });
-
     // Economy Config
     app.post('/manage/:guildId/economy/config', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
@@ -10374,6 +9776,9 @@ function start(botClient) {
                 guildId,
                 enabled: Boolean(enabled)
             });
+
+            const no = await refuseSwitchOn(req, 'economy', { on: enabled });
+            if (no) return res.redirect(`/manage/${guildId}?page=economy&error=${encodeURIComponent(no)}`);
 
             // Fields the Economy page posts. Work amounts are read by core/economy-manager.js (work
             // command); max_bank_capacity applies to new accounts (blank = 10x starting balance).
@@ -10455,6 +9860,10 @@ function start(botClient) {
             const guildId = req.params.guildId;
             const { enabled, announcement_channel_id, message_template, birthday_role_id, card_channel_id, cards_enabled, default_card_type } = req.body;
 
+            // The role members get on their birthday. The page posts it with every save, so the one already saved always passes.
+            const roleProblem = await refuseGiven(req, 'birthday role', { birthday: birthday_role_id || null }, { on: enabled });
+            if (roleProblem) return res.redirect(`/manage/${guildId}?page=birthday&error=${encodeURIComponent(roleProblem)}`);
+
             logger.info('[POST /manage/:guildId/birthday/config] Updating:', {
                 guildId,
                 enabled: Boolean(enabled),
@@ -10499,23 +9908,11 @@ function start(botClient) {
             // "Announce actions in the channel" (migration 518): an unticked box is not sent, so absent means off.
             const publicActionReply = ['on', '1', 'true'].includes(String(req.body.public_action_reply ?? '').toLowerCase()) ? 1 : 0;
 
-            // The mute role is given to members while they are timed out (core/mute-role.js), so it must be
-            // a role in this server the bot can hand out. A role already saved may be re-saved unchanged
-            // (the page keeps it selected even if it has since moved above the bot).
-            if (muted_role_id) {
-                if (!/^\d{17,20}$/.test(String(muted_role_id))) return res.redirect(`/manage/${guildId}?page=moderation&error=invalid_mute_role`);
-                const modGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId);
-                if (modGuild) {
-                    const role = modGuild.roles.cache.get(String(muted_role_id));
-                    if (!role) return res.redirect(`/manage/${guildId}?page=moderation&error=mute_role_not_found_in_this_server`);
-                    const [[savedMod]] = await pool.execute('SELECT muted_role_id FROM moderation_config WHERE guild_id = ?', [guildId]);
-                    const unchanged = String(savedMod?.muted_role_id || '') === String(muted_role_id);
-                    const botTop = modGuild.members.me?.roles?.highest?.position ?? 0;
-                    if (!unchanged && (role.managed || role.id === modGuild.id || role.position >= botTop)) {
-                        return res.redirect(`/manage/${guildId}?page=moderation&error=the_bot_cannot_give_that_mute_role_(managed_or_above_the_bot)`);
-                    }
-                }
-            }
+            // The mute role is given to members while they are timed out (core/mute-role.js), so the bot and this person have to be able
+            // to give it. The one that is set may be saved again.
+            if (muted_role_id && !/^\d{17,20}$/.test(String(muted_role_id))) return res.redirect(`/manage/${guildId}?page=moderation&error=invalid_mute_role`);
+            const no = await refuseGiven(req, 'mute role', { mute: muted_role_id || null });
+            if (no) return res.redirect(`/manage/${guildId}?page=moderation&error=${encodeURIComponent(no)}`);
 
             logger.info('[POST /manage/:guildId/update-moderation] Updating:', {
                 guildId,
@@ -10609,6 +10006,20 @@ function start(botClient) {
         } catch (error) {
             logger.error('[POST /manage/:guildId/remove-escalation-rule Error]', error);
             res.redirect(`/manage/${req.params.guildId}?page=moderation&error=remove_rule`);
+        }
+    });
+
+    // "Spam protection counts too", next to the escalation rules (core/escalation-manager.js countedInfractions, migration 760).
+    app.post('/manage/:guildId/escalation-spam', checkAuth, checkGuildAdmin, async (req, res) => {
+        const { guildId } = req.params;
+        try {
+            const on = ['on', '1', 'true'].includes(String(req.body.escalation_counts_spam ?? '').toLowerCase());   // an unticked box is not sent
+            await setEscalationCountsSpam(guildId, on);
+            res.locals.changeSummary = `Switched "Spam protection counts too" for escalation rules ${on ? 'on' : 'off'}`;
+            res.redirect(`/manage/${guildId}?page=moderation&success=updated`);
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/escalation-spam Error]', error);
+            res.redirect(`/manage/${guildId}?page=moderation&error=update`);
         }
     });
 
@@ -10767,24 +10178,8 @@ function start(botClient) {
         }
     });
 
-    // Toggle AutoMod Rule
-    app.post('/manage/:guildId/toggle-automod-rule', checkAuth, checkGuildAdmin, async (req, res) => {
-        try {
-            const guildId = req.params.guildId;
-            const { ruleId, enabled } = req.body;
-
-            await pool.execute(
-                'UPDATE automod_rules SET is_enabled = ? WHERE id = ? AND guild_id = ?',
-                [enabled === 'true' || enabled === '1', ruleId, guildId]
-            );
-            await dropAutomodCache(guildId);
-
-            res.redirect(`/manage/${guildId}?page=automod&success=rule_updated`);
-        } catch (error) {
-            logger.error('[POST /manage/:guildId/toggle-automod-rule Error]', error);
-            res.redirect(`/manage/${req.params.guildId}?page=automod&error=toggle_rule`);
-        }
-    });
+    // The on/off switch of one rule (dashboard/routes/automod-rule-switch.js).
+    registerAutomodRuleSwitch(app, { checkAuth, checkGuildAdmin, dropAutomodCache });
 
     // Update AutoMod Rule
     app.post('/manage/:guildId/update-automod-rule', checkAuth, checkGuildAdmin, async (req, res) => {
@@ -10861,7 +10256,7 @@ function start(botClient) {
     app.post('/manage/:guildId/add-streamer', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { platform, username, announcement_channel_id, keep_summary, edit_on_end } = req.body;
+            const { platform, username, announcement_channel_id } = req.body;
             // Ids are kept only when they belong to this server; text is capped at Discord's limits.
             const addGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || client.guilds.cache.get(guildId);
             const discord_user_id = /^\d{17,20}$/.test(String(req.body.discord_user_id || '').trim()) ? String(req.body.discord_user_id).trim() : null;
@@ -10869,6 +10264,8 @@ function start(botClient) {
             const custom_message = typeof req.body.custom_message === 'string' && req.body.custom_message.trim() ? req.body.custom_message.trim().slice(0, 2000) : null;
             const addMsgCheck = validateAnnounceTemplate(custom_message, { tiktok: String(platform || '').toLowerCase() === 'tiktok' });
             if (!addMsgCheck.ok) return rejectTemplate(req, res, guildId, 'streamers', addMsgCheck);
+            const addPausedText = pausedPlatformText(platform);
+            if (addPausedText) return rejectTemplate(req, res, guildId, 'streamers', { error: addPausedText });
 
             logger.info('[POST /manage/:guildId/add-streamer] Received data:', {
                 guildId,
@@ -10877,8 +10274,7 @@ function start(botClient) {
                 discord_user_id,
                 announcement_channel_id,
                 override_nickname,
-                custom_message,
-                keep_summary
+                custom_message
             });
 
             // Resolve the real platform_user_id up front. Refuse to persist temp_ placeholders —
@@ -10888,10 +10284,10 @@ function start(botClient) {
             const identity = await resolveStreamerIdentity(platform, username);
             if (!identity) {
                 logger.warn('[POST /manage/:guildId/add-streamer] platform identity not resolvable', { platform, username });
-                return res.redirect(`/manage/${guildId}?page=streamers&error=streamer_not_found`);
+                return rejectTemplate(req, res, guildId, 'streamers', { error: `No ${String(platform).replace(/^./, (c) => c.toUpperCase()).slice(0, 20)} channel called "${String(username).trim().slice(0, 60)}" was found. Check the spelling, or paste the link to the channel.` });
             }
 
-            const streamerId = await upsertStreamerByIdentity(pool, platform, identity, discord_user_id || null);
+            const streamerId = await upsertStreamerByIdentity(pool, platform, identity);
             logger.info('[POST /manage/:guildId/add-streamer] resolved identity', {
                 streamerId,
                 platform,
@@ -10905,9 +10301,10 @@ function start(botClient) {
                 [guildId, streamerId]
             );
 
-            if (existingSub.length > 0) {
-                logger.warn('[POST /manage/:guildId/add-streamer] Subscription already exists:', { guildId, streamerId });
-                return res.redirect(`/manage/${guildId}?page=streamers&error=exists`);
+            // Followed here already: a paused or removed streamer starts again (below, with what this form gave).
+            if (existingSub.length > 0 && !await restartSubscriptions(guildId, { streamerId })) {
+                logger.info('[POST /manage/:guildId/add-streamer] Subscription already exists:', { guildId, streamerId });
+                return rejectTemplate(req, res, guildId, 'streamers', { error: `${identity.canonicalUsername} is already followed in this server.` });
             }
 
             // Parse announcement_channel_id (can be multiple from select multiple)
@@ -10923,11 +10320,21 @@ function start(botClient) {
                 channelId = null;   // not a text channel of this server: fall back to the server default
             }
 
-            // The add form seeds both switches from the guild default, so whatever
-            // arrives here is already the answer — edit wins over delete/keep, matching
-            // the precedence in core/stream-manager.js.
-            const editOnEnd = edit_on_end ? 1 : 0;
-            const deleteOnEnd = editOnEnd ? 1 : (keep_summary ? 0 : 1);
+            if (existingSub.length > 0) {
+                // Their earlier settings stay; a channel, name or message filled in now replaces the old one.
+                if (existingSub.length === 1 && (channelId || override_nickname || custom_message)) {
+                    await pool.execute(
+                        `UPDATE subscriptions SET announcement_channel_id = COALESCE(?, announcement_channel_id),
+                                override_nickname = COALESCE(?, override_nickname), custom_message = COALESCE(?, custom_message)
+                          WHERE subscription_id = ? AND guild_id = ?`,
+                        [channelId || null, override_nickname, custom_message, existingSub[0].subscription_id, guildId]);
+                }
+                logger.info('[POST /manage/:guildId/add-streamer] Paused streamer started again', { guildId, streamerId });
+                return res.redirect(`/manage/${guildId}?page=streamers&success=added`);
+            }
+
+            const { streamEndForNew } = await import('../core/stream-end-defaults.js');
+            const { edit_on_end: editOnEnd, delete_on_end: deleteOnEnd } = await streamEndForNew(guildId, req.body);
 
             logger.info('[POST /manage/:guildId/add-streamer] Creating subscription:', {
                 guildId,
@@ -10946,6 +10353,9 @@ function start(botClient) {
                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
                 [guildId, streamerId, channelId || null, override_nickname || null, custom_message || null, deleteOnEnd, editOnEnd]
             );
+
+            // The member they are, for this server only (core/streamer-links.js).
+            if (discord_user_id) await linkInServer({ guildId, streamerId, userId: discord_user_id, source: 'staff' });
 
             logger.info('[POST /manage/:guildId/add-streamer] Subscription created successfully:', {
                 subscriptionId: subResult.insertId,
@@ -10996,23 +10406,18 @@ function start(botClient) {
                 }
             }
 
-            // Update Discord user ID link for the streamer (only a streamer this server subscribes to)
-            if (consolidated_streamer_id) {
-                logger.info('[POST /manage/:guildId/edit-consolidated-streamer] Updating Discord link:', {
-                    streamer_id: consolidated_streamer_id,
-                    discord_user_id: discord_user_id || 'null'
-                });
+            // The live role of each account, worked out once: what is asked about here is what is written below.
+            const liveRoles = new Map(Object.entries(subscriptions && typeof subscriptions === 'object' ? subscriptions : {}).map(([subId, subData]) => [subId, escRole(subData?.live_role_id)]));
+            const no = await refuseGiven(req, 'streamer live roles', Object.fromEntries(liveRoles));
+            if (no) return res.redirect(`/manage/${guildId}?page=streamers&error=${encodeURIComponent(no)}`);
 
-                const [result] = await pool.execute(
-                    `UPDATE streamers SET discord_user_id = ? WHERE streamer_id = ?
-                       AND EXISTS (SELECT 1 FROM subscriptions WHERE subscriptions.streamer_id = streamers.streamer_id AND subscriptions.guild_id = ?)`,
-                    [escSnow(discord_user_id) ? String(discord_user_id) : null, consolidated_streamer_id, guildId]
-                );
-
-                logger.info('[POST /manage/:guildId/edit-consolidated-streamer] Discord link update result:', {
-                    affectedRows: result.affectedRows,
-                    changedRows: result.changedRows
+            // Who this person is on Discord, in this server only: for every account in the dialog (core/streamer-links.js).
+            if (consolidated_streamer_id && discord_user_id !== undefined) {
+                const accounts = await linkAccounts(guildId, {
+                    streamerId: consolidated_streamer_id, subscriptionIds: Object.keys(subscriptions && typeof subscriptions === 'object' ? subscriptions : {}),
+                    discordUserId: escSnow(discord_user_id) ? String(discord_user_id) : null,
                 });
+                logger.info('[POST /manage/:guildId/edit-consolidated-streamer] Discord link:', { guildId, streamerId: consolidated_streamer_id, accounts });
             }
 
             // Update each subscription
@@ -11050,19 +10455,20 @@ function start(botClient) {
                             post_as_streamer = ?,
                             custom_message = ?,
                             delete_on_end = ?,
-                            notify_videos = ?,
+                            tiktok_vod_notifications = COALESCE(?, tiktok_vod_notifications),
                             video_announcement_channel_id = ?
                         WHERE subscription_id = ? AND guild_id = ?`,
                         [
                             escChannel(channelId),
-                            escRole(subData.live_role_id),
+                            liveRoles.get(subId),
                             subData.ping_role_id === 'everyone' ? 'everyone' : escRole(subData.ping_role_id),
                             escText(subData.override_nickname, 80),
                             escUrl(subData.override_avatar_url),
                             subData.post_as_streamer === '1' ? 1 : subData.post_as_streamer === '0' ? 0 : null,
                             escText(subData.custom_message, 2000),
                             subData.keep_summary ? 0 : 1,
-                            subData.notify_videos ? 1 : 0,
+                            // The one switch for TikTok video posts (jobs/tiktok-video-checker.js). Not sent: the dialog did not show it.
+                            subData.tiktok_vod_notifications === undefined ? null : [].concat(subData.tiktok_vod_notifications).includes('1') ? 1 : 0,
                             escChannel(videoChannelId),
                             subId,
                             guildId
@@ -11103,67 +10509,15 @@ function start(botClient) {
             const guildId = req.params.guildId;
             const { subscriptionId } = req.body;
 
-            logger.info('[POST /manage/:guildId/delete-subscription] Deleting subscription:', { guildId, subscriptionId });
+            // Kept for 30 days under "Recently removed", settings and all (core/streamer-departure.js).
+            const streamerId = await removeSubscription(guildId, subscriptionId);
+            if (!streamerId) return res.status(404).json({ success: false, error: 'That streamer is not on this server\'s list.' });
 
-            // Get streamer ID before deleting subscription
-            const [sub] = await pool.execute(
-                'SELECT streamer_id FROM subscriptions WHERE subscription_id = ? AND guild_id = ?',
-                [subscriptionId, guildId]
-            );
-
-            if (sub.length === 0) {
-                return res.status(404).json({ success: false, error: 'Subscription not found' });
-            }
-
-            // Delete subscription
-            await pool.execute(
-                'DELETE FROM subscriptions WHERE subscription_id = ? AND guild_id = ?',
-                [subscriptionId, guildId]
-            );
-
-            // Delete associated live announcements
-            await pool.execute(
-                'DELETE FROM live_announcements WHERE guild_id = ? AND streamer_id = ?',
-                [guildId, sub[0].streamer_id]
-            );
-
-            logger.info('[POST /manage/:guildId/delete-subscription] Successfully deleted subscription');
+            logger.info('[POST /manage/:guildId/delete-subscription] Streamer removed', { guildId, subscriptionId, streamerId });
             res.json({ success: true });
         } catch (error) {
             logger.error('[POST /manage/:guildId/delete-subscription Error]', error);
             res.status(500).json({ success: false, error: error.message });
-        }
-    });
-
-    app.post('/manage/:guildId/delete-streamer', checkAuth, checkGuildAdmin, async (req, res) => {
-        try {
-            const guildId = req.params.guildId;
-            const { subscriptionId } = req.body;
-
-            // Get streamer ID before deleting subscription
-            const [sub] = await pool.execute(
-                'SELECT streamer_id FROM subscriptions WHERE subscription_id = ? AND guild_id = ?',
-                [subscriptionId, guildId]
-            );
-
-            // Delete subscription
-            await pool.execute(
-                'DELETE FROM subscriptions WHERE subscription_id = ? AND guild_id = ?',
-                [subscriptionId, guildId]
-            );
-
-            // Delete associated live announcements
-            if (sub.length > 0) {
-                await pool.execute(
-                    'DELETE FROM live_announcements WHERE guild_id = ? AND streamer_id = ?',
-                    [guildId, sub[0].streamer_id]
-                );
-            }
-
-            res.redirect(`/manage/${guildId}?page=streamers&success=deleted`);
-        } catch (error) {
-            logger.error('[POST /manage/:guildId/delete-streamer Error]', error);
-            res.redirect(`/manage/${req.params.guildId}?page=streamers&error=delete`);
         }
     });
 
@@ -11185,6 +10539,9 @@ function start(botClient) {
             if (existingTeam.length > 0) {
                 return res.redirect(`/manage/${guildId}?page=teams&error=exists`);
             }
+
+            const no = await refuseNewRewards(req.guildObject, req.user.id, { live: liveRoleId });   // the bot gives it: core/reward-roles.js
+            if (no) return res.redirect(`/manage/${guildId}?page=teams&error=${encodeURIComponent(no)}`);
 
             // Insert team
             const [result] = await pool.execute(
@@ -11216,6 +10573,8 @@ function start(botClient) {
             const { teamId, announcementChannelId, liveRoleId, webhookName, webhookAvatarUrl, liveBoardChannelId } = req.body;
             const [[before]] = await pool.execute('SELECT live_board_channel_id FROM twitch_teams WHERE id = ? AND guild_id = ?', [teamId, guildId]);
             if (!before) return res.redirect(`/manage/${guildId}?page=teams&error=not_found`);
+            const no = await refuseGiven(req, 'team live roles', { [teamId]: liveRoleId });
+            if (no) return res.redirect(`/manage/${guildId}?page=teams&error=${encodeURIComponent(no)}`);
             const boardChannel = liveBoardChannelId || null;
             const boardMoved = (before.live_board_channel_id || null) !== boardChannel;
 
@@ -11258,28 +10617,11 @@ function start(botClient) {
             const [[team]] = await pool.execute('SELECT id FROM twitch_teams WHERE id = ? AND guild_id = ?', [teamId, guildId]);
             if (!team) return res.redirect(`/manage/${guildId}?page=teams&error=not_found`);
 
-            // Get all streamer IDs associated with this team before deleting
-            const [streamers] = await pool.execute(
-                'SELECT streamer_id FROM subscriptions WHERE team_subscription_id = ? AND guild_id = ?',
-                [teamId, guildId]
-            );
-
-            const streamerIds = streamers.map(s => s.streamer_id);
-
-            // Delete all subscriptions associated with this team
+            // Delete all subscriptions associated with this team. Posts that are up end within a minute (cleanupOrphanedAnnouncements).
             await pool.execute(
                 'DELETE FROM subscriptions WHERE team_subscription_id = ? AND guild_id = ?',
                 [teamId, guildId]
             );
-
-            // Delete associated live announcements for those streamers in this guild
-            if (streamerIds.length > 0) {
-                const placeholders = streamerIds.map(() => '?').join(',');
-                await pool.execute(
-                    `DELETE FROM live_announcements WHERE guild_id = ? AND streamer_id IN (${placeholders})`,
-                    [guildId, ...streamerIds]
-                );
-            }
 
             // Delete team
             await pool.execute(
@@ -11298,7 +10640,7 @@ function start(botClient) {
     app.post('/manage/:guildId/twitch-schedules/sync', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { streamerId, channelId, syncIntervalMinutes, weeklyRefresh } = req.body;
+            const { streamerId, channelId, syncIntervalMinutes, weeklyRefresh, discordEvents } = req.body;
 
             if (!streamerId || !channelId) {
                 return res.redirect(`/manage/${guildId}?page=twitch-schedules&error=missing_fields`);
@@ -11323,6 +10665,8 @@ function start(botClient) {
                 'INSERT INTO twitch_schedule_sync_config (guild_id, streamer_id, discord_channel_id, is_enabled, sync_interval_minutes, weekly_refresh) VALUES (?, ?, ?, 1, ?, ?)',
                 [guildId, streamerId, channelId, interval, weekly]
             );
+            // The first look below makes the events with everything else.
+            if (discordEvents === 'on') await (await import('../core/twitch-schedule-events.js')).setDiscordEvents(insertResult.insertId, guildId, true);
 
             if (req.guildObject) {
                 const [[streamerRow]] = await pool.execute('SELECT username FROM streamers WHERE streamer_id = ?', [streamerId]);
@@ -11380,7 +10724,7 @@ function start(botClient) {
             const guildId = req.params.guildId;
             const {
                 syncId, syncIntervalMinutes, weeklyRefresh, channelId,
-                mentionRoleId, customMessage, isEnabled
+                mentionRoleId, customMessage, isEnabled, discordEvents
             } = req.body;
 
             if (!syncId) {
@@ -11407,8 +10751,7 @@ function start(botClient) {
             if (movesChannel) {
                 /* The channel must be a text channel in this server that the bot can see. */
                 const botGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
-                const target = botGuild?.channels.cache.get(newChannel);
-                if (botGuild && (!target || !target.isTextBased?.())) {
+                if (!botGuild?.channels.cache.get(newChannel)?.isTextBased?.()) {
                     return res.redirect(`/manage/${guildId}?page=twitch-schedules&error=pick_a_text_channel_in_this_server`);
                 }
             }
@@ -11450,6 +10793,11 @@ function start(botClient) {
                 `UPDATE twitch_schedule_sync_config SET ${sets.join(', ')} WHERE id = ? AND guild_id = ?`,
                 params
             );
+
+            // "Also add the next streams to Discord events": sent like isEnabled, a hidden 0 before the box.
+            if (discordEvents !== undefined && [].concat(discordEvents).includes('on') !== !!Number(current.discord_events)) {
+                await (await import('../jobs/twitch-schedule-scheduler.js')).switchDiscordEvents(guildId, syncId, !Number(current.discord_events));
+            }
 
             res.redirect(`/manage/${guildId}?page=twitch-schedules&success=updated`);
         } catch (error) {
@@ -11508,6 +10856,7 @@ function start(botClient) {
      * is what stops four re-renders a day costing four generations — but keeping
      * it after the owner picks a new theme means the new theme never appears.
      */
+    // The page also sends 'exact', for a sync that has it: not in these lists, so what is saved stays. The same for the backdrop.
     const SCHEDULE_LAYOUTS = ['month', 'overlay', 'rows', 'poster', 'calendar'];
     const SCHEDULE_SOURCES = ['twitch', 'mixed', 'custom'];
     const SCHEDULE_BG_MODES = ['default', 'upload', 'style', 'prompt'];
@@ -11553,9 +10902,9 @@ function start(botClient) {
         return true;
     };
 
-    app.post('/manage/:guildId/twitch-schedules/style', upload.fields([
+    app.post('/manage/:guildId/twitch-schedules/style', checkAuth, checkGuildAdmin, upload.fields([
         { name: 'background_file', maxCount: 1 }
-    ]), handleMulterError, checkAuth, checkGuildAdmin, async (req, res) => {
+    ]), handleMulterError, async (req, res) => {
         const guildId = req.params.guildId;
         try {
             const {
@@ -11574,6 +10923,7 @@ function start(botClient) {
                 return res.redirect(`/manage/${guildId}?page=twitch-schedules&error=not_found`);
             }
 
+            const { artLayout, layoutsOf } = await import('../core/schedule-own-poster.js');
             let bgUrl = (background_url || '').trim() || existing.background_url;
             const uploaded = req.files?.background_file?.[0];
             if (uploaded) {
@@ -11585,7 +10935,7 @@ function start(botClient) {
             }
 
             const next = {
-                layout: SCHEDULE_LAYOUTS.includes(layout) ? layout : existing.layout,
+                layout: layoutsOf(existing, SCHEDULE_LAYOUTS).includes(layout) ? layout : existing.layout,
                 view_mode: view_mode === 'weekly' ? 'weekly' : 'monthly',
                 background_mode: SCHEDULE_BG_MODES.includes(background_mode)
                     ? background_mode : existing.background_mode,
@@ -11602,7 +10952,7 @@ function start(botClient) {
             const sourceMoved = next.background_mode !== existing.background_mode
                 || next.background_url !== (existing.background_url || null)
                 || next.background_prompt !== (existing.background_prompt || null)
-                || next.layout !== existing.layout;
+                || artLayout(next.layout) !== artLayout(existing.layout);
 
             await pool.execute(`
                 UPDATE twitch_schedule_sync_config SET
@@ -11673,9 +11023,9 @@ function start(botClient) {
         res.redirect(`/manage/${req.params.guildId}?page=schedule-calendar`);
     });
 
-    app.post('/manage/:guildId/twitch-schedules/:syncId/calendar-settings', upload.fields([
+    app.post('/manage/:guildId/twitch-schedules/:syncId/calendar-settings', checkAuth, checkGuildAdmin, upload.fields([
         { name: 'side_art_file', maxCount: 1 }
-    ]), handleMulterError, checkAuth, checkGuildAdmin, async (req, res) => {
+    ]), handleMulterError, async (req, res) => {
         try {
             const { guildId, syncId } = req.params;
             const sync = await scheduleSyncFor(guildId, syncId);
@@ -11805,9 +11155,9 @@ function start(botClient) {
      * and tone and generates a clean version with no lettering in it. Anyone who
      * really does have an empty background can say so per template ("use as-is").
      */
-    app.post('/manage/:guildId/twitch-schedules/templates/add', upload.fields([
+    app.post('/manage/:guildId/twitch-schedules/templates/add', checkAuth, checkGuildAdmin, upload.fields([
         { name: 'template_files', maxCount: 10 }
-    ]), handleMulterError, checkAuth, checkGuildAdmin, async (req, res) => {
+    ]), handleMulterError, async (req, res) => {
         const guildId = req.params.guildId;
         try {
             const { label, template_url, mode, prompt } = req.body;
@@ -12004,68 +11354,100 @@ function start(botClient) {
         }
     });
 
-    app.post('/manage/:guildId/update-tempchannels', checkAuth, checkGuildAdmin, async (req, res) => {
+    // Locked voice channels (core/voice-channel-lock.js; the Utilities page): lock one, change its list, or take the lock off.
+    app.post(['/manage/:guildId/voice-locks/add', '/manage/:guildId/voice-locks/edit'], checkAuth, checkGuildAdmin, async (req, res) => {
+        const guildId = req.params.guildId;
+        const back = (params) => res.redirect(`/manage/${guildId}?page=utilities&${params}`);
         try {
-            const guildId = req.params.guildId;
-            const { creator_channel_id, category_id, naming_template } = req.body;
-
-            logger.info('[POST /manage/:guildId/update-tempchannels] Received:', { guildId, creator_channel_id, category_id, naming_template });
-
-            // The page's on/off switch: off removes every creator channel, as /admin temp-channel disable does (H-681).
-            const { wantsTempChannelsOff, disableTempChannels } = await import('../core/temp-channel-config.js');
-            if (wantsTempChannelsOff(req.body)) {
-                await disableTempChannels(guildId);
-                return res.redirect(`/manage/${guildId}?page=utilities&success=true`);
-            }
-
-            if (!creator_channel_id || !category_id) {
-                return res.redirect(`/manage/${guildId}?page=utilities&error=missing_fields`);
-            }
-            // The creator must be a voice channel and the category a category of this server (when the
-            // bot can see it); the name is one line of at most 100 characters (Discord's channel limit).
-            {
-                const tGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
-                if (tGuild) {
-                    const creator = tGuild.channels.cache.get(String(creator_channel_id));
-                    const category = tGuild.channels.cache.get(String(category_id));
-                    if (!creator || creator.type !== 2 || !category || category.type !== 4) {
-                        return res.redirect(`/manage/${guildId}?page=utilities&error=invalid_channel`);
-                    }
-                }
-            }
-            const cleanTemplate = String(naming_template || '').replace(/\s+/g, ' ').trim().slice(0, 100);
-
-            // One row per creator channel (PK guild_id + creator_channel_id; /admin temp-channel adds more). The page
-            // edits the creator it showed (original_creator_channel_id) and nothing else: this used to set EVERY row
-            // of the server to the one creator channel (H-810).
-            const template = cleanTemplate || "{username}'s Channel";
-            const original = String(req.body.original_creator_channel_id || '').trim();
-            let moved = false;
-            if (/^\d{17,20}$/.test(original) && original !== String(creator_channel_id)) {
-                const [[clash]] = await pool.execute(
-                    'SELECT 1 AS x FROM temp_channel_config WHERE guild_id = ? AND creator_channel_id = ?', [guildId, creator_channel_id]);
-                if (!clash) {
-                    const [r] = await pool.execute(
-                        `UPDATE temp_channel_config SET creator_channel_id = ?, category_id = ?, naming_template = ?
-                         WHERE guild_id = ? AND creator_channel_id = ?`,
-                        [creator_channel_id, category_id, template, guildId, original]);
-                    moved = r.affectedRows > 0;
-                }
-            }
-            if (!moved) {
-                await pool.execute(
-                    `INSERT INTO temp_channel_config (guild_id, creator_channel_id, category_id, naming_template)
-                     VALUES (?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE category_id = VALUES(category_id), naming_template = VALUES(naming_template)`,
-                    [guildId, creator_channel_id, category_id, template]
-                );
-            }
-            logger.info('[POST /manage/:guildId/update-tempchannels] Saved creator channel', { guildId, creator_channel_id, moved });
-
-            res.redirect(`/manage/${guildId}?page=utilities&success=true`);
+            const { lockFromForm, saveLock } = await import('../core/voice-channel-lock.js');
+            const { lock, error } = lockFromForm(req.body, global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || null);
+            if (error) return back(`error=${encodeURIComponent(error)}`);
+            await saveLock(guildId, lock);
+            back('success=saved');
         } catch (error) {
-            logger.error('[POST /manage/:guildId/update-tempchannels Error]', error);
-            res.redirect(`/manage/${req.params.guildId}?page=utilities&error=update`);
+            logger.error('[POST /manage/:guildId/voice-locks Error]', error);
+            back('error=update');
+        }
+    });
+    app.post('/manage/:guildId/voice-locks/remove', checkAuth, checkGuildAdmin, async (req, res) => {
+        const guildId = req.params.guildId;
+        try {
+            const { removeLock } = await import('../core/voice-channel-lock.js');
+            await removeLock(guildId, req.body?.channel_id);
+            res.redirect(`/manage/${guildId}?page=utilities&success=deleted`);
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/voice-locks/remove Error]', error);
+            res.redirect(`/manage/${guildId}?page=utilities&error=update`);
+        }
+    });
+
+    // Roles for as long as somebody is in a voice channel (core/voice-roles.js; the Utilities page).
+    app.post(['/manage/:guildId/voice-roles/save', '/manage/:guildId/voice-roles/remove'], checkAuth, checkGuildAdmin, async (req, res) => {
+        const { guildId } = req.params;
+        const guild = req.guildObject;
+        const back = (params) => res.redirect(`/manage/${guildId}?page=utilities&${params}`);
+        const refuse = (why) => back(`error=${encodeURIComponent(why)}`);
+        try {
+            const { voiceRoleFromForm, saveVoiceRole, removeVoiceRole } = await import('../core/voice-roles.js');
+            const named = (id) => `@${guild?.roles.cache.get(String(id))?.name ?? 'deleted role'}`;
+            if (req.path.endsWith('/remove')) {
+                await removeVoiceRole(guildId, req.body?.role_id);
+                res.locals.changeSummary = `Removed the voice channel role ${named(req.body?.role_id)}`;
+                return back('success=deleted');
+            }
+            if (!guild) return refuse('The bot cannot be reached right now. Try again in a minute.');
+            const { rule, error } = voiceRoleFromForm(req.body, guild);
+            const no = error || await saveVoiceRole(guild, req.user.id, rule);
+            if (no) return refuse(no);
+            res.locals.changeSummary = `Voice channel role ${named(rule.roleId)}: ${rule.places ? rule.places.map((id) => channelName(guild.channels.cache.get(id))).join(', ') : 'every voice channel'}`;
+            back('success=saved');
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/voice-roles Error]', error);
+            back('error=update');
+        }
+    });
+
+    // Temporary voice channels (core/temp-channel-config.js; the Utilities page): add or change a creator channel, take one off.
+    app.post('/manage/:guildId/temp-channels/save', checkAuth, checkGuildAdmin, async (req, res) => {
+        const guildId = req.params.guildId;
+        const back = (params) => res.redirect(`/manage/${guildId}?page=utilities&${params}`);
+        try {
+            const { creatorFrom, describeCreator, saveCreator } = await import('../core/temp-channel-config.js');
+            const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || null;
+            const { creator, error } = creatorFrom(req.body, guild);
+            const problem = error ?? (await saveCreator(guildId, creator, { was: req.body.original_creator_channel_id })).error;
+            if (problem) return back(`error=${encodeURIComponent(problem)}`);
+            res.locals.changeSummary = `Temporary voice channels: ${describeCreator(creator, guild)}`;
+            back('success=saved');
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/temp-channels/save Error]', error);
+            back('error=update');
+        }
+    });
+    app.post('/manage/:guildId/temp-channels/remove', checkAuth, checkGuildAdmin, async (req, res) => {
+        const guildId = req.params.guildId, channelId = String(req.body?.creator_channel_id || '');
+        try {
+            const { disableTempChannels } = await import('../core/temp-channel-config.js');
+            if (channelId) await disableTempChannels(guildId, { creatorChannelId: channelId });
+            const name = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId)?.channels?.cache?.get(channelId)?.name ?? channelId;
+            res.locals.changeSummary = `Temporary voice channels: ${name} no longer makes channels`;
+            res.redirect(`/manage/${guildId}?page=utilities&success=deleted`);
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/temp-channels/remove Error]', error);
+            res.redirect(`/manage/${guildId}?page=utilities&error=update`);
+        }
+    });
+    // "Buttons in the room's chat": saved like a setting of the generated pages, so the change can be reverted.
+    app.post('/manage/:guildId/temp-channels/buttons', checkAuth, checkGuildAdmin, async (req, res) => {
+        const guildId = req.params.guildId;
+        try {
+            const { saveFeatureConfig } = await import('./routes/api/features/feature-config.js');
+            await saveFeatureConfig(guildId, 'utilities', { room_buttons: req.body.room_buttons ? 1 : 0 }, { user: req.user, page: 'utilities' });
+            res.locals.changeLogged = true;
+            res.redirect(`/manage/${guildId}?page=utilities&success=saved`);
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/temp-channels/buttons Error]', error);
+            res.redirect(`/manage/${guildId}?page=utilities&error=update`);
         }
     });
 
@@ -12235,7 +11617,8 @@ function start(botClient) {
         no_questions: 'Add at least one question before posting this form as a panel.',
         missing_fields: 'Pick a channel for the panel.',
         bot_not_found: 'No bot is connected to this server right now.',
-        channel_not_found: 'That channel could not be found.',
+        channel_not_found: 'That channel is not on this server, or the bot cannot see it. Choose another one.',
+        foreign_channel: 'That channel is not on this server. Choose another one for the responses.',
         panel_failed: 'Could not post the panel — check the bot can send messages there.'
     };
 
@@ -12260,10 +11643,9 @@ function start(botClient) {
         const questionType = String(body.question_type || 'text');
         if (!isValidFormQuestionType(questionType)) throw new Error('Unknown answer format.');
 
+        const problem = formChoicesProblem(questionType, body.question_options);
+        if (problem) throw new Error(problem);
         const options = serialiseFormOptions(questionType, body.question_options);
-        if (FORM_QUESTION_TYPES[questionType].needsOptions && !options) {
-            throw new Error(`"${FORM_QUESTION_TYPES[questionType].label}" needs at least one choice.`);
-        }
 
         // The short heading Discord shows above the field. Capped at Discord's 45, and stored as
         // NULL when blank so the builder falls back to trimming the question.
@@ -12298,14 +11680,17 @@ function start(botClient) {
         const guild = botForGuild(guildId)?.guilds?.cache?.get(guildId);
         if (!guild) return { ids, rejected: [] }; // Bot offline: trust the list rather than wipe it.
 
-        const kept = [];
-        const rejected = [];
-        for (const id of ids) {
-            const member = await guild.members.fetch(id).catch(() => null);
-            if (member && !member.user.bot) kept.push(id);
-            else rejected.push(id);
-        }
-        return { ids: kept, rejected };
+        const { members, complete } = await membersOf(guild, ids);
+        // Discord did not answer: who is missing may be a member all the same, so the list is trusted there too.
+        const fine = (id) => (members.has(id) ? !members.get(id).user.bot : !complete);
+        return { ids: ids.filter(fine), rejected: ids.filter((id) => !fine(id)) };
+    };
+
+    // The channel a form's responses go to: a text channel or thread of this server. The check for every page (middleware/same-server.js)
+    // lets an id pass that no bot knows.
+    const responseChannel = (req) => {
+        const id = String(req.body.submit_channel_id ?? '').trim() || null;
+        return { id, ok: !id || !!req.guildObject?.channels?.cache?.get(id)?.isTextBased?.() };
     };
 
     // Does this form belong to this guild? Returns the row, or null.
@@ -12320,11 +11705,13 @@ function start(botClient) {
     app.post('/manage/:guildId/forms/create', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { form_name, form_description, submit_channel_id } = req.body;
+            const { form_name, form_description } = req.body;
 
             if (!form_name || !String(form_name).trim()) {
                 return formsResult(req, res, guildId, 'error', 'missing_name');
             }
+            const responsesTo = responseChannel(req);
+            if (!responsesTo.ok) return formsResult(req, res, guildId, 'error', 'foreign_channel');
 
             const { ids: dmIds } = await validateDmRecipients(guildId, req.body.dm_user_ids);
 
@@ -12332,7 +11719,7 @@ function start(botClient) {
                 INSERT INTO ticket_forms (guild_id, form_name, form_description, submit_channel_id, dm_user_ids, show_questions_on_panel)
                 VALUES (?, ?, ?, ?, ?, ?)
             `, [guildId, String(form_name).trim().slice(0, 255), form_description || null,
-                submit_channel_id || null, serialiseDmRecipients(dmIds),
+                responsesTo.id, serialiseDmRecipients(dmIds),
                 req.body.show_questions_on_panel === false ? 0 : 1]);
 
             // questions_json is produced by the builder in the create modal.
@@ -12369,11 +11756,13 @@ function start(botClient) {
         try {
             const guildId = req.params.guildId;
             const formId = req.params.formId;
-            const { form_name, form_description, submit_channel_id } = req.body;
+            const { form_name, form_description } = req.body;
 
             if (!form_name || !String(form_name).trim()) {
                 return formsResult(req, res, guildId, 'error', 'missing_name');
             }
+            const responsesTo = responseChannel(req);
+            if (!responsesTo.ok) return formsResult(req, res, guildId, 'error', 'foreign_channel');
 
             const { ids: dmIds, rejected } = await validateDmRecipients(guildId, req.body.dm_user_ids);
             if (rejected.length) {
@@ -12386,7 +11775,7 @@ function start(botClient) {
                     show_questions_on_panel = ?, auto_reply = ?, dm_on_submit = ?
                 WHERE form_id = ? AND guild_id = ?
             `, [String(form_name).trim().slice(0, 255), form_description || null,
-                submit_channel_id || null, serialiseDmRecipients(dmIds),
+                responsesTo.id, serialiseDmRecipients(dmIds),
                 req.body.show_questions_on_panel === false ? 0 : 1,
                 req.body.auto_reply === true ? 1 : 0,
                 req.body.dm_on_submit === false ? 0 : 1, formId, guildId]);
@@ -12428,7 +11817,7 @@ function start(botClient) {
                 'SELECT * FROM form_panels WHERE guild_id = ? AND form_id = ?', [guildId, formId]);
             for (const panel of posted) {
                 if (!panel.message_id) continue;
-                const channel = await botForGuild(guildId)?.channels?.fetch(panel.channel_id).catch(() => null);
+                const channel = await guildChannel(req.guildObject, panel.channel_id);
                 const message = channel ? await channel.messages.fetch(panel.message_id).catch(() => null) : null;
                 await message?.delete().catch(() => {});
             }
@@ -12796,7 +12185,7 @@ function start(botClient) {
             }
             if (Object.keys(answers).length === 0) answers['(no questions yet)'] = '(example answer)';
 
-            const embed = buildFormResponseEmbed({
+            const embeds = buildFormResponseEmbeds({
                 guild, guildId,
                 formName: `${form.form_name} — TEST`,
                 answers,
@@ -12807,10 +12196,10 @@ function start(botClient) {
                     avatarUrl: null
                 }
             });
-            embed.setFooter({ text: 'This is a test — no one has actually submitted this form.' });
+            embeds[0].setFooter({ text: 'This is a test — no one has actually submitted this form.' });
 
             const { sent, failed } = await deliverFormDm(bot, {
-                recipients, embed, formId, guildId, submissionId: null
+                recipients, embeds, formId, guildId, submissionId: null
             });
 
             res.json({
@@ -13024,20 +12413,11 @@ function start(botClient) {
                     || client;
                 const guild = bot?.guilds?.cache?.get(guildId) || null;
 
-                // One lookup per distinct user, not per row — the same person may have several.
-                const resolved = new Map();
-                for (const userId of new Set(unnamed.map(s => s.user_id))) {
-                    try {
-                        const member = guild ? await guild.members.fetch(userId).catch(() => null) : null;
-                        const user = member?.user || await bot?.users?.fetch(userId).catch(() => null);
-                        if (!user) continue;
-                        resolved.set(userId, {
-                            username: String(user.username || '').slice(0, 64) || null,
-                            display_name: String(member?.nickname || user.globalName || user.displayName || user.username || '').slice(0, 64) || null,
-                            avatar_url: String((member?.displayAvatarURL?.({ size: 128 })) || user.displayAvatarURL({ size: 128 }) || '').slice(0, 255) || null
-                        });
-                    } catch { /* left the server, or Discord is unreachable — leave it unnamed */ }
-                }
+                // Whoever nobody can name now (left the server, or Discord does not answer) stays unnamed until the next time.
+                const { users } = await resolvePeople(guild, bot, unnamed.map(s => s.user_id));
+                const resolved = new Map(Object.values(users).filter((u) => u.username).map((u) => [u.id, {
+                    username: u.username.slice(0, 64), display_name: nameOf(u).slice(0, 64), avatar_url: u.avatar?.replace(/size=64$/, 'size=128').slice(0, 255) || null,
+                }]));
 
                 for (const row of unnamed) {
                     const found = resolved.get(row.user_id);
@@ -13101,7 +12481,7 @@ function start(botClient) {
             // The guild's stream subscriptions (subscriptions + streamers; stream_notifications never existed)
             const [subscriptions] = await pool.execute(
                 `SELECT st.username AS streamer_name, st.platform, sub.announcement_channel_id AS channel_id,
-                        sub.live_role_id AS role_id, sub.custom_message AS message, st.discord_user_id
+                        sub.live_role_id AS role_id, sub.custom_message AS message, ${await linkedUserSql('sub', 'st')} AS discord_user_id
                  FROM subscriptions sub
                  JOIN streamers st ON st.streamer_id = sub.streamer_id
                  WHERE sub.guild_id = ? AND sub.departed_at IS NULL
@@ -13161,7 +12541,7 @@ function start(botClient) {
                 return formsResult(req, res, guildId, 'error', 'no_questions');
             }
 
-            const channel = await bot.channels.fetch(channel_id).catch(() => null);
+            const channel = await guildChannel(req.guildObject, channel_id);
             if (!channel) return formsResult(req, res, guildId, 'error', 'channel_not_found');
 
             const { PermissionsBitField } = await import('discord.js');
@@ -13233,7 +12613,7 @@ function start(botClient) {
             const bot = botForGuild(guildId);
             const enriched = [];
             for (const panel of panels) {
-                const channel = await bot?.channels?.fetch(panel.channel_id).catch(() => null);
+                const channel = await guildChannel(req.guildObject, panel.channel_id);
                 // "Is the message still there?" is the question that decides whether the UI offers
                 // Update or Re-post, so it is answered live rather than assumed from message_id.
                 let live = false;
@@ -13301,7 +12681,7 @@ function start(botClient) {
             if (!panel) return res.status(404).json({ error: 'Panel not found' });
 
             if (panel.message_id) {
-                const channel = await botForGuild(guildId)?.channels?.fetch(panel.channel_id).catch(() => null);
+                const channel = await guildChannel(req.guildObject, panel.channel_id);
                 const message = channel ? await channel.messages.fetch(panel.message_id).catch(() => null) : null;
                 // Already gone in Discord is a success, not an error — the goal is that it is gone.
                 await message?.delete().catch(() => {});
@@ -13335,13 +12715,13 @@ function start(botClient) {
             }
 
             const bot = botForGuild(guildId);
-            const channel = await bot?.channels?.fetch(channelId).catch(() => null);
+            const channel = await guildChannel(req.guildObject, channelId);   // the link may name any server
             const message = channel ? await channel.messages.fetch(messageId).catch(() => null) : null;
-            if (!message) return res.status(404).json({ error: 'That message could not be found.' });
+            if (!message) return res.status(404).json({ error: 'That message is not on this server, or the bot cannot see it.' });
 
             // NOT `message.editable`. That getter also requires channel.viewable to be resolvable
             // on the fetched channel, so it returns false for messages this bot posted and can
-            // perfectly well edit — which is how a panel YYZ Studio had just posted was rejected
+            // perfectly well edit — which is how a panel one server had just posted was rejected
             // as "not posted by this bot". Ownership is the real question, so ask it directly.
             //
             // Any of our clients that authored it will do: a guild can have several of our bots,
@@ -13435,6 +12815,10 @@ function start(botClient) {
             if (!panel_name || !channel_id) {
                 return res.redirect(`/manage/${guildId}?page=reaction-roles&error=missing_fields`);
             }
+            const panelGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
+            if (!(await guildChannel(panelGuild, channel_id))) {
+                return res.redirect(`/manage/${guildId}?page=reaction-roles&error=not_this_server`);
+            }
 
             // Links are http(s) only (anything else is saved empty). Author, title link, footer and
             // "list the roles" (migration 515) are written only when they differ from the defaults, and
@@ -13488,6 +12872,8 @@ function start(botClient) {
         try {
             const [[panel]] = await pool.execute('SELECT * FROM reaction_role_panels WHERE id = ? AND guild_id = ?', [panelId, guildId]);
             if (!panel) return res.redirect(`/manage/${guildId}?page=reaction-roles&error=panel_not_found`);
+            const no = await refusePanel(req, panelId);
+            if (no) return res.redirect(`/manage/${guildId}?page=reaction-roles&error=${encodeURIComponent(no)}`);
 
             const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
 
@@ -13503,7 +12889,7 @@ function start(botClient) {
             let oldMsg = null;
             if (oldMessageId && oldMessageId !== 'PENDING') {
                 try {
-                    const oldChannel = await botClient.channels.fetch(panel.channel_id).catch(() => null);
+                    const oldChannel = await channelIn(botClient, guildId, panel.channel_id);
                     oldMsg = oldChannel ? await oldChannel.messages.fetch(oldMessageId).catch(() => null) : null;
                 } catch { /* old message may already be gone */ }
             }
@@ -13533,47 +12919,11 @@ function start(botClient) {
             const guildId = req.params.guildId;
             const { panelId } = req.body;
 
-            // Get panel info to delete Discord message
-            const [panelRows] = await pool.execute(
-                'SELECT channel_id, message_id FROM reaction_role_panels WHERE id = ? AND guild_id = ?',
-                [panelId, guildId]
-            );
-
-            // Delete the Discord message if it exists
-            if (panelRows.length > 0) {
-                const panel = panelRows[0];
-                try {
-                    // Get the appropriate bot client for this guild
-                    const client = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient();
-
-                    if (client && panel.channel_id && panel.message_id) {
-                        const channel = await client.channels.fetch(panel.channel_id).catch(() => null);
-                        if (channel) {
-                            await channel.messages.delete(panel.message_id).catch(err => {
-                                logger.warn(`[Reaction Roles] Could not delete message ${panel.message_id}: ${err.message}`);
-                            });
-                            logger.info(`[Reaction Roles] Deleted Discord message ${panel.message_id} in channel ${panel.channel_id}`);
-                        }
-                    }
-                } catch (discordError) {
-                    logger.warn(`[Reaction Roles] Error deleting Discord message for panel ${panelId}:`, discordError);
-                    // Continue with database deletion even if Discord deletion fails
-                }
+            const { deleteStoredPanel } = await import('../core/reaction-role-manager.js');
+            const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient();
+            if (!(await deleteStoredPanel({ guildId, panelId, botClient }))) {
+                return res.redirect(`/manage/${guildId}?page=reaction-roles&error=panel_not_found`);
             }
-
-            // Delete mappings first (if not handled by CASCADE)
-            await pool.execute(
-                'DELETE FROM reaction_role_mappings WHERE panel_id = ?',
-                [panelId]
-            );
-
-            // Delete panel
-            await pool.execute(
-                'DELETE FROM reaction_role_panels WHERE id = ? AND guild_id = ?',
-                [panelId, guildId]
-            );
-
-            logger.info(`[Reaction Roles] Panel deleted for guild ${guildId}: ${panelId}`);
             // Its onboarding questions go too (core/onboarding-sync.js).
             import('../core/onboarding-sync.js').then((m) => m.scheduleOnboardingSync(guildId)).catch(() => {});
             res.redirect(`/manage/${guildId}?page=reaction-roles&success=panel_deleted`);
@@ -13610,6 +12960,10 @@ function start(botClient) {
             if (interactionType === 'reaction' && !emoji_id) {
                 return res.redirect(`/manage/${guildId}?page=reaction-roles&error=emoji_required`);
             }
+
+            // Members take it themselves: only a role this person could give by hand (core/reward-roles.js).
+            const no = await refuseNewRewards(req.guildObject, req.user.id, { panel: role_id });
+            if (no) return res.redirect(`/manage/${guildId}?page=reaction-roles&error=${encodeURIComponent(no)}`);
 
             // Insert mapping
             const validStyles = ['primary', 'secondary', 'success', 'danger'];
@@ -13667,9 +13021,9 @@ function start(botClient) {
                 // Get the bot client for this guild
                 const botClient = global.botManager?.getClientForGuild(guildId) || global.botManager?.getDefaultClient() || client;
 
-                const channel = await botClient.channels.fetch(mapping.channel_id);
-                const message = await channel.messages.fetch(mapping.message_id);
-                const reaction = message.reactions.cache.get(mapping.emoji_id);
+                const channel = await channelIn(botClient, guildId, mapping.channel_id);
+                const message = await channel?.messages.fetch(mapping.message_id);
+                const reaction = message?.reactions.cache.get(mapping.emoji_id);
                 if (reaction) {
                     await reaction.users.remove(botClient.user.id);
                 }
@@ -13706,6 +13060,8 @@ function start(botClient) {
             if (panel.message_id && panel.message_id !== 'PENDING') {
                 return res.json({ success: false, error: 'Panel already posted to Discord. Delete and recreate to post again.' });
             }
+            const no = await refusePanel(req, panelId);
+            if (no) return res.json({ success: false, error: no });
 
             // Fetch all mappings for this panel
             const [mappings] = await pool.execute(
@@ -13913,8 +13269,7 @@ function start(botClient) {
                         platform: ann.platform, // Primary platform
                         allPlatforms: [ann.platform],
                         stream_started_at: ann.earliest_start,
-                        viewer_count: 0,
-                        discord_avatar_url: null // Will be populated below
+                        viewer_count: 0
                     });
                 } else {
                     // Add this platform if not already added
@@ -13949,19 +13304,6 @@ function start(botClient) {
         }
     });
 
-    // Helper function to generate platform URLs
-    function getPlatformUrl(platform, username) {
-        const urls = {
-            twitch: `https://twitch.tv/${username}`,
-            youtube: `https://youtube.com/@${username}`,
-            kick: `https://kick.com/${username}`,
-            tiktok: `https://tiktok.com/@${username}`,
-            facebook: `https://facebook.com/${username}`,
-            rumble: `https://rumble.com/user/${username}`
-        };
-        return urls[platform.toLowerCase()] || `#`;
-    }
-
     // Donate page
     app.get('/donate', (req, res) => {
         res.render('donate-tailwind', {
@@ -13974,9 +13316,12 @@ function start(botClient) {
     // THEMES/DENSITIES come from core/user-preferences.js so the picker is built
     // from the same list the validator accepts — adding a theme is one entry in
     // one file, and the UI can never offer something the API would reject.
-    app.get('/settings', checkAuth, (req, res) => {
+    app.get('/settings', checkAuth, async (req, res) => {
+        const { choicesOf } = await import('../core/go-live-pings.js');
         res.render('settings-tailwind', {
             user: req.user,
+            // The streamers they asked to be told about; null: could not be read just now.
+            goLiveChoices: await choicesOf(req.user.id).catch((err) => { logger.warn('[Settings] go-live choices not read', { error: err.message }); return null; }),
             themes: THEMES,
             densities: DENSITIES,
             layouts: LAYOUTS,
@@ -14035,11 +13380,16 @@ function start(botClient) {
         });
     });
 
+    // The open addresses about scams, explained (dashboard/content/open-data.js).
+    app.get('/docs/open-data', (req, res) => {
+        res.render('docs-open-data', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, data: openData, inline: guideInline });
+    });
+
     // How-to guides (dashboard/content/guides/*.js): the index and one page per guide, both from
     // views/docs-guides.ejs. The slug is only ever a key into the guide list, never a file path; an
     // unknown slug falls through to the 404. app.locals.siteGuides lets /docs and the home page link
     // the guides and show their screenshots (public/img/guides/manifest.json, scripts/site-shots).
-    app.locals.siteGuides = Object.freeze({ GUIDES, AREAS, getGuide, guideImage, inline: guideInline });
+    app.locals.siteGuides = Object.freeze({ GUIDES, AREAS, getGuide, guideImage, inline: guideInline, guidesForPage, guidesForChannelPage });
     // Short guide links (/guides, /guides/<slug>) go to the real pages under /docs/guides. CertiFried Studio 0.2.1 links here.
     app.get(['/guides', '/guides/:slug'], (req, res) => {
         const slug = req.params.slug && /^[a-z0-9-]{1,64}$/.test(req.params.slug) ? `/${req.params.slug}` : '';
@@ -14052,6 +13402,7 @@ function start(botClient) {
             user: req.user,
             clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID,
             guide, guides: GUIDES, areas: AREAS, guideImage, inline: guideInline,
+            pages: guide ? pagesOf(guide.slug) : [], pageNames: guide ? pageNamesOf(guide.slug) : null, channelPages: guide ? channelPagesOf(guide.slug) : [],
         });
     });
 
@@ -14103,94 +13454,12 @@ function start(botClient) {
         });
     });
 
-    // Public threat-intel feed (P3.3) — developer wedge.
-    const threatCache = { stats: null, statsAt: 0 };
-    app.get('/api/public/threats/stats', async (req, res) => {
-        try {
-            const now = Date.now();
-            if (!threatCache.stats || now - threatCache.statsAt > 5 * 60_000) {
-                const [[d]] = await pool.execute('SELECT COUNT(*) AS n, MAX(last_seen_at) AS newest FROM phishing_domains');
-                const [[b]] = await pool.execute('SELECT COUNT(*) AS n, MAX(created_at) AS newest FROM global_ban_entries');
-                const [[s]] = await pool.execute('SELECT COUNT(*) AS n FROM blocked_images');
-                threatCache.stats = {
-                    phishing_domains:  { count: Number(d.n), newest: d.newest },
-                    global_bans:       { count: Number(b.n), newest: b.newest },
-                    blocked_images:    { count: Number(s.n) },
-                    generated_at:      new Date().toISOString(),
-                };
-                threatCache.statsAt = now;
-            }
-            res.set('Access-Control-Allow-Origin', '*');
-            res.set('Cache-Control', 'public, max-age=300');
-            res.json(threatCache.stats);
-        } catch (err) { res.status(500).json({ error: err.message }); }
-    });
-
-    app.get('/api/public/threats/domains', async (req, res) => {
-        try {
-            const sinceRaw = String(req.query.since || '').slice(0, 40);
-            const since = sinceRaw ? new Date(sinceRaw) : new Date(Date.now() - 24 * 60 * 60 * 1000);
-            if (isNaN(since.getTime())) return res.status(400).json({ error: 'bad since' });
-            const [rows] = await pool.execute(
-                `SELECT domain, source, added_at, last_seen_at FROM phishing_domains
-                  WHERE last_seen_at >= ? ORDER BY last_seen_at DESC LIMIT 10000`,
-                [since]);
-            res.set('Access-Control-Allow-Origin', '*');
-            res.set('Cache-Control', 'public, max-age=300');
-            res.json({ since: since.toISOString(), count: rows.length, items: rows });
-        } catch (err) { res.status(500).json({ error: err.message }); }
-    });
-
-    app.get('/api/public/threats/global-bans', async (req, res) => {
-        try {
-            const crypto = await import('node:crypto');
-            // Keyed hash (audit 2026-11-22 L2): the old fallback salt was in the public repo, so anyone could test
-            // whether a given Discord id was globally banned. THREAT_INTEL_SALT, else a key derived from
-            // SESSION_SECRET; with neither the feed is not served.
-            const hashKey = process.env.THREAT_INTEL_SALT
-                || (process.env.SESSION_SECRET ? crypto.default.createHmac('sha256', process.env.SESSION_SECRET).update('threat-intel-feed:v2').digest() : null);
-            if (!hashKey) return res.status(503).json({ error: 'Feed not configured' });
-            const [rows] = await pool.execute(
-                `SELECT user_id, severity, category, source, created_at FROM global_ban_entries
-                  ORDER BY created_at DESC LIMIT 1000`);
-            const items = rows.map(r => ({
-                user_hash: crypto.default.createHmac('sha256', hashKey).update(String(r.user_id)).digest('hex').slice(0, 20),
-                severity: r.severity, category: r.category, source: r.source, at: r.created_at,
-            }));
-            res.set('Access-Control-Allow-Origin', '*');
-            res.set('Cache-Control', 'public, max-age=300');
-            res.json({ count: items.length, items });
-        } catch (err) { logger.error('[threats] global-bans feed failed:', err); res.status(500).json({ error: 'Failed to load the feed' }); }
-    });
+    // Open answers about scams and bans: /domains, /stats, /global-bans.
+    app.use('/api/public/threats', threatsRouter());
 
     // Public feature-matrix page — CertiFried vs the field (data: dashboard/content/compare/bots.js).
     app.get('/compare', (req, res) => {
         res.render('feature-matrix-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, compare: COMPARE });
-    });
-
-    // Public Fortnite sprite catalog — data/pak-scan.json served with CORS +
-    // short in-memory cache. See /sprites/info for human-readable catalog audit.
-    const spriteCache = { at: 0, bytes: null, mtime: 0 };
-    app.get('/api/public/sprites/catalog', async (req, res) => {
-        try {
-            const fs = await import('node:fs/promises');
-            const path = await import('node:path');
-            const file = path.default.join(process.cwd(), 'data', 'pak-scan.json');
-            const st = await fs.default.stat(file);
-            const now = Date.now();
-            if (!spriteCache.bytes || st.mtimeMs !== spriteCache.mtime || now - spriteCache.at > 5 * 60_000) {
-                spriteCache.bytes = await fs.default.readFile(file);
-                spriteCache.mtime = st.mtimeMs;
-                spriteCache.at = now;
-            }
-            res.set('Content-Type', 'application/json; charset=utf-8');
-            res.set('Access-Control-Allow-Origin', '*');
-            res.set('Cache-Control', 'public, max-age=300');
-            res.set('X-Catalog-Updated', new Date(st.mtime).toISOString());
-            res.send(spriteCache.bytes);
-        } catch (err) {
-            res.status(500).json({ ok: false, error: 'sprite catalog unavailable: ' + err.message });
-        }
     });
 
     // Public changelog — derived from migrations/*.js header comments.
@@ -14198,14 +13467,17 @@ function start(botClient) {
     app.get('/changelog', async (req, res) => {
         try {
             const now = Date.now();
-            if (now - changelogCache.at < 60_000 && changelogCache.entries.length) {
-                return res.render('changelog-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, entries: changelogCache.entries, updates: changelogCache.updates });
-            }
+            // Visitors get what is written for people; the technical list is for the bot owner.
+            const technical = req.query.technical === '1' && isSuperAdmin(req.user?.id);
+            const show = ({ entries, updates }) => res.render('changelog-tailwind', {
+                user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, updates, entries, technical, isOwner: isSuperAdmin(req.user?.id),
+            });
+            if (now - changelogCache.at < 60_000 && changelogCache.entries.length) return show(changelogCache);
             // dashboard/services/changelog.js: migration headers, with user-written notes for recent
             // migrations, team-only references taken out, and unrun migrations left off.
             const { buildChangelog } = await import('./services/changelog.js');
             let recorded = null;
-            try { const [rows] = await pool.query('SELECT name FROM migrations'); recorded = new Set(rows.map(r => r.name)); } catch { /* show every file */ }
+            try { const [rows] = await pool.query('SELECT name, executed_at FROM migrations'); recorded = new Map(rows.map(r => [r.name, r.executed_at])); } catch { /* show every file */ }
             const entries = await buildChangelog(path.join(process.cwd(), 'migrations'), { recorded });
             // Published CertiFried updates (core/cf-updates.js) head the page.
             let updates = [];
@@ -14213,7 +13485,7 @@ function start(botClient) {
             changelogCache.at = now;
             changelogCache.entries = entries;
             changelogCache.updates = updates;
-            res.render('changelog-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, entries, updates });
+            show(changelogCache);
         } catch (err) {
             res.status(500).send('Changelog temporarily unavailable: ' + err.message);
         }
@@ -14235,8 +13507,7 @@ function start(botClient) {
         const id = process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID;
         if (!id) return res.redirect('/docs#getting-started');
         if (req.query.account === '1') return res.redirect(`https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(id)}&integration_type=1&scope=applications.commands`);
-        const perms = req.query.admin === '1' ? '8' : '1643797540086';
-        res.redirect(`https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(id)}&permissions=${perms}&scope=bot+applications.commands`);
+        res.redirect(botInvite(id, { admin: req.query.admin === '1' }));
     });
 
     // Discord invite redirect
@@ -14348,6 +13619,12 @@ function start(botClient) {
         logger.error('Failed to load event-schedule routes:', err);
     });
 
+    import('./routes/features/bump-reminder.js').then(({ default: bumpReminderRouter }) => {
+        app.use('/manage/:guildId', checkAuth, checkGuildAdmin, bumpReminderRouter);
+    }).catch(err => {
+        logger.error('Failed to load bump-reminder routes:', err);
+    });
+
     import('./routes/features/suggestion-tags.js').then(({ default: suggestionTagsRouter }) => {
         app.use('/manage/:guildId', checkAuth, checkGuildAdmin, suggestionTagsRouter);
     }).catch(err => {
@@ -14362,14 +13639,14 @@ function start(botClient) {
 
     // Deliberately UNAUTHENTICATED — the server owner it is for has no dashboard account. Access is
     // the capability URL itself (/owner/<43-char token>); an unknown token is a flat 404. See the
-    // header of routes/member30.js before touching this.
+    // header of routes/owner-answers.js before touching this.
     //
     // Mounted twice, on purpose. `/owner` is the path we mint and the one anybody new is sent; the
-    // original `/member30` stays alive because links already in somebody's DMs must keep working, and
+    // first address stays alive because links already in somebody's DMs must keep working, and
     // silently 404ing a capability URL is indistinguishable from revoking it.
-    import('./routes/member30.js').then(({ default: ownerRouter }) => {
+    import('./routes/owner-answers.js').then(({ default: ownerRouter }) => {
         app.use('/owner', ownerRouter);
-        app.use('/member30', ownerRouter);
+        for (const at of OLD_TAKEOVER_PATH) app.use(at, ownerRouter);
     }).catch(err => {
         logger.error('Failed to load owner questionnaire routes:', err);
     });
@@ -14508,7 +13785,6 @@ function start(botClient) {
     // OAuth connect flow + connection management
     app.use('/', streamConnectRouter);
     app.use('/', twitchAnalyticsPageRouter);
-    app.use('/', discordNativePageRouter);
     app.use('/', apiOverviewPageRouter);
 
     // Multicast streaming UI + API
@@ -14532,6 +13808,18 @@ function start(botClient) {
         app.use('/', streamBotRouter);
     }).catch(err => {
         logger.error('Failed to load stream bot routes:', err);
+    });
+    // Test, Run now and Copy for one automation (/stream/bot/api/automations/:id/...; dashboard/routes/stream-bot-automation-tools.js).
+    import('./routes/stream-bot-automation-tools.js').then(({ default: automationToolsRouter }) => {
+        app.use('/', automationToolsRouter);
+    }).catch(err => {
+        logger.error('Failed to load stream bot automation tool routes:', err);
+    });
+    // Game watcher: the pictures it learned from (/stream/bot/api/watch/examples; dashboard/routes/stream-bot-watch-examples.js).
+    import('./routes/stream-bot-watch-examples.js').then(({ default: watchExamplesRouter }) => {
+        app.use('/', watchExamplesRouter);
+    }).catch(err => {
+        logger.error('Failed to load Game watcher picture routes:', err);
     });
     // "CertiFried needs updated permissions" banner data (2026-11-23 scope plan; dashboard/routes/stream-bot-permissions.js).
     import('./routes/stream-bot-permissions.js').then(({ default: streamBotPermissionsRouter }) => {
@@ -14569,7 +13857,7 @@ function start(botClient) {
     }).catch(err => {
         logger.error('Failed to load card GIPHY routes:', err);
     });
-    // Twitch channel commands for CertiFried's chat bot (/stream/bot/commands; shares its code with /kick/channel/:id/commands).
+    // /stream/bot/commands: the old commands page, which leads to Studio Web > Commands.
     import('./routes/stream-bot-channel.js').then(({ default: streamBotChannelRouter }) => {
         app.use('/', streamBotChannelRouter);
     }).catch(err => {
@@ -14627,6 +13915,34 @@ function start(botClient) {
         app.use('/', pushRouter);
     }).catch(err => {
         logger.error('Failed to load notification routes:', err);
+    });
+    // The web player for a server's members (/player/:guildId, /api/player/*; core/music-web.js).
+    import('./routes/music-player.js').then(({ default: musicPlayerRouter }) => {
+        app.use('/', musicPlayerRouter);
+    }).catch(err => {
+        logger.error('Failed to load the web player routes:', err);
+    });
+    // Home, the start page after signing in (core/site-places.js).
+    import('./routes/home.js').then(({ default: createHomeRouter }) => {
+        app.use('/', createHomeRouter({ guildsFor: manageableGuildsFor }));
+    }).catch(err => {
+        logger.error('Failed to load the Home route:', err);
+    });
+    // /open/<page>: a dashboard page for the server managed last, or asks which (links in the guides).
+    app.use('/', createOpenPageRouter({ guildsFor: manageableGuildsFor }));
+    // Linked accounts (/settings/accounts, /api/me/accounts/unlink; core/linked-accounts.js).
+    app.use('/', linkedAccountsRouter);
+    // Your sign-ins (/settings/sign-ins, /api/me/sign-ins/*; core/sign-ins.js).
+    import('./routes/sign-ins.js').then(({ default: signInsRouter }) => {
+        app.use('/', signInsRouter);
+    }).catch(err => {
+        logger.error('Failed to load sign-ins routes:', err);
+    });
+    // Your tools (/settings/tools): a person's own time zone, translations and reminders (/my in Discord).
+    import('./routes/my-tools.js').then(({ default: myToolsRouter }) => {
+        app.use('/', myToolsRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Your tools routes:', err);
     });
     // Owner console: CertiFried updates, drafted from shipped changes and published by the owner (core/cf-updates.js).
     import('./routes/cf-updates.js').then(({ default: cfUpdatesRouter }) => {
@@ -14722,9 +14038,11 @@ function start(botClient) {
     // Studio Web Wave H (wave-h-report.md): own commands and their options, editors and the activity log, prize keys and scheduled
     // giveaways, the prize page /prize/:token (dashboard/routes/studio-web-wave-h.js); packs (studio-web-packs.js); the chat relay
     // (studio-web-relay.js); the developer event API and its keys (studio-web-developer.js, /stream/bot/api/dev/v1/*); AI tools on my
-    // PC (studio-web-mcp.js); the extension leaderboard and viewer card (studio-web-ext-board.js, /stream/bot/api/ext/board/*).
+    // PC (studio-web-mcp.js); the extension leaderboard and viewer card (studio-web-ext-board.js, /stream/bot/api/ext/board/*); the
+    // extension's config view on Twitch (studio-web-ext-setup.js, /stream/bot/api/ext/parts and /setup).
     for (const [file, what] of [['studio-web-wave-h.js', 'Wave H'], ['studio-web-packs.js', 'packs'], ['studio-web-relay.js', 'relay'],
-        ['studio-web-developer.js', 'developer API'], ['studio-web-mcp.js', 'AI tools'], ['studio-web-ext-board.js', 'extension leaderboard']]) {
+        ['studio-web-developer.js', 'developer API'], ['studio-web-mcp.js', 'AI tools'], ['studio-web-ext-board.js', 'extension leaderboard'],
+        ['studio-web-ext-setup.js', 'extension setup']]) {
         import(`./routes/${file}`).then(({ default: r }) => {
             app.use('/', r);
         }).catch(err => {
@@ -14806,10 +14124,7 @@ function start(botClient) {
         logger.error('Failed to load Windrose Manager routes:', err);
     });
 
-    // E-Book reader route
-    app.get('/E-Book1', (req, res) => {
-        res.sendFile(path.join(__dirname, 'public', 'ebook', 'index.html'));
-    });
+    // The page with three novels (/E-Book1, public/ebook) was closed on 2026-12-29, as the owner decided.
 
     // Error handling
     app.use((err, req, res, next) => {
@@ -14860,11 +14175,8 @@ function start(botClient) {
         }
     });
 
-    // CertiFried Tycoon live updates: WebSocket upgrades on /cfx/ws go to the game server (others untouched)
-    // WebSockets (/cfx/ws, /stream/bot/ws, socket.io) and the stream bot runtime stay in the bot process; cf-edge
+    // WebSockets (/stream/bot/ws, socket.io) and the stream bot runtime stay in the bot process; cf-edge
     // sends upgrades to the bot pool. The cf-dashboard app serves plain HTTP only.
-    if (!isDashboardProcess()) attachCfxUpgrade(server);
-
     // Stream bot realtime channel: WebSocket upgrades on /stream/bot/ws only (CertiFried Studio and overlays),
     // plus the StreamElements / Streamlabs tip sockets. LiteSpeed needs `websocket /stream/bot/ws` to 127.0.0.1:3001.
     if (!isDashboardProcess()) import('../core/stream-bot/index.js')
@@ -14884,25 +14196,27 @@ function start(botClient) {
         })
         .catch(err => logger.error(`[Dashboard] Failed to mount Socket.io: ${err.message}`));
 
-    // Graceful shutdown (pm2 sends SIGINT). Stop accepting at once, so cf-edge holds new requests for the next process
-    // instead of handing them to this one while it exits; requests already running get CF_DASHBOARD_DRAIN_MS (3 s) to
-    // finish, then the process exits as before (index.js shutdown() runs alongside).
-    let inflight = 0;
-    server.on('request', (req, res) => { inflight++; res.on('close', () => { inflight--; }); });
-    let stopping = false;
-    process.on('SIGINT', () => {
-        if (stopping) return;
-        stopping = true;
-        logger.info(`Shutting down dashboard server... (${inflight} request(s) in flight)`);
-        server.close();
-        server.closeIdleConnections?.();
-        const t0 = Date.now();
-        const graceMs = Number(process.env.CF_DASHBOARD_DRAIN_MS || 3000);
-        const tick = setInterval(() => {
-            server.closeIdleConnections?.();
-            if (inflight <= 0 || Date.now() - t0 >= graceMs) { clearInterval(tick); process.exit(0); }
-        }, 50);
+    // A stop. Accept nothing more at once, so cf-edge holds new requests for the next process instead of handing them to this
+    // one while it ends.
+    const drained = drainer(server);
+    if (!isDashboardProcess()) {
+        // In the bot process index.js ends the process. It waits for what has no answer yet: overlays and players keep their
+        // connection open for hours.
+        stopServing = (maxMs) => drained(maxMs, (res) => !res.headersSent);
+        return;
+    }
+    // cf-dashboard: pm2 sends SIGINT. Requests already running get CF_DASHBOARD_DRAIN_MS (3 s) to finish.
+    process.once('SIGINT', async () => {
+        const exit = takeExit(logger);
+        await drained(Number(process.env.CF_DASHBOARD_DRAIN_MS || 3000), () => true);
+        await runPhase(savesOnStop(), 2000, { log: logger });
+        await new Promise((r) => { setTimeout(r, LOG_MS); });
+        exit(0);
     });
 }
+
+let stopServing = async () => {};
+/** The bot process, on its way out: no new requests, and up to maxMs for those without an answer. */
+export const stopDashboard = (maxMs) => stopServing(maxMs);
 
 export default { start };

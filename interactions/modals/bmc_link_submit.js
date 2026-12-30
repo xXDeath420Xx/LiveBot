@@ -16,7 +16,7 @@ export async function handleBmcLinkSubmit(interaction) {
         const { accountId } = await manager.linkUser(interaction.user.id, key);
         return interaction.editReply(
             `✅ Linked${accountId ? ` (account \`${accountId}\`)` : ''}! ` +
-            'Now run `/buymeacoffee announce` in any server to choose where your new supporters are announced.'
+            'Next, run `/creator buymeacoffee announce` in a server to choose where your new supporters are announced.'
         );
     } catch (err) {
         logger.error('[BMC] link modal failed', { err: err.message });

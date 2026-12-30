@@ -1,7 +1,4 @@
 import {
-    ModalBuilder,
-    TextInputBuilder,
-    TextInputStyle,
     ActionRowBuilder,
     EmbedBuilder,
     ButtonBuilder,
@@ -19,6 +16,9 @@ import {
     parseHeight,
     parseWeightGrams
 } from '../../core/grow-journal-helpers.js';
+import { mayPostHere, refusedHere } from '../../core/adult-channels.js';
+import { wordsRefused } from '../../core/own-words.js';
+import { modalForm } from '../../core/modal-form.js';
 
 /*
  * Data model (migration 267):
@@ -54,7 +54,8 @@ function isOn(v) {
 /**
  * Copy an update from a PUBLIC journal to the Grow Toolkit page's "Journal posts channel".
  * Private journals are never posted, and nothing is copied into the channel the update was
- * made in (the member's own reply is already there). Never throws: sharing is a side effect.
+ * made in (the member's own reply is already there), or, from the date in core/adult-channels.js, into one
+ * that is not marked 18+. Never throws: sharing is a side effect.
  */
 async function shareJournalUpdate(interaction, journal, embed) {
     try {
@@ -64,7 +65,7 @@ async function shareJournalUpdate(interaction, journal, embed) {
         if (!channelId || channelId === interaction.channelId) return;
         const channel = interaction.guild.channels.cache.get(channelId)
             || await interaction.guild.channels.fetch(channelId).catch(() => null);
-        if (!channel?.isTextBased?.()) return;
+        if (!channel?.isTextBased?.() || !mayPostHere(channel)) return;
         const name = interaction.member?.displayName || interaction.user.username;
         const copy = EmbedBuilder.from(embed)
             .setAuthor({ name: `${name}'s grow journal`, iconURL: interaction.user.displayAvatarURL() })
@@ -189,48 +190,14 @@ export async function handleLog(interaction) {
     const today = new Date();
     const dayNumber = Math.floor((today - startDate) / (1000 * 60 * 60 * 24)) + 1;
 
-    const modal = new ModalBuilder()
-        .setCustomId(`journal_log_modal_${journalId}`)
-        .setTitle(`Day ${dayNumber} Log - ${journal[0].title.substring(0, 30)}`);
-
-    const notesInput = new TextInputBuilder()
-        .setCustomId('notes')
-        .setLabel('Daily Notes')
-        .setPlaceholder('What did you observe today? Any changes, issues, or progress?')
-        .setStyle(TextInputStyle.Paragraph)
-        .setRequired(true)
-        .setMaxLength(2000);
-
-    const envInput = new TextInputBuilder()
-        .setCustomId('environment')
-        .setLabel('Environment (temp/humidity/etc)')
-        .setPlaceholder('e.g., Temp: 75-80F, RH: 55-60%, VPD: 1.2')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(false)
-        .setMaxLength(200);
-
-    const feedInput = new TextInputBuilder()
-        .setCustomId('feeding')
-        .setLabel('Feeding/Watering')
-        .setPlaceholder('e.g., 1 gallon, pH 6.2, CalMag 2ml/gal, Bloom 5ml/gal')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(false)
-        .setMaxLength(300);
-
-    const heightInput = new TextInputBuilder()
-        .setCustomId('height')
-        .setLabel('Plant Height (cm)')
-        .setPlaceholder('e.g., 45')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(false)
-        .setMaxLength(10);
-
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(notesInput),
-        new ActionRowBuilder().addComponents(envInput),
-        new ActionRowBuilder().addComponents(feedInput),
-        new ActionRowBuilder().addComponents(heightInput)
-    );
+    const modal = modalForm(`journal_log_modal_${journalId}`, `Day ${dayNumber} Log - ${journal[0].title.substring(0, 30)}`, [
+        { id: 'notes', label: 'Daily Notes', type: 'paragraph', placeholder: 'What did you observe today? Any changes, issues, or progress?',
+            max: 2000 },
+        { id: 'environment', label: 'Environment (temp/humidity/etc)', required: false, placeholder: 'e.g., Temp: 75-80F, RH: 55-60%, VPD: 1.2',
+            max: 200 },
+        { id: 'feeding', label: 'Feeding/Watering', required: false, placeholder: 'e.g., 1 gallon, pH 6.2, CalMag 2ml/gal, Bloom 5ml/gal', max: 300 },
+        { id: 'height', label: 'Plant Height (cm)', required: false, placeholder: 'e.g., 45', max: 10 },
+    ]);
 
     await interaction.showModal(modal);
 
@@ -238,6 +205,7 @@ export async function handleLog(interaction) {
 
     try {
         const modalSubmit = await interaction.awaitModalSubmit({ filter, time: 300000 });
+        if (await refusedHere(modalSubmit) || (journal[0].is_public && await wordsRefused(modalSubmit))) return;
         await modalSubmit.deferReply();
 
         const notes = modalSubmit.fields.getTextInputValue('notes');
@@ -402,12 +370,11 @@ export async function handleList(interaction) {
 export async function handleView(interaction) {
     const journalId = interaction.options.getInteger('journal_id');
 
-    await interaction.deferReply();
-
     const [journals] = await pool.execute(
         'SELECT * FROM grow_journals WHERE id = ?',
         [journalId]
     );
+    await interaction.deferReply({ ephemeral: !journals[0]?.is_public });
 
     if (journals.length === 0) {
         return interaction.editReply({ content: 'Journal not found.' });
@@ -494,6 +461,8 @@ export async function handleView(interaction) {
     });
 
     collector?.on('collect', async (i) => {
+        if (![`journal_entries_${journalId}`, `journal_photos_${journalId}`].includes(i.customId) || await refusedHere(i)) return;
+        if (!journal.is_public && i.user.id !== journal.user_id) return;
         if (i.customId === `journal_entries_${journalId}`) {
             await showEntries(i, journal, entries);
         } else if (i.customId === `journal_photos_${journalId}`) {

@@ -77,6 +77,14 @@ export async function getDriftState(guildId) {
     try { return await readJson(guildId, DRIFT_KEY); } catch { return null; }
 }
 
+/** How many things need fixing in each of these servers: Map(guildId -> n), servers with nothing left out. */
+export async function countDrift(guildIds) {
+    if (!guildIds?.length) return new Map();
+    const [rows] = await pool.query(
+        "SELECT guild_id, JSON_LENGTH(JSON_EXTRACT(config, '$.problems')) AS n FROM guild_feature_config WHERE feature_key = ? AND guild_id IN (?)", [DRIFT_KEY, guildIds.map(String)]);
+    return new Map(rows.filter((r) => Number(r.n) > 0).map((r) => [String(r.guild_id), Number(r.n)]));
+}
+
 export async function saveDriftState(guildId, state) {
     await writeJson(guildId, DRIFT_KEY, state, null);
 }

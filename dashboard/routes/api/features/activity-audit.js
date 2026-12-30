@@ -12,7 +12,7 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import {
-    runAudit, loadAudit, latestAudit, compareAudits,
+    startAudit, auditProgress, loadAudit, latestAudit, compareAudits,
     SEGMENTS, formatDuration, DEFAULT_WINDOW_DAYS,
 } from '../../../../core/activity-audit.js';
 import { buildAuditEmbeds } from '../../../../core/activity-audit-render.js';
@@ -23,9 +23,6 @@ import {
 } from '../../../../core/activity-audit-actions.js';
 
 const router = express.Router({ mergeParams: true });
-
-/** In-flight runs, keyed by guild — a sweep takes minutes and must not be started twice. */
-const running = new Map();
 
 async function ownedAudit(auditId, guildId) {
     const loaded = await loadAudit(auditId);
@@ -42,9 +39,10 @@ router.get('/', async (req, res) => {
                FROM activity_audits WHERE guild_id = ? ORDER BY audit_id DESC LIMIT 25`,
             [guildId]
         );
+        const running = await auditProgress(guildId);
         res.json({
             success: true,
-            running: running.has(guildId) ? running.get(guildId) : null,
+            running,
             defaultWindowDays: DEFAULT_WINDOW_DAYS,
             segments: SEGMENTS.map(s => ({ key: s.key, label: s.label, tone: s.tone, describe: s.describe })),
             filterFields: FILTER_FIELDS,
@@ -53,7 +51,8 @@ router.get('/', async (req, res) => {
                       defaultMinMembershipDays: DEFAULT_MIN_MEMBERSHIP_DAYS },
             recentActions: await recentActions(guildId, 10),
             audits: audits.map(a => ({
-                id: a.audit_id, windowDays: a.window_days, status: a.status,
+                id: a.audit_id, windowDays: a.window_days,
+                status: a.status === 'running' && (!running || running.finished) ? 'interrupted' : a.status,
                 startedAt: a.started_at, completedAt: a.completed_at, source: a.source,
                 voiceTracked: Boolean(a.voice_tracked),
                 totals: a.totals ? JSON.parse(a.totals) : null,
@@ -67,8 +66,10 @@ router.get('/', async (req, res) => {
 });
 
 /** GET /status — progress of an in-flight sweep. */
-router.get('/status', (req, res) => {
-    res.json({ success: true, running: running.get(req.params.guildId) ?? null });
+router.get('/status', async (req, res) => {
+    try {
+        res.json({ success: true, running: await auditProgress(req.params.guildId) });
+    } catch (e) { res.status(500).json({ success: false, error: e.message }); }
 });
 
 /** GET /:auditId — the full member table plus segment counts and comparison. */
@@ -115,32 +116,16 @@ router.get('/:auditId(\\d+)', async (req, res) => {
 /** POST /run — kick off a sweep. Returns immediately; the page polls /status. */
 router.post('/run', async (req, res) => {
     const guildId = req.params.guildId;
-    if (running.has(guildId)) {
-        return res.status(409).json({ success: false, error: 'An audit is already running for this server', progress: running.get(guildId) });
-    }
     const days = Math.min(365, Math.max(7, Number(req.body?.days) || DEFAULT_WINDOW_DAYS));
     const client = req.botClient;
     if (!client) return res.status(503).json({ success: false, error: 'No bot client available for this server' });
 
-    running.set(guildId, { done: 0, total: null, startedAt: Date.now() });
-    res.json({ success: true, started: true, days });
-
-    // Deliberately not awaited: a full sweep runs for minutes and would blow past any
+    // Its result is deliberately not awaited: a full sweep runs for minutes and would blow past any
     // sensible HTTP timeout. Progress is exposed through /status instead.
-    runAudit(client, guildId, {
-        days,
-        requestedBy: req.user?.id,
-        source: 'dashboard',
-        onProgress: (p) => running.set(guildId, { ...running.get(guildId), done: p.done, total: p.total, name: p.name }),
-    })
-        .then(({ auditId }) => running.set(guildId, { ...running.get(guildId), finished: true, auditId }))
-        .catch((e) => {
-            logger.error('[ActivityAudit API] run failed', { guildId, error: e.message });
-            running.set(guildId, { ...running.get(guildId), finished: true, error: e.message });
-        })
-        // Held briefly after finishing so the last poll can read the outcome rather than
-        // seeing the run vanish and having to guess whether it succeeded.
-        .finally(() => setTimeout(() => running.delete(guildId), 60_000));
+    const sweep = await startAudit(client, guildId, { days, requestedBy: req.user?.id, source: 'dashboard' });
+    if (!sweep) return res.status(409).json({ success: false, error: 'An audit is already running for this server', progress: await auditProgress(guildId) });
+    sweep.result.catch((e) => logger.error('[ActivityAudit API] run failed', { guildId, error: e.message }));
+    res.json({ success: true, started: true, days });
 });
 
 /** POST /:auditId/post — publish a stored audit to a Discord channel. */

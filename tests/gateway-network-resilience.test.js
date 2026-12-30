@@ -26,7 +26,7 @@ test('index.js skips the shutdown for an orphaned handshake timeout, before logg
     const handler = src.slice(src.indexOf("process.on('uncaughtException'"));
     const skip = handler.indexOf('isOrphanedHandshakeTimeout(error)');
     assert.ok(skip > 0, 'the uncaughtException handler checks isOrphanedHandshakeTimeout');
-    assert.ok(skip < handler.indexOf('shutdown()'), 'the check comes before the shutdown');
+    assert.ok(skip < handler.indexOf('shutdown('), 'the check comes before the shutdown');
 });
 
 function fakeClock() {

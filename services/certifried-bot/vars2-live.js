@@ -9,6 +9,7 @@
  *   youtube_latest       the public RSS feed of the profile's linked YouTube channel (no API quota)
  *   lastfm               the streamer's own verified Last.fm link (lastfm_accounts) and LASTFM_API_KEY
  *   charity, queue       Helix on the streamer's grant (channel:read:charity; channel:read:redemptions)
+ *   session              this stream's numbers (core/stream-bot/stream-numbers.js)
  */
 import { createVars2 } from './vars2.js';
 
@@ -85,6 +86,10 @@ export const liveVars2 = createVars2({
         const sb = await sbOf();
         const { data } = await sb.helix.call(profileId, 'GET', '/charity/campaigns', { query: (me) => ({ broadcaster_id: me.userId }), need: ['channel:read:charity'] });
         return data?.data?.[0] || null;
+    },
+    async sessionValue(profileId, name) {
+        const [sb, { sessionValues, sessionValue }] = await Promise.all([sbOf(), import('../../core/stream-bot/stream-numbers.js')]);
+        return sb.numbers ? sessionValue(sessionValues(await sb.numbers.of(profileId)), name) : '';
     },
     async queuePosition(profileId, userId) {
         const sb = await sbOf();

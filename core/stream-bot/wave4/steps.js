@@ -16,11 +16,13 @@
  *   points.award_active  "Give points to everyone chatting"   V6 / Streamer.bot 1.1 "award to all": every Twitch and Kick viewer
  *                                                         who chatted in the last N minutes (YouTube earns nothing)
  *
- * Variables: {stream.followers} (Twitch, GET /helix/channels/followers total, moderator:read:followers, already granted) and
+ * Variables (channel-totals.js): {stream.followers} (Twitch, GET /helix/channels/followers total, moderator:read:followers, already granted) and
  * {stream.subs} (GET /helix/subscriptions total, channel:read:subscriptions, already granted; the count only, never who or
  * revenue), cached 2 minutes per profile.
  * Tested in tests/stream-bot-wave4.test.js.
  */
+import { createChannelTotals } from '../channel-totals.js';
+
 const f = (name, kind, label, extra = {}) => ({ name, kind, label, ...extra });
 const ARG = /^[a-z0-9_]{1,32}$/;
 const KEY = /^[a-z0-9_.-]{1,64}$/;
@@ -191,23 +193,8 @@ export function wave4Steps({ db, prefix = 'stream_bot_', hub, helix, tracker, vi
 }
 
 /** {stream.followers} and {stream.subs}: Twitch totals, cached 2 minutes per profile. */
-export function countVars({ helix, now = () => Date.now(), ttlMs = 120_000 }) {
-    const cache = new Map();   // 'pid:kind' -> { at, value }
-    async function total(pid, kind) {
-        const k = `${pid}:${kind}`;
-        const hit = cache.get(k);
-        if (hit && now() - hit.at < ttlMs) return hit.value;
-        let value = '';
-        try {
-            const path = kind === 'followers' ? '/channels/followers' : '/subscriptions';
-            const need = kind === 'followers' ? ['moderator:read:followers'] : ['channel:read:subscriptions'];
-            const { data } = await helix.call(pid, 'GET', path, { query: (me) => ({ broadcaster_id: me.userId, first: 1 }), need });
-            if (Number.isFinite(Number(data?.total))) value = String(Number(data.total));
-        } catch { value = hit?.value ?? ''; }
-        cache.set(k, { at: now(), value });
-        if (cache.size > 5000) cache.delete(cache.keys().next().value);
-        return value;
-    }
+export function countVars({ helix, now = () => Date.now(), ttlMs = 120_000, totals = createChannelTotals({ helix, now, ttlMs }) }) {
+    const total = async (pid, kind) => String((await totals.get(pid, `twitch.${kind}`)).value ?? '');
     return {
         names: ['stream.followers', 'stream.subs'],
         vars: [{ token: '{stream.followers}', description: 'Your Twitch follower count (at most 2 minutes old)' },

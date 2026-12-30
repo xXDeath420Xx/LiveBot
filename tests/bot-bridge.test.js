@@ -8,7 +8,7 @@ import { attachBridgeConsumer, parseEndpoints } from '../core/bot-bridge/consume
 
 const quiet = { info() {}, warn() {}, error() {} };
 const BOT = { id: '900000000000000001', username: 'CertiFried', discriminator: '0', bot: true, avatar: null };
-const CUSTOM = { id: '900000000000000002', username: 'Member75', discriminator: '0', bot: true, avatar: null };
+const CUSTOM = { id: '900000000000000002', username: 'Foxglove', discriminator: '0', bot: true, avatar: null };
 
 function guildPayload(id, { botUser = BOT, extraMembers = 0 } = {}) {
     const members = [{ user: botUser, roles: [`${id}1`], joined_at: '2026-01-01T00:00:00.000Z' }];
@@ -226,7 +226,91 @@ test('every global ban manager method the dashboard calls is allowed over the br
     const src = files.map((p) => fs.readFileSync(p, 'utf8')).join('\n');
     // The variables these files hold the global ban manager in.
     const called = new Set([...src.matchAll(/\b(?:globalBanManager|manager)\??\.([a-zA-Z]+)\(/g)].map((m) => m[1]));
-    const banMethods = [...called].filter((m) => /Username|Appeal|Network|BanCache|reportUser/.test(m));
-    assert.ok(banMethods.length >= 7, `found ${banMethods.join(', ')}`);
+    const banMethods = [...called].filter((m) => /Username|Appeal|Network|BanCache|reportUser|voteOnReport/.test(m));
+    assert.ok(banMethods.length >= 8, `found ${banMethods.join(', ')}`);
     for (const m of banMethods) assert.ok(MANAGER_METHODS.globalBanManager.includes(m), `globalBanManager.${m} is called by the dashboard but not allowed over the bridge`);
+});
+
+test('a bot that runs one feature only (the audit bot) reaches the website, and a restart of its process shows it as away', async () => {
+    const owner = fakeBotManager();
+    owner.clients.set('default', ownerClient(BOT, [guildPayload('666666666666666661')], { isDefaultBot: true }));
+    const audit = ownerClient(CUSTOM, [guildPayload('666666666666666662', { botUser: CUSTOM })], {});
+    owner.auxClients = new Map([['audit', { key: 'audit', client: audit, label: 'Audit bot', page: 'audit-bot' }]]);
+    const before = global.auditWatcherStatus;
+    global.auditWatcherStatus = { connected: true, channelsWatched: 3 };
+    const bridge = await startBridge({ botManager: owner, port: 0, secret: 's', log: quiet, tickMs: 60_000 });
+    const bm = fakeBotManager();
+    bm.auxClients = new Map();
+    const consumer = await attachBridgeConsumer(bm, {
+        endpoints: parseEndpoints(`main=127.0.0.1:${bridge.port}`), secret: 's', getToken: async (k) => `token-${k}`, log: quiet, pollMs: 60_000,
+    });
+    try {
+        const aux = bm.auxClients.get('audit');
+        assert.equal(aux.page, 'audit-bot');
+        assert.equal(aux.client.isReady(), true);
+        assert.equal(aux.client.token, 'token-aux:audit');
+        assert.equal(aux.client.user.id, CUSTOM.id);
+        assert.equal(aux.status.channelsWatched, 3);
+        const g = aux.client.guilds.cache.get('666666666666666662');
+        assert.ok(g.channels.cache.size && g.members.me, 'its page reads channels, roles and its own member');
+        assert.equal(bm.clients.size, 1, 'it is not one of the ordinary bots');
+        assert.equal(bm.getClientForGuild('666666666666666662')?.user?.id === CUSTOM.id, false, 'and no other page finds its server through them');
+        audit.guilds.cache.delete('666666666666666662');
+        await consumer.refreshState();
+        assert.equal(aux.client.guilds.cache.size, 0, 'a server it left goes');
+        await bridge.close();
+        await consumer.refreshState();
+        assert.equal(aux.client.isReady(), false);
+    } finally { global.auditWatcherStatus = before; await consumer.stop(); await bridge.close().catch(() => {}); }
+});
+
+test('every manager the dashboard reads from a bot, and every method it calls on one, is allowed over the bridge', async () => {
+    const fs = await import('node:fs'), path = await import('node:path');
+    const files = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const f = path.join(d, e.name);
+        if (e.isDirectory()) { if (!['public', 'views', 'node_modules', 'content'].includes(e.name)) walk(f); } else if (f.endsWith('.js')) files.push(f);
+    } };
+    walk('dashboard');
+    const missing = [];
+    for (const f of files) {
+        const src = fs.readFileSync(f, 'utf8');
+        // guild.client.xManager, client?.xManager, getDefaultClient()?.xManager
+        const names = new Set([...src.matchAll(/(?:[cC]lient|getDefaultClient\(\)|getDefaultClient\?\.\(\))\??\.([a-z][a-zA-Z]+Manager)\b/g)].map((m) => m[1]));
+        names.delete('botManager');
+        for (const n of names) {
+            if (!MANAGER_METHODS[n]) { missing.push(`${f}: ${n}`); continue; }
+            for (const m of src.matchAll(new RegExp(`\\b${n}\\??\\.([a-zA-Z]+)\\(`, 'g'))) if (!MANAGER_METHODS[n].includes(m[1])) missing.push(`${f}: ${n}.${m[1]}`);
+        }
+    }
+    assert.deepEqual(missing, []);
+});
+
+test('a server larger than the owner keeps in memory: the dashboard gets the rest of its members from Discord', async () => {
+    // COM-3: the owner's 200 were taken for everybody, so a leaderboard of 1,391 people showed 56.
+    const id = '444444444444444445';
+    const payload = guildPayload(id, { extraMembers: 5 });
+    payload.member_count = 9;   // three more than the owner has
+    const src = ownerClient(BOT, [payload], { isDefaultBot: true });
+    const dst = createRestClient({ token: 't', user: BOT, isDefaultBot: true });
+    assert.equal(hydrateGuild(dst, rawGuild(src.guilds.cache.get(id), { members: true })).bridgeMembersComplete, false);
+
+    const owner = fakeBotManager();
+    owner.clients.set('default', src);
+    const bridge = await startBridge({ botManager: owner, port: 0, secret: 's', log: quiet, tickMs: 60_000 });
+    try {
+        const bm = fakeBotManager();
+        const consumer = await attachBridgeConsumer(bm, { endpoints: parseEndpoints(`main=127.0.0.1:${bridge.port}`), secret: 's', getToken: async () => 't', log: quiet, pollMs: 60_000 });
+        try {
+            let lists = 0;
+            const everybody = [...payload.members, ...[1, 2, 3].map((n) => ({ user: { id: `${id}7${n}`, username: `x${n}`, discriminator: '0' }, roles: [], joined_at: '2026-01-02T00:00:00.000Z' }))];
+            bm.clients.get('default').rest.get = async (route) => { assert.match(route, /\/members$/); lists++; return everybody; };
+            const [a, b] = await Promise.all([bm.ensureGuild(id, { members: true }), bm.ensureGuild(id, { members: true })]);
+            assert.equal(a, b);
+            assert.equal(a.members.cache.size, 9);
+            assert.equal(a.bridgeMembersComplete, true);
+            await bm.ensureGuild(id, { members: true });
+            assert.equal(lists, 1, 'asked once');
+        } finally { await consumer.stop(); }
+    } finally { await bridge.close(); }
 });

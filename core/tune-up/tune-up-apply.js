@@ -15,7 +15,7 @@
  */
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import logger from '../../utils/logger.js';
-import { createSnapshot } from '../../utils/backup-utils.js';
+import { backupBefore } from '../../utils/backup-utils.js';
 import { logFeatureEvent, userLabel } from '../feature-log.js';
 import { scan } from './tune-up-model.js';
 import { P, big } from './tune-up-logic.js';
@@ -40,13 +40,7 @@ export function undoPermissions(current, removed, added) {
     return ((big(current) | big(removed)) & ~big(added)).toString();
 }
 
-export async function saveBackupRow(db, guild, by) {
-    const snapshot = await createSnapshot(guild);
-    const name = `Before tune-up ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-    const [res] = await db.execute('INSERT INTO server_backups (guild_id, snapshot_name, snapshot_json, created_by_id) VALUES (?, ?, ?, ?)',
-        [String(guild.id), name, JSON.stringify(snapshot), String(by || guild.client?.user?.id || '0')]);
-    return res.insertId;
-}
+export const saveBackupRow = (db, guild, by) => backupBefore(guild, { label: 'tune-up', by, db });
 
 async function ensureCategory(guild, ctx, { categoryId, name }) {
     if (categoryId && guild.channels.cache.get(categoryId)) return categoryId;
@@ -148,6 +142,15 @@ export async function applyOne(guild, f, ctx) {
 
 const isEmptyChannel = (ch) => !ch.lastMessageId && !(ch.threads?.cache?.size);
 
+/** The picture of a role that was deleted, from Discord's own address for it. discord.js would look for a file of ours with the name we kept. */
+async function roleIcon(roleId, hash) {
+    if (!/^\d{17,20}$/.test(String(roleId)) || !/^(?:a_)?[0-9a-f]{32}$/.test(String(hash))) return null;
+    try {
+        const res = await fetch(`https://cdn.discordapp.com/role-icons/${roleId}/${hash}.png?size=256`, { signal: AbortSignal.timeout(10_000) });
+        return res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+    } catch { return null; }
+}
+
 /** Reverse one applied item. Returns { status: 'undone' | 'kept' | 'gone', note }. */
 export async function undoOne(guild, item) {
     const u = item.undo || {};
@@ -187,10 +190,11 @@ export async function undoOne(guild, item) {
         }
         case 'delete_role': {
             const data = { name: u.name, color: u.color, hoist: u.hoist, mentionable: u.mentionable, permissions: BigInt(u.permissions || 0), position: u.position, reason: UNDO_REASON };
+            const icon = await roleIcon(item.params?.roleId, u.icon);
             let role;
-            try { role = await guild.roles.create({ ...data, ...(u.icon ? { icon: u.icon } : {}), ...(u.unicodeEmoji ? { unicodeEmoji: u.unicodeEmoji } : {}) }); }
+            try { role = await guild.roles.create({ ...data, ...(icon ? { icon } : {}), ...(u.unicodeEmoji ? { unicodeEmoji: u.unicodeEmoji } : {}) }); }
             catch { role = await guild.roles.create(data); }
-            return { status: 'undone', note: `Made again (new ID ${role.id})` };
+            return { status: 'undone', note: `Made again (new ID ${role.id})${u.icon && !icon ? ', without its picture' : ''}` };
         }
         case 'everyone_powers':
         case 'everyone_mentions':
@@ -358,7 +362,7 @@ export async function applyBuild(guild, { db, plan, by = null, backupFn = saveBa
                 if ((kind === ChannelType.GuildAnnouncement || kind === ChannelType.GuildForum || kind === ChannelType.GuildStageVoice) && !(guild.features || []).includes('COMMUNITY')) kind = kind === ChannelType.GuildStageVoice ? ChannelType.GuildVoice : ChannelType.GuildText;
                 const ch = await guild.channels.create({
                     name: step.name, type: kind, parent: step.category ? catIds.get(step.category) : undefined,
-                    ...(step.topic && kind !== ChannelType.GuildVoice && kind !== ChannelType.GuildStageVoice ? { topic: step.topic } : {}),
+                    ...(step.topic && kind !== ChannelType.GuildVoice && kind !== ChannelType.GuildStageVoice ? { topic: step.channelType === 'forum' && kind === ChannelType.GuildText ? step.topic.replace(/, one post each$/, '') : step.topic } : {}),
                     permissionOverwrites: overwritesFor(step.access), reason: REASON,
                 });
                 items.push({ id: `build_channel:${ch.id}`, kind: 'build_channel', title: `Made #${step.name}`, status: 'applied', undo: { channelId: ch.id } });

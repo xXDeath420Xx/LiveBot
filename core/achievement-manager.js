@@ -1,8 +1,9 @@
 import pool from '../utils/db.js';
+import { leaderboardOptOutClause } from './privacy-settings.js';
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import { displayNameFor } from '../utils/display-name.js';
-import { getOrCreateUserEconomy, getEconomyConfig, logTransaction, economyStatus } from './economy-manager.js';
+import { addCurrency, economyStatus, getEconomyConfig } from './economy-manager.js';
 
 /**
  * Achievement Manager - Cross-feature achievement tracking system
@@ -283,7 +284,7 @@ export default class AchievementManager {
             if (amount <= 0) break;
             if (economyOn === null) economyOn = (await economyStatus(guildId)) === 'enabled';
             if (!economyOn) break;
-            await this.payCurrency(userId, guildId, amount, label);
+            await addCurrency(guildId, userId, amount, label);
             paid.push(reward);
             break;
 
@@ -340,27 +341,6 @@ export default class AchievementManager {
     return this.client?.levelingManager
       || global.botManager?.getClientForGuild?.(guildId)?.levelingManager
       || null;
-  }
-
-  /**
-   * Pay currency into user_economy.wallet and record it in economy_transactions.
-   * The ledger insert runs after the wallet changed, so its failure is logged, not thrown.
-   */
-  async payCurrency(userId, guildId, amount, description) {
-    const config = await getEconomyConfig(guildId);
-    const economy = await getOrCreateUserEconomy(guildId, userId, config);
-    const before = Number(economy.wallet) || 0;
-
-    await pool.execute(
-      'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-      [amount, amount, guildId, userId]
-    );
-
-    try {
-      await logTransaction(guildId, userId, 'reward', amount, before, before + amount, description);
-    } catch (error) {
-      logger.error('[Achievement Manager] Failed to log reward transaction', { error: error.message, userId, guildId, amount });
-    }
   }
 
   /**
@@ -515,7 +495,7 @@ export default class AchievementManager {
   }
 
   /**
-   * Get achievement leaderboard for a guild
+   * Get achievement leaderboard for a guild (without members who hid themselves from leaderboards)
    * @param {string} guildId - Discord guild ID
    * @param {number} limit - Number of users to return
    */
@@ -528,7 +508,7 @@ export default class AchievementManager {
            SUM(a.points) as total_points
          FROM user_achievements ua
          JOIN achievements a ON ua.achievement_id = a.id
-         WHERE ua.guild_id = ? AND ua.completed = TRUE
+         WHERE ua.guild_id = ? AND ua.completed = TRUE AND ${leaderboardOptOutClause('ua.user_id')}
          GROUP BY ua.user_id
          ORDER BY total_points DESC, achievement_count DESC
          LIMIT ?`,

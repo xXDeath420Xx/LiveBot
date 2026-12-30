@@ -26,8 +26,8 @@
             if (!k.revokedAt) {
                 var b = SW.el('button', 'btn btn-secondary btn-sm', 'Revoke');
                 b.type = 'button';
-                b.addEventListener('click', function () {
-                    if (!window.confirm('Revoke "' + k.name + '"? Tools using it stop at once.')) return;
+                b.addEventListener('click', async function () {
+                    if (!await CFDialog.ask('Revoke "' + k.name + '"?', 'Revoke the key', 'Tools using it stop at once.')) return;
                     SW.call('POST', '/stream/bot/api/developer/keys/' + k.id + '/revoke').then(function (r) {
                         if (!r.ok) SW.notice(SW.errorOf(r, 'Not revoked.')); else load();
                     });

@@ -10,12 +10,19 @@
  *
  * Cost: one AsyncLocalStorage.run() per request and one store lookup per log line; ids are 13 characters
  * (process tag + time + counter, no crypto). Outside a context nothing is added.
+ *
+ * The context also knows for whom the request runs (2026-12-29): the member who used the command or the button, or who
+ * is signed in to the dashboard. core/rest-delete-hook.js notes it with what the bot then changes in Discord, so a log
+ * can say "CertiFried, for Alice" (core/log-who.js). It goes to the owner process in X-CF-For, over the bridge only.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const CID_HEADER = 'x-cf-cid';
+export const FOR_HEADER = 'x-cf-for';
 const als = new AsyncLocalStorage();
 const VALID = /^[A-Za-z0-9._:-]{4,64}$/;
+// After this long, what still runs from a request (a timer it set, a loop it started) is no longer put down to that person.
+const REQUESTER_MS = 10 * 60_000;
 
 // 2 base-36 characters of the pid, so ids from different processes never collide within the same millisecond
 const tag = (process.pid % 1296).toString(36).padStart(2, '0');
@@ -38,13 +45,46 @@ export function getCorrelationId() {
     return als.getStore()?.cid;
 }
 
+const personOf = (p) => (/^\d{15,25}$/.test(String(p?.userId ?? ''))
+    ? { userId: String(p.userId), via: p.via ? String(p.via).slice(0, 100) : null }
+    : null);
+
 /**
  * Run fn inside a correlation context: the given id when it is valid, otherwise a new one (never an id inherited from
  * whatever context created the event source: a bot logged in during a dashboard request must not tag its later
- * interactions with that request's id).
+ * interactions with that request's id). `requester` is for whom: { userId, via: '/qotd post' | 'dashboard' }.
  */
-export function runWithCorrelation(id, fn) {
-    return als.run({ cid: acceptCorrelationId(id) || newCorrelationId() }, fn);
+export function runWithCorrelation(id, fn, requester = null) {
+    return als.run({ cid: acceptCorrelationId(id) || newCorrelationId(), requester: personOf(requester), at: Date.now() }, fn);
+}
+
+/** For whom an interaction runs: who used it, and for a slash command the command as they typed it ("/fun imagine"). */
+export function requesterOf(interaction) {
+    let via = null;
+    try {
+        if (interaction?.isChatInputCommand?.()) {
+            via = `/${[interaction.commandName, interaction.options.getSubcommandGroup(false), interaction.options.getSubcommand(false)].filter(Boolean).join(' ')}`;
+        } else if (interaction?.isContextMenuCommand?.()) via = `"${interaction.commandName}" menu`;
+    } catch { /* the command without its parts */ }
+    return interaction?.user?.id ? { userId: interaction.user.id, via } : null;
+}
+
+/** Say for whom the current request runs, where that is only known later (the dashboard's sign-in, the command a message turned out to be). */
+export function setRequester(userId, via = null) {
+    const store = als.getStore();
+    if (store) store.requester = personOf({ userId, via }) || store.requester || null;
+}
+
+/** { userId, via } of the person the current request runs for, or null outside one. */
+export function getRequester(now = Date.now()) {
+    const store = als.getStore();
+    return store?.requester && now - (store.at ?? now) < REQUESTER_MS ? store.requester : null;
+}
+
+/** The person in an X-CF-For header (core/bot-bridge/server.js, after its secret), or null. */
+export function acceptRequester(value) {
+    const [userId, via] = String(Array.isArray(value) ? value[0] : value ?? '').split('|');
+    try { return personOf({ userId, via: via ? decodeURIComponent(via) : null }); } catch { return personOf({ userId }); }
 }
 
 /** Run fn outside any correlation context (gateway events that are not requests of their own). */
@@ -58,12 +98,14 @@ export function correlationMiddleware() {
         const cid = acceptCorrelationId(req.headers[CID_HEADER]) || acceptCorrelationId(req.headers['x-correlation-id']) || newCorrelationId();
         req.cid = cid;
         try { if (!res.headersSent) res.setHeader('X-CF-Cid', cid); } catch { /* headers already sent */ }
-        als.run({ cid }, next);
+        als.run({ cid, at: Date.now() }, next);
     };
 }
 
 /** Headers to send with an outgoing internal call (empty outside a context). */
 export function correlationHeaders() {
     const cid = getCorrelationId();
-    return cid ? { [CID_HEADER]: cid } : {};
+    if (!cid) return {};
+    const who = getRequester();
+    return { [CID_HEADER]: cid, ...(who ? { [FOR_HEADER]: `${who.userId}${who.via ? `|${encodeURIComponent(who.via)}` : ''}` } : {}) };
 }

@@ -6,7 +6,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-bullhorn"></i>
-                <span>Announce</span>
+                <h1><%= locals.pageTitle || 'Announce' %></h1>
             </div>
             <div class="page-section-subtitle">
                 The same post <code>/manage announce</code> makes in Discord, written and edited here.
@@ -48,7 +48,7 @@
                     <div class="cf-row-control">
                         <div class="ann-drop cf-dropzone" id="annDrop" tabindex="0" role="button" aria-label="Choose a picture">
                             <input type="file" id="annImage" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-                            <span id="annDropText" class="cf-dropzone-text"><i class="fas fa-image"></i> Drop an image here or click to choose (max 10 MB)</span>
+                            <span id="annDropText" class="cf-dropzone-text"><i class="fas fa-image"></i> Drop an image here or click to choose (max <%= locals.uploadSize?.() %>)</span>
                         </div>
                         <label class="cf-choice" id="annRemoveWrap" hidden>
                             <input type="checkbox" id="annRemoveImage"> Remove the current picture
@@ -282,14 +282,14 @@
 
   function setFile(f) {
     if (f && !/^image\//.test(f.type)) return status('That file isn\'t an image.', false);
-    if (f && f.size > 10 * 1024 * 1024) return status('That picture is over 10 MB.', false);
+    if (f && f.size > <%= locals.uploadLimit?.() || 0 %>) return status('That picture is over <%= locals.uploadSize?.() %>.', false);
     if (fileUrl) URL.revokeObjectURL(fileUrl);
     file = f || null;
     fileUrl = f ? URL.createObjectURL(f) : null;
     const icon = document.createElement('i');
     icon.className = f ? 'fas fa-check' : 'fas fa-image';
     icon.setAttribute('aria-hidden', 'true');
-    $('annDropText').replaceChildren(icon, f ? ` ${f.name}` : ' Drop an image here or click to choose (max 10 MB)');
+    $('annDropText').replaceChildren(icon, f ? ` ${f.name}` : ' Drop an image here or click to choose (max <%= locals.uploadSize?.() %>)');
     $('annClearImage').hidden = !f;
     if (f) $('annRemoveImage').checked = false;
     render();
@@ -352,7 +352,7 @@
     if (editing && $('annRemoveImage').checked) fd.append('removeImage', '1');
 
     const ping = $('annPing').value;
-    if (!editing && ping && !confirm(`This will ping ${ping === 'everyone' ? '@everyone' : roleNames[ping]}. Post it?`)) return;
+    if (!editing && ping && !await CFDialog.ask(`Ping ${ping === 'everyone' ? '@everyone' : roleNames[ping]} with this announcement?`, 'Post it')) return;
 
     const btn = $('annSubmit');
     btn.disabled = true;
@@ -450,7 +450,7 @@
     if (ed) { const [c, m] = ed.dataset.edit.split('/'); return startEdit(c, m); }
     const del = e.target.closest('[data-del]');
     if (del) {
-      if (!confirm('Delete this announcement from Discord? This can\'t be undone.')) return;
+      if (!await CFDialog.ask('Delete this announcement from Discord?', 'Delete it', 'It cannot be brought back.')) return;
       const [c, m] = del.dataset.del.split('/');
       try {
         await req(api(`/${c}/${m}`), { method: 'DELETE' });
@@ -460,9 +460,8 @@
     }
   });
 
-  window.addEventListener('beforeunload', e => {
-    if ($('annBody').value.trim() && !$('annSubmit').disabled && !editing) { e.preventDefault(); e.returnValue = ''; }
-  });
+  // js/cf-unsaved.js asks before leaving.
+  (window.cfUnsavedWatch = window.cfUnsavedWatch || []).push(() => ($('annBody').value.trim() && !$('annSubmit').disabled && !editing ? 'Your announcement' : ''));
 
   render();
   loadPosts();

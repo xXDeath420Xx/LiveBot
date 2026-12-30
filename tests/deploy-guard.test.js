@@ -18,7 +18,8 @@ const fn = (name) => {
     return m[0];
 };
 const FNS = ['tree_problems', 'untracked_stray', 'require_clean_tree', 'age_min', 'stale_tag', 'pid_is_deploy', 'owner_pid',
-    'lock_report', 'train_wait_ci', 'train_run', 'sync_main', 'wait_ci', 'ship_tree', 'in_prod', 'land', 'prod_tags'];
+    'lock_report', 'train_wait_ci', 'train_run', 'sync_main', 'wait_ci', 'ship_tree', 'in_prod', 'land', 'prod_tags', 'next_tree', 'migrate_tree', 'resolve',
+    'bot_gap_left', 'hold', 'held_report'];
 const GITENV = {
     ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
     GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false',
@@ -27,13 +28,16 @@ const GITENV = {
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-guard-')));
 // ci_state is stubbed: $D/ci/<full sha> holds the state (none when missing)
 const prelude = (dir) => `set -Eeuo pipefail
-D=${dir}; PROD=$D/prod; STATE=$D/state; LOCKDIR=$D/lockdir; mkdir -p "$STATE/staging-ok" "$LOCKDIR" "$D/ci"
+D=${dir}; PROD=$D/prod; STATE=$D/state; NEXT=$STATE/next; NPM_DIRS=". dashboard"; LOCKDIR=$D/lockdir; mkdir -p "$STATE/staging-ok" "$LOCKDIR" "$D/ci"
 RUNTIME_DIRS="logs data dashboard/data temp_audio uploads .secrets"
 log() { printf '%s\\n' "$*" >> $D/log; }
 die() { log "DIE $*"; printf 'DIE %s\\n' "$*" >&2; exit 1; }
 g() { git -C "$PROD" "$@"; }
 ci_state() { cat "$D/ci/$1" 2>/dev/null || echo none; }
 setci() { echo "$2" > "$D/ci/$(git -C "$D/work" rev-parse "$1")"; }
+check_prod_migrations() { if [ -e $D/pending ]; then die "production's database lacks migration(s) of this commit: $(cat $D/pending)"; fi; }
+affected_apps() { cat $D/apps 2>/dev/null || true; }   # what a promote would restart
+BOT_GAP_DEFAULT=${src.match(/^BOT_GAP_DEFAULT=(\d+)$/m)[1]}
 commit() { echo "$1" > "$D/work/$1.txt"; git -C "$D/work" add -A; git -C "$D/work" commit -qm "$1"; }
 mkrepos() {
     git init -q --bare "$D/origin.git"
@@ -58,6 +62,24 @@ test('tree guard: a clean tree with untracked runtime data passes', () => {
     ok(dir, 'mkrepos; mkdir -p $PROD/data/digimon-images $PROD/logs; echo x > $PROD/data/dep-audit-state.json; echo 1 > $PROD/data/digimon-images/1.png; echo l > $PROD/logs/a.log; require_clean_tree ship; echo PASSED');
     assert.equal(ok(dir, 'tree_problems').trim(), '');
     assert.equal(ok(dir, 'untracked_stray').trim(), '', 'data/ files are runtime files');
+    rm(dir);
+});
+
+test('folders the apps write to: made in staging, writable for the app\'s group, and their files are no stray files', () => {
+    const dir = tmp();
+    const list = src.match(/^RUNTIME_DIRS="[^"]+"$/m)[0];                      // the real list and the real line that creates them
+    const create = src.match(/^ {4}local d; for d in \$RUNTIME_DIRS; do .*$/m)[0];
+    ok(dir, `mkrepos; ${list}
+STAGING=$D/staging; mkdir -p "$STAGING"; prepare() { ${create.trim()}
+}; prepare; prepare`);
+    for (const d of ['sounds', 'sounds/default', 'models/kokoro/previews', 'piper_models/previews', 'temp_audio']) {
+        assert.equal(fs.statSync(`${dir}/staging/${d}`).mode & 0o770, 0o770, d);
+    }
+    // Uploaded clips are not ignored by git (the voice models are), so they would be named.
+    const written = 'mkdir -p $PROD/sounds/200000000000000001; echo x > $PROD/sounds/200000000000000001/airhorn.mp3';
+    assert.equal(ok(dir, `${list}\n${written}\nuntracked_stray`).trim(), '', 'a clip somebody uploaded');
+    fs.writeFileSync(`${dir}/prod/sounds.js`, 'x');
+    assert.equal(ok(dir, `${list}\nuntracked_stray`).trim(), 'sounds.js', 'something that only starts like it is still named');
     rm(dir);
 });
 
@@ -251,7 +273,9 @@ test('wiring: the guard runs before ship/staging/promote/train/land; owner gates
     assert.match(promote, /\[ "\$\(ci_state "\$sha"\)" = success \]/, 'green CI still required');
     assert.match(promote, /staging-ok\/\$sha" \] \|\| die/, 'a passed staging still required');
     assert.ok(promote.indexOf('check_prod_migrations') < promote.indexOf('take_prod_lock'), 'migrations still gated');
-    assert.ok(promote.indexOf('wait_quiet') > promote.indexOf('take_prod_lock') && promote.indexOf('wait_quiet') < promote.indexOf('g tag -a'), 'quiet window before the tag');
+    assert.ok(promote.indexOf('wait_quiet') > promote.indexOf('take_prod_lock') && promote.indexOf('wait_quiet') < promote.indexOf('g merge -q --ff-only "$sha"'), 'quiet window before anything changes');
+    assert.ok(promote.indexOf('g merge -q --ff-only "$sha"') < promote.indexOf('g tag -a'), 'the files before the tag');
+    assert.doesNotMatch(fn('train_run'), /sync_main|g merge -q/, 'a train changes production only through promote');
     assert.match(fn('ship'), /require_clean_tree "ship \(in \$PROD\)"/);
     assert.match(fn('train_run'), /require_clean_tree "\$who"/);
     assert.match(fn('land'), /require_clean_tree "land"/);
@@ -259,4 +283,132 @@ test('wiring: the guard runs before ship/staging/promote/train/land; owner gates
     // doctor and status never take, test or break a lock
     for (const f of ['doctor', 'status', 'lock_report']) assert.doesNotMatch(fn(f), /flock -|lock_create|take_prod_lock|rm -f|rm -rf/, f);
     assert.match(fn('status'), /lock_report/);
+});
+
+// Batching (2026-12-29): deploys that restart the bots within CF_DEPLOY_BOT_GAP minutes of each other go live in one restart.
+const LAND = `staging_locked() { touch "$STATE/staging-ok/$1"; }; promote() { git -C "$PROD" tag "prod-$(( $(git -C "$PROD" tag -l 'prod-*' | wc -l) ))" "$1"; echo "$1" >> $D/promoted; rm -f "$STATE/held"; }
+    prod_tags() { git -C "$PROD" tag -l 'prod-*' | sort -r; }; CF_DEPLOY_CI_POLL=0.2
+    push() { commit "$1"; git -C $D/work push -q origin HEAD:main; setci HEAD success; }; tip() { git -C $D/work rev-parse HEAD; }
+    restarted() { echo $(( $(date +%s) - $1 * 60 )) > "$STATE/last-bot-restart"; }`;
+const promoted = (dir) => (fs.existsSync(`${dir}/promoted`) ? fs.readFileSync(`${dir}/promoted`, 'utf8').trim().split('\n') : []);
+
+// Each land runs in its own shell, as in real life: the train lock is freed when the process ends.
+test('batching: a deploy soon after a bot restart is tested and queued; the next train takes everything in one go', () => {
+    const dir = tmp();
+    const out = ok(dir, `mkrepos; ${LAND}
+        echo "CertiFriedUtility cf-bots cf-dashboard" > $D/apps; restarted 10
+        push B; ( land "$(tip)"; echo RC=$? ); push C; ( land "$(tip)"; echo RC=$? ); train_run train; echo "outcome=$TRAIN_OUTCOME"; held_report
+        restarted 51; train_run train; echo "outcome=$TRAIN_OUTCOME"; echo "report=[$(held_report)]"; echo "C=$(tip)"`);
+    assert.equal(out.match(/RC=0/g).length, 2, 'being queued is not a failure');
+    assert.match(out, /outcome=held\n[0-9a-f]{7} \(2 commit\(s\)\) is tested and goes live from \d\d:\d\d UTC/);
+    assert.match(out, /outcome=promoted\nreport=\[\]/);
+    assert.deepEqual(promoted(dir), [out.match(/^C=([0-9a-f]+)/m)[1]], 'one promote, of the newest commit');
+    const log = logOf(dir);
+    assert.equal(log.match(/^land: [0-9a-f]{7} is queued: live from \d\d:\d\d UTC/gm).length, 2);
+    assert.equal(log.match(/is tested and ready/g).length, 2, 'logged once per commit, not on every train');
+    assert.doesNotMatch(log.match(/^land: .* is queued.*$/m)[0], /prod-/, 'never names an older deploy');
+    rm(dir);
+});
+
+test('batching: --now, a change that leaves the bots running, a long enough gap and an unreadable time all go out at once', () => {
+    for (const [name, setup] of Object.entries({
+        now: 'restarted 5; export CF_DEPLOY_NOW=1', 'dashboard only': 'restarted 5; echo cf-dashboard > $D/apps', 'gap over': 'restarted 50', off: 'restarted 1; export CF_DEPLOY_BOT_GAP=0',
+        'no record yet': 'true', unreadable: 'echo oops > "$STATE/last-bot-restart"',
+    })) {
+        const dir = tmp();
+        const out = ok(dir, `mkrepos; ${LAND}
+            echo "CertiFriedUtility cf-bots" > $D/apps; ${setup}; push B; land "$(tip)"; echo RC=$?`);
+        assert.match(out, /RC=0/, name);
+        assert.equal(promoted(dir).length, 1, name);
+        rm(dir);
+    }
+});
+
+test('batching: a pending migration is reported when it is landed, not after the wait', () => {
+    const dir = tmp();
+    const r = run(dir, `mkrepos; ${LAND}
+        echo CertiFriedUtility > $D/apps; restarted 5; echo 600_x.js > $D/pending; push B; land "$(tip)"`);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /lacks migration\(s\) of this commit: 600_x\.js/);
+    assert.equal(fs.existsSync(`${dir}/state/held`), false);
+    rm(dir);
+});
+
+test('--now is taken off land and train wherever it stands, and other commands keep their arguments', () => {
+    const main = (args) => execFileSync('bash', ['-c', `set -Eeuo pipefail
+        land() { echo "land [$*] now=\${CF_DEPLOY_NOW:-0}"; }; train() { echo "train [$*] now=\${CF_DEPLOY_NOW:-0}"; }; ship() { echo "ship [$*] now=\${CF_DEPLOY_NOW:-0}"; }
+        ${fn('main')}\nmain ${args}`], { encoding: 'utf8', env: { ...process.env, CF_DEPLOY_NOW: '' } }).trim();
+    assert.equal(main('land abc --now'), 'land [abc] now=1');
+    assert.equal(main('land --now abc'), 'land [abc] now=1');
+    assert.equal(main('land abc'), 'land [abc] now=0');
+    assert.equal(main('train --now'), 'train [] now=1');
+    assert.equal(main('train'), 'train [] now=0');
+    assert.equal(main('ship -m --now a.js'), 'ship [-m --now a.js] now=0');
+});
+
+// The new files come with the restart (2026-12-29). Pages are read from disk at once, so pulling main first gave people
+// new pages on the old program while CI ran and the restart waited, and for good when CI failed.
+const REAL = `${['promote', 'prod_pending_migrations', 'parse_pending_migrations', 'prod_migrate', 'env_value', 'workers_need_restart'].map(fn).join('\n')}
+    check_prod_migrations() ${fn('check_prod_migrations').slice(fn('check_prod_migrations').indexOf('{'))}
+    STAGING_MIGRATE_AFTER_DEFAULT=477; NPM_DIRS_LOCKS=package-lock.json; LOG=$D/deploy.log; prod_node_bin() { dirname "$(command -v node)"; }
+    staging_locked() { touch "$STATE/staging-ok/$1"; }; prod_tags() { git -C "$PROD" tag -l 'prod-*' --sort=-creatordate --sort=-version:refname; }
+    at() { echo "$1 $(git -C "$PROD" log -1 --format=%s) $(ls "$PROD" | grep -c "^B.txt$" || true)" >> $D/steps; }
+    take_prod_lock() { at lock; }; wait_quiet() { at quiet; }; apply_apps() { at restart; }; wait_health() { at healthy; }; wait_edge() { :; }
+    first_edge_cutover() { return 1; }; workers_enabled() { return 1; }; build_activities() { :; }; is_rolling() { return 1; }
+    CF_DEPLOY_CI_POLL=0.2; push() { commit "$1"; git -C $D/work push -q origin HEAD:main; setci HEAD "\${2:-success}"; }; tip() { git -C $D/work rev-parse HEAD; }
+    restarted() { echo $(( $(date +%s) - $1 * 60 )) > "$STATE/last-bot-restart"; }; show() { echo "$1: $(git -C "$PROD" log -1 --format=%s) on $(git -C "$PROD" branch --show-current), $(git -C "$PROD" status --porcelain | wc -l) changes"; }`;
+const steps = (dir) => (fs.existsSync(`${dir}/steps`) ? fs.readFileSync(`${dir}/steps`, 'utf8').trim().split('\n') : []);
+
+test('production keeps its files until the restart: while a deploy waits, and when CI fails', () => {
+    const dir = tmp();
+    const out = ok(dir, `mkrepos; ${REAL}
+        echo CertiFriedUtility > $D/apps; restarted 10; push B; ( land "$(tip)" ); show waiting
+        restarted 51; ( train_run train ); show live; prod_tags | head -1
+        push C failure; ( land "$(tip)" ) || echo refused; show failed`);
+    assert.match(out, /^waiting: A on main, 0 changes$/m);
+    assert.deepEqual(steps(dir), ['lock A 0', 'quiet A 0', 'restart B 1', 'healthy B 1'], 'the new files are there for the restart and not a moment earlier');
+    assert.match(out, /^live: B on main, 0 changes\nprod-2\d{7}-\d{6}$/m);
+    assert.match(out, /^refused\nfailed: B on main, 0 changes$/m, 'C is nowhere');
+    rm(dir);
+});
+
+test('migrations are read and run from the waiting commit; production\'s files stay', () => {
+    const dir = tmp();
+    // A runner like migrations/run.js: lists or runs the files next to it that are not in $D/applied, for the database in .env.
+    const runner = `import fs from 'node:fs'; import path from 'node:path';
+        const here = path.dirname(new URL(import.meta.url).pathname); const a = process.argv.join(' '); // --pending-after
+        const db = fs.readFileSync(path.join(here, '../.env'), 'utf8').match(/DB_NAME=(.*)/)[1]; const done = '${dir}/applied';
+        const pending = fs.readdirSync(here).filter((f) => /^\\d/.test(f) && !(fs.existsSync(done) ? fs.readFileSync(done, 'utf8') : '').includes(f));
+        console.log('Database check: connected to ' + db + '.');
+        for (const f of pending) { console.log('  ' + f); if (!a.includes('--dry-run')) fs.appendFileSync(done, f + ' from ' + here + '\\n'); }`;
+    fs.mkdirSync(`${dir}/files`); fs.writeFileSync(`${dir}/files/run.js`, runner);
+    const out = ok(dir, `printf '.env\\nnode_modules\\n' > $D/ign; mkrepos; cat $D/ign >> $D/work/.gitignore; mkdir -p $D/work/migrations; cp $D/files/run.js $D/work/migrations/; echo '{"type":"module"}' > $D/work/package.json
+        ${REAL}
+        push A1; g fetch -q; g merge -q --ff-only origin/main; g tag -f prod-0 >/dev/null; echo DB_NAME=live > $PROD/.env; mkdir $PROD/node_modules
+        echo CertiFriedUtility > $D/apps; restarted 60
+        echo x > $D/work/migrations/700_new_table.js; push B
+        ( land "$(tip)" ) 2>&1 | tail -1 || true; show stopped; [ -e $PROD/migrations/700_new_table.js ] || echo "not in production"
+        prod_migrate --dry-run; [ -e $D/applied ] || echo "a dry run runs nothing"; prod_migrate; cat $D/applied; show migrated
+        ( land "$(tip)" ); show live; echo "tree=$(migrate_tree)"; readlink $STATE/next/.env $STATE/next/node_modules`);
+    assert.match(out, /lacks migration\(s\) of this commit: 700_new_table\.js/);
+    assert.match(out, /^stopped: A1 on main, 0 changes\nnot in production\na dry run runs nothing$/m);
+    assert.match(out, new RegExp(`^700_new_table\\.js from ${dir}/state/next/migrations\nmigrated: A1 on main, 0 changes\nlive: B on main, 0 changes\ntree=${dir}/prod$`, 'm'));
+    assert.match(out, new RegExp(`^${dir}/prod/\\.env\n${dir}/prod/\\./node_modules$`, 'm'));
+    rm(dir);
+});
+
+test('promote refuses a commit production\'s tree is ahead of, and changes nothing when the tree got dirty while it waited', () => {
+    const dir = tmp();
+    const r = run(dir, `mkrepos; ${REAL}
+        push B; g fetch -q; g merge -q --ff-only origin/main; setci HEAD~1 success; staging_locked "$(git -C $D/work rev-parse HEAD~1)"; promote "$(git -C $D/work rev-parse HEAD~1)"`);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /the production working copy is at [0-9a-f]{7}, which [0-9a-f]{7} does not contain/);
+    rm(dir);
+    const two = tmp();
+    const d = run(two, `mkrepos; ${REAL}
+        push B; g fetch -q; staging_locked "$(tip)"; wait_quiet() { echo edit >> $PROD/A.txt; }; promote "$(tip)"`);
+    assert.notEqual(d.status, 0);
+    assert.match(d.stderr, /promote REFUSED/);
+    assert.equal(ok(two, `git -C "$PROD" log -1 --format=%s; git -C "$PROD" tag -l`).trim(), 'A\nprod-0', 'no tag, no new files');
+    rm(two);
 });

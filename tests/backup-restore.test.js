@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fakeGuild } from './fixtures/fake-discord-guild.js';
+import { fakeJobs } from './fixtures/fake-long-jobs.js';
+import { fakeSettingsDb } from './fixtures/fake-settings-db.js';
 import {
     normalizeSnapshot, detectFormat, readGuildState, planRestore, summarizePlan, startRestore, runStatus,
-    setRunDir, saveRun, restoreConfigTable, withRetry, desiredOverwrites,
+    setRunDir, saveRun, withRetry, desiredOverwrites,
 } from '../core/backup-restore.js';
 
 /*
@@ -63,7 +65,8 @@ function v5Snapshot() {
     };
 }
 const row = (snapshot, id = 1, name = 'Auto Weekly 2026-11-15') => ({ id, snapshot_name: name, snapshot_json: JSON.stringify(snapshot) });
-const deps = () => ({ pool: null, allowedTables: new Set(), pace: 0, sleep: async () => {} });
+const jobs = fakeJobs();
+const deps = () => ({ pool: fakeSettingsDb(), jobs, pace: 0, sleep: async () => {}, picture: async (url) => Buffer.from(url) });
 const nuked = () => fakeGuild({ id: G, members: [{ id: U1 }, { id: U2 }] });
 
 async function restore(guild, snapshot, options = {}, extra = {}) {
@@ -129,12 +132,14 @@ test('restoring a wiped server rebuilds roles, categories, channels, overwrites,
     assert.ok(g.members.cache.get(U2).roles.cache.has(g.roleByName('Member').id));
     assert.equal(g.systemChannelId, g.channelByName('lobby').id);
     assert.equal(g.verificationLevel, 1);
-    assert.ok(g.calls.some(c => c[0] === 'createEmoji'));
+    const [, emoji, picture] = g.calls.find(c => c[0] === 'createEmoji');
+    assert.deepEqual([emoji, String(picture)], ['wave', 'https://cdn.example/wave.png']);
+    assert.ok(Buffer.isBuffer(picture), 'the picture itself, not its address: discord.js would open any text');
     assert.ok(!g.calls.some(c => c[0].startsWith('delete')), 'nothing deleted');
     assert.ok(!g.calls.some(c => c[0] === 'ban'), 'bans are only re-applied when asked');
-    // a second restore finds nothing to do
+    // a second restore finds nothing to do (it only looks again whether the bot's settings name the new ids)
     const again = planRestore(normalizeSnapshot(v5Snapshot(), { guildId: G }), await readGuildState(g));
-    assert.deepEqual(again.steps.map(s => s.id), []);
+    assert.deepEqual(again.steps.filter(s => !s.quiet).map(s => s.id), []);
 });
 
 function damagedGuild() {
@@ -232,7 +237,7 @@ test('an interrupted restore resumes without duplicating anything', async () => 
     const first = await restore(g, v5Snapshot(), {}, { onProgress: () => { if (++seen === 5) throw new Error('process restarted'); } });
     assert.equal(first.status, 'failed');
     assert.ok(first.completed.length === 5);
-    assert.equal(runStatus(G).status, 'failed');
+    assert.equal((await runStatus(G, { jobs })).status, 'failed');
     const r = await startRestore({ guild: g, backupRow: row(v5Snapshot()), resume: true, source: 'test', deps: deps() });
     assert.equal(r.ok, true, r.error);
     const run = await r.done;
@@ -245,7 +250,7 @@ test('an interrupted restore resumes without duplicating anything', async () => 
     assert.deepEqual(g.orderedRoleNames(), ['Admin', 'Mod', 'Member', 'Muted']);
     // a "running" run left by a restart shows as interrupted
     saveRun({ ...run, status: 'running' });
-    assert.equal(runStatus(G).status, 'interrupted');
+    assert.equal((await runStatus(G, { jobs })).status, 'interrupted');
 });
 
 test('the old /admin backup create format restores (nested channels, roles by name)', async () => {
@@ -283,32 +288,4 @@ test('overwrite merge keeps others by default and is exact with "also remove"', 
     assert.deepEqual(desiredOverwrites(backup, live, {}, state, { exact: true }).map(o => o.id), [G]);
     assert.equal(desiredOverwrites(null, live, {}, state), null, 'a backup without overwrites leaves them alone');
     assert.equal(desiredOverwrites(backup, [{ id: G, type: 0, allow: '0', deny: VIEW }], {}, state), null, 'no change, no call');
-});
-
-test('bot settings: upsert by default, replace with "also remove", old ids remapped, other servers untouched', async () => {
-    const sql = [];
-    const conn = {
-        async beginTransaction() { sql.push('BEGIN'); }, async commit() { sql.push('COMMIT'); }, async rollback() { sql.push('ROLLBACK'); }, release() {},
-        async execute(q, v) { sql.push([q, v]); return [{}]; },
-    };
-    const pool = {
-        async execute() { return [[{ COLUMN_NAME: 'guild_id' }, { COLUMN_NAME: 'channel_id' }, { COLUMN_NAME: 'settings' }, { COLUMN_NAME: 'updated_at' }]]; },
-        async getConnection() { return conn; },
-    };
-    const remap = new Map([[CH.lobby, '499999999999999999']]);
-    const rows = [{ guild_id: 'other', channel_id: CH.lobby, settings: { roles: [R.mod] }, updated_at: '2026-11-01T10:00:00.000Z', dropped_col: 1 }];
-    const r = await restoreConfigTable(pool, G, 'welcome_settings', rows, { remap, allowedTables: new Set(['welcome_settings']) });
-    assert.deepEqual(r.ignored, ['dropped_col']);
-    const [q, v] = sql[1];
-    assert.match(q, /ON DUPLICATE KEY UPDATE/);
-    assert.match(q, /IF\(guild_id = VALUES\(guild_id\)/);
-    assert.ok(!sql.some(s => Array.isArray(s) && /^DELETE/.test(s[0])), 'upsert never deletes');
-    assert.equal(v[0], G, 'rows are pinned to this server');
-    assert.equal(v[1], '499999999999999999', 'old channel id remapped');
-    assert.equal(v[2], JSON.stringify({ roles: [R.mod] }));
-    assert.equal(v[3], '2026-11-01 10:00:00');
-    sql.length = 0;
-    await restoreConfigTable(pool, G, 'welcome_settings', rows, { replace: true, allowedTables: new Set(['welcome_settings']) });
-    assert.match(sql[1][0], /^DELETE FROM `welcome_settings` WHERE guild_id = \?/);
-    assert.deepEqual(await restoreConfigTable(pool, G, 'users', rows, { allowedTables: new Set(['welcome_settings']) }), { skipped: 'unknown table users' });
 });

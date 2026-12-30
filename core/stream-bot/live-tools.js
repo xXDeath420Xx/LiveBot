@@ -1,16 +1,19 @@
 /*
  * Stream bot: the live channel tools the OBS docks and the Overview page share (audit 2026-11-20 items 10, 11, 12).
  *
- *   createLiveTools({ store, helix, kick, streamInfo?, sendChat })
+ *   createLiveTools({ store, helix, kick, youtube?, streamInfo?, sendChat })
+ *     youtube is the running YouTube service (youtube/service.js); without it YouTube is no choice here.
  *     modAbilities(profile)                       → { connected, delete, ban }       what the Stream bot grant allows on Twitch
- *     linked(profile)                             → { twitch, kick }                 which channels are linked (booleans)
+ *     linked(profile)                             → { twitch, kick, youtube }        which chats can be written to (booleans)
+ *     youtubeUse(profile)                         → { live, note } | null   note: what to know about the channel's share of today's
+ *                                                 YouTube allowance, '' while less than half of it is used (youtube/quota.js)
  *     say(profile, { platform, text })            send a chat line. Twitch: as the streamer (helix.sayAsBroadcaster).
- *                                                 Kick: the existing Kick send path (the channel bot sign-in).
+ *                                                 Kick: the existing Kick send path (the channel bot sign-in). YouTube: as the channel.
  *     moderate(profile, { platform, action, messageId?, userId?, seconds?, reason? })   action: delete | timeout | ban
  *     channelInfo(profile)                        → [{ platform, label, channelId, login, title, category, live }]
  *     channelUpdate(profile, { platform, title?, category? })
  *     categories(profile, { platform, q })        → [{ id, name }]   (Twitch /search/categories, Kick /categories)
- *     redemptions(profile)                        → { rows, needScope, importUrl }  recent redemptions with their live state
+ *     redemptions(profile)                        → { rows, needScope, rewardsUrl }  recent redemptions with their live state
  *     redeem(profile, { rewardId, redemptionId, action })   action: fulfil | refund
  *
  * Every call acts only on the profile's own linked channel and its own Stream bot grant or Kick sign-in: no channel or
@@ -22,19 +25,24 @@
 import { HelixError } from './helix.js';
 import { KickError } from './kick-api.js';
 import { scopeSatisfied } from './scopes.js';
+import { CHAT_MAX } from './youtube/config.js';
 
 export const MOD_RECONNECT = 'Reconnect Twitch to allow moderation';
 export const CAPABILITIES = Object.freeze({ chat: 'chat', channel: 'channel' });
-export const IMPORT_URL = '/stream/bot/import';
-export const NOT_CREATED_MESSAGE = 'Twitch only lets CertiFried change rewards that CertiFried created. Use Recreate under CertiFried on the Import page, then new redemptions of the recreated reward can be marked done or refunded here.';
+export const REWARDS_URL = '/studio/web/rewards';
+export const NOT_CREATED_MESSAGE = 'Twitch only lets CertiFried change rewards that CertiFried created. Make a CertiFried copy of this one under Channel point rewards; redemptions of the copy can be marked done or refunded here.';
 
 export class ToolError extends Error {
     constructor(status, code, message, extra = {}) { super(message); this.status = status; this.code = code; Object.assign(this, extra); }
 }
 
 const LABEL = { twitch: 'Twitch', kick: 'Kick' };
-const MESSAGE_ID = /^[A-Za-z0-9-]{1,64}$/;
-const USER_ID = /^\d{1,20}$/;
+const CHATS = { ...LABEL, youtube: 'YouTube' };
+const MESSAGE_ID = { twitch: /^[A-Za-z0-9-]{1,64}$/, kick: /^[A-Za-z0-9-]{1,64}$/, youtube: /^[A-Za-z0-9._=%-]{1,250}$/ };
+const USER_ID = { twitch: /^\d{1,20}$/, kick: /^\d{1,20}$/, youtube: /^UC[A-Za-z0-9_-]{22}$/ };
+const YOUTUBE_OFFLINE = 'You are not live on YouTube. YouTube has a chat only while you stream.';
+/** The YouTube service answers in half sentences for the run log. */
+const sentence = (s) => { const t = String(s || 'YouTube refused that').trim(); return `${t[0].toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? '' : '.'}`; };
 const REWARD_ID = /^[A-Za-z0-9-]{1,64}$/;
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 export const DEFAULT_TIMEOUT_SECONDS = 600;
@@ -55,11 +63,12 @@ export function translate(err) {
     return err;
 }
 
-export function createLiveTools({ store, helix, kick, streamInfo = null, sendChat, now = () => Date.now() } = {}) {
-    async function channelOf(profile, platform) {
-        if (!LABEL[platform]) throw new ToolError(400, 'bad_platform', 'Choose Twitch or Kick.');
+export function createLiveTools({ store, helix, kick, youtube = null, streamInfo = null, sendChat, now = () => Date.now() } = {}) {
+    const chats = youtube ? CHATS : LABEL;
+    async function channelOf(profile, platform, labels = LABEL) {
+        if (!Object.hasOwn(labels, platform)) throw new ToolError(400, 'bad_platform', labels.youtube ? 'Choose Twitch, Kick or YouTube.' : 'Choose Twitch or Kick.');
         const c = (await store.listChannels(profile.id)).find((x) => x.platform === platform);
-        if (!c) throw new ToolError(403, 'no_channel', `No ${LABEL[platform]} channel is linked to this profile.`);
+        if (!c) throw new ToolError(403, 'no_channel', `No ${labels[platform]} channel is linked to this profile.`);
         return c;
     }
     const wrap = async (fn) => { try { return await fn(); } catch (err) { throw translate(err); } };
@@ -78,21 +87,31 @@ export function createLiveTools({ store, helix, kick, streamInfo = null, sendCha
 
         async linked(profile) {
             const list = await store.listChannels(profile.id);
-            return { twitch: list.some((c) => c.platform === 'twitch'), kick: list.some((c) => c.platform === 'kick') };
+            const has = (p) => list.some((c) => c.platform === p);
+            return { twitch: has('twitch'), kick: has('kick'), youtube: !!youtube && has('youtube') };
+        },
+
+        async youtubeUse(profile) {
+            const c = youtube ? (await store.listChannels(profile.id)).find((x) => x.platform === 'youtube') : null;
+            if (!c) return null;
+            const s = youtube.status(profile.id);
+            return { live: s.channels.some((x) => x.live && String(x.channelId) === String(c.platform_user_id)), note: s.quota.mine?.note || '' };
         },
 
         async say(profile, { platform, text }) {
             const msg = String(text ?? '').trim();
             if (!msg) throw new ToolError(400, 'empty', 'Type a message first.');
-            if (msg.length > 500) throw new ToolError(400, 'too_long', 'A chat message is at most 500 characters.');
-            const c = await channelOf(profile, platform);
+            const c = await channelOf(profile, platform, chats);
+            const max = platform === 'youtube' ? CHAT_MAX : 500;
+            if (msg.length > max) throw new ToolError(400, 'too_long', `A ${platform === 'youtube' ? 'YouTube ' : ''}chat message is at most ${max} characters.`);
             return wrap(async () => {
                 if (platform === 'twitch') {
                     await helix.sayAsBroadcaster(profile.id, msg);
                 } else {
                     // typed: the streamer's own words, not an echo of CertiFried (own-bot-send.js)
-                    const r = await sendChat({ profileId: profile.id, platform: 'kick', channelId: c.platform_user_id, login: c.login, text: msg, typed: true });
-                    if (!r?.ok) throw new ToolError(409, 'send_failed', String(r?.error || 'Kick did not accept the message.').slice(0, 300));
+                    const r = await sendChat({ profileId: profile.id, platform, channelId: c.platform_user_id, login: c.login, text: msg, typed: true });
+                    if (r?.notLive && platform === 'youtube') throw new ToolError(409, 'not_live', YOUTUBE_OFFLINE);
+                    if (!r?.ok) throw new ToolError(409, 'send_failed', String(r?.error || `${chats[platform]} did not accept the message.`).slice(0, 300));
                 }
                 return { sent: true, platform };
             });
@@ -100,11 +119,11 @@ export function createLiveTools({ store, helix, kick, streamInfo = null, sendCha
 
         async moderate(profile, { platform, action, messageId = null, userId = null, seconds = null, reason = '' }) {
             if (!['delete', 'timeout', 'ban'].includes(action)) throw new ToolError(400, 'bad_action', 'Choose delete, timeout or ban.');
-            const c = await channelOf(profile, platform);
+            const c = await channelOf(profile, platform, chats);
             if (action === 'delete') {
-                if (!MESSAGE_ID.test(String(messageId || ''))) throw new ToolError(400, 'no_message', 'That line has no message to delete.');
+                if (!MESSAGE_ID[platform].test(String(messageId || ''))) throw new ToolError(400, 'no_message', 'That line has no message to delete.');
             } else {
-                if (!USER_ID.test(String(userId || ''))) throw new ToolError(400, 'no_user', 'That line has no user to act on.');
+                if (!USER_ID[platform].test(String(userId || ''))) throw new ToolError(400, 'no_user', 'That line has no user to act on.');
                 if (String(userId) === String(c.platform_user_id)) throw new ToolError(400, 'self', 'That is your own account.');
             }
             let secs = null;
@@ -116,6 +135,10 @@ export function createLiveTools({ store, helix, kick, streamInfo = null, sendCha
                 if (platform === 'twitch') {
                     if (action === 'delete') await helix.deleteChat(profile.id, String(messageId));
                     else await helix.banUser(profile.id, { userId: String(userId), seconds: secs, reason });
+                } else if (platform === 'youtube') {
+                    const ev = { platform, type: 'chat', channelId: c.platform_user_id, metadata: { messageId: String(messageId || '') }, user: { id: String(userId || ''), roles: [] } };
+                    const r = action === 'delete' ? await youtube.deleteMessage(profile.id, ev) : await youtube.moderate(profile.id, ev, { seconds: secs });
+                    if (r.status !== 'ok') throw new ToolError(409, 'youtube_refused', /^not live/.test(r.detail) ? YOUTUBE_OFFLINE : sentence(r.detail).slice(0, 300));
                 } else if (action === 'delete') {
                     await kick.deleteMessage(c.platform_user_id, String(messageId));
                 } else {
@@ -195,7 +218,7 @@ export function createLiveTools({ store, helix, kick, streamInfo = null, sendCha
                     at: new Date(e.occurredAt || e.createdAt).toISOString(), state: st, manageable: s ? s.manageable === true : null,
                 };
             });
-            return { rows, needScope, importUrl: IMPORT_URL };
+            return { rows, needScope, rewardsUrl: REWARDS_URL };
         },
 
         async redeem(profile, { rewardId, redemptionId, action }) {
@@ -209,7 +232,7 @@ export function createLiveTools({ store, helix, kick, streamInfo = null, sendCha
             try {
                 await helix.updateRedemption(profile.id, { rewardId: String(rewardId), redemptionId: String(redemptionId), status });
             } catch (err) {
-                if (err instanceof HelixError && err.status === 403) throw new ToolError(409, 'not_created_by_certifried', NOT_CREATED_MESSAGE, { importUrl: IMPORT_URL });
+                if (err instanceof HelixError && err.status === 403) throw new ToolError(409, 'not_created_by_certifried', NOT_CREATED_MESSAGE, { rewardsUrl: REWARDS_URL });
                 throw translate(err);
             }
             return { redemptionId: String(redemptionId), action, status };
@@ -217,4 +240,4 @@ export function createLiveTools({ store, helix, kick, streamInfo = null, sendCha
     };
 }
 
-export default { createLiveTools, ToolError, translate, MOD_RECONNECT, CAPABILITIES, IMPORT_URL, NOT_CREATED_MESSAGE, DEFAULT_TIMEOUT_SECONDS };
+export default { createLiveTools, ToolError, translate, MOD_RECONNECT, CAPABILITIES, REWARDS_URL, NOT_CREATED_MESSAGE, DEFAULT_TIMEOUT_SECONDS };

@@ -28,8 +28,7 @@
     function span(cls, text) { var s = document.createElement('span'); s.className = cls; s.textContent = text; return s; }
 
     // Per-line actions for the chat page (only when the key has the chat capability).
-    function canDelete(platform) { return !!chatCfg && (platform === 'kick' || (platform === 'twitch' && chatCfg.mod && chatCfg.mod.delete)); }
-    function canBan(platform) { return !!chatCfg && (platform === 'kick' || (platform === 'twitch' && chatCfg.mod && chatCfg.mod.ban)); }
+    function may(platform, what) { return !!chatCfg && (platform === 'kick' || (platform === 'twitch' && chatCfg.mod && chatCfg.mod[what]) || (platform === 'youtube' && chatCfg.platforms.indexOf('youtube') >= 0)); }
     function sendStatus(text, bad) {
         var s = document.getElementById('dock-send-status');
         if (!s) return;
@@ -46,8 +45,8 @@
         var platform = li.getAttribute('data-platform');
         var box = document.createElement('span');
         box.className = 'dock-line-actions';
-        if (li.getAttribute('data-message-id') && canDelete(platform)) box.appendChild(lineButton('Delete', 'delete'));
-        if (li.getAttribute('data-user-id') && canBan(platform)) {
+        if (li.getAttribute('data-message-id') && may(platform, 'delete')) box.appendChild(lineButton('Delete', 'delete'));
+        if (li.getAttribute('data-user-id') && may(platform, 'ban')) {
             box.appendChild(lineButton('Timeout 10m', 'timeout'));
             box.appendChild(lineButton('Ban', 'ban', true));
         }

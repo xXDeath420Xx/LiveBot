@@ -12,7 +12,7 @@ import { rpcHandlers } from '../core/bot-bridge/server.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
-const G = '1000000000091859877';
+const G = '1000000000000200280';
 const quiet = { debug() {}, info() {}, warn() {} };
 
 /** Fake clock + timers: advance(ms) fires what is due, in order. */
@@ -172,7 +172,7 @@ test('the button answers 503 (not a crash) when the bot cannot check, and 400 fo
 function fakeGuild({ fetchOwner }) {
     const me = { permissions: { has: () => true }, roles: { highest: { position: 10, name: 'Bot' } } };
     return {
-        id: G, name: "Server 1",
+        id: G, name: "Willow's Place",
         client: { user: { id: '1409904443125665875' } },
         members: { me },
         channels: { cache: new Map() },
@@ -182,15 +182,16 @@ function fakeGuild({ fetchOwner }) {
 }
 
 function spyDeps(saved) {
-    const posts = [];
+    const posts = [], phones = [];
     return {
-        posts,
+        posts, phones,
         deps: {
-            collectNeeds: async () => [{ kind: 'channel', id: '1000000000017476804', feature: 'Stream announcements', perms: ['ViewChannel', 'SendMessages', 'EmbedLinks'] }],
+            collectNeeds: async () => [{ kind: 'channel', id: '1564366448447455232', feature: 'Stream announcements', perms: ['ViewChannel', 'SendMessages', 'EmbedLinks'] }],
             getDriftState: async () => ({ keys: [] }),
             saveDriftState: async (g, s) => { saved.push([g, s]); },
             getGuardSettings: async () => ({ drift_dm_owner: true }),
             logFeatureEvent: (...a) => { posts.push(a); },
+            pushNeedsFixing: (id) => { phones.push(id); },
         },
     };
 }
@@ -200,12 +201,13 @@ test('checkGuild with notify: false stores the state but never posts in the serv
     let ownerFetches = 0;
     const dms = [];
     const guild = fakeGuild({ fetchOwner: async () => { ownerFetches++; return { send: async (m) => { dms.push(m); } }; } });
-    const { deps, posts } = spyDeps(saved);
+    const { deps, posts, phones } = spyDeps(saved);
     const state = await checkGuild(guild, { notify: false }, deps);
     assert.equal(state.problems.length, 1);
-    assert.equal(state.problems[0].key, 'channel:1000000000017476804:missing');
+    assert.equal(state.problems[0].key, 'channel:1564366448447455232:missing');
     assert.equal(saved.length, 1, 'the banner state is stored');
     assert.equal(posts.length, 0, 'no server log post');
+    assert.equal(phones.length, 0, 'nothing to phones');
     assert.equal(ownerFetches, 0, 'owner not even looked up');
     assert.equal(dms.length, 0, 'no DM');
 
@@ -215,6 +217,7 @@ test('checkGuild with notify: false stores the state but never posts in the serv
     const s2 = spyDeps(saved2);
     await checkGuild(g2, { notify: true }, s2.deps);
     assert.equal(s2.posts.length, 1);
+    assert.deepEqual(s2.phones, [g2.id], 'and phones, for those who asked for it');
     assert.equal(dms.length, 1);
 });
 
@@ -229,13 +232,13 @@ test('recheckGuild runs locally with notify: false where the bot lives, else ove
     const rpcs = [];
     const remoteBm = {
         getLocalClientForGuild: () => null,
-        getClientForGuild: () => ({ isRemote: true, isDefaultBot: false, botId: '1000000000061625902' }),
+        getClientForGuild: () => ({ isRemote: true, isDefaultBot: false, botId: '1498486251576098886' }),
         remoteRpc: async (method, args, key) => { rpcs.push([method, args, key]); return { ok: true, state: { problems: [] } }; },
     };
     const r2 = await recheckGuild(G, { botManager: remoteBm });
     assert.equal(r2.via, 'bridge');
     assert.equal(r2.ok, true);
-    assert.deepEqual(rpcs, [['permDrift.check', [{ guildId: G, botId: '1000000000061625902' }], '1000000000061625902']]);
+    assert.deepEqual(rpcs, [['permDrift.check', [{ guildId: G, botId: '1498486251576098886' }], '1498486251576098886']]);
 
     const defaultBm = { ...remoteBm, getClientForGuild: () => ({ isRemote: true, isDefaultBot: true }) };
     rpcs.length = 0;

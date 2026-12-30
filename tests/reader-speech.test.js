@@ -1,8 +1,8 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    speakTextInVoice, pendingSpeech, isMusicBusy, skipReader,
-    _setSpeechDepsForTests, _resetReaderForTests,
+    speakTextInVoice, playFileInVoice, pendingSpeech, isMusicBusy, skipReader, handleReaderMessage, quietReader, setCommandCheckForTests,
+    _setSpeechDepsForTests, _resetReaderForTests, _readerStateForTests,
 } from '../core/voice-reader-manager.js';
 import pool from '../utils/db.js';
 import { setOptOut } from '../core/voice-transcription-manager.js';
@@ -90,4 +90,84 @@ test('a member who opts out while the item is queued is not spoken', async () =>
 
 test('an author who has not opted out is spoken', async () => {
     assert.equal(await speakTextInVoice({ client: guild.client, guild, channel, text: 'c', voice: 'ryan', authorId: 'u-ok' }), true);
+});
+
+// ── one sound file (the music quiz) ─────────────────────────────────────────
+
+test('a sound file waits for its turn, and stopping it before that never starts it', async () => {
+    let open; gate = new Promise(r => { open = r; });
+    const speech = speakTextInVoice({ client: guild.client, guild, channel, text: 'a', voice: 'ryan' });
+    const first = playFileInVoice({ client: guild.client, guild, channel, file: '/nonexistent/one.ogg' });
+    const second = playFileInVoice({ client: guild.client, guild, channel, file: '/nonexistent/two.ogg' });
+    await flush(); await flush();
+    first.stop();
+    assert.equal(await first.started, false);
+    open(); gate = null;
+    await speech;
+    assert.equal(await second.started, true);
+    await second.done;
+    assert.deepEqual(log.filter(l => l.startsWith('start')), ['start /nonexistent/a.wav', 'start /nonexistent/two.ogg']);
+});
+
+test('a sound file is never played over music, and never takes the bot out of another channel', async () => {
+    busyMusic = true;
+    const piece = playFileInVoice({ client: guild.client, guild, channel, file: '/nonexistent/one.ogg' });
+    assert.equal(await piece.started, false);
+    assert.deepEqual(log, []);
+    busyMusic = false;
+    const asked = [];
+    _setSpeechDepsForTests({ acquireVoice: async (_c, _ch, options) => { asked.push(options); throw new Error("I'm already busy in #lounge in this server"); } });
+    assert.equal(await playFileInVoice({ client: guild.client, guild, channel, file: '/nonexistent/one.ogg' }).started, false);
+    assert.deepEqual(asked, [{ selfDeaf: true, allowMove: false }]);
+});
+
+test('stopped while the bot is still joining: it is not played after all; stopping it again later touches nothing else', async () => {
+    let joined;
+    _setSpeechDepsForTests({ acquireVoice: () => new Promise(r => { joined = () => r({ connection: { id: 'conn' }, created: true }); }) });
+    const piece = playFileInVoice({ client: guild.client, guild, channel, file: '/nonexistent/one.ogg' });
+    await flush();
+    piece.stop();
+    joined();
+    assert.equal(await piece.started, false);
+    await piece.done;
+    assert.deepEqual(log, []);
+
+    let open; gate = new Promise(r => { open = r; });
+    _setSpeechDepsForTests({ acquireVoice: async () => ({ connection: { id: 'conn' }, created: false }) });
+    const speech = speakTextInVoice({ client: guild.client, guild, channel, text: 'b', voice: 'ryan' });
+    await flush(); await flush();
+    let cut = 0;
+    const state = _readerStateForTests(guild.id);
+    state.player = { stop: () => { cut++; } };
+    piece.stop();
+    assert.equal(cut, 0, 'a message being read is not cut off by a sound that is over');
+    open(); gate = null;
+    assert.equal(await speech, true);
+});
+
+test('a connection that has to hear (a recording) is not deafened', async () => {
+    const asked = [];
+    _setSpeechDepsForTests({
+        getGuildConnection: () => ({ joinConfig: { selfDeaf: false } }),
+        acquireVoice: async (_c, _ch, options) => { asked.push(options.selfDeaf); return { connection: { id: 'conn' }, created: false }; },
+    });
+    assert.equal(await playFileInVoice({ client: guild.client, guild, channel, file: '/nonexistent/one.ogg' }).started, true);
+    assert.equal(await speakTextInVoice({ client: guild.client, guild, channel, text: 'c', voice: 'ryan' }), true);
+    assert.deepEqual(asked, [false, false]);
+});
+
+test('chat is not read aloud while a music quiz plays its songs, and again after it', async (t) => {
+    const before = pool.execute;
+    t.after(() => { pool.execute = before; });
+    pool.execute = async (sql) => (/FROM voice_reader_config/.test(sql) ? [[{ guild_id: 'g-quiz', enabled: 1 }]] : [[], []]);
+    setCommandCheckForTests(async () => false);
+    const room = { id: 'vc-quiz', isVoiceBased: () => true };
+    const message = { id: 'm1', content: 'hey jude', channel: room, author: { id: 'u1', username: 'maple', bot: false }, client: guild.client,
+        guild: { id: 'g-quiz', client: guild.client, channels: { cache: new Map() }, members: { cache: new Map() } }, member: { voice: { channel: room }, roles: { cache: new Map() } } };
+    quietReader('g-quiz', true);
+    await handleReaderMessage(message);
+    assert.equal(_readerStateForTests('g-quiz').lastQueued, null);
+    quietReader('g-quiz', false);
+    await handleReaderMessage(message);
+    assert.equal(_readerStateForTests('g-quiz').lastQueued, 'u1', 'taken in to be read');
 });

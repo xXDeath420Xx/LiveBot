@@ -17,11 +17,13 @@
  * manager.js) exactly as /voice transcribe start would: everyone is told, opt-outs are honoured, and the
  * session ends a minute after the room empties, posting the transcript. Someone stopping it by hand
  * (/voice transcribe stop) holds auto-start off until the room has emptied, so it is not restarted
- * over them. A failed start (speech service offline, captions not allowed) waits FAIL_BACKOFF_MS.
+ * over them; a bot restart does not lift that (the last session's end_reason says it was stopped by
+ * hand). A failed start (speech service offline, captions not allowed) waits FAIL_BACKOFF_MS.
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
+import { peopleIn } from './voice-people.js';
 
 export const FEATURE_KEY = 'voice_stay';
 export const MODES = Object.freeze(['off', 'last', 'channel']);
@@ -159,6 +161,7 @@ registerInvalidator('core/voice-stay.js#invalidateStaySettings', invalidateStayS
 // ── auto captions ───────────────────────────────────────────────────────────────────
 
 const suppressed = new Set();   // guildIds stopped by hand; cleared once the stay channel empties
+const recalled = new Set();     // guildIds whose stop by hand before the last restart has been looked up
 const backoff = new Map();      // guildId -> ms before which no start is tried again
 const starting = new Set();     // guildIds with a start in flight (several people joining at once)
 
@@ -191,8 +194,14 @@ export async function maybeAutoCaption(client, guild) {
         const stayChannelId = await camp.getCampChannelId(guildId);
         const channel = stayChannelId ? guild.channels.cache.get(stayChannelId) : null;
         if (!channel) return false;
-        const humans = channel.members?.filter?.(m => !m.user?.bot)?.size ?? 0;
+        const humans = peopleIn(guild, channel.id).length;
         const tm = await import('./voice-transcription-manager.js');
+        // The first look since the bot started: people are in the room, and the last session was stopped by hand, so it
+        // stays stopped until they have all left. When that cannot be read, nothing starts and the next look asks again.
+        if (!recalled.has(guildId)) {
+            if (humans > 0 && await tm.lastStoppedByHand(guildId)) suppressed.add(guildId);
+            recalled.add(guildId);
+        }
         const cfg = await tm.getTranscriptionConfig(guildId);
         const verdict = decideAutoCaption({
             autoCaptions: true, stayChannelId, humans,
@@ -242,7 +251,7 @@ export async function sweepAutoCaptions({ db = pool } = {}) {
 }
 
 /** Tests only. */
-export function _resetForTests() { suppressed.clear(); backoff.clear(); starting.clear(); settingsCache.clear(); }
+export function _resetForTests() { suppressed.clear(); recalled.clear(); backoff.clear(); starting.clear(); settingsCache.clear(); }
 export function _isSuppressed(guildId) { return suppressed.has(String(guildId)); }
 
 export default {

@@ -10,7 +10,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-paw"></i>
-                <span>Critters</span>
+                <h1><%= locals.pageTitle || 'Critters' %></h1>
             </div>
             <div class="page-section-subtitle">Members catch critters with <code>/owo hunt</code> or just <code>owoh</code>, build teams and battle. The game pays in acorns, its own currency kept apart from the server economy, and never gives leveling XP.</div>
         </div>
@@ -638,7 +638,7 @@
 
   $('crDangerName').addEventListener('input', (e) => { $('crResetAll').disabled = e.target.value.trim() !== root.dataset.guildName; });
   $('crResetAll').addEventListener('click', async () => {
-    if (!confirm('Delete every member\'s critters on this server? This cannot be undone.')) return;
+    if (!await CFDialog.ask('Delete the critters of every member of this server?', 'Delete them all', { text: 'They cannot be brought back.', keep: 'Keep them' })) return;
     try {
       const out = await req(api('/reset-guild'), { method: 'POST', body: JSON.stringify({ confirm: true }) });
       flash($('crDangerStatus'), `Reset. ${num(out.zooRowsRemoved)} critter rows removed.`);
@@ -654,7 +654,7 @@
     if (t) return renderCatalog(t.dataset.crTier);
     const r = e.target.closest('[data-cr-reset]');
     if (r) {
-      if (!confirm('Delete this member\'s critters, catch counts and timers?')) return;
+      if (!await CFDialog.ask('Delete this member\'s critters, catch counts and timers?', 'Delete them', { keep: 'Keep them' })) return;
       try {
         await req(api('/reset-user'), { method: 'POST', body: JSON.stringify({ userId: r.dataset.crReset }) });
         flash($('crLookupStatus'), 'That zoo is empty now.');

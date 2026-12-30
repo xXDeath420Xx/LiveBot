@@ -7,6 +7,11 @@
 // --tracked LIST0    NUL-separated paths already tracked in the publish clone (for the size rule)
 // --out LIST0        where to write the final NUL-separated list
 // --report FILE      where to write a JSON summary of what was skipped and why (paths only)
+// --server-ids FILE  JSON { guildIds: [...] }: a script that names one of these servers is a one-time job for that server
+//                    and stays private. Only scripts/ is looked at; without the file nothing is left out for this.
+//
+// Without any list: a script that holds a real Discord id (of a server, channel, member or bot) is a one-time job too and
+// stays private. Ids made up for examples and the three we publish ourselves are fine.
 //
 // Hard rules here apply even if .gitignore / .publishignore were edited by mistake.
 
@@ -42,6 +47,26 @@ const hard = [
   ['dir-entry', (p) => p.endsWith('/')], // nested repositories show up as "dir/"
 ];
 
+let servers = new Set();
+if (args['server-ids']) { try { servers = new Set(JSON.parse(fs.readFileSync(args['server-ids'], 'utf8')).guildIds.map(String)); } catch (e) { console.error(`build-file-list: --server-ids: ${e.message}`); process.exit(2); } }
+/** The text of a file in scripts/, '' for a font or picture: their bytes hold long numbers by chance. */
+const scriptText = (rel, size) => {
+  if (!rel.startsWith('scripts/') || size >= 3 * MB) return '';
+  const bytes = fs.readFileSync(path.join(args.src, rel));
+  return bytes.subarray(0, 8192).includes(0) ? '' : bytes.toString('utf8');
+};
+const namesAServer = (rel, size) => servers.size > 0
+  && (scriptText(rel, size).match(/(?<!\d)\d{17,20}(?!\d)/g) || []).some((id) => servers.has(id));
+
+// The owner and the co-administrator (named on /privacy and /terms), and CertiFried's own application.
+const PUBLIC_IDS = new Set(['365905620060340224', '685127470625980501', '1409904443125665875']);
+/** A Discord id holds the time it was made. One made up for an example has a run of one digit or counts up. */
+const isRealId = (id) => {
+  const made = Number((BigInt(id) >> 22n) + 1420070400000n);
+  return made > Date.UTC(2015, 3) && made < Date.now() && !/(\d)\1{5}|123456|987654/.test(id) && !PUBLIC_IDS.has(id);
+};
+const namesSomebody = (rel, size) => (scriptText(rel, size).match(/(?<![\w.])\d{17,19}(?!\w)/g) || []).some(isRealId);
+
 const out = [];
 const skipped = {};
 const warnings = [];
@@ -58,6 +83,8 @@ for (const rel of input) {
     if (tracked.has(rel) && st.size < MAX_TRACKED) warnings.push(`large file kept (already tracked, ${Math.round(st.size / MB)} MB): ${rel}`);
     else { note('too-large', rel); warnings.push(`large file skipped (${Math.round(st.size / MB)} MB): ${rel}`); continue; }
   }
+  if (namesAServer(rel, st.size)) { note('one-server-script', rel); continue; }
+  if (namesSomebody(rel, st.size)) { note('script-with-ids', rel); continue; }
   out.push(rel);
 }
 

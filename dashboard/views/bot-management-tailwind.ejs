@@ -13,8 +13,8 @@ const _all = _scope === 'all';
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: ('Custom bots') + ' · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'Custom bots', noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
 </head>
 <body class="cfs-body cf-site">
@@ -248,7 +248,7 @@ const _all = _scope === 'all';
                         uptime_ms: st && st.isReady ? st.uptime : null, error: null,
                         servers: (st && st.assignedGuilds || []).map(function (id) { return { id: id, name: null, mapped: true, present: true }; }),
                         counts: { assigned: st ? (st.assignedGuilds || []).length : 0, joined: st ? st.guilds : 0, waiting: 0 },
-                        invite_url: 'https://discord.com/oauth2/authorize?client_id=' + encodeURIComponent(b.client_id || b.bot_id) + '&permissions=1643797540086&scope=bot+applications.commands',
+                        invite_url: locals.botInvite ? locals.botInvite(b.client_id || b.bot_id) : '#',
                     };
                 }) };
             }

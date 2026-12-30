@@ -1,7 +1,7 @@
 /**
  * Which attachments count as an image, for every content scanner.
  *
- * This exists because of a scam wave in guild 100000000026385524 on 2026-09-13: four screenshots
+ * This exists because of a scam wave in guild 961514092848218203 on 2026-09-13: four screenshots
  * of a fake MrBeast crypto casino, posted into nine channels in twenty-one seconds, untouched by
  * either image scanner. The classifier was not wrong about the pictures — replayed against them it
  * scores seven signal groups and mutes on the first message. It never saw them.
@@ -15,11 +15,15 @@
  * So: content type OR file extension OR the dimensions Discord only fills in for images it decoded
  * itself. Size is deliberately NOT part of this decision — a picture too big for one scanner's
  * buffer is still a picture, and each scanner caps its own download.
+ *
+ * Discord fills in the dimensions of videos too. A file whose type or name says video, and nothing says
+ * picture, is not downloaded: no scanner here can read one, and Discord shows it as a video, not a picture.
  */
 
 import { effectiveAttachments } from '../utils/message-effective-content.js';
 
 const IMAGE_EXT = /\.(png|jpe?g|jpe|gif|webp|bmp|tiff?|avif|heic|heif|jfif)$/i;
+const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpe?g|3gp|ogv)$/i;
 
 /**
  * @param {{contentType?: string|null, name?: string|null, width?: number|null, height?: number|null}} att
@@ -29,6 +33,7 @@ export function isImageAttachment(att) {
     if (!att) return false;
     if (typeof att.contentType === 'string' && att.contentType.toLowerCase().startsWith('image/')) return true;
     if (typeof att.name === 'string' && IMAGE_EXT.test(att.name)) return true;
+    if (/^video\//i.test(att.contentType || '') || VIDEO_EXT.test(att.name || '')) return false;
     // Discord reports width/height only for attachments it decoded as an image, so their presence
     // is its own evidence — and unlike content_type it is not taken from the upload's headers.
     if (Number(att.width) > 0 && Number(att.height) > 0) return true;

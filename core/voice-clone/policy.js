@@ -10,7 +10,9 @@
  *                       when): other people's text in the voice owner's OWN places only - their stream bot profile's
  *                       !tts / Speak text with variables / alert read-aloud, and the channel reader in Discord servers
  *                       the voice owner owns or manages. Never in anyone else's profile or server.
- *   Never               bot replies; any place not listed here.
+ *   Its owner only      /tools tts (a sound file of any text): only the words the owner types themselves.
+ *   Never               bot replies, the AI DJ's talk between songs, knocks and spoken translations; any place not
+ *                       listed here.
  *   "I said"            the channel reader says "I said" instead of "<name> says" when it reads the voice owner's own
  *                       message in their own voice: per-voice toggle features.iSaid.on, which defaults to the opt-in.
  *
@@ -18,8 +20,11 @@
  *   ownVoiceStepError(step) → string | null              only an empty step is refused at save time now
  *   mayUseOwnVoice({ feature, text, profileOwnerId, voiceOwnerId, viewerTextAllowed }) → { ok, reason }
  *   readerVoiceAllowed({ voiceOwnerId, authorId, viewerTextAllowed, ownerManagesGuild }) → bool
+ *   personalVoiceMaySpeak({ place, voiceOwnerId, status, ... }) → { ok, reason }   all of the above for a voice of a
+ *                                                       person in piper_models; core/voice-clone/personal-voices.js
+ *                                                       collects the facts and asks this for every speech path
  *   withOwnVoiceOption(catalog, enabled) → catalog
- * Pure; tested in tests/voice-clone.test.js.
+ * Pure; tested in tests/voice-clone.test.js and tests/voice-personal.test.js.
  */
 import { OWN_VOICE_ID } from './constants.js';
 
@@ -62,6 +67,36 @@ export function readerVoiceAllowed({ voiceOwnerId, authorId, viewerTextAllowed =
     return viewerTextAllowed === true && ownerManagesGuild === true;
 }
 
+/** Where a voice in piper_models could be picked or heard. */
+export const PLACES = Object.freeze({
+    CHAT_READER: 'chat_reader',   // a member's message read aloud in a voice channel
+    COMMAND: 'tts_command',       // /tools tts
+    PREVIEW: 'preview',           // a sample clip on the dashboard
+    AI_DJ: 'ai_dj',               // the DJ's own words
+    VIEWER_TTS: 'viewer_tts',     // the stream bot reading viewers' text
+    ALERT: 'alert',               // the message of a stream alert
+});
+const SWITCHED_OFF = Object.freeze(['suspended', 'deleted']);
+
+/**
+ * May this voice speak here? `voiceOwnerId` is the person it was made from (none: an ordinary voice, always yes),
+ * `speakerId` whose words they are, `profileOwnerId` whose stream bot it is. A place that is not listed is refused.
+ */
+export function personalVoiceMaySpeak({ place = null, voiceOwnerId = null, status = null, speakerId = null, profileOwnerId = null, viewerTextAllowed = false, ownerManagesGuild = false } = {}) {
+    const yes = { ok: true, reason: null };
+    if (!voiceOwnerId) return yes;
+    if (SWITCHED_OFF.includes(status)) return { ok: false, reason: 'it is switched off' };
+    if (place === PLACES.CHAT_READER) {
+        return readerVoiceAllowed({ voiceOwnerId, authorId: speakerId, viewerTextAllowed, ownerManagesGuild }) ? yes
+            : { ok: false, reason: 'they have not allowed it for other people in this server' };
+    }
+    if (place === PLACES.COMMAND || place === PLACES.PREVIEW) {
+        return String(speakerId || '') === String(voiceOwnerId) ? yes : { ok: false, reason: 'only they can use it' };
+    }
+    if (place === PLACES.VIEWER_TTS || place === PLACES.ALERT) return mayUseOwnVoice({ feature: place, profileOwnerId, voiceOwnerId, viewerTextAllowed });
+    return { ok: false, reason: 'it never speaks here' };
+}
+
 export const OWN_VOICE_LABEL = 'My own voice';
 
 export function withOwnVoiceOption(catalog, enabled) {
@@ -82,4 +117,4 @@ export function withOwnVoiceOption(catalog, enabled) {
     };
 }
 
-export default { FEATURES, VIEWER_TEXT_FEATURES, NEVER_FEATURES, isOwnVoice, hasTemplateVars, viewerTextOn, iSaidOn, ownVoiceStepError, mayUseOwnVoice, readerVoiceAllowed, withOwnVoiceOption, OWN_VOICE_TEMPLATE_ERROR, OWN_VOICE_LABEL };
+export default { FEATURES, VIEWER_TEXT_FEATURES, NEVER_FEATURES, PLACES, isOwnVoice, hasTemplateVars, viewerTextOn, iSaidOn, ownVoiceStepError, mayUseOwnVoice, readerVoiceAllowed, personalVoiceMaySpeak, withOwnVoiceOption, OWN_VOICE_TEMPLATE_ERROR, OWN_VOICE_LABEL };

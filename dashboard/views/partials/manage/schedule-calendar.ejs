@@ -46,7 +46,7 @@ const calSyncs = typeof syncs !== 'undefined' ? (syncs || []) : [];
     <div>
         <div class="page-section-title">
             <i class="fas fa-calendar-days"></i>
-            <span>Schedule calendar</span>
+            <h1><%= locals.pageTitle || 'Schedule calendar' %></h1>
         </div>
     </div>
 </div>
@@ -321,10 +321,10 @@ const calSyncs = typeof syncs !== 'undefined' ? (syncs || []) : [];
             root.querySelector('[data-prev]').addEventListener('click', function () { move(-1); });
             root.querySelector('[data-next]').addEventListener('click', function () { move(1); });
 
-            root.querySelector('[data-post]').addEventListener('click', function () {
+            root.querySelector('[data-post]').addEventListener('click', async function () {
                 var note = root.querySelector('[data-post-status]');
                 note.textContent = 'Posting…';
-                if (!confirm('Post this month’s schedule to its channel now?')) { note.textContent = ''; return; }
+                if (!await CFDialog.ask('Post this month’s schedule to its channel now?', 'Post it')) { note.textContent = ''; return; }
                 post('/post')
                     .then(function () { note.textContent = 'Posted. It can take a few seconds to show in Discord.'; })
                     .catch(function () { note.textContent = 'That did not post. Try again.'; });

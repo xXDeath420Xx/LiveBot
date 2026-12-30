@@ -1,10 +1,5 @@
 {
- "generated": "2026-11-22 from production information_schema by scripts/privacy/schema-snapshot.mjs (names only)",
- "global_streamer_blocklist": [
-  "added_by",
-  "platform_user_id",
-  "streamer_discord_id"
- ],
+ "generated": "2026-12-29 from production information_schema, by the rule of scripts/privacy/schema-snapshot.mjs (names only)",
  "tables": {
   "achievement_stats": [
    "first_completed_by",
@@ -42,6 +37,15 @@
   ],
   "ai_mod_labels": [
    "labelled_by",
+   "user_id"
+  ],
+  "alt_flags": [
+   "decided_by",
+   "matched_user_id",
+   "user_id"
+  ],
+  "alt_watchlist": [
+   "removed_by",
    "user_id"
   ],
   "animal_image_history": [
@@ -125,6 +129,9 @@
    "account_id",
    "user_id"
   ],
+  "board_game_stats": [
+   "user_id"
+  ],
   "bot_creator_permissions": [
    "user_id"
   ],
@@ -185,6 +192,9 @@
   ],
   "cf_bot_thoughts": [
    "submitted_by_user_id"
+  ],
+  "cf_updates": [
+   "published_by"
   ],
   "channel_access_watch": [
    "converted_users",
@@ -372,6 +382,13 @@
   "daily_joints": [
    "user_id"
   ],
+  "dashboard_changes": [
+   "reverted_by",
+   "user_id"
+  ],
+  "dashboard_devices": [
+   "user_id"
+  ],
   "digimon_dna": [
    "from_id",
    "to_id"
@@ -446,6 +463,9 @@
   ],
   "emoji_hunts": [
    "host_id"
+  ],
+  "emoji_hunt_guesses": [
+   "user_id"
   ],
   "emoji_hunt_leaderboard": [
    "user_id"
@@ -665,6 +685,11 @@
   "global_ban_votes": [
    "voter_id"
   ],
+  "global_streamer_blocklist": [
+   "added_by",
+   "platform_user_id",
+   "streamer_discord_id"
+  ],
   "grow_competitions": [
    "winner_user_id"
   ],
@@ -847,6 +872,9 @@
   "member_activity": [
    "user_id"
   ],
+  "member_activity_totals": [
+   "user_id"
+  ],
   "member_join_history": [
    "user_id"
   ],
@@ -957,6 +985,9 @@
   "peak_activity_hours": [
    "active_users"
   ],
+  "phishing_config": [
+   "review_ping_users"
+  ],
   "phishing_detections": [
    "user_id"
   ],
@@ -997,6 +1028,25 @@
   "protection_allowlist": [
    "added_by",
    "target_id"
+  ],
+  "proxy_fronters": [
+   "member_id",
+   "user_id"
+  ],
+  "proxy_members": [
+   "user_id"
+  ],
+  "proxy_messages": [
+   "member_id",
+   "user_id"
+  ],
+  "proxy_switches": [
+   "user_id"
+  ],
+  "proxy_systems": [
+   "autoproxy_member_id",
+   "latch_member_id",
+   "user_id"
   ],
   "push_preferences": [
    "discord_user_id"
@@ -1047,6 +1097,9 @@
   "role_persistence": [
    "user_id"
   ],
+  "rpg_stat_rolls": [
+   "user_id"
+  ],
   "rumble_stream_keys": [
    "added_by",
    "discord_user_id"
@@ -1095,6 +1148,10 @@
   ],
   "server_transfers": [
    "initiated_by"
+  ],
+  "server_tuneup_runs": [
+   "created_by",
+   "undone_by"
   ],
   "shop_inventory": [
    "user_id"
@@ -1158,14 +1215,34 @@
    "discord_user_id",
    "platform_user_id"
   ],
+  "stream_bot_activity_log": [
+   "target"
+  ],
+  "stream_bot_api_keys": [
+   "created_by"
+  ],
+  "stream_bot_bot_accounts": [
+   "bot_user_id"
+  ],
   "stream_bot_channels": [
    "platform_user_id"
+  ],
+  "stream_bot_chat_log": [
+   "user_id"
   ],
   "stream_bot_currency_balances": [
    "viewer_id"
   ],
   "stream_bot_dispatch_queue": [
    "target"
+  ],
+  "stream_bot_editors": [
+   "created_by",
+   "user_id"
+  ],
+  "stream_bot_effect_requests": [
+   "user_id",
+   "viewer_id"
   ],
   "stream_bot_event_people": [
    "platform_user_id"
@@ -1174,9 +1251,18 @@
    "added_by",
    "viewer_id"
   ],
+  "stream_bot_inventory": [
+   "viewer_id"
+  ],
+  "stream_bot_lineup_panels": [
+   "bot_user_id"
+  ],
   "stream_bot_media_requests": [
    "decided_by",
    "viewer_id"
+  ],
+  "stream_bot_mod_log": [
+   "target_id"
   ],
   "stream_bot_music_bans": [
    "created_by"
@@ -1191,6 +1277,12 @@
    "decided_by",
    "viewer_id"
   ],
+  "stream_bot_pass_progress": [
+   "viewer_id"
+  ],
+  "stream_bot_point_holds": [
+   "viewer_id"
+  ],
   "stream_bot_profiles": [
    "owner_discord_id"
   ],
@@ -1200,9 +1292,32 @@
    "imported_from",
    "said_by"
   ],
+  "stream_bot_shared_bans": [
+   "user_id"
+  ],
+  "stream_bot_shared_ban_matches": [
+   "user_id"
+  ],
+  "stream_bot_spotify_accounts": [
+   "spotify_user_id"
+  ],
+  "stream_bot_store_items": [
+   "restock_to"
+  ],
   "stream_bot_store_redemptions": [
    "platform_user_id",
    "viewer_id"
+  ],
+  "stream_bot_tier_grants": [
+   "granted_by",
+   "viewer_id"
+  ],
+  "stream_bot_tts_requests": [
+   "user_id",
+   "viewer_id"
+  ],
+  "stream_bot_tts_voices": [
+   "user_id"
   ],
   "stream_bot_twitch_grants": [
    "twitch_user_id"
@@ -1235,6 +1350,9 @@
   ],
   "stream_render_style": [
    "updated_by"
+  ],
+  "stream_xp_daily": [
+   "discord_user_id"
   ],
   "suggestions": [
    "reviewed_by",
@@ -1299,7 +1417,8 @@
    "author_id"
   ],
   "ticket_panels": [
-   "extra_viewer_id"
+   "extra_viewer_id",
+   "max_open_per_user"
   ],
   "ticket_transcripts": [
    "user_id"
@@ -1339,6 +1458,9 @@
   ],
   "tokes_giveaway_entries": [
    "platform_user_id"
+  ],
+  "tokes_giveaway_prize_keys": [
+   "winner_user_id"
   ],
   "tokes_global_command_config": [
    "updated_by"
@@ -1422,6 +1544,9 @@
   ],
   "trade_reviews": [
    "reviewed_user_id"
+  ],
+  "translation_user_prefs": [
+   "user_id"
   ],
   "trivia_scores": [
    "user_id"
@@ -1619,6 +1744,9 @@
   "vault_files": [
    "owner_id"
   ],
+  "vault_inbound_links": [
+   "created_by"
+  ],
   "vault_members": [
    "added_by",
    "user_id"
@@ -1631,6 +1759,9 @@
   ],
   "vc_sound_files": [
    "added_by"
+  ],
+  "viewer_privacy_optouts": [
+   "platform_user_id"
   ],
   "voice_activity": [
    "user_id"
@@ -1686,6 +1817,9 @@
   "weekly_recap_config": [
    "created_by"
   ],
+  "welcome_role_reminders": [
+   "user_id"
+  ],
   "wellness_mood_tracking": [
    "user_id"
   ],
@@ -1716,9 +1850,6 @@
   ],
   "word_list": [
    "added_by"
-  ],
-  "member_activity_totals": [
-   "user_id"
   ]
  }
 }

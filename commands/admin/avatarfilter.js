@@ -17,6 +17,7 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
 import { liveConfigAccess } from '../../core/protection-exempt.js';
+import { refuseReward } from '../../core/reward-roles.js';
 import ap from '../../core/avatar-protection.js';
 import nf from '../../core/name-filters.js';
 import { actorMay } from './namefilter.js';
@@ -211,7 +212,7 @@ const HANDLERS = {
                 ...EPHEMERAL,
             });
         }
-        const out = ap.startCleanse(guild, { mode: 'review' }, interaction.user.id);
+        const out = await ap.startCleanse(guild, { mode: 'review' }, interaction.user.id);
         return interaction.reply({
             content: out.ok ? `Scan started. Matches go to the review queue: ${dash(guild.id)}\n\`/avatarfilter review\` shows the queue here too.` : out.error,
             ...EPHEMERAL,
@@ -220,7 +221,7 @@ const HANDLERS = {
 
     async review(interaction, guild) {
         const rows = await ap.listReviews(guild.id, { status: 'pending', limit: 20 });
-        const status = ap.cleanseStatus(guild.id);
+        const status = await ap.cleanseStatus(guild.id);
         const lines = rows.map(r => `<@${r.user_id}> · ${r.detail === 'scam avatar' ? 'scam avatar' : `${scoreText(r.score ?? 0)} like #${r.image_id ?? '?'}`} · ${String(r.filter_label ?? '').slice(0, 60)}`);
         return interaction.reply({
             embeds: [new EmbedBuilder().setTitle(`Avatar review queue${rows.length ? ` (${rows.length}${rows.length === 20 ? '+' : ''})` : ''}`)
@@ -255,7 +256,11 @@ const HANDLERS = {
             if (o.getBoolean('scam_avatars') !== null) patch.scam.enabled = o.getBoolean('scam_avatars');
             if (o.getString('scam_action')) patch.scam.action = o.getString('scam_action');
         }
-        if (o.getRole('flag_role')) patch.flagRoleId = o.getRole('flag_role').id;
+        if (o.getRole('flag_role')) {
+            const no = await refuseReward(guild, interaction.user.id, o.getRole('flag_role').id, { noStaff: true, keptOut: true });
+            if (no) return interaction.reply({ content: no, allowedMentions: { parse: [] }, ...EPHEMERAL });
+            patch.flagRoleId = o.getRole('flag_role').id;
+        }
         if (o.getInteger('timeout_minutes') !== null) patch.timeoutMinutes = o.getInteger('timeout_minutes');
         if (o.getBoolean('dm') !== null) patch.dm = o.getBoolean('dm');
         const s = await ap.saveSettings(guild, patch, interaction.user.id);

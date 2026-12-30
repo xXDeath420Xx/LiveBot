@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 
@@ -110,7 +110,7 @@ export function startAffiliateRecheckScheduler() {
     // Run at minute 30 past every 6th hour (00:30, 06:30, 12:30, 18:30 UTC)
     recheckTask = cron.schedule('30 */6 * * *', async () => {
         await recheckAffiliateStatuses();
-    });
+    }, { name: 'affiliate-recheck' });
 
     logger.info('[AffiliateRecheck] Scheduler started (every 6 hours at :30)');
 

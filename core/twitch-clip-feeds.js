@@ -15,6 +15,7 @@ import { PermissionsBitField } from 'discord.js';
 import pool from '../utils/db.js';
 import { resolveBroadcaster, clipsSince } from '../utils/platforms/twitch-clips.js';
 import { normalizePingRole } from './feed-ping.js';
+import { guildChannel } from '../utils/guild-channel.js';
 
 export const CREATOR_FILTERS = ['anyone', 'broadcaster_only'];
 const MAX_MIN_VIEWS = 1000000;
@@ -42,9 +43,8 @@ function clampViews(v) {
 export async function checkChannel(client, guildId, channelId) {
     if (!client) return; // dashboard without a live client: the checker logs it instead
     const guild = client.guilds.cache.get(guildId);
-    const channel = guild?.channels.cache.get(channelId)
-        || await client.channels.fetch(channelId).catch(() => null);
-    if (!channel || channel.guildId !== guildId) throw new ClipFeedError('That channel is not in this server');
+    const channel = await guildChannel(guild, channelId);
+    if (!channel) throw new ClipFeedError('That channel is not in this server');
     if (!channel.isTextBased?.()) throw new ClipFeedError('Clips can only post to a text or announcement channel');
 
     const me = guild?.members.me;

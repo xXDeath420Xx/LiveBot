@@ -6,6 +6,7 @@ import {
     EmbedBuilder,
 } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { refusePostBy } from '../../core/staff-rights.js';
 import {
     HOLIDAY_CATALOG,
     listCatalog,
@@ -146,6 +147,8 @@ export default {
                 if (!channel?.isTextBased?.()) {
                     return interaction.editReply('That channel can\'t receive a countdown message.');
                 }
+                const no = await refusePostBy(interaction, channel);
+                if (no) return interaction.editReply(no);
                 try {
                     const msg = await pinCountdownMessage(interaction.client, {
                         guildId: interaction.guildId,

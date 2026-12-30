@@ -2,22 +2,24 @@
   GET /studio/web/commands (dashboard/routes/studio-web-basics.js), signed in. Wave A: the channel bot's ready-made commands
   (!uptime !game !title !followage !accountage !lurk !commands; core/stream-bot/channel-basics/defaults.js), the public channel
   page, your own bot account and the auto shoutout list. /js/studio-web/commands.js reads and saves /stream/bot/api/basics/*.
-  Your own commands, imported ones and keyword replies stay on /stream/bot/commands.
+  Your own commands and imported ones are here too (commands-own.js), and the keyword replies (partials/channel-bot/responders.ejs).
+  ?channel=twitch:<id> opens the page on that channel.
 %>
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Commands · Studio Web · CertiFried', description: 'Ready-made chat commands, your public channel page, your own bot account and auto shoutouts.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Commands · Studio Web', description: 'Ready-made chat commands, your public channel page, your own bot account and auto shoutouts.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-basics.css">
     <link rel="stylesheet" href="/css/studio-web-wave-h.css">
+    <link rel="stylesheet" href="/css/channel-bot.css">
 </head>
 <%- include('partials/studio-web-page-open', { current: 'commands', swTitle: 'Commands',
 
-    swSub: 'Ready-made commands for CertiFried\'s chat bot on Twitch and Kick. Each one is off until you switch it on, and you can rename it, change its reply or give it a cooldown. Your own commands and keyword replies are on the full commands page.' }) %>
+    swSub: 'Ready-made commands for CertiFried\'s chat bot on Twitch and Kick. Each one is off until you switch it on, and you can rename it, change its reply or give it a cooldown. Your own commands and keyword replies are further down.' }) %>
 
-    <p class="swb-links"><a href="/stream/bot/commands">Your own commands and keyword replies</a></p>
+    <p class="swb-links"><a href="#swo">Your own commands</a> · <a href="#keyword-replies">Keyword replies</a> · <a href="#swc-more">Games and other built-in commands</a></p>
 
     <section class="cf-section" aria-labelledby="swc-ch-title" id="swc-pick" hidden>
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-ch-title">Channel</h2></div></header>
@@ -27,6 +29,26 @@
         </div>
     </section>
 
+    <%# The channel's own chat command settings (tokes_channels); the Kick channel page has the same ones. %>
+    <form id="swc-chat-form" novalidate hidden>
+    <section class="cf-section" aria-labelledby="swc-chat-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-chat-title">How this channel answers</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-chat-on">Answer chat commands</label><p class="cf-row-desc">Off: none of the commands on this channel answer, ready-made or your own. Automations are not affected.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-chat-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-chat-sign">Command sign</label><p class="cf-row-desc">What a command starts with, up to 5 characters. Automations keep the words they were saved with.</p></div>
+                <div class="cf-row-control"><input type="text" id="swc-chat-sign" maxlength="5" spellcheck="false" autocomplete="off"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-chat-channel">Wait after any command, in seconds</label><p class="cf-row-desc">For the whole channel, 0 to 60. 0 is no wait.</p></div>
+                <div class="cf-row-control"><input type="number" id="swc-chat-channel" min="0" max="60" step="1" inputmode="numeric"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-chat-viewer">Wait for each viewer, in seconds</label><p class="cf-row-desc">Between two commands of the same viewer, 0 to 300. Each command's own cooldown applies as well; moderators and you skip all of them.</p></div>
+                <div class="cf-row-control"><input type="number" id="swc-chat-viewer" min="0" max="300" step="1" inputmode="numeric"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-chat-welcome">Greeting for a first message</label><p class="cf-row-desc">Posted once for each viewer, the first time the bot sees them write here, so your regulars are greeted once too. <code>{{username}}</code> is the viewer. Empty: no greeting.</p></div>
+                <div class="cf-row-control"><textarea id="swc-chat-welcome" rows="2" maxlength="500" placeholder="Welcome, {{username}}."></textarea></div></div>
+            <div class="cf-section-foot"><span class="cf-status-line" id="swc-chat-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+        </div>
+    </section>
+    </form>
+
     <section class="cf-section" aria-labelledby="swc-def-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-def-title">Ready-made commands</h2>
             <p class="cf-section-desc" id="swc-def-desc">Moderators and you skip the cooldowns. In a reply you can use <code>{{username}}</code>, <code>{{channel_name}}</code> and the values each command lists.</p></div>
@@ -34,6 +56,19 @@
         <div class="cf-notice swb-warn" id="swc-grant" hidden><div class="cf-notice-body" id="swc-grant-text"></div></div>
         <div class="cf-rows" id="swc-defaults"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
     </section>
+
+    <%# The built-in commands that are not ready-made ones, and the games whose commands show here once they are on. The closed fold does
+        not say what the games are about: nobody who has them off should read about it on the way to something else. %>
+    <details class="cf-section cf-fold" id="swc-more" hidden>
+        <summary class="cf-section-head"><div>
+            <h2 class="cf-section-title">Games and other built-in commands</h2>
+            <p class="cf-section-desc">Chat games are off until you switch one on. Its commands then appear below them.</p>
+        </div></summary>
+        <p class="swb-note">These games are about cannabis.</p>
+        <div class="cf-rows" id="swc-games"></div>
+        <div class="swb-note"><span class="cf-status-line" id="swc-games-status" role="status" aria-live="polite"></span></div>
+        <div class="cf-rows" id="swc-others"></div>
+    </details>
 
     <%# Reward commands (core/stream-bot/channel-basics/reward-commands.js): Twitch channels only, off until switched on. %>
     <section class="cf-section" aria-labelledby="swc-rw-title" id="swc-rw" hidden>
@@ -55,7 +90,7 @@
         <div class="cf-rows">
             <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-public">Public page</label></div>
                 <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-public"></div></div>
-            <div class="cf-row" id="swc-url-row" hidden><div class="cf-row-text"><label class="cf-row-label" for="swc-url">Page address</label><p class="cf-row-desc">!commands links to it while it is on.</p></div>
+            <div class="cf-row" id="swc-url-row" hidden><div class="cf-row-text"><label class="cf-row-label" for="swc-url">Page address</label><p class="cf-row-desc">!commands links to it while it is on. Shared in Discord, the link shows your name, your line, the next streams and where to watch.</p></div>
                 <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="swc-url" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swc-url" aria-label="Copy the page address">Copy</button></div>
                     <button type="button" class="btn btn-secondary btn-sm" id="swc-newkey">New address</button></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-about">A line at the top</label><p class="cf-row-desc">Optional.</p></div>
@@ -75,9 +110,9 @@
 
     <section class="cf-section" aria-labelledby="swc-bot-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-bot-title">Your own bot account</h2>
-            <p class="cf-section-desc">Chat replies, timers, automations (including commands imported from Nightbot, StreamElements and similar) and alerts in chat can come from an account you own instead of CertiFried. Link either a separate bot account (for example <em>yourname_bot</em>), or, on Twitch, your channel's own account: then the replies come from you, with your name and badge and no bot badge. On Kick only a separate bot account can be linked for now. If it is not linked, or stops working, CertiFried's bot posts instead and this page says why.</p></div></header>
+            <p class="cf-section-desc">Chat replies, timers, automations (including commands imported from Nightbot, StreamElements and similar) and alerts in chat can come from an account you own instead of CertiFried. Link either a separate bot account (for example <em>yourname_bot</em>), or your channel's own account: then the replies come from you, with your name and badge and no bot badge. If it is not linked, or stops working, CertiFried's bot posts instead and this page says why.</p></div></header>
         <div class="cf-rows" id="swc-bots"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
-        <p class="swb-note">To link a separate bot account, sign out of Twitch or Kick in this browser first and sign in as the bot account, or use the "Not you?" link on the sign-in page. To have replies come from you on Twitch, stay signed in as your channel's account. CertiFried ignores chat from a separate bot account, but not from your own account: it only skips the lines it sent itself, so your own commands still work.</p>
+        <p class="swb-note">To link a separate bot account, sign out of Twitch or Kick in this browser first and sign in as the bot account, or use the "Not you?" link on the sign-in page. To have replies come from you on Twitch, stay signed in as your channel's account. On Kick choose <strong>Reply as me</strong>: it uses the Kick sign-in you already have on Connections. CertiFried ignores chat from a separate bot account, but not from your own account: it only skips the lines it sent itself, so your own commands still work.</p>
     </section>
 
     <form id="swc-so-form" novalidate>
@@ -110,11 +145,12 @@
             <div class="cf-section-actions"><select id="swo-channel" aria-label="Channel"></select></div></header>
         <div class="cf-rows">
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-chat-edit">Edit commands from chat</label>
-                <p class="cf-row-desc">!addcmd !name reply, !editcmd !name new reply, !delcmd !name, !cmd on|off !name. Flags go before the reply: cd=30 role=mods reply=mention when=live expires=2026-12-31 crowd=5/60. Every change is in the activity log.</p></div>
+                <p class="cf-row-desc">!addcmd !name reply, !editcmd !name new reply, !delcmd !name, !cmd on|off !name. Flags go before the reply: cd=30 role=mods (or role=me) reply=mention when=live expires=2026-12-31 crowd=5/60. Every change is in the activity log.</p></div>
                 <div class="cf-row-control"><select id="swo-chat-edit">
                     <option value="off">Nobody (off)</option><option value="mods">Moderators and you</option><option value="broadcaster">Only you</option>
                 </select></div></div>
         </div>
+        <p class="swb-note" id="swo-imported" hidden><span id="swo-imported-n"></span><a href="/stream/bot/import/switchover">switchover</a>.</p>
         <div class="sw-table-wrap"><table class="sw-table">
             <thead><tr><th scope="col">Command</th><th scope="col">Reply</th><th scope="col">Options</th><th scope="col">On</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
             <tbody id="swo-rows"></tbody>
@@ -126,9 +162,11 @@
                 <div class="cf-row-control"><div class="cf-input-unit sw-prefixed"><span class="cf-unit">!</span><input type="text" id="swo-name" maxlength="50" spellcheck="false" autocomplete="off"></div></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-response">Reply</label><p class="cf-row-desc">Up to 500 characters. Variables are listed below.</p></div>
                 <div class="cf-row-control"><textarea id="swo-response" maxlength="500" rows="3"></textarea></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-cooldown">Cooldown</label></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-cooldown">Cooldown and who can use it</label></div>
                 <div class="cf-row-control swh-cmd-opts"><div class="cf-input-unit"><input type="number" id="swo-cooldown" min="0" max="3600" value="5"><span class="cf-unit">seconds</span></div>
-                    <label class="cf-inline"><input type="checkbox" id="swo-mod"> Moderators only</label></div></div>
+                    <select id="swo-who" aria-label="Who can use it">
+                        <option value="everyone">Everyone</option><option value="mods">Moderators and you</option><option value="me">Only you</option>
+                    </select></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-reply">Answers</label></div>
                 <div class="cf-row-control swh-cmd-opts"><select id="swo-reply">
                     <option value="plain">In chat</option><option value="reply">As a reply to the viewer</option><option value="mention">With an @mention</option><option value="whisper">In a whisper (Twitch; else @mention)</option>
@@ -151,5 +189,9 @@
         <details class="cf-expand"><summary>Variables you can use in a reply</summary><dl class="swh-vars" id="swo-vars"></dl></details>
     </section>
 
+    <%- include('partials/channel-bot/responders') %>
+
+<script src="/js/kick-dashboard.js" defer></script>
+<script src="/js/channel-responders.js" defer></script>
 <script src="/js/studio-web/commands-own.js" defer></script>
 <%- include('partials/studio-web-page-close', { swScript: 'commands.js' }) %>

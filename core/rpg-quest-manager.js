@@ -1,6 +1,8 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
+import { progressText, whereToFind } from './rpg-quest-goals.js';
+import { payOut } from './rpg-character-manager.js';
 
 /**
  * RPG Quest Manager - Handles quest system
@@ -141,28 +143,6 @@ class RPGQuestManager {
     }
 
     /**
-     * Update quest progress
-     */
-    async updateQuestProgress(characterId, questId, progress) {
-        try {
-            // Ensure progress is between 0 and 100
-            const validProgress = Math.max(0, Math.min(100, progress));
-
-            await pool.execute(
-                'UPDATE dnd_character_quests SET progress = ? WHERE character_id = ? AND quest_id = ? AND status = "active"',
-                [validProgress, characterId, questId]
-            );
-
-            logger.info(`[RPGQuestManager] Updated quest ${questId} progress to ${validProgress}% for character ${characterId}`);
-            return true;
-
-        } catch (error) {
-            logger.error(`[RPGQuestManager] Error updating quest progress: ${error.message}`);
-            return false;
-        }
-    }
-
-    /**
      * Complete a quest
      */
     async completeQuest(characterId, questId) {
@@ -179,11 +159,6 @@ class RPGQuestManager {
 
             const activeQuest = activeQuests[0];
 
-            // Check if progress is complete (allow some flexibility)
-            if (activeQuest.progress < 90) {
-                throw new Error('Quest is not yet complete. Keep working on it!');
-            }
-
             // Get quest info
             const quest = await this.getQuest(questId);
 
@@ -191,13 +166,11 @@ class RPGQuestManager {
                 throw new Error('Quest not found');
             }
 
-            // Update quest status
-            await pool.execute(
-                'UPDATE dnd_character_quests SET status = "completed", progress = 100, completed_at = NOW() WHERE character_id = ? AND quest_id = ?',
-                [characterId, questId]
-            );
+            // Fights raise the progress (core/rpg-quest-goals.js)
+            if (activeQuest.progress < 100) {
+                throw new Error(`Not done yet: ${progressText(quest, activeQuest.progress)} defeated.\n${await whereToFind(quest)}`.trim());
+            }
 
-            // Award rewards
             const rewards = {
                 exp: quest.reward_exp || 0,
                 gold: quest.reward_gold || 0,
@@ -205,24 +178,18 @@ class RPGQuestManager {
                 leveledUp: false
             };
 
-            // Add gold
-            if (rewards.gold > 0) {
-                await this.characterManager.addGold(characterId, rewards.gold);
-            }
+            // Only the one who changes the row gets the rewards, and the quest is turned in only with them
+            const paid = await payOut(characterId, async (db) => {
+                const [turnedIn] = await db.execute(
+                    "UPDATE dnd_character_quests SET status = 'completed', completed_at = NOW() WHERE id = ? AND status = 'active'",
+                    [activeQuest.id]
+                );
+                if (!turnedIn.affectedRows) throw new Error('Quest not found or not active');
+                return { gold: rewards.gold, exp: rewards.exp, items: quest.reward_item_id ? [[quest.reward_item_id, 1]] : [] };
+            });
+            if (paid.leveledUp) Object.assign(rewards, { leveledUp: true, newLevel: paid.newLevel });
 
-            // Add experience
-            if (rewards.exp > 0) {
-                const expResult = await this.characterManager.addExperience(characterId, rewards.exp);
-                if (expResult && expResult.leveledUp) {
-                    rewards.leveledUp = true;
-                    rewards.newLevel = expResult.newLevel;
-                }
-            }
-
-            // Award item if any
             if (quest.reward_item_id) {
-                await this.characterManager.addItem(characterId, quest.reward_item_id, 1);
-
                 const [items] = await pool.execute(
                     'SELECT item_name FROM dnd_items WHERE item_id = ?',
                     [quest.reward_item_id]

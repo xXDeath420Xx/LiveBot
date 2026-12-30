@@ -3,21 +3,29 @@ import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
 import { rescanGuildStreamers } from '../../../core/stream-manager.js';
-import { listDeparted } from '../../../core/streamer-departure.js';
+import { listDeparted, restartSubscriptions } from '../../../core/streamer-departure.js';
 import { validateAnnounceTemplate } from '../../../utils/announce-template.js';
+import { createRescanJobs } from '../../services/rescan-jobs.js';
+import { refuseGiven } from '../../services/given-roles.js';
 
 const router = express.Router();
 
 // POST /api/guilds/:guildId/streaming/subscriptions/bulk-update - Bulk update streaming subscriptions
 router.post('/:guildId/streaming/subscriptions/bulk-update', ensureAuth, ensureGuildPerms, async (req, res) => {
   try {
-    const { subscriptionIds, announcement_channel_id, role_to_mention, custom_message } = req.body;
+    const { subscriptionIds, announcement_channel_id, live_role_id, custom_message } = req.body;
+    // role_to_mention: the name a page opened before this change still sends. It was saved as the live role until 2026-12-29.
+    const ping_role_id = req.body.ping_role_id !== undefined ? req.body.ping_role_id : req.body.role_to_mention;
 
     if (!Array.isArray(subscriptionIds) || subscriptionIds.length === 0) {
       return res.status(400).json({ error: 'subscriptionIds must be a non-empty array' });
     }
     const msgCheck = validateAnnounceTemplate(custom_message);
     if (!msgCheck.ok) return res.status(400).json({ error: msgCheck.error });
+    const isRole = (v) => v == null || (/^\d{17,20}$/.test(String(v)) && String(v) !== String(req.guildId));
+    if (!isRole(live_role_id) || !(ping_role_id === 'everyone' || isRole(ping_role_id))) {
+      return res.status(400).json({ error: 'Choose a role of this server.' });
+    }
 
     // Validate all subscription IDs belong to this guild
     const placeholders = subscriptionIds.map(() => '?').join(',');
@@ -30,6 +38,9 @@ router.post('/:guildId/streaming/subscriptions/bulk-update', ensureAuth, ensureG
       return res.status(403).json({ error: 'Some subscription IDs do not belong to this guild' });
     }
 
+    const no = await refuseGiven(req, 'streamer live roles', Object.fromEntries(subscriptionIds.map((id) => [id, live_role_id])));
+    if (no) return res.status(400).json({ error: no });
+
     // Build dynamic update query — only update provided fields
     const updates = [];
     const values = [];
@@ -38,10 +49,14 @@ router.post('/:guildId/streaming/subscriptions/bulk-update', ensureAuth, ensureG
       updates.push('announcement_channel_id = ?');
       values.push(announcement_channel_id);
     }
-    if (role_to_mention !== undefined) {
-      // Column is live_role_id in the subscriptions table
+    // The role mentioned in the post, and the role the streamer wears while live: two different things.
+    if (ping_role_id !== undefined) {
+      updates.push('ping_role_id = ?');
+      values.push(ping_role_id);
+    }
+    if (live_role_id !== undefined) {
       updates.push('live_role_id = ?');
-      values.push(role_to_mention);
+      values.push(live_role_id);
     }
     if (custom_message !== undefined) {
       updates.push('custom_message = ?');
@@ -49,7 +64,7 @@ router.post('/:guildId/streaming/subscriptions/bulk-update', ensureAuth, ensureG
     }
 
     if (updates.length === 0) {
-      return res.status(400).json({ error: 'No fields to update. Provide at least one of: announcement_channel_id, role_to_mention, custom_message' });
+      return res.status(400).json({ error: 'No fields to update. Provide at least one of: announcement_channel_id, ping_role_id, live_role_id, custom_message' });
     }
 
     values.push(...subscriptionIds, req.guildId);
@@ -58,6 +73,7 @@ router.post('/:guildId/streaming/subscriptions/bulk-update', ensureAuth, ensureG
       values
     );
 
+    logger.info('[Streaming] Changed several streamers', { guildId: req.guildId, count: result.affectedRows, fields: updates.map(u => u.split(' ')[0]) });
     res.json({
       success: true,
       message: `Updated ${result.affectedRows} subscription(s)`,
@@ -76,8 +92,7 @@ router.post('/:guildId/streaming/subscriptions/bulk-update', ensureAuth, ensureG
 // A rescan can outlast Cloudflare's ~100s proxy timeout, which then hands the browser an HTML
 // error page. So the POST only starts the job and returns 202; the page polls the GET below.
 // One job per guild: repeat clicks while it runs attach to the running job instead of stacking.
-const rescanJobs = new Map(); // guildId -> { status, startedAt, finishedAt, result, error }
-const RESCAN_RESULT_TTL_MS = 10 * 60_000;
+const rescanJobs = createRescanJobs();
 
 router.post('/:guildId/streaming/rescan', ensureAuth, ensureGuildPerms, async (req, res) => {
   const guildId = req.guildId;
@@ -85,21 +100,15 @@ router.post('/:guildId/streaming/rescan', ensureAuth, ensureGuildPerms, async (r
   if (existing?.status === 'running') {
     return res.status(202).json({ status: 'running', startedAt: existing.startedAt, alreadyRunning: true });
   }
-  const forceLive = req.body?.forceLive !== false;
-  const job = { status: 'running', startedAt: Date.now() };
-  rescanJobs.set(guildId, job);
-  rescanGuildStreamers(guildId, { forceLive })
-    .then(result => { job.status = 'done'; job.result = result; })
+  const startedAt = Date.now();
+  rescanJobs.set(guildId, { status: 'running', startedAt });
+  rescanGuildStreamers(guildId)
+    .then(result => rescanJobs.set(guildId, { status: 'done', startedAt, finishedAt: Date.now(), result }))
     .catch(error => {
-      job.status = 'error';
-      job.error = 'Rescan failed. Try again in a moment.';
       logger.error('[Streaming] rescan error', { error: error.message, guildId });
-    })
-    .finally(() => {
-      job.finishedAt = Date.now();
-      setTimeout(() => { if (rescanJobs.get(guildId) === job) rescanJobs.delete(guildId); }, RESCAN_RESULT_TTL_MS).unref?.();
+      rescanJobs.set(guildId, { status: 'error', startedAt, finishedAt: Date.now(), error: 'Rescan failed. Try again in a moment.' });
     });
-  res.status(202).json({ status: 'running', startedAt: job.startedAt });
+  res.status(202).json({ status: 'running', startedAt });
 });
 
 // GET /api/guilds/:guildId/streaming/rescan — status of this guild's latest rescan job
@@ -115,7 +124,7 @@ router.get('/:guildId/streaming/rescan', ensureAuth, ensureGuildPerms, (req, res
   });
 });
 
-// GET /api/guilds/:guildId/streaming/departed — rows for the "Departed subscriptions" panel
+// GET /api/guilds/:guildId/streaming/departed — rows for the "Recently removed" panel
 router.get('/:guildId/streaming/departed', ensureAuth, ensureGuildPerms, async (req, res) => {
   try {
     const rows = await listDeparted(req.guildId);
@@ -134,14 +143,8 @@ router.post('/:guildId/streaming/restore', ensureAuth, ensureGuildPerms, async (
     if (mode !== 'all' && mode !== 'except-manual') {
       return res.status(400).json({ error: 'mode must be "all" or "except-manual"' });
     }
-    const whereManual = mode === 'except-manual'
-      ? "AND (departed_reason IS NULL OR departed_reason <> 'manual')"
-      : '';
-    const [result] = await pool.query(
-      `UPDATE subscriptions SET paused = 0, departed_at = NULL, departed_reason = NULL
-        WHERE guild_id = ? AND departed_at IS NOT NULL ${whereManual}`,
-      [req.guildId]);
-    res.json({ success: true, mode, restored: result.affectedRows });
+    const restored = await restartSubscriptions(req.guildId, { departedOnly: true, exceptManual: mode === 'except-manual' });
+    res.json({ success: true, mode, restored });
   } catch (error) {
     logger.error('[Streaming] restore error', { error: error.message, guildId: req.guildId });
     res.status(500).json({ error: 'Restore failed.' });
@@ -158,11 +161,8 @@ router.post('/:guildId/streaming/restore-one', ensureAuth, ensureGuildPerms, asy
     if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) {
       return res.status(400).json({ error: 'subscriptionId must be a positive integer' });
     }
-    const [result] = await pool.query(
-      `UPDATE subscriptions SET paused = 0, departed_at = NULL, departed_reason = NULL
-        WHERE subscription_id = ? AND guild_id = ? AND departed_at IS NOT NULL`,
-      [subscriptionId, req.guildId]);
-    res.json({ success: true, restored: result.affectedRows });
+    const restored = await restartSubscriptions(req.guildId, { subscriptionIds: [subscriptionId], departedOnly: true });
+    res.json({ success: true, restored });
   } catch (error) {
     logger.error('[Streaming] restore-one error', { error: error.message, guildId: req.guildId });
     res.status(500).json({ error: 'Restore failed.' });
@@ -170,66 +170,18 @@ router.post('/:guildId/streaming/restore-one', ensureAuth, ensureGuildPerms, asy
 });
 
 
-// GET /api/guilds/:guildId/streaming/removed-history — streamers that were EVER
-// announced in this guild but have NO current subscription row. Reconstructs
-// from the live_announcements ledger: those rows persist after a subscription
-// is deleted, so a (guild_id, streamer_id) pair without a matching subscription
-// is "once tracked, now gone."
-router.get('/:guildId/streaming/removed-history', ensureAuth, ensureGuildPerms, async (req, res) => {
+// POST /api/guilds/:guildId/streaming/restart — body: { subscriptionIds }. "Start again" beside a paused streamer on the
+// list and in the edit window: announces them again, whatever paused them.
+router.post('/:guildId/streaming/restart', ensureAuth, ensureGuildPerms, async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT la.streamer_id,
-              s.platform, s.username, s.profile_image_url,
-              MAX(la.channel_id)      AS last_channel_id,
-              MAX(la.stream_started_at) AS last_live_at,
-              COUNT(*)                AS announce_count
-         FROM live_announcements la
-         JOIN streamers s ON s.streamer_id = la.streamer_id
-         LEFT JOIN subscriptions sub
-                ON sub.streamer_id = la.streamer_id
-               AND sub.guild_id = la.guild_id
-        WHERE la.guild_id = ?
-          AND sub.subscription_id IS NULL
-        GROUP BY la.streamer_id, s.platform, s.username, s.profile_image_url
-        ORDER BY last_live_at DESC
-        LIMIT 200`,
-      [req.guildId]);
-    res.json({ history: rows });
+    const subscriptionIds = [].concat(req.body?.subscriptionIds ?? []).map(Number).filter(n => Number.isInteger(n) && n > 0).slice(0, 200);
+    if (!subscriptionIds.length) return res.status(400).json({ error: 'Choose a streamer first.' });
+    const restarted = await restartSubscriptions(req.guildId, { subscriptionIds });
+    logger.info(`[Streaming] ${restarted} paused subscription(s) started again`, { guildId: req.guildId, userId: req.user?.id });
+    res.json({ success: true, restarted });
   } catch (error) {
-    logger.error('[Streaming] removed-history error', { error: error.message, guildId: req.guildId });
-    res.status(500).json({ error: 'Could not load removed history.' });
-  }
-});
-
-// POST /api/guilds/:guildId/streaming/resubscribe body: { streamerId, channelId }
-// Creates a FRESH subscription from the last-known channel. Custom message / ping
-// role / live role are not recovered — only the (guild, streamer, channel) tuple
-// is in the ledger; everything else is lost when the subscription row was deleted.
-router.post('/:guildId/streaming/resubscribe', ensureAuth, ensureGuildPerms, async (req, res) => {
-  try {
-    const streamerId = Number(req.body?.streamerId);
-    const channelId = String(req.body?.channelId || '').trim();
-    if (!Number.isInteger(streamerId) || streamerId <= 0) {
-      return res.status(400).json({ error: 'streamerId must be a positive integer' });
-    }
-    if (!/^\d{15,25}$/.test(channelId)) {
-      return res.status(400).json({ error: 'channelId must be a snowflake' });
-    }
-    // Guard: don't resubscribe if a row already exists.
-    const [existing] = await pool.query(
-      'SELECT subscription_id FROM subscriptions WHERE guild_id = ? AND streamer_id = ? LIMIT 1',
-      [req.guildId, streamerId]);
-    if (existing[0]) {
-      return res.json({ success: true, resubscribed: 0, note: 'Subscription already exists.' });
-    }
-    const [result] = await pool.query(
-      `INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, delete_on_end, edit_on_end, tracking_origin, permanent)
-       VALUES (?, ?, ?, 0, 1, 'external', 0)`,
-      [req.guildId, streamerId, channelId]);
-    res.json({ success: true, resubscribed: 1, subscriptionId: result.insertId });
-  } catch (error) {
-    logger.error('[Streaming] resubscribe error', { error: error.message, guildId: req.guildId });
-    res.status(500).json({ error: 'Resubscribe failed.' });
+    logger.error('[Streaming] restart error', { error: error.message, guildId: req.guildId });
+    res.status(500).json({ error: 'Could not start it again. Try once more in a moment.' });
   }
 });
 

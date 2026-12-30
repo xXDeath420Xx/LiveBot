@@ -173,7 +173,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-crosshairs" aria-hidden="true"></i>
-                <span>Analyze and take over</span>
+                <h1><%= locals.pageTitle || 'Analyze and take over' %></h1>
             </div>
             <div class="page-section-subtitle">No bot is removed while anything it does is still unexplained.</div>
         </div>
@@ -423,10 +423,10 @@
       `${Number(s.messages_scanned).toLocaleString()} messages indexed` +
       (s.error ? ` · <span class="to-bad">${esc(s.error)}</span>` : '');
 
-    $('toUnreadable').innerHTML = d.unreadableChannels?.length
-      ? `<div class="to-muted"><span class="cf-chip is-warn">Excluded</span> ${d.unreadableChannels.length} channel(s) we cannot read the history of:
-           ${d.unreadableChannels.map(c => '#' + esc(c.name)).join(', ')}</div>`
-      : '';
+    const channelList = (chip, text, names, n) => (n
+      ? `<div class="to-muted"><span class="cf-chip is-warn">${chip}</span> ${n} channel(s) ${text}: ${esc(names)}</div>` : '');
+    $('toUnreadable').innerHTML = channelList('Excluded', 'we cannot read the history of', d.unreadableText, d.unreadableChannels?.length)
+      + channelList('Not saved', 'the scan could not save. Run a new scan to include them', d.failedText, d.failedChannels?.length);
   }
 
   // A bot we deliberately keep is NOT a failure — it must not read like one. Only an
@@ -458,6 +458,8 @@
     const list = (b.known ? b.features : b.inferred) || [];
     const links = list.filter(f => pageHref(f))
       .map(f => `<a href="${esc(pageHref(f))}">${esc(f.label)}</a>`);
+    // Its levels leave with it: core/level-import.js brings them over.
+    if (list.some(f => f.key === 'leveling')) links.push('<a href="?page=leveling#cfk-lv-import">Bring its levels over</a>');
     return links.length ? `<div class="to-muted">Set up here: ${links.join(' · ')}</div>` : '';
   }
 
@@ -1025,8 +1027,8 @@
   });
 
   $('toApprove').addEventListener('click', async () => {
-    if (!confirm('Approve this profile? Only after this will the plan write any of it into the server. '
-      + 'Check the guesses first — an unresolved panel button does nothing when clicked.')) return;
+    if (!await CFDialog.ask('Approve this profile?', 'Approve it', 'Only after this does the plan write any of it into the server. '
+      + 'Check the guesses first: a panel button that is not resolved does nothing when it is clicked.')) return;
     try {
       await req(api('/profile/approve'), { method: 'POST' });
       renderProfile(await req(api('/profile')));
@@ -1075,7 +1077,7 @@
   });
 
   $('toQRevoke').addEventListener('click', async () => {
-    if (!confirm(`Revoke this link? The page stops working for ${owner()} immediately. The answers are kept.`)) return;
+    if (!await CFDialog.ask('Revoke this link?', 'Revoke the link', `The page stops working for ${owner()} at once. The answers are kept.`)) return;
     try {
       await req(api('/questionnaire/revoke'), { method: 'POST' });
       renderQuestionnaire(await req(api('/questionnaire')));
@@ -1093,7 +1095,7 @@
   });
 
   $('toScan').addEventListener('click', async () => {
-    if (!confirm('Read every message in every channel? This posts nothing, but can take a while.')) return;
+    if (!await CFDialog.ask('Read every message in every channel?', 'Read them', 'This posts nothing, but it can take a while.')) return;
     try { await req(api('/scan'), { method:'POST', body: JSON.stringify({ depth: $('toDepth').value }) }); await load(); }
     catch (err) { showError(err.message); }
   });
@@ -1142,7 +1144,12 @@
     if (toggle) {
       const card = toggle.closest('.to-bot');
       card.classList.toggle('open');
-      if (card.classList.contains('open')) await openBot(toggle.dataset.toggle).catch(err => showError(err.message));
+      if (card.classList.contains('open')) await openBot(toggle.dataset.toggle).catch(err => {
+        showError(err.message);
+        // The error is at the top of the page; the bot's own box must not keep saying "Loading".
+        const box = card.querySelector('[data-body]');
+        if (box) box.textContent = 'This could not be loaded. Close it and open it again to try once more.';
+      });
       return;
     }
 
@@ -1161,7 +1168,7 @@
 
     const ack = e.target.closest('[data-ack]');
     if (ack) {
-      if (!confirm('Confirm the data has been exported? This cannot be undone once the bot is removed.')) return;
+      if (!await CFDialog.ask('Has the data been exported?', 'It has been exported', { text: 'This cannot be made good once the bot is removed.', keep: 'Not yet' })) return;
       try { await req(api(`/bots/${ack.dataset.ack}/extraction-ack`), { method:'POST' }); await openBot(ack.dataset.ack); }
       catch (err) { showError(err.message); }
       return;
@@ -1172,8 +1179,8 @@
       const botId = pack.dataset.parityack;
       const detail = root.querySelector(`[data-body="${botId}"]`)?.textContent ?? '';
       const named = (detail.match(/"([a-z_]+)"/g) || []).map(x => x.replace(/"/g, ''));
-      if (!confirm('Confirm you have set these up yourself?\n\n' + (named.join(', ') || 'the unverifiable features')
-        + '\n\nThis is recorded against you, and it lets the removal proceed.')) return;
+      if (!await CFDialog.ask('Have you set these up yourself?', 'I have set them up', { text: (named.join(', ') || 'The features nobody can check from here.')
+        + '\n\nThis is kept with your name, and it lets the removal go on.', keep: 'Not yet' })) return;
       try {
         await req(api(`/bots/${botId}/parity-ack`), { method: 'POST', body: JSON.stringify({ features: named }) });
         await openBot(botId);
@@ -1193,10 +1200,10 @@
       const waiving = !!waiveBox?.checked;
 
       const prompt = waiving
-        ? `Remove this bot WITHOUT the 24h soak? Every other gate passed, but the replacement has not `
-          + `been proven live in this server. Its stored data is gone for good.`
-        : `Remove this bot from ${guildName}? Its stored data is gone for good.`;
-      if (!confirm(prompt)) return;
+        ? 'Every other gate passed, but the replacement has not been proven live in this server. '
+          + 'The data the old bot stores is gone for good.'
+        : 'The data it stores is gone for good.';
+      if (!await CFDialog.ask(waiving ? 'Remove this bot without the 24-hour soak?' : `Remove this bot from ${guildName}?`, 'Remove the bot', prompt)) return;
 
       const body = { confirm: confirmEl.value };
       if (waiving) { body.overrideSoak = true; body.acknowledgeSoakWaiver = waiveAckEl?.value ?? ''; }
@@ -1296,8 +1303,8 @@
 
   $('toPanels').addEventListener('click', async () => {
     const b = $('toPanels');
-    if (!confirm('Post our role panels into this server, and take the old bot\'s panels down once ours are up?\n\n'
-      + 'The old panels are archived before they are removed.')) return;
+    if (!await CFDialog.ask('Post our role panels into this server?', 'Post the panels', 'The old bot\'s panels are taken down once ours are up. '
+      + 'They are archived before that.')) return;
     b.disabled = true; b.textContent = 'Posting…';
     try {
       const r = await req(api('/panels'), { method: 'POST' });
@@ -1352,8 +1359,8 @@
 
   $('toCatApply').addEventListener('click', async () => {
     const b = $('toCatApply');
-    if (!confirm('Set up everything the owner asked for?\n\nSome of these create a channel, a category '
-      + 'or a role. Nothing already present is duplicated, and you will be told exactly what was made.')) return;
+    if (!await CFDialog.ask('Set up everything the owner asked for?', 'Set it all up', 'Some of these create a channel, a category '
+      + 'or a role. Nothing that is there already is made twice, and you are told exactly what was made.')) return;
     b.disabled = true; b.textContent = 'Setting up…';
     try {
       const r = await req(api('/catalogue/apply'), { method: 'POST', body: JSON.stringify({}) });
@@ -1367,10 +1374,10 @@
   $('toExecRun').addEventListener('click', async () => {
     const confirmEl = $('toExecConfirm');
     const waiving = $('toSoak').checked;
-    if (!confirm(`Run the takeover for real?\n\nReplacements are switched on and the bots they replace are `
-      + `removed. A removed bot takes its stored data with it.`
-      + (waiving ? '\n\nYou are ALSO skipping the 24-hour soak, so nothing will have been proven working '
-        + 'live before its incumbent is removed.' : ''))) return;
+    if (!await CFDialog.ask('Run the takeover for real?', 'Run the takeover', { text: 'Replacements are switched on and the bots they replace are '
+      + 'removed. A removed bot takes its stored data with it.'
+      + (waiving ? '\n\nYou are also skipping the 24-hour soak, so nothing has been proven to work live '
+        + 'before the old bot goes.' : ''), danger: true })) return;
     const b = $('toExecRun');
     b.disabled = true; $('toExecStatus').textContent = 'Running…';
     try {

@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Chat filters · Studio Web · CertiFried', description: 'Banned words, links with !permit, caps, symbols, repeats and length for your Twitch chat.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Chat filters · Studio Web', description: 'Banned words, links with !permit, caps, symbols, repeats and length for your Twitch chat.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
 </head>
@@ -28,6 +28,7 @@
     <section class="cf-section" aria-labelledby="swf-rules-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-rules-title">Rules</h2>
             <p class="cf-section-desc">Each rule is off until you switch it on. Banned words are checked first, then links, caps, symbols, repeats and length.</p></div></header>
+        <p class="cf-status-line sw-pun-note" id="swf-rm-note" role="status" hidden><span id="swf-rm-text"></span> <a id="swf-rm-link" href="/stream/bot/connections">Open Connections</a></p>
         <div class="cf-rows">
             <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-links">Links</label><p class="cf-row-desc">Remove messages with a web address. A moderator can type <code>!permit name</code> to let that viewer post one in the next 60 seconds.</p></div>
                 <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-links" data-f="links"></div></div>

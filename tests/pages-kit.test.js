@@ -10,7 +10,6 @@ import { FEATURE_SPECS } from '../core/feature-config-spec.js';
 import { PAGE_HELP, pageHelp, missingHelp } from '../core/page-help.js';
 import { parsePageMap, extractFields } from '../core/settings-index.js';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
-import { loadClassicMap, themeClassicCss } from '../dashboard/services/classic-style.js';
 
 /*
  * Wave 18 "pages-kit": the settings-row kit (dashboard/public/css/cf-settings.css,
@@ -88,11 +87,11 @@ function stubs() {
 
 /**
  * The pilot partial rendered through the dashboard's view engine, included from a wrapper page the
- * way the manage templates include it (so Classic's CSS restore applies); `empty` drops the lists.
+ * way the manage template includes it; `empty` drops the lists.
  */
-function renderPilot(page, { empty = false, classic = false } = {}) {
+function renderPilot(page, { empty = false } = {}) {
     const engine = createViewEngine({ viewsDir: views, cache: false });
-    const locals = { ...stubs()[page], classicCss: classic };
+    const locals = { ...stubs()[page] };
     if (empty) {
         if (locals.infractions) locals.infractions = [];
         if (locals.escalationRules) locals.escalationRules = [];
@@ -313,6 +312,8 @@ test('kit partials render', () => {
     assert.match(plain, /class="cf-help-body">Every feature/);
     assert.ok(!plain.includes('cfHelpRec'), 'no button without recommended values');
     // Markup in a help string would be escaped, and </script> cannot break out of the JSON.
+    const cmds = kit('_help', { help: pageHelp('catalog'), commands: { items: [{ kind: 'slash' }, { kind: 'game' }, { kind: 'game', typed: '/arcade trivia start' }, { kind: 'text' }].map((c) => ({ form: '/x', ...c })), more: 0 } });
+    assert.deepEqual([...cmds.matchAll(/cf-help-cmdhow">([^<]*)</g)].map((m) => m[1]), ['in the / menu', 'in the / menu while this is on, or typed', 'in the / menu while this is on, or typed as /arcade trivia start', 'typed as a message']);
     const evil = kit('_help', { help: { page: 'x', help: '<b>x</b>', recommended: { note: '', values: { a: '</script><script>alert(1)</script>' } } } });
     assert.ok(evil.includes('&lt;b&gt;x&lt;/b&gt;') && !evil.includes('</script><script>alert'));
 
@@ -340,30 +341,27 @@ test('kit partials render', () => {
     assert.equal(kit('_kpis', { items: [], label: null }).trim(), '');
 });
 
-test('kit: both manage templates load it and render the help; the route passes it', () => {
-    for (const t of ['manage-tailwind', 'manage-classic']) {
-        const src = read(`dashboard/views/${t}.ejs`);
-        assert.match(src, /<link rel="stylesheet" href="\/css\/cf-settings\.css">/, `${t}: stylesheet`);
-        assert.match(src, /<script src="\/js\/cf-settings\.js" defer><\/script>/, `${t}: script`);
-        const at = src.indexOf("include('partials/kit/_help', { help: locals.pageHelp || null })");
-        assert.ok(at > 0 && at < src.indexOf('include(`partials/manage/${activePage.partial}`'), `${t}: help before the page partial`);
-    }
+test('kit: the manage template loads it and renders the help; the route passes it', () => {
+    const src = read('dashboard/views/manage-tailwind.ejs');
+    assert.match(src, /<link rel="stylesheet" href="\/css\/cf-settings\.css">/, 'stylesheet');
+    assert.match(src, /<script src="\/js\/cf-settings\.js" defer><\/script>/, 'script');
+    const at = src.indexOf("include('partials/kit/_help', { help: locals.pageHelp || null, commands: locals.pageCommands || null })");
+    assert.ok(at > 0 && at < src.indexOf('include(`partials/manage/${activePage.partial}`'), 'help before the page partial');
     const server = read('dashboard/server.js');
     assert.match(server, /pageHelpEntry = \(await import\('\.\.\/core\/page-help\.js'\)\)\.pageHelp\(String\(req\.query\.page\)\);/);
     assert.match(server, /pageHelp: pageHelpEntry,/);
-    // The kit's CSS uses only tokens both templates define (Classic maps a subset of cf-ui's).
+    assert.match(server, /pageCommands: pageCommandsEntry,/);
+    // The kit's CSS uses only tokens cf-ui.css defines.
     const css = read('dashboard/public/css/cf-settings.css');
-    const classic = read('dashboard/views/manage-classic.ejs');
     const own = new Set([...css.matchAll(/(--cf-[\w-]+)\s*:/g)].map((m) => m[1]));   // set by the kit itself (--cf-tone)
     for (const v of new Set([...css.matchAll(/var\((--cf-[\w-]+)\)/g)].map((m) => m[1]).filter((x) => !own.has(x)))) {
-        assert.ok(classic.includes(`${v}:`), `${v} is defined for Classic`);
         assert.ok(read('dashboard/public/css/cf-ui.css').includes(`${v}:`), `${v} is defined in cf-ui.css`);
     }
     assert.ok(!EMOJI.test(css) && !EMOJI.test(read('dashboard/public/js/cf-settings.js')), 'no emoji in the kit');
     // The save bar hears the recommended fill.
-    const manageJs = read('dashboard/public/js/cf-manage.js');
-    assert.match(manageJs, /f\.addEventListener\('cf:dirty'/);
-    assert.match(manageJs, /f\.addEventListener\('cf:clean'/);
+    const manageJs = read('dashboard/public/js/cf-unsaved.js');
+    assert.match(manageJs, /addEventListener\('cf:dirty'/);
+    assert.match(manageJs, /addEventListener\('cf:clean'/);
 });
 
 // ── pilot pages ──────────────────────────────────────────────────────────────────────────────
@@ -400,7 +398,7 @@ test('pilot pages: built on the kit, sentence-case headings, no emoji, no cards 
         assert.ok(!EMOJI.test(markup), `${page}: no emoji in the page`);
         assert.ok(!/class="[^"]*\b(card|manage-card|mod-section-card|welcome-section-card|leveling-section-card|vf-card|automod-form-card)\b/.test(markup), `${page}: no card containers`);
         const headings = [...markup.matchAll(/<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((m) => m[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-        headings.push(...[...markup.matchAll(/class="page-section-title">[\s\S]*?<span>([^<]+)<\/span>/g)].map((m) => m[1].trim()));
+        headings.push(...[...markup.matchAll(/class="page-section-title">[\s\S]*?<h1>([^<]+)<\/h1>/g)].map((m) => m[1].trim()));
         headings.push(...[...markup.matchAll(/class="cf-row-label"[^>]*>([^<]+)</g)].map((m) => m[1].trim()));
         assert.ok(headings.length >= 3, `${page}: headings found`);
         for (const h of headings) {
@@ -411,7 +409,7 @@ test('pilot pages: built on the kit, sentence-case headings, no emoji, no cards 
     }
 });
 
-test('pilot pages: the settings search still finds their fields, and Classic still restores the other pages', () => {
+test('pilot pages: the settings search still finds their fields', () => {
     const fieldsOfPage = (page) => extractFields(sourcesFor(page) || '');
     const has = (page, label, field) => assert.ok(fieldsOfPage(page).some((f) => f.label === label && f.field === field), `${page}: "${label}" -> ${field}`);
     has('moderation', 'Mute role', 'f-moderation-muted_role_id');
@@ -421,27 +419,5 @@ test('pilot pages: the settings search still finds their fields, and Classic sti
     has('welcome', 'Welcome channel', 'f-welcome-channel_id');
     has('leveling', 'XP per message', 'f-leveling-leveling_xp_rate');
     has('automod', 'Filter type', 'filter-type-select');
-    // The Classic map still restores a partial's original CSS. Checked on a synthetic partial built
-    // from a map entry (one of its rules, as the redesign left it), so the check depends on no real
-    // page staying un-rebuilt.
-    const map = loadClassicMap();
-    const [key, entry] = Object.entries(map).find(([, e]) => Object.keys(e.rules || {}).length);
-    const [today, [original]] = Object.entries(entry.rules)[0];
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pages-kit-'));
-    try {
-        const sviews = path.join(dir, 'views');
-        fs.mkdirSync(path.dirname(path.join(sviews, key)), { recursive: true });
-        fs.writeFileSync(path.join(sviews, key), `<style>.x {${today}}</style><b><%= label %></b>`);
-        fs.writeFileSync(path.join(dir, 'p.ejs'), `<%- include(${JSON.stringify(path.join(sviews, key.replace(/\.ejs$/, '')))}) %>`);
-        const engine = createViewEngine({ viewsDir: sviews, cache: false });
-        const classic = engine.renderFile(path.join(dir, 'p.ejs'), { classicCss: true, label: 'x' });
-        const modern = engine.renderFile(path.join(dir, 'p.ejs'), { classicCss: false, label: 'x' });
-        // Restored = the original rule, themed for Light and Sand (classic-style.js themeClassicCss; Dark renders the literal).
-        assert.ok(classic.includes(`{${themeClassicCss(original, today)}}`), `${key}: classic CSS restored`);
-        assert.ok(modern.includes(`{${today}}`) && modern !== classic, `${key}: cards/compact keep today's CSS`);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-    // A rebuilt page renders in Classic too (its old rules no longer match, so it keeps the kit look).
-    for (const page of PILOTS) assert.match(renderPilot(page, { classic: true }), /class="cf-rows"/, `${page} renders under Classic`);
+    for (const page of PILOTS) assert.match(renderPilot(page), /class="cf-rows"/, page);
 });

@@ -14,6 +14,7 @@ import { countMessage } from './chat-stats.js';
 import { runKickAutomod } from './kick-automod.js';
 import { trustedFor, gateFor } from '../../core/stream-bot/moderation/chat-hooks.js';
 import { resolveChannel } from './defender/channel-tokens.js';
+import { addedByStreamBot } from './chat-channels.js';
 import { deleteMessage as kickDeleteMessage } from './defender/kick-moderation.js';
 import { enforcer } from './defender/index.js';
 import { levelOf as viewerOptOut } from '../../core/viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
@@ -364,7 +365,8 @@ export async function handleMessage(context) {
     // tiers, BEFORE the DB-backed registry. Returns when handled.
     // Kick only (owner decision 2026-12-09): they are Kick Defender's commands, and on Twitch !ping, !join, !kbd-info and
     // !check-ban answered every viewer ahead of the channel's "Chat commands" switch. On Twitch the line goes on below.
-    const defCmd = platform === 'kick' ? resolveDefenderCommand(commandName) : null;
+    // The same on a Kick channel the stream bot added, until its owner switches Kick Defender on.
+    const defCmd = platform === 'kick' && !addedByStreamBot(channel) ? resolveDefenderCommand(commandName) : null;
     // The stream bot's line-up answers !join in this channel (its "Games: !join" automation is on): Defender's !join (an
     // "enroll your channel" line) stays quiet, so the viewer gets one reply, the line-up's (lineup-join.js, cached 30 s).
     // Only for the literal !join: the line-up automation matches "!join", so with another prefix (?join) Defender still answers.

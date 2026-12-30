@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { LANGS, LANGUAGE_META, parseLanguageInput, voiceLangs, lineTag } from '../core/translate/langs.js';
 import { FEATURE_SPECS } from '../core/feature-config-spec.js';
 import { coerceChecks } from '../core/feature-config-checks.js';
-import { handleMyLanguage } from '../commands/tools/tools-translate-prefs.js';
+import { handleMyLanguage } from '../commands/tools/tools-translate-prefs-handler.js';
 import { buildReply } from '../core/translate/target.js';
 import { captionContent } from '../core/translate/captions.js';
 import { formatLines, handleAutoTranslate, _resetAutoTranslate } from '../core/translate/auto-translate.js';

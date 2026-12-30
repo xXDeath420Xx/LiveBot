@@ -5,11 +5,11 @@ $ErrorActionPreference = 'Stop'
 $pass = 0; $fail = 0
 function Check([string]$name, [bool]$ok) { if ($ok) { $script:pass++; "ok   $name" } else { $script:fail++; "FAIL $name" } }
 function Codes($s) { @(Test-HighlightBlockers $s | ForEach-Object { $_.Code }) }
-$clear = @{ ObsRunning = $false; ServerPause = $null; DenyRunning = @(); GpuUtil = 3; GpuFreeMb = 12000; GpuSecondsToday = 0; ManualPause = $false }
+$clear = @{ OwnerLive = $false; ServerPause = $null; DenyRunning = @(); GpuUtil = 3; GpuFreeMb = 12000; GpuSecondsToday = 0; ManualPause = $false }
 
 Check 'clear state may run' ((Codes $clear).Count -eq 0)
-$h = $clear.Clone(); $h.ObsRunning = $true; Check 'OBS open blocks (treated as live)' ((Codes $h) -contains 'owner_live')
-$h = $clear.Clone(); $h.Remove('ObsRunning'); Check 'unknown OBS state blocks' ((Codes $h) -contains 'owner_live')
+$h = $clear.Clone(); $h.OwnerLive = $true; Check 'live or recording blocks' ((Codes $h) -contains 'owner_live')
+$h = $clear.Clone(); $h.Remove('OwnerLive'); Check 'not knowing whether the owner is live blocks' ((Codes $h) -contains 'owner_live')
 $h = $clear.Clone(); $h.ServerPause = 'owner_live'; Check 'server owner_live blocks' ((Codes $h) -contains 'owner_live')
 $h = $clear.Clone(); $h.DenyRunning = @('FortniteClient-Win64-Shipping'); Check 'a game blocks' ((Codes $h) -contains 'game')
 $h = $clear.Clone(); $h.GpuUtil = 80; Check 'busy GPU blocks' ((Codes $h) -contains 'gpu_busy')

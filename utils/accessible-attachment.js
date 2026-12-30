@@ -89,9 +89,9 @@ export function rankCardAltText({ username, level, xp, requiredXp, rank, totalMe
     return parts.join(' ');
 }
 
-/** Alt text for a welcome/goodbye card. */
+/** Alt text for a welcome, goodbye or boost card. */
 export function welcomeCardAltText({ username, guildName, memberCount, kind = 'welcome' }) {
-    const verb = kind === 'goodbye' ? 'Farewell' : 'Welcome';
+    const verb = kind === 'goodbye' ? 'Farewell' : kind === 'boost' ? 'Boost thank-you' : 'Welcome';
     const parts = [`${verb} card for ${username} in ${guildName}.`];
     if (memberCount !== undefined && memberCount !== null) {
         parts.push(`${formatNumber(memberCount)} members.`);

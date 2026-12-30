@@ -7,6 +7,7 @@
 const configs = (typeof statroles !== 'undefined' && Array.isArray(statroles)) ? statroles
     : ((typeof statroleConfigs !== 'undefined' && Array.isArray(statroleConfigs)) ? statroleConfigs : []);
 const grantCounts = locals.statroleGrantCounts || {};
+const srHasTag = Array.isArray(guild && guild.features) && guild.features.includes('GUILD_TAGS');
 const STAT_OPTIONS = [
     // max: the largest required value core/statrole-rules.js STAT_TYPES accepts.
     { value: 'messages', label: 'Messages sent', unit: 'messages', max: 100000000, hint: 'Every message counts, in every channel.' },
@@ -15,7 +16,11 @@ const STAT_OPTIONS = [
     { value: 'invites', label: 'Members invited', unit: 'invites', max: 1000000, hint: 'Joins through their invites in the last 180 days.' },
     { value: 'account_age_days', label: 'Account age (days)', unit: 'days', max: 36500, hint: 'Age of the Discord account.' },
     { value: 'server_days', label: 'Days in this server', unit: 'days', max: 36500, hint: 'Since they last joined.' },
+    // yesNo: worn or not, so there is no value to fill in.
+    { value: 'server_tag', label: 'Wears the server tag', unit: '', max: 1, yesNo: true, hint: srHasTag ? 'While they show this server\'s tag next to their name. Checked at once and every 6 hours.' : 'This server has no tag on Discord yet. The rule starts to work once it does.' },
 ];
+/** "at 1,000 messages" or "for wearing the server tag" */
+const srRuleText = (st, amount) => (st.yesNo ? 'for wearing the server tag' : 'at ' + Number(amount || 0).toLocaleString('en-US') + ' ' + st.unit);
 const statOf = (v) => STAT_OPTIONS.find(o => o.value === v) || STAT_OPTIONS[0];
 const totalGranted = Object.values(grantCounts).reduce((a, b) => a + Number(b || 0), 0);
 // Roles the bot cannot give: managed by an integration, or at/above the bot's highest role.
@@ -42,7 +47,7 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
         <div>
             <div class="page-section-title">
                 <i class="fas fa-award"></i>
-                <span>Stat roles</span>
+                <h1><%= locals.pageTitle || 'Stat roles' %></h1>
             </div>
             <div class="page-section-subtitle">Checked as members are active, and for everyone every 15 minutes.</div>
         </div>
@@ -84,7 +89,7 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
                         <div>
                             <span class="sr-item-title stat-role-title">Rule <%= index + 1 %></span>
                             <span class="sr-item-meta">
-                                <%= roleNow ? '@' + roleNow.name : 'No role' %> at <%= Number(config.required_amount || 0).toLocaleString('en-US') %> <%= st.unit %><% if (grantCounts[config.role_id]) { %>, given to <%= grantCounts[config.role_id] %> member<%= Number(grantCounts[config.role_id]) === 1 ? '' : 's' %><% } %>
+                                <%= roleNow ? '@' + roleNow.name : 'No role' %> <%= srRuleText(st, config.required_amount) %><% if (grantCounts[config.role_id]) { %>, given to <%= grantCounts[config.role_id] %> member<%= Number(grantCounts[config.role_id]) === 1 ? '' : 's' %><% } %>
                             </span>
                         </div>
                         <button type="button" class="btn btn-sm btn-secondary remove-stat-role">Remove</button>
@@ -92,7 +97,7 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
                     <div class="cf-fields">
                         <div class="cf-field">
                             <label for="sr-role-<%= index %>">Role to give</label>
-                            <select class="form-select" id="sr-role-<%= index %>" name="configs[<%= index %>][role_id]" required>
+                            <select data-gives="some" class="form-select" id="sr-role-<%= index %>" name="configs[<%= index %>][role_id]" required>
                                 <option value="">Select a role</option>
                                 <% roles.forEach(role => { const sel = String(config.role_id) === String(role.id); const blocked = srBlocked(role); %>
                                     <%# A saved rule keeps its role selectable so the form still saves; the bot just cannot give it. %>
@@ -114,9 +119,9 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
                             <span class="cf-field-hint sr-stat-hint"><%= st.hint %></span>
                         </div>
                         <div class="cf-field">
-                            <label for="sr-amount-<%= index %>">Required value</label>
-                            <div class="cf-input-unit">
-                                <input type="number" class="form-control" id="sr-amount-<%= index %>" name="configs[<%= index %>][required_amount]" value="<%= config.required_amount %>" placeholder="1000" min="1" max="<%= st.max %>" step="1" required>
+                            <label for="sr-amount-<%= index %>"<%= st.yesNo ? ' hidden' : '' %>>Required value</label>
+                            <div class="cf-input-unit"<%= st.yesNo ? ' hidden' : '' %>>
+                                <input type="number" class="form-control" id="sr-amount-<%= index %>" name="configs[<%= index %>][required_amount]" value="<%= config.required_amount %>" placeholder="1000" min="1" max="<%= st.max %>" step="1" required<%= st.yesNo ? ' disabled' : '' %>>
                                 <span class="cf-unit sr-unit"><%= st.unit %></span>
                             </div>
                             <label class="cf-choice">
@@ -129,7 +134,7 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
 
             <div class="cf-state cf-state--empty" id="empty-state"<%= configs.length === 0 ? '' : ' hidden' %>>
                 <p class="cf-state-title">No stat roles yet</p>
-                <p class="cf-state-text">Give a role when members send enough messages, spend time in voice or reach a level.</p>
+                <p class="cf-state-text">Give a role when members send enough messages, spend time in voice, reach a level or wear the server's tag.</p>
                 <button type="button" class="btn btn-primary" id="add-first-stat-role">
                     <i class="fas fa-plus" aria-hidden="true"></i>
                     <span>Add the first rule</span>
@@ -157,7 +162,7 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
             <div class="cf-fields">
                 <div class="cf-field">
                     <label>Role to give</label>
-                    <select class="form-select" name="configs[__INDEX__][role_id]" required>
+                    <select class="form-select" name="configs[__INDEX__][role_id]" aria-label="Role to give" required>
                         <option value="">Select a role</option>
                         <% roles.forEach(role => { const blocked = srBlocked(role); %>
                             <option value="<%= role.id %>"<%= blocked ? ' disabled' : '' %>><%= role.name %><%= blocked ? ' (above the bot)' : '' %></option>
@@ -167,7 +172,7 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
                 </div>
                 <div class="cf-field">
                     <label>Statistic</label>
-                    <select class="form-select" name="configs[__INDEX__][stat_type]" required>
+                    <select class="form-select" name="configs[__INDEX__][stat_type]" aria-label="Statistic" required>
                         <% STAT_OPTIONS.forEach(opt => { %>
                             <option value="<%= opt.value %>"><%= opt.label %></option>
                         <% }) %>
@@ -177,7 +182,7 @@ const srBlocked = (r) => !!r.managed || (typeof srBotTop === 'number' && Number(
                 <div class="cf-field">
                     <label>Required value</label>
                     <div class="cf-input-unit">
-                        <input type="number" class="form-control" name="configs[__INDEX__][required_amount]" placeholder="1000" min="1" max="<%= STAT_OPTIONS[0].max %>" step="1" required>
+                        <input type="number" class="form-control" name="configs[__INDEX__][required_amount]" aria-label="Required value" placeholder="1000" min="1" max="<%= STAT_OPTIONS[0].max %>" step="1" required>
                         <span class="cf-unit sr-unit"><%= STAT_OPTIONS[0].unit %></span>
                     </div>
                     <label class="cf-choice">
@@ -208,13 +213,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const [roleSel, statSel] = item.querySelectorAll('select');
         const amount = item.querySelector('input[type=number]');
         const st = statOf(statSel.value);
+        // Worn or not has no value to fill in.
+        amount.disabled = amount.closest('.cf-input-unit').hidden = amount.closest('.cf-field').querySelector(':scope > label:not(.cf-choice)').hidden = !!st.yesNo;
         item.querySelector('.sr-stat-hint').textContent = st.hint;
         item.querySelector('.sr-unit').textContent = st.unit;
         amount.max = String(st.max);
         const role = roleSel.selectedOptions[0] && roleSel.value ? roleSel.selectedOptions[0].textContent.trim() : '';
         const n = Number(amount.value);
         item.querySelector('.sr-item-meta').textContent =
-            (role ? '@' + role.replace(/ \(above the bot\)$/, '') : 'No role picked') + ' at ' + (n > 0 ? n.toLocaleString('en-US') : '?') + ' ' + st.unit;
+            (role ? '@' + role.replace(/ \(above the bot\)$/, '') : 'No role picked') + (st.yesNo ? ' for wearing the server tag' : ' at ' + (n > 0 ? n.toLocaleString('en-US') : '?') + ' ' + st.unit);
     }
 
     // Renumber every rule so the posted configs[i][...] indexes are contiguous; new rules get
@@ -267,6 +274,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     ['change', 'input'].forEach(type => container.addEventListener(type, (e) => {
         const item = e.target.closest('.stat-role-item');
+        // Whoever takes the tag off should not keep the role, unless somebody unticks this.
+        if (item && type === 'change' && e.target.matches('select[name$="[stat_type]"]') && statOf(e.target.value).yesNo) item.querySelector('input[type=checkbox]').checked = true;
         if (item && e.target.matches('select, input[type=number]')) summarise(item);
     }));
 

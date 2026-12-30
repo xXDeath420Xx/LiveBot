@@ -24,8 +24,9 @@ test('routing: dash routes go to dash then bot; webhooks, WebSockets and the str
     assert.deepEqual(routeFor('GET', '/managed', pools, { dashRoute }), ['bot'], 'prefix means a path segment');
     assert.deepEqual(routeFor('GET', '/', pools, { dashRoute }), ['bot']);
     const all = parseDashRoutes('*');
-    for (const p of ['/webhooks/twitch', '/twitch/eventsub', '/api/webhooks/kofi', '/stream/bot/ws', '/stream/bot/hook/api/x', '/socket.io/', '/cfx/ws', '/throne/hook'])
+    for (const p of ['/webhooks/twitch', '/twitch/eventsub', '/api/webhooks/kofi', '/stream/bot/ws', '/stream/bot/hook/api/x', '/socket.io/', '/throne/hook'])
         assert.deepEqual(routeFor('POST', p, pools, { dashRoute: all }), ['bot'], p);
+    for (const p of ['/game', '/cfx/', '/cfx/api/v1/status', '/cfx-api/game']) assert.deepEqual(routeFor('GET', p, pools, { dashRoute: all }), ['dash', 'bot'], `${p}: the closed game's addresses are answered by the dashboard`);
     // Pages that show the runtime's live state (hub, feed) need the bot process; the rest stay dashboard pages.
     for (const p of ['/stream/bot', '/stream/bot/', '/stream/bot/devices', '/stream/bot/devices/link', '/stream/bot/automations', '/stream/bot/connections', '/stream/bot/dock/chat', '/stream/bot/dock/api/state'])
         assert.deepEqual(routeFor('GET', p, pools, { dashRoute: all }), ['bot'], p);
@@ -34,6 +35,9 @@ test('routing: dash routes go to dash then bot; webhooks, WebSockets and the str
     for (const p of ['/stream/bot/overlays', '/stream/bot/overlays/12', '/studio/web/alerts/12', '/studio/web/layout/3', '/stream/bot/community', '/stream/bot/community/media',
         '/stream/bot/api/chat-filters', '/stream/bot/api/giveaways/123/open', '/stream/bot/api/stats', '/stream/bot/api/labels', '/stream/bot/api/tip-links'])
         assert.deepEqual(routeFor('GET', p, pools, { dashRoute: all }), ['bot'], p);
+    // a tip starts an alert, and the overlays are connected to the bot; the streamer's public "where to tip me" page is an ordinary page
+    for (const s of ['patreon', 'shopify', 'throne']) assert.deepEqual(routeFor('POST', `/stream/bot/tips/${s}/${'a'.repeat(32)}`, pools, { dashRoute: all }), ['bot'], s);
+    assert.deepEqual(routeFor('GET', '/stream/bot/tips/AbCdEfGh12345678', pools, { dashRoute: all }), ['dash', 'bot']);
     // the Discord Activities keep each watch session in the process that made it: page, API and media all go to the bot
     for (const p of ['/activity', '/activity/', '/activity/index.html', '/activity/api/watch/state', '/activity/api/watch/diag',
         '/activity/media/auZPqMQBGm99yzOGEnWLYMcy/3/index.m3u8', '/activity/media/img/abc/def/sig', '/activity/greenhouse'])

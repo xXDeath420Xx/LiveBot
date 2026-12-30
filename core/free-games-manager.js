@@ -8,6 +8,7 @@ import SteamScraper from '../utils/scrapers/steam-scraper.js';
 import GOGScraper from '../utils/scrapers/gog-scraper.js';
 import PrimeGamingScraper from '../utils/scrapers/prime-gaming-scraper.js';
 import { gameKey } from '../utils/free-games-key.js';
+import { fetchChannelIn, isChannelGone } from '../utils/guild-channel.js';
 
 /**
  * Collapse a scraper's output to one entry per real game.
@@ -33,9 +34,58 @@ function dedupeGames(games) {
   return out;
 }
 
+/** The stores are checked about once an hour. A game not seen for this long is no longer given away. */
+const SEEN_HOURS = 3;
+/** A giveaway that was over for this long and starts again is announced again. */
+const REPEAT_DAYS = 14;
+
 /**
- * Manages free games discovery, storage, and notifications
+ * The games the stores give away right now, newest first: seen by a check in the last hours, and not past their end
+ * date. The one list behind /deals free, /deals search and /alerts freegames current. Steam and Prime Gaming name no
+ * end date, so without the check a game stayed on the list for good.
  */
+export async function currentFreeGames(limit = 25) {
+  const [rows] = await pool.execute(
+    `SELECT title, store, kind, url, org_price_usd, until_date, platform_windows, platform_mac, platform_linux
+       FROM free_games_products
+      WHERE updated_at > NOW() - INTERVAL ${SEEN_HOURS} HOUR
+        AND (until_date IS NULL OR until_date > NOW())
+   ORDER BY created_at DESC
+      LIMIT ${Number(limit)}`
+  );
+  return rows;
+}
+
+// Platform filtering is an INTERSECTION, not a veto.
+//
+// The old rule was "if the game runs on Windows and you did not tick Windows, skip it",
+// which drops a Windows+Linux game for a Linux-only subscriber even though they can play
+// it. Since platform_windows defaults to true on nearly every product, unticking Windows
+// silenced a subscription almost entirely. The right question is whether the game runs on
+// at least one platform the subscriber asked for.
+// Console and mobile flags only ever came from the retired aggregator; the four storefront
+// scrapers set Windows/Mac/Linux and nothing else. The columns stay in the schema (harmless,
+// and historic rows still carry them) but they are no longer offered as filters anywhere.
+const PLATFORMS = [
+  ['platform_windows', 'filter_windows'],
+  ['platform_mac', 'filter_mac'],
+  ['platform_linux', 'filter_linux'],
+  ['platform_xbox', 'filter_xbox'],
+  ['platform_playstation', 'filter_playstation'],
+  ['platform_switch', 'filter_switch'],
+  ['platform_android', 'filter_android'],
+  ['platform_ios', 'filter_ios'],
+  ['platform_vr', 'filter_vr'],
+];
+
+/** Does it run on something this subscription asks for? */
+export function suitsPlatforms(sub, product) {
+  const productPlatforms = PLATFORMS.filter(([p]) => product[p]);
+  // A product with no platform data at all tells us nothing — deliver rather than suppress.
+  if (!productPlatforms.length) return true;
+  return productPlatforms.some(([, f]) => sub[f] === undefined || sub[f]);
+}
+
 /**
  * The single in-flight notification pass for this process, shared by every manager instance —
  * the default bot's and each custom bot's — because they all notify from the same subscription
@@ -111,45 +161,7 @@ export default class FreeGamesManager {
         continue;
       }
 
-      const deduped = dedupeGames(games);
-      if (deduped.length !== (games?.length ?? 0)) {
-        logger.warn(`[FreeGamesManager] ${platform} returned ${games.length} games but only ${deduped.length} are distinct — ` +
-          'the scraper is repeating itself. Announcing the deduplicated set.');
-      }
-
-      if (deduped.length > 0) {
-        // A scraper that has never run has no backlog boundary: every offer it can currently
-        // see looks new, so its first cycle would dump its whole catalogue into every
-        // subscribed channel at once. Record them as known and announce nothing; the next
-        // cycle posts only what appeared since.
-        const prime = !(await this.hasRunBefore(platform));
-        if (prime) {
-          logger.info(`[FreeGamesManager] ${platform} has never run — priming with ` +
-            `${deduped.length} current offer(s) instead of announcing them`);
-        }
-
-        // Process games in parallel batches of 5 to avoid overwhelming the database
-        const batchSize = 5;
-        for (let i = 0; i < deduped.length; i += batchSize) {
-          const batch = deduped.slice(i, i + batchSize);
-          const announcements = await Promise.all(
-            batch.map(game => this.processGame(game, prime).catch(() => null))
-          );
-
-          for (const announcement of announcements) {
-            if (announcement) {
-              newAnnouncements.push(announcement);
-            }
-          }
-        }
-
-        // Update scraper cache
-        await this.updateScraperCache(platform, deduped, null);
-      } else {
-        // Record the run even on an empty result, so an initially-quiet source is not
-        // treated as brand new (and re-primed) on its next cycle.
-        await this.updateScraperCache(platform, [], null);
-      }
+      newAnnouncements.push(...await this.saveCheck(platform, games));
     }
 
     logger.info(`[FreeGamesManager] Found ${newAnnouncements.length} new announcement(s)`);
@@ -176,34 +188,7 @@ export default class FreeGamesManager {
       // Use cached results when available, otherwise fetch fresh
       const games = await scraper.getCachedOrFetch();
 
-      if (games && games.length > 0) {
-        // Same first-run rule as checkForNewGames — a source's opening catalogue is a backlog,
-        // not news. Either entry point can be the one that runs a scraper first.
-        const prime = !(await this.hasRunBefore(platformName));
-        if (prime) {
-          logger.info(`[FreeGamesManager] ${platformName} has never run — priming with ` +
-            `${games.length} current offer(s) instead of announcing them`);
-        }
-
-        // Process games sequentially to avoid DB contention
-        for (const game of games) {
-          try {
-            const announcement = await this.processGame(game, prime);
-            if (announcement) {
-              newAnnouncements.push(announcement);
-            }
-          } catch (err) {
-            logger.error(`[FreeGamesManager] Error processing game ${game.title}`, {
-              error: err.message
-            });
-          }
-        }
-
-        // Update scraper cache in DB
-        await this.updateScraperCache(platformName, games, null);
-      } else {
-        await this.updateScraperCache(platformName, [], null);
-      }
+      newAnnouncements.push(...await this.saveCheck(platformName, games));
 
       logger.info(`[FreeGamesManager] ${platformName}: Found ${games?.length || 0} games, ${newAnnouncements.length} new`);
 
@@ -218,6 +203,52 @@ export default class FreeGamesManager {
   }
 
   /**
+   * Store what a check of one store found and announce what is new. Both kinds of check end here.
+   * @param {string} platform - Store that was checked (epic, steam, gog, prime)
+   * @param {Array} games - What its scraper found; a scraper that fails also gives an empty list
+   * @returns {Promise<Array>} Array of new announcements created
+   */
+  async saveCheck(platform, games) {
+    const found = dedupeGames(games);
+    if (found.length !== (games?.length ?? 0)) {
+      logger.warn(`[FreeGamesManager] ${platform} returned ${games.length} games but only ${found.length} are distinct — ` +
+        'the scraper is repeating itself. Announcing the deduplicated set.');
+    }
+
+    const created = [];
+    if (found.length > 0) {
+      // A scraper that has never run has no backlog boundary: every offer it can currently
+      // see looks new, so its first cycle would dump its whole catalogue into every
+      // subscribed channel at once. Record them as known and announce nothing; the next
+      // cycle posts only what appeared since.
+      const prime = !(await this.hasRunBefore(platform));
+      if (prime) {
+        logger.info(`[FreeGamesManager] ${platform} has never run — priming with ` +
+          `${found.length} current offer(s) instead of announcing them`);
+      }
+
+      // One after the other: a handful of games, and no contention in the database.
+      for (const game of found) {
+        const announcement = await this.processGame(game, prime);
+        if (announcement) created.push(announcement);
+      }
+
+      // The store answered, so what it no longer lists is over. Three hours of grace, because the details of a
+      // single game can fail to load. updated_at stays: it is when the game was last seen free.
+      await pool.execute(
+        `UPDATE free_games_products SET is_active = 0, updated_at = updated_at
+          WHERE store = ? AND is_active = 1 AND updated_at < NOW() - INTERVAL ${SEEN_HOURS} HOUR`,
+        [platform]
+      );
+    }
+
+    // Record the run even on an empty result, so an initially-quiet source is not
+    // treated as brand new (and re-primed) on its next cycle.
+    await this.updateScraperCache(platform, found, null);
+    return created;
+  }
+
+  /**
    * Process a game: save to database and create announcement if new
    * @param {Object} gameData - Normalized game object
    * @returns {Promise<Object|null>} Announcement object if created, null otherwise
@@ -225,30 +256,24 @@ export default class FreeGamesManager {
   async processGame(gameData, prime = false) {
     try {
       // Check if product already exists
-      const [existingProducts] = await pool.execute(
-        'SELECT id FROM free_games_products WHERE external_id = ?',
+      const [[known]] = await pool.execute(
+        `SELECT id, is_active, updated_at < NOW() - INTERVAL ${REPEAT_DAYS} DAY AS long_gone
+           FROM free_games_products WHERE external_id = ?`,
         [gameData.external_id]
       );
 
-      let productId;
+      if (known) await this.updateProduct(known.id, gameData);
+      const productId = known ? known.id : await this.insertProduct(gameData);
 
-      if (existingProducts.length > 0) {
-        // Update existing product
-        productId = existingProducts[0].id;
-        await this.updateProduct(productId, gameData);
-        return null; // Not a new game
-      } else {
-        // Insert new product
-        productId = await this.insertProduct(gameData);
+      // Known and still on offer, or back after a short gap: nothing new. A giveaway that ended
+      // and starts again weeks later is news once more.
+      if (known && (known.is_active || !known.long_gone)) return null;
 
-        // On a priming run the product is recorded but deliberately not announced — see
-        // checkForNewGames. Returning null keeps it out of the notification batch.
-        if (prime) return null;
+      // On a priming run the product is recorded but deliberately not announced — see
+      // saveCheck. Returning null keeps it out of the notification batch.
+      if (prime) return null;
 
-        // Create announcement for new game
-        const announcement = await this.createAnnouncement(productId, gameData);
-        return announcement;
-      }
+      return await this.createAnnouncement(productId, gameData);
 
     } catch (error) {
       logger.error('[FreeGamesManager] Error processing game', {
@@ -326,7 +351,7 @@ export default class FreeGamesManager {
     await pool.execute(
       `UPDATE free_games_products SET
         title = ?, description = ?, url = ?, thumbnail_url = ?,
-        org_price_usd = ?, until_date = ?, updated_at = NOW()
+        org_price_usd = ?, until_date = ?, is_active = 1, updated_at = NOW()
       WHERE id = ?`,
       [
         gameData.title,
@@ -347,14 +372,10 @@ export default class FreeGamesManager {
    * @returns {Promise<Object>} Announcement object
    */
   async createAnnouncement(productId, gameData) {
-    // Determine channel type.
-    // `notify_dlc` and `notify_loot` existed as subscription columns but nothing ever routed to
-    // them, so a server that unticked DLC still got DLC. Kind decides first, then keep-vs-timed.
-    const channel =
-      gameData.kind === 'dlc' ? 'dlc'
-      : (gameData.kind === 'loot' || gameData.kind === 'beta') ? 'loot'
-      : gameData.is_free_to_keep ? 'free'
-      : 'weekend';
+    // Which of the page's offers it belongs to: SUBSCRIPTION_TOGGLES.kinds in dashboard/routes/api/features/free-games.js.
+    // The stores are read for 100% discounts, so what they find is a game or an add-on that is kept. No source
+    // names free weekends or Game Pass titles, and Prime games go by the store filter.
+    const channel = gameData.kind === 'dlc' ? 'dlc' : 'free';
 
     // Create announcement
     const [result] = await pool.execute(
@@ -454,6 +475,7 @@ export default class FreeGamesManager {
       JOIN free_games_products p ON ap.product_id = p.id
       WHERE a.is_active = 1
         AND a.notified = 0
+        AND p.is_active = 1
         AND (a.until_date IS NULL OR a.until_date > NOW())
         AND (p.until_date IS NULL OR p.until_date > NOW())
       GROUP BY a.id
@@ -579,7 +601,7 @@ export default class FreeGamesManager {
 
         // The guild may already have been told about this game by the bot we are replacing. Their
         // members do not care which bot posted it — to them it is simply the same game, twice.
-        if (await this.guildHasSeenProducts(sub.guild_id, products)) {
+        if (await this.guildHasSeenProducts(sub.guild_id, products, announcement.id)) {
           logger.info(`[FreeGamesManager] guild ${sub.guild_id} already saw "${announcement.title}" (announced by the previous bot) — skipping`);
           await this.recordDelivered(sub.id, announcement.id);
           skipCount++;
@@ -666,34 +688,38 @@ export default class FreeGamesManager {
   }
 
   /**
-   * Has this GUILD already been shown these games — by anyone, us or the bot we replaced?
+   * Has this GUILD already been shown these games — by anyone, us or the bot we replaced? Only the two weeks
+   * before the announcement count: an older post was about an earlier giveaway. Our own post of this very
+   * announcement does not count either, or a second channel of the same server would get nothing.
    *
    * Matched on store-URL identity, never on title (see utils/free-games-key.js). A product whose
    * URL we cannot parse yields no key, and a game with no key is treated as NOT seen: an unknown
    * must fall through to "announce it" rather than silently suppress a real free game.
    */
-  async guildHasSeenProducts(guildId, products) {
+  async guildHasSeenProducts(guildId, products, announcementId) {
     const keys = products.map(p => gameKey(p.url)).filter(Boolean);
     if (!keys.length) return false;
 
     const [rows] = await pool.execute(
-      `SELECT game_key FROM free_games_seen
-        WHERE guild_id = ? AND game_key IN (${keys.map(() => '?').join(',')})`,
-      [guildId, ...keys]);
+      `SELECT s.game_key FROM free_games_seen s JOIN free_games_announcements a ON a.id = ?
+        WHERE s.guild_id = ? AND s.game_key IN (${keys.map(() => '?').join(',')})
+          AND s.seen_at > a.published_at - INTERVAL ${REPEAT_DAYS} DAY
+          AND (s.source = 'incumbent' OR s.seen_at < a.published_at)`,
+      [announcementId, guildId, ...keys]);
 
     // Every game in the announcement must already be seen. If a bundle contains one new game among
     // three old ones, the guild has not seen it and it goes out.
     return rows.length === keys.length;
   }
 
-  /** Remember that this guild has now been shown these games, so nothing ever announces them twice. */
+  /** Remember that this guild has now been shown these games, and when. */
   async recordSeen(guildId, products, source = 'us') {
     for (const p of products) {
       const key = gameKey(p.url);
       if (!key) continue;
       await pool.execute(
         `INSERT INTO free_games_seen (guild_id, game_key, title, source) VALUES (?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE seen_at = seen_at`,
+         ON DUPLICATE KEY UPDATE title = VALUES(title), source = VALUES(source), seen_at = NOW()`,
         [guildId, key, p.title ?? null, source]);
     }
   }
@@ -712,13 +738,12 @@ export default class FreeGamesManager {
     // coerces anything unrecognised to. Historic rows from the retired GamerPower aggregator
     // carried stores that are no longer in it; they were deleted by migration 219, and any that
     // somehow survive land on 'other' rather than throwing.
-    const KNOWN_CHANNELS = new Set(['free', 'weekend', 'dlc', 'prime', 'gamepass']);
     // There is no Humble store here on purpose (register H-308): only the GamerPower aggregator ever
     // reported Humble giveaways, and it was removed for the reason above, so the Humble filter was
     // taken off every surface rather than kept as a switch that cannot change a notification.
     const KNOWN_STORES = new Set(['steam', 'epic', 'gog', 'prime', 'other']);
 
-    const channel = KNOWN_CHANNELS.has(announcement.channel) ? announcement.channel : 'free';
+    const channel = announcement.channel === 'dlc' ? 'dlc' : 'free';
     const store = KNOWN_STORES.has(product.store) ? product.store : 'other';
 
     const [subscriptions] = await pool.execute(
@@ -726,34 +751,7 @@ export default class FreeGamesManager {
         WHERE is_enabled = 1 AND notify_${channel} = 1 AND filter_${store} = 1`
     );
 
-    // Platform filtering is an INTERSECTION, not a veto.
-    //
-    // The old rule was "if the game runs on Windows and you did not tick Windows, skip it",
-    // which drops a Windows+Linux game for a Linux-only subscriber even though they can play
-    // it. Since platform_windows defaults to true on nearly every product, unticking Windows
-    // silenced a subscription almost entirely. The right question is whether the game runs on
-    // at least one platform the subscriber asked for.
-    // Console and mobile flags only ever came from the retired aggregator; the four storefront
-    // scrapers set Windows/Mac/Linux and nothing else. The columns stay in the schema (harmless,
-    // and historic rows still carry them) but they are no longer offered as filters anywhere.
-    const PLATFORMS = [
-      ['platform_windows', 'filter_windows'],
-      ['platform_mac', 'filter_mac'],
-      ['platform_linux', 'filter_linux'],
-      ['platform_xbox', 'filter_xbox'],
-      ['platform_playstation', 'filter_playstation'],
-      ['platform_switch', 'filter_switch'],
-      ['platform_android', 'filter_android'],
-      ['platform_ios', 'filter_ios'],
-      ['platform_vr', 'filter_vr'],
-    ];
-
-    return subscriptions.filter(sub => {
-      const productPlatforms = PLATFORMS.filter(([p]) => product[p]);
-      // A product with no platform data at all tells us nothing — deliver rather than suppress.
-      if (!productPlatforms.length) return true;
-      return productPlatforms.some(([, f]) => sub[f] === undefined || sub[f]);
-    });
+    return subscriptions.filter(sub => suitsPlatforms(sub, product));
   }
 
   /**
@@ -768,11 +766,13 @@ export default class FreeGamesManager {
       // Get the correct bot for this guild
       let botClient = this.client;
       let usingCustomBot = false;
+      let starting = false;   // its own bot is not there yet, and the main bot cannot see this server
 
       if (global.botManager) {
         const botId = global.botManager.guildBotMapping.get(subscription.guild_id);
         if (botId) {
           const customClient = global.botManager.getClient(botId);
+          starting = customClient?.isReady?.() === false || !customClient;
           if (customClient) {
             botClient = customClient;
             usingCustomBot = true;
@@ -781,7 +781,14 @@ export default class FreeGamesManager {
       }
 
       // Get the channel
-      const channel = await botClient.channels.fetch(subscription.discord_channel_id).catch(() => null);
+      let problem = null;
+      const channel = await fetchChannelIn(botClient, subscription.guild_id, subscription.discord_channel_id).catch((err) => { problem = err; return null; });
+
+      // No answer for a moment is not a channel that is gone: the next check tries this server again.
+      if (!channel && !isChannelGone(problem) && (problem?.code !== 50001 || starting)) {
+        logger.warn(`[FreeGamesManager] Channel ${subscription.discord_channel_id} of guild ${subscription.guild_id} could not be reached (${problem?.message ?? 'the bot is starting'}); trying again at the next check`);
+        return false;
+      }
 
       if (!channel) {
         // A deleted channel is PERMANENT, not a blip. Now that a failure keeps an announcement open
@@ -797,21 +804,7 @@ export default class FreeGamesManager {
         return true; // "nothing left to do here", not "the guild got it"
       }
 
-      // Build embed
-      const embed = this.buildAnnouncementEmbed(announcement, products);
-
-      // Build message content
-      let content = subscription.custom_message || `🎮 **Free Game Alert!**`;
-
-      if (subscription.mention_role_id) {
-        content = `<@&${subscription.mention_role_id}> ${content}`;
-      }
-
-      // Send notification
-      const message = await channel.send({
-        content,
-        embeds: [embed]
-      });
+      const message = await channel.send(this.announcementMessage(subscription, announcement, products));
 
       // The message is now visible in the guild. Everything from here on MUST NOT be able to report
       // failure — a "failed" send whose post actually landed is what caused the duplicate re-post.
@@ -841,6 +834,16 @@ export default class FreeGamesManager {
       });
       return false;
     }
+  }
+
+  /** What one subscription posts; also what its page shows (core/post-previews/free-games.js). */
+  announcementMessage(subscription, announcement, products) {
+    const content = subscription.custom_message || `🎮 **Free Game Alert!**`;
+    return {
+      content: subscription.mention_role_id ? `<@&${subscription.mention_role_id}> ${content}` : content,
+      embeds: [this.buildAnnouncementEmbed(announcement, products)],
+      allowedMentions: { parse: [], roles: subscription.mention_role_id ? [subscription.mention_role_id] : [] }
+    };
   }
 
   /**
@@ -945,7 +948,7 @@ export default class FreeGamesManager {
     const storeName = storeNames[product.store] || product.store;
 
     embed.setFooter({
-      text: `via freestuffbot.xyz • ${storeName}`,
+      text: storeName,
       iconURL: product.store === 'epic'
         ? 'https://cdn2.unrealengine.com/Epic+Games+Node%2Fxlarge_whitetext_blackback_epiclogo_504x512_1529964470588-503x512-ac795e81c54b27aaa2e196456dd307bfe4ca3ca4.jpg'
         : undefined

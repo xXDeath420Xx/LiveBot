@@ -118,6 +118,27 @@ test('every Logging-page category shows colour pickers or why it has none', () =
     for (const key of keys) assert.ok(key in la.LOG_ACTIONS || key in la.NOT_POSTED, `page category ${key} has no colour row`);
     const rows = la.actionColorRows('g1', {}, () => '#000000');
     for (const key of keys) assert.ok(rows[key], key);
+    assert.deepEqual(la.LOG_CATEGORIES.filter(c => !keys.includes(c)), [], 'a category without a switch on the page');
+});
+
+test('every log line has a switch: its category is on the Logging page', () => {
+    const isLive = logManagerLiveness(CODE_FILES.filter(f => f !== 'core/log-manager.js').map(read).join('\n'));
+    const seen = new Set();
+    for (const file of CODE_FILES) {
+        const src = read(file);
+        if (!src.includes('sendLogEmbed(')) continue;
+        for (const args of callArgs(src, 'sendLogEmbed')) {
+            if (file === 'core/log-manager.js' && !isLive(args.index)) continue;
+            // 'ban', or cond ? 'roleReorder' : 'channelReorder'
+            const names = ((args[1] || '').replace(/^[^?]*\?(?!\.)/, '').match(/'([^']+)'/g) || []).map(s => s.slice(1, -1));
+            if (!names.length) { assert.ok(['core/feature-log.js', 'core/log-manager.js'].includes(file), `${file}: sendLogEmbed with a computed category: ${args[1]}`); continue; }
+            for (const name of names) {
+                assert.ok(la.LOG_CATEGORIES.includes(name), `${file}: '${name}' has no switch on the Logging page (add it to LOG_ACTIONS and to logging.ejs)`);
+                seen.add(name);
+            }
+        }
+    }
+    assert.ok(seen.size > 40, `${seen.size} categories found`);
 });
 
 test('every log call in a multi-action category names a known action; every action is used', () => {
@@ -148,7 +169,16 @@ test('every log call in a multi-action category names a known action; every acti
     for (const file of CODE_FILES) {
         if (file === 'core/feature-log.js') continue;
         const src = stripComments(read(file));
-        if (!src.includes('logFeatureEvent(')) continue;
+        // The owner's own log (core/owner-log.js): ownerLog('<action>', () => ({…})).
+        if (src.includes('ownerLog(') && file !== 'core/owner-log.js') {
+            for (const args of callArgs(src, 'ownerLog')) {
+                const key = args[0]?.match(/^'([^']+)'$/)?.[1];
+                assert.ok(la.isLogAction(key), `${file}: ownerLog needs a registered action, got ${args[0]}`);
+                assert.ok(/^\(\)\s*=>/.test(args[1]), `${file}: ownerLog('${key}') details must be () => …`);
+                used.add(key);
+            }
+        }
+        if (!src.includes('logFeatureEvent(') || file === 'core/owner-log.js') continue;
         for (const args of callArgs(src, 'logFeatureEvent')) {
             const literals = (args[1]?.match(/'([^']+)'/g) || []).map(s => s.slice(1, -1));
             // Action keys among the literals: registered keys, or '<known category>.<x>' (a typo must fail).

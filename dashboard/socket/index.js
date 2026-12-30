@@ -12,9 +12,11 @@ import { statsHandler } from './handlers/stats.js';
 import { moderationHandler } from './handlers/moderation.js';
 import { streamHandler } from './handlers/stream.js';
 import { cahHandler } from './handlers/cah.js';
+import { musicHandler, tellMusicPages } from './handlers/music.js';
 import { initWebAdapter } from '../../core/cah-web-adapter.js';
 import { isSuperAdmin } from '../../utils/constants.js';
 import { liveGuildAccess } from '../services/guild-access.js';
+import { addLiveSource } from '../config/live-connections.js';
 
 function botGuild(guildId) {
     const client = global.botManager?.getClientForGuild?.(guildId);
@@ -38,6 +40,24 @@ export async function socketCanManageGuild(user, guildId, { resolveGuild = botGu
 /** The guild ids this socket was authorised for by join:guild. Handlers check this before reading or sending. */
 export function socketMayRead(socket, guildId) {
     return !!guildId && socket.authorizedGuilds instanceof Set && socket.authorizedGuilds.has(String(guildId));
+}
+
+const RECHECK_MS = 5 * 60 * 1000;
+
+/**
+ * The rights are asked when a page joins its server's room, and a tab can stay open for days: somebody who lost them stops receiving that
+ * server's updates here. When Discord does not answer nothing changes, as on the pages.
+ */
+export async function recheckSocket(socket, { resolveGuild = botGuild, access = liveGuildAccess } = {}) {
+    if (!socket.user?.id || isSuperAdmin(socket.user.id)) return;
+    for (const guildId of [...(socket.authorizedGuilds || [])]) {
+        const guild = resolveGuild(guildId);
+        const r = guild ? await access(guild, socket.user.id).catch(() => ({ ok: null })) : { ok: null };
+        if (r.ok !== false) continue;
+        socket.authorizedGuilds.delete(guildId);
+        socket.leave(`guild:${guildId}`);
+        socket.emit('guild:denied', { guildId });
+    }
 }
 
 let io = null;
@@ -80,6 +100,14 @@ export function initializeSocket(httpServer, sessionMiddleware) {
         }
         next();
     });
+
+    // A socket goes with the sign-in it was opened with. Guests have no sign-in to lose.
+    addLiveSource(() => [...io.sockets.sockets.values()].filter((s) => s.user?.id && s.user.kind !== 'guest')
+        .map((s) => ({ sessionId: s.request.sessionID, end: () => s.disconnect(true) })));
+
+    setInterval(() => {
+        for (const s of io.sockets.sockets.values()) if (s.authorizedGuilds?.size) void recheckSocket(s).catch(() => {});
+    }, RECHECK_MS).unref?.();
 
     // Connection handler
     io.on('connection', (socket) => {
@@ -124,6 +152,7 @@ export function initializeSocket(httpServer, sessionMiddleware) {
         moderationHandler(io, socket);
         streamHandler(io, socket);
         cahHandler(io, socket);
+        musicHandler(io, socket);
 
         // Disconnection
         socket.on('disconnect', (reason) => {
@@ -138,6 +167,7 @@ export function initializeSocket(httpServer, sessionMiddleware) {
 
     // Wire the CAH engine → Socket.io broadcast bridge (no-op until games exist)
     initWebAdapter(() => io);
+    tellMusicPages(io);
 
     logger.info('[Socket.io] Server initialized');
     return io;

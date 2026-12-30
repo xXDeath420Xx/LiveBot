@@ -34,17 +34,18 @@ export async function reportTicketButtonError(interaction, content) {
 
 /**
  * Close the ticket from a button press: the Close button itself, or "Close" on the "Are you sure?"
- * prompt (`fromConfirm`, an ephemeral message, so the notice goes to the channel instead).
+ * prompt (`fromConfirm`, an ephemeral message, so the notice goes to the channel instead). `ack` is what the
+ * pressed message becomes; the member's "Yes, close it" (core/ticket-ask-close.js) has its own.
  * The interaction is acknowledged first (Discord allows 3 seconds), and only then, on the archive path,
  * is the row closed: a second press is told it lost instead of announcing a second close, and a press
  * that could not be acknowledged leaves the ticket untouched. Anything that fails between closing the
  * row and closeTicket opens it again.
- * @param {{ fromConfirm?: boolean, db?: { execute: Function } }} [opts]  db: tests pass a fake
+ * @param {{ fromConfirm?: boolean, ack?: object, db?: { execute: Function } }} [opts]  db: tests pass a fake
  */
-export async function runTicketClose(interaction, ticket, config, { fromConfirm = false, db = pool } = {}) {
+export async function runTicketClose(interaction, ticket, config, { fromConfirm = false, ack = { content: 'Closing the ticket…', components: [] }, db = pool } = {}) {
     const archive = closePath(config) === 'archive';
 
-    if (fromConfirm) await interaction.update({ content: 'Closing the ticket…', components: [] });
+    if (fromConfirm) await interaction.update(ack);
     else await interaction.deferReply();
 
     let claimed = false;

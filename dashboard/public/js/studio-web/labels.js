@@ -16,10 +16,11 @@
         var f = S.el('div', 'sb-field is-wide');
         var l = S.el('label', null, label); l.setAttribute('for', id);
         var g = S.el('div', 'cf-input-group');
-        var i = S.el('input'); i.type = 'text'; i.readOnly = true; i.id = id; i.value = value;
+        var i = S.el('input'); i.type = 'password'; i.readOnly = true; i.id = id; i.value = value; i.setAttribute('aria-label', label);
         var b = S.el('button', 'btn btn-secondary btn-sm', 'Copy'); b.type = 'button'; b.setAttribute('data-copy', id); b.setAttribute('aria-label', 'Copy: ' + label);
         g.appendChild(i); g.appendChild(b);
         f.appendChild(l); f.appendChild(g);
+        CFDialog.cover(i);   // the page says to keep it private
         return f;
     }
     function draw() {

@@ -14,7 +14,7 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
-import { getTwitchScheduleManager } from '../../../../jobs/twitch-schedule-scheduler.js';
+import { getTwitchScheduleManager, switchDiscordEvents } from '../../../../jobs/twitch-schedule-scheduler.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
 
 const router = express.Router({ mergeParams: true });
@@ -143,7 +143,8 @@ router.patch('/:id', async (req, res) => {
             mentionRoleId,
             customMessage,
             channelId,
-            viewMode
+            viewMode,
+            discordEvents
         } = req.body;
 
         // Verify the sync belongs to this guild (SELECT *: paused_reason exists after migration 434)
@@ -156,8 +157,7 @@ router.patch('/:id', async (req, res) => {
         const movesChannel = !!newChannel && newChannel !== String(existing.discord_channel_id);
         if (movesChannel) {
             const botGuild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
-            const target = botGuild?.channels.cache.get(newChannel);
-            if (botGuild && (!target || !target.isTextBased?.())) {
+            if (!botGuild?.channels.cache.get(newChannel)?.isTextBased?.()) {
                 return res.status(400).json({ error: 'Pick a text channel in this server' });
             }
         }
@@ -201,15 +201,17 @@ router.patch('/:id', async (req, res) => {
             params.push(v);
         }
 
-        if (sets.length === 0) {
+        if (sets.length === 0 && discordEvents === undefined) {
             return res.status(400).json({ error: 'No fields to update' });
         }
 
-        params.push(id);
-        await pool.execute(
-            `UPDATE twitch_schedule_sync_config SET ${sets.join(', ')} WHERE id = ?`,
-            params
-        );
+        if (sets.length) {
+            await pool.execute(
+                `UPDATE twitch_schedule_sync_config SET ${sets.join(', ')} WHERE id = ?`,
+                [...params, id]
+            );
+        }
+        if (discordEvents !== undefined) await switchDiscordEvents(guildId, id, !!discordEvents);
 
         res.json({ success: true });
     } catch (error) {

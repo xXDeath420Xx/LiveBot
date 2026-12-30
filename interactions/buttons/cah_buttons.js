@@ -13,14 +13,14 @@
  * Error codes are turned into player text by core/cah-text.js.
  */
 import {
-    ActionRowBuilder, PermissionFlagsBits,
-    ModalBuilder, TextInputBuilder, TextInputStyle
+    ActionRowBuilder, PermissionFlagsBits
 } from 'discord.js';
 import { cahAction } from '../../core/cah-actions.js';
 import { cahErrorText, stateLabel } from '../../core/cah-text.js';
 import { buildHandSelectMenu, buildHandEmbed } from '../../core/cah-discord-adapter.js';
 import logger from '../../utils/logger.js';
 import { displayNameFor } from '../../utils/display-name.js';
+import { modalForm } from '../../core/modal-form.js';
 
 function gameFromId(customId) {
     const parts = customId.split(':');
@@ -30,18 +30,7 @@ function gameFromId(customId) {
 const fail = (interaction, r) => `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`;
 
 export function buildPasswordModal(gameId) {
-    return new ModalBuilder()
-        .setCustomId(`cah_pwjoin:${gameId}`)
-        .setTitle('🔒 Password required')
-        .addComponents(new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-                .setCustomId('password')
-                .setLabel('Lobby password')
-                .setStyle(TextInputStyle.Short)
-                .setRequired(true)
-                .setMinLength(1)
-                .setMaxLength(64)
-        ));
+    return modalForm(`cah_pwjoin:${gameId}`, '🔒 Password required', [{ id: 'password', label: 'Lobby password', min: 1, max: 64 }]);
 }
 
 export async function handleCahJoin(interaction) {
@@ -67,7 +56,7 @@ export async function handleCahStart(interaction) {
     const { gameId } = gameFromId(interaction.customId);
     await interaction.deferUpdate();
     const r = await cahAction('start', {
-        gameId, userId: interaction.user.id,
+        gameId, userId: interaction.user.id, guildId: interaction.guildId,
         isAdmin: !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
     });
     if (!r.ok) {

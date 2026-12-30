@@ -332,14 +332,14 @@
 
     function wireLifecycle() {
         document.querySelectorAll('[data-life]').forEach(function (btn) {
-            btn.addEventListener('click', function () {
+            btn.addEventListener('click', async function () {
                 var op = btn.getAttribute('data-life');
                 var warn = op === 'stop'
-                    ? 'Stop the server? Anyone playing will be disconnected.'
+                    ? ['Stop the server?', 'Stop the server', { text: 'Anyone playing is disconnected.', keep: 'Leave it running' }]
                     : op === 'restart'
-                        ? 'Restart? Players get warnings at 5 minutes and 1 minute, then the server bounces.'
+                        ? ['Restart the server?', 'Restart it', { text: 'Players get warnings at 5 minutes and at 1 minute, then it restarts.', keep: 'Leave it running', danger: true }]
                         : null;
-                if (warn && !window.confirm(warn)) return;
+                if (warn && !await CFDialog.ask(...warn)) return;
 
                 setBusy(btn, true);
                 api('/windrose/api/lifecycle/' + op, { method: 'POST', body: {} })

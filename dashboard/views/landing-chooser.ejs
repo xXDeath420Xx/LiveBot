@@ -87,17 +87,17 @@
     .show .cap span{display:block;color:var(--text-secondary);font-size:.8125rem;line-height:1.5}
   </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'CertiFried Utility — Discord, Twitch & Kick bots', description: 'CertiFried Utility — server management and community games on Discord, a stream bot for Twitch and Kick, and a shared-banlist defense network on Kick. Pick where you need us.' }) %>
+<%- include('partials/site-head', { title: 'CertiFried MultiTool: Discord, Twitch, Kick and YouTube bots', description: 'CertiFried MultiTool: server management, protection and community games on Discord, a stream bot for Twitch, Kick and YouTube, and a shared ban list for Kick channels. Every feature is free.' }) %>
 </head>
 <body class="cfs-body">
-<%- include('partials/site-header', { active: 'home', user: locals.user || null, returnTo: '/dashboard' }) %>
+<%- include('partials/site-header', { active: 'home', user: locals.user || null, returnTo: '/home' }) %>
   <main id="main-content" tabindex="-1" class="wrap">
     <div class="hero">
       <div class="hero-text">
-      <h1>One toolkit for <span class="g">Discord</span>, <span class="g">Twitch</span> and <span class="g">Kick</span>.</h1>
-      <p class="lede">Server management, protection and community games for Discord, a stream bot for Twitch and Kick, and a shared ban list for Kick channels. Every feature is free.</p>
+      <h1>One toolkit for <span class="g">Discord</span>, <span class="g">Twitch</span>, <span class="g">Kick</span> and <span class="g">YouTube</span>.</h1>
+      <p class="lede">Server management, protection and community games for Discord, a stream bot for Twitch, Kick and YouTube, and a shared ban list for Kick channels. Every feature is free.</p>
       <div class="cta">
-        <% const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null); const _invite = _cid ? 'https://discord.com/oauth2/authorize?client_id=' + _cid + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite'; %>
+        <% const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null); const _invite = (_cid && locals.botInvite) ? locals.botInvite(_cid) : '/invite'; %>
         <a class="btn btn-primary btn-lg" href="<%= _invite %>">Add to Discord</a>
         <a class="btn btn-secondary btn-lg" href="<%= discordHref %>"><%= locals.discordLoggedIn ? 'Open dashboard' : 'Log in to the dashboard' %></a>
         <a class="btn btn-secondary btn-lg" href="/docs">Read the docs</a>
@@ -137,16 +137,16 @@
       <a class="card d" href="<%= discordHref %>">
         <span class="badge">Discord bot<% if (locals.discordLoggedIn) { %> <span class="signed">Signed in</span><% } %></span>
         <h2>Manage a Discord server</h2>
-        <p>Moderation, raid and scam protection, verification, levels, economy, music, giveaways, reaction roles and stream alerts, plus games such as a D&amp;D 5e RPG, word games and Cards Against Humanity. Every feature can be set up from the dashboard.</p>
+        <p>Moderation, raid and scam protection, verification, levels, economy, music, giveaways, reaction roles and stream alerts, plus games such as a D&amp;D 5e RPG, word games and Cards Against Humanity. Almost every feature can be set up from the dashboard; a few have only commands.</p>
         <span class="go"><%= locals.discordLoggedIn ? 'Open dashboard' : 'Log in with Discord' %></span>
         <div class="mini">
           <div><b><%= Number(locals.discordServers || 0).toLocaleString() %></b><span>servers<% if (Number(locals.customBotServers || 0) > 0) { %><span class="sub"><%= Number(locals.customBotServers).toLocaleString() %> on a custom bot</span><% } %></span></div>
         </div>
       </a>
       <a class="card t" href="/stream/bot">
-        <span class="badge">Twitch stream bot<% if (locals.discordLoggedIn) { %> <span class="signed">Signed in</span><% } %></span>
-        <h2>Run a Twitch stream</h2>
-        <p>Chat commands, timers, loyalty points, sound alerts, overlays and song requests, with go-live posts in your Discord. Bring your Nightbot, StreamElements, Moobot, Firebot or Streamer.bot setup with the importer, and run it from the free CertiFried Studio app. Sign in with Discord, then connect your channel.</p>
+        <span class="badge">Stream bot<% if (locals.discordLoggedIn) { %> <span class="signed">Signed in</span><% } %></span>
+        <h2>Run your stream</h2>
+        <p>Alerts, overlays, timers and automations on Twitch, Kick and YouTube, chat commands, loyalty points and song requests on Twitch and Kick, and go-live posts in your Discord. Bring your Nightbot, StreamElements, Moobot, Firebot or Streamer.bot setup with the importer, and run it from the free CertiFried Studio app. Sign in with Discord, then connect your channel.</p>
         <span class="go"><%= locals.discordLoggedIn ? 'Open the stream bot' : 'Log in with Discord' %></span>
         <div class="mini">
           <div><b><%= Number(locals.twitchChannels || 0).toLocaleString() %></b><span>channels with go-live alerts</span></div>
@@ -185,10 +185,10 @@
 
     <section class="what" aria-labelledby="what-h">
       <h2 id="what-h">What the Discord bot does</h2>
-      <p>Most features are off until you turn them on with <code class="cfs-code">/setup</code> or on the dashboard. <a href="/compare">Compare with other bots</a>.</p>
+      <p>In Discord it is called CertiFried Utility. Most features are off until you turn them on with <code class="cfs-code">/setup</code> or on the dashboard. <a href="/compare">Compare with other bots</a>.</p>
       <div class="cfs-grid">
         <a class="cfs-tile" href="/docs#moderation"><h3>Moderation and protection</h3><p>Automod, raid lockdown, anti-nuke, a join gate, scam link removal and a cross-server ban list.</p></a>
-        <a class="cfs-tile" href="/docs#streams"><h3>Stream alerts and feeds</h3><p>Go-live posts for Twitch, YouTube, Kick, TikTok and Rumble, and feeds from YouTube, X, Bluesky, TikTok and RSS.</p></a>
+        <a class="cfs-tile" href="/docs#streams"><h3>Stream alerts and feeds</h3><p>Go-live posts for Twitch, YouTube, Kick and TikTok, and feeds from YouTube, X, Bluesky, TikTok and RSS.</p></a>
         <a class="cfs-tile" href="/docs#levels"><h3>Levels and community</h3><p>Levels with role rewards, reaction roles, welcome cards, tickets, birthdays, suggestions and giveaways.</p></a>
         <a class="cfs-tile" href="/docs#music"><h3>Music and voice</h3><p>Music with playlists and filters, an AI DJ, voice rooms and a chat reader.</p></a>
         <a class="cfs-tile" href="/docs#games"><h3>Games and economy</h3><p>A server economy, a D&amp;D 5e game with an AI Dungeon Master, Greenhouse Tycoon, word games and Cards Against Humanity.</p></a>

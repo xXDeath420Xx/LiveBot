@@ -16,7 +16,7 @@ export default {
         caption: 'A hunt that finds a rare Ember Fox, then the member\'s zoo with 15 of the 40 critters found.',
     },
     before: [
-        'You need **Manage Server**. The settings are on the dashboard under **Games**, then **Critters**.',
+        'You need **Manage Server**. The settings are on the dashboard under **Community**, then **Critters**.',
         'Critters commands are not in Discord\'s `/` menu: members type them as a message, for example `/owo hunt`. `!owo hunt` works too, and so does the short form with no symbol, such as `owoh` or `owo zoo`.',
     ],
     steps: [

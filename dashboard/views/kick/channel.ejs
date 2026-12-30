@@ -78,7 +78,7 @@
     <header class="cf-section-head">
       <div>
         <h2 class="cf-section-title">Giveaway</h2>
-        <p class="cf-section-desc">Viewers enter by typing the keyword in chat; you draw the winner here. Followers-only giveaways are Twitch only: Kick's public API has no way to check whether someone follows you.</p>
+        <p class="cf-section-desc">Viewers enter by typing the keyword in chat; you draw the winner here. Followers-only giveaways are Twitch only: Kick's public API has no way to check whether someone follows you. More tickets for subscribers, skipping recent winners, a time to claim and prize keys are on <a href="/studio/web/giveaways">Studio Web, Giveaways</a>, once this channel is linked to your stream bot.</p>
       </div>
     </header>
     <div class="cf-rows">
@@ -348,7 +348,7 @@
     <header class="cf-section-head">
       <div>
         <h2 class="cf-section-title">Copy from another channel</h2>
-        <p class="cf-section-desc">Replaces this channel's commands, auto-responders, timers, automod and protection settings with another of your channels' setup.</p>
+        <p class="cf-section-desc">Replaces this channel's commands, keyword replies, timers, automod and protection settings with another of your channels' setup.</p>
       </div>
     </header>
     <div class="cf-rows">
@@ -528,7 +528,7 @@
           catch (err) { K.status(msg, err.message || 'Draw failed.', 'bad'); draw.disabled = close.disabled = false; }
         });
         close.addEventListener('click', async function () {
-          if (!confirm('Close this giveaway without drawing a winner?')) return;
+          if (!await CFDialog.ask('Close this giveaway without drawing a winner?', 'Close it', { keep: 'Keep it open', danger: true })) return;
           draw.disabled = close.disabled = true;
           try { await K.post(base + '/giveaway/' + g.id + '/close', {}); loadGiveaway(); }
           catch (err) { K.status(msg, err.message || 'Close failed.', 'bad'); draw.disabled = close.disabled = false; }
@@ -590,7 +590,7 @@
       var btn = e.currentTarget, out = $('cp-msg');
       var from = $('cp-from').value;
       if (!from) { K.status(out, 'Pick a channel to copy from.', 'bad'); return; }
-      if (!confirm("This replaces this channel's commands, responders, timers and settings. Continue?")) return;
+      if (!await CFDialog.ask('Copy the settings of that channel?', 'Copy them', { text: "This channel's commands, responders, timers and settings are replaced.", danger: true })) return;
       btn.disabled = true; K.status(out, 'Copying…');
       try { await K.post(base + '/copy-config', { from: from }); K.status(out, 'Copied. Reloading…', 'ok'); location.reload(); }
       catch (err) { K.status(out, err.message || 'Copy failed.', 'bad'); btn.disabled = false; }

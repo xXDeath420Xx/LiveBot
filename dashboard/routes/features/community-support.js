@@ -2,6 +2,7 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
+import { channelIn } from '../../../utils/guild-channel.js';
 import { invalidateConfig as invalidateCommunityConfig } from '../../../core/community-support-manager.js';
 
 const router = express.Router();
@@ -45,8 +46,7 @@ router.put('/:guildId/community-support/config', ensureAuth, ensureGuildPerms, a
             if (v === undefined || v === null || v === '') return null;
             const id = String(v);
             if (!/^\d{15,25}$/.test(id)) throw Object.assign(new Error('bad channel'), { status: 400 });
-            const ch = csGuild?.channels.cache.get(id);
-            if (csGuild && (!ch || ![0, 5].includes(ch.type))) throw Object.assign(new Error('bad channel'), { status: 400 });
+            if (![0, 5].includes(csGuild?.channels.cache.get(id)?.type)) throw Object.assign(new Error('bad channel'), { status: 400 });
             return id;
         };
         const csPoints = (v, dflt) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : dflt; };
@@ -260,7 +260,7 @@ router.post('/:guildId/community-support/entries/:entryId/repost', ensureAuth, e
         }
 
         // Fetch the channel and find the bot's reply to the original message
-        const channel = await botClient.channels.fetch(channelId).catch(() => null);
+        const channel = await channelIn(botClient, req.guildId, channelId);
         if (!channel) {
             return res.status(404).json({ error: 'Channel not found' });
         }

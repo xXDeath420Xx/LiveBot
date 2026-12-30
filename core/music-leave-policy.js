@@ -14,6 +14,7 @@
  * options it was created with. None of them can see the voice tools either.
  */
 import logger from '../utils/logger.js';
+import { peopleIn } from './voice-people.js';
 
 export const QUEUE_END_GRACE_MS = 3_000;        // "immediately": just enough for a /music play already in flight
 export const DJ_REFILL_GRACE_MS = 3 * 60_000;   // the AI DJ takes up to ~90 s to build its next playlist
@@ -82,12 +83,9 @@ export function isActivelyPlaying(queue) {
     return !!queue?.isPlaying?.() && !queue.node?.isPaused?.();
 }
 
-function listeners(queue) {
-    const members = queue?.channel?.members;
-    if (!members) return 0;
-    let n = 0;
-    for (const m of members.values()) if (!m.user?.bot) n++;
-    return n;
+/** How many people are in the channel the music plays in. */
+export function listeners(queue) {
+    return queue?.channel ? peopleIn(queue.guild, queue.channel.id).length : 0;
 }
 
 /** A non-music feature using the connection (recording hold, transcription, chat reader), or null. */
@@ -120,6 +118,12 @@ export async function reasonToStay(queue, { requireEmpty = false } = {}) {
     if (tool) return tool;
     if (await (await getDeps()).is247(guildId)) return '24/7 mode';
     return null;
+}
+
+/** Somebody's music is on in this queue: it plays, is paused, waits, or the AI DJ is picking it. */
+export function musicIsOn(queue) {
+    return isActivelyPlaying(queue) || !!queue?.tracks?.size || !!queue?.metadata?.isGenerating
+        || !!(queue?.currentTrack && queue.node?.isPaused?.());
 }
 
 /**
@@ -163,10 +167,11 @@ export function scheduleLeave(queue, delayMs, opts = {}) {
     timers.set(guildId, timer);
 }
 
+/** @returns {boolean} whether the bot was about to leave */
 export function cancelLeave(guildId) {
     const timer = timers.get(guildId);
     if (timer) clearTimeout(timer);
-    timers.delete(guildId);
+    return timers.delete(guildId);
 }
 
 /**
@@ -186,6 +191,6 @@ export async function sweepIdle(player, { now = Date.now(), onLeft = null } = {}
 
 export default {
     QUEUE_END_GRACE_MS, DJ_REFILL_GRACE_MS, EMPTY_IDLE_MS, SWEEP_IDLE_MS,
-    manageLeave, noteActivity, holdVoice, releaseVoice, isActivelyPlaying, reasonToStay, voiceToolHolding,
+    manageLeave, noteActivity, holdVoice, releaseVoice, isActivelyPlaying, musicIsOn, reasonToStay, voiceToolHolding,
     leaveIfIdle, scheduleLeave, cancelLeave, sweepIdle, setLeavePolicyDeps, setLeaveCleanup,
 };

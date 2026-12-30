@@ -1,0 +1,132 @@
+<%# Part of Global ban: report somebody to the shared list (POST …/global-ban/reports, as /globalban report) and the appeals of people who have to
+    do with this server (GET …/global-ban/appeals, POST …/appeals/:id/accept, as /globalban appeals). Rules: core/global-ban-reports.js.
+    ?report=<user id> starts with that person chosen. %>
+<%- include('_list-kit') %>
+<section class="cf-section" id="cfk-gbr" aria-labelledby="cfk-gbr-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-gbr-title">Report somebody</h2>
+            <p class="cf-section-desc">Puts a person before the moderators of every server that uses the list. A report changes nothing by itself: three approvals from at least two servers do. Other servers read what you write here, but never who wrote it or in which server. In your own server it is under Recent changes, with your name.</p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div id="cfk-gbr-rows"></div>
+        <form id="cfk-gbr-form" hidden>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-gbr-category">What they did</label></div>
+                <div class="cf-row-control"><select class="form-select" id="cfk-gbr-category">
+                    <option value="scam">Scam</option>
+                    <option value="phishing">Scam links</option>
+                    <option value="spam">Spam</option>
+                    <option value="mass_dm">Direct messages to many members</option>
+                    <option value="raid">Raid</option>
+                    <option value="harassment">Harassment</option>
+                    <option value="selfbot">Self-bot</option>
+                    <option value="impersonation">Pretends to be somebody else</option>
+                    <option value="other">Something else</option>
+                </select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-gbr-severity">How bad it is</label>
+                    <p class="cf-row-desc" id="cfk-gbr-severity-desc">Each server chooses what happens at each level.</p>
+                </div>
+                <div class="cf-row-control"><select class="form-select" id="cfk-gbr-severity" aria-describedby="cfk-gbr-severity-desc">
+                    <option value="low">Low: a single incident</option>
+                    <option value="medium" selected>Medium: spam, a nuisance</option>
+                    <option value="high">High: leads raids, or does it again and again</option>
+                    <option value="critical">Critical: a proven scam or scam link</option>
+                </select></div>
+            </div>
+            <div class="cf-row cf-row--stack"><div class="cf-fields">
+                <div class="cf-field"><label for="cfk-gbr-reason">What happened</label>
+                    <textarea class="form-control" id="cfk-gbr-reason" rows="4" maxlength="1024" placeholder="For example: sent the same fake giveaway to all of us within a minute"></textarea>
+                    <span class="cf-field-hint">Up to 1,024 characters, which is what Discord shows in one field.</span></div>
+                <div class="cf-field"><label for="cfk-gbr-evidence">What shows it</label>
+                    <textarea class="form-control" id="cfk-gbr-evidence" rows="4" placeholder="Links to pictures, or a description, one per line"></textarea>
+                    <span class="cf-field-hint">Links to messages in your server are left out for others, because they would say which server it was. A picture of the message works.</span></div>
+            </div></div>
+            <div class="cf-section-foot" id="cfk-gbr-foot"><button type="submit" class="btn btn-primary">Report</button></div>
+        </form>
+    </div>
+</section>
+<section class="cf-section" id="cfk-gba" aria-labelledby="cfk-gba-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-gba-title">Appeals</h2>
+            <p class="cf-section-desc">Written by people on the list who are in this server, are banned here, or were stopped here by the list. You can accept one for your own server; for every server the CertiFried team decides. Accepted ones are on <a href="/manage/<%= guild.id %>?page=protection-settings">Protection settings</a>, where you can take it back.</p>
+        </div>
+        <div class="cf-section-actions" id="cfk-gba-head"></div>
+    </header>
+    <div class="cf-rows" id="cfk-gba-rows"></div>
+</section>
+<script>
+(function () {
+    const { el, when, button, call, state, person, item, line, run, findPerson } = window.cfKit;
+    const $ = (id) => document.getElementById(id);
+    const guildId = '<%= guild.id %>';
+    const api = '/api/guilds/' + guildId + '/global-ban';
+    const sent = line(), accepted = line();
+    $('cfk-gbr-foot').prepend(sent);
+    $('cfk-gba-head').append(accepted);
+    const nameOf = (u) => u.displayName || u.username || u.id;
+
+    let chosen = null;
+    function choose(user) {
+        chosen = user;
+        $('cfk-gbr-form').hidden = !user;
+        $('cfk-gbr-rows').replaceChildren(user
+            ? el('div', { className: 'cf-list' }, item(person(user), { meta: 'User ID ' + user.id, actions: [button('Somebody else', () => choose(null))] }))
+            : findPerson({ guildId, label: 'Who to report', action: 'Choose', pick: async (u) => { sent.say(''); choose(u); } }));
+    }
+
+    $('cfk-gbr-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const send = e.currentTarget.querySelector('button[type="submit"]');
+        if (!chosen || !await CFDialog.ask('Report ' + nameOf(chosen) + ' to the moderators of every server that uses the list?', 'Send the report', { text: 'A report cannot be taken back.', danger: true })) return;
+        run(send, sent, () => call(api + '/reports', 'POST', {
+            user: chosen.id, category: $('cfk-gbr-category').value, severity: $('cfk-gbr-severity').value, reason: $('cfk-gbr-reason').value, evidence: $('cfk-gbr-evidence').value,
+        }), (d) => {
+            $('cfk-gbr-reason').value = ''; $('cfk-gbr-evidence').value = '';
+            choose(null);
+            $('cfk-gbr-rows').append(el('div', { className: 'cf-row cf-row--stack' }, el('p', { className: 'cf-row-desc', role: 'status' }, d.message)));
+            document.dispatchEvent(new CustomEvent('cf-gb-reported'));   // Open reports above loads again
+        });
+    });
+
+    /** The rows of one appeal. Accepting asks once, in the row itself: what it does, and an optional note to the person. */
+    function appealRow(a) {
+        const note = el('input', { type: 'text', className: 'form-control', maxLength: 1500, placeholder: 'Note to them (optional)', 'aria-label': 'Note to ' + nameOf(a.user) + ' (optional)', autocomplete: 'off' });
+        const ask = el('div', { className: 'cf-row cf-row--stack', hidden: true },
+            el('p', { className: 'cf-row-desc' }, 'CertiFried stops acting on the shared list for ' + nameOf(a.user) + ' in this server, and lifts their ban here if the list made it. Every other protection still applies to them, and nothing changes in other servers. They get a direct message with your note.'),
+            note,
+            el('div', { className: 'cf-list-actions' },
+                button('Accept', (e) => run(e.currentTarget, accepted, () => call(api + '/appeals/' + a.id + '/accept', 'POST', { note: note.value }), load), { className: 'btn btn-primary btn-sm' }),
+                button('Cancel', () => { ask.hidden = true; })));
+        return [item(person(a.user), {
+            meta: 'Appeal ' + a.id + ', written ' + when(a.at) + '. On the list for ' + a.category.replace(/_/g, ' ') + ', ' + a.severity + '.',
+            body: a.evidence.length ? [a.reason, el('br'), 'Evidence: ' + a.evidence.join(', ')] : a.reason,
+            actions: [button('Accept for this server', () => { ask.hidden = !ask.hidden; if (!ask.hidden) note.focus(); }, { 'aria-label': 'Accept the appeal of ' + nameOf(a.user) + ' for this server' })],
+        }), ask];
+    }
+
+    async function load() {
+        let d;
+        try { d = await call(api + '/appeals'); } catch (err) {
+            $('cfk-gba-rows').replaceChildren(state('error', 'The appeals could not be loaded', err.message));
+            $('cfk-gbr-rows').replaceChildren(state('error', 'This could not be loaded', err.message));
+            return;
+        }
+        $('cfk-gba-rows').replaceChildren(...(!d.canAccept ? [state('empty', 'Only moderators can see the appeals', d.why)]
+            : d.appeals.length ? d.appeals.flatMap(appealRow) : [state('empty', 'No open appeals from people connected to this server')]));
+        if (!d.canAccept) { choose(null); $('cfk-gbr-rows').replaceChildren(state('empty', 'Only moderators can report somebody', d.why)); return; }
+        if (chosen || $('cfk-gbr-rows').childNodes.length) return;   // after accepting an appeal the report somebody is writing stays
+        choose(null);
+        const asked = new URLSearchParams(location.search).get('report');
+        if (!/^\d{17,20}$/.test(asked || '')) return;
+        const { members } = await call('/api/guilds/' + guildId + '/protection-settings/members?q=' + asked).catch(() => ({ members: [] }));
+        if (members.length) { choose(members[0]); $('cfk-gbr').scrollIntoView(); }
+    }
+    load();
+})();
+</script>

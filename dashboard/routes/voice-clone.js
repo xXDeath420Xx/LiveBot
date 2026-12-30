@@ -34,6 +34,7 @@ import { CONSENT_SECTIONS, CONSENT_VERSION, CONSENT_SHA256 } from '../../core/vo
 import { US_STATES, BLOCKED_STATES, LIMITS, GPU_WINDOW, BASE_MODEL } from '../../core/voice-clone/constants.js';
 import { TUNING_CHOICES } from '../../core/voice-clone/service.js';
 import { loadThresholds } from '../../core/voice-clone/scoring.js';
+import { pcHelpers } from '../../core/pc-helpers.js';
 
 const router = express.Router();
 const LOG = '[VoiceCloneRoutes]';
@@ -86,7 +87,7 @@ router.get('/stream/bot/voice', needPage, async (req, res) => {
             user: req.user, active: 'voice', pageTitle: 'Your voice', ready: !!vc, state,
             consent: { sections: CONSENT_SECTIONS, version: CONSENT_VERSION, sha: CONSENT_SHA256 },
             states: US_STATES.map(([code, name]) => ({ code, name, blocked: BLOCKED_STATES.includes(code) })),
-            limits: { minMinutes: LIMITS.minTrainingMinutes, maxMinutes: LIMITS.maxTrainingMinutes, chars: LIMITS.utteranceChars },
+            limits: { minMinutes: LIMITS.minTrainingMinutes, legacyMinutes: LIMITS.legacyMinTrainingMinutes, maxMinutes: LIMITS.maxTrainingMinutes, keepDays: LIMITS.sampleRetentionDays, chars: LIMITS.utteranceChars },
             tuningChoices: TUNING_CHOICES,
         });
     } catch (err) {
@@ -125,7 +126,7 @@ router.post('/stream/bot/api/voice/preview', needApi, previewLimit, json, async 
 router.get('/super-admin/voice', checkAuth, checkSuperAdmin, (req, res) => {
     res.set('Cache-Control', 'no-store').render('super-admin-voice', { user: req.user, limits: LIMITS, gpu: GPU_WINDOW });
 });
-router.get('/api/super-admin/voice', apiCheckSuperAdmin, api(async (vc) => ({ ...(await vc.service.adminOverview()), sidecar: await vc.sidecar.health() })));
+router.get('/api/super-admin/voice', apiCheckSuperAdmin, api(async (vc) => ({ ...(await vc.service.adminOverview()), sidecar: await vc.sidecar.health(), helpers: await pcHelpers().catch(() => []) })));
 router.post('/api/super-admin/voice/invites', apiCheckSuperAdmin, json, api(async (vc, req) => vc.service.invite(req.user.id, String(req.body?.userId || '').trim(), req.body?.note || null)));
 router.post('/api/super-admin/voice/invites/:userId/revoke', apiCheckSuperAdmin, api(async (vc, req) => vc.service.revokeInvite(req.user.id, req.params.userId)));
 router.post('/api/super-admin/voice/detect', apiCheckSuperAdmin, detectBody, api(async (vc, req) => ({ result: await vc.service.detectClip(req.body) })));

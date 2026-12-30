@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/css/fonts.css">
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -98,7 +98,7 @@
         .dot-warn { background: var(--accent-yellow); box-shadow: 0 0 9px var(--accent-yellow); }
         .crumb { font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; color: var(--accent-brass); margin-bottom: 0.6rem; word-break: break-all; }
     </style>
-<%- include('partials/site-head', { title: 'Windrose manager · CertiFried', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Windrose manager', noindex: true }) %>
     <style>
         /* After cf-ui.css: the design system draws the header, buttons and cards; the
            brass accent stays only on Windrose-specific highlights (connect string, chips). */
@@ -112,7 +112,7 @@
 </head>
 <body>
 <%- include('partials/site-header', { user: locals.user || null }) %>
-<%- include('partials/section-tabs', { label: 'Windrose', active: 'manager', tabNote: 'Your access: owner', tabs: [['panel', '/windrose', 'Friend panel'], ['manager', '/wrmanager', 'Manager'], ['multicast', '/stream', 'Multicast']] }) %>
+<%- include('partials/section-tabs', { label: 'Windrose', active: 'manager', tabNote: 'Your access: owner', tabs: [['panel', '/windrose', 'Friend panel'], ['manager', '/wrmanager', 'Manager'], ['restream', '/stream', 'Restream']] }) %>
 
 <main id="main-content" tabindex="-1">
     <div class="page-header">
@@ -185,8 +185,8 @@
         <div class="card">
             <div class="card-title"><span class="left"><i class="fas fa-clock-rotate-left"></i> Scheduled restart</span></div>
             <div class="grid2">
-                <div class="field"><label>Hour (0–23)</label><input type="number" id="sched-hour" min="0" max="23" value="5" style="width:100%"></div>
-                <div class="field"><label>Minute</label><input type="number" id="sched-min" min="0" max="59" value="0" style="width:100%"></div>
+                <div class="field"><label for="sched-hour">Hour (0–23)</label><input type="number" id="sched-hour" min="0" max="23" value="5" style="width:100%"></div>
+                <div class="field"><label for="sched-min">Minute</label><input type="number" id="sched-min" min="0" max="59" value="0" style="width:100%"></div>
             </div>
             <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
                 <button class="btn btn-primary" id="sched-set">Schedule daily</button>
@@ -276,8 +276,8 @@
         <div class="card">
             <div class="card-title"><span class="left"><i class="fas fa-user-plus"></i> Add or change</span></div>
             <div class="grid2">
-                <div class="field"><label>Discord ID</label><input id="grant-id" placeholder="365905620060340224" style="width:100%"></div>
-                <div class="field"><label>Role</label><select id="grant-role" style="width:100%"><% roles.forEach(r => { %><option value="<%= r %>"><%= r %></option><% }) %></select></div>
+                <div class="field"><label for="grant-id">Discord ID</label><input id="grant-id" placeholder="365905620060340224" style="width:100%"></div>
+                <div class="field"><label for="grant-role">Role</label><select id="grant-role" style="width:100%"><% roles.forEach(r => { %><option value="<%= r %>"><%= r %></option><% }) %></select></div>
             </div>
             <button class="btn btn-primary" id="grant-go">Set role</button>
         </div>
@@ -326,8 +326,8 @@
         <div class="card">
             <div class="card-title"><span class="left"><i class="fas fa-gavel"></i> Moderation</span></div>
             <div class="grid2">
-                <div class="field"><label>Player name (exact, case-insensitive)</label><input id="mod-target" placeholder="CaptainMorgan" style="width:100%"></div>
-                <div class="field"><label>Reason (optional)</label><input id="mod-reason" placeholder="griefing" style="width:100%"></div>
+                <div class="field"><label for="mod-target">Player name (exact, case-insensitive)</label><input id="mod-target" placeholder="CaptainMorgan" style="width:100%"></div>
+                <div class="field"><label for="mod-reason">Reason (optional)</label><input id="mod-reason" placeholder="griefing" style="width:100%"></div>
             </div>
             <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
                 <button class="btn" id="mod-kick"><i class="fas fa-door-open"></i> Kick</button>
@@ -422,7 +422,7 @@
                 A plain copy of the <span class="mono">Worlds</span> folder will not work.
             </p>
             <div class="field" style="margin-top:0.85rem">
-                <label>World backup (.zip, max 512&nbsp;MB)</label>
+                <label for="save-file">World backup (.zip, max 512&nbsp;MB)</label>
                 <input type="file" id="save-file" accept=".zip" style="width:100%">
             </div>
             <button class="btn" id="save-upload">Upload &amp; inspect</button>
@@ -442,7 +442,7 @@
             <div class="card-title"><span class="left"><i class="fas fa-download"></i> Export a world</span></div>
             <p class="hint" style="margin-top:0">Download any snapshot to keep off-box or move to another host. Snapshots live under the Backups tab.</p>
             <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.7rem">
-                <select id="export-pick" style="flex:1;min-width:240px"></select>
+                <select id="export-pick" aria-label="Snapshot to download" style="flex:1;min-width:240px"></select>
                 <button class="btn" id="export-go">Download</button>
             </div>
         </div>
@@ -458,7 +458,7 @@
                 </span>
             </div>
             <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.8rem;align-items:center">
-                <input type="file" id="file-upload-input" style="flex:1;min-width:220px">
+                <input type="file" id="file-upload-input" aria-label="File to upload" style="flex:1;min-width:220px">
                 <button class="btn btn-sm" id="file-upload-go">Upload here</button>
             </div>
             <div class="crumb" id="files-crumb">.</div>
@@ -470,16 +470,16 @@
         </div>
         <div class="card" id="file-editor" style="display:none">
             <div class="card-title"><span class="left"><i class="fas fa-pen"></i> <span id="edit-name"></span></span><button class="btn btn-sm" id="edit-close">Close</button></div>
-            <textarea id="edit-body" rows="16"></textarea>
+            <textarea id="edit-body" aria-label="Text of the file" rows="16"></textarea>
             <div style="margin-top:0.7rem"><button class="btn btn-primary" id="edit-save">Save</button></div>
         </div>
         <div class="card">
             <div class="card-title"><span class="left"><i class="fas fa-puzzle-piece"></i> Lua mods</span></div>
             <div id="mods-list" style="margin-bottom:0.9rem"><div style="color:var(--text-muted);font-size:0.85rem">Loading…</div></div>
             <div class="grid2">
-                <div class="field"><label>Mod name</label><input id="mod-name" placeholder="welcome-message" style="width:100%"></div>
+                <div class="field"><label for="mod-name">Mod name</label><input id="mod-name" placeholder="welcome-message" style="width:100%"></div>
             </div>
-            <div class="field"><label>init.lua</label><textarea id="mod-lua" rows="7" placeholder='API.onPlayerJoin(function(p) API.say("Ahoy, "..p.name) end)'></textarea></div>
+            <div class="field"><label for="mod-lua">init.lua</label><textarea id="mod-lua" rows="7" placeholder='API.onPlayerJoin(function(p) API.say("Ahoy, "..p.name) end)'></textarea></div>
             <button class="btn btn-primary" id="mod-install">Install mod</button>
             <p class="hint">Windrose+ hot-reloads mods on change — no restart needed.</p>
         </div>
@@ -496,7 +496,7 @@
         <div class="card">
             <div class="card-title"><span class="left"><i class="fas fa-magnifying-glass"></i> Find a setting</span></div>
             <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
-                <input id="ini-search" placeholder="e.g. melee, kraken, loot, stamina…" style="flex:1;min-width:240px">
+                <input id="ini-search" aria-label="Find a setting" placeholder="e.g. melee, kraken, loot, stamina…" style="flex:1;min-width:240px">
                 <button class="btn" id="ini-search-go">Search all files</button>
             </div>
             <div id="ini-search-results" style="margin-top:0.9rem"></div>

@@ -65,13 +65,6 @@ export async function resolveStreamerIdentity(platform, usernameRaw) {
                     canonicalUsername: clean,
                     profileImageUrl: null,
                 };
-            case 'rumble': {
-                // No public id API: the channel grid's canonical name is the identity, exactly as
-                // /rumble stores it. null when the channel does not exist.
-                const { validateUser } = await import('./rumble.js');
-                const u = await validateUser(clean);
-                return u ? { ...u, profileImageUrl: null } : null;
-            }
             default:
                 return null;
         }
@@ -81,12 +74,13 @@ export async function resolveStreamerIdentity(platform, usernameRaw) {
     }
 }
 
-// Upsert a streamer row by real platform_user_id. Handles three cases:
-//   (a) row already exists for (platform, platform_user_id) — update username + discord link
+// Upsert a streamer row by real platform_user_id. The row is shared by every server, so it never takes who the person is:
+// that is each server's own link (core/streamer-links.js linkInServer, once the server follows them). Handles three cases:
+//   (a) row already exists for (platform, platform_user_id) — update username
 //   (b) no match by ID, but a legacy row exists with the same username (possibly temp_-prefixed) — upgrade it
 //   (c) no match at all — insert fresh
 // Returns the streamer_id.
-export async function upsertStreamerByIdentity(pool, platform, identity, discordUserId) {
+export async function upsertStreamerByIdentity(pool, platform, identity) {
     const { platformUserId, canonicalUsername, profileImageUrl } = identity;
 
     const [byId] = await pool.execute(
@@ -98,10 +92,9 @@ export async function upsertStreamerByIdentity(pool, platform, identity, discord
         await pool.execute(
             `UPDATE streamers SET
                 username = ?,
-                discord_user_id = COALESCE(?, discord_user_id),
                 profile_image_url = COALESCE(?, profile_image_url)
              WHERE streamer_id = ?`,
-            [canonicalUsername, discordUserId || null, profileImageUrl || null, id]
+            [canonicalUsername, profileImageUrl || null, id]
         );
         return id;
     }
@@ -117,10 +110,9 @@ export async function upsertStreamerByIdentity(pool, platform, identity, discord
             `UPDATE streamers SET
                 platform_user_id = ?,
                 username = ?,
-                discord_user_id = COALESCE(?, discord_user_id),
                 profile_image_url = COALESCE(?, profile_image_url)
              WHERE streamer_id = ?`,
-            [platformUserId, canonicalUsername, discordUserId || null, profileImageUrl || null, id]
+            [platformUserId, canonicalUsername, profileImageUrl || null, id]
         );
         if (byName[0].platform_user_id?.startsWith?.('temp_')) {
             logger.info(`[upsertStreamerByIdentity] upgraded temp_ placeholder on streamer ${id} → ${platform}:${platformUserId}`);
@@ -129,13 +121,13 @@ export async function upsertStreamerByIdentity(pool, platform, identity, discord
     }
 
     const [ins] = await pool.execute(
-        'INSERT INTO streamers (platform, platform_user_id, username, discord_user_id, profile_image_url) VALUES (?, ?, ?, ?, ?)',
-        [platform, platformUserId, canonicalUsername, discordUserId || null, profileImageUrl || null]
+        'INSERT INTO streamers (platform, platform_user_id, username, profile_image_url) VALUES (?, ?, ?, ?)',
+        [platform, platformUserId, canonicalUsername, profileImageUrl || null]
     );
     return ins.insertId;
 }
 
-// A streamer changed their name on a platform (2026-12-11: Member72's TikTok member34 → member20). The streamers
+// A streamer changed their name on a platform (2026-12-11: Maple's TikTok laurelmaple → mapletide18). The streamers
 // row is shared by every server that follows the account, so it is renamed in place only when the new name resolves to
 // the SAME platform user id: the account renamed, and every server should follow the new name. A name that belongs to a
 // different account (or a platform with no stable id to compare) is refused: that is a different streamer, added with

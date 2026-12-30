@@ -1,8 +1,11 @@
 import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType } from 'discord.js';
 import pool from '../../utils/db.js';
-import { displayNameFor } from '../../utils/display-name.js';
+import { getGuildTimezone } from '../../utils/guild-timezone.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
 import { MAX_ROLES, resolveRoles, buildMemberPage, buildRoleInfo, inputNotes } from '../../core/role-tools.js';
+import { everyone } from '../../core/all-members.js';
+import { TESTS, sendTest } from '../../core/test-alerts.js';
 
 // Nothing usable was typed: say what was wrong (names that match nothing, names that fit several roles).
 function noRoleReply(parsed) {
@@ -23,6 +26,24 @@ export default {
       subcommand
         .setName('info')
         .setDescription('Display detailed information about the current server')
+    )
+    // The daily server check, now (core/perm-drift.js): missing permissions and features on but not set up
+    .addSubcommand(subcommand =>
+      subcommand
+        .setName('check')
+        .setDescription('Check for missing bot permissions and features that are on but not set up')
+    )
+    // The same as "Send a test" on the protection pages (core/test-alerts.js)
+    .addSubcommand(subcommand =>
+      subcommand
+        .setName('test-alert')
+        .setDescription('Post a sample alert of a protection, marked as a test, to see whether it arrives')
+        .addStringOption(option =>
+          option.setName('protection')
+            .setDescription('Whose alert')
+            .setRequired(true)
+            .addChoices(...Object.entries(TESTS).map(([value, { name }]) => ({ name, value })))
+        )
     )
     // Lookup subcommand for fetching any guild by ID
     .addSubcommand(subcommand =>
@@ -128,6 +149,47 @@ export default {
         )
     ),
 
+  /**
+   * /server check: runs the daily permission and setup check for this server now (Manage Server only) and lists what it
+   * found, each with its fix and the dashboard page. Nothing is posted in the server; the overview banner updates too.
+   */
+  async handleServerCheck(interaction) {
+    if (!interaction.guild) return interaction.reply({ content: 'This only works in a server.', ephemeral: true });
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+      return interaction.reply({ content: 'You need Manage Server to run the server check.', ephemeral: true });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    const { checkGuild } = await import('../../core/perm-drift.js');
+    const state = await checkGuild(interaction.guild, { notify: false });
+    if (!state) return interaction.editReply('The check could not run right now (the bot is still connecting to this server). Try again in a minute.');
+    const base = `${(process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '')}/manage/${interaction.guild.id}`;
+    const problems = state?.problems || [];
+    if (!problems.length) {
+      return interaction.editReply('Everything checked out: the bot has the permissions your features need, and nothing that is switched on is missing its setup.');
+    }
+    const lines = problems.slice(0, 10).map((p) => {
+      const link = p.page && /^[a-z0-9-]{1,64}$/.test(String(p.page)) ? ` [Open the page](<${base}?page=${p.page}>)` : '';
+      return `- ${p.text}\n  ${p.fix}${link}`;
+    });
+    const more = problems.length > 10 ? `\n${problems.length - 10} more on the dashboard overview: <${base}>` : '';
+    const embed = new EmbedBuilder()
+      .setColor(themeColor(interaction.guildId, 'warning'))
+      .setTitle(`Server check: ${problems.length} thing${problems.length === 1 ? '' : 's'} to fix`)
+      .setDescription((lines.join('\n') + more).slice(0, 4000));
+    return interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
+  },
+
+  /** /server test-alert (Manage Server only). */
+  async handleTestAlert(interaction) {
+    if (!interaction.guild) return interaction.reply({ content: 'This only works in a server.', ephemeral: true });
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+      return interaction.reply({ content: 'You need Manage Server to send a test alert.', ephemeral: true });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    const { text } = await sendTest(interaction.guild, interaction.options.getString('protection'), { by: interaction.user.id });
+    return interaction.editReply({ content: text, allowedMentions: { parse: [] } });
+  },
+
   async execute(interaction) {
     const subcommandGroup = interaction.options.getSubcommandGroup(false);
     const subcommand = interaction.options.getSubcommand();
@@ -136,6 +198,14 @@ export default {
       // Handle basic server info (no group)
       if (!subcommandGroup && subcommand === 'info') {
         return await this.handleServerInfo(interaction);
+      }
+
+      if (!subcommandGroup && subcommand === 'check') {
+        return await this.handleServerCheck(interaction);
+      }
+
+      if (!subcommandGroup && subcommand === 'test-alert') {
+        return await this.handleTestAlert(interaction);
       }
 
       // Handle server lookup by ID
@@ -205,9 +275,10 @@ export default {
     const textChannels = guild.channels.cache.filter(c => c.type === ChannelType.GuildText).size;
     const voiceChannels = guild.channels.cache.filter(c => c.type === ChannelType.GuildVoice).size;
     const categories = guild.channels.cache.filter(c => c.type === ChannelType.GuildCategory).size;
+    const { members, complete } = await everyone(guild, { freshMs: 10 * 60_000 });
     const totalMembers = guild.memberCount;
-    const humanMembers = guild.members.cache.filter(member => !member.user.bot).size;
-    const botMembers = totalMembers - humanMembers;
+    const botMembers = [...members.values()].filter(member => member.user.bot).length;
+    const split = complete ? `\n**Humans:** ${totalMembers - botMembers}\n**Bots:** ${botMembers}` : '';
     const roleCount = guild.roles.cache.size;
 
     const verificationLevels = ['None', 'Low', 'Medium', 'High', 'Very High'];
@@ -221,7 +292,7 @@ export default {
         { name: 'Owner', value: `${owner.user.tag} (${owner.id})`, inline: false },
         { name: 'Server ID', value: guild.id, inline: false },
         { name: 'Created On', value: `<t:${Math.floor(guild.createdTimestamp / 1000)}:F>`, inline: false },
-        { name: 'Members', value: `**Total:** ${totalMembers}\n**Humans:** ${humanMembers}\n**Bots:** ${botMembers}`, inline: true },
+        { name: 'Members', value: `**Total:** ${totalMembers}${split}`, inline: true },
         { name: 'Channels', value: `**Text:** ${textChannels}\n**Voice:** ${voiceChannels}\n**Categories:** ${categories}`, inline: true },
         { name: 'Roles', value: `${roleCount}`, inline: true },
         { name: 'Verification Level', value: verificationLevels[guild.verificationLevel] || 'Unknown', inline: true },
@@ -747,16 +818,13 @@ export default {
       .setTitle(`👥 Most Active Users (Last ${days} Days)`)
       .setTimestamp();
 
-    const userList = await Promise.all(
-      topUsers.map(async (userData, index) => {
-        const user = await interaction.client.users.fetch(userData.user_id).catch(() => null);
-        const username = displayNameFor(user, interaction.guild);
-        const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `**${index + 1}.**`;
+    const name = await namesFor(interaction.guild, interaction.client, topUsers.map((u) => u.user_id));
+    const userList = topUsers.map((userData, index) => {
+      const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `**${index + 1}.**`;
 
-        return `${medal} **${username}**\n` +
-               `└ ${userData.total_messages.toLocaleString()} messages | ${userData.total_words.toLocaleString()} words`;
-      })
-    );
+      return `${medal} **${name(userData.user_id)}**\n` +
+             `└ ${userData.total_messages.toLocaleString()} messages | ${userData.total_words.toLocaleString()} words`;
+    });
 
     embed.setDescription(userList.join('\n\n'));
 
@@ -806,18 +874,13 @@ export default {
     const embed = new EmbedBuilder()
       .setColor(themeColor(interaction.guildId, 'danger'))
       .setTitle('⏰ Peak Activity Times')
-      .setDescription('Times when the server is most active')
       .setTimestamp();
 
-    const peakList = peakHours.slice(0, 10).map((peak, index) => {
-      const day = serverStatsManager.formatDayOfWeek(peak.day_of_week);
-      const hour = serverStatsManager.formatHour(peak.hour_of_day);
+    const tz = await getGuildTimezone(interaction.guild.id);
+    const peakList = peakHours.slice(0, 10).map((peak, index) => `**${index + 1}.** ${serverStatsManager.peakTime(peak, tz)}\n` +
+      `└ ${peak.message_count.toLocaleString()} messages`).join('\n\n');
 
-      return `**${index + 1}.** ${day}s at ${hour}\n` +
-             `└ ${peak.message_count.toLocaleString()} messages`;
-    }).join('\n\n');
-
-    embed.setDescription(peakList);
+    embed.setDescription(`${peakList}\n\n${tz === 'UTC' ? 'Times are in UTC. An admin can set this server\'s time zone on the dashboard, under General settings.' : `Times are in this server's time zone (${tz}).`}`);
 
     return interaction.editReply({ embeds: [embed] });
   }

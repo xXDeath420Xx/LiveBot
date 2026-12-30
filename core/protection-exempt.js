@@ -577,8 +577,10 @@ export async function protectionsOverview(guildId) {
             commissionFilter: await one('SELECT enabled FROM commission_spam_config WHERE guild_id = ?', r => ({ on: !!r.enabled })),
             linkPolicy: await one('SELECT enabled FROM link_policy_config WHERE guild_id = ?', r => ({ on: !!r.enabled })),
             verification: await one(
-                'SELECT enabled, mode, fail_action FROM verify_config WHERE guild_id = ?',
-                r => ({ on: !!r.enabled, action: r.mode === 'captcha' ? `captcha, fails: ${r.fail_action === 'none' ? 'log' : r.fail_action}` : 'button' })),
+                'SELECT enabled, mode, fail_action, gate_message_id FROM verify_config WHERE guild_id = ?',
+                // Switched on but never posted protects nobody: it counts as off until the panel is up.
+                r => (r.enabled && !r.gate_message_id ? { on: false, action: 'not posted yet' }
+                    : { on: !!r.enabled, action: r.mode === 'captcha' ? `captcha, fails: ${r.fail_action === 'none' ? 'log' : r.fail_action}` : 'button' })),
             autoPrune: await one('SELECT prune_enabled, prune_action FROM join_gate_config WHERE guild_id = ?',
                 r => ({ on: !!r.prune_enabled, action: r.prune_action })),
             // Inactivity prune (core/inactivity-prune.js, migration 332): on when either rule is.

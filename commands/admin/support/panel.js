@@ -1,4 +1,4 @@
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { themeColor } from '../../../core/guild-theme.js';
@@ -289,6 +289,11 @@ async function handleDelete(interaction) {
  */
 async function execute(interaction) {
     const subcommand = interaction.options.getSubcommand();
+    // /support is shown to Manage Messages; panels, like forms and the ticket setup, are for those who may set the server up.
+    if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
+        await interaction.reply({ content: 'You need the Manage Server permission to see or change ticket panels.', ephemeral: true });
+        return;
+    }
 
     try {
         switch (subcommand) {

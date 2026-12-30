@@ -6,9 +6,11 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { cleanList, FEED_MESSAGE_MAX, FEED_KEYWORDS_MAX } from '../../../../core/feed-message.js';
-import { fetchFeed, RSS_MAX_PER_GUILD } from '../../../../core/rss-feed.js';
+import { fetchFeed, baselineKeys, RSS_MAX_PER_GUILD } from '../../../../core/rss-feed.js';
 import { checkUrl } from '../../../../utils/safe-fetch.js';
 import { isFeedTarget, loadFeedTargets, createFeedThread, pingProblem, FeedTargetError, targetLabel } from '../../../../core/feed-target.js';
+import { usedHidden } from '../../../services/channel-picker.js';
+import { FORTNITE_SOURCES, FortniteFeedError, addFortniteFeed, changeFortniteSources, removeFortniteFeed } from '../../../../core/fortnite-feed.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -35,7 +37,7 @@ router.get('/targets', async (req, res) => {
     const guild = feedGuild(req.params.guildId);
     if (!guild) return res.status(503).json({ error: 'The bot for this server is not connected right now.' });
     try {
-        const targets = await loadFeedTargets(guild);
+        const targets = await loadFeedTargets(guild, await usedHidden(guild).catch(() => new Set()));
         res.json({ targets, canMentionAll: !pingProblem(guild, null, 'everyone') });
     } catch (e) {
         logger.error('[API Feeds] targets error', { err: e.message });
@@ -140,13 +142,16 @@ router.post('/twitter', async (req, res) => {
         const { twitter_username } = req.body;
         const channelId = req.body.channel_id || req.body.discord_channel_id;
         if (!twitter_username || !channelId) return res.status(400).json({ error: 'Missing required fields: twitter_username, channel_id' });
-        const clean = twitter_username.trim().replace(/^@/, '');
+        const { xNameFrom, lookUpXAccount, X_NAME_HELP, xNotFoundNote } = await import('../../../../core/twitter-feed.js');
+        const typed = xNameFrom(twitter_username);
+        if (!typed) return res.status(400).json({ error: X_NAME_HELP });
+        const { name: clean, found } = await lookUpXAccount(typed);
         await pool.execute(
             'INSERT INTO twitter_feeds (guild_id, twitter_username, channel_id) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id)',
             [guildId, clean, channelId]
         );
         logger.info(`[API Feeds] Twitter @${clean} → ${channelId} in ${guildId}`);
-        res.json({ success: true, twitter_username: clean, channel_id: channelId });
+        res.json({ success: true, twitter_username: clean, channel_id: channelId, ...(found ? {} : { warning: xNotFoundNote(clean) }) });
     } catch (e) {
         logger.error('[API Feeds] twitter add error', { err: e.message });
         res.status(500).json({ error: 'Failed to add Twitter feed' });
@@ -227,7 +232,7 @@ router.post('/rss', async (req, res) => {
         }
         const [result] = await pool.execute(
             'INSERT INTO rss_feeds (guild_id, feed_url, channel_id, feed_title, seen_ids) VALUES (?, ?, ?, ?, ?)',
-            [guildId, url, channelId, parsed.title ? parsed.title.slice(0, 255) : null, JSON.stringify(parsed.items.map(i => i.key).slice(0, 150))]
+            [guildId, url, channelId, parsed.title ? parsed.title.slice(0, 255) : null, JSON.stringify(baselineKeys(parsed.items))]
         );
         logger.info(`[API Feeds] RSS ${url} → ${channelId} in ${guildId} (${parsed.items.length} items baselined)`);
         res.json({ success: true, id: result.insertId, feed_title: parsed.title, items: parsed.items.length });
@@ -248,6 +253,38 @@ router.delete('/rss/:id', async (req, res) => {
         if (e.code === 'ER_NO_SUCH_TABLE') return res.status(404).json({ error: 'Feed not found' });
         logger.error('[API Feeds] rss delete error', { err: e.message });
         res.status(500).json({ error: 'Failed to remove the RSS feed' });
+    }
+});
+
+// ─────────────── FORTNITE ───────────────
+// POST /fortnite { channel_id, sources: ['shop', ...], ping_role_id }; what it posts is changed with PATCH below (source_shop: true | false).
+router.post('/fortnite', async (req, res) => {
+    const { guildId } = req.params;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    try {
+        const guild = feedGuild(guildId);
+        const channel = await feedTargetIn(guild, body.channel_id);
+        if (!channel) return res.status(400).json({ error: 'Choose a text or announcement channel, or a thread in one, in this server.' });
+        const pingRoleId = feedValue({ type: 'ping' }, body.ping_role_id, guild);
+        const made = await addFortniteFeed(guildId, { channelId: String(channel.id), sources: Array.isArray(body.sources) ? body.sources.map(String) : [], pingRoleId });
+        logger.info(`[API Feeds] Fortnite feed ${made.id} (${made.sources.join(', ')}) → ${channel.id} in ${guildId}`);
+        res.json({ success: true, ...made, pingWarning: pingRoleId ? pingProblem(guild, channel, pingRoleId) : null });
+    } catch (e) {
+        if (e instanceof FortniteFeedError || e instanceof FeedInputError) return res.status(400).json({ error: e.message });
+        if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'There is a Fortnite feed in that channel already. Edit that one instead.' });
+        logger.error('[API Feeds] fortnite add error', { err: e.message });
+        res.status(500).json({ error: 'The feed could not be added. Try again in a minute.' });
+    }
+});
+
+router.delete('/fortnite/:id', async (req, res) => {
+    try {
+        if (!(await removeFortniteFeed(req.params.guildId, Number.parseInt(req.params.id, 10) || 0))) return res.status(404).json({ error: 'Feed not found' });
+        logger.info(`[API Feeds] Fortnite feed ${req.params.id} removed from ${req.params.guildId}`);
+        res.json({ success: true });
+    } catch (e) {
+        logger.error('[API Feeds] fortnite delete error', { err: e.message });
+        res.status(500).json({ error: 'The feed could not be removed. Try again in a minute.' });
     }
 });
 
@@ -298,7 +335,7 @@ const FEED_KINDS = {
             include_reposts: { col: 'filter_reposts', type: 'bool', invert: true },
         },
     },
-    // The Fortnite feed (jobs/fortnite-feed-checker.js): channel and ping only; it has no message template.
+    // The Fortnite feed (jobs/fortnite-feed-checker.js): channel, ping and source_<name> switches; it has no message template.
     fortnite: {
         table: 'fortnite_feeds', channelCol: 'channel_id',
         fields: {
@@ -372,6 +409,10 @@ router.patch('/:kind/:id', async (req, res) => {
             sets.push(`\`${spec.col}\` = ?`);
             values.push(feedValue(spec, body[field], guild));
         }
+        const switches = kind !== 'fortnite' ? {} : Object.fromEntries(Object.keys(FORTNITE_SOURCES)
+            .filter((k) => body[`source_${k}`] !== undefined).map((k) => [k, asBool(body[`source_${k}`])]));
+        if (Object.keys(switches).length && !(await changeFortniteSources(guildId, id, switches))) return res.status(404).json({ error: 'Feed not found' });
+        if (!sets.length && Object.keys(switches).length) sets.push('id = id');
         if (!sets.length) return res.status(400).json({ error: 'Nothing to change.' });
 
         const [result] = await pool.execute(
@@ -389,7 +430,7 @@ router.patch('/:kind/:id', async (req, res) => {
         }
         res.json({ success: true, feed, pingWarning });
     } catch (e) {
-        if (e instanceof FeedInputError) return res.status(400).json({ error: e.message });
+        if (e instanceof FeedInputError || e instanceof FortniteFeedError) return res.status(400).json({ error: e.message });
         if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'This server already has that feed posting in that channel.' });
         if (e.code === 'ER_BAD_FIELD_ERROR') {
             logger.warn(`[API Feeds] ${kind} feed options need the social feed migration: ${e.message}`);

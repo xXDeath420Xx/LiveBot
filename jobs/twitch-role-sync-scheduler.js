@@ -1,9 +1,13 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import encryption from '../utils/encryption.js';
 import { getChannelVIPs, getChannelModerators, refreshBroadcasterToken } from '../utils/platforms/twitch.js';
+import { dangerousIn } from '../core/anti-nuke-logic.js';
 import { logFeatureEvent } from '../core/feature-log.js';
+import { actorIn, refuseRole } from '../core/staff-rights.js';
+import { twitchMemberLinks } from '../core/streamer-links.js';
+import { GUESSES_END, forgetGuess, guessesEnded, syncsRoles } from '../core/twitch-role-sync.js';
 
 let schedulerTask = null;
 let defaultClient = null;
@@ -20,6 +24,50 @@ function logSyncDisabled(config, why) {
             ['Twitch channel', config.broadcaster_twitch_username],
         ],
     }));
+}
+
+export { syncsRoles };
+
+/**
+ * Save the role sync settings of a server. They never touch the connection: Twitch analytics, known-bot bans and
+ * /stream go on with the roles switched off.
+ */
+export async function saveRoleSync(db, guildId, { vipRoleId, modRoleId, removeVipOnLeave, syncRoles }) {
+    const save = (column) => db.execute(
+        `UPDATE twitch_role_sync_config SET vip_role_id = ?, mod_role_id = ?, remove_vip_on_leave = ?, ${column} = ? WHERE guild_id = ?`,
+        [vipRoleId || null, modRoleId || null, removeVipOnLeave ? 1 : 0, syncRoles ? 1 : 0, guildId]);
+    try { await save('sync_roles'); } catch (e) {
+        if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
+        await save('enabled');   // before migration 639 there is one switch for both
+    }
+}
+
+/**
+ * Why this person may not decide who gets the moderator and VIP roles of a server, or null.
+ *
+ * Saying which Discord member a Twitch account is, or connecting another Twitch channel, gives these roles to people this person names,
+ * themselves included. The moderator role usually comes with staff permissions, so deciding that takes what giving it by hand takes
+ * (core/staff-rights.js). For roles without staff permissions nobody is asked. `only`: 'mod' or 'vip', where it is about one of them.
+ */
+export async function refuseSyncedRoles(guild, userId, db = pool, { only = null } = {}) {
+    const [[config]] = await db.execute('SELECT * FROM twitch_role_sync_config WHERE guild_id = ?', [guild.id]);
+    const roles = [only !== 'vip' && config?.mod_role_id, only !== 'mod' && config?.vip_role_id].map((id) => guild.roles.cache.get(String(id || ''))).filter((role) => dangerousIn(role?.permissions?.bitfield).length);
+    if (!roles.length) return null;
+    const actor = await actorIn(guild, userId);
+    if (actor?.free) return null;
+    for (const role of roles) {
+        const no = refuseRole(actor, role);
+        if (no) return no;
+    }
+    return null;
+}
+
+/** Give nobody a synced role until somebody switches "Sync roles" on again. The connection stays. */
+export async function pauseRoleSync(guildId, db = pool) {
+    try { await db.execute('UPDATE twitch_role_sync_config SET sync_roles = 0 WHERE guild_id = ?', [guildId]); } catch (e) {
+        if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
+        await db.execute('UPDATE twitch_role_sync_config SET mod_role_id = NULL, vip_role_id = NULL WHERE guild_id = ?', [guildId]);   // before migration 639 there is no switch of its own
+    }
 }
 
 /**
@@ -66,6 +114,8 @@ async function getValidToken(config) {
             logger.info(`[TwitchRoleSync] Refreshed token for ${config.broadcaster_twitch_username} (guild ${config.guild_id})`);
         } catch (err) {
             logger.error(`[TwitchRoleSync] Token refresh failed for guild ${config.guild_id}:`, { error: err.message });
+            // Only Twitch's own "no" ends the connection. A timeout or an error on their side is over at the next run.
+            if (![400, 401, 403].includes(Number(err.response?.status))) return null;
             await pool.execute('UPDATE twitch_role_sync_config SET enabled = 0 WHERE guild_id = ?', [config.guild_id]);
             logSyncDisabled(config, 'Twitch refused to renew the login (it may have been revoked)');
             return null;
@@ -76,9 +126,23 @@ async function getValidToken(config) {
 }
 
 /**
+ * What to do about one role of one member.
+ *   onTwitch     the linked Twitch account is a moderator (or VIP) of the channel now
+ *   trusted      the member signed in to that account, or this server's staff said it is theirs (core/streamer-links.js).
+ *                On anything less, a guess from the name above all, a role is never given: it could go to a stranger.
+ *   wasOnTwitch  it was one at the last sync, for the same account: a role that rests on a guess is taken back only when Twitch
+ *                took it, so nobody loses a role that staff gave them by hand
+ * @returns {'add'|'remove'|null}
+ */
+export function roleChange({ onTwitch, hasRole, trusted, wasOnTwitch }) {
+    if (onTwitch) return !hasRole && trusted ? 'add' : null;
+    return hasRole && (trusted || wasOnTwitch) ? 'remove' : null;
+}
+
+/**
  * Sync VIP/Mod roles for a single guild.
  */
-async function syncGuild(config) {
+async function syncGuild(config, { guessesEnd = GUESSES_END } = {}) {
     const { guild_id, broadcaster_twitch_id, broadcaster_twitch_username, vip_role_id, mod_role_id } = config;
 
     if (!vip_role_id && !mod_role_id) return; // Nothing to sync
@@ -111,31 +175,9 @@ async function syncGuild(config) {
 
     logger.info(`[TwitchRoleSync] ${broadcaster_twitch_username}: ${vipList.length} VIPs, ${modList.length} mods on Twitch`);
 
-    // Get Discord↔Twitch links from multiple sources
-    // 1. community_twitch_links (community support tracking)
-    // 2. streamers table (streamers with linked Discord accounts in this guild's subscriptions)
-    const linkMap = new Map(); // discord_user_id → {twitch_user_id, twitch_username}
-
-    const [communityLinks] = await pool.execute(
-        'SELECT discord_user_id, twitch_user_id, twitch_username FROM community_twitch_links WHERE guild_id = ? AND twitch_user_id IS NOT NULL',
-        [guild_id]
-    );
-    for (const l of communityLinks) linkMap.set(l.discord_user_id, l);
-
-    // Also check streamers with discord_user_id linked and subscribed to this guild
-    const [streamerLinks] = await pool.execute(
-        `SELECT DISTINCT s.discord_user_id, s.platform_user_id AS twitch_user_id, s.username AS twitch_username
-         FROM streamers s
-         JOIN subscriptions sub ON s.streamer_id = sub.streamer_id
-         WHERE sub.guild_id = ? AND s.platform = 'twitch' AND s.discord_user_id IS NOT NULL AND s.platform_user_id IS NOT NULL`,
-        [guild_id]
-    );
-    for (const l of streamerLinks) {
-        if (!linkMap.has(l.discord_user_id)) linkMap.set(l.discord_user_id, l);
-    }
-
-    // Also check guild members with Discord connected Twitch (from presence detection cache)
-    // Fetch all guild members and check if any have Twitch activities we've seen
+    // Which Twitch account each member is, the surest link first
+    const linkMap = new Map(); // discord_user_id → link
+    for (const l of await twitchMemberLinks(guild_id)) if (!linkMap.has(l.discord_user_id)) linkMap.set(l.discord_user_id, l);
     const links = Array.from(linkMap.values());
 
     if (links.length === 0) {
@@ -146,45 +188,44 @@ async function syncGuild(config) {
 
     logger.info(`[TwitchRoleSync] Found ${links.length} linked members to check`);
 
-    let added = 0, removed = 0;
+    let added = 0, removed = 0, waiting = 0;
+
+    const [last] = await pool.execute('SELECT discord_user_id, twitch_user_id, is_vip, is_mod FROM twitch_role_sync_members WHERE guild_id = ?', [guild_id]);
+    const lastSync = new Map(last.map(r => [r.discord_user_id, r]));
+
+    const letGo = guessesEnded(guessesEnd);
 
     for (const link of links) {
         const member = guild.members.cache.get(link.discord_user_id);
         if (!member) continue; // Not in server
+        const dropped = letGo && link.kind === 'guess';   // nobody confirmed it in time (core/twitch-role-sync.js)
 
         const isVipOnTwitch = vipTwitchIds.has(link.twitch_user_id);
         const isModOnTwitch = modTwitchIds.has(link.twitch_user_id);
+        const before = lastSync.get(link.discord_user_id);
+        const same = !!before && String(before.twitch_user_id) === link.twitch_user_id;
 
         try {
-            // VIP role sync
-            if (vip_role_id) {
-                const hasVipRole = member.roles.cache.has(vip_role_id);
-                if (isVipOnTwitch && !hasVipRole) {
-                    await member.roles.add(vip_role_id, `Twitch VIP sync — ${broadcaster_twitch_username}`);
+            for (const [roleId, onTwitch, was, name] of [[vip_role_id, isVipOnTwitch, before?.is_vip, 'VIP'], [mod_role_id, isModOnTwitch, before?.is_mod, 'Mod']]) {
+                if (!roleId) continue;
+                const hasRole = member.roles.cache.has(roleId);
+                const change = roleChange({ onTwitch: onTwitch && !dropped, hasRole, trusted: link.trusted, wasOnTwitch: same && !!was });
+                if (change === 'add') {
+                    await member.roles.add(roleId, `Twitch ${name} sync — ${broadcaster_twitch_username}`);
                     added++;
-                } else if (!isVipOnTwitch && hasVipRole) {
-                    await member.roles.remove(vip_role_id, `Lost Twitch VIP — ${broadcaster_twitch_username}`);
+                } else if (change === 'remove') {
+                    await member.roles.remove(roleId, dropped ? `Nobody confirmed that they are ${link.twitch_username} on Twitch` : `Lost Twitch ${name} — ${broadcaster_twitch_username}`);
                     removed++;
-                }
-            }
-
-            // Mod role sync
-            if (mod_role_id) {
-                const hasModRole = member.roles.cache.has(mod_role_id);
-                if (isModOnTwitch && !hasModRole) {
-                    await member.roles.add(mod_role_id, `Twitch Mod sync — ${broadcaster_twitch_username}`);
-                    added++;
-                } else if (!isModOnTwitch && hasModRole) {
-                    await member.roles.remove(mod_role_id, `Lost Twitch Mod — ${broadcaster_twitch_username}`);
-                    removed++;
-                }
+                } else if (onTwitch && !hasRole) waiting++;   // staff can confirm the link on the Role sync page
             }
 
             // Update sync cache
-            await pool.execute(`
+            if (dropped) await forgetGuess(guild_id, link.discord_user_id);
+            else await pool.execute(`
                 INSERT INTO twitch_role_sync_members (guild_id, discord_user_id, twitch_user_id, twitch_username, is_vip, is_mod, last_synced)
                 VALUES (?, ?, ?, ?, ?, ?, NOW())
-                ON DUPLICATE KEY UPDATE is_vip = VALUES(is_vip), is_mod = VALUES(is_mod), last_synced = NOW()
+                ON DUPLICATE KEY UPDATE twitch_user_id = VALUES(twitch_user_id), twitch_username = VALUES(twitch_username),
+                    is_vip = VALUES(is_vip), is_mod = VALUES(is_mod), last_synced = NOW()
             `, [guild_id, link.discord_user_id, link.twitch_user_id, link.twitch_username, isVipOnTwitch ? 1 : 0, isModOnTwitch ? 1 : 0]);
 
         } catch (err) {
@@ -201,6 +242,7 @@ async function syncGuild(config) {
     if (added > 0 || removed > 0) {
         logger.info(`[TwitchRoleSync] Synced ${broadcaster_twitch_username} for ${guild.name}: +${added} -${removed} role changes`);
     }
+    if (waiting) logger.debug(`[TwitchRoleSync] ${waiting} role(s) in ${guild_id} wait until the link is confirmed`);
 }
 
 /**
@@ -208,7 +250,8 @@ async function syncGuild(config) {
  */
 async function runSync() {
     try {
-        const [configs] = await pool.execute('SELECT * FROM twitch_role_sync_config WHERE enabled = 1');
+        const [rows] = await pool.execute('SELECT * FROM twitch_role_sync_config WHERE enabled = 1');
+        const configs = rows.filter(syncsRoles);
         if (configs.length === 0) return;
 
         logger.info(`[TwitchRoleSync] Syncing ${configs.length} guild(s)`);
@@ -235,7 +278,7 @@ export function startTwitchRoleSyncScheduler(client) {
 
     if (schedulerTask) return;
 
-    schedulerTask = cron.schedule('*/15 * * * *', runSync);
+    schedulerTask = cron.schedule('*/15 * * * *', runSync, { name: 'twitch-role-sync' });
     schedulerTask.start();
     logger.info('[TwitchRoleSyncScheduler] Started (every 15 minutes)');
 

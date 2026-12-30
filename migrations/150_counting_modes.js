@@ -1,7 +1,7 @@
 // Counting: per-channel behaviour modes.
 //
 // The original implementation only knew one ruleset — a wrong number resets the count to
-// zero. Several servers (member30's Shit Cunts) run the opposite: wrong numbers are simply
+// zero. Several servers (one we took over) run the opposite: wrong numbers are simply
 // deleted and the count never resets ("infinite attempts"). Everything that used to be
 // hardcoded is now a per-channel flag, defaulting to the old behaviour so no existing
 // guild changes.

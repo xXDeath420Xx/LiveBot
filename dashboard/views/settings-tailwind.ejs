@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -83,7 +82,9 @@
             background: color-mix(in srgb, var(--cf-warning, #e2a63f) 12%, transparent);
             border: 1px solid color-mix(in srgb, var(--cf-warning, #e2a63f) 40%, transparent);
         }
-        .appearance-note[hidden] { display: none; }
+        .appearance-note[hidden], .setting-row[hidden] { display: none; }
+        .go-live-note { margin: 1rem 1.25rem 0.25rem; }
+        #go-live-mentions .setting-info { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
         /* Hovering or focusing a theme or style shows it on this page for a moment; clicking keeps it. */
         .preview-pill {
             position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); z-index: 9998;
@@ -129,15 +130,12 @@
             border: 1px solid var(--border-color);
             background: linear-gradient(135deg, var(--sw-bg) 0%, var(--sw-bg) 55%, var(--sw-accent) 55%, var(--sw-accent) 100%);
         }
-        /* The page background and accent of each theme, as cf-ui.css and themes.css define them
-           (the Classic style swaps Dark, Light and Sand to its purple accent). */
+        /* The page background and accent of each theme, as cf-ui.css and themes.css define them. */
         .theme-swatch[data-swatch="dark"]     { --sw-bg: #0e0f11; --sw-accent: #b4e04f; }
         .theme-swatch[data-swatch="light"]    { --sw-bg: #f6f7f8; --sw-accent: #4a7a10; }
         .theme-swatch[data-swatch="midnight"] { --sw-bg: #070b14; --sw-accent: #8ba6ff; }
         .theme-swatch[data-swatch="amoled"]   { --sw-bg: #000000; --sw-accent: #b79dff; }
         .theme-swatch[data-swatch="contrast"] { --sw-bg: #000000; --sw-accent: #ffd76b; }
-        :root[data-style="classic"] .theme-swatch[data-swatch="dark"] { --sw-accent: #8b5cf6; }
-        :root[data-style="classic"] .theme-swatch:is([data-swatch="light"], [data-swatch="sand"]) { --sw-accent: #6d28d9; }
 
         .density-picker { display: flex; gap: 2px; background: var(--bg-secondary, #0f1316); border: 1px solid var(--border-color); border-radius: 10px; padding: 3px; }
         .density-btn {
@@ -269,7 +267,7 @@
         .appearance-sub { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-muted); margin: 1.4rem 1.25rem 0; }
     </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Settings · CertiFried', description: 'CertiFried settings. Manage your bot preferences and account.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Settings', description: 'CertiFried settings. Manage your bot preferences and account.', noindex: true }) %>
 </head>
 <body>
     <div class="bg-effects"><div class="orb orb-1"></div><div class="orb orb-2"></div></div>
@@ -279,7 +277,7 @@
     <main id="main-content" tabindex="-1">
         <div class="page-header">
             <h1 class="page-title">Settings</h1>
-            <p class="page-subtitle">How the dashboard looks for you</p>
+            <p class="page-subtitle">How the dashboard looks for you, and which streamers you are told about</p>
         </div>
 
         <!-- Appearance Settings -->
@@ -370,6 +368,19 @@
                     </div>
                 </details>
 
+                <% if (locals.layoutSwitchUntil && (locals.newLayout || locals.oldLayout)) { %>
+                <div class="setting-row">
+                    <div class="setting-info">
+                        <label class="setting-name" for="oldLayoutToggle">Old layout</label>
+                        <div class="setting-desc">Shows the menus in their old order. This choice goes away on <%= layoutSwitchUntil %>.</div>
+                    </div>
+                    <label class="toggle">
+                        <input type="checkbox" id="oldLayoutToggle" data-menus="old" <%= locals.oldLayout ? 'checked' : '' %>>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <script src="/js/places.js" defer></script>
+                <% } %>
                 <% const _prefs = locals.userPrefs || {}; const _hiddenLists = (_prefs.hiddenChecklists || []).length; %>
                 <div class="setting-row">
                     <div class="setting-info">
@@ -416,9 +427,21 @@
                 </div>
 
                 <div class="about-links">
+                    <a href="/settings/accounts" class="btn btn-ghost">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.8 10.2a4 4 0 010 5.7l-3 3a4 4 0 01-5.7-5.7l1.5-1.5m3.6-.9a4 4 0 010-5.7l3-3a4 4 0 015.7 5.7l-1.5 1.5"/></svg>
+                        Linked accounts
+                    </a>
                     <a href="/settings/notifications" class="btn btn-ghost">
                         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
                         Notifications and app
+                    </a>
+                    <a href="/settings/sign-ins" class="btn btn-ghost">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                        Your sign-ins
+                    </a>
+                    <a href="/settings/tools" class="btn btn-ghost">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                        Your tools
                     </a>
                     <a href="/commands" class="btn btn-ghost">
                         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
@@ -429,6 +452,34 @@
                         Status
                     </a>
                 </div>
+            </div>
+        </section>
+
+        <%# "Tell me next time" under go-live posts (core/go-live-pings.js): everything this member chose, in every server %>
+        <% const _choices = locals.goLiveChoices; %>
+        <section class="settings-section" id="go-live-mentions" aria-labelledby="goLiveHead">
+            <div class="section-header">
+                <div class="section-icon purple">
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+                </div>
+                <h2 class="section-title" id="goLiveHead">Go-live mentions</h2>
+            </div>
+            <div class="settings-card">
+                <p class="appearance-note go-live-note">You are mentioned in the server when one of these streamers goes live. You choose them with the button &ldquo;Tell me next time&rdquo; under a go-live post, in servers that have it switched on. The bot never sends you a direct message for this.</p>
+                <% if (!_choices) { %>
+                <div class="setting-row"><div class="setting-info"><div class="setting-desc">Your choices could not be loaded. Reload the page in a minute.</div></div></div>
+                <% } else { %>
+                <% _choices.forEach((c) => { %>
+                <div class="setting-row" data-go-live="<%= c.guildId %>/<%= c.streamerId %>">
+                    <div class="setting-info">
+                        <div class="setting-name"><%= c.name %></div>
+                        <div class="setting-desc"><%= c.platform %> &middot; <%= c.guildName %><% if (!c.on) { %> &middot; switched off by this server at the moment<% } %></div>
+                    </div>
+                    <button type="button" class="btn-inline" data-go-live-remove aria-label="Stop mentioning me for <%= c.name %> in <%= c.guildName %>">Stop</button>
+                </div>
+                <% }) %>
+                <div class="setting-row" id="goLiveNone"<% if (_choices.length) { %> hidden<% } %>><div class="setting-info"><div class="setting-desc">You have not chosen any streamer.</div></div></div>
+                <% } %>
             </div>
         </section>
 
@@ -654,6 +705,26 @@
             }
         });
 
+        // ---- Go-live mentions ----------------------------------------------
+        document.querySelectorAll('[data-go-live-remove]').forEach((button) => button.addEventListener('click', async () => {
+            const row = button.closest('[data-go-live]');
+            button.disabled = true;
+            try {
+                const res = await fetch(`/api/me/go-live-pings/${row.dataset.goLive}`, { method: 'DELETE', headers: { 'Accept': 'application/json', 'X-CSRF-Token': CSRF } });
+                if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Save failed (${res.status})`);
+                const next = row.nextElementSibling?.querySelector('[data-go-live-remove]') || document.getElementById('goLiveHead');
+                row.remove();
+                const none = !document.querySelector('[data-go-live]');
+                document.getElementById('goLiveNone').hidden = !none;
+                if (next.id) next.setAttribute('tabindex', '-1');
+                next.focus();
+                showToast(`You will not be mentioned for ${row.querySelector('.setting-name').textContent} any more`);
+            } catch (err) {
+                button.disabled = false;
+                showToast(`Could not save: ${err.message}`);
+            }
+        }));
+
         // ---- Dark-mode extensions ------------------------------------------
         // Dark Reader (and similar) recolour the page on top of our own themes. The page asks
         // Dark Reader to stand down (<meta name="darkreader-lock">); if something is still
@@ -803,17 +874,6 @@
             }
         });
 
-        // ---- Remaining toggles --------------------------------------------
-        // These are still display-only. Saying so in the console beats the old
-        // behaviour of showing "Setting updated" for something that saves nothing.
-        ['browserNotifications', 'streamAlerts', 'updateNotifications', 'showOnlineStatus', 'analytics'].forEach(id => {
-            const toggle = document.getElementById(id);
-            if (!toggle) return;
-            toggle.addEventListener('change', function () {
-                console.info(`[settings] "${id}" is not wired to a backend yet — not persisted.`);
-                showToast('This setting is not saved yet');
-            });
-        });
     });
     </script>
 </body>

@@ -7,7 +7,7 @@ import { FEATURE_SPECS } from '../core/feature-config-spec.js';
 // only declared inside the trader-role check, so after deleting a new account's post it threw
 // ReferenceError and never told the member or the mod log why.
 
-function fakeMessage({ ageDays }) {
+function fakeMessage({ ageDays, channelName = 'marketplace' }) {
     const sent = { dm: [], channel: [], deleted: false };
     const guild = {
         id: '000000000000000001', // no marketplace_settings row: the bot's defaults apply
@@ -23,7 +23,7 @@ function fakeMessage({ ageDays }) {
             createdAt: new Date(Date.now() - ageDays * 86400000),
             send: async (m) => { sent.dm.push(m); },
         },
-        channel: { name: 'marketplace', id: '000000000000000003', send: async (m) => { sent.channel.push(m); return { delete: async () => {} }; } },
+        channel: { name: channelName, id: '000000000000000003', send: async (m) => { sent.channel.push(m); return { delete: async () => {} }; } },
         delete: async () => { sent.deleted = true; },
     };
     return { message, sent };
@@ -41,6 +41,16 @@ test('an account older than the default 7 days is left alone', async () => {
     const { message, sent } = fakeMessage({ ageDays: 8 });
     await marketplaceFilter.execute(message);
     assert.equal(sent.deleted, false);
+});
+
+test('whole words in the channel name: #marketing is not a marketplace', async () => {
+    const removed = async (channelName) => {
+        const { message, sent } = fakeMessage({ ageDays: 1, channelName });
+        await marketplaceFilter.execute(message);
+        return sent.deleted;
+    };
+    for (const name of ['market', 'black-market', 'market-chat', '\u{1F6D2}\u2503markets', 'the_marketplace', 'trading', 'wts-wtb', 'plants-for-sale', 'Seed-Exchange']) assert.equal(await removed(name), true, name);
+    for (const name of ['marketing', 'supermarket', 'newtbot', 'day-tradings', 'general']) assert.equal(await removed(name), false, name);
 });
 
 test('the page shows the defaults the filter runs on for a server that never saved', () => {

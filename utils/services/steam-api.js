@@ -4,6 +4,31 @@ import pool from '../db.js';
 import logger from '../logger.js';
 
 /**
+ * The store regions a server can choose (/media steam currency, the Steam Watch page): the country Steam is asked for,
+ * and the currency it answers in. "eu" is no country, Steam answered it in dollars.
+ */
+const REGIONS = {
+  us: ['us', 'USD'], eu: ['de', 'EUR'], uk: ['gb', 'GBP'], ca: ['ca', 'CAD'],
+  au: ['au', 'AUD'], jp: ['jp', 'JPY'], ru: ['ru', 'RUB'], br: ['br', 'BRL'],
+};
+const regionOf = (region) => REGIONS[region] || REGIONS.us;
+const cacheKeyOf = (url) => crypto.createHash('md5').update(url).digest('hex');
+
+/** A Steam price (always in hundredths, for yen too) with its currency sign. */
+export const steamMoney = (cents, currency) => new Intl.NumberFormat('en', { style: 'currency', currency }).format(cents / 100);
+
+/**
+ * Why the store page of a game shows no price of its own, from Steam's answer (getAppDetails): 'free', 'soon' (not out yet), 'packages'
+ * (only packages or editions are sold) or 'unsold'. null: it has a price, or there was no answer.
+ */
+export function noPriceReason(details) {
+  if (!details || details.price_overview) return null;
+  if (details.is_free) return 'free';
+  if (details.release_date?.coming_soon) return 'soon';
+  return details.packages?.length || details.package_groups?.length ? 'packages' : 'unsold';
+}
+
+/**
  * Steam API Service
  * Handles all interactions with Steam APIs with caching and rate limiting
  */
@@ -42,7 +67,7 @@ export default class SteamAPIService {
    * @param {number} cacheDurationMinutes - Cache duration in minutes
    */
   async cachedRequest(url, cacheType, steamId, cacheDurationMinutes = 30) {
-    const cacheKey = crypto.createHash('md5').update(url).digest('hex');
+    const cacheKey = cacheKeyOf(url);
 
     // Check cache first
     const [[cached]] = await pool.execute(
@@ -88,13 +113,36 @@ export default class SteamAPIService {
     }
   }
 
+  detailsUrl(appId, region) {
+    return `${this.storeUrl}/appdetails?appids=${appId}&cc=${regionOf(region)[0]}`;
+  }
+
+  /**
+   * What Steam said about some games when somebody last asked, however long ago. Asks our own table only, so a page can use it.
+   * @param {string[]} appIds
+   * @param {string} region - Store region (REGIONS above)
+   * @returns {Promise<Map<string, object>>} app ID to details; a game without a good answer is left out
+   */
+  async lastDetails(appIds, region = 'us') {
+    const byKey = new Map(appIds.map((id) => [cacheKeyOf(this.detailsUrl(id, region)), String(id)]));
+    const out = new Map();
+    if (!byKey.size) return out;
+    const [rows] = await pool.query('SELECT cache_key, data FROM steam_cache WHERE cache_key IN (?)', [[...byKey.keys()]]);
+    for (const row of rows) {
+      const id = byKey.get(row.cache_key);
+      const answer = JSON.parse(row.data)?.[id];
+      if (answer?.success) out.set(id, answer.data);
+    }
+    return out;
+  }
+
   /**
    * Get app details from Steam Store API
    * @param {string} appId - Steam app ID
-   * @param {string} currency - Currency code (default: USD)
+   * @param {string} region - Store region (REGIONS above)
    */
-  async getAppDetails(appId, currency = 'us') {
-    const url = `${this.storeUrl}/appdetails?appids=${appId}&cc=${currency}`;
+  async getAppDetails(appId, region = 'us') {
+    const url = this.detailsUrl(appId, region);
     const data = await this.cachedRequest(url, 'app_details', appId, 60); // Cache for 1 hour
 
     if (!data || !data[appId] || !data[appId].success) {
@@ -171,49 +219,47 @@ export default class SteamAPIService {
   /**
    * Get price information for an app
    * @param {string} appId - Steam app ID
-   * @param {string} currency - Currency code
+   * @param {string} region - Store region (REGIONS above)
+   * @returns {Promise<Object>} known is false when Steam did not answer or the game has no price; `why` says which (noPriceReason)
    */
-  async getAppPrice(appId, currency = 'us') {
-    const appDetails = await this.getAppDetails(appId, currency);
+  async getAppPrice(appId, region = 'us') {
+    const details = await this.getAppDetails(appId, region);
+    const p = details?.price_overview;
+    const price = p ? {
+      is_free: false,
+      currency: p.currency,
+      initial: p.initial,
+      final: p.final,
+      discount_percent: p.discount_percent,
+      formatted: p.final_formatted || steamMoney(p.final, p.currency),
+      initial_formatted: p.initial_formatted || steamMoney(p.initial, p.currency)
+    } : { is_free: !!details?.is_free, currency: regionOf(region)[1], initial: 0, final: 0, discount_percent: 0 };
+    price.known = !!p || price.is_free;
+    price.why = noPriceReason(details);
 
-    if (!appDetails || !appDetails.price_overview) {
-      // Free app or no price data
-      return {
-        is_free: appDetails?.is_free || false,
-        currency: currency.toUpperCase(),
-        initial: 0,
-        final: 0,
-        discount_percent: 0
-      };
-    }
+    if (price.known) await this.recordPrice(appId, price);
+    return price;
+  }
 
-    const price = appDetails.price_overview;
-
-    // Record price history
+  /**
+   * Remember a price when it differs from the last one seen: one row per change, not one per check.
+   */
+  async recordPrice(appId, price) {
     try {
+      const [[last]] = await pool.execute(
+        `SELECT discount_percent, final_price_cents FROM steam_price_history
+         WHERE app_id = ? AND currency = ? ORDER BY id DESC LIMIT 1`,
+        [appId, price.currency]
+      );
+      if (last && last.final_price_cents === price.final && last.discount_percent === price.discount_percent) return;
       await pool.execute(
         `INSERT INTO steam_price_history (app_id, currency, price_cents, discount_percent, final_price_cents)
          VALUES (?, ?, ?, ?, ?)`,
-        [
-          appId,
-          price.currency,
-          price.initial,
-          price.discount_percent,
-          price.final
-        ]
+        [appId, price.currency, price.initial, price.discount_percent, price.final]
       );
     } catch (error) {
-      // Ignore duplicate entries
+      logger.warn('[SteamAPI] Could not save a price', { appId, error: error.message });
     }
-
-    return {
-      is_free: false,
-      currency: price.currency,
-      initial: price.initial,
-      final: price.final,
-      discount_percent: price.discount_percent,
-      formatted: price.final_formatted || `${(price.final / 100).toFixed(2)}`
-    };
   }
 
   /**
@@ -441,25 +487,25 @@ export default class SteamAPIService {
   }
 
   /**
-   * Check if an app has price changes
+   * Has the price changed since a watcher last looked? Compared with the price known at that moment, so every server is
+   * told, also when another server's check or somebody's /media steam price saw the new price first.
    * @param {string} appId - Steam app ID
-   * @param {string} currency - Currency code
+   * @param {string} region - Store region (REGIONS above)
+   * @param {Date|null} since - When this watcher was last checked; its first check only notes the price
    */
-  async checkPriceChanges(appId, currency) {
-    const currentPrice = await this.getAppPrice(appId, currency);
+  async checkPriceChanges(appId, region, since) {
+    const currentPrice = await this.getAppPrice(appId, region);
 
-    // Get last recorded price
-    const [[lastPrice]] = await pool.execute(
+    const [[lastPrice]] = currentPrice.known && since ? await pool.execute(
       `SELECT price_cents, discount_percent, final_price_cents
        FROM steam_price_history
-       WHERE app_id = ? AND currency = ?
-       ORDER BY recorded_at DESC
-       LIMIT 1 OFFSET 1`,
-      [appId, currency]
-    );
+       WHERE app_id = ? AND currency = ? AND recorded_at <= ?
+       ORDER BY id DESC
+       LIMIT 1`,
+      [appId, currentPrice.currency, since]
+    ) : [[]];
 
     if (!lastPrice) {
-      // No price history, this is the first check
       return { hasChanged: false, current: currentPrice, previous: null };
     }
 

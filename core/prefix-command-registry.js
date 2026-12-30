@@ -8,6 +8,9 @@
  * Arg types: 'string' | 'integer' | 'user' | 'channel' | 'role' | 'boolean'
  * Set `rest: true` on the last arg to capture all remaining text.
  *
+ * Moderation commands need Manage Server. One that is also a command of its own names it: `command: 'warn'` (the server's rule for
+ * /warn on the Commands page counts here too) and `permission`, which is enough without Manage Server.
+ *
  * Handler formats:
  *   { file, method }        — lazy import from file, call method
  *   'builtin:name'          — built-in command in prefix-command-manager
@@ -210,6 +213,7 @@ register('unban', {
 register('kick', {
     description: 'Kick a user from the server',
     category: 'moderation',
+    command: 'kick', permission: 'KickMembers',
     args: [
         { name: 'user', type: 'user', required: true },
         { name: 'reason', type: 'string', required: false, rest: true }
@@ -221,6 +225,7 @@ register('kick', {
 register('mute', {
     description: 'Mute (timeout) a user',
     category: 'moderation',
+    command: 'timeout', permission: 'ModerateMembers',
     args: [
         { name: 'user', type: 'user', required: true },
         // Optional: without a length the server's default timeout length applies (Moderation page); the
@@ -235,6 +240,7 @@ register('mute', {
 register('unmute', {
     description: 'Unmute a user',
     category: 'moderation',
+    command: 'timeout', permission: 'ModerateMembers',
     args: [
         { name: 'user', type: 'user', required: true },
         { name: 'reason', type: 'string', required: false, rest: true }
@@ -246,6 +252,7 @@ register('unmute', {
 register('warn', {
     description: 'Warn a user',
     category: 'moderation',
+    command: 'warn', permission: 'ModerateMembers',
     args: [
         { name: 'user', type: 'user', required: true },
         { name: 'reason', type: 'string', required: false, rest: true }
@@ -295,6 +302,7 @@ register('unlock', {
 register('history', {
     description: 'View moderation history for a user',
     category: 'moderation',
+    command: 'history', permission: 'ModerateMembers',
     args: [{ name: 'user', type: 'user', required: true }],
     handler: { file: '../commands/admin/admin-mod-handler.js', method: 'handleHistory' },
     aliases: ['infractions', 'modlog']
@@ -850,7 +858,7 @@ register('strain', {
 register('straininfo', {
     description: 'Get detailed strain info',
     category: 'cannabis',
-    args: [{ name: 'id', type: 'integer', required: true }],
+    args: [{ name: 'strain', type: 'string', required: true, rest: true }],
     handler: { file: '../commands/community/grow-handlers.js', method: 'handleStrainInfo' },
     aliases: []
 });

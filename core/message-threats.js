@@ -43,8 +43,10 @@ import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import configCache from '../utils/configCache.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
+import { PHISHING_SETTINGS, changeText } from './setting-changes.js';
 import { protectionHold, isExempt, isIgnoredChannel, getState as protectionState } from './protection-exempt.js';
 import { themeColor } from './guild-theme.js';
+import { alertChannel } from './protection-alert.js';
 import { botPermsIn, whyCannot, reportManualAction } from './manual-action.js';
 import aiJudge from './ai-judge.js';
 import { isSafeDomain, normalizeHost, safeSource } from './safe-domains.js';
@@ -59,12 +61,15 @@ import {
 import { pickAction } from './auto-escalation-logic.js';
 import { messageImageFingerprints } from './image-fingerprint.js';
 import { imageAttachments } from './message-images.js';
+import { effectiveContent, isForwarded } from '../utils/message-effective-content.js';
 
 const TTL = 60_000;
 const settingsCache = new Map();   // guildId -> { at, row, settings }
 const rulesCache = new Map();      // guildId -> { at, rules }
-const banTimes = new Map();        // guildId -> [ms] automatic bans inside the breaker window (all bots share the process)
+const banTimes = new Map();        // guildId -> [ms] automatic bans inside the breaker window (one bot, so one process, bans in a server)
+const stopped = new Set();         // guildIds this process has seen with the breaker tripped (to notice a reset made elsewhere)
 const seenAutomod = new Map();     // dedupe: one AutoMod hit fires one event per rule action
+const askedShared = new Map();     // `${guildId}:${userId}:${host}` -> ms, sharedHostReview asks once a day
 const SOURCE_LABEL = {
     obfuscated_url: 'Obfuscated URL scam',
     automod_escalation: 'AutoMod escalation',
@@ -72,13 +77,15 @@ const SOURCE_LABEL = {
     qr: 'QR code',
     image_rule: 'Image-text rule',
     nsfw_image: 'NSFW image',
+    discord_mark: 'Picture marked by Discord',
     scam_text: 'Scam text (AI second opinion)',
     word_filter: 'Filtered word',
     ai_moderation: 'AI moderation',
     auto_escalation: 'Auto-enforcement',
+    shared_host: 'Link to check',
 };
 // name_filter_reviews.field is VARCHAR(12).
-const SOURCE_FIELD = { obfuscated_url: 'obfuscated', automod_escalation: 'automod', anti_everyone: 'everyone', qr: 'qr', image_rule: 'image_rule', nsfw_image: 'nsfw', scam_text: 'scam_text', ai_moderation: 'ai_mod', auto_escalation: 'auto_esc' };
+const SOURCE_FIELD = { obfuscated_url: 'obfuscated', automod_escalation: 'automod', anti_everyone: 'everyone', qr: 'qr', image_rule: 'image_rule', nsfw_image: 'nsfw', scam_text: 'scam_text', ai_moderation: 'ai_mod', auto_escalation: 'auto_esc', shared_host: 'shared' };
 // Stages whose hits count as a "flag" for automatic escalation (core/auto-escalation.js). AI moderation, phishing, the
 // image blocklist and the commission filter call it themselves.
 const ESCALATE_FROM = new Set(['obfuscated_url', 'qr', 'image_rule', 'scam_text', 'automod_escalation']);
@@ -112,23 +119,27 @@ function invalidateInProcess(guildId) {
     try { configCache.invalidate('phishing_config', guildId); } catch { /* cache not loaded */ }
 }
 
-/** Save settings. A row created here starts with phishing detection OFF (the column defaults to on). */
+/**
+ * Save settings. A row created here starts with phishing detection OFF (the column defaults to on).
+ * → { ok, changed: columns, text: what is different now, in the words of the page (core/setting-changes.js) }
+ */
 export async function saveSettings(guild, patch, by = null) {
     const check = cleanSettingsPatch(patch);
     if (!check.ok) return check;
     const cols = Object.keys(check.values);
-    if (!cols.length) return { ok: true, changed: [] };
+    if (!cols.length) return { ok: true, changed: [], text: '' };
+    const { row: before } = await getSettings(guild.id);
     await pool.execute(
         `INSERT INTO phishing_config (guild_id, enabled, ${cols.join(', ')}) VALUES (?, 0, ${cols.map(() => '?').join(', ')})
          ON DUPLICATE KEY UPDATE ${cols.map(c => `${c} = VALUES(${c})`).join(', ')}`,
         [guild.id, ...cols.map(c => check.values[c])]);
     invalidate(guild.id);
     logger.info(`[MessageThreats] settings changed in ${guild.id} by ${by}: ${cols.join(', ')}`);
-    void logFeatureEvent(() => (guild), 'automod.threatSettings', () => ({
-        title: '⚙️ Message Threat Settings Changed',
-        fields: [['Changed', cols.map(c => c.replace(/_/g, ' ')).join(', '), false], ['By', userLabel(by)]],
+    const text = changeText(PHISHING_SETTINGS, before, check.values);
+    if (text) void logFeatureEvent(() => (guild), 'automod.threatSettings', () => ({
+        title: '⚙️ Message Threat Settings Changed', description: text, fields: [['By', userLabel(by)]],
     }));
-    return { ok: true, changed: cols };
+    return { ok: true, changed: cols, text };
 }
 
 // ── image-text rules ─────────────────────────────────────────────────────────
@@ -230,6 +241,7 @@ export function diagnose(guild, { action, member, channel }) {
     return whyCannot(guild, action, { member, channel })?.text ?? null;
 }
 
+/** The channel chosen for the cards, or null. Cards themselves fall back to the mod log or server log (alertChannel). */
 function cardChannel(guild, settings) {
     for (const id of [settings.threatChannelId, settings.alertChannelId]) {
         const ch = id ? guild.channels.cache.get(id) : null;
@@ -273,10 +285,14 @@ async function breakerTripped(guildId) {
  * is reached. @returns {Promise<boolean>} true = do not ban (flag instead)
  */
 async function breakerBlocks(guild) {
-    if (await breakerTripped(guild.id)) return true;
+    if (await breakerTripped(guild.id)) { stopped.add(guild.id); return true; }
+    // It was tripped and is not any more: somebody reset it, usually on the dashboard, which is another process and cannot reach
+    // the list here. Without this the next ban would trip it again at once.
+    if (stopped.delete(guild.id)) banTimes.delete(guild.id);
     const check = breakerCheck(banTimes.get(guild.id), Date.now());
     banTimes.set(guild.id, check.times);
     if (!check.trip) return false;
+    stopped.add(guild.id);
     await pool.execute('UPDATE phishing_config SET breaker_tripped_at = ? WHERE guild_id = ?', [new Date(), guild.id]).catch(() => {});
     invalidate(guild.id);
     logger.warn(`[MessageThreats] circuit breaker tripped in ${guild.id}: ${check.count} automatic bans in ${BREAKER_WINDOW_MS / 60000} minutes`);
@@ -305,10 +321,15 @@ export async function resetBreaker(guild, by = null) {
     return { ok: true };
 }
 
-export function breakerState(guildId, settings) {
-    const now = Date.now();
-    const recent = (banTimes.get(guildId) || []).filter(t => now - t < BREAKER_WINDOW_MS);
-    return { trippedAt: settings.breaker.trippedAt, recentBans: recent.length, limit: BREAKER_LIMIT, windowMinutes: BREAKER_WINDOW_MS / 60000 };
+/** For the page and `/link-filter status`. The bans are counted from the records: the dashboard does not see the bot's own list. */
+export async function breakerState(guildId, settings) {
+    const windowMinutes = BREAKER_WINDOW_MS / 60000;
+    // 'word_filter' rows say "banned" when a moderator pressed Ban; every other source wrote the row for an automatic ban.
+    const [[row]] = await pool.execute(
+        `SELECT COUNT(*) AS n FROM phishing_detections
+          WHERE guild_id = ? AND created_at > NOW() - INTERVAL ? MINUTE AND action_taken = 'banned' AND source <> 'word_filter'`,
+        [guildId, windowMinutes]).catch(() => [[]]);
+    return { trippedAt: settings.breaker.trippedAt, recentBans: Number(row?.n) || 0, limit: BREAKER_LIMIT, windowMinutes };
 }
 
 // ── recording + cards ────────────────────────────────────────────────────────
@@ -392,9 +413,10 @@ async function openCardDetections(guildId, userId) {
     return [...ids].filter(id => Number.isInteger(id) && id > 0);
 }
 
-async function postCard(guild, settings, { source, outcome, user, member, channel, content, reasons, signals, score, links, detectionId, buttons, messageUrl, attachments, undo = false, auto = null }) {
-    const ch = cardChannel(guild, settings);
-    if (!ch) return false;
+/** @returns {Promise<string|null>} the id of the channel the card is in */
+export async function postCard(guild, settings, { source, outcome, user, member, channel, content, reasons, signals, score, links, detectionId, buttons, messageUrl, attachments, undo = false, auto = null }) {
+    const ch = await alertChannel(guild, settings.threatChannelId, settings.alertChannelId);
+    if (!ch) return null;
     const danger = ['banned', 'kicked', 'timeout', 'deleted', 'webhook_deleted'].includes(outcome);
     const embed = new EmbedBuilder()
         .setColor(themeColor(guild.id, danger ? 'danger' : 'warning'))
@@ -438,7 +460,7 @@ async function postCard(guild, settings, { source, outcome, user, member, channe
     const ping = buttons && user ? reviewPingMessage(settings) : null;
     const sent = await ch.send({ ...(ping ? { content: ping.content } : {}), embeds: [embed], components, allowedMentions: ping?.allowedMentions ?? { parse: [] } }).catch(() => null);
     if (sent && detectionId) await rememberCard(guild.id, detectionId, sent.channelId ?? ch.id, sent.id);
-    return !!sent;
+    return sent ? ch.id : null;
 }
 
 /**
@@ -488,7 +510,7 @@ export async function supersedeCards(guild, detectionIds, { text, userId = null,
  */
 export async function postWaveCard(guild, { waveId, title, description, fields = [], undo = true }) {
     const { settings } = await getSettings(guild.id);
-    const ch = cardChannel(guild, settings);
+    const ch = await alertChannel(guild, settings.threatChannelId, settings.alertChannelId);
     if (!ch) return null;
     const embed = new EmbedBuilder().setColor(themeColor(guild.id, 'danger')).setTitle(String(title).slice(0, 256)).setTimestamp();
     if (description) embed.setDescription(String(description).slice(0, 4000));
@@ -529,7 +551,7 @@ export async function editWaveCard(guild, ref, { title = null, fields = [], remo
  * @param {import('discord.js').User} d.user
  * @param {import('discord.js').Message|null} d.message    deleted for delete / timeout / flag / ban
  * @param {object|null} d.channel
- * @param {string} d.source          obfuscated_url | automod_escalation | anti_everyone | qr | image_rule | nsfw_image
+ * @param {string} d.source          obfuscated_url | automod_escalation | anti_everyone | qr | image_rule | nsfw_image | discord_mark
  * @param {string} d.action          ban | timeout | delete | flag | review | log
  * @param {number} [d.timeoutMinutes]
  * @param {string} d.reasonKind      threatReason key
@@ -662,7 +684,7 @@ export async function enforce(d) {
     }
     if (aiVerdict) aiJudge.logVerdict(guild, 'text', { userId: user.id, verdict: aiVerdict, outcome: d.ai.decision === 'act' ? 'act' : 'advise', detail: d.label });
 
-    if (!d.quiet) await postCard(guild, settings, {
+    const cardIn = d.quiet ? null : await postCard(guild, settings, {
         source, outcome, user, member, channel, content: d.content, reasons, signals: d.signals, score: d.score,
         links: d.links, detectionId, buttons: wantsReview, messageUrl: !removed && message ? message.url : null,
         attachments: d.attachments, undo: !!d.undo, auto: d.escalation && !['flagged', 'failed', 'held', 'staff'].includes(outcome) ? d.escalation.label : null,
@@ -676,7 +698,7 @@ export async function enforce(d) {
         title: `${SOURCE_LABEL[source] || source}: ${OUTCOME_TEXT[outcome] || outcome}`,
         description: (reasons || []).join('\n') || null,
         fields: [['Member', userLabel(user)], ['Channel', channel ? `${channel}` : null], ['Detection', detectionId ? `#${detectionId}` : null]],
-        avoidChannelIds: [settings.threatChannelId, settings.alertChannelId],
+        avoidChannelIds: [settings.threatChannelId, settings.alertChannelId, cardIn],
     }));
     logger.warn(`[MessageThreats] ${source} → ${outcome} for ${user.id} in ${guild.id}${held ? ` (${held.why})` : ''}`);
 
@@ -723,15 +745,44 @@ export async function aiScamTextReview(message, { ocrText, groups = [], ai }) {
     });
 }
 
+const ASK_SHARED_MS = 24 * 3600_000;
+
 /**
- * Obfuscated-URL stage. @returns {Promise<{ acted:boolean, analysis:object|null }>} analysis is returned so
- * the phishing stage can look up the hosts the obfuscation was hiding.
+ * A link to a site where anybody can publish (page builder, paste site, link page, shortener) that the scam lists name
+ * as a whole. That says nothing about this one page, so the message stays up and the moderators are asked instead:
+ * once a day per member and site.
+ * @param {{ host:string, url:string }} link
  */
-export async function obfuscationStage(message, settings) {
-    const content = message.content || '';
+export async function sharedHostReview(message, { host, url }) {
+    const now = Date.now();
+    for (const [k, at] of askedShared) if (now - at > ASK_SHARED_MS) askedShared.delete(k);
+    const key = `${message.guild.id}:${message.author.id}:${host}`;
+    if (askedShared.has(key)) return null;
+    askedShared.set(key, now);
+    return enforce({
+        guild: message.guild, member: message.member, user: message.author, message, channel: message.channel,
+        source: 'shared_host', action: 'review', reasonKind: 'review', label: host, links: [url], content: effectiveContent(message),
+        reasons: [`**${host}** is on the scam lists as a whole site, but anybody can publish there, so I left the link up. Check where it goes.`,
+            'If your members use this site, add it to the allowed domains on the Phishing page and I will not ask again.'],
+        evidence: { host },
+    });
+}
+
+/**
+ * Obfuscated-URL stage. `before`: an edited message's text before the edit. @returns {Promise<{ acted:boolean,
+ * analysis:object|null }>} analysis is returned so the phishing stage can look up the hosts the obfuscation was hiding.
+ * A forwarded message carries no words of the member, so it is removed and queued for a moderator; nobody is timed out or
+ * banned for one automatically.
+ */
+export async function obfuscationStage(message, settings, { before = null } = {}) {
+    const content = effectiveContent(message);
     if (!mightContainLink(content)) return { acted: false, analysis: null };
     const analysis = analyzeMessage(content);
-    if (!settings.obf.enabled || analysis.verdict === 'none') return { acted: false, analysis };
+    // An edited message: what it was hiding already was judged when it was posted.
+    const prior = before ? analyzeMessage(before) : null;
+    if (prior) analysis.hiddenHosts = analysis.hiddenHosts.filter((h) => !prior.hiddenHosts.includes(h));
+    const judged = prior?.verdict === 'confirmed' || prior?.verdict === analysis.verdict;
+    if (!settings.obf.enabled || analysis.verdict === 'none' || judged) return { acted: false, analysis };
     const scored = scoreEscalation({
         content, analysis,
         accountAgeMs: message.author?.createdTimestamp ? Date.now() - message.author.createdTimestamp : null,
@@ -749,6 +800,7 @@ export async function obfuscationStage(message, settings) {
         action = b.action;
         ai = b.ai;
     } else return { acted: false, analysis };
+    if (['ban', 'timeout'].includes(action) && isForwarded(message) && !message.content) action = 'flag';
 
     const out = await enforce({
         guild: message.guild, member: message.member, user: message.author, message, channel: message.channel,
@@ -844,7 +896,7 @@ export async function checkEveryone(message) {
                 label: `webhook ${message.author?.username ?? message.webhookId}`, outcome, messageId: message.id,
                 content: message.content, evidence: { webhook: { id: message.webhookId, name: message.author?.username ?? null } },
             });
-            await postCard(message.guild, settings, {
+            const cardIn = await postCard(message.guild, settings, {
                 source: 'anti_everyone', outcome, user: null, channel: message.channel, content: message.content,
                 reasons: [`a webhook (**${message.author?.username ?? 'unknown'}**, ${message.webhookId}) pinged @everyone/@here`,
                     'If you did not set this webhook up, delete it in Channel Settings > Integrations: its URL may have leaked.'],
@@ -860,7 +912,7 @@ export async function checkEveryone(message) {
             void logFeatureEvent(() => (message.guild), 'automod.everyone', () => ({
                 title: removed ? '📣 Webhook @everyone Removed' : '📣 Webhook Pinged @everyone',
                 fields: [['Webhook', `${message.author?.username ?? 'unknown'} (${message.webhookId})`], ['Channel', `${message.channel}`]],
-                avoidChannelIds: [settings.threatChannelId, settings.alertChannelId],
+                avoidChannelIds: [settings.threatChannelId, settings.alertChannelId, cardIn],
             }));
             return removed;
         }
@@ -1126,7 +1178,8 @@ export async function askAiAboutReview(guild, userId) {
 
 /**
  * /tools checkurl and the dashboard box.
- * @returns {Promise<{ verdict:string, title:string, reasons:string[], host:string|null, listSize:number }>}
+ * @returns {Promise<{ verdict:string, title:string, reasons:string[], host:string|null, listSize:number, available:boolean,
+ *           sharedHost:boolean }>} available false: the scam list could not be read, and the text says so
  */
 export async function checkUrl(input, guildId = null) {
     const text = String(input ?? '').trim().slice(0, 500);
@@ -1134,15 +1187,9 @@ export async function checkUrl(input, guildId = null) {
     const bare = normalizeHost(text);
     const host = analysis.hiddenHosts[0] || analysis.hosts.find(h => h) || (analysis.invites[0] ? analysis.invites[0].split('/')[0] : '')
         || (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(bare) ? bare : '');
-    let listed = false;
-    let listedAs = null;
-    let listSize = 0;
-    try {
-        const pdm = await import('./phishing-detection-manager.js');
-        const hit = host ? pdm.phishingLookup(host) : null;
-        listSize = pdm.phishingListSize();
-        if (hit) { listed = true; listedAs = hit; }
-    } catch { /* list not loaded in this process */ }
+    const { lookupListed } = await import('./phishing-detection-manager.js');
+    const { available, listed: listedAs, shared, size: listSize } = await lookupListed(host, text);
+    const listed = !!listedAs;
     let guildAllowed = false;
     if (guildId && host) {
         const { row } = await getSettings(guildId);
@@ -1153,10 +1200,10 @@ export async function checkUrl(input, guildId = null) {
     }
     const via = host ? safeSource(host) : null;
     const result = explainUrl({
-        input: text, host, listed, listedAs, safe: !!via, safeOverride: via === 'override',
+        input: text, host, listed, listedAs, shared, available, safe: !!via, safeOverride: via === 'override',
         policy: host ? classifyHost(host, {}) : null, guildAllowed, analysis,
     });
-    return { ...result, host: host || null, listSize, listed, listedAs };
+    return { ...result, host: host || null, listSize, listed, listedAs, available, sharedHost: !!shared };
 }
 
 // ── dashboard summary ────────────────────────────────────────────────────────

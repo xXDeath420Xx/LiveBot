@@ -38,7 +38,9 @@ import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold, isExempt, isPaused, getState as protectionState } from './protection-exempt.js';
 import { isStaff } from './spammer-guard.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
+import { keptOutProblem } from './reward-roles.js';
 import { recordPatternHit, markPatternFalsePositive } from './advanced-automod-manager.js';
+import { jobBoard } from './job-progress.js';
 import {
     validateNameFilter, compileFilter, nameFieldsOf, namesHash, matchNames, describeForms, generatedUsername,
     planCleanse, splitForce, planAutoPilot, planTemplateSync, nameReason, nameEventAction, filterLabel, exactKey,
@@ -46,6 +48,7 @@ import {
     MAX_MANUAL_FILTERS, NAME_FILTER_TYPES, buildNameExport, planNameImport,
 } from './name-filter-logic.js';
 import { TEMPLATE_PACKS, PACKS_BY_ID, expandPack, serverNameForTemplates } from './name-filter-templates.js';
+import { everyone } from './all-members.js';
 
 export const FLAG_ROLE_NAME = 'Flagged Name';
 const CACHE_MS = 5 * 60_000;
@@ -453,8 +456,10 @@ export async function removeTemplate(guild, packId, by = null) {
 /** The configured role, or a "Flagged Name" role created (and saved) the first time it is needed. */
 async function flagRole(guild, settings) {
     const existing = settings.flagRoleId ? guild.roles.cache.get(settings.flagRoleId) : null;
+    const byName = existing || guild.roles.cache.find(r => r.name === FLAG_ROLE_NAME && !r.managed);
+    const problem = keptOutProblem(byName, 'names');
+    if (problem) throw new Error(problem.line);   // the card says it
     if (existing) return existing;
-    const byName = guild.roles.cache.find(r => r.name === FLAG_ROLE_NAME && !r.managed);
     const role = byName || await guild.roles.create({
         name: FLAG_ROLE_NAME, color: 0xE67E22, permissions: [], mentionable: false,
         reason: 'Name filters: role for members whose names matched a filter',
@@ -756,20 +761,10 @@ export async function testNames(guild, { text = null, member = null }) {
     return out;
 }
 
-// Full member fetches are rate-limited: reuse one for a few minutes (shared with core/avatar-protection.js).
-const lastFetch = new Map();
+/** Everyone in the server (shared with core/avatar-protection.js). Fetches are rate-limited: one is reused for a while. */
 export async function allMembers(guild) {
-    let complete = true;
-    if (Date.now() - (lastFetch.get(guild.id) || 0) > MEMBER_FETCH_FRESH_MS || guild.members.cache.size < guild.memberCount) {
-        try {
-            await guild.members.fetch({ time: 120_000 });
-            lastFetch.set(guild.id, Date.now());
-        } catch (err) {
-            logger.warn(`[NameFilters] member fetch failed in ${guild.id}: ${err.message}`);
-            complete = guild.members.cache.size >= guild.memberCount;
-        }
-    }
-    return { members: [...guild.members.cache.values()], complete };
+    const { members, complete } = await everyone(guild, { freshMs: MEMBER_FETCH_FRESH_MS });
+    return { members: [...members.values()], complete };
 }
 
 const memberRow = (m) => ({
@@ -856,10 +851,10 @@ async function queueReview(guildId, member, match) {
             (match.generated ? 'generated scam username' : filterLabel(match.filter)).slice(0, 200), match.field, namesHash(fields)]);
 }
 
-const jobs = new Map();   // guildId -> { running, mode, by, startedAt, finishedAt, result, error }
+const jobs = jobBoard('name-cleanse');   // { running, mode, by, startedAt, finishedAt, checked, total, result, error }
 
-export function cleanseStatus(guildId) {
-    return jobs.get(guildId) ?? { running: false };
+export async function cleanseStatus(guildId) {
+    return await jobs.status(guildId) ?? { running: false };
 }
 
 /**
@@ -867,15 +862,13 @@ export function cleanseStatus(guildId) {
  * mode 'review' queues every match; 'force' acts at once with each filter's own action.
  * Runs in the background; cleanseStatus() reports progress and the result.
  */
-export function startCleanse(guild, { mode = 'review' } = {}, actorId = null) {
-    const cur = jobs.get(guild.id);
-    if (cur?.running) return { ok: false, error: 'A cleanse is already running for this server.' };
-    const job = { running: true, mode: mode === 'force' ? 'force' : 'review', by: actorId, startedAt: Date.now(), checked: 0 };
-    jobs.set(guild.id, job);
+export async function startCleanse(guild, { mode = 'review' } = {}, actorId = null) {
+    const job = await jobs.start(guild.id, { mode: mode === 'force' ? 'force' : 'review', by: actorId, checked: 0 });
+    if (!job) return { ok: false, error: 'A cleanse is already running for this server.' };
     runCleanse(guild, job).catch(err => {
         job.error = err.message;
         logger.error(`[NameFilters] cleanse failed in ${guild.id}: ${err.message}`);
-    }).finally(() => { job.running = false; job.finishedAt = Date.now(); });
+    }).finally(() => jobs.finish(guild.id, job));
     return { ok: true };
 }
 
@@ -1175,7 +1168,7 @@ export async function overview(guild) {
         hits30d: Number(hits?.n ?? 0),
         lastHitAt: hits?.last ?? null,
         reviews: await reviewCounts(guild.id),
-        cleanse: cleanseStatus(guild.id),
+        cleanse: await cleanseStatus(guild.id),
         autoPilotSyncedAt: autoSyncedAt.get(guild.id) ?? null,
     };
 }

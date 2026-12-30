@@ -325,6 +325,9 @@ const TOOLS = [
       const queue = player?.nodes?.get(ctx.guildId);
       if (!queue?.isPlaying()) return { error: 'nothing_playing' };
       if (!ctx.member?.voice?.channel) return { error: 'not_in_voice' };
+      const { checkMusicPermissions } = await import('../utils/music_helpers.js');
+      const may = await checkMusicPermissions(ctx.message);   // the same rules as /music skip
+      if (!may.permitted) return { error: 'not_allowed', hint: may.message };
       const title = queue.currentTrack?.title;
       queue.node.skip();
       return { skipped: title };

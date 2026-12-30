@@ -1,6 +1,7 @@
 <%#
   Economy: currency, earning and rules (one form, POST economy/config), a preview of /economy replies,
-  the shop (POST economy/shop/add|edit|delete, from the two modals below) and the richest members.
+  the shop (POST economy/shop/add|edit|delete, from the two modals below), giving and taking coins
+  (POST economy/coins/edit) and the richest members.
   Built on the settings-row kit (cf-settings.css). Existing field names and ids are unchanged; the
   fields added on 2026-11-18 are read by core/economy-manager.js (getEconomyConfig) and saved only
   when the form sends them (has_full_form), so an older form posting here cannot reset them.
@@ -39,7 +40,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
         <div>
             <div class="page-section-title">
                 <i class="fas fa-coins"></i>
-                <span>Economy</span>
+                <h1><%= locals.pageTitle || 'Economy' %></h1>
             </div>
             <div class="page-section-subtitle">Members play with <code>/economy</code>; other games pay into the same wallet.</div>
         </div>
@@ -143,7 +144,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-economy-work_min_amount">Work pays</label>
-                        <p class="cf-row-desc"><code>/economy earn work</code> pays a random amount between these two, plus 10 for every earlier shift (at most 500 more).</p>
+                        <p class="cf-row-desc"><code>/economy earn work</code> pays a random amount between these two, plus 10 for every earlier shift (at most 500 more). A whole day without work starts that count again.</p>
                     </div>
                     <div class="cf-row-control">
                         <div class="cf-inline">
@@ -366,7 +367,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                         <button type="button" class="btn btn-sm btn-secondary" data-item="<%= JSON.stringify(item) %>" onclick="editShopItem(this)">Edit</button>
                         <form action="/manage/<%= guild.id %>/economy/shop/delete" method="POST">
                             <input type="hidden" name="item_id" value="<%= item.item_id %>">
-                            <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Delete this item? Members who own it keep it.')">Delete</button>
+                            <button type="submit" class="btn btn-sm btn-danger" data-ask="Delete this item?" data-ask-go="Delete the item" data-ask-text="If members own it, they keep it and it stays here as hidden.">Delete</button>
                         </form>
                     </div>
                 </div>
@@ -381,6 +382,55 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
             </div>
         <% } %>
         </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ec-coins-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="ec-coins-title">Give or take <%= ecCurrency %></h2>
+                <p class="cf-section-desc">Changes a member's wallet at once. They see it under <code>/economy social transactions</code>; the bot posts nothing.</p>
+            </div>
+        </header>
+        <form action="/manage/<%= guild.id %>/economy/coins/edit" method="POST" data-no-savebar>
+            <div class="cf-rows">
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-economy-coins-member">Member</label>
+                        <p class="cf-row-desc">A name or username, or an ID.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="f-economy-coins-member" type="text" class="form-control" name="member" required maxlength="64" autocomplete="off">
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-economy-coins-amount">Amount</label>
+                        <p class="cf-row-desc">Taking never goes below an empty wallet, and leaves the bank alone.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-inline">
+                            <select id="f-economy-coins-action" class="form-select" name="action" aria-label="Give or take">
+                                <option value="give">Give</option>
+                                <option value="take">Take</option>
+                            </select>
+                            <input id="f-economy-coins-amount" type="number" class="form-control" name="amount" required min="1" max="1000000000" step="1">
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-economy-coins-note">Reason</label>
+                        <p class="cf-row-desc">Optional. The member can read it in their transactions.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="f-economy-coins-note" type="text" class="form-control" name="note" maxlength="200">
+                    </div>
+                </div>
+                <div class="cf-section-foot">
+                    <button type="submit" class="btn btn-primary">Change wallet</button>
+                </div>
+            </div>
+        </form>
     </section>
 
     <section class="cf-section" aria-labelledby="ec-top-title">
@@ -401,6 +451,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                             <th scope="col" class="cf-cell-end">Wallet</th>
                             <th scope="col" class="cf-cell-end">Bank</th>
                             <th scope="col" class="cf-cell-end">Total</th>
+                            <th scope="col" class="cf-cell-end"><span class="visually-hidden">Give or take</span></th>
                         </tr>
                     </thead>
                     <tbody>
@@ -413,6 +464,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                                 <td data-label="Wallet" class="cf-cell-end"><%= Number(user.wallet || 0).toLocaleString() %></td>
                                 <td data-label="Bank" class="cf-cell-end"><%= Number(user.bank || 0).toLocaleString() %></td>
                                 <td data-label="Total" class="cf-cell-end"><span class="ec-num"><%= total.toLocaleString() %></span></td>
+                                <td class="cf-cell-end"><button type="button" class="btn btn-sm btn-secondary" data-member="<%= user.user_id %>" onclick="ecPickMember(this)">Give or take</button></td>
                             </tr>
                         <% }); %>
                     </tbody>
@@ -458,22 +510,22 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                         </div>
                         <div class="col-sm-6">
                             <label class="form-label" for="f-economy-item_type">Type</label>
-                            <select id="f-economy-item_type" class="form-select" name="item_type" required data-ec-type="add">
+                            <select id="f-economy-item_type" class="form-select" name="item_type" required data-ec-type="add" aria-describedby="ec-add-type-desc">
                                 <option value="consumable">Consumable</option>
                                 <option value="collectible">Collectible</option>
-                                <option value="tool">Tool</option>
                                 <option value="role">Role</option>
                                 <option value="decoration">Decoration / other</option>
                             </select>
+                            <div class="form-text" id="ec-add-type-desc" data-ec-type-text="add"></div>
                         </div>
                     </div>
                     <div class="mb-3" data-ec-role-field="add" hidden>
                         <label class="form-label" for="f-economy-role_id">Role given</label>
-                        <select id="f-economy-role_id" class="form-select" name="role_id">
+                        <select data-gives="everybody" id="f-economy-role_id" class="form-select" name="role_id">
                             <option value="">Choose a role</option>
                             <%- ecRoleOptions(null) %>
                         </select>
-                        <div class="form-text">The bot gives this role when the item is bought.</div>
+                        <div class="form-text">The bot gives this role when the item is bought and takes it back when it is sold. It has to be a role you could give yourself.</div>
                     </div>
                     <div class="row g-3 mb-3">
                         <div class="col-sm-4">
@@ -498,7 +550,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                             <input type="checkbox" id="itemSellable" name="sellable" class="form-check-input">
                             <label for="itemSellable" class="form-check-label">Can be sold back to the shop</label>
                         </div>
-                        <div class="form-check">
+                        <div class="form-check" data-ec-usable="add">
                             <input type="checkbox" id="itemUsable" name="usable" class="form-check-input">
                             <label for="itemUsable" class="form-check-label">Can be used with <code>/economy shop use</code></label>
                         </div>
@@ -543,18 +595,18 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                         </div>
                         <div class="col-sm-6">
                             <label class="form-label" for="editItemType">Type</label>
-                            <select class="form-select" id="editItemType" name="item_type" required data-ec-type="edit">
+                            <select class="form-select" id="editItemType" name="item_type" required data-ec-type="edit" aria-describedby="ec-edit-type-desc">
                                 <option value="consumable">Consumable</option>
                                 <option value="collectible">Collectible</option>
-                                <option value="tool">Tool</option>
                                 <option value="role">Role</option>
                                 <option value="decoration">Decoration / other</option>
                             </select>
+                            <div class="form-text" id="ec-edit-type-desc" data-ec-type-text="edit"></div>
                         </div>
                     </div>
                     <div class="mb-3" data-ec-role-field="edit" hidden>
                         <label class="form-label" for="editItemRole">Role given</label>
-                        <select class="form-select" id="editItemRole" name="role_id">
+                        <select data-gives="everybody" class="form-select" id="editItemRole" name="role_id">
                             <option value="">Choose a role</option>
                             <%- ecRoleOptions(null) %>
                         </select>
@@ -582,7 +634,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
                             <input type="checkbox" id="editItemSellable" name="sellable" class="form-check-input">
                             <label for="editItemSellable" class="form-check-label">Can be sold back to the shop</label>
                         </div>
-                        <div class="form-check">
+                        <div class="form-check" data-ec-usable="edit">
                             <input type="checkbox" id="editItemUsable" name="usable" class="form-check-input">
                             <label for="editItemUsable" class="form-check-label">Can be used with <code>/economy shop use</code></label>
                         </div>
@@ -630,13 +682,22 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
     ['f-economy-currency_emoji', 'f-economy-currency_name', 'f-economy-daily_amount'].forEach(function (id) { $(id).addEventListener('input', drawMoney); });
     drawMoney();
 
-    // The role picker only matters for role items; the sell price only for items that sell back.
+    // What each type does by itself, said under the picker.
+    var TYPE_TEXT = {
+        consumable: 'Used up one at a time with /economy shop use. The bot posts that it was used; what it is good for is up to you.',
+        collectible: 'Kept in the member\'s inventory. It does nothing by itself.',
+        decoration: 'Kept in the member\'s inventory. It does nothing by itself.',
+        role: 'Gives a role. Each member buys it once.'
+    };
+    // The role picker only matters for role items; the sell price only for items that sell back; a consumable is always usable.
     function syncType(kind) {
         var type = document.querySelector('[data-ec-type="' + kind + '"]');
         var field = document.querySelector('[data-ec-role-field="' + kind + '"]');
         var isRole = type.value === 'role';
         field.hidden = !isRole;
         field.querySelector('select').required = isRole;
+        document.querySelector('[data-ec-type-text="' + kind + '"]').textContent = TYPE_TEXT[type.value] || '';
+        document.querySelector('[data-ec-usable="' + kind + '"]').hidden = type.value === 'consumable' || isRole;
     }
     document.querySelectorAll('[data-ec-type]').forEach(function (s) {
         s.addEventListener('change', function () { syncType(s.getAttribute('data-ec-type')); });
@@ -657,6 +718,13 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
         $('ec-shop-none').hidden = shown > 0;
     });
 
+    // "Give or take" next to a rich member: the same form, with the member filled in.
+    window.ecPickMember = function (button) {
+        $('f-economy-coins-member').value = button.dataset.member;
+        $('f-economy-coins-member').scrollIntoView({ block: 'center' });
+        $('f-economy-coins-amount').focus();
+    };
+
     // Edit: the row's button carries the item as JSON (HTML-escaped by EJS), so names and
     // descriptions with quotes or line breaks can't break the handler.
     window.editShopItem = function (button) {
@@ -665,7 +733,7 @@ const ecRoleName = (id) => { const r = ecRoles.find(x => x.id === id); return r 
         $('editItemName').value = item.item_name || '';
         $('editItemDescription').value = item.item_description || '';
         $('editItemEmoji').value = item.item_emoji || '';
-        $('editItemType').value = item.item_type || 'consumable';
+        $('editItemType').value = item.item_type === 'tool' ? 'collectible' : item.item_type || 'consumable';
         $('editItemRole').value = item.role_id || '';
         $('editItemPrice').value = item.price;
         $('editItemStock').value = Number(item.stock) >= 0 ? item.stock : '';

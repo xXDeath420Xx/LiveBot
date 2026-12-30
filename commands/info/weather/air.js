@@ -136,56 +136,60 @@ async function handleForecast(interaction) {
     const location = interaction.options.getString('location');
 
     try {
-        const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=en&format=json`;
-        const geoResponse = await axios.get(geoUrl, { timeout: 10000 });
-
-        if (!geoResponse.data.results || geoResponse.data.results.length === 0) {
+        const embed = await forecastEmbed(location, themeColor(interaction.guildId, 'primary'));
+        if (!embed) {
             return interaction.editReply({
                 content: `❌ Location "${location}" not found. Please try a different city name.`
             });
         }
-
-        const place = geoResponse.data.results[0];
-        const { latitude, longitude, name, country, timezone } = place;
-
-        const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weathercode,windspeed_10m_max&timezone=${encodeURIComponent(timezone)}&forecast_days=7`;
-        const weatherResponse = await axios.get(weatherUrl, { timeout: 10000 });
-
-        const daily = weatherResponse.data.daily;
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(`🌤️ 7-Day Weather Forecast - ${name}, ${country}`)
-            .setDescription('Detailed weather forecast for the next week')
-            .setFooter({ text: 'Powered by Open-Meteo' })
-            .setTimestamp();
-
-        for (let i = 0; i < 7 && i < daily.time.length; i++) {
-            const date = new Date(daily.time[i]);
-            const dayName = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : date.toLocaleDateString('en-US', { weekday: 'short' });
-            const weather = getWeatherEmoji(daily.weathercode[i]);
-
-            const tempMax = daily.temperature_2m_max[i];
-            const tempMin = daily.temperature_2m_min[i];
-            const precip = daily.precipitation_sum[i];
-            const precipProb = daily.precipitation_probability_max[i];
-            const wind = daily.windspeed_10m_max[i];
-
-            embed.addFields({
-                name: `${weather} ${dayName} - ${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
-                value: `**High:** ${tempMax}°C (${toFahrenheit(tempMax)}°F)\n**Low:** ${tempMin}°C (${toFahrenheit(tempMin)}°F)\n**Precipitation:** ${precip}mm (${precipProb}% chance)\n**Wind:** ${wind} km/h`,
-                inline: true
-            });
-        }
-
         return interaction.editReply({ embeds: [embed] });
-
     } catch (error) {
         console.error('[Weather Forecast Error]', error);
         return interaction.editReply({
             content: '❌ Failed to fetch weather forecast. The service may be temporarily unavailable.'
         });
     }
+}
+
+/** The next seven days for a place, or null when no place has that name. Also for /my weather. */
+export async function forecastEmbed(location, color) {
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=en&format=json`;
+    const geoResponse = await axios.get(geoUrl, { timeout: 10000 });
+    const place = geoResponse.data.results?.[0];
+    if (!place) return null;
+    const { latitude, longitude, name, country, timezone } = place;
+
+    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weathercode,windspeed_10m_max&timezone=${encodeURIComponent(timezone)}&forecast_days=7`;
+    const weatherResponse = await axios.get(weatherUrl, { timeout: 10000 });
+
+    const daily = weatherResponse.data.daily;
+
+    const embed = new EmbedBuilder()
+        .setColor(color)
+        .setTitle(`🌤️ 7-Day Weather Forecast - ${name}, ${country}`)
+        .setDescription('Detailed weather forecast for the next week')
+        .setFooter({ text: 'Powered by Open-Meteo' })
+        .setTimestamp();
+
+    for (let i = 0; i < 7 && i < daily.time.length; i++) {
+        const date = new Date(daily.time[i]);
+        const dayName = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : date.toLocaleDateString('en-US', { weekday: 'short' });
+        const weather = getWeatherEmoji(daily.weathercode[i]);
+
+        const tempMax = daily.temperature_2m_max[i];
+        const tempMin = daily.temperature_2m_min[i];
+        const precip = daily.precipitation_sum[i];
+        const precipProb = daily.precipitation_probability_max[i];
+        const wind = daily.windspeed_10m_max[i];
+
+        embed.addFields({
+            name: `${weather} ${dayName} - ${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
+            value: `**High:** ${tempMax}°C (${toFahrenheit(tempMax)}°F)\n**Low:** ${tempMin}°C (${toFahrenheit(tempMin)}°F)\n**Precipitation:** ${precip}mm (${precipProb}% chance)\n**Wind:** ${wind} km/h`,
+            inline: true
+        });
+    }
+
+    return embed;
 }
 
 function getWeatherEmoji(code) {

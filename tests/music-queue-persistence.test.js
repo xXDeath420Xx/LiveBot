@@ -142,13 +142,13 @@ test('shutdown: final snapshot, then the teardown deletes nothing', async () => 
 function world({ humans = 2, ready = true } = {}) {
     const sent = [];
     const textChannel = { id: 'tc1', isTextBased: () => true, send: async (m) => { sent.push(m.content); return {}; } };
-    const members = Array.from({ length: humans }, (_, i) => ({ user: { bot: false, id: `u${i}` } })).concat([{ user: { bot: true } }]);
+    const states = new Map([['bot1', { id: 'bot1', channelId: 'vc1', member: { user: { bot: true } } }]]);
+    for (let i = 0; i < humans; i++) states.set(`u${i}`, { id: `u${i}`, channelId: 'vc1', member: null });   // not in memory, as in a large server
     const voice = {
         id: 'vc1', name: 'Music', isVoiceBased: () => true,
-        members: { filter: fn => ({ size: members.filter(fn).length }) },
         permissionsFor: () => ({ has: () => true }),
     };
-    const guild = { id: 'g1', members: { me: { id: 'bot1' } }, channels: { cache: new Map([['vc1', voice], ['tc1', textChannel]]) } };
+    const guild = { id: 'g1', voiceStates: { cache: states }, members: { me: { id: 'bot1' } }, channels: { cache: new Map([['vc1', voice], ['tc1', textChannel]]) } };
     const client = {
         user: { id: 'bot1', bot: true }, isReady: () => ready,
         guilds: { cache: new Map([['g1', guild]]) },

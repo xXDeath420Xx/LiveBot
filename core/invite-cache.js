@@ -1,7 +1,7 @@
 /*
  * Invite-use cache: which invite a new member used, by diffing every invite's use count.
  *
- * Why (2026-11-23, Server 5): the join log's old diff compared live invites only against
+ * Why (2026-11-23, Maple Hollow): the join log's old diff compared live invites only against
  * invite_tracking, and a code got a row there only when inviteCreate saw it. Every invite made before the
  * bot arrived (or while it was down) was invisible, so most joins logged no inviter. Now each bot keeps a
  * full snapshot of every invite in every guild it serves, seeded on ready and on guildCreate, kept current

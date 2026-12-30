@@ -17,7 +17,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-file-alt"></i>
-                <span>Forms</span>
+                <h1><%= locals.pageTitle || 'Forms' %></h1>
             </div>
             <div class="page-section-subtitle">
                 Build a set of questions once, then post it as its own panel or attach it to a ticket panel.
@@ -99,6 +99,7 @@
                                 <select id="fx-channel" class="form-select" aria-label="Channel for responses" hidden>
                                     <%- include('../kit/_pick-options', { items: channels, selected: null, kind: 'text', only: 'text', empty: 'Choose a channel' }) %>
                                 </select>
+                                <p class="cf-field-error" id="fx-channel-error" hidden>The channel chosen before is not on this server any more, or the bot cannot see it. Choose another one, or responses are only listed here.</p>
                             </div>
                             <div class="cf-row cf-row--switch">
                                 <div class="cf-row-text">
@@ -351,6 +352,7 @@
 .fx-gap-top { margin-top: var(--cf-2); }
 .fx-layout .form-help.fx-flush { margin-top: 0; }
 .pv-button.pv-button--flush { margin-top: 0; }
+.pv-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .sub-body-wrap { padding: var(--cf-4); }
 .sub-answer { margin-bottom: var(--cf-3); padding-bottom: var(--cf-3); border-bottom: 1px solid var(--cf-border); }
 .sub-q { display: block; margin-bottom: 4px; color: var(--cf-text); }
@@ -562,12 +564,14 @@
     function syncDest() {
         const useChannel = document.querySelector('input[name="fx-dest"]:checked').value === 'channel';
         $('fx-channel').hidden = !useChannel;
+        $('fx-channel-error').hidden = !(useChannel && !$('fx-channel').value && form?.submit_channel_id && !CHANNEL_NAMES.has(String(form.submit_channel_id)));
         document.querySelectorAll('.dest-choice .dest-option').forEach(o =>
             o.classList.toggle('is-active', o.querySelector('input').checked));
         renderPreview();
     }
     document.querySelectorAll('input[name="fx-dest"]').forEach(r =>
         r.addEventListener('change', () => { syncDest(); queueSave(); }));
+    $('fx-channel').addEventListener('change', syncDest);
 
     // ── DM recipients ────────────────────────────────────────────────────────
     function syncDm() {
@@ -629,9 +633,10 @@
     function renderQuestions(editing) {
         const list = $('fx-questions');
         const editor = $('fx-q-editor');
-        $('fx-q-count').textContent = questions.length
-            ? `${questions.length} question${questions.length === 1 ? '' : 's'}`
-            : '';
+        const howMany = `${questions.length} question${questions.length === 1 ? '' : 's'}`;
+        $('fx-q-count').textContent = questions.length ? howMany : '';
+        const inList = document.querySelector(`.fx-list-item[data-form-id="${form.form_id}"] .fx-dot`);   // the first dot counts the questions
+        if (inList) { inList.textContent = howMany; inList.classList.toggle('is-warn', !questions.length); }
 
         if (questions.length === 0) {
             list.innerHTML = `<div class="cf-notice is-warn"><i class="fas fa-triangle-exclamation"></i><span>No questions yet — a form with none can't be posted.</span></div>`;
@@ -647,7 +652,7 @@
                     const i = Number(btn.dataset.i), act = btn.dataset.act;
                     if (act === 'edit') return renderQuestions(i);
                     if (act === 'del') {
-                        if (!confirm('Delete this question?')) return;
+                        if (!await CFDialog.ask('Delete this question?', 'Delete the question')) return;
                         await api(`/manage/${GUILD_ID}/forms/questions/delete/${questions[i].question_id}`, {});
                         return loadQuestions();
                     }
@@ -689,6 +694,7 @@
                 <div class="field">
                     <label class="form-label">Answer format</label>
                     <select class="form-select qe-type">${typeOptions}</select>
+                    <div class="form-help qe-type-note" hidden></div>
                 </div>
                 <div class="field qe-options-field" hidden>
                     <label class="form-label">Choices <span class="req">*</span></label>
@@ -738,8 +744,17 @@
             }
             container.querySelector('.qe-length').textContent = `${n} characters — shown in full.`;
         };
+        const typeNote = container.querySelector('.qe-type-note');
+        // Files are posted again where the answers go; a form with no such place asks for a link (core/form-files.js takesFiles).
+        const takesFiles = () => form.ticket_attached || document.querySelector('input[name="fx-dest"]:checked').value === 'channel'
+            || (dmIds.length > 0 && $('fx-dm-on-submit').checked);
         const syncOptions = () => {
             const list = optionsInput.value.split('\n').map(v => v.trim()).filter(Boolean);
+            const limits = (TYPES[typeSel.value] || {}).choices;
+            if (limits) {
+                container.querySelector('.qe-options-note').textContent = `One per line, ${limits[0]} to ${limits[1]}: Discord's limit for this format. Each choice is a button.`;
+                return;
+            }
             // A select option in a MESSAGE gets 100 characters, not the 45 a modal allows.
             const over = list.filter(v => v.length > 100).length;
             container.querySelector('.qe-options-note').innerHTML = over
@@ -749,6 +764,11 @@
         const syncType = () => {
             const meta = TYPES[typeSel.value] || {};
             optionsField.hidden = !meta.needsOptions;
+            syncOptions();
+            typeNote.hidden = typeSel.value !== 'file';
+            typeNote.textContent = takesFiles()
+                ? 'The files are posted where the answers go: in the ticket, in the channel you chose for the answers, or in the DM. Only people who can read them there see them. On a web page, people are asked for a link.'
+                : 'The answers of this form are only on the dashboard, where files cannot be kept. Choose a channel or a DM for the answers, or people are asked for a link.';
             placeholderField.hidden = ['user', 'role', 'channel'].includes(typeSel.value);
         };
 
@@ -773,6 +793,9 @@
                 is_required: container.querySelector('.qe-required').checked
             };
             if (!payload.question_text) return banner(errBox, 'is-error', 'A question needs some text.');
+            const limits = TYPES[type].choices;
+            if (limits && (choices.length < limits[0] || choices.length > limits[1]))
+                return banner(errBox, 'is-error', `“${esc(TYPES[type].label)}” takes ${limits[0]} to ${limits[1]} choices, which is Discord's limit.`);
             if (TYPES[type].needsOptions && choices.length === 0)
                 return banner(errBox, 'is-error', `“${esc(TYPES[type].label)}” needs at least one choice.`);
 
@@ -808,6 +831,8 @@
                 <div class="pv-options">${choices.map(c =>
                     `<div class="pv-option"><span>${type === 'multiselect' ? '☐' : '○'}</span><span>${esc(c)}</span></div>`).join('')}</div>`;
         }
+        if (type === 'radio' && choices.length) return `<div class="pv-picks">${choices.map(c => `<span class="pv-button pv-button--flush">${esc(c)}</span>`).join('')}</div>`;
+        if (type === 'file') return `<div class="pv-button pv-button--flush">Add a picture or file</div>`;
         if (type === 'user') return `<div class="pv-input">Pick a member<i class="fas fa-chevron-down"></i></div>`;
         if (type === 'role') return `<div class="pv-input">Pick a role<i class="fas fa-chevron-down"></i></div>`;
         if (type === 'channel') return `<div class="pv-input">Pick a channel<i class="fas fa-chevron-down"></i></div>`;
@@ -930,7 +955,7 @@
                 </div>`).join('');
 
         box.querySelectorAll('button[data-panel]').forEach(btn => btn.addEventListener('click', async () => {
-            if (btn.dataset.panel === 'delete' && !confirm('Delete this panel message?')) return;
+            if (btn.dataset.panel === 'delete' && !await CFDialog.ask('Delete this panel message?', 'Delete the message')) return;
             const url = btn.dataset.panel === 'delete'
                 ? `/manage/${GUILD_ID}/forms/panels/${btn.dataset.id}/delete`
                 : `/manage/${GUILD_ID}/forms/panels/${btn.dataset.id}/edit`;
@@ -1038,7 +1063,7 @@
         list.querySelectorAll('button[data-tpl]').forEach(btn => btn.addEventListener('click', async () => {
             const i = Number(btn.dataset.i);
             if (btn.dataset.tpl === 'edit') return renderTemplates(i);
-            if (!confirm(`Delete the saved reply “${templates[i].name}”?`)) return;
+            if (!await CFDialog.ask(`Delete the saved reply “${templates[i].name}”?`, 'Delete the reply')) return;
             await api(`/manage/${GUILD_ID}/forms/reply-templates/${templates[i].template_id}/delete`, {});
             loadTemplates();
         }));
@@ -1139,10 +1164,12 @@
             const avatar = sub.avatar_url
                 ? `<img src="${esc(sub.avatar_url)}" alt="" class="sub-avatar">`
                 : `<span class="sub-avatar sub-avatar-fallback">${esc((display || '?').trim().charAt(0).toUpperCase())}</span>`;
+            // Files are in Discord: their answer has the names and, on a line of its own, the link to that post.
+            const answerHtml = (a) => esc(a).replace(/\nhttps:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)$/, (_, g, c, m) => ` <a href="https://discord.com/channels/${g}/${c}/${m}" target="_blank" rel="noopener">Open in Discord</a>`);
             const rows = Object.entries(data).map(([q, a]) => `
                 <div class="sub-answer">
                     <strong class="sub-q">${esc(q)}</strong>
-                    <span class="sub-a">${a ? esc(a) : '<em>No answer</em>'}</span>
+                    <span class="sub-a">${a ? answerHtml(a) : '<em>No answer</em>'}</span>
                 </div>`).join('');
             const mine = replies.filter(r => String(r.submission_id) === String(sub.submission_id));
             const suggestions = ranked[sub.submission_id] || [];
@@ -1220,8 +1247,8 @@
             card.querySelector('.sub-send').addEventListener('click', (e) =>
                 send({ body: card.querySelector('.sub-body').value.trim() }, e.currentTarget));
 
-            // Picking a saved reply LOADS it, it does not send it. A browser confirm() asking
-            // "send this?" without showing the text is not a real check — you would be agreeing to
+            // Picking a saved reply LOADS it, it does not send it. A question "send this?"
+            // without showing the text is not a real check — you would be agreeing to
             // something you cannot see. The finished text lands in the box instead, placeholders
             // already filled in, and Send DM is the deliberate press.
             const tpl = card.querySelector('.sub-tpl');
@@ -1279,7 +1306,7 @@
         el.addEventListener('click', () => selectForm(el.dataset.formId)));
 
     $('fx-new').addEventListener('click', async () => {
-        const name = prompt('Name for the new form:');
+        const name = await CFDialog.field('New form', 'Make the form', { label: 'Name', max: 255 });
         if (!name || !name.trim()) return;
         const r = await api(`/manage/${GUILD_ID}/forms/create`, { form_name: name.trim() });
         if (r.error) return banner($('fx-banner'), 'is-error', esc(r.error));
@@ -1287,7 +1314,7 @@
     });
 
     $('fx-delete').addEventListener('click', async () => {
-        if (!form || !confirm(`Delete “${form.form_name}”, its questions, its panels and all responses?`)) return;
+        if (!form || !await CFDialog.ask(`Delete “${form.form_name}”?`, 'Delete the form', 'Its questions, its panels and all responses go with it.')) return;
         const r = await api(`/manage/${GUILD_ID}/forms/delete/${form.form_id}`, {});
         if (r.error) return banner($('fx-banner'), 'is-error', esc(r.error));
         location.reload();

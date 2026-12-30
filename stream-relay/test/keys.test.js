@@ -11,6 +11,12 @@ test('rejects unknown key', async () => {
   assert.deepStrictEqual(r, { ok: false, reason: 'not_found' });
 });
 
+test('what lies in the database for a key is not a key', async () => {
+  const sealed = 'enc1:abc';
+  const db = { query: async (sql, [hash, plain]) => (plain === sealed ? [{ id: 1, enabled: 1, expires_at: null, stream_key: sealed }] : []) };
+  assert.deepStrictEqual(await validateStreamKey(db, sealed), { ok: false, reason: 'not_found' });
+});
+
 test('rejects disabled key', async () => {
   const r = await validateStreamKey(fakeDb([{ id: 1, enabled: 0, expires_at: null }]), 'k');
   assert.strictEqual(r.ok, false);

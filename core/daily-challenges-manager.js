@@ -1,7 +1,7 @@
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { getOrCreateUserEconomy, getEconomyConfig, logTransaction } from './economy-manager.js';
+import { addCurrency } from './economy-manager.js';
 
 /**
  * Daily Challenges Manager
@@ -171,23 +171,21 @@ export async function updateChallengeProgress(guildId, userId, challengeType, am
     const completedChallenges = [];
 
     for (const challenge of challenges) {
-      const newProgress = challenge.progress + amount;
-      const isCompleted = newProgress >= challenge.requirement_count;
-
-      await pool.execute(
-        `UPDATE user_daily_challenges
-         SET progress = ?, completed = ?, completed_at = ?
-         WHERE id = ?`,
-        [
-          Math.min(newProgress, challenge.requirement_count),
-          isCompleted ? 1 : 0,
-          isCompleted ? new Date() : null,
-          challenge.id
-        ]
-      );
-
-      if (isCompleted && !challenge.completed) {
-        completedChallenges.push(challenge);
+      // Written only onto what was read: of two things done in the same moment both count, and one of them finishes the challenge.
+      for (let row = challenge; row && !row.completed;) {
+        const progress = Math.min((row.progress || 0) + amount, challenge.requirement_count);
+        const isCompleted = progress >= challenge.requirement_count;
+        const [saved] = await pool.execute(
+          `UPDATE user_daily_challenges
+           SET progress = ?, completed = ?, completed_at = ?
+           WHERE id = ? AND COALESCE(completed, 0) = 0 AND progress <=> ?`,
+          [progress, isCompleted ? 1 : 0, isCompleted ? new Date() : null, challenge.id, row.progress]
+        );
+        if (saved.affectedRows) {
+          if (isCompleted) completedChallenges.push(challenge);
+          break;
+        }
+        [[row]] = await pool.execute('SELECT progress, completed FROM user_daily_challenges WHERE id = ?', [challenge.id]);
       }
     }
 
@@ -248,7 +246,7 @@ export async function claimRewards(guildId, userId, challengeId) {
     // un-claim so the member can try again instead of silently losing the reward.
     if (currencyReward > 0) {
       try {
-        await payCurrency(guildId, userId, currencyReward, `Daily challenge: ${userChallenge.challenge_name}`);
+        await addCurrency(guildId, userId, currencyReward, `Daily challenge: ${userChallenge.challenge_name}`);
       } catch (error) {
         logger.error('[Daily Challenges] Failed to pay currency reward', { error: error.message, guildId, userId, challengeId, currencyReward });
         await pool.execute('UPDATE user_daily_challenges SET claimed = 0 WHERE id = ?', [userChallenge.id])
@@ -296,27 +294,6 @@ function getLevelingManager(guildId) {
   return bm?.getClientForGuild?.(guildId)?.levelingManager
     || bm?.getDefaultClient?.()?.levelingManager
     || null;
-}
-
-/**
- * Credit currency to user_economy.wallet and record it in economy_transactions.
- * The ledger insert runs after the wallet changed, so its failure is logged, not thrown.
- */
-async function payCurrency(guildId, userId, amount, description) {
-  const config = await getEconomyConfig(guildId);
-  const economy = await getOrCreateUserEconomy(guildId, userId, config);
-  const before = Number(economy.wallet) || 0;
-
-  await pool.execute(
-    'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-    [amount, amount, guildId, userId]
-  );
-
-  try {
-    await logTransaction(guildId, userId, 'reward', amount, before, before + amount, description);
-  } catch (error) {
-    logger.error('[Daily Challenges] Failed to log reward transaction', { error: error.message, guildId, userId, amount });
-  }
 }
 
 export async function getStats(guildId, userId) {

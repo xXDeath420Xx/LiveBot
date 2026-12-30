@@ -30,7 +30,7 @@ export function registerYouTubeActions(actionsMod, serviceRef = youtubeServiceRe
             const svc = serviceRef.current;
             if (!svc) return notReady;
             if (ctx.ev?.platform !== 'youtube') return { status: 'skipped', detail: 'time-outs work on YouTube events for now' };
-            return svc.moderate(ctx.profile.id, ctx.ev, { seconds: Number(step.seconds) || 300, dryRun: !!ctx.dryRun });
+            return svc.moderate(ctx.profile.id, ctx.ev, { seconds: Number(step.seconds) || 300, dryRun: !!ctx.dryRun, protection: true });
         },
     };
     const ban = {
@@ -40,7 +40,7 @@ export function registerYouTubeActions(actionsMod, serviceRef = youtubeServiceRe
             const svc = serviceRef.current;
             if (!svc) return notReady;
             if (ctx.ev?.platform !== 'youtube') return { status: 'skipped', detail: 'bans work on YouTube events for now' };
-            return svc.moderate(ctx.profile.id, ctx.ev, { seconds: null, dryRun: !!ctx.dryRun });
+            return svc.moderate(ctx.profile.id, ctx.ev, { seconds: null, dryRun: !!ctx.dryRun, protection: true });
         },
     };
     const added = [];
@@ -56,14 +56,14 @@ export function wireYouTube(box, serviceRef = youtubeServiceRef) {
         if (m?.platform !== 'youtube') return sendChat(m);
         const svc = serviceRef.current;
         if (!svc) return { ok: false, error: 'YouTube is not set up on this server' };
-        return svc.sendChat({ profileId: m.profileId, channelId: m.channelId, text: m.text });
+        return svc.sendChat({ profileId: m.profileId, channelId: m.channelId, text: m.text, typed: m.typed === true });
     };
     const streamAction = io.streamAction;
     io.streamAction = async (step, ctx) => {
         if (step?.type === 'chat.delete' && ctx?.ev?.platform === 'youtube') {
             const svc = serviceRef.current;
             if (!svc) return { status: 'failed', detail: 'YouTube is not set up on this server' };
-            return svc.deleteMessage(ctx.profile.id, ctx.ev, { dryRun: !!ctx.dryRun });
+            return svc.deleteMessage(ctx.profile.id, ctx.ev, { dryRun: !!ctx.dryRun, protection: true });
         }
         return streamAction ? streamAction(step, ctx) : { status: 'failed', detail: 'stream actions are not available on this server yet' };
     };

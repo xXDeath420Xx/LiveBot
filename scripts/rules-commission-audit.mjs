@@ -13,7 +13,7 @@
  * item, not something we can patch. Those are reported separately rather than dropped, because
  * "your rules need updating and we can't do it for you" is still the answer to the question.
  *
- * Channel names are NFKC-normalised before matching. Servers love fancy unicode — the Forsaken
+ * Channel names are NFKC-normalised before matching. Servers love fancy unicode — one server
  * Warriors channel is literally "📒ℭ𝘰𝘥𝘦-𝔬𝔣-ℭ𝘰𝘯𝘥𝘶𝘤𝘵", which no ASCII regex will ever hit.
  */
 import 'dotenv/config';

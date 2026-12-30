@@ -96,20 +96,19 @@ async function getStreamDetails(twitchUsername) {
 }
 
 /**
- * Get stream schedule for a Twitch broadcaster
- * @param {string} twitchUserId - Twitch user ID (must be numeric)
- * @returns {Promise<Object|null>} Schedule response or null if error
+ * Ask Twitch for a broadcaster's schedule: { response, none }. `none` is Twitch's 404 for somebody who has not set one up
+ * (or has nothing left on it), which is most accounts: a normal answer and not an error, so it is not logged as one.
  */
-async function getStreamSchedule(twitchUserId) {
+async function askSchedule(twitchUserId) {
   // Validate broadcaster_id is a numeric user ID, not a username
   if (!isValidTwitchUserId(twitchUserId)) {
     logger.warn(`Invalid Twitch user ID for schedule: "${twitchUserId}" - broadcaster_id must be numeric`, { category: 'twitch' });
-    return null;
+    return { response: null, none: false };
   }
 
   try {
     const token = await getAccessToken();
-    return await axios.get(
+    const response = await axios.get(
       `https://api.twitch.tv/helix/schedule?broadcaster_id=${encodeURIComponent(twitchUserId.trim())}`,
       {
         headers: {
@@ -118,23 +117,37 @@ async function getStreamSchedule(twitchUserId) {
         }
       }
     );
+    return { response, none: false };
   } catch (error) {
     const errorData = axios.isAxiosError(error) ? (error.response?.data || error.message) : 'Unknown error';
-
-    // Twitch answers 404 "schedule was not found" / "segments were not found" for any broadcaster
-    // who simply has not set one up, which is most of them. That is a normal, permanent state for a
-    // healthy account — NOT a broken or deleted one — so logging it at error level every cycle just
-    // buries real failures. The account itself is fine; only the optional schedule is absent.
     const status = axios.isAxiosError(error) ? error.response?.status : null;
     const msg = String(errorData?.message || '');
     if (status === 404 && /(schedule|segments) w(as|ere) not found/i.test(msg)) {
       logger.debug(`No Twitch schedule configured for ${twitchUserId}`, { category: 'twitch' });
-      return null;
+      return { response: null, none: true };
     }
 
     logger.error(`Error getting stream schedule for ${twitchUserId}:`, { error: errorData, category: 'twitch' });
-    return null;
+    return { response: null, none: false };
   }
+}
+
+/**
+ * Get stream schedule for a Twitch broadcaster
+ * @param {string} twitchUserId - Twitch user ID (must be numeric)
+ * @returns {Promise<Object|null>} Schedule response, or null if there is none or on an error
+ */
+async function getStreamSchedule(twitchUserId) {
+  return (await askSchedule(twitchUserId)).response;
+}
+
+/**
+ * A broadcaster's planned streams, and whether Twitch answered at all: { answered, segments, more }. An empty list means
+ * "nothing planned" only when answered is true. more: the list goes on, Twitch gives the next 20.
+ */
+async function getPlannedStreams(twitchUserId) {
+  const { response, none } = await askSchedule(twitchUserId);
+  return { answered: none || !!response, segments: response?.data?.data?.segments || [], more: !!response?.data?.pagination?.cursor };
 }
 
 /**
@@ -276,6 +289,7 @@ export {
   getStreamDetails,
   getAccessToken,
   getStreamSchedule,
+  getPlannedStreams,
   getTwitchUser,
   getTwitchUsers,
   getTwitchTeamMembers,

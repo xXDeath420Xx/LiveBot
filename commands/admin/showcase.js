@@ -7,9 +7,10 @@ import {
 } from '../../core/showcase-manager.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { refusePostBy } from '../../core/staff-rights.js';
 
 export default {
-    category: 'admin',
+    category: 'admin', ownPermission: true,
     data: new SlashCommandBuilder()
         .setName('showcase')
         .setDescription('Creator Showcase — share music/video as protected, no-download streams')
@@ -50,7 +51,7 @@ export default {
         if (sub === 'upload') return handleShowcaseUploadCommand(interaction);
 
         // add/remove/list require Manage Channels.
-        if (!interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageChannels)) {
+        if (!interaction.member?.permissions?.has(PermissionsBitField.Flags.ManageChannels)) {   // in the whole server: they choose the channel
             return interaction.reply({ content: 'You need **Manage Channels** to configure showcase channels.', ephemeral: true });
         }
         try {
@@ -69,6 +70,8 @@ export default {
             if (sub === 'panel') {
                 await interaction.deferReply({ ephemeral: true });
                 const channel = interaction.options.getChannel('channel') || interaction.channel;
+                const no = await refusePostBy(interaction, channel);
+                if (no) return interaction.editReply(no);
                 await addShowcaseChannel(interaction.guildId, channel.id, interaction.user.id);
                 const embed = new EmbedBuilder()
                     .setColor(themeColor(interaction.guildId, 'warning'))

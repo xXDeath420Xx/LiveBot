@@ -85,7 +85,7 @@ export default {
                                 { name: 'Cooking', value: 'cooking' }, { name: 'Travel', value: 'travel' })))
                 .addSubcommand(sub =>
                     sub.setName('bestsellers')
-                        .setDescription('Get current bestselling books'))
+                        .setDescription('Show the most popular books this week'))
                 .addSubcommand(sub =>
                     sub.setName('random')
                         .setDescription('Get a random book recommendation')))

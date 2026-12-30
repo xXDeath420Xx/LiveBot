@@ -4,8 +4,10 @@
  * re-hosted evidence links), every edit version (message_revisions) and the deletion (when, who, source, reason).
  *
  * Scope: one server only. Every query carries guild_id = the server whose page this is, and a link to another server
- * is refused before any lookup, so a message from another server is never shown, nor whether it exists. Members who
- * used /privacy opt-out show as withheld: no author, text, embeds, attachments or versions.
+ * is refused before any lookup, so a message from another server is never shown, nor whether it exists. Within the
+ * server, `mayRead` (core/staff-rights.js canReadChannel) keeps messages of channels the person cannot open in Discord
+ * from them: private staff channels, tickets. Members who used /privacy opt-out show as withheld: no author, text,
+ * embeds, attachments or versions.
  *
  * parseMessageQuery and shapeLookup are pure (tests/message-lookup.test.js); lookupMessage does the reads.
  */
@@ -14,6 +16,7 @@ import { parseEmbedSummary } from '../utils/embed-summary.js';
 import { snowflakeTime } from './delete-attribution.js';
 import { revisionsFor } from './message-revisions.js';
 import { isMessageLoggingOptedOut } from './privacy-settings.js';
+import { rowName } from './hidden-channels.js';
 
 let pool = realPool;
 /** Tests: use a fake pool (query/execute), or the real one again with no argument. */
@@ -124,10 +127,11 @@ export function shapeLookup({ row, attachments = [], revisions = [], withheld = 
  * Look a message up in ONE server.
  * @param {string} guildId     the server whose dashboard page asks
  * @param {string} input       what was pasted
- * @param {{ guild?: import('discord.js').Guild }} [ctx]  for channel names
+ * @param {{ guild?: import('discord.js').Guild, mayRead?: (channelId: string) => Promise<boolean> }} [ctx]
+ *        guild: for channel names; mayRead: whether the person asking can read that channel
  * @returns {Promise<{ ok: true, message: object } | { ok: false, code: string, error: string }>}
  */
-export async function lookupMessage(guildId, input, { guild = null, isOptedOut = isMessageLoggingOptedOut } = {}) {
+export async function lookupMessage(guildId, input, { guild = null, mayRead = null, isOptedOut = isMessageLoggingOptedOut } = {}) {
     const q = parseMessageQuery(input, guildId);
     if (!q.ok) return q;
     const [rows] = await pool.query(
@@ -137,6 +141,9 @@ export async function lookupMessage(guildId, input, { guild = null, isOptedOut =
         const sent = snowflakeTime(q.messageId);
         return { ok: false, code: 'not_found', sentAt: sent ? new Date(sent).toISOString() : null,
             error: 'CertiFried has no stored copy of that message in this server. It may predate CertiFried here, be in a channel the bot cannot read, be from a member who opted out of message logging, or have been removed by this server\'s retention setting.' };
+    }
+    if (mayRead && !await mayRead(String(row.channel_id))) {
+        return { ok: false, code: 'hidden_channel', error: 'That message is in a channel you cannot open in Discord, or one that no longer exists. The server owner and administrators can look it up.' };
     }
     // Unknown opt-out state is treated as opted out: withheld is the safe answer.
     const withheld = row.author_id ? await Promise.resolve(isOptedOut(String(row.author_id))).catch(() => true) : false;
@@ -149,7 +156,7 @@ export async function lookupMessage(guildId, input, { guild = null, isOptedOut =
         attachments = atts;
         revisions = await revisionsFor(String(guildId), q.messageId);
     }
-    const channelName = (id) => guild?.channels?.cache?.get(id)?.name || null;
+    const channelName = (id) => rowName(guild?.channels?.cache?.get(id));
     return { ok: true, message: shapeLookup({ row, attachments, revisions, withheld, channelName }) };
 }
 

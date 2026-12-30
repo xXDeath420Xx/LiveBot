@@ -70,7 +70,7 @@ export const STREAM_BOT_SCOPES = Object.freeze([
     'moderator:read:moderators',           // With the scopes above: EventSub channel.moderate v2 (every moderator action)
     'moderator:read:vips',                 // channel.moderate v2 (same)
     'moderator:manage:automod_settings',   // Lockdown raises the AutoMod level and restores it (PUT /helix/moderation/automod/settings)
-    'moderator:manage:suspicious_users',   // Mark or clear suspicious users (POST / DELETE /helix/moderation/suspicious_users)
+    'moderator:manage:suspicious_users',   // Mark or clear suspicious users (POST / DELETE /helix/moderation/suspicious_users): nothing uses it yet
     'channel:read:editors',                // Suggest the streamer's Twitch editors as Studio Web editors (GET /helix/channels/editors)
 ]);
 
@@ -78,10 +78,10 @@ export const STREAM_BOT_SCOPES = Object.freeze([
 export const REAPPROVE = Object.freeze([
     { scope: 'moderator:manage:chat_messages', label: 'Clear chat, Delete messages' },
     { scope: 'moderator:manage:shoutouts', label: 'Shoutouts' },
-    { scope: 'moderator:manage:blocked_terms', label: 'Twitch blocked terms from imported banned words' },
+    { scope: 'moderator:manage:blocked_terms', label: 'Add words to your Twitch blocked terms' },
     { scope: 'moderator:read:chatters', label: 'Watch time for viewers who do not chat' },
     { scope: 'user:write:chat', label: 'Send chat messages as you' },
-    { scope: 'moderator:manage:banned_users', label: 'Time out and ban from the chat dock' },
+    { scope: 'moderator:manage:banned_users', label: 'Time out, ban and unban viewers' },
     { scope: 'channel:moderate', label: 'Ban, timeout and unban triggers' },
     { scope: 'moderation:read', label: 'Moderator added or removed trigger' },
     { scope: 'moderator:manage:automod', label: 'AutoMod held a message trigger' },
@@ -95,7 +95,7 @@ export const REAPPROVE = Object.freeze([
     { scope: 'channel:manage:ads', label: 'Snooze ads' },
     { scope: 'channel:read:charity', label: 'Charity campaign triggers' },
     { scope: 'user:read:whispers', label: 'Whisper received trigger' },
-    { scope: 'channel:manage:clips', label: 'Clips from past streams (Highlights)' },
+    { scope: 'channel:manage:clips', label: 'Clips from past streams (Highlights), and downloading your clips' },
     { scope: 'channel:manage:schedule', label: 'Edit your stream schedule' },
     { scope: 'user:manage:whispers', label: 'Send whispers from automations' },
     { scope: 'channel:bot', label: 'Your own bot account posts with the bot badge' },
@@ -105,7 +105,7 @@ export const REAPPROVE = Object.freeze([
     { scope: 'moderator:read:moderators', label: 'Full moderation history from Twitch' },
     { scope: 'moderator:read:vips', label: 'Full moderation history from Twitch' },
     { scope: 'moderator:manage:automod_settings', label: 'AutoMod level changes (Lockdown)' },
-    { scope: 'moderator:manage:suspicious_users', label: 'Mark or clear suspicious users' },
+    { scope: 'moderator:manage:suspicious_users', label: 'Mark or clear suspicious users (nothing uses it yet)' },
     { scope: 'channel:read:editors', label: 'Suggest your Twitch editors as Studio Web editors' },
 ]);
 
@@ -143,7 +143,7 @@ export const TWITCH_FEATURES = Object.freeze([
     { key: 'shoutout', label: 'Shoutouts', events: [], need: [['moderator:manage:shoutouts']] },
     { key: 'chatters', label: 'Watch time for everyone in chat (Viewers)', events: [], need: [['moderator:read:chatters']] },
     { key: 'sayasme', label: 'Send chat messages as you', events: [], need: [['user:write:chat']] },
-    { key: 'banusers', label: 'Time out and ban from the chat dock', events: [], need: [['moderator:manage:banned_users']] },
+    { key: 'banusers', label: 'Time out, ban and unban viewers', events: [], need: [['moderator:manage:banned_users']] },
     { key: 'redeem', label: 'Mark redemptions done or refund them', events: ['redemption.updated'], need: [['channel:manage:redemptions']] },
     { key: 'modevents', label: 'Ban, timeout and unban triggers', events: ['mod.ban', 'mod.timeout', 'mod.unban'], need: [['channel:moderate']] },
     { key: 'chatmodevents', label: 'Message deleted, chat cleared and chat mode triggers', events: ['mod.delete', 'mod.clear', 'mod.chat_mode'], need: [['user:read:chat', 'user:bot']] },

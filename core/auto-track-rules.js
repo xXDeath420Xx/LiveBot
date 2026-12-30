@@ -110,7 +110,7 @@ export function matchAutoTrackConfig(configs, platform, hasRole) {
 }
 
 // A role counts as the server's Streamer role only when, emoji and symbols aside, its name IS "Streamer(s)", optionally
-// after a platform. "Contains Streamer" handed out JLD's "<--Streamer Roles-->" divider (2026-12-22) and could equally
+// after a platform. "Contains Streamer" handed out one server's "<--Streamer Roles-->" divider (2026-12-22) and could equally
 // have picked "Non Streamer", "Live Streamer" (a while-live role) or "StreamerAnnouncement" (a ping role).
 const STREAMER_ROLE_NAME = /^(?:(?:Twitch|Kick|YouTube) )?Streamers?$/;
 const streamerRoleWords = (name) => name.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -179,6 +179,9 @@ export function autoTrackOptionUpdates(body = {}) {
     }
     return { columns, values };
 }
+
+/** What autoTrackOptionUpdates writes, as the row will have it: { track_youtube: 1 } */
+export const optionRow = ({ columns, values }) => Object.fromEntries(columns.map((c, i) => [c.replace(' = ?', ''), values[i]]));
 
 /** A ping role as the dashboard sends it: a role id or 'everyone'; null for none or anything else. */
 export function normalizePingRole(value) {

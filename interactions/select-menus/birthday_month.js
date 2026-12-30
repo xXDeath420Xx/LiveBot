@@ -1,4 +1,4 @@
-import { ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } from 'discord.js';
+import { modalForm } from '../../core/modal-form.js';
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
@@ -19,27 +19,9 @@ export async function handleBirthdayMonthSelect(interaction) {
         modalCustomId = `bday:modal:self:${month}`;
     }
 
-    const modal = new ModalBuilder()
-        .setCustomId(modalCustomId)
-        .setTitle(`Birthday — ${MONTH_NAMES[month - 1]}`);
-
-    const dayInput = new TextInputBuilder()
-        .setCustomId('day')
-        .setLabel('Day (1-31)')
-        .setStyle(TextInputStyle.Short)
-        .setMinLength(1).setMaxLength(2).setRequired(true)
-        .setPlaceholder('e.g. 15');
-
-    const yearInput = new TextInputBuilder()
-        .setCustomId('year')
-        .setLabel('Birth year (optional — shows age)')
-        .setStyle(TextInputStyle.Short)
-        .setMinLength(0).setMaxLength(4).setRequired(false)
-        .setPlaceholder('e.g. 1998');
-
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(dayInput),
-        new ActionRowBuilder().addComponents(yearInput)
-    );
+    const modal = modalForm(modalCustomId, `Birthday — ${MONTH_NAMES[month - 1]}`, [
+        { id: 'day', label: 'Day (1-31)', placeholder: 'e.g. 15', min: 1, max: 2 },
+        { id: 'year', label: 'Birth year (optional)', help: 'Shows your age on your birthday', required: false, placeholder: 'e.g. 1998', max: 4 },
+    ]);
     await interaction.showModal(modal);
 }

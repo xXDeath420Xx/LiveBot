@@ -52,6 +52,9 @@ export async function systemRoleIds(guildId) {
         ids.push(...parseRoleList(auto?.roles_to_assign));
         const [[welcome]] = await pool.execute('SELECT auto_role_id FROM welcome_settings WHERE guild_id = ? AND auto_role_id IS NOT NULL', [guildId]);
         if (welcome?.auto_role_id) ids.push(String(welcome.auto_role_id));
+        // For as long as somebody is in a voice channel (core/voice-roles.js).
+        const [voice] = await pool.execute('SELECT role_id FROM voice_roles WHERE guild_id = ?', [guildId]);
+        ids.push(...voice.map((r) => String(r.role_id)));
     } catch { /* tables optional */ }
     return [...new Set(ids)];
 }

@@ -5,7 +5,8 @@
  * least Manage Guild on this guild.
  *
  * Custom commands are invoked from chat with any of the guild's prefixes (`!rules`),
- * handled by core/custom-command-handler.js via the universal command bridge.
+ * handled by core/custom-command-handler.js via the universal command bridge. The rules and the
+ * writes are core/custom-commands.js save(), which /cc and /manage commands use too.
  *
  * Writes re-check the caller's LIVE permission (liveConfigAccess), and every save returns
  * `warnings` from validateTemplate (unknown variables, bad API URLs) — a warning never blocks a
@@ -15,47 +16,18 @@
 import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
-import { invalidateCommandCache, previewCustomResponse } from '../../../../core/custom-command-handler.js';
+import { previewCustomResponse } from '../../../../core/custom-command-handler.js';
+import * as cc from '../../../../core/custom-commands.js';
 import {
-    TEMPLATE_VARIABLES, ALIAS_VARIABLES, MAX_API_CALLS, API_OUTPUT_MAX, RATE_LIMITS, validateTemplate,
+    TEMPLATE_VARIABLES, ALIAS_VARIABLES, MAX_API_CALLS, API_OUTPUT_MAX, RATE_LIMITS,
     MAX_DB_OPS, DB_KEY_MAX, DB_VALUE_MAX, DB_INCR_MAX, DB_USER_KEYS, DB_SERVER_KEYS,
 } from '../../../../core/custom-command-vars.js';
 import { liveConfigAccess } from '../../../../core/protection-exempt.js';
 import { TEMPLATES, getTemplate, templateCategories } from '../../../../core/custom-command-templates.js';
-import { isReservedName, resolve as resolveChatPath } from '../../../../core/universal-commands.js';
-import { getCommand } from '../../../../core/prefix-command-registry.js';
 
 const router = express.Router({ mergeParams: true });
 
-const NAME_RE = /^[a-z0-9_-]{1,30}$/;
-const ACTION_TYPES = new Set(['reply', 'add_role', 'remove_role']);
-const MAX_RESPONSE = 2000; // a Discord message
-
-/**
- * Reject malformed input and names that would shadow a real command.
- * @param opts.currentName skip the shadow check when the name is unchanged.
- */
-function validate({ command_name, action_type, response, action_content }, opts = {}) {
-    const name = String(command_name || '').toLowerCase().trim();
-    if (!NAME_RE.test(name)) {
-        return { error: 'Name must be 1–30 characters: letters, numbers, - or _ (no prefix symbol).' };
-    }
-    // The bridge checks custom commands LAST, so a clashing name would never fire.
-    // resolveChatPath: a bare word chat already answers (e.g. "welcome" runs /manage welcome) shadows it too (H-805).
-    if (name !== opts.currentName && (getCommand(name) || isReservedName(name) || resolveChatPath([name])?.path)) {
-        return { error: `"${name}" is already a built-in command or shortcut — pick another name.` };
-    }
-    if (!ACTION_TYPES.has(action_type)) {
-        return { error: `action_type must be one of: ${[...ACTION_TYPES].join(', ')}.` };
-    }
-    if (action_type === 'reply') {
-        if (!response || !String(response).trim()) return { error: 'A reply command needs a response.' };
-        if (String(response).length > MAX_RESPONSE) return { error: `Response must be under ${MAX_RESPONSE} characters.` };
-    } else if (!/^\d{17,20}$/.test(String(action_content || ''))) {
-        return { error: 'Pick a role for this command.' };
-    }
-    return { name };
-}
+const MAX_RESPONSE = cc.RESPONSE_MAX;
 
 /** Writes need the caller to still be allowed to configure the bot right now, not just at login. */
 async function mayWrite(req, res) {
@@ -76,40 +48,25 @@ const REFERENCE = Object.freeze({
     },
 });
 
-function jsonOrNull(value) {
-    if (!Array.isArray(value) || !value.length) return null;
-    const ids = value.filter(v => /^\d{17,20}$/.test(String(v)));
-    return ids.length ? JSON.stringify(ids) : null;
+/** The live server, for checking roles and channels; null while the bot is not connected to it. */
+function liveGuild(req) {
+    const { guildId } = req.params;
+    return global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || req.guildObject || null;
 }
 
-const MAX_LIMIT_IDS = 25;
+/** What the page sent, checked and saved by the shared rules. The page sends the whole form, so a missing list is an empty one. */
+function saveFrom(req, body, current = null) {
+    return cc.save(req.params.guildId, {
+        ...body, required_roles: body?.required_roles ?? [], allowed_channels: body?.allowed_channels ?? [],
+    }, { guild: liveGuild(req), current, by: req.user.id });
+}
 
-/**
- * Check the role, required roles and allowed channels against the guild: unknown ids are dropped,
- * and a role command's role must be one the bot can give (below its highest role, not managed).
- * Returns { roles, channels } (clean id arrays) or { error }.
- */
-function guildRefs(req, body) {
-    const guildId = req.params.guildId;
-    const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || req.guildObject || null;
-    const ids = (v) => Array.isArray(v) ? [...new Set(v.map(String).filter(id => /^\d{17,20}$/.test(id)))] : [];
-    let roles = ids(body.required_roles);
-    let channels = ids(body.allowed_channels);
-    if (roles.length > MAX_LIMIT_IDS || channels.length > MAX_LIMIT_IDS) {
-        return { error: `Pick at most ${MAX_LIMIT_IDS} roles and ${MAX_LIMIT_IDS} channels.` };
-    }
-    if (guild) {
-        roles = roles.filter(id => guild.roles.cache.has(id) && id !== guildId);
-        channels = channels.filter(id => guild.channels.cache.has(id));
-        if (body.action_type === 'add_role' || body.action_type === 'remove_role') {
-            const role = guild.roles.cache.get(String(body.action_content));
-            if (!role || role.id === guildId) return { error: 'That role is not in this server.' };
-            if (role.managed || !role.editable) {
-                return { error: `The bot cannot give or take @${role.name}: it is above the bot's highest role, or managed by an integration.` };
-            }
-        }
-    }
-    return { roles, channels };
+function sendSaved(res, result) {
+    if (result.error) return res.status(result.taken ? 409 : 400).json({ error: result.error });
+    return res.json({
+        success: true, command_name: result.name, required_roles: result.required_roles,
+        allowed_channels: result.allowed_channels, warnings: result.warnings,
+    });
 }
 
 // ── Templates ────────────────────────────────────────────────────────────────
@@ -129,7 +86,7 @@ router.get('/reference', (_req, res) => res.json({ success: true, ...REFERENCE }
 
 router.post('/validate', (req, res) => {
     const response = String(req.body?.response ?? '').slice(0, 4000);
-    res.json({ success: true, ...validateTemplate(response) });
+    res.json({ success: true, ...cc.checkResponse(response) });
 });
 
 router.post('/preview', async (req, res) => {
@@ -139,7 +96,7 @@ router.post('/preview', async (req, res) => {
     if (response.length > MAX_RESPONSE) return res.status(400).json({ error: `Response must be under ${MAX_RESPONSE} characters.` });
     if (!guild) return res.status(503).json({ error: 'The bot is not connected to this server right now.' });
     try {
-        const { warnings } = validateTemplate(response);
+        const { warnings } = cc.checkResponse(response);
         const { content, calls } = await previewCustomResponse(guild, req.user, response, String(req.body?.args ?? '').slice(0, 500));
         res.json({
             success: true,
@@ -156,8 +113,7 @@ router.post('/preview', async (req, res) => {
 /** Create a command from a template. The admin edits it afterwards. */
 router.post('/templates/:templateId', async (req, res) => {
     try {
-        const { guildId, templateId } = req.params;
-        const template = getTemplate(templateId);
+        const template = getTemplate(req.params.templateId);
         if (!template) return res.status(404).json({ error: 'Unknown template.' });
 
         // Allow overriding the name so two templates can coexist.
@@ -169,24 +125,10 @@ router.post('/templates/:templateId', async (req, res) => {
             action_content: req.body?.action_content ?? template.action_content ?? null,
         };
 
-        // A role template can't be validated until a role is chosen; store it disabled-ish
-        // by requiring the caller to supply one.
-        const check = validate(payload);
-        if (check.error) return res.status(400).json({ error: check.error });
-        const refs = guildRefs(req, payload);
-        if (refs.error) return res.status(400).json({ error: refs.error });
-
-        const [existing] = await pool.execute(
-            'SELECT id FROM custom_commands WHERE guild_id = ? AND command_name = ?', [guildId, command_name]);
-        if (existing.length) return res.status(409).json({ error: `\`${command_name}\` already exists.` });
-
-        await pool.execute(
-            `INSERT INTO custom_commands (guild_id, command_name, response, action_type, action_content)
-             VALUES (?, ?, ?, ?, ?)`,
-            [guildId, command_name, payload.response || '', payload.action_type, payload.action_content || null]);
-
-        invalidateCommandCache(guildId, command_name);
-        res.json({ success: true, command_name });
+        // A role template can't be saved until a role is chosen, so the caller must supply one.
+        const result = await saveFrom(req, payload);
+        if (result.error) return sendSaved(res, result);
+        res.json({ success: true, command_name: result.name });
     } catch (error) {
         logger.error('[API CustomCmd] template apply failed:', { error: error.message });
         res.status(500).json({ error: 'Failed to create command from template.' });
@@ -218,30 +160,8 @@ router.get('/', async (req, res) => {
 
 router.post('/', async (req, res) => {
     try {
-        const { guildId } = req.params;
         if (!(await mayWrite(req, res))) return;
-        const check = validate(req.body);
-        if (check.error) return res.status(400).json({ error: check.error });
-        const refs = guildRefs(req, req.body);
-        if (refs.error) return res.status(400).json({ error: refs.error });
-
-        const [existing] = await pool.execute(
-            'SELECT id FROM custom_commands WHERE guild_id = ? AND command_name = ?', [guildId, check.name]);
-        if (existing.length) return res.status(409).json({ error: `\`${check.name}\` already exists.` });
-
-        const isReply = req.body.action_type === 'reply';
-        await pool.execute(
-            `INSERT INTO custom_commands
-               (guild_id, command_name, response, action_type, action_content, required_roles, allowed_channels)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [guildId, check.name, isReply ? (req.body.response || '') : '', req.body.action_type,
-                isReply ? null : (req.body.action_content || null), jsonOrNull(refs.roles), jsonOrNull(refs.channels)]);
-
-        invalidateCommandCache(guildId, check.name);
-        res.json({
-            success: true, command_name: check.name, required_roles: refs.roles, allowed_channels: refs.channels,
-            warnings: isReply ? validateTemplate(req.body.response || '').warnings : [],
-        });
+        sendSaved(res, await saveFrom(req, req.body));
     } catch (error) {
         logger.error('[API CustomCmd] create failed:', { error: error.message });
         res.status(500).json({ error: 'Failed to create custom command.' });
@@ -253,34 +173,9 @@ router.put('/:id', async (req, res) => {
         const { guildId, id } = req.params;
         if (!(await mayWrite(req, res))) return;
         const [[current]] = await pool.execute(
-            'SELECT command_name FROM custom_commands WHERE id = ? AND guild_id = ?', [id, guildId]);
+            'SELECT * FROM custom_commands WHERE id = ? AND guild_id = ?', [id, guildId]);
         if (!current) return res.status(404).json({ error: 'Command not found.' });
-
-        const check = validate(req.body, { currentName: current.command_name });
-        if (check.error) return res.status(400).json({ error: check.error });
-        const name = check.name;
-        if (name !== current.command_name) {
-            const [taken] = await pool.execute(
-                'SELECT id FROM custom_commands WHERE guild_id = ? AND command_name = ? AND id <> ?', [guildId, name, id]);
-            if (taken.length) return res.status(409).json({ error: `\`${name}\` already exists.` });
-        }
-        const refs = guildRefs(req, req.body);
-        if (refs.error) return res.status(400).json({ error: refs.error });
-
-        const isReply = req.body.action_type === 'reply';
-        await pool.execute(
-            `UPDATE custom_commands SET command_name = ?, response = ?, action_type = ?,
-                    action_content = ?, required_roles = ?, allowed_channels = ?
-              WHERE id = ? AND guild_id = ?`,
-            [name, isReply ? (req.body.response || '') : '', req.body.action_type, isReply ? null : (req.body.action_content || null),
-                jsonOrNull(refs.roles), jsonOrNull(refs.channels), id, guildId]);
-
-        invalidateCommandCache(guildId, current.command_name);
-        invalidateCommandCache(guildId, name);
-        res.json({
-            success: true, command_name: name, required_roles: refs.roles, allowed_channels: refs.channels,
-            warnings: isReply ? validateTemplate(req.body.response || '').warnings : [],
-        });
+        sendSaved(res, await saveFrom(req, req.body, current));
     } catch (error) {
         logger.error('[API CustomCmd] update failed:', { error: error.message });
         res.status(500).json({ error: 'Failed to update custom command.' });
@@ -295,8 +190,7 @@ router.delete('/:id', async (req, res) => {
             'SELECT command_name FROM custom_commands WHERE id = ? AND guild_id = ?', [id, guildId]);
         if (!current) return res.status(404).json({ error: 'Command not found.' });
 
-        await pool.execute('DELETE FROM custom_commands WHERE id = ? AND guild_id = ?', [id, guildId]);
-        invalidateCommandCache(guildId, current.command_name);
+        await cc.remove(guildId, current.command_name);
         res.json({ success: true });
     } catch (error) {
         logger.error('[API CustomCmd] delete failed:', { error: error.message });

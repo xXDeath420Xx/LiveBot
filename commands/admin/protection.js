@@ -2,11 +2,14 @@ import { SlashCommandBuilder, PermissionFlagsBits, ChannelType } from 'discord.j
 import { execute as handleSpam } from './protection/spam.js';
 import { execute as handleAntiNuke } from './protection/antinuke.js';
 import { execute as handleRaid } from './protection/raid.js';
-import { execute as handleSelfbot } from './protection/selfbot.js';
 import { execute as handleGlobalBan } from './protection/globalban.js';
 import { execute as handleJoinGate } from './protection/joingate.js';
 import { execute as handleCore } from './protection/core.js';
 import logger from '../../utils/logger.js';
+import { replyRetired } from '../../core/retired-commands.js';
+import { SPAM_NUMBERS } from '../../core/adaptive-spam-settings.js';
+
+const limits = (opt, key) => opt.setMinValue(SPAM_NUMBERS[key].min).setMaxValue(SPAM_NUMBERS[key].max);
 
 export default {
     category: 'admin',
@@ -22,11 +25,11 @@ export default {
                 .addSubcommand(sub => sub.setName('enable').setDescription('Enable adaptive spam detection'))
                 .addSubcommand(sub => sub.setName('disable').setDescription('Disable adaptive spam detection'))
                 .addSubcommand(sub => sub.setName('config').setDescription('Configure adaptive spam settings')
-                    .addIntegerOption(opt => opt.setName('cross_channel_threshold').setDescription('Channels with same message to flag (default: 3)').setMinValue(2).setMaxValue(10))
-                    .addIntegerOption(opt => opt.setName('cross_channel_timeframe').setDescription('Timeframe for cross-channel detection (minutes, default: 5)').setMinValue(1).setMaxValue(30))
-                    .addNumberOption(opt => opt.setName('deviation_multiplier').setDescription('Flag when rate exceeds baseline by this multiplier (default: 2.0)').setMinValue(1.5).setMaxValue(5.0))
-                    .addNumberOption(opt => opt.setName('new_account_7d').setDescription('Score multiplier for accounts <7 days old (default: 1.5)').setMinValue(1.0).setMaxValue(3.0))
-                    .addNumberOption(opt => opt.setName('new_account_24h').setDescription('Score multiplier for accounts <24h old (default: 2.0)').setMinValue(1.0).setMaxValue(5.0))
+                    .addIntegerOption(opt => limits(opt, 'cross_channel_threshold').setName('cross_channel_threshold').setDescription('Channels with the same message to count as spam (default: 3)'))
+                    .addIntegerOption(opt => limits(opt, 'decisive_channel_count').setName('act_at_channels').setDescription('Act at once when the same message is in this many channels (default: 6)'))
+                    .addIntegerOption(opt => limits(opt, 'cross_channel_timeframe_minutes').setName('cross_channel_timeframe').setDescription('Timeframe for cross-channel detection (minutes, default: 5)'))
+                    .addNumberOption(opt => limits(opt, 'new_account_multiplier_7d').setName('new_account_7d').setDescription('Score multiplier for accounts <7 days old (default: 1.5)'))
+                    .addNumberOption(opt => limits(opt, 'new_account_multiplier_24h').setName('new_account_24h').setDescription('Score multiplier for accounts <24h old (default: 2.0)'))
                     .addStringOption(opt => opt.setName('action').setDescription('Action to take when spam detected')
                         .addChoices({ name: 'Mute (Recommended)', value: 'mute' }, { name: 'Kick', value: 'kick' }, { name: 'Ban', value: 'ban' }, { name: 'Delete the message and warn', value: 'delete+warn' }, { name: 'Alert only', value: 'alert' }))
                     .addChannelOption(opt => opt.setName('alert_channel').setDescription('Channel to send spam alerts').addChannelTypes(ChannelType.GuildText)))
@@ -99,32 +102,6 @@ export default {
                 .addSubcommand(sub => sub.setName('status').setDescription('View current raid protection settings'))
                 .addSubcommand(sub => sub.setName('history').setDescription('View recent raid incidents'))
                 .addSubcommand(sub => sub.setName('resolve').setDescription('Manually resolve an active raid')))
-
-        // ── Self-Bot Detection Group ──
-        .addSubcommandGroup(group =>
-            group.setName('selfbot')
-                .setDescription('Self-bot and automation detection system')
-                .addSubcommand(sub => sub.setName('enable').setDescription('Enable self-bot detection'))
-                .addSubcommand(sub => sub.setName('disable').setDescription('Disable self-bot detection'))
-                .addSubcommand(sub => sub.setName('config').setDescription('Configure self-bot detection settings')
-                    .addIntegerOption(opt => opt.setName('min_response_time').setDescription('Flag responses faster than this (ms, default: 50)').setMinValue(10).setMaxValue(500))
-                    .addIntegerOption(opt => opt.setName('burst_threshold').setDescription('Messages in burst window to flag (default: 20)').setMinValue(5).setMaxValue(100))
-                    .addIntegerOption(opt => opt.setName('burst_window').setDescription('Burst detection window in ms (default: 1000)').setMinValue(100).setMaxValue(5000))
-                    .addIntegerOption(opt => opt.setName('pattern_threshold').setDescription('Suspicious patterns before action (default: 3)').setMinValue(1).setMaxValue(10))
-                    .addStringOption(opt => opt.setName('action').setDescription('Action to take when self-bot detected')
-                        .addChoices({ name: 'Mute (Recommended)', value: 'mute' }, { name: 'Kick', value: 'kick' }, { name: 'Ban', value: 'ban' }, { name: 'Alert only', value: 'alert' }))
-                    .addChannelOption(opt => opt.setName('alert_channel').setDescription('Channel to send detection alerts').addChannelTypes(ChannelType.GuildText))
-                    .addIntegerOption(opt => opt.setName('mute_duration').setDescription('Mute duration in minutes (default: 60)').setMinValue(1).setMaxValue(10080))
-                    .addBooleanOption(opt => opt.setName('purge_messages').setDescription('Purge messages from detected self-bots (default: off)')))
-                .addSubcommand(sub => sub.setName('status').setDescription('View current self-bot detection settings'))
-                .addSubcommand(sub => sub.setName('exempt').setDescription('Manage exempt roles')
-                    .addStringOption(opt => opt.setName('action').setDescription('Add or remove exempt role').setRequired(true)
-                        .addChoices({ name: 'Add role', value: 'add' }, { name: 'Remove role', value: 'remove' }, { name: 'List exempt roles', value: 'list' }))
-                    .addRoleOption(opt => opt.setName('role').setDescription('Role to add/remove from exemptions')))
-                .addSubcommand(sub => sub.setName('check').setDescription('Manually check a user for self-bot behavior')
-                    .addUserOption(opt => opt.setName('user').setDescription('User to check').setRequired(true)))
-                .addSubcommand(sub => sub.setName('history').setDescription('View detection history')
-                    .addUserOption(opt => opt.setName('user').setDescription('Filter by specific user'))))
 
         // ── Global Ban Protection Group ──
         .addSubcommandGroup(group =>
@@ -263,8 +240,8 @@ export default {
                     return await handleAntiNuke(interaction);
                 case 'raid':
                     return await handleRaid(interaction);
-                case 'selfbot':
-                    return await handleSelfbot(interaction);
+                case 'selfbot':   // moved to /utilities on 29 December 2026
+                    return await replyRetired(interaction, 'protection selfbot');
                 case 'globalban':
                     return await handleGlobalBan(interaction);
                 case 'joingate':

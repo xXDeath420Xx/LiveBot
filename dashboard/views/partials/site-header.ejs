@@ -40,14 +40,15 @@
       ? 'https://cdn.discordapp.com/avatars/' + _user.id + '/' + _user.avatar + '.png?size=64'
       : 'https://cdn.discordapp.com/embed/avatars/0.png';
   const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null);
-  const _invite = _cid ? 'https://discord.com/oauth2/authorize?client_id=' + _cid + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite';
+  const _invite = (_cid && locals.botInvite) ? locals.botInvite(_cid) : '/invite';
   const _name = _user ? (_user.global_name || _user.username || 'Account') : '';
   const _dash = _active === 'dashboard' ? ' aria-current="page"' : '';
 %>
+<% if (locals.newLayout && _user) { %><%- include('site-header-places', { _user, _sa, _creator, _name, _avatar, placeName: locals.placeName, placeIcon: locals.placeIcon }) %><% } else { %>
 <a class="skip-to-content" href="#main-content">Skip to main content</a>
 <header class="cfs-header">
     <div class="cfs-header-inner">
-        <a class="cfs-brand" href="/"><img src="/images/CertiFried.png" alt="" width="28" height="28"><span>CertiFried</span></a>
+        <a class="cfs-brand" href="/"><img src="/images/logo-112.png" alt="" width="28" height="28"><span>CertiFried</span></a>
         <nav class="cfs-nav" aria-label="Site">
             <% _links.forEach(l => { %><a href="<%= l.href %>"<% if (l.title) { %> title="<%= l.title %>"<% } %><% if (l.key === _active) { %> aria-current="page"<% } %>><%= l.label %></a><% }) %>
         </nav>
@@ -60,6 +61,9 @@
                         <p class="cfs-account-who">Signed in as <strong><%= _user.username || _name %></strong></p>
                         <a href="/profile">Profile</a>
                         <a href="/settings">Settings</a>
+                        <a href="/settings/accounts">Linked accounts</a>
+                        <a href="/settings/notifications">Notifications</a>
+                        <a href="/settings/tools">Your tools</a>
                         <a href="/stream/bot">Stream bot</a>
                         <% if (_user.isVaultMember) { %><a href="/vault">Vault</a><% } %>
                         <% if (_creator) { %><a href="/bot-management">Custom bots</a><% } %>
@@ -84,6 +88,9 @@
             <a href="/dashboard"<%- _dash %>>Dashboard</a>
             <a href="/profile">Profile</a>
             <a href="/settings">Settings</a>
+            <a href="/settings/accounts">Linked accounts</a>
+            <a href="/settings/notifications">Notifications</a>
+            <a href="/settings/tools">Your tools</a>
             <a href="/stream/bot">Stream bot</a>
             <% if (_user.isVaultMember) { %><a href="/vault">Vault</a><% } %>
             <% if (_creator) { %><a href="/bot-management">Custom bots</a><% } %>
@@ -97,3 +104,4 @@
     </nav>
 </header>
 <script src="/js/cf-site.js"></script>
+<% } %>

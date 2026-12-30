@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { clearHuntReactions, MAX_GUESSES_PER_HUNT } from '../core/emoji-hunt-manager.js';
 import { DEFAULTS } from '../core/bgames-settings.js';
 
-const EGG = '🥚';
+const EGG = '🥚', C1 = '400000000000000001';
 
 /** A fake channel set: messages with reactions; each reaction has a set of user ids. */
 function world(spec, { manageMessages = true } = {}) {
@@ -33,8 +33,8 @@ function world(spec, { manageMessages = true } = {}) {
         }
         channels.set(chId, { messages: { fetch: async id => messages.get(id) ?? Promise.reject(new Error('Unknown Message')) }, _m: messages });
     }
-    const guild = { id: 'g1', channels: { cache: { get: id => channels.get(id) } } };
-    const client = { user: { id: 'bot' }, channels: { fetch: async () => null } };
+    const guild = { id: 'g1', channels: { fetch: async id => channels.get(id) ?? null } };
+    const client = { user: { id: 'bot' } };
     return { guild, client, calls, channels };
 }
 
@@ -53,15 +53,15 @@ function fakeDb(guessRows) {
 const hunt = {
     id: 2, hunt_count: 7, target_emoji: EGG,
     emojis_json: JSON.stringify([
-        { i: 0, ch: 'c1', msg: 'spot1', placed: 1, claims: ['u9'] },
-        { i: 1, ch: 'c1', msg: 'spot2', placed: 1, claims: [] },
+        { i: 0, ch: C1, msg: 'spot1', placed: 1, claims: ['u9'] },
+        { i: 1, ch: C1, msg: 'spot2', placed: 1, claims: [] },
         { i: 2, ch: null, msg: null, placed: null, claims: [] },
     ]),
 };
 
 test('spots lose the emoji entirely; a guess is removed only for the member who guessed', async () => {
     const w = world({
-        c1: {
+        [C1]: {
             spot1: ['bot', 'u9', 'u3'],
             spot2: ['bot', 'u4'],
             old: ['u1', 'u2'],          // u1 reacted before the hunt; u2 guessed during it
@@ -69,33 +69,33 @@ test('spots lose the emoji entirely; a guess is removed only for the member who 
         },
     });
     const db = fakeDb([
-        { channel_id: 'c1', message_id: 'old', user_id: 'u2' },
-        { channel_id: 'c1', message_id: 'guessed', user_id: 'u5' },
-        { channel_id: 'c1', message_id: 'spot2', user_id: 'u4' },   // on a spot: covered by the spot clear
+        { channel_id: C1, message_id: 'old', user_id: 'u2' },
+        { channel_id: C1, message_id: 'guessed', user_id: 'u5' },
+        { channel_id: C1, message_id: 'spot2', user_id: 'u4' },   // on a spot: covered by the spot clear
     ]);
     const r = await clearHuntReactions(w.guild, w.client, hunt, db);
     assert.deepEqual(r, { spots: 2, guesses: 2, failed: 0, noPermission: false });
     assert.deepEqual(w.calls.removeAll.sort(), ['spot1', 'spot2']);
     assert.deepEqual(w.calls.removeUser.sort(), ['guessed:u5', 'old:u2']);
-    assert.deepEqual([...w.channels.get('c1')._m.get('old').users], ['u1'], 'the reaction from before the hunt stays');
+    assert.deepEqual([...w.channels.get(C1)._m.get('old').users], ['u1'], 'the reaction from before the hunt stays');
     assert.ok(db.executed.some(e => /^DELETE FROM emoji_hunt_guesses WHERE hunt_id = \?/.test(e.sql)), 'noted guesses are dropped once cleared');
     assert.deepEqual(db.executed.find(e => /^SELECT/.test(e.sql)).params, [2, 7], 'only this run of the hunt');
 });
 
 test('without Manage Messages: only the bot\'s own reactions go, guesses are kept for a retry', async () => {
-    const w = world({ c1: { spot1: ['bot', 'u9'], spot2: ['bot'], old: ['u1', 'u2'] } }, { manageMessages: false });
-    const db = fakeDb([{ channel_id: 'c1', message_id: 'old', user_id: 'u2' }]);
+    const w = world({ [C1]: { spot1: ['bot', 'u9'], spot2: ['bot'], old: ['u1', 'u2'] } }, { manageMessages: false });
+    const db = fakeDb([{ channel_id: C1, message_id: 'old', user_id: 'u2' }]);
     const r = await clearHuntReactions(w.guild, w.client, hunt, db);
     assert.equal(r.noPermission, true);
     assert.equal(r.guesses, 0);
     assert.ok(w.calls.removeUser.every(c => c.endsWith(':bot')), 'only the bot removed its own');
     assert.ok(!db.executed.some(e => /^DELETE/.test(e.sql)), 'guesses kept so a retry can remove them');
-    assert.deepEqual([...w.channels.get('c1')._m.get('old').users].sort(), ['u1', 'u2']);
+    assert.deepEqual([...w.channels.get(C1)._m.get('old').users].sort(), ['u1', 'u2']);
 });
 
 test('deleted messages are skipped, not fatal', async () => {
-    const w = world({ c1: { spot2: ['bot'] } });
-    const r = await clearHuntReactions(w.guild, w.client, hunt, fakeDb([{ channel_id: 'c1', message_id: 'gone', user_id: 'u2' }]));
+    const w = world({ [C1]: { spot2: ['bot'] } });
+    const r = await clearHuntReactions(w.guild, w.client, hunt, fakeDb([{ channel_id: C1, message_id: 'gone', user_id: 'u2' }]));
     assert.equal(r.spots, 1);
     assert.equal(r.guesses, 0);
     assert.equal(r.failed, 0);

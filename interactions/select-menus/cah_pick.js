@@ -8,11 +8,9 @@
  * collect the custom text(s) before submitting. Otherwise we submit
  * immediately.
  */
-import {
-    ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder
-} from 'discord.js';
 import { cahAction } from '../../core/cah-actions.js';
 import { cahErrorText } from '../../core/cah-text.js';
+import { modalForm } from '../../core/modal-form.js';
 
 // Stash pending picks while we collect blank-card text via modal (the select menu and its modal reach the same process)
 const pendingPicks = new Map();   // `${userId}:${gameId}` -> { ids: number[], blankIndexes: number[] }
@@ -34,22 +32,8 @@ export async function handleCahPick(interaction) {
     const key = `${interaction.user.id}:${gameId}`;
     pendingPicks.set(key, { ids, blankIndexes: blankIdx });
 
-    const modal = new ModalBuilder()
-        .setCustomId(`cah_blank:${gameId}`)
-        .setTitle('Fill in your blank card(s)');
-    blankIdx.slice(0, 5).forEach(i => {
-        modal.addComponents(
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId(`blank_${i}`)
-                    .setLabel(`Card #${i + 1} answer`)
-                    .setStyle(TextInputStyle.Short)
-                    .setMinLength(1)
-                    .setMaxLength(200)
-                    .setRequired(true)
-            )
-        );
-    });
+    const modal = modalForm(`cah_blank:${gameId}`, 'Fill in your blank card(s)',
+        blankIdx.slice(0, 5).map((i) => ({ id: `blank_${i}`, label: `Card #${i + 1} answer`, min: 1, max: 200 })));
     return interaction.showModal(modal);
 }
 

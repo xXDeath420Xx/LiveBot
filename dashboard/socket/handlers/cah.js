@@ -69,6 +69,7 @@ export function cahHandler(io, socket) {
             catch (err) { logger.warn(`[cah-web] rehydrate ${gameId} failed: ${err.message}`); }
         }
         if (!game) return emitError(socket, 'no_such_game');
+        if (!game.visibleTo(userId)) return socket.emit('cah:locked', { gameId, state: game.state });
         socket.join(`cah:game:${gameId}`);
         socket.emit('cah:state', game.serialize());
         // Late-joining clients (page reload, socket reconnect, post-restart
@@ -192,7 +193,8 @@ export function cahHandler(io, socket) {
         if (!targetUserId) return emitError(socket, 'not_in_game');
         if (targetUserId === userId) return emitError(socket, 'cant_kick_self');
         const r = await game.removePlayer(targetUserId);
-        if (!r.ok) emitError(socket, r.reason);
+        if (!r.ok) return emitError(socket, r.reason);
+        if (!game.visibleTo(targetUserId)) io.in(`cah:user:${targetUserId}`).socketsLeave(`cah:game:${gameId}`);
     });
 
     // In-game chat — ephemeral, broadcast to the room. No persistence; if a
@@ -202,7 +204,7 @@ export function cahHandler(io, socket) {
         const game = gameId ? getGame(gameId) : null;
         if (!game) return;
         const clean = String(text || '').trim().slice(0, 500);
-        if (!clean) return;
+        if (!clean || !game.visibleTo(userId)) return;
         const player = game.players.get(userId);
         const displayName = player?.displayName || socket.user?.username || 'Spectator';
         const isPlayer = !!player;

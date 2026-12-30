@@ -31,4 +31,17 @@ async function resolveWithFailures(streamKey, opts = {}) {
   };
 }
 
-module.exports = { resolveViaDashboard, resolveWithFailures };
+/** Ask the dashboard to tell the streamer about a destination (src/problems.js). Resolves to { ref }. */
+async function reportProblem(body, opts = {}) {
+  const url = new URL('/internal/stream-problem', opts.url || config.resolverUrl).href;
+  const res = await (opts.fetchFn || fetch)(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Relay-Secret': opts.secret || config.internalSecret },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error('dashboard HTTP ' + res.status);
+  return res.json();
+}
+
+module.exports = { resolveViaDashboard, resolveWithFailures, reportProblem };

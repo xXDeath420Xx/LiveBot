@@ -1,8 +1,11 @@
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType } from 'discord.js';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelFlags, ChannelType } from 'discord.js';
 import pool from '../utils/db.js';
+import { embedsOf, messagesOf, pieces } from './long-text.js';
 import logger from '../utils/logger.js';
 import { getTagsForSuggestion } from './suggestion-tags.js';
-import { formatTagList } from './suggestion-tag-helpers.js';
+import { formatTagList, shownStatus } from './suggestion-tag-helpers.js';
+import { nextSuggestionNumber, retitled, suggestionLabel } from './suggestion-number.js';
+import { getCorrelationId, getRequester, runWithCorrelation } from './correlation.js';
 
 /**
  * Suggestion Manager
@@ -15,19 +18,19 @@ class SuggestionManager {
 
     /**
      * Create a new suggestion
+     * @returns {Promise<{ id: number, suggestion_number: number|null }>}
      */
     async createSuggestion(guildId, userId, suggestionText, isAnonymous = false, config) {
         try {
             const status = config.require_approval ? 'pending' : 'approved';
 
-            // Insert suggestion into database
+            // Insert suggestion into database (without a number of the server before migration 740)
+            const number = await nextSuggestionNumber(guildId);
             const [result] = await pool.execute(
-                `INSERT INTO suggestions (guild_id, user_id, suggestion_text, is_anonymous, status)
-                 VALUES (?, ?, ?, ?, ?)`,
-                [guildId, userId, suggestionText, isAnonymous, status]
+                `INSERT INTO suggestions (guild_id, user_id, suggestion_text, is_anonymous, status${number ? ', suggestion_number' : ''})
+                 VALUES (?, ?, ?, ?, ?${number ? ', ?' : ''})`,
+                [guildId, userId, suggestionText, isAnonymous, status, ...(number ? [number] : [])]
             );
-
-            const suggestionId = result.insertId;
 
             // Update user stats
             await pool.execute(
@@ -37,7 +40,7 @@ class SuggestionManager {
                 [guildId, userId]
             );
 
-            return suggestionId;
+            return { id: result.insertId, suggestion_number: number };
         } catch (error) {
             logger.error('[SuggestionManager] Error creating suggestion:', error);
             throw error;
@@ -46,22 +49,22 @@ class SuggestionManager {
 
     /**
      * Post suggestion to channel
+     * @param {{ id: number, suggestion_number?: number }} suggestion  its row
      */
-    async postSuggestion(guild, channelId, suggestionId, suggestionText, user, isAnonymous, status) {
+    async postSuggestion(guild, channelId, suggestion, suggestionText, user, isAnonymous, status) {
+        const suggestionId = suggestion.id;
         try {
             const channel = await guild.channels.fetch(channelId);
             if (!channel) throw new Error('Suggestions channel not found');
 
             const embed = new EmbedBuilder()
                 .setColor(this.getStatusColor(status))
-                .setTitle(`Suggestion #${suggestionId}`)
+                .setTitle(`Suggestion ${suggestionLabel(suggestion)}`)
                 .setDescription(suggestionText)
                 .addFields(
                     { name: 'Submitted By', value: isAnonymous ? 'Anonymous' : `${user}`, inline: true },
-                    { name: 'Status', value: this.getStatusDisplay(status), inline: true },
-                    { name: 'Date', value: new Date().toLocaleDateString(), inline: true }
+                    { name: 'Status', value: this.getStatusDisplay(status), inline: true }
                 )
-                .setFooter({ text: `Suggestion ID: ${suggestionId}` })
                 .setTimestamp();
 
             const buttons = new ActionRowBuilder()
@@ -83,11 +86,15 @@ class SuggestionManager {
             if (channel.type === ChannelType.GuildForum) {
                 // Forum channel: create a thread (post) with the embed as starter message
                 const statusTag = this.getForumTagByStatus(channel, status);
-                const thread = await channel.threads.create({
-                    name: `Suggestion #${suggestionId}: ${suggestionText.substring(0, 80)}`,
+                // The log says for whom the bot made a post (core/log-who.js). Not for whom it made this one, when they asked to stay
+                // unnamed; whoever approved it is named as always.
+                const unnamed = isAnonymous && getRequester()?.userId === user?.id;
+                const make = unnamed ? (fn) => runWithCorrelation(getCorrelationId(), fn) : (fn) => fn();
+                const thread = await make(() => channel.threads.create({
+                    name: `Suggestion ${suggestionLabel(suggestion)}: ${suggestionText.substring(0, 80)}`,
                     message: { embeds: [embed], components: [buttons] },
                     appliedTags: statusTag ? [statusTag.id] : []
-                });
+                }));
                 // In forums, thread.id === starter message ID
                 storedChannelId = thread.id;
                 storedMessageId = thread.id;
@@ -176,23 +183,29 @@ class SuggestionManager {
                 [suggestionId]
             );
 
-            if (suggestions[0]) {
-                await pool.execute(
-                    `INSERT INTO user_suggestion_stats
-                     (guild_id, user_id, total_upvotes_received, total_downvotes_received)
-                     VALUES (?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE
-                         total_upvotes_received = ?,
-                         total_downvotes_received = ?`,
-                    [suggestions[0].guild_id, suggestions[0].user_id, upvotes, downvotes, upvotes, downvotes]
-                );
-            }
+            if (suggestions[0]) await this.recountAuthor(suggestions[0].guild_id, suggestions[0].user_id);
 
             return { upvotes, downvotes };
         } catch (error) {
             logger.error('[SuggestionManager] Error updating vote counts:', error);
             throw error;
         }
+    }
+
+    /** The votes a member received, over all of their suggestions in this server (/engage suggest stats). */
+    async recountAuthor(guildId, userId) {
+        const [[votes]] = await pool.execute(
+            'SELECT COALESCE(SUM(upvotes), 0) AS up, COALESCE(SUM(downvotes), 0) AS down FROM suggestions WHERE guild_id = ? AND user_id = ?',
+            [guildId, userId]
+        );
+        await pool.execute(
+            `INSERT INTO user_suggestion_stats (guild_id, user_id, total_upvotes_received, total_downvotes_received)
+             VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                 total_upvotes_received = VALUES(total_upvotes_received),
+                 total_downvotes_received = VALUES(total_downvotes_received)`,
+            [guildId, userId, votes.up, votes.down]
+        );
     }
 
     /**
@@ -295,13 +308,13 @@ class SuggestionManager {
             const message = await channel.messages.fetch(suggestion.message_id);
             if (!message || !message.embeds[0]) return;
 
-            const oldEmbed = message.embeds[0];
-            const embed = EmbedBuilder.from(oldEmbed)
-                .setColor(this.getStatusColor(newStatus))
-                .spliceFields(1, 1, { name: 'Status', value: this.getStatusDisplay(newStatus), inline: true });
+            const embed = EmbedBuilder.from(message.embeds[0]).setColor(this.getStatusColor(newStatus));
+            if (embed.data.title) embed.setTitle(retitled(embed.data.title, suggestion));
+            const at = (embed.data.fields || []).findIndex(f => f.name === 'Status');   // a suggestion sent with the form has it third
+            embed.spliceFields(at < 0 ? 1 : at, at < 0 ? 0 : 1, { name: 'Status', value: this.getStatusDisplay(newStatus), inline: true });
 
             if (staffResponse) {
-                embed.addFields({ name: 'Staff Response', value: staffResponse, inline: false });
+                embed.addFields(...pieces(staffResponse).map((value, n) => ({ name: n ? 'Staff Response (continued)' : 'Staff Response', value, inline: false })));
             }
 
             await message.edit({ embeds: [embed] });
@@ -324,7 +337,7 @@ class SuggestionManager {
     async refreshTags(guild, suggestionId) {
         try {
             const [rows] = await pool.execute(
-                'SELECT id, status, message_id, channel_id FROM suggestions WHERE id = ? AND guild_id = ?',
+                'SELECT * FROM suggestions WHERE id = ? AND guild_id = ?',
                 [suggestionId, guild.id]
             );
             const suggestion = rows[0];
@@ -337,10 +350,11 @@ class SuggestionManager {
             if (!message?.embeds?.[0]) return false;
 
             const embed = this.withTagsField(EmbedBuilder.from(message.embeds[0]), tags);
+            if (embed.data.title) embed.setTitle(retitled(embed.data.title, suggestion));
             await message.edit({ embeds: [embed] });
 
             if (channel.isThread() && channel.parent?.type === ChannelType.GuildForum) {
-                await this.applyForumTags(channel, suggestion.status, tags);
+                await this.applyForumTags(channel, shownStatus(suggestion), tags);
             }
             return true;
         } catch (error) {
@@ -379,9 +393,9 @@ class SuggestionManager {
     /**
      * Send notification to user
      */
-    async notifyUser(client, userId, guildName, suggestionId, suggestionText, status, staffResponse = null) {
+    async notifyUser(client, guildName, suggestion, status, staffResponse = null) {
         try {
-            const user = await client.users.fetch(userId);
+            const user = await client.users.fetch(suggestion.user_id);
             if (!user) return;
 
             const statusMessages = {
@@ -396,14 +410,11 @@ class SuggestionManager {
             const embed = new EmbedBuilder()
                 .setColor(statusInfo.color)
                 .setTitle(`${statusInfo.emoji} ${statusInfo.title}`)
-                .setDescription(`Your suggestion (#${suggestionId}) in **${guildName}** has been ${status}!`)
-                .addFields({ name: 'Your Suggestion', value: suggestionText, inline: false });
+                .setDescription(`Your suggestion (${suggestionLabel(suggestion)}) in **${guildName}** has been ${status}!`);
+            const rows = [{ name: 'Your Suggestion', value: suggestion.suggestion_text }];
+            if (staffResponse) rows.push({ name: status === 'rejected' ? 'Reason' : 'Staff Response', value: staffResponse });
 
-            if (staffResponse) {
-                embed.addFields({ name: status === 'rejected' ? 'Reason' : 'Staff Response', value: staffResponse, inline: false });
-            }
-
-            await user.send({ embeds: [embed] });
+            for (const embeds of messagesOf(embedsOf(embed, rows, () => new EmbedBuilder().setColor(statusInfo.color)))) await user.send({ embeds });
         } catch (error) {
             // User has DMs disabled or other error
             logger.debug('[SuggestionManager] Could not send DM to user:', error.message);
@@ -432,6 +443,7 @@ class SuggestionManager {
     getStatusDisplay(status) {
         const statuses = {
             'pending': 'Pending',
+            'open': 'Open for votes',
             'under_review': 'Under Review',
             'approved': 'Approved',
             'rejected': 'Rejected',
@@ -447,6 +459,7 @@ class SuggestionManager {
     getStatusColor(status) {
         const colors = {
             'pending': 0xFFA500,
+            'open': 0x3498db,
             'under_review': 0x3498db,
             'approved': 0x00FF00,
             'rejected': 0xFF0000,
@@ -460,17 +473,11 @@ class SuggestionManager {
      * Find a forum tag matching a suggestion status
      */
     getForumTagByStatus(forumChannel, status) {
-        const statusToTag = {
-            'pending': 'Pending',
-            'under_review': 'Under Review',
-            'approved': 'Approved',
-            'rejected': 'Rejected',
-            'implemented': 'Implemented',
-            'duplicate': 'Duplicate'
-        };
-        const tagName = statusToTag[status];
-        if (!tagName || !forumChannel.availableTags) return null;
-        return forumChannel.availableTags.find(t => t.name === tagName) || null;
+        const named = (name) => forumChannel.availableTags?.find(t => t.name === name) || null;
+        const tag = named(this.getStatusDisplay(status));
+        // A forum that wants a tag on every post and has none for this gets the one new suggestions always had.
+        if (!tag && status === 'open' && forumChannel.flags?.has?.(ChannelFlags.RequireTag)) return named('Approved') || named('Pending');
+        return tag;
     }
 }
 

@@ -31,6 +31,7 @@ import { getAllCommands } from './prefix-command-registry.js';
 import { _internals as owoInternals } from './critters-natural-prefix.js';
 import logger from '../utils/logger.js';
 import { MOUNTS, slashPath, isContainer } from './command-mounts.js';
+import { isPersonalCommand } from './personal-install.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SUB = 1, GROUP = 2, ATTACHMENT = 11;
@@ -159,7 +160,7 @@ export function buildCatalog(client) {
     for (const cmd of client.commands.values()) {
         const json = typeof cmd.data?.toJSON === 'function' ? cmd.data.toJSON() : null;
         if (!json) continue;
-        // /creator and /moderation only hold moved commands; their children have their own cards.
+        // /creator only holds moved commands; its children have their own cards.
         if (isContainer(json.name, json)) continue;
 
         const perms = decodePermissions(json.default_member_permissions);
@@ -226,6 +227,8 @@ export function buildCatalog(client) {
             menu: (json.type ?? 1) !== 1,
             // Deployed only to the servers that use it (cannabis, /ban, /modreason, /weekly-recap).
             serverOnly: Boolean(cmd.guildScoped),
+            // Only for people who added CertiFried to their own account (/my, core/personal-install.js).
+            personal: isPersonalCommand(json),
             description: json.description,
             category: cmd.category ?? 'General',
             paths,
@@ -262,7 +265,7 @@ export function buildCatalog(client) {
             textPaths: allPaths.filter(p => !p.slash && p.text).length,
             // Top-level slash commands as Discord lists them in every server (moved ones count under their
             // parent), and the extra ones only some servers get.
-            topLevel: new Set(commands.filter(c => !c.menu && !c.serverOnly).map(c => c.slash?.split(' ')[0]).filter(Boolean)).size,
+            topLevel: new Set(commands.filter(c => !c.menu && !c.serverOnly && !c.personal).map(c => c.slash?.split(' ')[0]).filter(Boolean)).size,
             serverOnly: commands.filter(c => !c.menu && c.serverOnly && c.slash).length,
             paths: allPaths.length,
             slashOnly: allPaths.filter(p => p.slashOnly).length,

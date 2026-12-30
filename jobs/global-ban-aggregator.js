@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
@@ -100,7 +100,7 @@ export function startGlobalBanAggregator(client) {
                 stack: error.stack
             });
         }
-    });
+    }, { name: 'global-ban-totals' });
 
     scheduledTask.start();
     logger.info('[GlobalBanAggregator] Scheduler started — running every 15 minutes');

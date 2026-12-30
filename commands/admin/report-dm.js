@@ -3,8 +3,8 @@
  *
  * Discord does not let bots see DMs between members. The only ToS-safe way to collect this evidence
  * is for the recipient to voluntarily share what they received, which is exactly what this command
- * is for. N reports from N distinct guilds within the configured window auto-promote the reported
- * user into the network blacklist (core/dm-spam-reports.js evaluateForBlacklist); the join-gate on
+ * is for. Reports that staff confirmed, from enough servers and enough different members, put the reported
+ * user on the network blacklist (core/dm-spam-reports.js evaluateForBlacklist); the join-gate on
  * every CertiFried-covered guild reads that blacklist on every join (Wave 367).
  *
  * No ManageGuild gate: a spammer DMs ordinary members, not just staff, so ordinary members are the
@@ -13,6 +13,7 @@
  */
 import { SlashCommandBuilder, EmbedBuilder } from 'discord.js';
 import { createReport } from '../../core/dm-spam-reports.js';
+import { themeColor } from '../../core/guild-theme.js';
 
 const EPHEMERAL = { flags: 64 };
 
@@ -67,6 +68,7 @@ async function execute(interaction) {
             self_report: 'You can\'t report yourself.',
             bot_target: 'That account is a bot — bots can\'t DM users unprompted the way commission spammers do.',
             missing_fields: 'Missing information in the report.',
+            switched_off: 'This server does not take reports of scam DMs. Tell a moderator instead.',
             db_error: 'Something went wrong recording the report. Please tell staff.',
         }[res.reason] || 'Could not file the report.';
         return interaction.reply({ content: msg, ...EPHEMERAL });
@@ -77,17 +79,12 @@ async function execute(interaction) {
         .setDescription([
             `Report #${res.reportId} filed against <@${reported.id}>.`,
             '',
-            res.blacklist?.tripped
-                ? `**Threshold tripped.** This user is now on the network blacklist (${res.blacklist.distinctGuilds} guild(s), ${res.blacklist.reportIds?.length || 0} report(s)). Any CertiFried-covered server with network intel enabled will act on them automatically on next join.`
-                : res.blacklist?.distinctGuilds
-                    ? `Progress toward blacklist: **${res.blacklist.distinctGuilds} / ${res.blacklist.threshold}** distinct guilds in the last ${res.blacklist.windowHours}h.`
-                    : 'Thanks — staff will review.',
+            'Staff of this server will look at it. Once they confirm it, it counts towards the list that servers with this bot share.',
         ].join('\n'))
-        .setColor(res.blacklist?.tripped ? 0xC13E3E : 0x5865F2)
-        .setFooter({ text: 'If a staff member marks this a false positive, it won\'t count toward the blacklist.' });
+        .setColor(themeColor(interaction.guildId, 'primary'));
 
     return interaction.reply({ embeds: [embed], ...EPHEMERAL });
 }
 
 export { data, execute };
-export default { category: 'admin', data, execute };
+export default { category: 'admin', ownPermission: true, data, execute };

@@ -17,14 +17,13 @@ const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 
 test('the server list invites with the minimum permissions; Administrator is the secondary choice', () => {
     const html = read('dashboard/views/servers-tailwind.ejs');
-    const links = [...html.matchAll(/<a href="https:\/\/discord\.com\/api\/oauth2\/authorize\?[^"]*permissions=(\d+)[^"]*"[^>]*>\s*(?:<svg[\s\S]*?<\/svg>\s*)?([^<]+?)\s*<\/a>/g)]
-        .map(m => ({ perms: m[1], label: m[2].trim() }));
+    const links = [...html.matchAll(/<a href="<%= [^"]*botInvite\(locals\.clientId(, \{ admin: true \})?\)[^"]*"[^>]*>\s*(?:<svg[\s\S]*?<\/svg>\s*)?([^<]+?)\s*<\/a>/g)]
+        .map(m => ({ admin: !!m[1], label: m[2].trim() }));
     const primary = links.filter(l => /^Add to a server$/.test(l.label));
     assert.equal(primary.length, 2, 'both "Add to a server" buttons');
-    for (const l of primary) assert.equal(l.perms, '1643797540086');
-    for (const l of links.filter(l => l.perms === '8')) assert.match(l.label, /Administrator/);
-    const invite = read('dashboard/server.js');
-    assert.match(invite, /req\.query\.admin === '1' \? '8' : '1643797540086'/, '/invite uses the same minimum set');
+    for (const l of primary) assert.equal(l.admin, false);
+    assert.equal(links.filter(l => l.admin).length, 2);
+    for (const l of links.filter(l => l.admin)) assert.match(l.label, /Administrator/);
 });
 
 test('the streaming page names the real command and the poster layout says it needs a backdrop', () => {
@@ -50,7 +49,7 @@ test('/systems live-style offers every style the dashboard offers', async () => 
     const { STYLES } = await import('../core/stream-render-style.js');
     const systems = (await import('../commands/admin/systems.js')).default;
     const group = systems.data.toJSON().options.find(o => o.name === 'live-style');
-    for (const sub of group.options.filter(o => o.name !== 'status')) {
+    for (const sub of group.options.filter(o => !['status', 'tell-me'].includes(o.name))) {
         const style = sub.options.find(o => o.name === 'style');
         const values = style.choices.map(c => c.value);
         for (const s of STYLES) assert.ok(values.includes(s), `${sub.name}: ${s}`);

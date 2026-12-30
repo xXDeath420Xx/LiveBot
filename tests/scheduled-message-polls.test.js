@@ -61,7 +61,7 @@ test('pollFields: round trip, and junk reads as no poll', () => {
 });
 
 test('payloadIsEmpty: a poll with no text is not empty (Send now crashed on it: no embeds list)', () => {
-    // Server 8's first one: a poll, no text, no ping.
+    // One server's first: a poll, no text, no ping.
     const row = { message_content: '', ping_role_id: null, poll_data: JSON.stringify({ question: 'Friday Night', answers: ['Karaoke', 'VR Games'], hours: 72, multi: true }) };
     const p = buildPayload(row);
     assert.equal(p.content, undefined);

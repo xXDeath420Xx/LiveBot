@@ -9,7 +9,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-language" aria-hidden="true"></i>
-                <span>Language</span>
+                <h1><%= locals.pageTitle || 'Language' %></h1>
             </div>
             <div class="page-section-subtitle">A default: members can still pick their own with <code>/settings language scope:me</code>.</div>
         </div>
@@ -24,7 +24,7 @@
                 <p class="cf-section-desc">Used for members who have not picked a language of their own.</p>
             </div>
         </header>
-        <form id="langForm" class="cf-rows" method="POST" action="/manage/<%= guild.id %>/language">
+        <form id="langForm" data-own-save class="cf-rows" method="POST" action="/manage/<%= guild.id %>/language">
             <div class="cf-row cf-row--wide">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="langSelect">Default language</label>
@@ -51,7 +51,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="lang-coverage-title">What is translated</h2>
-                <p class="cf-section-desc">Coverage is partial and growing. Anything not yet translated falls back to English rather than appearing blank.</p>
+                <p class="cf-section-desc">Most of what the bot writes is in English for now. A text without a translation appears in English rather than blank.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -64,7 +64,7 @@
             <div class="cf-row cf-row--stack">
                 <div class="cf-row-text">
                     <div class="cf-row-label">Bot replies</div>
-                    <p class="cf-row-desc">The text the bot writes back (errors, confirmations, level-ups, welcomes) follows the language chosen above.</p>
+                    <p class="cf-row-desc">A few general messages follow the language chosen above: that a command needs a permission or is not allowed here, and the replies of <code>/settings language</code>. Everything else is in English, or in the words you write yourself on its own page, such as welcomes and level-ups.</p>
                 </div>
             </div>
         </div>
@@ -104,6 +104,7 @@
             ok.className = 'cf-status-line cf-foot-note';
             err.textContent = ex.message;
             err.hidden = false;
+            form.dispatchEvent(new CustomEvent('cf:result', { bubbles: true, detail: { ok: false } }));   // still unsaved (js/cf-unsaved.js)
         } finally {
             btn.disabled = false;
         }

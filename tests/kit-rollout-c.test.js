@@ -35,7 +35,7 @@ const PAGES = [
     // replies
     'custom-commands', 'autoresponders', 'tags',
     // automation
-    'announce', 'custom-embeds', 'schedule', 'reminders', 'timecapsules', 'weather', 'automemes', 'sticky',
+    'announce', 'custom-embeds', 'schedule', 'reminders', 'timecapsules', 'weather', 'sticky',
     'auto-purge', 'smart-purge', 'utilities',
     // logging
     'action-log', 'analytics', 'activity-audit', 'serverstats', 'stat-displays', 'emojistats',
@@ -89,8 +89,7 @@ function stubs() {
             ],
         },
         timecapsules: { ...base },
-        weather: { ...base, weatherStats: { totalUsers: 14, activeAlerts: 2, alertsSent: 381 }, weatherConfig: { enabled: 1, check_interval: 30 } },
-        automemes: { ...base },
+        weather: { ...base, weatherStats: { totalUsers: 14, activeAlerts: 2, alertsSent: 381 }, weatherConfig: { enabled: 1 } },
         sticky: { ...base },
         'auto-purge': {
             ...base,
@@ -110,8 +109,10 @@ function stubs() {
             ...base,
             autoPublisherConfig: { is_enabled: 1 }, autoPublisher: { is_enabled: 1 },
             autorolesConfig: { is_enabled: 1, roles_to_assign: [roles[2].id] }, autoroles: { is_enabled: 1, roles_to_assign: [roles[2].id] },
-            tempChannels: { creator_channel_id: voiceChannels[1].id, category_id: categories[0].id, naming_template: "{username}'s Channel" },
-            tempChannelConfig: { creator_channel_id: voiceChannels[1].id, category_id: categories[0].id, naming_template: "{username}'s Channel" },
+            tempChannels: { creators: [{ channelId: voiceChannels[1].id, categoryId: categories[0].id, name: "{username}'s Channel", roleId: null, limit: null, missing: [] }] },
+            tempChannelConfig: { creators: [{ channelId: voiceChannels[1].id, categoryId: categories[0].id, name: "{username}'s Channel", roleId: null, limit: null, missing: [] }] },
+            voiceLocks: [{ channelId: voiceChannels[0].id, roleIds: [roles[1].id], userIds: ['111111111111111111'], admins: true, canMove: false }],
+            voiceRoles: [{ roleId: roles[2].id, places: [categories[0].id], now: 2, problem: null }, { roleId: roles[4].id, places: null, now: 0, problem: 'The bot cannot give "Verified".' }],
         },
         'action-log': {
             ...base,
@@ -176,11 +177,11 @@ function partialOf(page) {
 
 /**
  * The partial rendered through the dashboard's view engine, included from a wrapper page the way
- * the manage templates include it (so Classic's CSS restore applies); `empty` drops the lists.
+ * the manage template includes it; `empty` drops the lists.
  */
-function renderPage(page, { empty = false, classic = false, drop = [] } = {}) {
+function renderPage(page, { empty = false, drop = [] } = {}) {
     const engine = createViewEngine({ viewsDir: views, cache: false });
-    const locals = { ...stubs()[page], classicCss: classic };
+    const locals = { ...stubs()[page] };
     for (const k of drop) delete locals[k];
     if (empty) for (const k of LISTS) if (Array.isArray(locals[k])) locals[k] = [];
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-c-'));
@@ -283,7 +284,7 @@ for (const page of PAGES) {
             assert.ok(!EMOJI.test(noOptions), `no emoji in the page${where}: ${(noOptions.match(new RegExp(`.{0,40}${EMOJI.source}.{0,20}`, 'u')) || [''])[0]}`);
             assert.ok(!/class="[^"]*\b(card|manage-card|feature-card|stat-card)\b/.test(markup), `no card containers${where}`);
             const headings = [...markup.matchAll(/<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((m) => m[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-            headings.push(...[...markup.matchAll(/class="page-section-title">[\s\S]*?<span>([^<]+)<\/span>/g)].map((m) => m[1].trim()));
+            headings.push(...[...markup.matchAll(/class="page-section-title">[\s\S]*?<h1>([^<]+)<\/h1>/g)].map((m) => m[1].trim()));
             headings.push(...[...markup.matchAll(/class="cf-row-label"[^>]*>([^<]+)</g)].map((m) => m[1].trim()));
             headings.push(...[...markup.matchAll(/class="cf-rows-head"[^>]*>([^<]+)</g)].map((m) => m[1].trim()));
             assert.ok(headings.length >= 2, `headings found${where}`);
@@ -312,8 +313,8 @@ for (const page of PAGES) {
         }
     });
 
-    test(`${page}: renders under Classic`, () => {
-        assert.match(renderPage(page, { classic: true }), /class="cf-rows[ "]/);
+    test(`${page}: renders on the kit`, () => {
+        assert.match(renderPage(page), /class="cf-rows[ "]/);
     });
 }
 

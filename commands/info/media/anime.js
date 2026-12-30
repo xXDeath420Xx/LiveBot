@@ -1,6 +1,22 @@
 import { EmbedBuilder } from 'discord.js';
 import axios from 'axios';
 import { themeColor } from '../../../core/guild-theme.js';
+import { isAgeRestricted } from '../../../core/nsfw-logic.js';
+
+// AniList's first hit can be a pornographic title, cover included. Discord wants those only in age-restricted channels, so
+// everywhere else AniList is asked for the other titles only (isAdult: false; leaving it out means both).
+const adultFilter = (interaction) => (isAgeRestricted(interaction.channel) ? '' : ', isAdult: false');
+const notFound = (interaction, what) => ({
+    content: `❌ No ${what} found with that name.${isAgeRestricted(interaction.channel) ? '' : ' Adult titles are only shown in an age-restricted channel.'}`,
+    ephemeral: true
+});
+
+/** Ask AniList. "Not found" arrives as HTTP 404: that is an answer, not a failure. */
+async function askAniList(query, variables = {}) {
+    const response = await axios.post('https://graphql.anilist.co', { query, variables },
+        { timeout: 10000, validateStatus: (status) => status < 300 || status === 404 });
+    return response.data?.data ?? {};
+}
 
 export async function execute(interaction) {
     await interaction.deferReply();
@@ -32,7 +48,7 @@ async function searchAnime(interaction) {
 
     const graphqlQuery = `
       query ($search: String) {
-        Media (search: $search, type: ANIME) {
+        Media (search: $search, type: ANIME${adultFilter(interaction)}) {
           id
           title { romaji english native }
           description
@@ -52,15 +68,10 @@ async function searchAnime(interaction) {
       }
     `;
 
-    const response = await axios.post('https://graphql.anilist.co', {
-        query: graphqlQuery,
-        variables: { search: query }
-    }, { timeout: 10000 });
-
-    const anime = response.data.data.Media;
+    const { Media: anime } = await askAniList(graphqlQuery, { search: query });
 
     if (!anime) {
-        return interaction.editReply({ content: '❌ No anime found with that name.', ephemeral: true });
+        return interaction.editReply(notFound(interaction, 'anime'));
     }
 
     const description = anime.description
@@ -100,7 +111,7 @@ async function searchManga(interaction) {
 
     const graphqlQuery = `
       query ($search: String) {
-        Media (search: $search, type: MANGA) {
+        Media (search: $search, type: MANGA${adultFilter(interaction)}) {
           id
           title { romaji english native }
           description
@@ -118,15 +129,10 @@ async function searchManga(interaction) {
       }
     `;
 
-    const response = await axios.post('https://graphql.anilist.co', {
-        query: graphqlQuery,
-        variables: { search: query }
-    }, { timeout: 10000 });
-
-    const manga = response.data.data.Media;
+    const { Media: manga } = await askAniList(graphqlQuery, { search: query });
 
     if (!manga) {
-        return interaction.editReply({ content: '❌ No manga found with that name.', ephemeral: true });
+        return interaction.editReply(notFound(interaction, 'manga'));
     }
 
     const description = manga.description
@@ -172,29 +178,27 @@ async function searchCharacter(interaction) {
           image { large }
           favourites
           siteUrl
-          media(page: 1, perPage: 3) {
-            nodes { title { romaji } type }
+          media(page: 1, perPage: 10) {
+            nodes { title { romaji } type isAdult }
           }
         }
       }
     `;
 
-    const response = await axios.post('https://graphql.anilist.co', {
-        query: graphqlQuery,
-        variables: { search: name }
-    }, { timeout: 10000 });
+    const { Character: character } = await askAniList(graphqlQuery, { search: name });
 
-    const character = response.data.data.Character;
-
-    if (!character) {
-        return interaction.editReply({ content: '❌ No character found with that name.', ephemeral: true });
+    // Characters carry no adult mark of their own: one who only appears in adult titles counts as adult.
+    const titles = character?.media.nodes ?? [];
+    const shown = isAgeRestricted(interaction.channel) ? titles : titles.filter(m => !m.isAdult);
+    if (!character || (titles.length && !shown.length)) {
+        return interaction.editReply(notFound(interaction, 'character'));
     }
 
     const description = character.description
         ? character.description.replace(/<[^>]*>/g, '').substring(0, 600) + '...'
         : 'No description available';
 
-    const appearances = character.media.nodes
+    const appearances = shown.slice(0, 3)
         .map(m => `${m.title.romaji} (${m.type})`)
         .join('\n') || 'None listed';
 
@@ -219,7 +223,7 @@ async function getTrending(interaction) {
     const graphqlQuery = `
       query {
         Page(page: 1, perPage: 5) {
-          media(sort: TRENDING_DESC, type: ANIME) {
+          media(sort: TRENDING_DESC, type: ANIME${adultFilter(interaction)}) {
             id
             title { romaji english }
             averageScore
@@ -233,11 +237,7 @@ async function getTrending(interaction) {
       }
     `;
 
-    const response = await axios.post('https://graphql.anilist.co', {
-        query: graphqlQuery
-    }, { timeout: 10000 });
-
-    const trending = response.data.data.Page.media;
+    const trending = (await askAniList(graphqlQuery)).Page.media;
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'warning'))

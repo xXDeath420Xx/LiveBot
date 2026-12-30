@@ -93,3 +93,6 @@ export function prismUserBoost(totalPrisms, ownPrisms) {
 }
 
 export const EMOJI_FALLBACK = '🔳';
+
+/** The word for a number of things: "1 cat", "2 cats", "1 catch", "2 catches". */
+export const word = (n, one, many = `${one}s`) => (Number(n) === 1 ? one : many);

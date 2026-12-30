@@ -1,45 +1,22 @@
-import { EmbedBuilder } from 'discord.js';
+import { AttachmentBuilder, EmbedBuilder } from 'discord.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { MEMES, memeImage } from '../../core/meme-image.js';
+import logger from '../../utils/logger.js';
 
 function capitalizeFirst(str) { return str.charAt(0).toUpperCase() + str.slice(1); }
 function randomHexColor() { return '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0').toUpperCase(); }
 
-function getMemeTemplate(template) {
-  const templates = {
-    drake: { name: 'Drake Hotline Bling', description: 'Drake disapproving of one thing and approving of another. Perfect for comparisons!' },
-    boyfriend: { name: 'Distracted Boyfriend', description: 'Man looking at another woman while his girlfriend looks disapproving. Great for "distraction" scenarios!' },
-    buttons: { name: 'Two Buttons', description: 'Sweating person choosing between two buttons. Perfect for difficult decisions!' },
-    brain: { name: 'Expanding Brain', description: 'Four levels of increasingly "galaxy brain" ideas. Great for showing escalating concepts!' },
-    changemymind: { name: 'Change My Mind', description: 'Person sitting at table inviting debate. Perfect for hot takes and controversial opinions!' },
-    pigeon: { name: 'Is This A Pigeon?', description: 'Butterfly labeled as something else. Perfect for misidentification humor!' },
-    woman_cat: { name: 'Woman Yelling at Cat', description: 'Woman pointing and yelling, confused cat at dinner table. Great for arguments!' },
-    bernie: { name: 'Bernie Sanders', description: 'Bernie sitting with mittens. Perfect for "waiting" or "not impressed" situations!' },
-    success: { name: 'Success Kid', description: 'Baby with fist pump. Perfect for small victories and achievements!' },
-    mordor: { name: 'One Does Not Simply', description: 'Boromir explaining something is not simple. Perfect for complex tasks!' }
-  };
-  return templates[template] || templates.drake;
-}
-
-export async function handleMeme(interaction) {
-  await interaction.deferReply();
-  const template = interaction.options.getString('template');
-  const text1 = interaction.options.getString('text1');
-  const text2 = interaction.options.getString('text2') || '';
-  const text3 = interaction.options.getString('text3') || '';
-  const memeInfo = getMemeTemplate(template);
-
-  const embed = new EmbedBuilder()
-    .setColor('#FF6B6B')
-    .setTitle(`🎨 ${memeInfo.name} Meme`)
-    .setDescription('Your custom meme has been generated!')
-    .addFields(
-      { name: '📝 Text Lines', value: `**Line 1:** ${text1}${text2 ? `\n**Line 2:** ${text2}` : ''}${text3 ? `\n**Line 3:** ${text3}` : ''}`, inline: false },
-      { name: '💡 Tip', value: 'To create actual meme images, consider using online meme generators like Imgflip, Kapwing, or Meme Generator!', inline: false },
-      { name: '🎭 Template Info', value: memeInfo.description, inline: false }
-    )
-    .setFooter({ text: 'Meme templates are just suggestions - get creative!' })
-    .setTimestamp();
-  return interaction.editReply({ embeds: [embed] });
+/** Post a meme with the member's own words. Null when the picture could not be made. */
+export async function sendMeme(interaction, template, lines) {
+  try {
+    const image = new AttachmentBuilder(await memeImage(template, lines), { name: 'meme.jpg', description: lines.filter(Boolean).join(' / ').slice(0, 1024) });
+    const embed = new EmbedBuilder().setColor('#FF6B6B').setTitle((MEMES[template] || MEMES.drake)[0]).setImage('attachment://meme.jpg');
+    return await interaction.editReply({ embeds: [embed], files: [image] });
+  } catch (error) {
+    logger.warn('[Fun] A meme could not be made', { template, error: error.message });
+    await interaction.editReply({ content: 'The picture could not be made. Try again in a minute.' });
+    return null;
+  }
 }
 
 export async function handleStory(interaction) {
@@ -48,24 +25,24 @@ export async function handleStory(interaction) {
   const genre = interaction.options.getString('genre') || 'fantasy';
 
   const storyTemplates = {
-    fantasy: { starter: `In a realm where magic flows like rivers and ancient prophecies shape destiny, ${prompt.toLowerCase()}. `, middle: `The hero discovered an enchanted artifact that would change everything. As shadows gathered and mystical creatures stirred, `, end: `they realized that true power came not from magic, but from the bonds forged along the journey.`, tips: '• Build your magical system with clear rules\n• Create memorable characters with unique abilities\n• Add unexpected plot twists\n• End with an emotional resolution' },
-    scifi: { starter: `In the year 2847, across distant star systems where technology has reshaped humanity, ${prompt.toLowerCase()}. `, middle: `The discovery of an alien signal changed everything. As quantum computers calculated impossible odds and spacecraft warped through dimensions, `, end: `humanity learned that the universe held wonders beyond even their most advanced simulations.`, tips: '• Ground technology in plausible science\n• Explore how tech affects society\n• Create unique alien cultures\n• Balance action with philosophical questions' },
-    horror: { starter: `On a night when shadows seemed darker than usual and the air hung heavy with dread, ${prompt.toLowerCase()}. `, middle: `Strange sounds echoed from places that should have been silent. As reality itself seemed to twist and sanity became questionable, `, end: `they escaped, forever changed, knowing that some doors should never be opened.`, tips: '• Build tension gradually\n• Use sensory details to create atmosphere\n• The unknown is scarier than the revealed\n• Leave some mysteries unexplained' },
-    romance: { starter: `In a moment when hearts aligned and fate seemed to conspire, ${prompt.toLowerCase()}. `, middle: `Two souls, once distant as stars, found themselves drawn together by forces they couldn't explain. Through laughter and tears, misunderstandings and revelations, `, end: `they discovered that love wasn't about finding perfection, but about finding someone perfect for them.`, tips: '• Develop chemistry through dialogue\n• Create realistic obstacles\n• Show emotional vulnerability\n• Balance romance with character growth' },
-    mystery: { starter: `When the impossible became reality and questions outnumbered answers, ${prompt.toLowerCase()}. `, middle: `Clues emerged from unexpected places, each revelation raising more questions. As the detective pieced together fragments of truth, `, end: `the solution revealed itself in a way no one expected, proving once again that reality is stranger than fiction.`, tips: '• Plant clues early for readers to find\n• Red herrings should be plausible\n• Make the reveal satisfying but surprising\n• Tie up loose ends' },
-    comedy: { starter: `In the most absurd turn of events imaginable, ${prompt.toLowerCase()}. `, middle: `Chaos ensued in ways that defied logic and good sense. As situations escalated from ridiculous to impossible, `, end: `everyone learned that sometimes life's greatest lessons come wrapped in the most hilarious packages.`, tips: '• Timing is everything in comedy\n• Exaggerate for effect\n• Use unexpected comparisons\n• Callback to earlier jokes for bigger laughs' }
+    fantasy: { starter: `In a realm where magic flows like rivers and ancient prophecies shape destiny, ${prompt}. `, middle: `The hero discovered an enchanted artifact that would change everything. As shadows gathered and mystical creatures stirred, `, end: `they realized that true power came not from magic, but from the bonds forged along the journey.`, tips: '• Build your magical system with clear rules\n• Create memorable characters with unique abilities\n• Add unexpected plot twists\n• End with an emotional resolution' },
+    scifi: { starter: `In the year 2847, across distant star systems where technology has reshaped humanity, ${prompt}. `, middle: `The discovery of an alien signal changed everything. As quantum computers calculated impossible odds and spacecraft warped through dimensions, `, end: `humanity learned that the universe held wonders beyond even their most advanced simulations.`, tips: '• Ground technology in plausible science\n• Explore how tech affects society\n• Create unique alien cultures\n• Balance action with philosophical questions' },
+    horror: { starter: `On a night when shadows seemed darker than usual and the air hung heavy with dread, ${prompt}. `, middle: `Strange sounds echoed from places that should have been silent. As reality itself seemed to twist and sanity became questionable, `, end: `they escaped, forever changed, knowing that some doors should never be opened.`, tips: '• Build tension gradually\n• Use sensory details to create atmosphere\n• The unknown is scarier than the revealed\n• Leave some mysteries unexplained' },
+    romance: { starter: `In a moment when hearts aligned and fate seemed to conspire, ${prompt}. `, middle: `Two souls, once distant as stars, found themselves drawn together by forces they couldn't explain. Through laughter and tears, misunderstandings and revelations, `, end: `they discovered that love wasn't about finding perfection, but about finding someone perfect for them.`, tips: '• Develop chemistry through dialogue\n• Create realistic obstacles\n• Show emotional vulnerability\n• Balance romance with character growth' },
+    mystery: { starter: `When the impossible became reality and questions outnumbered answers, ${prompt}. `, middle: `Clues emerged from unexpected places, each revelation raising more questions. As the detective pieced together fragments of truth, `, end: `the solution revealed itself in a way no one expected, proving once again that reality is stranger than fiction.`, tips: '• Plant clues early for readers to find\n• Red herrings should be plausible\n• Make the reveal satisfying but surprising\n• Tie up loose ends' },
+    comedy: { starter: `In the most absurd turn of events imaginable, ${prompt}. `, middle: `Chaos ensued in ways that defied logic and good sense. As situations escalated from ridiculous to impossible, `, end: `everyone learned that sometimes life's greatest lessons come wrapped in the most hilarious packages.`, tips: '• Timing is everything in comedy\n• Exaggerate for effect\n• Use unexpected comparisons\n• Callback to earlier jokes for bigger laughs' }
   };
 
   const template = storyTemplates[genre] || storyTemplates.fantasy;
   const embed = new EmbedBuilder()
     .setColor(themeColor(interaction.guildId, 'accent'))
-    .setTitle(`📖 ${capitalizeFirst(genre)} Story`)
-    .setDescription(template.starter + template.middle + template.end)
+    .setTitle(`📖 ${capitalizeFirst(genre)} story starter`)
+    .setDescription((template.starter + template.middle + template.end).slice(0, 4096))
     .addFields(
-      { name: '🎭 Prompt Used', value: prompt, inline: false },
+      { name: '🎭 Prompt Used', value: prompt.slice(0, 1024), inline: false },
       { name: '✍️ Writing Tips', value: template.tips, inline: false }
     )
-    .setFooter({ text: 'Keep writing and let your creativity flow!' })
+    .setFooter({ text: 'An opening, a turning point and an ending. The story between them is yours.' })
     .setTimestamp();
   return interaction.editReply({ embeds: [embed] });
 }

@@ -1,13 +1,27 @@
-import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType } from 'discord.js';
 import pool from '../../utils/db.js';
-import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
-import { libraryCoverage, selectLibraryQuestion, DEFAULT_WINDOW_DAYS } from '../../core/qotd-selector.js';
-import { createChannel, updateChannelSchedule, describeDays } from '../../core/qotd-poster.js';
+import { channelRow, channelsOf, createChannel, listOf, newChannelDefaults, qotdEnabledFor, restartSchedules, updateChannel } from '../../core/qotd-channels.js';
+import { MOST_CHARS, addCards, cardOf, cardsOf, createDeck, decksFor, deckOf, deleteCard, deleteDeck, shuffleDeck, updateCard } from '../../core/qotd-decks.js';
+import { lacksThere, postNow, questionsLeft, refuseAsking, refuseWords, upcoming } from '../../core/qotd-poster.js';
+import { nextPostAt, scheduleText, whenText, zoneName } from '../../core/qotd-schedule.js';
+import { libraryCoverage, libraryThemes } from '../../core/qotd-selector.js';
 
-/** Shared by setup channel and setup schedule. Short descriptions: /qotd sits near Discord's per-command size limit. */
+/*
+ * Question of the Day from Discord. What is allowed and saved is in core/qotd-channels.js and core/qotd-decks.js, what is posted in
+ * core/qotd-poster.js; the dashboard page (?page=qotd) uses the same.
+ *
+ * `channel` may be left out wherever a channel is needed that is set up already: then it is the channel the command is used in, or the only
+ * one there is. Discord fills a required channel option with the first channel of the server, which is hardly ever the right one.
+ */
+
+/** Shared options. Short descriptions: /qotd sits near Discord's per-command size limit. */
 const daysOption = (o) => o.setName('days').setDescription('Weekly: days to post, e.g. monday or mon,thu').setMaxLength(80).setRequired(false);
 const timezoneOption = (o) => o.setName('timezone').setDescription('Timezone, e.g. America/Los_Angeles').setAutocomplete(true).setRequired(false);
+const intervalOption = (o) => o.setName('interval').setDescription('Custom interval in hours (for custom type)').setMinValue(1).setMaxValue(168).setRequired(false);
+const channelOption = (o) => o.setName('channel').setDescription('QOTD channel (left out: this one, or the only one)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false);
+const deckOption = (o) => o.setName('deck_id').setDescription('The deck').setMinValue(1).setAutocomplete(true).setRequired(true);
+const SCHEDULES = [{ name: 'Daily', value: 'daily' }, { name: 'Weekly', value: 'weekly' }, { name: 'Custom Interval', value: 'custom' }];
 
 export default {
     category: 'community',
@@ -29,56 +43,19 @@ export default {
                                 .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
                                 .setRequired(true)
                         )
-                        .addStringOption(option =>
-                            option
-                                .setName('schedule')
-                                .setDescription('Posting schedule')
-                                .setRequired(true)
-                                .addChoices(
-                                    { name: 'Daily', value: 'daily' },
-                                    { name: 'Weekly', value: 'weekly' },
-                                    { name: 'Custom Interval', value: 'custom' }
-                                )
-                        )
-                        .addStringOption(option =>
-                            option
-                                .setName('time')
-                                .setDescription('Time to post (HH:MM format, e.g., 09:00)')
-                                .setRequired(false)
-                        )
+                        .addStringOption(option => option.setName('schedule').setDescription('Posting schedule').setRequired(true).addChoices(...SCHEDULES))
+                        .addStringOption(option => option.setName('time').setDescription('Time to post (HH:MM format, e.g., 09:00)').setRequired(false))
                         .addStringOption(daysOption)
                         .addStringOption(timezoneOption)
+                        .addIntegerOption(intervalOption)
                 )
                 .addSubcommand(sub =>
                     sub
                         .setName('schedule')
                         .setDescription('Configure posting schedule')
-                        .addChannelOption(option =>
-                            option
-                                .setName('channel')
-                                .setDescription('QOTD channel')
-                                .addChannelTypes(ChannelType.GuildText)
-                                .setRequired(true)
-                        )
-                        .addStringOption(option =>
-                            option
-                                .setName('type')
-                                .setDescription('Schedule type')
-                                .setRequired(true)
-                                .addChoices(
-                                    { name: 'Daily', value: 'daily' },
-                                    { name: 'Weekly', value: 'weekly' },
-                                    { name: 'Custom Interval', value: 'custom' }
-                                )
-                        )
-                        .addIntegerOption(option =>
-                            option
-                                .setName('interval')
-                                .setDescription('Custom interval in hours (for custom type)')
-                                .setMinValue(1)
-                                .setMaxValue(168)
-                                .setRequired(false)
-                        )
+                        .addStringOption(option => option.setName('type').setDescription('Schedule type').setRequired(true).addChoices(...SCHEDULES))
+                        .addChannelOption(channelOption)
+                        .addIntegerOption(intervalOption)
                         .addStringOption(daysOption)
                         .addStringOption(o => o.setName('time').setDescription('Time to post, HH:MM').setRequired(false))
                         .addStringOption(timezoneOption)
@@ -87,38 +64,11 @@ export default {
                     sub
                         .setName('appearance')
                         .setDescription('Customize QOTD appearance')
-                        .addChannelOption(option =>
-                            option
-                                .setName('channel')
-                                .setDescription('QOTD channel')
-                                .addChannelTypes(ChannelType.GuildText)
-                                .setRequired(true)
-                        )
-                        .addStringOption(option =>
-                            option
-                                .setName('title')
-                                .setDescription('Embed title')
-                                .setMaxLength(256)
-                                .setRequired(false)
-                        )
-                        .addStringOption(option =>
-                            option
-                                .setName('color')
-                                .setDescription('Embed color (hex code, e.g., #5865F2)')
-                                .setRequired(false)
-                        )
-                        .addBooleanOption(option =>
-                            option
-                                .setName('thread')
-                                .setDescription('Create a thread for each post')
-                                .setRequired(false)
-                        )
-                        .addBooleanOption(option =>
-                            option
-                                .setName('pin')
-                                .setDescription('Pin the message')
-                                .setRequired(false)
-                        )
+                        .addChannelOption(channelOption)
+                        .addStringOption(option => option.setName('title').setDescription('Embed title').setMaxLength(255).setRequired(false))
+                        .addStringOption(option => option.setName('color').setDescription('Embed color (hex code, e.g., #5865F2)').setRequired(false))
+                        .addBooleanOption(option => option.setName('thread').setDescription('Create a thread for each post').setRequired(false))
+                        .addBooleanOption(option => option.setName('pin').setDescription('Pin the message').setRequired(false))
                 )
         )
         .addSubcommandGroup(group =>
@@ -129,13 +79,7 @@ export default {
                     sub
                         .setName('create')
                         .setDescription('Create a new deck')
-                        .addStringOption(option =>
-                            option
-                                .setName('name')
-                                .setDescription('Deck name')
-                                .setMaxLength(100)
-                                .setRequired(true)
-                        )
+                        .addStringOption(option => option.setName('name').setDescription('Deck name').setMaxLength(100).setRequired(true))
                         .addStringOption(option =>
                             option
                                 .setName('type')
@@ -149,68 +93,17 @@ export default {
                                     { name: 'Mixed', value: 'mixed' }
                                 )
                         )
-                        .addStringOption(option =>
-                            option
-                                .setName('description')
-                                .setDescription('Deck description')
-                                .setMaxLength(500)
-                                .setRequired(false)
-                        )
+                        .addStringOption(option => option.setName('description').setDescription('Deck description').setMaxLength(500).setRequired(false))
                 )
                 .addSubcommand(sub =>
                     sub
                         .setName('list')
                         .setDescription('List available decks')
-                        .addBooleanOption(option =>
-                            option
-                                .setName('community')
-                                .setDescription('Show community decks')
-                                .setRequired(false)
-                        )
+                        .addBooleanOption(option => option.setName('community').setDescription('Show community decks').setRequired(false))
                 )
-                .addSubcommand(sub =>
-                    sub
-                        .setName('select')
-                        .setDescription('Select active deck for a channel')
-                        .addChannelOption(option =>
-                            option
-                                .setName('channel')
-                                .setDescription('QOTD channel')
-                                .addChannelTypes(ChannelType.GuildText)
-                                .setRequired(true)
-                        )
-                        .addIntegerOption(option =>
-                            option
-                                .setName('deck_id')
-                                .setDescription('Deck ID to use')
-                                .setMinValue(1)
-                                .setRequired(true)
-                        )
-                )
-                .addSubcommand(sub =>
-                    sub
-                        .setName('shuffle')
-                        .setDescription('Shuffle cards in a deck')
-                        .addIntegerOption(option =>
-                            option
-                                .setName('deck_id')
-                                .setDescription('Deck ID to shuffle')
-                                .setMinValue(1)
-                                .setRequired(true)
-                        )
-                )
-                .addSubcommand(sub =>
-                    sub
-                        .setName('delete')
-                        .setDescription('Delete a deck')
-                        .addIntegerOption(option =>
-                            option
-                                .setName('deck_id')
-                                .setDescription('Deck ID to delete')
-                                .setMinValue(1)
-                                .setRequired(true)
-                        )
-                )
+                .addSubcommand(sub => sub.setName('select').setDescription('Select active deck for a channel').addIntegerOption(deckOption).addChannelOption(channelOption))
+                .addSubcommand(sub => sub.setName('shuffle').setDescription('Shuffle cards in a deck').addIntegerOption(deckOption))
+                .addSubcommand(sub => sub.setName('delete').setDescription('Delete a deck').addIntegerOption(deckOption))
         )
         .addSubcommandGroup(group =>
             group
@@ -220,76 +113,29 @@ export default {
                     sub
                         .setName('add')
                         .setDescription('Add a card to a deck')
-                        .addIntegerOption(option =>
-                            option
-                                .setName('deck_id')
-                                .setDescription('Deck to add to')
-                                .setMinValue(1)
-                                .setRequired(true)
-                        )
-                        .addStringOption(option =>
-                            option
-                                .setName('content')
-                                .setDescription('Card content')
-                                .setMaxLength(2000)
-                                .setRequired(true)
-                        )
-                        .addStringOption(option =>
-                            option
-                                .setName('image_url')
-                                .setDescription('Optional image URL')
-                                .setRequired(false)
-                        )
+                        .addIntegerOption(deckOption)
+                        .addStringOption(option => option.setName('content').setDescription('Card content').setMaxLength(MOST_CHARS).setRequired(true))
+                        .addStringOption(option => option.setName('image_url').setDescription('Optional image URL').setRequired(false))
                 )
                 .addSubcommand(sub =>
                     sub
                         .setName('edit')
                         .setDescription('Edit a card')
-                        .addIntegerOption(option =>
-                            option
-                                .setName('card_id')
-                                .setDescription('Card ID to edit')
-                                .setMinValue(1)
-                                .setRequired(true)
-                        )
-                        .addStringOption(option =>
-                            option
-                                .setName('content')
-                                .setDescription('New content')
-                                .setMaxLength(2000)
-                                .setRequired(true)
-                        )
+                        .addIntegerOption(option => option.setName('card_id').setDescription('Card ID to edit').setMinValue(1).setRequired(true))
+                        .addStringOption(option => option.setName('content').setDescription('New content').setMaxLength(MOST_CHARS).setRequired(true))
                 )
                 .addSubcommand(sub =>
                     sub
                         .setName('delete')
                         .setDescription('Delete a card')
-                        .addIntegerOption(option =>
-                            option
-                                .setName('card_id')
-                                .setDescription('Card ID to delete')
-                                .setMinValue(1)
-                                .setRequired(true)
-                        )
+                        .addIntegerOption(option => option.setName('card_id').setDescription('Card ID to delete').setMinValue(1).setRequired(true))
                 )
                 .addSubcommand(sub =>
                     sub
                         .setName('view')
                         .setDescription('View cards in a deck')
-                        .addIntegerOption(option =>
-                            option
-                                .setName('deck_id')
-                                .setDescription('Deck ID to view')
-                                .setMinValue(1)
-                                .setRequired(true)
-                        )
-                        .addIntegerOption(option =>
-                            option
-                                .setName('page')
-                                .setDescription('Page number')
-                                .setMinValue(1)
-                                .setRequired(false)
-                        )
+                        .addIntegerOption(deckOption)
+                        .addIntegerOption(option => option.setName('page').setDescription('Page number').setMinValue(1).setRequired(false))
                 )
         )
         .addSubcommandGroup(group =>
@@ -305,13 +151,7 @@ export default {
                     sub
                         .setName('preview')
                         .setDescription('Show the next few questions this channel would post')
-                        .addChannelOption(option =>
-                            option
-                                .setName('channel')
-                                .setDescription('QOTD channel')
-                                .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
-                                .setRequired(true)
-                        )
+                        .addChannelOption(channelOption)
                         .addIntegerOption(option =>
                             option
                                 .setName('days')
@@ -325,13 +165,6 @@ export default {
                     sub
                         .setName('source')
                         .setDescription('Choose where this channel takes questions from')
-                        .addChannelOption(option =>
-                            option
-                                .setName('channel')
-                                .setDescription('QOTD channel')
-                                .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
-                                .setRequired(true)
-                        )
                         .addStringOption(option =>
                             option
                                 .setName('mode')
@@ -343,6 +176,7 @@ export default {
                                     { name: 'Deck first, then library', value: 'mixed' }
                                 )
                         )
+                        .addChannelOption(channelOption)
                         .addIntegerOption(option =>
                             option
                                 .setName('window')
@@ -356,13 +190,7 @@ export default {
                     sub
                         .setName('themes')
                         .setDescription('List every theme, or mute ones this server does not want')
-                        .addChannelOption(option =>
-                            option
-                                .setName('channel')
-                                .setDescription('QOTD channel (omit to just list the themes)')
-                                .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
-                                .setRequired(false)
-                        )
+                        .addChannelOption(channelOption)
                         .addStringOption(option =>
                             option
                                 .setName('mute')
@@ -375,13 +203,7 @@ export default {
             sub
                 .setName('suggest')
                 .setDescription('Suggest a card for the server')
-                .addStringOption(option =>
-                    option
-                        .setName('content')
-                        .setDescription('Your suggestion')
-                        .setMaxLength(2000)
-                        .setRequired(true)
-                )
+                .addStringOption(option => option.setName('content').setDescription('Your suggestion').setMaxLength(MOST_CHARS).setRequired(true))
                 .addStringOption(option =>
                     option
                         .setName('type')
@@ -395,37 +217,22 @@ export default {
                         )
                 )
         )
-        .addSubcommand(sub =>
-            sub
-                .setName('post')
-                .setDescription('Manually post the next card')
-                .addChannelOption(option =>
-                    option
-                        .setName('channel')
-                        .setDescription('QOTD channel')
-                        .addChannelTypes(ChannelType.GuildText)
-                        .setRequired(true)
-                )
-        )
-        .addSubcommand(sub =>
-            sub
-                .setName('view')
-                .setDescription('View QOTD configuration')
-                .addChannelOption(option =>
-                    option
-                        .setName('channel')
-                        .setDescription('QOTD channel')
-                        .addChannelTypes(ChannelType.GuildText)
-                        .setRequired(true)
-                )
-        ),
+        .addSubcommand(sub => sub.setName('post').setDescription('Manually post the next card').addChannelOption(channelOption))
+        .addSubcommand(sub => sub.setName('view').setDescription('View QOTD configuration').addChannelOption(channelOption)),
         // No default member permission: Discord hid all of /qotd from members, /qotd suggest included (H-807).
         // execute() requires Manage Server for everything except suggest.
 
     async autocomplete(interaction) {
         const focused = interaction.options.getFocused(true);
+        const typed = String(focused.value || '').toLowerCase();
+        if (focused.name === 'deck_id') {
+            const usable = ['select', 'view'].includes(interaction.options.getSubcommand());   // a shared deck can be used and read, not changed
+            const decks = (await decksFor(interaction.guildId)).filter((d) => usable || !d.community);
+            return interaction.respond(decks.filter((d) => `${d.deck_id} ${d.deck_name}`.toLowerCase().includes(typed)).slice(0, 25)
+                .map((d) => ({ name: `${d.deck_name} (${questions(d.card_count)}${d.community ? ', shared' : ''})`.slice(0, 100), value: d.deck_id })));
+        }
         if (focused.name !== 'timezone') return interaction.respond([]);
-        const q = String(focused.value || '').toLowerCase().replace(/\s+/g, '_');
+        const q = typed.replace(/\s+/g, '_');
         let zones = [];
         try { zones = Intl.supportedValuesOf('timeZone'); } catch { zones = ['UTC']; }
         if (!zones.includes('UTC')) zones.unshift('UTC');
@@ -434,920 +241,245 @@ export default {
     },
 
     async execute(interaction) {
-        const subcommandGroup = interaction.options.getSubcommandGroup();
-        const subcommand = interaction.options.getSubcommand();
-        const isSuggest = !subcommandGroup && subcommand === 'suggest';
+        const group = interaction.options.getSubcommandGroup();
+        const sub = interaction.options.getSubcommand();
+        const isSuggest = !group && sub === 'suggest';
         if (!isSuggest && !interaction.member?.permissions?.has(PermissionFlagsBits.ManageGuild)) {
             return interaction.reply({ content: 'You need the Manage Server permission for that. Members can use `/qotd suggest`.', ephemeral: true });
         }
-
-        try {
-            if (subcommandGroup === 'setup') {
-                await handleSetup(interaction, subcommand);
-            } else if (subcommandGroup === 'deck') {
-                await handleDeck(interaction, subcommand);
-            } else if (subcommandGroup === 'library') {
-                await handleLibrary(interaction, subcommand);
-            } else if (subcommandGroup === 'card') {
-                await handleCard(interaction, subcommand);
-            } else if (subcommand === 'suggest') {
-                await handleSuggest(interaction);
-            } else if (subcommand === 'post') {
-                await handlePost(interaction);
-            } else if (subcommand === 'view') {
-                await handleView(interaction);
-            }
-        } catch (error) {
-            logger.error('[QOTD] Command error:', { error, subcommand, subcommandGroup });
-            const errorEmbed = new EmbedBuilder()
-                .setColor(themeColor(interaction.guildId, 'danger'))
-                .setTitle('Error')
-                .setDescription(`An error occurred: ${error.message}`)
-                .setTimestamp();
-
-            if (interaction.deferred || interaction.replied) {
-                await interaction.editReply({ embeds: [errorEmbed] });
-            } else {
-                await interaction.reply({ embeds: [errorEmbed], ephemeral: true });
-            }
-        }
+        const quiet = isSuggest || (!group && sub === 'post');   // the question itself is what the channel should see
+        await interaction.deferReply(quiet ? { ephemeral: true } : undefined);
+        return HANDLERS[group ? `${group} ${sub}` : sub](interaction);
     }
 };
 
-/** "Daily", "Weekly: Monday and Thursday", "Every 6 hours". */
-function scheduleText(row) {
-    if (row.schedule_type === 'weekly') return `Weekly: ${describeDays(row.schedule_days)}`;
-    if (row.schedule_type === 'custom') {
-        const m = Number(row.custom_interval_minutes) || 0;
-        return m % 60 === 0 ? `Every ${m / 60} hour${m === 60 ? '' : 's'}` : `Every ${m} minutes`;
-    }
-    return 'Daily';
+const questions = (n) => `${Number(n).toLocaleString('en-US')} ${Number(n) === 1 ? 'question' : 'questions'}`;
+
+/** The answer: a title, a text, and fields. tone: success, danger, warning or primary. */
+function answer(interaction, tone, title, text, fields = []) {
+    return interaction.editReply({ embeds: [new EmbedBuilder().setColor(themeColor(interaction.guildId, tone)).setTitle(title).setDescription(text.slice(0, 4096)).addFields(fields)], allowedMentions: { parse: [] } });
+}
+const refused = (interaction, text) => answer(interaction, 'danger', 'That did not work', text);
+
+/**
+ * The channel a command is about: the one that was named, the one it is used in (or in a thread of it), or the only one that is set up.
+ * Null after saying which channels there are.
+ */
+async function channelFor(interaction) {
+    const rows = await channelsOf(interaction.guildId);
+    const named = interaction.options.getChannel('channel');
+    const here = [interaction.channelId, interaction.channel?.parentId];
+    const row = named ? rows.find((r) => r.channel_id === named.id) : rows.find((r) => here.includes(r.channel_id)) ?? (rows.length === 1 ? rows[0] : null);
+    if (row) return row;
+    const list = rows.map((r) => `<#${r.channel_id}>`).join(', ');
+    await answer(interaction, 'warning', 'Which channel?', !rows.length
+        ? 'No channel asks questions here yet. Add one with `/qotd setup channel`, or on the Question of the Day page of the dashboard.'
+        : named ? `${named} is not set up for questions. ${rows.length === 1 ? `${list} is.` : `These are: ${list}.`}`
+            : `Several channels ask questions here: ${list}. Name one with \`channel:\`.`);
+    return null;
 }
 
-// Setup handlers
-async function handleSetup(interaction, subcommand) {
-    await interaction.deferReply();
-
-    if (subcommand === 'channel') {
-        const channel = interaction.options.getChannel('channel');
-        const schedule = interaction.options.getString('schedule');
-        const time = interaction.options.getString('time') || '09:00';
-
-        // Validate time format
-        const timeRegex = /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/;
-        if (!timeRegex.test(time)) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Invalid Time Format')
-                    .setDescription('Please use HH:MM format (e.g., 09:00, 14:30)')
-                ]
-            });
-        }
-
-        // New channels start from the server's dashboard defaults; options given here win.
-        const overrides = { schedule_type: schedule };
-        if (interaction.options.getString('time')) overrides.schedule_time = time;
-        const days = interaction.options.getString('days');
-        if (days) overrides.schedule_days = days;
-        const timezone = interaction.options.getString('timezone');
-        if (timezone) overrides.timezone = timezone;
-
-        const result = await createChannel(interaction.guild.id, channel.id, overrides);
-        if (!result.ok) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Could not set up QOTD')
-                    .setDescription(result.error + (schedule === 'weekly' ? '\nAdd `days`, e.g. `days: monday`.' : ''))
-                ]
-            });
-        }
-        const row = result.row;
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('QOTD Channel Configured')
-            .setDescription(`Successfully set up QOTD in ${channel}`)
-            .addFields(
-                { name: 'Schedule', value: scheduleText(row), inline: true },
-                { name: 'Time', value: `${String(row.schedule_time).slice(0, 5)} ${row.timezone}`, inline: true }
-            )
-            .setFooter({ text: 'Use /qotd deck select to choose a deck' })
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'schedule') {
-        const channel = interaction.options.getChannel('channel');
-        const type = interaction.options.getString('type');
-        const interval = interaction.options.getInteger('interval');
-
-        // Check if channel is configured
-        const [[config]] = await pool.execute(
-            'SELECT * FROM qotd_channels WHERE channel_id = ?',
-            [channel.id]
-        );
-
-        if (!config) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Channel Not Configured')
-                    .setDescription(`${channel} is not set up for QOTD. Use \`/qotd setup channel\` first.`)
-                ]
-            });
-        }
-
-        const patch = { schedule_type: type };
-        if (type === 'custom' && interval) patch.custom_interval_minutes = interval * 60; // hours → minutes
-        for (const k of ['days', 'time', 'timezone']) {
-            const v = interaction.options.getString(k);
-            if (v) patch[{ days: 'schedule_days', time: 'schedule_time', timezone: 'timezone' }[k]] = v;
-        }
-
-        const result = await updateChannelSchedule(interaction.guild.id, channel.id, patch);
-        if (!result.ok) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Schedule not changed')
-                    .setDescription(result.error)
-                ]
-            });
-        }
-        const row = result.row;
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Schedule Updated')
-            .setDescription(`Updated posting schedule for ${channel}`)
-            .addFields(
-                { name: 'Schedule', value: scheduleText(row), inline: true },
-                { name: 'Time', value: row.schedule_type === 'custom' ? '—' : `${String(row.schedule_time).slice(0, 5)} ${row.timezone}`, inline: true }
-            )
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'appearance') {
-        const channel = interaction.options.getChannel('channel');
-        const title = interaction.options.getString('title');
-        const color = interaction.options.getString('color');
-        const thread = interaction.options.getBoolean('thread');
-        const pin = interaction.options.getBoolean('pin');
-
-        // Validate color if provided
-        if (color && !/^#[0-9A-F]{6}$/i.test(color)) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Invalid Color')
-                    .setDescription('Please use a valid hex color code (e.g., #5865F2)')
-                ]
-            });
-        }
-
-        // Update appearance settings
-        const updates = [];
-        const values = [];
-
-        if (title !== null) {
-            updates.push('embed_title = ?');
-            values.push(title);
-        }
-        if (color !== null) {
-            updates.push('embed_color = ?');
-            values.push(color);
-        }
-        if (thread !== null) {
-            updates.push('thread_enabled = ?');
-            values.push(thread ? 1 : 0);
-        }
-        if (pin !== null) {
-            updates.push('pin_message = ?');
-            values.push(pin ? 1 : 0);
-        }
-
-        if (updates.length === 0) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'warning'))
-                    .setTitle('No Changes')
-                    .setDescription('Please specify at least one appearance setting to update.')
-                ]
-            });
-        }
-
-        values.push(channel.id);
-
-        await pool.execute(
-            `UPDATE qotd_channels SET ${updates.join(', ')} WHERE channel_id = ?`,
-            values
-        );
-
-        const embed = new EmbedBuilder()
-            .setColor(color || '#57f287')
-            .setTitle('Appearance Updated')
-            .setDescription(`Customized QOTD appearance for ${channel}`)
-            .setTimestamp();
-
-        if (title) embed.addFields({ name: 'Title', value: title, inline: true });
-        if (color) embed.addFields({ name: 'Color', value: color, inline: true });
-        if (thread !== null) embed.addFields({ name: 'Threads', value: thread ? 'Enabled' : 'Disabled', inline: true });
-        if (pin !== null) embed.addFields({ name: 'Pinning', value: pin ? 'Enabled' : 'Disabled', inline: true });
-
-        await interaction.editReply({ embeds: [embed] });
-    }
+/** "Every day at 09:00 (Europe/Berlin). The next question comes tomorrow, 09:00." */
+async function timing(interaction, row) {
+    const when = `${scheduleText(row)}${row.schedule_type === 'custom' ? '' : ` (${zoneName(row.timezone)})`}.`;
+    if (!Number(row.enabled)) return `${when} It is paused at the moment.`;
+    if (!(await qotdEnabledFor(interaction.guildId))) return `${when} Nothing is posted yet, because Question of the Day is switched off for this server on the dashboard.`;
+    const next = nextPostAt(row);
+    return next ? `${when} The next question comes ${whenText(next, row.timezone)}.` : when;
 }
 
-// Deck handlers
-async function handleDeck(interaction, subcommand) {
-    await interaction.deferReply();
-
-    if (subcommand === 'create') {
-        const name = interaction.options.getString('name');
-        const type = interaction.options.getString('type');
-        const description = interaction.options.getString('description');
-
-        const [result] = await pool.execute(
-            'INSERT INTO qotd_decks (guild_id, deck_name, description, deck_type, created_by) VALUES (?, ?, ?, ?, ?)',
-            [interaction.guild.id, name, description, type, interaction.user.id]
-        );
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Deck Created')
-            .setDescription(`Created new ${type} deck`)
-            .addFields(
-                { name: 'Name', value: name, inline: true },
-                { name: 'Deck ID', value: result.insertId.toString(), inline: true }
-            )
-            .setFooter({ text: 'Use /qotd card add to add cards to this deck' })
-            .setTimestamp();
-
-        if (description) {
-            embed.addFields({ name: 'Description', value: description });
-        }
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'list') {
-        const showCommunity = interaction.options.getBoolean('community') ?? false;
-
-        let query = showCommunity
-            ? 'SELECT * FROM qotd_decks WHERE is_community = 1 OR guild_id = ? ORDER BY deck_name'
-            : 'SELECT * FROM qotd_decks WHERE guild_id = ? ORDER BY deck_name';
-
-        const [decks] = await pool.execute(query, [interaction.guild.id]);
-
-        if (decks.length === 0) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'warning'))
-                    .setTitle('No Decks Found')
-                    .setDescription('No decks available. Create one with `/qotd deck create`')
-                ]
-            });
-        }
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(showCommunity ? 'Available Decks (Including Community)' : 'Server Decks')
-            .setDescription(decks.map(d =>
-                `**${d.deck_id}. ${d.deck_name}** ${d.is_community ? '🌐' : ''}\n` +
-                `Type: ${d.deck_type} | Cards: ${d.card_count} | Uses: ${d.times_used}\n` +
-                (d.description ? `_${d.description}_` : '')
-            ).join('\n\n'))
-            .setFooter({ text: `${decks.length} deck(s) | 🌐 = Community Deck` })
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'select') {
-        const channel = interaction.options.getChannel('channel');
-        const deckId = interaction.options.getInteger('deck_id');
-
-        // Verify deck exists and is accessible
-        const [[deck]] = await pool.execute(
-            'SELECT * FROM qotd_decks WHERE deck_id = ? AND (guild_id = ? OR is_community = 1)',
-            [deckId, interaction.guild.id]
-        );
-
-        if (!deck) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Deck Not Found')
-                    .setDescription('Deck not found or not accessible to this server.')
-                ]
-            });
-        }
-
-        // Update channel configuration
-        await pool.execute(
-            'UPDATE qotd_channels SET active_deck_id = ? WHERE channel_id = ?',
-            [deckId, channel.id]
-        );
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Deck Selected')
-            .setDescription(`Set active deck for ${channel}`)
-            .addFields(
-                { name: 'Deck', value: deck.deck_name, inline: true },
-                { name: 'Cards', value: deck.card_count.toString(), inline: true }
-            )
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'shuffle') {
-        const deckId = interaction.options.getInteger('deck_id');
-
-        // Verify deck ownership
-        const [[deck]] = await pool.execute(
-            'SELECT * FROM qotd_decks WHERE deck_id = ? AND guild_id = ?',
-            [deckId, interaction.guild.id]
-        );
-
-        if (!deck) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Deck Not Found')
-                    .setDescription('Deck not found or you don\'t have permission to shuffle it.')
-                ]
-            });
-        }
-
-        // Get all cards and shuffle positions
-        const [cards] = await pool.execute(
-            'SELECT card_id FROM qotd_cards WHERE deck_id = ?',
-            [deckId]
-        );
-
-        if (cards.length === 0) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'warning'))
-                    .setTitle('No Cards to Shuffle')
-                    .setDescription('This deck has no cards.')
-                ]
-            });
-        }
-
-        // Fisher-Yates shuffle
-        const shuffled = [...cards];
-        for (let i = shuffled.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-        }
-
-        // Update positions
-        for (let i = 0; i < shuffled.length; i++) {
-            await pool.execute(
-                'UPDATE qotd_cards SET position = ? WHERE card_id = ?',
-                [i + 1, shuffled[i].card_id]
-            );
-        }
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Deck Shuffled')
-            .setDescription(`Shuffled ${cards.length} cards in **${deck.deck_name}**`)
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'delete') {
-        const deckId = interaction.options.getInteger('deck_id');
-
-        // Verify deck ownership
-        const [[deck]] = await pool.execute(
-            'SELECT * FROM qotd_decks WHERE deck_id = ? AND guild_id = ?',
-            [deckId, interaction.guild.id]
-        );
-
-        if (!deck) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Deck Not Found')
-                    .setDescription('Deck not found or you don\'t have permission to delete it.')
-                ]
-            });
-        }
-
-        // Delete deck (cards will be cascade deleted)
-        await pool.execute('DELETE FROM qotd_decks WHERE deck_id = ?', [deckId]);
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Deck Deleted')
-            .setDescription(`Deleted deck **${deck.deck_name}** and all its cards`)
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
+/** Where a channel's questions come from, in words. */
+async function sourceText(row) {
+    const deck = row.active_deck_id ? await deckOf(row.guild_id, row.active_deck_id) : null;
+    const left = await questionsLeft(row);
+    const cards = deck ? `the deck **${deck.deck_name}** (${left.deck?.left ?? 0} of ${left.deck?.of ?? 0} left)` : 'a deck, but none is chosen: use `/qotd deck select`';
+    if (row.source_mode === 'deck') return `From ${cards}.`;
+    const library = `the library (${questions(left.library.left)} left before one can come again)`;
+    return row.source_mode === 'mixed' ? `First from ${cards}, then from ${library}.` : `From ${library}.`;
 }
 
-// Card handlers
-async function handleCard(interaction, subcommand) {
-    await interaction.deferReply();
+/** What holds for a channel now: when, from where, and what the bot lacks there. */
+async function facts(interaction, row, channel = interaction.guild.channels?.cache.get(row.channel_id)) {
+    const lacks = channel ? lacksThere(interaction.guild, row, channel) : { post: null, rest: [] };
+    return [`<#${row.channel_id}>: ${await timing(interaction, row)}`, await sourceText(row), lacks.post, ...lacks.rest];
+}
 
-    if (subcommand === 'add') {
-        const deckId = interaction.options.getInteger('deck_id');
+/** Save a change to a channel and say what holds now. */
+async function change(interaction, row, patch, title) {
+    const r = await updateChannel(interaction.guildId, row.channel_id, patch);
+    return r.ok ? answer(interaction, 'success', title, (await facts(interaction, r.row)).filter(Boolean).join('\n')) : refused(interaction, r.error);
+}
+
+/** The schedule options that were given, as columns. */
+function scheduleOf({ options }, type) {
+    const patch = { schedule_type: type };
+    for (const [name, key] of [['time', 'schedule_time'], ['days', 'schedule_days'], ['timezone', 'timezone']]) if (options.getString(name)) patch[key] = options.getString(name);
+    if (options.getInteger('interval')) patch.custom_interval_minutes = options.getInteger('interval') * 60;   // hours to minutes
+    return patch;
+}
+
+const HANDLERS = {
+    async 'setup channel'(interaction) {
+        const channel = interaction.options.getChannel('channel'), type = interaction.options.getString('schedule');
+        const { guild, guildId, user } = interaction, known = await channelRow(guildId, channel.id);
+        const why = await refuseAsking(guild, user.id, { channel: known ? null : guild.channels.cache.get(channel.id) ?? channel, roles: (known ?? await newChannelDefaults(guildId)).ping_role_ids });
+        if (why) return refused(interaction, why);
+        // New channels start from the server's own values on the dashboard; options given here win.
+        const patch = scheduleOf(interaction, type);
+        const r = await createChannel(interaction.guildId, channel.id, patch);
+        if (!r.ok) return refused(interaction, `${r.error}${type === 'weekly' && !patch.schedule_days ? '\nAdd `days`, for example `days: monday`.' : type === 'custom' && !patch.custom_interval_minutes ? '\nAdd `interval`, in hours.' : ''}`);
+
+        // The server-wide switch (dashboard: Question of the Day) gates every channel; setting one up means "post".
+        let switchedOn = false;
+        if (!(await qotdEnabledFor(interaction.guildId))) {
+            const { setConfig } = await import('../../core/feature-config.js');
+            switchedOn = await setConfig('qotd', interaction.guildId, { enabled: 1 }, interaction.user.id).then(() => true, () => false);
+            if (switchedOn) await restartSchedules(interaction.guildId);
+        }
+        return answer(interaction, 'success', r.created ? 'Question of the Day is set up' : 'This channel was set up already and is changed now',
+            [...await facts(interaction, r.row, channel), switchedOn ? 'Question of the Day was switched off for this server, so it has been switched on.' : null].filter(Boolean).join('\n'));
+    },
+
+    async 'setup schedule'(interaction) {
+        const row = await channelFor(interaction);
+        return row && change(interaction, row, scheduleOf(interaction, interaction.options.getString('type')), 'Schedule changed');
+    },
+
+    async 'setup appearance'(interaction) {
+        const { options } = interaction;
+        const row = await channelFor(interaction);
+        if (!row) return null;
+        const patch = Object.fromEntries(Object.entries({
+            embed_title: options.getString('title'), embed_color: options.getString('color'), thread_enabled: options.getBoolean('thread'), pin_message: options.getBoolean('pin'),
+        }).filter(([, v]) => v !== null));
+        if (!Object.keys(patch).length) return answer(interaction, 'warning', 'Nothing to change', 'Name at least one of `title`, `color`, `thread` and `pin`.');
+        return change(interaction, row, patch, 'Appearance changed');
+    },
+
+    async 'deck create'(interaction) {
+        const { options } = interaction;
+        const r = await createDeck(interaction.guildId, { name: options.getString('name'), description: options.getString('description'), type: options.getString('type') }, interaction.user.id);
+        return r.ok ? answer(interaction, 'success', 'Deck made', `**${r.deck.deck_name}** has the number ${r.deck.deck_id}. Add questions with \`/qotd card add\`, or many at once on the dashboard. \`/qotd deck select\` puts it to use.`)
+            : refused(interaction, r.error);
+    },
+
+    async 'deck list'(interaction) {
+        const community = interaction.options.getBoolean('community') ?? false;
+        const decks = (await decksFor(interaction.guildId)).filter((d) => community || !d.community);
+        if (!decks.length) return answer(interaction, 'warning', 'No deck yet', 'Make one with `/qotd deck create`, or see the shared ones with `community: True`.');
+        return answer(interaction, 'primary', community ? 'Decks, with the shared ones' : 'Decks of this server',
+            decks.map((d) => `**${d.deck_id}. ${d.deck_name}**${d.community ? ' (shared)' : ''}: ${questions(d.card_count)}${d.description ? `\n${d.description}` : ''}`).join('\n\n'));
+    },
+
+    async 'deck select'(interaction) {
+        const row = await channelFor(interaction);
+        // Somebody who picks a deck wants it asked; a channel that asks from its deck first and then from the library stays like that.
+        return row && change(interaction, row, { active_deck_id: interaction.options.getInteger('deck_id'), source_mode: row.source_mode === 'mixed' ? 'mixed' : 'deck' }, 'Deck chosen');
+    },
+
+    async 'deck shuffle'(interaction) {
+        const r = await shuffleDeck(interaction.guildId, interaction.options.getInteger('deck_id'));
+        return r.ok ? answer(interaction, 'success', 'Deck shuffled', `The ${questions(r.cards)} of **${r.deck.deck_name}** are in a new order.`) : refused(interaction, r.error);
+    },
+
+    async 'deck delete'(interaction) {
+        const r = await deleteDeck(interaction.guildId, interaction.options.getInteger('deck_id'));
+        return r.ok ? answer(interaction, 'success', 'Deck deleted', `**${r.deck.deck_name}** and its questions are gone.${r.channels.length ? ` Questions in ${r.channels.map((id) => `<#${id}>`).join(', ')} come from the library now.` : ''}`)
+            : refused(interaction, r.error);
+    },
+
+    async 'card add'(interaction) {
+        const { options } = interaction;
+        const why = await refuseWords(interaction.guild, interaction.guildId, interaction.user.id, { deckId: options.getInteger('deck_id') });
+        if (why) return refused(interaction, why);
+        const r = await addCards(interaction.guildId, options.getInteger('deck_id'), [{ content: options.getString('content'), imageUrl: options.getString('image_url') }], interaction.user.id);
+        return r.ok ? answer(interaction, 'success', 'Question added', `It is number ${r.ids[0]} in **${r.deck.deck_name}**.\n\n${options.getString('content')}`) : refused(interaction, r.error);
+    },
+
+    async 'card edit'(interaction) {
+        const card = await cardOf(interaction.guildId, interaction.options.getInteger('card_id'));
+        const why = card && await refuseWords(interaction.guild, interaction.guildId, interaction.user.id, { deckId: card.deck_id });
+        if (why) return refused(interaction, why);
+        const r = await updateCard(interaction.guildId, interaction.options.getInteger('card_id'), { content: interaction.options.getString('content') });
+        return r.ok ? answer(interaction, 'success', 'Question changed', r.card.content) : refused(interaction, r.error);
+    },
+
+    async 'card delete'(interaction) {
+        const r = await deleteCard(interaction.guildId, interaction.options.getInteger('card_id'));
+        return r.ok ? answer(interaction, 'success', 'Question deleted', `It is no longer in **${r.card.deck_name}**.`) : refused(interaction, r.error);
+    },
+
+    async 'card view'(interaction) {
+        const PER_PAGE = 10;
+        const deck = await deckOf(interaction.guildId, interaction.options.getInteger('deck_id'));
+        if (!deck) return refused(interaction, 'That deck is not there, or belongs to another server.');
+        const cards = await cardsOf(deck.deck_id), pages = Math.max(1, Math.ceil(cards.length / PER_PAGE));
+        if (!cards.length) return answer(interaction, 'warning', deck.deck_name, 'This deck has no questions yet. Add some with `/qotd card add`.');
+        const page = Math.min(pages, interaction.options.getInteger('page') || 1);
+        const list = cards.slice((page - 1) * PER_PAGE, page * PER_PAGE).map((c) => `**${c.card_id}.** ${c.content.length > 100 ? `${c.content.slice(0, 100)}...` : c.content}`);
+        return answer(interaction, 'primary', `${deck.deck_name}: ${questions(cards.length)}`, [...list, pages > 1 ? `Page ${page} of ${pages}` : null].filter(Boolean).join('\n\n'));
+    },
+
+    async suggest(interaction) {
         const content = interaction.options.getString('content');
-        const imageUrl = interaction.options.getString('image_url');
-
-        // Verify deck ownership
-        const [[deck]] = await pool.execute(
-            'SELECT * FROM qotd_decks WHERE deck_id = ? AND guild_id = ?',
-            [deckId, interaction.guild.id]
-        );
-
-        if (!deck) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Deck Not Found')
-                    .setDescription('Deck not found or you don\'t have permission to add cards to it.')
-                ]
-            });
-        }
-
-        // Get next position
-        const [[{ maxPos }]] = await pool.execute(
-            'SELECT COALESCE(MAX(position), 0) as maxPos FROM qotd_cards WHERE deck_id = ?',
-            [deckId]
-        );
-
-        // Add card
-        const [result] = await pool.execute(
-            'INSERT INTO qotd_cards (deck_id, content, card_type, image_url, position, created_by) VALUES (?, ?, ?, ?, ?, ?)',
-            [deckId, content, deck.deck_type, imageUrl, maxPos + 1, interaction.user.id]
-        );
-
-        // Update deck card count
-        await pool.execute(
-            'UPDATE qotd_decks SET card_count = card_count + 1 WHERE deck_id = ?',
-            [deckId]
-        );
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Card Added')
-            .setDescription(`Added card to **${deck.deck_name}**`)
-            .addFields({ name: 'Content', value: content.substring(0, 1024) })
-            .setFooter({ text: `Card ID: ${result.insertId}` })
-            .setTimestamp();
-
-        if (imageUrl) {
-            embed.setImage(imageUrl);
-        }
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'edit') {
-        const cardId = interaction.options.getInteger('card_id');
-        const content = interaction.options.getString('content');
-
-        // Verify card ownership
-        const [[card]] = await pool.execute(`
-            SELECT c.*, d.guild_id
-            FROM qotd_cards c
-            JOIN qotd_decks d ON c.deck_id = d.deck_id
-            WHERE c.card_id = ? AND d.guild_id = ?
-        `, [cardId, interaction.guild.id]);
-
-        if (!card) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Card Not Found')
-                    .setDescription('Card not found or you don\'t have permission to edit it.')
-                ]
-            });
-        }
-
-        await pool.execute(
-            'UPDATE qotd_cards SET content = ? WHERE card_id = ?',
-            [content, cardId]
-        );
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Card Updated')
-            .setDescription('Successfully updated card content')
-            .addFields({ name: 'New Content', value: content.substring(0, 1024) })
-            .setFooter({ text: `Card ID: ${cardId}` })
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'delete') {
-        const cardId = interaction.options.getInteger('card_id');
-
-        // Verify card ownership
-        const [[card]] = await pool.execute(`
-            SELECT c.*, d.guild_id, d.deck_name
-            FROM qotd_cards c
-            JOIN qotd_decks d ON c.deck_id = d.deck_id
-            WHERE c.card_id = ? AND d.guild_id = ?
-        `, [cardId, interaction.guild.id]);
-
-        if (!card) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Card Not Found')
-                    .setDescription('Card not found or you don\'t have permission to delete it.')
-                ]
-            });
-        }
-
-        await pool.execute('DELETE FROM qotd_cards WHERE card_id = ?', [cardId]);
-
-        // Update deck card count
-        await pool.execute(
-            'UPDATE qotd_decks SET card_count = card_count - 1 WHERE deck_id = ?',
-            [card.deck_id]
-        );
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('Card Deleted')
-            .setDescription(`Deleted card from **${card.deck_name}**`)
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-    else if (subcommand === 'view') {
-        const deckId = interaction.options.getInteger('deck_id');
-        const page = interaction.options.getInteger('page') || 1;
-        const perPage = 10;
-        const offset = (page - 1) * perPage;
-
-        // Verify deck access
-        const [[deck]] = await pool.execute(
-            'SELECT * FROM qotd_decks WHERE deck_id = ? AND (guild_id = ? OR is_community = 1)',
-            [deckId, interaction.guild.id]
-        );
-
-        if (!deck) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Deck Not Found')
-                    .setDescription('Deck not found or not accessible.')
-                ]
-            });
-        }
-
-        const [cards] = await pool.execute(
-            'SELECT * FROM qotd_cards WHERE deck_id = ? ORDER BY position LIMIT ? OFFSET ?',
-            [deckId, perPage, offset]
-        );
-
-        if (cards.length === 0) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'warning'))
-                    .setTitle('No Cards')
-                    .setDescription('This deck has no cards.')
-                ]
-            });
-        }
-
-        const totalPages = Math.ceil(deck.card_count / perPage);
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(`${deck.deck_name} - Cards`)
-            .setDescription(cards.map(c =>
-                `**${c.card_id}.** ${c.content.substring(0, 100)}${c.content.length > 100 ? '...' : ''}`
-            ).join('\n\n'))
-            .setFooter({ text: `Page ${page}/${totalPages} | ${deck.card_count} total cards` })
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    }
-}
-
-// Suggest handler
-async function handleSuggest(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-
-    const content = interaction.options.getString('content');
-    const type = interaction.options.getString('type') || 'question';
-
-    await pool.execute(
-        'INSERT INTO qotd_suggestions (guild_id, user_id, content, suggestion_type) VALUES (?, ?, ?, ?)',
-        [interaction.guild.id, interaction.user.id, content, type]
-    );
-
-    const embed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'success'))
-        .setTitle('Suggestion Submitted')
-        .setDescription('Your suggestion has been submitted to server staff for review.')
-        .addFields({ name: 'Content', value: content.substring(0, 1024) })
-        .setTimestamp();
-
-    await interaction.editReply({ embeds: [embed] });
-}
-
-// Post handler
-async function handlePost(interaction) {
-    await interaction.deferReply();
-
-    const channel = interaction.options.getChannel('channel');
-
-    // Get channel config
-    const [[config]] = await pool.execute(
-        'SELECT * FROM qotd_channels WHERE channel_id = ?',
-        [channel.id]
-    );
-
-    if (!config || !config.active_deck_id) {
-        return interaction.editReply({
-            embeds: [new EmbedBuilder()
-                .setColor(themeColor(interaction.guildId, 'danger'))
-                .setTitle('Not Configured')
-                .setDescription(`${channel} is not configured or has no active deck. Use \`/qotd setup channel\` and \`/qotd deck select\`.`)
-            ]
-        });
-    }
-
-    // Import and use the posting logic
-    const { postQOTD } = await import('../../core/qotd-poster.js');
-    const result = await postQOTD(interaction.client, config);
-
-    if (result.success) {
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'success'))
-            .setTitle('QOTD Posted')
-            .setDescription(`Successfully posted to ${channel}`)
-            .addFields({ name: 'Content', value: result.content.substring(0, 1024) })
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [embed] });
-    } else {
-        throw new Error(result.error || 'Failed to post QOTD');
-    }
-}
-
-// View handler
-async function handleView(interaction) {
-    await interaction.deferReply();
-
-    const channel = interaction.options.getChannel('channel');
-
-    const [[config]] = await pool.execute(
-        'SELECT * FROM qotd_channels WHERE channel_id = ?',
-        [channel.id]
-    );
-
-    if (!config) {
-        return interaction.editReply({
-            embeds: [new EmbedBuilder()
-                .setColor(themeColor(interaction.guildId, 'warning'))
-                .setTitle('Not Configured')
-                .setDescription(`${channel} has not been set up for QOTD.`)
-            ]
-        });
-    }
-
-    // Get active deck info
-    let deckInfo = 'None selected';
-    if (config.active_deck_id) {
-        const [[deck]] = await pool.execute(
-            'SELECT * FROM qotd_decks WHERE deck_id = ?',
-            [config.active_deck_id]
-        );
-        if (deck) {
-            deckInfo = `${deck.deck_name} (${deck.card_count} cards)`;
-        }
-    }
-
-    const embed = new EmbedBuilder()
-        .setColor(config.embed_color || '#5865f2')
-        .setTitle('QOTD Configuration')
-        .setDescription(`Settings for ${channel}`)
-        .addFields(
-            { name: 'Status', value: config.enabled ? '✅ Enabled' : '❌ Disabled', inline: true },
-            { name: 'Schedule', value: scheduleText(config), inline: true },
-            { name: 'Post Time', value: config.schedule_type === 'custom' ? '—' : `${String(config.schedule_time || '09:00').slice(0, 5)} ${config.timezone || 'UTC'}`, inline: true },
-            { name: 'Active Deck', value: deckInfo, inline: true },
-            { name: 'Mode', value: config.mode.charAt(0).toUpperCase() + config.mode.slice(1), inline: true },
-            { name: 'Threads', value: config.thread_enabled ? 'Enabled' : 'Disabled', inline: true },
-            { name: 'Embed Title', value: config.embed_title || 'Question of the Day' },
-            { name: 'Last Posted', value: config.last_posted_at ? `<t:${Math.floor(new Date(config.last_posted_at).getTime() / 1000)}:R>` : 'Never' }
-        )
-        .setTimestamp();
-
-    await interaction.editReply({ embeds: [embed] });
-}
-
-
-// Library handlers — the shared pool and its anti-repetition rules.
-async function handleLibrary(interaction, subcommand) {
-    await interaction.deferReply();
-
-    if (subcommand === 'stats') {
-        const [[channel]] = await pool.execute(
-            'SELECT repeat_window_days FROM qotd_channels WHERE guild_id = ? ORDER BY created_at LIMIT 1',
-            [interaction.guild.id]
-        );
-        const windowDays = channel?.repeat_window_days || DEFAULT_WINDOW_DAYS;
-        const coverage = await libraryCoverage(interaction.guild.id, windowDays);
-
-        const [themes] = await pool.execute(
-            'SELECT theme, COUNT(*) AS n FROM qotd_library WHERE active = 1 GROUP BY theme ORDER BY theme'
-        );
-        const [[recent]] = await pool.execute(
-            `SELECT COUNT(*) AS posts, COUNT(DISTINCT variant_group) AS distinct_qs
-             FROM qotd_history WHERE guild_id = ? AND posted_at > DATE_SUB(NOW(), INTERVAL ? DAY)`,
-            [interaction.guild.id, windowDays]
-        );
-
-        // Runway is in groups, not rows: two rewordings of one question are one slot.
-        const daysOfRunway = coverage.remaining;
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle('QOTD Library')
-            .setDescription(
-                `**${coverage.libraryQuestions}** questions in **${themes.length}** themes, ` +
-                `**${coverage.distinctGroups}** of them distinct once rewordings are collapsed.`
-            )
-            .addFields(
-                { name: 'No-repeat window', value: `${windowDays} days`, inline: true },
-                { name: 'Used in that window', value: `${coverage.usedInWindow}`, inline: true },
-                { name: 'Days of runway left', value: `${daysOfRunway}`, inline: true },
-                { name: 'Posted here recently', value: `${recent.posts} posts, ${recent.distinct_qs} distinct questions`, inline: false },
-                { name: 'Themes', value: themes.map(t => `${t.theme} (${t.n})`).join(' · ').slice(0, 1024), inline: false }
-            )
-            .setTimestamp();
-
-        return interaction.editReply({ embeds: [embed] });
-    }
-
-    if (subcommand === 'preview') {
-        const channel = interaction.options.getChannel('channel');
-        const days = interaction.options.getInteger('days') || 7;
-
-        const [[config]] = await pool.execute(
-            'SELECT * FROM qotd_channels WHERE channel_id = ?', [channel.id]
-        );
-        if (!config) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Not configured')
-                    .setDescription(`${channel} has no QOTD setup. Run \`/qotd setup channel\` first.`)]
-            });
-        }
-
-        // Preview only reads — it never writes history, so the real rotation is unaffected.
-        // That also means each previewed day is picked as if it were the only one: two
-        // consecutive previews can show the same question twice where the live run would not.
-        const lines = [];
-        for (let d = 0; d < days; d++) {
-            const { question, tier } = await selectLibraryQuestion(config, { dayOffset: d });
-            lines.push(question
-                ? `**+${d}d** \`${question.theme}\` ${question.content}${tier === 'exhausted' ? ' ⚠️' : ''}`
-                : `**+${d}d** — nothing available`);
-        }
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(`Next ${days} days in #${channel.name}`)
-            .setDescription(lines.join('\n\n').slice(0, 4000))
-            .setFooter({ text: 'Preview is read-only and approximate — it does not reserve these questions.' })
-            .setTimestamp();
-
-        return interaction.editReply({ embeds: [embed] });
-    }
-
-    if (subcommand === 'source') {
-        const channel = interaction.options.getChannel('channel');
-        const mode = interaction.options.getString('mode');
-        const window = interaction.options.getInteger('window');
-
-        const [[config]] = await pool.execute(
-            'SELECT * FROM qotd_channels WHERE channel_id = ?', [channel.id]
-        );
-        if (!config) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Not configured')
-                    .setDescription(`${channel} has no QOTD setup. Run \`/qotd setup channel\` first.`)]
-            });
-        }
-
-        if (mode === 'deck' && !config.active_deck_id) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('No deck selected')
-                    .setDescription('Deck-only mode needs a deck. Use `/qotd deck select` first, or pick the shared library.')]
-            });
-        }
-
-        await pool.execute(
-            `UPDATE qotd_channels SET source_mode = ?${window ? ', repeat_window_days = ?' : ''} WHERE channel_id = ?`,
-            window ? [mode, window, channel.id] : [mode, channel.id]
-        );
-
-        const explain = {
-            library: 'Questions come from the shared library, filtered so nothing repeats here inside the window and other servers get different questions.',
-            deck: 'Questions come only from this server\'s own deck. The no-repeat window does not apply.',
-            mixed: 'This server\'s unposted deck cards go out first, then the shared library takes over.',
-        }[mode];
-
-        return interaction.editReply({
-            embeds: [new EmbedBuilder()
-                .setColor(themeColor(interaction.guildId, 'success'))
-                .setTitle('Question source updated')
-                .setDescription(explain)
-                .addFields(
-                    { name: 'Channel', value: `${channel}`, inline: true },
-                    { name: 'Source', value: mode, inline: true },
-                    { name: 'No-repeat window', value: `${window || config.repeat_window_days || DEFAULT_WINDOW_DAYS} days`, inline: true }
-                )
-                .setTimestamp()]
-        });
-    }
-
-    if (subcommand === 'themes') {
-        const channel = interaction.options.getChannel('channel');
-        const mute = interaction.options.getString('mute');
-
-        const [themes] = await pool.execute(
-            'SELECT theme, COUNT(*) AS n FROM qotd_library WHERE active = 1 GROUP BY theme ORDER BY theme'
-        );
-        const known = new Set(themes.map(t => t.theme));
-
-        if (mute !== null && !channel) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Which channel?')
-                    .setDescription('Muting themes is per-channel — pass the QOTD channel as well.')]
-            });
-        }
-
-        if (mute === null) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'primary'))
-                    .setTitle('Library themes')
-                    .setDescription(themes.map(t => `\`${t.theme}\` — ${t.n} questions`).join('\n'))
-                    .setFooter({ text: 'Mute themes with /qotd library themes channel:#chan mute:absurd,sports' })]
-            });
-        }
-
-        const requested = mute.toLowerCase() === 'none'
-            ? []
-            : mute.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
-        const unknown = requested.filter(t => !known.has(t));
-        if (unknown.length) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('Unknown theme')
-                    .setDescription(`No such theme: ${unknown.map(t => `\`${t}\``).join(', ')}\n\nValid: ${[...known].join(', ')}`)]
-            });
-        }
-        if (requested.length >= known.size) {
-            return interaction.editReply({
-                embeds: [new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'danger'))
-                    .setTitle('That mutes everything')
-                    .setDescription('Muting every theme would leave nothing to post. Leave at least one unmuted.')]
-            });
-        }
-
-        await pool.execute(
-            'UPDATE qotd_channels SET theme_blocklist = ? WHERE channel_id = ?',
-            [requested.length ? JSON.stringify(requested) : null, channel.id]
-        );
-
-        const remaining = themes.filter(t => !requested.includes(t.theme));
-        return interaction.editReply({
-            embeds: [new EmbedBuilder()
-                .setColor(themeColor(interaction.guildId, 'success'))
-                .setTitle(requested.length ? 'Themes muted' : 'Theme filter cleared')
-                .setDescription(requested.length
-                    ? `${channel} will never post: ${requested.map(t => `\`${t}\``).join(', ')}`
-                    : `${channel} now draws from every theme.`)
-                .addFields({
-                    name: 'Questions still available',
-                    value: `${remaining.reduce((n, t) => n + t.n, 0)} across ${remaining.length} themes`,
-                })
-                .setTimestamp()]
-        });
-    }
-}
+        await pool.execute('INSERT INTO qotd_suggestions (guild_id, user_id, content, suggestion_type) VALUES (?, ?, ?, ?)',
+            [interaction.guildId, interaction.user.id, content, interaction.options.getString('type') || 'question']);
+        return answer(interaction, 'success', 'Suggestion sent', `The staff of this server will look at it.\n\n${content}`);
+    },
+
+    async post(interaction) {
+        const row = await channelFor(interaction);
+        if (!row) return null;
+        const r = await postNow(interaction.guild, row, interaction.user.id);
+        return r.ok ? answer(interaction, 'success', 'Question posted', `${r.say}\n\n${r.content}`) : refused(interaction, r.error);
+    },
+
+    async view(interaction) {
+        const row = await channelFor(interaction);
+        if (!row) return null;
+        const pings = listOf(row.ping_role_ids);
+        return answer(interaction, 'primary', 'Question of the Day', (await facts(interaction, row)).filter(Boolean).join('\n'), [
+            { name: 'Title', value: row.embed_title || 'Question of the Day', inline: true },
+            { name: 'Asked as', value: { poll: 'Polls', mixed: 'Questions and polls' }[row.post_format] ?? 'Questions', inline: true },
+            { name: 'Last question', value: row.last_posted_at ? `<t:${Math.floor(new Date(row.last_posted_at).getTime() / 1000)}:R>` : 'Never', inline: true },
+            { name: 'Thread', value: row.thread_enabled ? 'Yes' : 'No', inline: true },
+            { name: 'Pinned', value: row.pin_message ? 'Yes' : 'No', inline: true },
+            { name: 'Pings', value: pings.length ? pings.map((id) => `<@&${id}>`).join(' ') : 'Nobody', inline: true },
+        ]);
+    },
+
+    // The shared library and its anti-repetition rules.
+    async 'library stats'(interaction) {
+        const [first] = await channelsOf(interaction.guildId);
+        const [coverage, themes] = await Promise.all([libraryCoverage(first ?? { guild_id: interaction.guildId }), libraryThemes()]);
+        return answer(interaction, 'primary', 'The question library',
+            `${questions(coverage.different)} for this server${first ? ` (as <#${first.channel_id}> is set)` : ''}. ${questions(coverage.left)} not asked here in the last ${coverage.windowDays} days. Rewordings of one question count once.`,
+            [{ name: 'Topics', value: themes.map((t) => `${t.theme} (${t.n})`).join(', ').slice(0, 1024) }]);
+    },
+
+    async 'library preview'(interaction) {
+        const row = await channelFor(interaction);
+        if (!row) return null;
+        const plan = await upcoming({ ...row, enabled: 1 }, interaction.options.getInteger('days') || 7);
+        if (!plan.length) return refused(interaction, 'There is no question to show. `/qotd view` tells how this channel is set up.');
+        return answer(interaction, 'primary', 'What comes next', [`<#${row.channel_id}>. A question from the library changes when another server asks it first.`,
+            ...plan.map(({ at, question }) => `**${whenText(at, row.timezone)}** ${question.content}`)].join('\n\n'));
+    },
+
+    async 'library source'(interaction) {
+        const row = await channelFor(interaction);
+        const mode = interaction.options.getString('mode'), window = interaction.options.getInteger('window');
+        return row && change(interaction, row, { source_mode: mode, ...(window ? { repeat_window_days: window } : {}) }, 'Source of the questions changed');
+    },
+
+    async 'library themes'(interaction) {
+        const mute = interaction.options.getString('mute'), themes = await libraryThemes();
+        if (mute === null) return answer(interaction, 'primary', 'Topics of the library', `${themes.map((t) => `\`${t.theme}\`: ${questions(t.n)}`).join('\n')}\n\nLeave some out with \`mute:\`, for example \`mute: absurd, sports\`.`);
+        const row = await channelFor(interaction);
+        if (!row) return null;
+        const wanted = mute.trim().toLowerCase() === 'none' ? [] : mute.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
+        const unknown = wanted.filter((t) => !themes.some((x) => x.theme === t));
+        if (unknown.length) return refused(interaction, `There is no topic called ${unknown.map((t) => `\`${t}\``).join(', ')}. The topics are: ${themes.map((t) => t.theme).join(', ')}.`);
+        return change(interaction, row, { theme_blocklist: wanted }, wanted.length ? 'Topics left out' : 'All topics are in again');
+    },
+};

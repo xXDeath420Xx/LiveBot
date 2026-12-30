@@ -1,8 +1,25 @@
-import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType } from 'discord.js';
+import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType, escapeMarkdown } from 'discord.js';
 import { themeColor } from '../../core/guild-theme.js';
 import logger from '../../utils/logger.js';
 import pool from '../../utils/db.js';
 import { parseScheduleStart, isEventSlugTaken } from '../../core/schedule-manager.js';
+import { refusePingBy, refuseSettingsBy } from '../../core/staff-rights.js';
+
+/** What /schedule signup create and edit both take (core/event-cards.js checks it). */
+const eventOptions = (sub) => sub
+  .addStringOption(opt => opt.setName('timezone').setDescription('Time zone of the start (default: yours, then the server\'s)').setAutocomplete(true))
+  .addStringOption(opt => opt.setName('note').setDescription('Details shown on the card').setMaxLength(1500))
+  .addAttachmentOption(opt => opt.setName('picture').setDescription('A picture for the card'))
+  .addIntegerOption(opt => opt.setName('seats').setDescription('How many can take part; the rest go on a waiting list (0 = no limit)').setMinValue(0).setMaxValue(9999))
+  .addIntegerOption(opt => opt.setName('reminder').setDescription('Mention everybody who is in this many minutes before the start (0 = none)').setMinValue(0).setMaxValue(10080))
+  .addStringOption(opt => opt.setName('repeat').setDescription('Post the next one by itself')
+    .addChoices(
+      { name: 'Never', value: 'never' },
+      { name: 'Every day', value: 'daily:1' },
+      { name: 'Every week', value: 'weekly:1' },
+      { name: 'Every 2 weeks', value: 'weekly:2' },
+      { name: 'Every month', value: 'monthly:1' }
+    ));
 
 export default {
   category: 'community',
@@ -156,7 +173,7 @@ export default {
                 { name: 'Every 2 weeks', value: 'weekly:2' },
                 { name: 'Monthly', value: 'monthly:1' }
               ))
-            .addStringOption(opt => opt.setName('timezone').setDescription('Time zone of the start time (default UTC)').setAutocomplete(true))
+            .addStringOption(opt => opt.setName('timezone').setDescription('Time zone of the start time (default: the server\'s)').setAutocomplete(true))
             .addChannelOption(opt => opt.setName('channel').setDescription('Voice/stage channel (empty = event outside Discord)')
               .addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice))
             .addStringOption(opt => opt.setName('location').setDescription('Location, for events outside Discord').setMaxLength(100))
@@ -194,6 +211,38 @@ export default {
               .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
             .addRoleOption(opt => opt.setName('announce_role').setDescription('Role to ping in start announcements'))
         )
+    )
+    // Event cards with "I'm in", "Maybe" and "Can't come" (core/event-cards.js); also on the dashboard, page event-reminders
+    .addSubcommandGroup(group =>
+      group
+        .setName('signup')
+        .setDescription('Events people sign up for: seats, a waiting list, a reminder')
+        .addSubcommand(sub =>
+          eventOptions(sub.setName('create')
+            .setDescription('Post a card for an event (Manage Events)')
+            .addStringOption(opt => opt.setName('title').setDescription('What it is').setRequired(true).setMaxLength(200))
+            .addStringOption(opt => opt.setName('start').setDescription('YYYY-MM-DD HH:MM (24h), or "in 2h 30m"').setRequired(true)))
+            .addChannelOption(opt => opt.setName('channel').setDescription('Where the card goes (default: here)')
+              .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+            .addRoleOption(opt => opt.setName('ping_role').setDescription('Role to ping when the card is posted'))
+        )
+        .addSubcommand(sub =>
+          eventOptions(sub.setName('edit')
+            .setDescription('Change an event; its answers stay (Manage Events)')
+            .addIntegerOption(opt => opt.setName('event').setDescription('Which one').setRequired(true).setAutocomplete(true))
+            .addStringOption(opt => opt.setName('title').setDescription('What it is').setMaxLength(200))
+            .addStringOption(opt => opt.setName('start').setDescription('YYYY-MM-DD HH:MM (24h), or "in 2h 30m"; those who are in are told')))
+        )
+        .addSubcommand(sub =>
+          sub.setName('list')
+            .setDescription('Events that are still to come')
+        )
+        .addSubcommand(sub =>
+          sub.setName('cancel')
+            .setDescription('Cancel an event and tell those who are in (Manage Events)')
+            .addIntegerOption(opt => opt.setName('event').setDescription('Which one').setRequired(true).setAutocomplete(true))
+            .addBooleanOption(opt => opt.setName('stop_repeating').setDescription('Also cancel the ones after it'))
+        )
     ),
 
   async execute(interaction) {
@@ -208,6 +257,16 @@ export default {
         logger.error('[Schedule] /schedule discord failed', { error: error.message, stack: error.stack, guildId: interaction.guildId, subcommand });
         const method = interaction.deferred || interaction.replied ? 'editReply' : 'reply';
         return interaction[method]({ content: 'Something went wrong handling that event command.', ephemeral: true }).catch(() => {});
+      }
+    }
+
+    if (subcommandGroup === 'signup') {
+      try {
+        return await this.handleSignups(interaction, subcommand);
+      } catch (error) {
+        logger.error('[Schedule] /schedule signup failed', { error: error.message, stack: error.stack, guildId: interaction.guildId, subcommand });
+        const method = interaction.deferred || interaction.replied ? 'editReply' : 'reply';
+        return interaction[method]({ content: 'Something went wrong. Try again in a moment.', ephemeral: true }).catch(() => {});
       }
     }
 
@@ -705,6 +764,8 @@ export default {
     const updateType = interaction.options.getString('type') || 'ticker';
     const pingRole = interaction.options.getRole('ping_role');
     const announceBefore = interaction.options.getInteger('announce_before');
+    const no = pingRole && await refusePingBy(interaction, pingRole);
+    if (no) return interaction.editReply({ content: no });
 
     const event = await manager.getEvent(interaction.guild.id, eventSlug);
     if (!event) {
@@ -812,7 +873,7 @@ export default {
   },
 
   async handleRecurringAdd(interaction, em) {
-    const { buildRule, nextOccurrenceAfter, describeRule } = await import('../../core/recurrence-rule.js');
+    const { describeRule } = await import('../../core/recurrence-rule.js');
     const { resolveZone } = await import('../../core/timezone-manager.js');
 
     const name = interaction.options.getString('name', true).trim();
@@ -824,57 +885,22 @@ export default {
     const duration = interaction.options.getInteger('duration') || 60;
     const description = interaction.options.getString('description')?.trim() || null;
 
-    if (!channel && !location) {
-      return interaction.reply({ content: 'Pick a voice/stage **channel**, or give a **location** for an event outside Discord.', ephemeral: true });
-    }
-
-    const tz = tzInput ? resolveZone(tzInput) : 'UTC';
-    if (!tz) {
+    // Left out: the server's own time zone.
+    const tz = tzInput ? resolveZone(tzInput) : null;
+    if (tzInput && !tz) {
       return interaction.reply({ content: `Unknown time zone \`${tzInput}\`. Pick one from the list, e.g. \`America/New_York\`.`, ephemeral: true });
     }
 
-    let rule;
-    try {
-      rule = buildRule({ freq, interval: Number(interval) || 1, tz, start });
-    } catch (err) {
-      return interaction.reply({ content: err.message, ephemeral: true });
-    }
-
-    const me = interaction.guild.members.me;
-    const canCreate = me?.permissions.has(PermissionFlagsBits.ManageEvents) ||
-      (PermissionFlagsBits.CreateEvents !== undefined && me?.permissions.has(PermissionFlagsBits.CreateEvents));
-    if (!canCreate) {
-      return interaction.reply({ content: 'I need the **Create Events** (or **Manage Events**) permission to create events.', ephemeral: true });
-    }
-
     await interaction.deferReply({ ephemeral: true });
-
-    const eventType = channel ? (channel.type === ChannelType.GuildStageVoice ? 'stage' : 'voice') : 'external';
-    const firstStartMs = nextOccurrenceAfter(rule, Date.now() + 2 * 60_000).startMs;
-    const templateId = await em.createTemplate({
-      guildId: interaction.guild.id,
-      name,
-      description,
-      rule,
-      firstStartMs,
-      durationMinutes: duration,
-      eventType,
-      channelId: channel?.id || null,
-      location: channel ? null : location,
-      creatorId: interaction.user.id
+    const result = await em.addRepeating({
+      guild: interaction.guild, userId: interaction.user.id, name, description, freq, interval: Number(interval) || 1, start, tz, channel, location, durationMinutes: duration
     });
-
-    const result = await em.createNextOccurrence(templateId, { client: interaction.client, expectedLastEventId: null });
-    if (!result.ok) {
-      // Nothing was created: drop the template so a corrected retry starts clean.
-      await em.removeTemplate(interaction.guild, templateId);
-      return interaction.editReply({ content: `Could not create the event: ${result.error}` });
-    }
+    if (!result.ok) return interaction.editReply({ content: result.error });
 
     const s = Math.floor(result.startMs / 1000);
     return interaction.editReply({
-      content: `Repeating event **${name}** created (#${templateId}).\n` +
-               `${describeRule(rule)}\n` +
+      content: `Repeating event **${name}** created (#${result.id}).\n` +
+               `${describeRule(result.rule)}\n` +
                `First event: <t:${s}:F> — https://discord.com/events/${interaction.guild.id}/${result.event.id}\n` +
                'The next one is created automatically when this one ends.'
     });
@@ -884,7 +910,7 @@ export default {
     const { parseRule, describeRule } = await import('../../core/recurrence-rule.js');
     const templates = await em.listTemplates(interaction.guild.id);
     if (!templates.length) {
-      return interaction.reply({ content: 'No repeating events yet. Create one with `/schedule discord recurring-add`.', ephemeral: true });
+      return interaction.reply({ content: 'No repeating events yet. Create one with `/schedule discord recurring-add`, or on the dashboard under Event sign-ups and reminders.', ephemeral: true });
     }
 
     const lines = templates.slice(0, 20).map(t => {
@@ -923,8 +949,11 @@ export default {
 
     if (Object.keys(patch).length) {
       try {
-        const { setConfig } = await import('../../core/feature-config.js');
-        await setConfig('event-reminders', interaction.guild.id, patch, interaction.user.id);
+        const { getConfig, setConfig } = await import('../../core/feature-config.js');
+        const before = await getConfig('event-reminders', interaction.guild.id);
+        const no = await refuseSettingsBy(interaction, before, patch, { on: 'announce_enabled', channel: 'announce_channel_id', role: 'announce_role_id' });
+        if (no) return interaction.reply({ content: `Nothing saved: ${no}`, ephemeral: true });
+        await em.afterSettings(interaction.guild.id, before, await setConfig('event-reminders', interaction.guild.id, patch, interaction.user.id));
       } catch (err) {
         logger.error('[Schedule] Saving event reminder settings failed', { error: err.message, guildId: interaction.guildId });
         return interaction.reply({ content: `Could not save settings: ${err.message}`, ephemeral: true });
@@ -947,8 +976,92 @@ export default {
     return interaction.reply({ embeds: [embed], ephemeral: true });
   },
 
+  async handleSignups(interaction, subcommand) {
+    if (!interaction.guild) {
+      return interaction.reply({ content: 'Use this in a server.', ephemeral: true });
+    }
+    const { guild, user, options } = interaction;
+    const cards = await import('../../core/event-cards.js');
+    const when = (row) => `<t:${Math.floor(new Date(row.starts_at).getTime() / 1000)}:F>`;
+    const link = (row) => `https://discord.com/channels/${guild.id}/${row.channel_id}/${row.message_id}`;
+
+    if (subcommand === 'list') {
+      await interaction.deferReply({ ephemeral: true });
+      const events = await cards.listEvents(guild.id);
+      if (!events.length) return interaction.editReply({ content: 'No events yet. Post one with `/schedule signup create`, or on the dashboard under Event sign-ups and reminders.' });
+      const lines = events.slice(0, 20).map((e) => `**${escapeMarkdown(e.title)}** (#${e.id})\n${when(e)}, ${e.seated.length}${e.seats ? ` of ${e.seats}` : ''} in`
+        + `${e.waiting.length ? `, ${e.waiting.length} waiting` : ''}${e.repeat_rule ? ', repeats' : ''}\n${e.message_id ? link(e) : e.problem || 'Not posted yet'}`);
+      const embed = new EmbedBuilder().setColor(themeColor(guild.id, 'primary')).setTitle('Events to come').setDescription(lines.join('\n\n').slice(0, 4096));
+      if (events.length > 20) embed.setFooter({ text: `The next 20 of ${events.length}. The dashboard shows all of them.` });
+      return interaction.editReply({ embeds: [embed] });
+    }
+
+    if (!this.canManageEvents(interaction)) {
+      return interaction.reply({ content: 'You need the **Manage Events** permission to do that.', ephemeral: true });
+    }
+    await interaction.deferReply({ ephemeral: true });
+
+    if (subcommand === 'cancel') {
+      const done = await cards.cancelEvent({ guild, id: options.getInteger('event', true), all: options.getBoolean('stop_repeating') || false });
+      return interaction.editReply({ content: done.error || `**${escapeMarkdown(done.row.title)}** on ${when(done.row)} is cancelled.${done.next ? ` The next one is on ${when(done.next)}.` : ''}` });
+    }
+
+    const was = subcommand === 'edit' ? await cards.openEvent(guild.id, options.getInteger('event', true)) : null;
+    if (subcommand === 'edit' && !was) return interaction.editReply({ content: 'That event is over, or somebody deleted it.' });
+
+    const { resolveZone, getUserSettings } = await import('../../core/timezone-manager.js');
+    const { getGuildTimezone } = await import('../../utils/guild-timezone.js');
+    const typed = options.getString('timezone');
+    const timezone = typed ? resolveZone(typed) : resolveZone((await getUserSettings(user.id).catch(() => null))?.time_zone) || resolveZone(await getGuildTimezone(guild.id)) || 'UTC';
+    if (!timezone) return interaction.editReply({ content: `Unknown time zone \`${typed.slice(0, 60).replace(/`/g, '')}\`. Pick one from the list, for example \`America/New_York\`.` });
+
+    let image = was?.image_url;
+    const picture = options.getAttachment('picture');
+    if (picture) {
+      const { savePictureFrom } = await import('../../core/event-card-picture.js');
+      const saved = await savePictureFrom(guild.id, picture);
+      if (saved.error) return interaction.editReply({ content: saved.error });
+      image = saved.url;
+    }
+    const repeat = options.getString('repeat');
+    const start = options.getString('start');
+    const input = {
+      title: options.getString('title') ?? was?.title,
+      start: start ?? (was && `<t:${Math.floor(new Date(was.starts_at).getTime() / 1000)}>`),
+      timezone,
+      channel_id: was ? was.channel_id : (options.getChannel('channel') ?? interaction.channel).id,
+      note: options.getString('note') ?? was?.note,
+      image_url: image,
+      seats: (options.getInteger('seats') ?? was?.seats) || null,
+      remind_minutes: (options.getInteger('reminder') ?? was?.remind_minutes) || null,
+      repeat: repeat === 'never' ? '' : repeat ?? (was ? cards.repeatOf(was.repeat_rule) : ''),
+      ping_role_id: was ? was.ping_role_id : options.getRole('ping_role')?.id
+    };
+    const done = was ? await cards.editEvent({ guild, userId: user.id, id: was.id, input, tellThem: true }) : await cards.createEvent({ guild, userId: user.id, input });
+    if (done.error) return interaction.editReply({ content: done.error });
+    const { pingProblem } = await import('../../core/feed-target.js');
+    return interaction.editReply({ content: [
+      `${was ? 'Saved' : 'Posted'}: ${done.row.message_id ? link(done.row) : `**${escapeMarkdown(done.row.title)}**`}`,
+      `It starts ${when(done.row)}${start && !/^in\b|^</i.test(start.trim()) ? ` (you wrote the time in ${timezone})` : ''}.`,
+      done.row.repeat_rule && `${cards.repeatText(done.row.repeat_rule)}. The next card is posted an hour after this one starts.`,
+      done.late && 'No reminder goes out, because the event starts too soon for it.',
+      !was && pingProblem(guild, guild.channels.cache.get(done.row.channel_id) ?? null, done.row.ping_role_id),
+      done.problem
+    ].filter(Boolean).join('\n') });
+  },
+
   async autocomplete(interaction) {
     const focused = interaction.options.getFocused(true);
+    if (focused.name === 'event' && interaction.options.getSubcommandGroup(false) === 'signup') {
+      const { listEvents } = await import('../../core/event-cards.js');
+      const { formatTimeInZone, getGuildTimezone } = await import('../../utils/guild-timezone.js');
+      const zone = await getGuildTimezone(interaction.guildId);
+      const text = String(focused.value ?? '').toLowerCase();
+      const events = (await listEvents(interaction.guildId).catch(() => [])).filter((e) => `${e.id} ${e.title}`.toLowerCase().includes(text));
+      return interaction.respond(events.slice(0, 25).map((e) => ({
+        name: `${e.title.slice(0, 60)}, ${formatTimeInZone(e.starts_at, zone, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`, value: e.id
+      }))).catch(() => {});
+    }
     if (focused.name !== 'timezone') return interaction.respond([]).catch(() => {});
     const { searchZones } = await import('../../core/timezone-manager.js');
     const zones = searchZones(focused.value, 25);

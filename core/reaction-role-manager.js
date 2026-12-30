@@ -1,12 +1,16 @@
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { channelIn } from '../utils/guild-channel.js';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, EmbedBuilder } from 'discord.js';
 import { generateWelcomeCard } from '../utils/welcomeCard.js';
 import { accessibleAttachment, welcomeCardAltText } from '../utils/accessible-attachment.js';
 import { themeColor } from './guild-theme.js';
 import { isFeatureOn } from './feature-config.js';
 import { capacityFor } from './reaction-role-bulk.js';
+import { levelsEarned, LEVELS_OFF_NOTE } from './leveling-state.js';
+import { openedFrom } from './pressed-component.js';
 import { buildPanelEmbed, applyPanelEmbedExtras, cleanPanelEmbedFields, nonDefaultEmbedFields, writablePanelEmbedFields, keepLiveExtras } from './reaction-role-embed.js';
+import { privateValue } from './private-values.js';
 
 export { buildPanelEmbed } from './reaction-role-embed.js';
 
@@ -262,8 +266,8 @@ class ReactionRoleManager {
         const [dbMapping] = await pool.execute(
           `SELECT rm.role_id FROM reaction_role_mappings rm
            JOIN reaction_role_panels rp ON rm.panel_id = rp.id
-           WHERE rp.message_id = ? AND rm.emoji_id = ?`,
-          [interaction.message.id, interaction.customId]
+           WHERE rp.message_id = ? AND rp.guild_id = ? AND rm.emoji_id = ?`,
+          [interaction.message.id, interaction.guildId, interaction.customId]
         );
         if (dbMapping.length > 0) {
           roleId = dbMapping[0].role_id;
@@ -283,20 +287,22 @@ class ReactionRoleManager {
 
       // Get panel info (optional — rr_ buttons work without a DB panel)
       const [panels] = await pool.execute(
-        'SELECT * FROM reaction_role_panels WHERE message_id = ?',
-        [interaction.message.id]
+        'SELECT * FROM reaction_role_panels WHERE message_id = ? AND guild_id = ?',
+        [interaction.message.id, interaction.guildId]
       );
 
       const panel = panels[0];
+      const [mappings] = panel
+        ? await pool.execute('SELECT role_id, min_level FROM reaction_role_mappings WHERE panel_id = ?', [panel.id])
+        : [[]];
 
-      // Handle unique mode if panel exists and is configured for it
-      if (panel?.panel_mode === 'unique' && !hasRole) {
-        const [allMappings] = await pool.execute(
-          'SELECT role_id FROM reaction_role_mappings WHERE panel_id = ?',
-          [panel.id]
-        );
-        const rolesToRemove = allMappings.map(m => m.role_id).filter(id => id !== roleId);
-        await member.roles.remove(rolesToRemove, 'Reaction Role: Unique mode').catch(() => {});
+      // Taking a role needs it to be on the panel now (its buttons can be older than the panel's list) and the level set for it. Without a
+      // saved panel the message has to show the button. That is enough to drop one as well; any other role, a mute role for example, stays.
+      const mapping = mappings.find((m) => m.role_id === roleId);
+      const shown = openedFrom(interaction, interaction.customId);
+      if (panel && !hasRole ? !mapping : !mapping && !shown) {
+        await interaction.editReply('This role is not on this panel any more.');
+        return true;
       }
 
       // Toggle role
@@ -304,24 +310,23 @@ class ReactionRoleManager {
         await member.roles.remove(role, 'Reaction Role: Button removed');
         await interaction.editReply(`Removed the **${role.name}** role!`);
       } else {
-        // Optional per-mapping level gate. Only enforced on the grant path —
-        // opt-out is always allowed regardless of level.
         if (panel) {
-          const [mappingRows] = await pool.execute(
-            'SELECT min_level FROM reaction_role_mappings WHERE panel_id = ? AND role_id = ? LIMIT 1',
-            [panel.id, roleId]
-          );
-          const minLevel = mappingRows[0]?.min_level || null;
+          const minLevel = mapping.min_level || null;
           if (minLevel && minLevel > 0) {
             const lm = interaction.client?.levelingManager;
             const rank = lm ? await lm.getUserRank(interaction.guild.id, interaction.user.id) : null;
             const userLevel = rank?.level || 0;
             if (userLevel < minLevel) {
+              const earning = await levelsEarned(interaction.client, interaction.guild.id);
               await interaction.editReply(
                 `🔒 You need to reach **level ${minLevel}** in this server before you can opt in here. You're currently **level ${userLevel}**.`
+                + (earning ? '' : ` ${LEVELS_OFF_NOTE}`)
               );
               return true;
             }
+          }
+          if (panel.panel_mode === 'unique') {
+            await member.roles.remove(mappings.map(m => m.role_id).filter(id => id !== roleId), 'Reaction Role: Unique mode').catch(() => {});
           }
         }
 
@@ -385,8 +390,8 @@ class ReactionRoleManager {
       logger.info(`[ReactionRoleManager] Select menu: user=${interaction.user.tag} values=${JSON.stringify(selectedRoles)} msgId=${interaction.message.id}`, { category: 'reaction-roles' });
 
       const [panels] = await pool.execute(
-        'SELECT * FROM reaction_role_panels WHERE message_id = ?',
-        [interaction.message.id]
+        'SELECT * FROM reaction_role_panels WHERE message_id = ? AND guild_id = ?',
+        [interaction.message.id, interaction.guildId]
       );
 
       const panel = panels[0];
@@ -484,18 +489,25 @@ class ReactionRoleManager {
   }
 
   /**
+   * The panel posted as this message in this server, or null. The message id is typed by whoever runs the command, so
+   * the server is always part of the look-up: a panel of another server is not found.
+   */
+  async panelByMessage(guildId, messageId) {
+    const [panels] = await pool.execute(
+      'SELECT * FROM reaction_role_panels WHERE message_id = ? AND guild_id = ?',
+      [messageId, guildId]
+    );
+    return panels[0] || null;
+  }
+
+  /**
    * /manage roles add-role. Writes the mapping exactly like the dashboard's "add role" does
    * (emoji_id / label / button_style) and re-renders the live message through the same
    * refreshPanelMessage the dashboard uses, so a command-added role looks and behaves the same.
    */
-  async addRoleToPanel(messageId, roleId, emoji, label, description, style = 'primary') {
+  async addRoleToPanel(guildId, messageId, roleId, emoji, label, description, style = 'primary') {
     try {
-      const [panels] = await pool.execute(
-        'SELECT * FROM reaction_role_panels WHERE message_id = ?',
-        [messageId]
-      );
-
-      const panel = panels[0];
+      const panel = await this.panelByMessage(guildId, messageId);
       if (!panel) return { success: false, error: 'Panel not found' };
 
       // Same limit as the dashboard: 25 buttons or dropdown options, 20 reactions per message.
@@ -546,14 +558,9 @@ class ReactionRoleManager {
     }
   }
 
-  async removeRoleFromPanel(messageId, roleId) {
+  async removeRoleFromPanel(guildId, messageId, roleId) {
     try {
-      const [panels] = await pool.execute(
-        'SELECT * FROM reaction_role_panels WHERE message_id = ?',
-        [messageId]
-      );
-
-      const panel = panels[0];
+      const panel = await this.panelByMessage(guildId, messageId);
       if (!panel) return { success: false, error: 'Panel not found' };
 
       const [removed] = await pool.execute(
@@ -572,14 +579,14 @@ class ReactionRoleManager {
       );
 
       if (mappings.length === 0) {
-        await this.deletePanel(messageId);
+        await this.deletePanel(guildId, messageId);
         return { success: true, deleted: true };
       }
 
       // Reaction panels: pull the bot's own reaction so the emoji stops inviting clicks (as the dashboard does).
       if ((panel.interaction_type || 'reaction') === 'reaction') {
         const gone = removed.map(m => m.emoji_id).filter(Boolean);
-        const channel = gone.length ? await this.client.channels.fetch(panel.channel_id).catch(() => null) : null;
+        const channel = gone.length ? await channelIn(this.client, guildId, panel.channel_id) : null;
         const message = channel ? await channel.messages.fetch(messageId).catch(() => null) : null;
         for (const reaction of message?.reactions.cache.values() ?? []) {
           if (!emojiIdCandidates(reaction.emoji).some(c => gone.includes(c))) continue;
@@ -599,38 +606,10 @@ class ReactionRoleManager {
     }
   }
 
-  async deletePanel(messageId) {
+  async deletePanel(guildId, messageId) {
     try {
-      const [panels] = await pool.execute(
-        'SELECT * FROM reaction_role_panels WHERE message_id = ?',
-        [messageId]
-      );
-
-      const panel = panels[0];
-      if (!panel) return false;
-
-      // Delete mappings
-      await pool.execute('DELETE FROM reaction_role_mappings WHERE panel_id = ?', [panel.id]);
-
-      // Delete panel
-      await pool.execute('DELETE FROM reaction_role_panels WHERE id = ?', [panel.id]);
-
-      // Delete message
-      const guild = this.client.guilds.cache.get(panel.guild_id);
-      if (guild) {
-        const channel = guild.channels.cache.get(panel.channel_id);
-        if (channel && channel.isTextBased()) {
-          const message = await channel.messages.fetch(messageId).catch(() => null);
-          if (message) await message.delete().catch(() => {});
-        }
-      }
-
-      logger.info(`[ReactionRoleManager] Deleted panel ${panel.id}`, {
-        guildId: panel.guild_id,
-        panelId: panel.id
-      });
-
-      return true;
+      const panel = await this.panelByMessage(guildId, messageId);
+      return panel ? await deleteStoredPanel({ guildId, panelId: panel.id, botClient: this.client }) : false;
     } catch (error) {
       logger.error(`[ReactionRoleManager] Failed to delete panel: ${error.message}`);
       return false;
@@ -650,14 +629,9 @@ class ReactionRoleManager {
     }
   }
 
-  async getPanelWithRoles(messageId) {
+  async getPanelWithRoles(guildId, messageId) {
     try {
-      const [panels] = await pool.execute(
-        'SELECT * FROM reaction_role_panels WHERE message_id = ?',
-        [messageId]
-      );
-
-      const panel = panels[0];
+      const panel = await this.panelByMessage(guildId, messageId);
       if (!panel) return null;
 
       const [mappings] = await pool.execute(
@@ -760,8 +734,7 @@ class ReactionRoleManager {
 
         // Check if this is a verification role and send welcome message
         // Only for grow community guilds that have this feature explicitly configured
-        const GROW_GUILDS = ['1000000000050660673', '1000000000036902969'];
-        if (role.name.toLowerCase().includes('verified') && GROW_GUILDS.includes(message.guild.id)
+        if (role.name.toLowerCase().includes('verified') && privateValue('growWelcomeServers', []).includes(message.guild.id)
             && await isFeatureOn('grow', message.guild.id)) {
           await this.sendGrowWelcomeMessage(message.guild, member);
         }
@@ -1002,7 +975,7 @@ export async function refreshPanelMessage({ guildId, panelId, botClient }) {
             'SELECT * FROM reaction_role_mappings WHERE panel_id = ? ORDER BY id ASC', [panelId]);
         if (mappings.length === 0) return 'no_mappings';
 
-        const channel = await botClient?.channels.fetch(panel.channel_id).catch(() => null);
+        const channel = await channelIn(botClient, guildId, panel.channel_id);
         const message = channel ? await channel.messages.fetch(panel.message_id).catch(() => null) : null;
         if (!message) return 'message_gone';
 
@@ -1042,7 +1015,7 @@ export async function postPanelMessage({ panel, mappings, botClient, keepFrom })
     }
     if (!botClient) return { ok: false, error: 'Bot client not available' };
 
-    const channel = await botClient.channels.fetch(panel.channel_id).catch(() => null);
+    const channel = await channelIn(botClient, panel.guild_id, panel.channel_id);
     if (!channel || !channel.isTextBased()) {
         return { ok: false, error: 'Channel not found, or I cannot see it' };
     }
@@ -1096,6 +1069,28 @@ export async function postStoredPanel({ guildId, panelId, botClient }) {
     const posted = await postPanelMessage({ panel, mappings, botClient });
     if (!posted.ok) return { ok: false, status: 502, error: posted.error };
     return { ok: true, panel: { ...panel, message_id: posted.message.id }, mappings, message: posted.message };
+}
+
+/**
+ * Delete a panel: its roles, its row and its message in Discord. The page, the API and /manage roles delete-panel all come
+ * through here, because the roles are found by the panel's number alone: the panel has to be this server's before any go.
+ * @returns {Promise<boolean>} false when this server has no such panel; nothing is touched then
+ */
+export async function deleteStoredPanel({ guildId, panelId, botClient }) {
+    const [[panel]] = await pool.execute(
+        'SELECT id, channel_id, message_id FROM reaction_role_panels WHERE id = ? AND guild_id = ?', [panelId, guildId]);
+    if (!panel) return false;
+    await pool.execute('DELETE FROM reaction_role_mappings WHERE panel_id = ?', [panel.id]);
+    await pool.execute('DELETE FROM reaction_role_panels WHERE id = ? AND guild_id = ?', [panel.id, guildId]);
+
+    // The message goes last: one that is already gone, or that Discord will not delete, does not keep the panel.
+    if (panel.message_id && panel.message_id !== 'PENDING') {
+        const channel = await channelIn(botClient, guildId, panel.channel_id);
+        await channel?.messages?.delete(panel.message_id).catch((err) =>
+            logger.warn(`[Reaction Roles] Could not delete message ${panel.message_id}: ${err.message}`, { guildId, panelId: panel.id }));
+    }
+    logger.info(`[Reaction Roles] Panel ${panel.id} deleted`, { guildId, panelId: panel.id });
+    return true;
 }
 
 export default ReactionRoleManager;

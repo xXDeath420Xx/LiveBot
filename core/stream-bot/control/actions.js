@@ -287,7 +287,7 @@ function stateActions(deps) {
 
 // ── W2.6: channel rewards and redemptions ──
 const BOOL3 = Object.freeze({ keep: 'Leave as is', yes: 'Yes', no: 'No' });
-const REWARD_HINT = 'Twitch and Kick only let the app that made a reward change it. For an imported reward, use Import, "Recreate under CertiFried" first.';
+const REWARD_HINT = 'Twitch and Kick only let the app that made a reward change it. For another app\'s reward, make a CertiFried copy first (Studio Web, Channel point rewards).';
 
 function rewardActions(deps) {
     const { twitch, kick } = deps;

@@ -7,7 +7,7 @@
     var $ = function (id) { return document.getElementById(id); };
     var el = function (t, c, x) { return SW.el(t, c, x); };
     var AREA_LABELS = {};
-    Array.prototype.forEach.call(document.querySelectorAll('input[name="swe-area"]'), function (i) { AREA_LABELS[i.value] = i.parentNode.textContent.trim(); });
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="swe-area"]'), function (i) { AREA_LABELS[i.value] = i.getAttribute('data-label'); });
     var KIND = { owner: 'You', editor: 'Editor', chat: 'Chat', import: 'Import', pack: 'Pack', api: 'Developer key', mcp: 'Studio AI tools', system: 'CertiFried' };
     var ACTION = { add: 'added', edit: 'changed', delete: 'deleted', on: 'switched on', off: 'switched off', import: 'imported', export: 'exported', invite: 'invited', accept: 'accepted',
         revoke: 'removed', run: 'ran', send: 'sent', set: 'set', give: 'gave', take: 'took' };
@@ -86,7 +86,10 @@
             var c = el('div', 'cf-row-control');
             var b = el('button', e.active ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm', e.active ? 'Stop working on it' : 'Work on this channel'); b.type = 'button';
             b.addEventListener('click', function () {
-                SW.call('POST', '/stream/bot/api/editors/work', { profileId: e.active ? null : e.profileId }).then(function (r) { SW.status('swe-editing-status', SW.errorOf(r, r.data.message || ''), r.ok ? 'ok' : 'bad'); load(); });
+                SW.call('POST', '/stream/bot/api/editors/work', { profileId: e.active ? null : e.profileId }).then(function (r) {
+                    if (r.ok) location.reload();   // the page's token ended with the switch
+                    else SW.status('swe-editing-status', SW.errorOf(r, 'Could not switch. Try again.'), 'bad');
+                });
             });
             c.appendChild(b); row.appendChild(c); box.appendChild(row);
         });

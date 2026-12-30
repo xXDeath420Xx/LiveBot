@@ -1,9 +1,10 @@
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
-import { PermissionFlagsBits, MessageFlags, MessageFlagsBitField } from 'discord.js';
+import { PermissionFlagsBits, PermissionsBitField, MessageFlags, MessageFlagsBitField } from 'discord.js';
 import pool from '../utils/db.js';
 import configCache from '../utils/configCache.js';
 import { safeJsonArray } from '../utils/safeJson.js';
 import logger from '../utils/logger.js';
+import { permissionName } from './bot-permissions.js';
 
 /**
  * Per-guild command gating.
@@ -34,6 +35,25 @@ import logger from '../utils/logger.js';
  *   6. cooldown      — last, so a refusal for a reason the user cannot fix
  *      (wrong channel, missing role) is never disguised as "slow down".
  */
+
+/** Categories whose commands need Manage Server while the server has no rule for them. */
+const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
+
+/**
+ * Does this command need Manage Server while the server has no rule for it? Its category says so, unless the command says itself who
+ * it is for (`ownPermission: true` next to `category`): with setDefaultMemberPermissions (/warn, /timeout, /kick, /history, /ban,
+ * /modreason) or for everybody (/engage report-dm, /creator showcase upload, /globalban appeal; a part that is not for everybody
+ * asks for its permission itself). Discord has checked that permission already, or the
+ * role the server gave the command to under Integrations; for a typed command the chat bridge does.
+ */
+export const needsManageServer = (command) => ADMIN_CATEGORIES.has(command?.category) && !command.ownPermission;
+
+/** That permission by the name Discord shows ("Timeout Members"), or null for a command without one. */
+export function ownPermissionName(command) {
+    if (!command?.ownPermission) return null;
+    const bits = new PermissionsBitField(BigInt(command.data.toJSON().default_member_permissions ?? 0));
+    return bits.toArray().map(permissionName).join(', ') || null;
+}
 
 /** A rule can permit, or refuse with a reason. */
 const ALLOW = { ok: true };
@@ -84,6 +104,7 @@ export async function getRestriction(guildId, commandName, subKey = null) {
  * @param {string} ctx.userId
  * @param {string} ctx.guildId
  * @param {string} ctx.commandKey  For the cooldown bucket.
+ * @param {boolean} [ctx.look]     Only look: a running cooldown refuses, but none is started.
  * @returns {{ok: true} | {ok: false, reasonKey: string, vars: object, custom: string|null}}
  */
 export function evaluate(restriction, ctx) {
@@ -143,6 +164,8 @@ export function evaluate(restriction, ctx) {
         if (until && until > now) {
             return deny('errors.cooldown', { relative: `<t:${Math.round(until / 1000)}:R>` }, custom);
         }
+
+        if (ctx.look) return ALLOW;
 
         if (cooldowns.size > MAX_COOLDOWN_ENTRIES) sweepCooldowns(now);
         cooldowns.set(bucket, now + restriction.cooldown_seconds * 1000);

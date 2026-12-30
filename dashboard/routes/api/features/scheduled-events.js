@@ -13,16 +13,17 @@
  */
 import express from 'express';
 import {
-    PermissionFlagsBits,
     GuildScheduledEventEntityType,
     GuildScheduledEventPrivacyLevel,
     GuildScheduledEventStatus,
     GuildScheduledEventRecurrenceRuleFrequency,
 } from 'discord.js';
 import logger from '../../../../utils/logger.js';
+import { EVENT_NEEDS, mayChange, whatIsMissing } from '../../../../core/bot-permissions.js';
 
 const router = express.Router({ mergeParams: true });
 const SNOWFLAKE = /^\d{15,25}$/;
+const COVER = /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 const ENTITY_LABEL = {
     [GuildScheduledEventEntityType.StageInstance]: 'STAGE_INSTANCE',
@@ -69,13 +70,13 @@ function serialiseEvent(e) {
     };
 }
 
-function requireManageEvents(req, res) {
-    const me = req.guildObject?.members?.me;
-    if (!me?.permissions?.has(PermissionFlagsBits.ManageEvents)) {
-        res.status(403).json({ error: 'The bot needs Manage Events to create or edit scheduled events.' });
-        return false;
-    }
-    return true;
+/** 403 with the reason when the bot may not change this event: one somebody else made needs Manage Events. */
+async function mayTouch(req, res, eventId) {
+    const guild = req.guildObject;
+    const event = await guild.scheduledEvents.fetch(eventId);
+    if (mayChange(guild.members.me, 'Events', event.creatorId)) return true;
+    res.status(403).json({ error: whatIsMissing(guild, 'change events that others made', ['ManageEvents']) });
+    return false;
 }
 
 /** Shared validator — minimal structural checks, Discord does the deep ones. */
@@ -108,7 +109,11 @@ function validateEventBody(body, { isCreate }) {
     if (body.entityMetadata !== undefined) out.entityMetadata = body.entityMetadata;
     if (body.privacyLevel !== undefined) out.privacyLevel = Number(body.privacyLevel) || GuildScheduledEventPrivacyLevel.GuildOnly;
     else if (isCreate) out.privacyLevel = GuildScheduledEventPrivacyLevel.GuildOnly;
-    if (body.image !== undefined) out.image = body.image;
+    if (body.image !== undefined) {
+        // discord.js opens any other text by itself: an address, or a file of this server.
+        if (body.image !== null && !(typeof body.image === 'string' && COVER.test(body.image))) return { error: 'The cover must be an uploaded PNG, JPEG, GIF or WebP picture.' };
+        out.image = body.image;
+    }
     if (body.status !== undefined && !isCreate) out.status = Number(body.status);
     if (body.reason) out.reason = String(body.reason).slice(0, 512);
 
@@ -138,9 +143,9 @@ function validateEventBody(body, { isCreate }) {
 /** GET / */
 router.get('/', async (req, res) => {
     try {
-        if (!requireManageEvents(req, res)) return;
         const events = await req.guildObject.scheduledEvents.fetch();
         res.json({
+            missing: whatIsMissing(req.guildObject, 'make events', ['CreateEvents']),
             events: [...events.values()].map(serialiseEvent),
             entityTypes: ENTITY_LABEL,
             statuses: STATUS_LABEL,
@@ -154,9 +159,11 @@ router.get('/', async (req, res) => {
 /** POST / */
 router.post('/', async (req, res) => {
     try {
-        if (!requireManageEvents(req, res)) return;
         const { data, error } = validateEventBody(req.body || {}, { isCreate: true });
         if (error) return res.status(400).json({ error });
+        const channel = data.channel ? req.guildObject.channels.cache.get(String(data.channel)) || null : null;
+        const missing = whatIsMissing(req.guildObject, 'make this event', EVENT_NEEDS[data.entityType], channel);
+        if (missing) return res.status(403).json({ error: missing });
         const created = await req.guildObject.scheduledEvents.create(data);
         logger.info('[API scheduled-events POST] created', { guildId: req.params.guildId, eventId: created.id, by: req.user?.id });
         res.json({ success: true, event: serialiseEvent(created) });
@@ -170,9 +177,9 @@ router.post('/', async (req, res) => {
 /** PATCH /:eventId */
 router.patch('/:eventId', async (req, res) => {
     try {
-        if (!requireManageEvents(req, res)) return;
         const eventId = req.params.eventId;
         if (!SNOWFLAKE.test(String(eventId))) return res.status(400).json({ error: 'Invalid event id.' });
+        if (!(await mayTouch(req, res, eventId))) return;
         const { data, error } = validateEventBody(req.body || {}, { isCreate: false });
         if (error) return res.status(400).json({ error });
         const edited = await req.guildObject.scheduledEvents.edit(eventId, data);
@@ -189,9 +196,9 @@ router.patch('/:eventId', async (req, res) => {
 /** DELETE /:eventId */
 router.delete('/:eventId', async (req, res) => {
     try {
-        if (!requireManageEvents(req, res)) return;
         const eventId = req.params.eventId;
         if (!SNOWFLAKE.test(String(eventId))) return res.status(400).json({ error: 'Invalid event id.' });
+        if (!(await mayTouch(req, res, eventId))) return;
         await req.guildObject.scheduledEvents.delete(eventId);
         logger.info('[API scheduled-events DELETE] removed', { guildId: req.params.guildId, eventId, by: req.user?.id });
         res.json({ success: true });

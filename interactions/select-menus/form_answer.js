@@ -28,7 +28,7 @@ export async function handleFormAnswer(interaction) {
 
         const type = isValidType(question.question_type) ? question.question_type : 'text';
         let value;
-        if (type === 'select' || type === 'multiselect') {
+        if (type === 'select' || type === 'multiselect' || type === 'radio') {
             const choices = parseOptions(question.question_options);
             const picked = interaction.values.map(v => {
                 const m = /^o(\d+)$/.exec(v);
@@ -49,7 +49,7 @@ export async function handleFormAnswer(interaction) {
         // is how somebody submits a form thinking they had answered it.
         const loaded = await loadForm(interaction.guild.id, session.form_id);
         await setStep(session, Math.min(loaded.questions.length, session.step + 1));
-        await interaction.update(renderStep({ ...loaded, session, guildId: interaction.guild.id }));
+        await interaction.update(renderStep({ ...loaded, session, guild: interaction.guild }));
     } catch (error) {
         logger.error('[Form Answer Error]', error);
         await interaction.reply({ content: 'Could not save that answer.', ephemeral: true }).catch(() => {});

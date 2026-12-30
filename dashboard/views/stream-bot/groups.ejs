@@ -7,7 +7,6 @@
 <%- include('_head', { pageTitle: 'Viewer groups', active: 'viewers', sbPage: 'groups' }) %>
 <link rel="stylesheet" href="/css/stream-bot-wave4b.css">
 <%
-  const _when = (d) => d ? new Date(d).toISOString().slice(0, 10) : '';
   const _platform = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' };
   const _qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v)).toString();
   const _count = groups.find((g) => g.name === current)?.count || 0;
@@ -83,7 +82,7 @@
                 <% members.forEach((m) => { %>
                     <tr>
                         <td><a href="/stream/bot/viewers/<%= m.id %>"><%= m.name %></a> <span class="cf-cell-muted"><%= _platform[m.platform] || m.platform %></span></td>
-                        <td class="cf-nowrap cf-cell-muted"><%= _when(m.addedAt) %></td>
+                        <td class="cf-nowrap cf-cell-muted"><%- cfTime(m.addedAt, { day: true }) %></td>
                         <td class="cf-cell-muted"><%= m.addedBy || '' %></td>
                         <td><button type="button" class="btn btn-secondary btn-sm" data-remove="<%= m.id %>" data-name="<%= m.name %>">Take out</button></td>
                     </tr>

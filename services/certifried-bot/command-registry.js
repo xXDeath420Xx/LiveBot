@@ -17,13 +17,14 @@ import { triviaCommand, answerCommand } from './commands/trivia.js';
 import { elevatedCommand } from './commands/elevated.js';
 import { tokesHelpCommand } from './commands/help.js';
 import { embersCommand } from './commands/embers.js';
-import { cfxCommand, cfxDailyCommand, cfxMarketCommand, cfxLeaderboardCommand, cfxSellCommand } from './commands/cfx.js';
+import { oldGameCommand } from './commands/cfx.js';
 import { shoutoutCommand } from './commands/shoutout.js';
 import { sourceCommand } from './commands/source.js';
 import { defaultHandlers } from './commands/defaults.js';
 import { DEFAULT_KEYS } from '../../core/stream-bot/channel-basics/defaults.js';
 import { parseOptions } from './command-options.js';
 import { isGameSwitchedOff } from './game-switches.js';
+import { builtinOn, savedFlag } from './command-state.js';
 import { rewardSettings, rewardCommandFrom } from '../../core/stream-bot/channel-basics/reward-commands.js';
 import { loadRewardCommands as loadRewardCommandsFromDb, rewardCommandHandler } from './reward-commands.js';
 
@@ -45,22 +46,18 @@ const commandHandlers = {
     'answer': answerCommand,
     'elevated': elevatedCommand,
     'tokes': tokesHelpCommand,
-    // CertiFried Extension game commands
-    'cfx': cfxCommand,
-    'cfxdaily': cfxDailyCommand,
-    'cfxmarket': cfxMarketCommand,
-    'cfxleaderboard': cfxLeaderboardCommand,
-    'cfxsell': cfxSellCommand,
+    // The closed game's commands say where it went
+    'cfx': oldGameCommand,
+    'cfxdaily': oldGameCommand,
+    'cfxmarket': oldGameCommand,
+    'cfxleaderboard': oldGameCommand,
+    'cfxsell': oldGameCommand,
     // Wave A ready-made commands (core/stream-bot/channel-basics/defaults.js, rows from migration 503). Unlike the older built-ins
     // they are OFF in a channel until its tokes_channel_commands row switches them on (DEFAULT_KEYS below).
     ...defaultHandlers
 };
 
-/** A wave A ready-made command answers only where the channel switched it on (an explicit is_enabled = 1 row). */
-export function builtinOn(key, override) {
-    if (DEFAULT_KEYS.has(key)) return !!override && override.enabled === true;
-    return !(override && override.enabled === false);
-}
+export { builtinOn };   // command-state.js: on or off without and with a row of the channel
 
 // Cache for global command configs (TTL: 5 minutes)
 let globalCommandCache = null;
@@ -125,7 +122,7 @@ async function loadGlobalCommands() {
                 handler: commandHandlers[row.command_key],
                 aliases: JSON.parse(row.default_aliases || '[]'),
                 response: row.default_response,
-                cooldown: row.cooldown_default || 5,
+                cooldown: row.cooldown_default ?? 5,
                 modOnly: row.mod_only === 1,
                 broadcasterOnly: row.broadcaster_only === 1,
                 category: row.category,
@@ -171,7 +168,9 @@ async function loadChannelCommands(channelId) {
                 aliases: row.custom_aliases ? JSON.parse(row.custom_aliases) : null,
                 response: row.custom_response,
                 cooldown: row.cooldown_override,
-                modOnly: row.mod_only === 1,
+                // null: the channel never chose, so the command's own limit applies (command-state.js)
+                modOnly: savedFlag(row.mod_only),
+                broadcasterOnly: savedFlag(row.broadcaster_only),
                 // Wave A (migration 503): a renamed built-in answers to this name instead of its key.
                 name: row.custom_name ? String(row.custom_name).toLowerCase() : null,
                 // Wave H (#45, migration 511): reply style, live/offline only, end date, crowd threshold.
@@ -213,8 +212,9 @@ async function loadCustomCommands(channelId) {
                 id: row.id,
                 name: row.command_name,
                 response: row.response,
-                cooldown: row.cooldown || 5,
+                cooldown: row.cooldown ?? 5,
                 modOnly: row.mod_only === 1,
+                broadcasterOnly: row.broadcaster_only === 1,
                 useCount: row.use_count,
                 options: row.cmd_options ? parseOptions(row.cmd_options) : null
             });
@@ -279,7 +279,7 @@ async function loadChannelFeats(channelId) {
 
 /**
  * Get merged command configuration for a channel
- * Returns: { handler, response, cooldown, modOnly, isCustom }
+ * Returns: { handler, response, cooldown, modOnly, broadcasterOnly, isCustom }
  */
 export async function getCommand(channelId, commandName, { feats: given } = {}) {
     const cmdLower = commandName.toLowerCase();
@@ -299,6 +299,7 @@ export async function getCommand(channelId, commandName, { feats: given } = {}) 
             response: custom.response,
             cooldown: custom.cooldown,
             modOnly: custom.modOnly,
+            broadcasterOnly: custom.broadcasterOnly,
             isCustom: true,
             customId: custom.id,
             options: custom.options || null
@@ -333,7 +334,7 @@ export async function getCommand(channelId, commandName, { feats: given } = {}) 
         response: override?.response || foundConfig.response,
         cooldown: override?.cooldown ?? foundConfig.cooldown,
         modOnly: override?.modOnly ?? foundConfig.modOnly,
-        broadcasterOnly: foundConfig.broadcasterOnly,
+        broadcasterOnly: override?.broadcasterOnly ?? foundConfig.broadcasterOnly,
         isCustom: false,
         options: override?.options || null
     };
@@ -366,6 +367,7 @@ export async function getAvailableCommands(channelId, { feats: given } = {}) {
             description: config.description,
             cooldown: override?.cooldown ?? config.cooldown,
             modOnly: override?.modOnly ?? config.modOnly,
+            broadcasterOnly: override?.broadcasterOnly ?? config.broadcasterOnly,
             category: config.category,
             isCustom: false
         });
@@ -379,6 +381,7 @@ export async function getAvailableCommands(channelId, { feats: given } = {}) {
             description: `Custom command`,
             cooldown: config.cooldown,
             modOnly: config.modOnly,
+            broadcasterOnly: config.broadcasterOnly,
             category: 'custom',
             isCustom: true
         });

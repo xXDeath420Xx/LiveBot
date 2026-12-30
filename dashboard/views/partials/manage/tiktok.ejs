@@ -2,15 +2,13 @@
   TikTok: tracked creators (POST tiktok/add-creator, edit, toggle-feed, remove), the video feed
   channel (POST tiktok/feed-settings) and recent videos. Live alerts themselves are run from the
   Streaming page. Each creator's edit panel and the add form show how a new-video post looks
-  (jobs/tiktok-video-checker.js). Built on the settings-row kit (cf-settings.css); field names are
+  (core/post-previews/tiktok-video.js). Built on the settings-row kit (cf-settings.css); field names are
   unchanged. Every edit panel is written with the same field ids (the settings search indexes the
   template); the script below suffixes the ids of the second and later panels so ids stay unique.
 %>
 <%
 const ttCanGive = (r) => { try { return r.editable !== false; } catch (e) { return true; } };
 const ttRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.id, name: r.name, color: r.hexColor && r.hexColor !== '#000000' ? r.hexColor : '', assignable: ttCanGive(r) }));
-let ttBotName = 'Bot', ttBotAvatar = '';
-try { ttBotName = guild.members.me.displayName || ttBotName; ttBotAvatar = guild.members.me.displayAvatarURL({ size: 64 }) || ''; } catch (e) { /* bot member not cached */ }
 const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {everyone}.';
 %>
 <style>
@@ -43,9 +41,9 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
         <div>
             <div class="page-section-title">
                 <i class="fab fa-tiktok"></i>
-                <span>TikTok</span>
+                <h1><%= locals.pageTitle || 'TikTok' %></h1>
             </div>
-            <div class="page-section-subtitle"><%= tiktokSubs.length %> creator<%= tiktokSubs.length === 1 ? '' : 's' %> tracked · new videos checked every 5 minutes</div>
+            <div class="page-section-subtitle"><%= tiktokSubs.length %> creator<%= tiktokSubs.length === 1 ? '' : 's' %> tracked · new videos are looked for every few minutes</div>
         </div>
         <a class="btn btn-primary" href="#tt-add-head">Add creator</a>
     </div>
@@ -60,7 +58,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
         <div class="cf-rows">
             <% if (tiktokSubs.length > 0) { %>
             <% tiktokSubs.forEach(sub => { const sid = sub.subscription_id; %>
-            <div class="tiktok-creator-row" data-tt-sub="<%= sid %>" data-tt-user="<%= sub.username %>">
+            <div class="tiktok-creator-row" data-tt-sub="<%= sid %>">
                 <div class="cf-list-item cf-list-item--multi tt-creator">
                     <div class="cf-list-lead">
                         <% if (sub.profile_image_url) { %>
@@ -83,9 +81,8 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                             <button type="submit" class="btn btn-sm btn-secondary"><%= sub.tiktok_vod_notifications ? 'Stop video feed' : 'Start video feed' %></button>
                         </form>
                         <button type="button" class="btn btn-sm btn-secondary" onclick="this.closest('.tiktok-creator-row').querySelector('.tiktok-edit-panel').style.display = this.closest('.tiktok-creator-row').querySelector('.tiktok-edit-panel').style.display === 'none' ? 'block' : 'none'" title="Edit settings">Edit</button>
-                        <form action="/manage/<%= guild.id %>/tiktok/remove" method="POST" onsubmit="return confirm('Remove @<%= String(sub.username).replace(/['"\\]/g, '') %> from TikTok tracking?');">
+                        <form action="/manage/<%= guild.id %>/tiktok/remove" method="POST" data-ask="Remove @<%= sub.username %>?" data-ask-go="Remove them" data-ask-text="Nothing is posted for them any more. The Streamers page keeps them under Recently removed for 30 days." data-ask-keep="Keep them">
                             <input type="hidden" name="subscription_id" value="<%= sid %>">
-                            <input type="hidden" name="streamer_id" value="<%= sub.streamer_id %>">
                             <button type="submit" class="btn btn-sm btn-danger">Remove</button>
                         </form>
                     </div>
@@ -114,7 +111,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                             </div>
                             <div class="cf-field">
                                 <label for="f-tiktok-ping_role_id">Role to ping</label>
-                                <select id="f-tiktok-ping_role_id" name="ping_role_id" class="form-select" data-tt-ping>
+                                <select id="f-tiktok-ping_role_id" name="ping_role_id" class="form-select">
                                     <option value="">No ping</option>
                                     <option value="everyone" <%= sub.ping_role_id === 'everyone' ? 'selected' : '' %>>@everyone</option>
                                     <% ttRoles.forEach(role => { %>
@@ -124,7 +121,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                             </div>
                             <div class="cf-field">
                                 <label for="f-tiktok-live_role_id">Live role</label>
-                                <select id="f-tiktok-live_role_id" name="live_role_id" class="form-select">
+                                <select data-gives="some" id="f-tiktok-live_role_id" name="live_role_id" class="form-select">
                                     <option value="">None</option>
                                     <% ttRoles.forEach(role => { const on = sub.live_role_id === role.id; %>
                                     <option value="<%= role.id %>" data-kind="role" data-color="<%= role.color %>" <%= on ? 'selected' : '' %><%= !role.assignable && !on ? ' disabled' : '' %>><%= role.name %><%= role.assignable ? '' : ' (above the bot)' %></option>
@@ -136,18 +133,16 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                         <div class="tt-msg-grid">
                             <div class="cf-field">
                                 <label for="f-tiktok-custom_message">Message</label>
-                                <textarea id="f-tiktok-custom_message" name="custom_message" class="form-control" rows="3" maxlength="2000" placeholder="{username} posted a new TikTok" data-tt-msg data-announce-template="tiktok" aria-describedby="f-tiktok-custom_message-desc"><%= sub.custom_message || '' %></textarea>
+                                <textarea id="f-tiktok-custom_message" name="custom_message" class="form-control" rows="3" maxlength="2000" placeholder="{username} posted a new TikTok" data-announce-template="tiktok" aria-describedby="f-tiktok-custom_message-desc"><%= sub.custom_message || '' %></textarea>
                                 <span class="cf-field-hint" id="f-tiktok-custom_message-desc">Text above new-video posts and live alerts. <%= ttVarsHint %></span>
+                                <span class="cf-field-hint" data-tt-live-only hidden>Videos and live alerts go to two channels, so this text is used for the live alert only. Video posts have none.</span>
                             </div>
-                            <div class="cf-field">
-                                <span class="form-label">New video post</span>
-                                <div class="cf-mp-frame" data-tt-preview></div>
-                            </div>
+                            <%- include('../kit/_post-preview', { pp: { feature: 'tiktok-video', id: sid, form: 'form', label: 'New video post', plain: true, open: true, scripts: false } }) %>
                         </div>
                         <div class="tt-edit-foot">
                             <label class="cf-choice"><input type="checkbox" name="delete_on_end" value="1" <%= sub.delete_on_end ? 'checked' : '' %>> Delete the live alert when the stream ends</label>
                             <label class="cf-choice"><input type="checkbox" name="edit_on_end" value="1" <%= sub.edit_on_end ? 'checked' : '' %>> Edit it to "stream ended"</label>
-                            <label class="cf-choice" title="When on, the video file is uploaded to Discord. When off, only a link is posted."><input type="checkbox" name="tiktok_embed_video" value="1" data-tt-embed <%= sub.tiktok_embed_video !== 0 ? 'checked' : '' %>> Upload the video file</label>
+                            <label class="cf-choice" title="When on, the video file is uploaded to Discord. When off, only a link is posted."><input type="checkbox" name="tiktok_embed_video" value="1" <%= sub.tiktok_embed_video !== 0 ? 'checked' : '' %>> Upload the video file</label>
                             <button type="submit" class="btn btn-sm btn-primary">Save</button>
                         </div>
                     </form>
@@ -158,7 +153,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
             <%- include('../kit/_state', { kind: 'empty', title: 'No TikTok creators tracked yet', text: 'Add one below.', id: null, boxed: false, compact: false }) %>
             <% } %>
 
-            <form action="/manage/<%= guild.id %>/tiktok/add-creator" method="POST" class="tiktok-creator-row" data-tt-add>
+            <form action="/manage/<%= guild.id %>/tiktok/add-creator" method="POST" class="tiktok-creator-row">
                 <div class="cf-rows-head" id="tt-add-head">Add a creator</div>
                 <div class="cf-row">
                     <div class="cf-row-text">
@@ -166,7 +161,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                         <p class="cf-row-desc">With or without the @.</p>
                     </div>
                     <div class="cf-row-control">
-                        <input id="f-tiktok-username" type="text" name="username" class="form-control" maxlength="100" required placeholder="username" data-tt-username>
+                        <input id="f-tiktok-username" type="text" name="username" class="form-control" maxlength="100" required placeholder="username">
                     </div>
                 </div>
                 <div class="cf-row">
@@ -188,7 +183,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                         <p class="cf-row-desc">Optional. Mentioned at the start of each post.</p>
                     </div>
                     <div class="cf-row-control">
-                        <select id="f-tiktok-mention_role_id" name="mention_role_id" class="form-select" data-tt-ping>
+                        <select id="f-tiktok-mention_role_id" name="mention_role_id" class="form-select">
                             <option value="">No ping</option>
                             <option value="everyone">@everyone</option>
                             <% ttRoles.forEach(role => { %>
@@ -203,18 +198,10 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                         <p class="cf-row-desc" id="f-tiktok-custom_message-2-desc">Optional. <%= ttVarsHint %></p>
                     </div>
                     <div class="cf-row-control">
-                        <textarea id="f-tiktok-custom_message-2" name="custom_message" class="form-control" rows="2" maxlength="2000" placeholder="{username} posted a new TikTok" data-tt-msg data-announce-template="tiktok" aria-describedby="f-tiktok-custom_message-2-desc"></textarea>
+                        <textarea id="f-tiktok-custom_message-2" name="custom_message" class="form-control" rows="2" maxlength="2000" placeholder="{username} posted a new TikTok" data-announce-template="tiktok" aria-describedby="f-tiktok-custom_message-2-desc"></textarea>
                     </div>
                 </div>
-                <div class="cf-row cf-row--stack">
-                    <div class="cf-row-text">
-                        <span class="cf-row-label">Preview</span>
-                        <p class="cf-row-desc">With a made-up video.</p>
-                    </div>
-                    <div class="cf-row-control">
-                        <div class="cf-mp-frame" data-tt-preview></div>
-                    </div>
-                </div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'tiktok-video', form: 'form', label: 'New video post', open: true, scripts: false } }) %>
                 <div class="cf-section-foot">
                     <button type="submit" class="btn btn-primary">Add creator</button>
                 </div>
@@ -226,7 +213,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="tt-feed-title">Video feed channel for everyone</h2>
-                <p class="cf-section-desc">Sets the video channel of every tracked creator at once. Uploads come with a View on TikTok button, and the video file itself when it is under 8 MB.</p>
+                <p class="cf-section-desc">Sets the video channel of every tracked creator at once. Uploads come with a View on TikTok button, and the video file itself when it is no bigger than <%= locals.uploadSize?.(guild) %>, which is what Discord takes in this server.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -251,6 +238,8 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
             </form>
         </div>
     </section>
+
+    <%- include('tiktok-captions', { guild, channels, tiktokSubs }) %>
 
     <section class="cf-section" aria-labelledby="tt-live-title">
         <header class="cf-section-head">
@@ -280,7 +269,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                         <% if (v.thumbnail_url) { %><img class="tt-thumb" src="<%= v.thumbnail_url %>" alt="" loading="lazy" referrerpolicy="no-referrer"><% } else { %><span class="tt-thumb" aria-hidden="true"></span><% } %>
                         <span>
                             <span class="tt-video-title"><%= v.title || 'Untitled' %></span>
-                            <span class="tt-sub">@<%= v.username %><% if (v.posted_at) { %> · <%= new Date(v.posted_at).toLocaleDateString() %><% } %><% if (v.thumbnail_url) { %> · <%= (v.view_count || 0).toLocaleString() %> views<% } %></span>
+                            <span class="tt-sub">@<%= v.username %><% if (v.posted_at) { %> · <%- cfTime(v.posted_at, { day: true }) %><% } %><% if (v.thumbnail_url) { %> · <%= (v.view_count || 0).toLocaleString() %> views<% } %></span>
                         </span>
                     </a>
                 </div>
@@ -292,37 +281,14 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
 <script type="module" src="/js/announce-template-check.js"></script>
 <script>
 (function () {
-    const TT = <%- (JSON.stringify({ roles: ttRoles.map(r => ({ id: r.id, name: r.name, color: r.color })), channels: (channels || []).map(c => ({ id: c.id, name: c.name })), bot: { name: ttBotName, avatar: ttBotAvatar } }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
-    const CTX = { roles: TT.roles, channels: TT.channels };
-
-    // A new-video post as jobs/tiktok-video-checker.js builds it: the ping and message as text,
-    // then the video link, a blurple embed with the caption, and two link buttons.
-    function draw(scope) {
-        const frame = scope.querySelector('[data-tt-preview]');
-        if (!frame || !window.CFMsgPreview) return;
-        const user = (scope.dataset.ttUser || scope.querySelector('[data-tt-username]')?.value || 'creator').replace(/^@/, '').trim() || 'creator';
-        const url = `https://www.tiktok.com/@${user}/video/7000000000000000000`;
-        const caption = 'Sample video caption #fyp';
-        const ttVars = {
-            username: user, streamer: user, platform: 'TikTok', url, title: 'Sample video', game: '', description: caption, everyone: '@everyone', here: '@here',
-        };
-        const ttMsg = scope.querySelector('[data-tt-msg]')?.value || '';
-        let content = (window.CFAnnounceTemplate ? CFAnnounceTemplate.render(ttMsg, ttVars) : CFMsgPreview.fill(ttMsg, ttVars)).trim();
-        const ping = scope.querySelector('[data-tt-ping]')?.value || '';
-        if (ping) content = (ping === 'everyone' ? '@everyone' : `<@&${ping}>`) + (content ? ' ' + content : '');
-        // With "Upload the video file" on, the file is attached (videos up to 8 MB); otherwise the link is added.
-        const embedBox = scope.querySelector('[data-tt-embed]');
-        const upload = embedBox ? embedBox.checked : true;
-        if (!upload) content = (content ? content + '\n' : '') + url;
-        CFMsgPreview.render(frame, {
-            username: TT.bot.name, avatarUrl: TT.bot.avatar, content,
-            attachments: upload ? [{ placeholder: `${user}_video.mp4` }] : [],
-            embeds: [{ color: '#5865F2', title: `${user} uploaded a new TikTok!`, description: caption, thumbnail: { placeholder: '' }, timestamp: true }],
-            buttons: [{ label: 'View on TikTok' }, { label: 'View Analytics' }],
-        }, CTX);
+    // With two channels the text belongs to the live alert (videoMessageTemplate in jobs/tiktok-video-checker.js).
+    function noteFor(row) {
+        const [video, live] = ['video_announcement_channel_id', 'announcement_channel_id'].map((n) => row.querySelector(`[name="${n}"]`).value);
+        row.querySelector('[data-tt-live-only]').hidden = !video || !live || video === live;
     }
 
     // Panels after the first get their subscription id on every field id (and the labels that point
@@ -338,12 +304,9 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
         });
     });
 
-    document.addEventListener('cf-announce-template-ready', () => document.querySelectorAll('.tiktok-creator-row').forEach(draw));
-    document.querySelectorAll('.tiktok-creator-row').forEach((row) => {
-        draw(row);
-        row.addEventListener('input', () => draw(row));
-        row.addEventListener('change', () => draw(row));
+    document.querySelectorAll('.tiktok-creator-row[data-tt-sub]').forEach((row) => {
+        noteFor(row);
+        row.addEventListener('change', () => noteFor(row));
     });
-
 })();
 </script>

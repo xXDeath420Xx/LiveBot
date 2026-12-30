@@ -1,0 +1,21 @@
+<%#
+  The line about the menus while there is a choice (core/site-places.js OLD_LAYOUT_ENDS): that they have a new order and how to go
+  back, until it is closed; on /dashboard, the start page of the old layout, how to come forward again.
+  Locals from layoutLocals(): newLayout or oldLayout, layoutSwitchUntil; userPrefs; bar: true for the slim one under the header, which
+  is on every page in the first week (partials/site-header-places.ejs). Behaviour: js/places.js.
+%>
+<% const _bar = locals.bar === true; %>
+<% if (locals.layoutSwitchUntil && (locals.oldLayout || (locals.newLayout && !(locals.userPrefs || {}).menusNoteClosed))) { %>
+<<%- _bar ? 'aside aria-label="About the menus" class="cfs-layout-note is-bar"' : 'div class="cfs-layout-note"' %> data-layout-note>
+    <% if (locals.oldLayout) { %>
+    <p>You have the old layout. It goes away on <%= layoutSwitchUntil %>.</p>
+    <button type="button" class="btn btn-secondary btn-sm" data-menus="new">Use the new layout</button>
+    <% } else { %>
+    <p><span class="cfs-note-long">The menus have a new order. Everything is still there.</span><% if (_bar) { %><span class="cfs-note-short">The menus are new.</span><% } %></p>
+    <button type="button" class="btn btn-secondary btn-sm" data-menus="old">Back to the old layout</button>
+    <button type="button" class="cfs-note-close" data-note-close aria-label="Close this line"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <% } %>
+    <span class="cfs-layout-note-said" role="status" aria-live="polite"></span>
+</<%= _bar ? 'aside' : 'div' %>>
+<% if (!_bar) { %><script src="/js/places.js" defer></script><% } %>
+<% } %>

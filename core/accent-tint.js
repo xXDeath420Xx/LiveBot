@@ -134,8 +134,8 @@ export function accentTokens(hex, mode) {
 /**
  * The <style> body for the manage templates: dark-mode tokens for every dark theme, light-mode
  * tokens for Light and Sand (and Auto, which becomes one of them at runtime). Custom keeps its
- * own accent. '' for an unusable colour. !important because the named themes and the Classic
- * style set the accent at higher specificity, and this is an explicit per-user choice to override.
+ * own accent. '' for an unusable colour. !important because the named themes set the accent at
+ * higher specificity, and this is an explicit per-user choice to override.
  */
 export function serverAccentCss(hex) {
     const dark = accentTokens(hex, 'dark');

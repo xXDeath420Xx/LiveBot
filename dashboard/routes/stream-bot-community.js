@@ -17,6 +17,7 @@
  *          DELETE /stream/bot/api/community/lineup/panel           take the panel down
  *          POST   /stream/bot/api/community/raffle                 { action: open|draw|cancel, cost, winners, maxTickets, autoDrawSec }
  *          POST   /stream/bot/api/community/store/items            add an item;   PUT / DELETE …/store/items/:id
+ *          PUT    /stream/bot/api/community/store/order            { ids } the order of the list and of the numbers in !store
  *          POST   /stream/bot/api/community/store/redemptions/:id/refund
  *          POST   /stream/bot/api/community/quotes                 add;  PUT / DELETE …/quotes/:id;  POST …/quotes/enable-imported
  *          POST   /stream/bot/api/community/media                  save media share settings
@@ -37,15 +38,18 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
+import { vodNotice } from '../../core/stream-bot/community/media.js';
 import { gamesWithDefaults, validateGames, validateMedia, validateTts, HEIST_TARGETS, HEIST_LABEL, APPROVAL, APPROVAL_LABEL, LIMITS } from '../../core/stream-bot/community/settings.js';
-import { validateItem, LIMIT_WINDOWS, LIMIT_WINDOW_LABEL } from '../../core/stream-bot/community/shop.js';
+import { validateItem, LIMIT_WINDOWS, LIMIT_WINDOW_LABEL, DELIVERY_LABEL, REDEMPTION_LABEL } from '../../core/stream-bot/community/shop.js';
+import { STORE_LIMITS } from '../../core/stream-bot/community/store.js';
 import { commandDrafts, seedCommands, GROUPS } from '../../core/stream-bot/community/seed.js';
+import { madeList } from '../../core/stream-bot/ready-made.js';
 import { isMediaKeyShape } from '../../core/stream-bot/community/media.js';
 import { ttsVoices, BUILT_IN_COUNT } from '../../core/stream-bot/community/speech.js';
 import { formatQuote } from '../../core/stream-bot/community/quotes.js';
 import { setOverlayHeaders, openSse } from '../../core/stream-bot/overlays/http.js';
 import { playingToken } from '../../core/stream-bot/community/lineup.js';
-import { postableGuilds, postableChannels } from '../services/stream-bot-view.js';
+import { managesNow, postableChannels } from '../services/stream-bot-view.js';
 
 const router = express.Router();
 const LOG = '[StreamBotCommunity]';
@@ -85,14 +89,8 @@ async function load(req) {
 }
 const notReady = (res) => res.status(503).json({ ok: false, error: 'This starts after the next CertiFried update.' });
 
-/** The seeded commands of a group and whether each exists and is on. */
-async function commandState(sb, profile, group) {
-    const names = new Map((await sb.store.listAutomations(profile.id)).map((a) => [a.name, a]));
-    return commandDrafts(group).map((d) => {
-        const a = names.get(d.name);
-        return { name: d.name, command: d.trigger_config.match.text.trim(), id: a?.id || null, enabled: !!a?.enabled };
-    });
-}
+/** The ready-made commands of a group: whether each is added and on, and the word it listens to. */
+const commandState = async (sb, profile, group) => madeList(commandDrafts(group), await sb.store.listAutomations(profile.id));
 async function currencyOf(sb, profile) {
     try { return (await sb.viewers?.service?.settingsFor(profile.id))?.currency || 'points'; } catch { return 'points'; }
 }
@@ -128,6 +126,7 @@ router.get('/stream/bot/community/store', needPage, pageRoute(async (req, res) =
         user: req.user, active: 'community', section: 'store', ready, currency: await currencyOf(sb, profile),
         items: ready ? await c.cstore.listItems(profile.id) : [], redemptions: ready ? await c.cstore.listRedemptions(profile.id, 50) : [],
         automations, windows: LIMIT_WINDOWS.map((k) => ({ value: k, label: LIMIT_WINDOW_LABEL[k] })), commands: await commandState(sb, profile, 'store'),
+        delivery: DELIVERY_LABEL, states: REDEMPTION_LABEL,
     });
 }));
 
@@ -150,7 +149,7 @@ router.get('/stream/bot/community/media', needPage, pageRoute(async (req, res) =
         user: req.user, active: 'community', section: 'media', ready, running: !!c,
         media: c ? await c.media.settingsOf(profile.id) : null, tts: c ? await c.media.ttsSettingsOf(profile.id) : null,
         approval: APPROVAL.map((k) => ({ value: k, label: APPROVAL_LABEL[k] })), voices, builtIn: BUILT_IN_COUNT, limits: LIMITS,
-        pageUrl: key ? c.media.pageUrl(key) : null, status: c ? c.media.status(profile.id) : null, musicRunning: !!sb.music,
+        pageUrl: key ? c.media.pageUrl(key) : null, status: c ? c.media.status(profile.id) : null, vod: vodNotice({ musicRunning: !!sb.music, gate: c?.media.status(profile.id).gate }),
         queue: ready ? await c.media.queue(profile.id) : [], history: ready ? await c.media.history(profile.id, 30) : [],
         commands: await commandState(sb, profile, 'media'), ttsCommands: await commandState(sb, profile, 'tts'), currency: await currencyOf(sb, profile),
     });
@@ -246,7 +245,7 @@ router.post('/stream/bot/api/community/lineup/panel', needApi, panelLimiter, jso
     const guildId = String(req.body?.guildId ?? '');
     const channelId = String(req.body?.channelId ?? '');
     // Server side, whatever the page showed: the user manages that server and a CertiFried bot is in it, and the channel is one the bot can post in.
-    if (!postableGuilds(req.user).some((g) => g.id === guildId)) return res.status(403).json({ ok: false, error: 'Pick a Discord server you manage that CertiFried is in.' });
+    if (!await managesNow(req.user, guildId)) return res.status(403).json({ ok: false, error: 'Pick a Discord server you manage that CertiFried is in.' });
     if (!postableChannels(guildId).some((ch) => ch.id === channelId)) return res.status(400).json({ ok: false, error: 'Pick a channel CertiFried can post in.' });
     if ((await readPanel(c, profile.id)).missing) return panelNotReady(res);
     const r = await c.panel.post(profile, { guildId, channelId });
@@ -287,7 +286,8 @@ router.post('/stream/bot/api/community/store/items', needApi, json, apiRoute(asy
     const v = validateItem(req.body || {}, { automationIds: await automationIds(sb, profile) });
     if (!v.ok) return res.status(400).json({ ok: false, errors: v.errors });
     const r = await c.cstore.saveItem(profile.id, null, v.value);
-    if (!r.ok) return res.status(409).json({ ok: false, error: r.error === 'name_taken' ? 'You already have an item with that name.' : 'You have the most items allowed (50).' });
+    if (!r.ok) return res.status(409).json({ ok: false, error: r.error === 'name_taken' ? 'You already have an item with that name.' : `You have ${STORE_LIMITS.items} items, the most a store can have.` });
+    if (v.options) await sb.economy?.estore?.setItemOptions(profile.id, r.id, v.options);
     res.json({ ok: true, item: await c.cstore.getItem(profile.id, r.id) });
 }));
 router.put('/stream/bot/api/community/store/items/:id', needApi, json, apiRoute(async (req, res) => {
@@ -299,7 +299,14 @@ router.put('/stream/bot/api/community/store/items/:id', needApi, json, apiRoute(
     if (!v.ok) return res.status(400).json({ ok: false, errors: v.errors });
     const r = await c.cstore.saveItem(profile.id, id, v.value);
     if (!r.ok) return res.status(r.error === 'not_found' ? 404 : 409).json({ ok: false, error: r.error === 'name_taken' ? 'You already have an item with that name.' : 'That item does not exist.' });
+    if (v.options) await sb.economy?.estore?.setItemOptions(profile.id, id, v.options);
     res.json({ ok: true, item: await c.cstore.getItem(profile.id, id) });
+}));
+router.put('/stream/bot/api/community/store/order', needApi, json, apiRoute(async (req, res) => {
+    const { profile, c, ready } = await load(req);
+    if (!ready) return notReady(res);
+    if (!Array.isArray(req.body?.ids)) return res.status(400).json({ ok: false, error: 'Nothing to put in order.' });
+    res.json({ ok: true, ids: await c.cstore.orderItems(profile.id, req.body.ids.slice(0, STORE_LIMITS.items)) });
 }));
 router.delete('/stream/bot/api/community/store/items/:id', needApi, apiRoute(async (req, res) => {
     const { profile, c, ready } = await load(req);

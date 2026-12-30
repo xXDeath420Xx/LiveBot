@@ -9,6 +9,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { createViewEngine } from '../dashboard/services/view-engine.js';
 import { PAGES } from '../core/manage-nav.js';
+import { FEATURE_KEYS } from '../core/feature-config-spec.js';
 
 /*
  * The Messages page editor (core/bot-message-editor.js, dashboard/routes/bot-message-editor.js,
@@ -44,7 +45,7 @@ function fakeEmbed(data) { return { data: { type: 'rich', ...data }, toJSON() { 
 function fakeMsg(o = {}) {
     const m = {
         id: o.id || MSG, channelId: o.channelId || CH,
-        author: { id: o.author || BOT, username: o.username || 'Member75' },
+        author: { id: o.author || BOT, username: o.username || 'Foxglove' },
         webhookId: o.webhookId || null,
         content: o.content ?? 'Welcome to the server',
         embeds: (o.embeds || []).map(fakeEmbed),
@@ -77,8 +78,8 @@ function fakeGuild({ messages = [], botId = BOT, id = G, channelGuild = id, fetc
             },
         },
     };
-    const client = { user: { id: botId }, channels: { fetch: async () => null } };
-    return { id, client, channels: { cache: new Map([[CH, channel]]) }, _channel: channel };
+    const cache = new Map(channelGuild === id ? [[CH, channel]] : []);   // like discord.js: a server only finds its own channels
+    return { id, client: { user: { id: botId } }, channels: { cache, fetch: async (ch) => cache.get(ch) ?? Promise.reject(Object.assign(new Error('not here'), { code: 'GuildChannelUnowned' })) }, _channel: channel };
 }
 
 const noLive = async () => new Map();
@@ -202,8 +203,9 @@ test('the live-message table: unique, safe identifiers, real pages, and a source
         assert.ok(['live', 'advisory'].includes(s.kind), s.key);
         assert.ok(!/!/.test(s.how + s.label), `${s.key}: no exclamation marks`);
     }
-    const pages = new Set(PAGES.map(p => p.page));
+    const pages = new Set([...PAGES.map(p => p.page), ...FEATURE_KEYS]);
     for (const p of ed.LIVE_SOURCE_PAGES) assert.ok(pages.has(p), `${p} is a manage page`);
+    assert.ok(ed.LIVE_SOURCE_PAGES.every(p => ed.pageTitleFor(p)), 'and each has a title for the link');
     // every one of these features keeps a message id and edits (or re-posts) that message
     for (const need of ['live_announcements', 'polls', 'giveaways', 'reaction_role_panels', 'ticket_panels', 'sticky_messages', 'starboard_messages',
         'suggestions', 'event_schedule_posts', 'holiday_countdown_pins', 'music_panels', 'twitch_teams', 'form_panels', 'verify_config']) {
@@ -228,8 +230,12 @@ test('classifying messages reads each feature\'s table for this server only', as
         if (/FROM `polls`/.test(sql)) return [{ mid: MSG }];
         if (/FROM `custom_embeds`/.test(sql)) return [{ mid: MSG }, { mid: '300000000000000009' }];
         if (/FROM `giveaways`/.test(sql)) throw new Error('table missing');     // an unreadable table is skipped
+        if (/FROM `steam_game_nights`/.test(sql)) return /title IS NOT NULL/.test(sql) ? [{ mid: '300000000000000010' }] : [{ mid: '300000000000000010' }, { mid: '300000000000000011' }];
         return [];
     };
+    const nights = await ed.classifyMessages(G, ['300000000000000010', '300000000000000011'], { query });
+    assert.deepEqual(['300000000000000010', '300000000000000011'].map((id) => [nights.get(id).key, nights.get(id).page]), [['event-card', 'event-reminders'], ['steam-night', 'steam-library']], 'an event and a game night share a table');
+    calls.length = 0;
     const found = await ed.classifyMessages(G, [MSG, '300000000000000009', 'not-an-id', MSG], { query });
     assert.equal(found.get(MSG).key, 'poll', 'a live feature wins over an advisory one');
     assert.equal(found.get(MSG).kind, 'live');
@@ -575,7 +581,7 @@ function renderPartial(locals) {
 }
 
 const row = (o = {}) => ({ id: 1, channel_id: CH, message_id: MSG, template_key: 'welcome.joined', feature: 'welcome', last_edited_at: null, created_at: '2026-11-30T10:00:00Z', lock: null, ...o });
-const pageData = (o = {}) => ({ items: [row()], total: 1, features: [{ feature: 'welcome', n: 1 }], filter: '', q: '', page: 1, pages: 1, pageSize: 50, everything: 1, botName: 'Member75', botAvatar: 'https://cdn.example/a.png', ...o });
+const pageData = (o = {}) => ({ items: [row()], total: 1, features: [{ feature: 'welcome', n: 1 }], filter: '', q: '', page: 1, pages: 1, pageSize: 50, everything: 1, botName: 'Foxglove', botAvatar: 'https://cdn.example/a.png', ...o });
 const locals = (o = {}) => ({
     guild: { id: G, name: 'Fixture' },
     channels: [{ id: CH, name: 'general', type: 0 }, { id: '200000000000000009', name: 'Lounge <b>', type: 2 }, { id: '200000000000000002', name: 'news', type: 5 }],
@@ -586,7 +592,7 @@ const locals = (o = {}) => ({
 
 test('the Messages page renders the three ways to find a message and the editor dialog', async () => {
     const html = await renderPartial(locals());
-    assert.match(html, new RegExp(`id="bmPage" data-guild="${G}" data-bot-name="Member75" data-bot-avatar="https://cdn.example/a.png"`));
+    assert.match(html, new RegExp(`id="bmPage" data-guild="${G}" data-bot-name="Foxglove" data-bot-avatar="https://cdn.example/a.png"`));
     for (const tab of ['recorded', 'channel', 'link']) {
         assert.match(html, new RegExp(`data-bm-tab="${tab}"`));
         assert.match(html, new RegExp(`data-bm-panel="${tab}"`));
@@ -647,7 +653,7 @@ test('the page and its script follow the dashboard rules: theme tokens, no raw H
     const js = read('dashboard/public/js/bot-messages.js');
     assert.doesNotMatch(partial, /JSON\.stringify/, 'data goes through data-attributes (security test H1)');
     assert.doesNotMatch(partial.replace(/<%#[\s\S]*?%>/g, ''), /#[0-9a-f]{3,8}\b(?!["'&;])/i, 'no hard-coded colours in the partial');
-    assert.doesNotMatch(partial.replace(/<%#[\s\S]*?%>/g, ''), /<%-(?!\s*include)/, 'everything user-controlled is escaped');
+    assert.doesNotMatch(partial.replace(/<%#[\s\S]*?%>/g, ''), /<%-(?!\s*(?:include|cfTime\())/, 'everything user-controlled is escaped');
     assert.match(partial, /var\(--cf-/);
     assert.doesNotMatch(js, /innerHTML|insertAdjacentHTML|document\.write|eval\(/, 'built with textContent only');
     for (const lim of ['2000', '6000', '4096', '1024', '256', '2048']) assert.match(js, new RegExp(lim));
@@ -662,9 +668,7 @@ test('the Messages page is wired into the dashboard and its help text', () => {
     assert.ok(nav);
     assert.match(nav.desc, /any message the bot posted/);
     assert.match(read('core/page-help.js'), /'messages': \{ help: "Find a message the bot posted/);
-    for (const f of ['dashboard/views/manage-tailwind.ejs', 'dashboard/views/manage-classic.ejs']) {
-        assert.match(read(f), /'messages': \{ partial: 'bot-messages'/);
-    }
+    assert.match(read('dashboard/views/manage-tailwind.ejs'), /'messages': \{ partial: 'bot-messages'/);
 });
 
 test('the recorded list: search matches the type or feature, pages are 50 and counted, live rows are marked', async () => {

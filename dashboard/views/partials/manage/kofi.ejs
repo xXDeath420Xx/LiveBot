@@ -1,6 +1,6 @@
 <%#
-  Ko-fi supporter roles: the webhook connection, the thank-you post (with a live preview and a test
-  post), tier-to-role rules and the supporters list. API: /api/guilds/:id/kofi
+  Ko-fi supporter roles: the webhook connection, the thank-you post (with what gets posted,
+  kit/_post-preview), tier-to-role rules and the supporters list. API: /api/guilds/:id/kofi
   (dashboard/routes/api/features/kofi.js); payments arrive at dashboard/routes/webhooks/kofi.js.
   Needs `guild`, `channels`, `roles` in locals; ids are unchanged.
 %>
@@ -10,7 +10,6 @@ const kfRoles = (locals.roles || []).filter(r => r.name !== '@everyone');
 const kfMe = guild && guild.members && guild.members.me;
 const kfCanManage = !kfMe || (kfMe.permissions && kfMe.permissions.has && kfMe.permissions.has('ManageRoles'));
 const kfAssignable = (r) => !r.managed && (!kfMe || !kfMe.roles || r.position < kfMe.roles.highest.position);
-const kfUser = (locals.user && (locals.user.global_name || locals.user.username)) || 'Supporter';
 %>
 <style>
   #kofiPage .cf-section-foot > .cf-status-line { margin-right: auto; }
@@ -19,18 +18,19 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
   #kofiPage .kofi-url { flex: 1 1 14rem; min-width: 0; width: auto; }
 </style>
 
-<div class="page-section" id="kofiPage" data-guild-id="<%= guild.id %>" data-user-id="<%= (locals.user && locals.user.id) || '' %>" data-user-name="<%= kfUser %>">
+<div class="page-section" id="kofiPage" data-guild-id="<%= guild.id %>">
     <div class="page-section-header">
         <div>
             <div class="page-section-title">
                 <i class="fas fa-mug-hot" aria-hidden="true"></i>
-                <span>Ko-fi</span>
+                <h1><%= locals.pageTitle || 'Ko-fi' %></h1>
             </div>
             <div class="page-section-subtitle">Connect Ko-fi once, then match tiers or amounts to roles.</div>
         </div>
     </div>
 
     <div id="kofiError" class="cf-notice is-bad" role="alert" hidden></div>
+    <div id="cfk-kofi-not-connected" class="cf-notice is-warn" role="status" hidden><i class="fas fa-triangle-exclamation" aria-hidden="true"></i><p class="cf-notice-body"><strong>Not connected.</strong> The verification token from Ko-fi is missing, so every payment is refused and nobody gets a role or a thank-you. Paste it below and save.</p></div>
     <% if (!kfCanManage) { %>
     <div class="cf-notice is-warn" role="note"><i class="fas fa-triangle-exclamation" aria-hidden="true"></i><p class="cf-notice-body">The bot does not have Manage Roles here, so it cannot give supporter roles until it does.</p></div>
     <% } %>
@@ -80,7 +80,7 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
                 </div>
                 <div class="cf-row-control">
                     <div class="cf-inline">
-                        <input type="text" id="kofiUrl" class="form-control kofi-url" readonly data-no-savebar>
+                        <input type="password" id="kofiUrl" class="form-control kofi-url" readonly data-no-savebar data-secret>
                         <button type="button" class="btn btn-secondary" id="kofiCopy">Copy</button>
                     </div>
                 </div>
@@ -117,15 +117,9 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
                     <textarea id="kofiMessage" class="form-control" rows="2" maxlength="500" aria-describedby="kofiMessage-desc" placeholder="{user} supported us with {amount}. Thank you." data-no-savebar></textarea>
                 </div>
             </div>
-            <div class="cf-row cf-row--stack">
-                <div class="cf-row-text"><span class="cf-row-label">Preview</span></div>
-                <div class="cf-row-control">
-                    <div class="cf-mp-frame"><div id="cfk-kofi-preview"></div></div>
-                </div>
-            </div>
+            <%- include('../kit/_post-preview', { pp: { feature: 'kofi', fields: { channel_id: 'kofiChannel', thank_you_message: 'kofiMessage' }, open: true } }) %>
             <div class="cf-section-foot">
                 <span class="cf-status-line" id="kofiSaveStatus" role="status" aria-live="polite"></span>
-                <button type="button" class="btn btn-secondary" id="cfk-kofi-test">Send test</button>
                 <button type="button" class="btn btn-primary" id="kofiSave">Save</button>
             </div>
         </div>
@@ -181,7 +175,6 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
     </section>
 </div>
 
-<script src="/js/cf-msgpreview.js" defer></script>
 <script>
 (function () {
   const root = document.getElementById('kofiPage');
@@ -190,9 +183,7 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
   const api = (p) => `/api/guilds/${guildId}/kofi${p}`;
   const $ = (id) => document.getElementById(id);
   const ROLES = <%- (JSON.stringify(Object.fromEntries(kfRoles.map(r => [r.id, r.name]))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
-  const CHANNELS = <%- (JSON.stringify(kfText.map(c => ({ id: String(c.id), name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
   const roleName = (id) => ROLES[id] ? '@' + ROLES[id] : 'a deleted role';
-  const BOT = <%- (JSON.stringify({ name: (guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried', avatar: (guild.members && guild.members.me && guild.members.me.displayAvatarURL ? guild.members.me.displayAvatarURL({ size: 64 }) : null) }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
   let syncing = false;
   function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -205,27 +196,6 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
   }
   const showError = (msg) => { const n = $('kofiError'); if (!msg) { n.hidden = true; return; } n.textContent = msg; n.hidden = false; };
   const flash = (n, msg, ok = true) => { n.textContent = msg; n.className = 'cf-status-line ' + (ok ? 'is-ok' : 'is-bad'); setTimeout(() => { n.textContent = ''; n.className = 'cf-status-line'; }, 4000); };
-
-  // Preview: built exactly like announce() in dashboard/routes/webhooks/kofi.js, with sample values.
-  function renderPreview() {
-    if (!window.CFMsgPreview) return;
-    const userId = root.dataset.userId || '100000000000000001';
-    const who = `<@${userId}>`;
-    const amount = '**USD 5.00**';
-    const tpl = $('kofiMessage').value.trim();
-    const content = tpl
-      ? tpl.replace(/{user}/g, who).replace(/{amount}/g, amount).replace(/{tier}/g, 'Gold')
-      : `☕ ${who} sent a tip — ${amount}. Thank you!`;
-    const target = $('cfk-kofi-preview');
-    if (!$('kofiChannel').value) {
-      target.replaceChildren(el('p', 'kofi-muted', 'Choose a channel to post thank-yous.'));
-      return;
-    }
-    CFMsgPreview.render(target, { username: BOT.name, avatarUrl: BOT.avatar, content }, { users: [{ id: userId, name: root.dataset.userName }], channels: CHANNELS });
-  }
-  $('kofiMessage').addEventListener('input', renderPreview);
-  $('kofiChannel').addEventListener('change', renderPreview);
-  window.addEventListener('load', renderPreview);
 
   function renderTiers(tiers) {
     const box = $('kofiTiers');
@@ -271,11 +241,11 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
     $('kofiMessage').value = c?.thank_you_message || '';
     $('kofiMessage').dispatchEvent(new Event('change'));
     $('kofiDays').value = c?.role_duration_days ?? data.defaultDurationDays;
+    $('cfk-kofi-not-connected').hidden = !data.configured || !!c?.has_verification_token;
     $('kofiTokenHint').textContent = c?.has_verification_token ? 'A token is saved. Leave blank to keep it.' : 'Required. Copy it from Ko-fi.';
     if (c?.webhook_url) { $('kofiUrlWrap').hidden = false; $('kofiUrl').value = c.webhook_url; }
     renderTiers(data.tiers || []);
     renderSupporters(data.supporters || []);
-    renderPreview();
   }
 
   async function load() {
@@ -297,16 +267,6 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
       flash($('kofiSaveStatus'), 'Saved.');
       await load();
     } catch (err) { flash($('kofiSaveStatus'), err.message, false); }
-  });
-
-  $('cfk-kofi-test').addEventListener('click', async () => {
-    const btn = $('cfk-kofi-test');
-    btn.disabled = true;
-    try {
-      await req(api('/test'), { method: 'POST', body: JSON.stringify({ channel_id: $('kofiChannel').value, thank_you_message: $('kofiMessage').value }) });
-      flash($('kofiSaveStatus'), 'Test posted.');
-    } catch (err) { flash($('kofiSaveStatus'), err.message, false); }
-    finally { btn.disabled = false; }
   });
 
   $('kofiEnabled').addEventListener('change', async (e) => {

@@ -234,8 +234,8 @@
                         k.allowed = r.data.allowed; drawKeys(); say('sbd-key-status', 'Saved. That phone shows it within 15 seconds.', 'ok');
                     });
                 });
-                rev.addEventListener('click', function () {
-                    if (!window.confirm('Revoke the key for ' + k.label + '? That phone stops working at once.')) return;
+                rev.addEventListener('click', async function () {
+                    if (!await CFDialog.ask('Revoke the key of ' + k.label + '?', 'Revoke the key', 'That phone stops working at once.')) return;
                     call('POST', api + '/keys/' + k.deviceId + '/revoke').then(function (r) {
                         if (!r.ok) { say('sbd-key-status', errorOf(r, 'Could not revoke it.'), 'bad'); return; }
                         k.revoked = true; drawKeys(); say('sbd-key-status', 'Revoked.', 'ok');
@@ -264,8 +264,8 @@
         var v = $('sbd-newkey-url').value;
         (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(function () { say('sbd-key-status', 'Copied.', 'ok'); }, function () { $('sbd-newkey-url').select(); });
     });
-    $('sbd-delete').addEventListener('click', function () {
-        if (!window.confirm('Delete ' + this.getAttribute('data-name') + '? Its keys stop working at once.')) return;
+    $('sbd-delete').addEventListener('click', async function () {
+        if (!await CFDialog.ask('Delete ' + this.getAttribute('data-name') + '?', 'Delete the deck', 'Its keys stop working at once.')) return;
         call('DELETE', api).then(function (r) { if (r.ok) window.location.href = '/stream/bot/decks'; else notice(errorOf(r, 'Could not delete it.'), 'bad'); });
     });
 

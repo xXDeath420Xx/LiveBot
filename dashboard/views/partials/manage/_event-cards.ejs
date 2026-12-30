@@ -1,0 +1,298 @@
+<%#
+  The first part of the page "Event sign-ups and reminders" (event-reminders): the events that are still to come, who answered, and the form to post or change one.
+  Included by feature-config.ejs. Talks to /api/guilds/:id/event-cards (dashboard/routes/api/features/event-cards.js); the rules are in
+  core/event-cards.js. Times are the browser's own, and every reader sees them in theirs. DOM is built with createElement/textContent only.
+  Locals: guild, channels, roles.
+%>
+<%
+const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ? channels : []).map(c => [String(c.id), String(c.name)]);
+%>
+<style>
+    #cfkEvents { margin-bottom: var(--cf-8); }
+    #cfkEvents .cf-rows .cf-list-item.ev-item { flex-wrap: wrap; }
+    #cfkEvents .ev-item > :is(.cf-expand, .cf-notice) { flex: 1 1 100%; margin: 0; }
+    #cfkEvents .ev-item > .cf-expand > :is(summary, .cf-expand-body) { padding-left: 0; padding-right: 0; }
+    #cfkEvents .ev-item .cf-list-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--cf-2); }
+    #cfkEvents .ev-item .cf-list-meta { flex-wrap: wrap; }
+    #cfkEvents .ev-people { display: grid; grid-template-columns: max-content 1fr; gap: 4px var(--cf-3); margin: 0; font-size: var(--cf-text-sm); }
+    #cfkEvents .ev-people dt { color: var(--cf-text-3); font-weight: 500; }
+    #cfkEvents .ev-people dd { margin: 0; color: var(--cf-text-2); overflow-wrap: anywhere; }
+    #cfkEvents .ev-ask { display: flex; flex-direction: column; gap: var(--cf-3); }
+    #cfkEvents .ev-ask .cf-form-actions { margin: 0; justify-content: flex-start; }
+    #cfkEvents .ev-ask .btn { margin: 0; }
+    #cfkEvents .ev-picture { display: block; max-width: 100%; max-height: 12rem; border: 1px solid var(--cf-border); border-radius: var(--cf-radius); }
+    @media (max-width: 640px) { #cfkEvents .ev-people { grid-template-columns: 1fr; gap: 0; } #cfkEvents .ev-people dd { margin-bottom: var(--cf-2); } }
+</style>
+
+<div id="cfkEvents">
+    <section class="cf-section" aria-labelledby="cfk-ev-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="cfk-ev-title">Event sign-ups</h2>
+                <p class="cf-section-desc">A card in a channel that people answer with "I'm in", "Maybe" or "Can't come". Everybody sees on it who is coming.</p>
+                <p class="cf-section-desc cf-status-line" id="cfk-ev-status" role="status" aria-live="polite"></p>
+            </div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-primary" id="cfk-ev-new">New event</button></div>
+        </header>
+        <div class="cf-rows" id="cfk-ev-list">
+            <%- include('../kit/_state', { kind: 'loading', title: 'Loading events', text: null, id: null, boxed: false, compact: true }) %>
+        </div>
+    </section>
+
+    <form class="cf-section" id="cfk-ev-form" aria-labelledby="cfk-ev-form-title" novalidate hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cfk-ev-form-title" tabindex="-1">New event</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-ev-name">Title</label></div>
+                <div class="cf-row-control"><input type="text" id="cfk-ev-name" class="form-control" maxlength="200" autocomplete="off" placeholder="Movie night"></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ev-start">Start</label>
+                    <p class="cf-row-desc" id="cfk-ev-start-desc">In your own time zone. Everybody else sees it in theirs.</p>
+                </div>
+                <div class="cf-row-control"><input type="datetime-local" id="cfk-ev-start" class="form-control" aria-describedby="cfk-ev-start-desc"></div>
+            </div>
+            <div class="cf-row cf-row--switch cf-row--sub" id="cfk-ev-tell-row" hidden>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ev-tell">Tell people about the new time</label>
+                    <p class="cf-row-desc">Mentions everybody who is in, under the card.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-ev-tell" checked></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ev-repeat">Repeats</label>
+                    <p class="cf-row-desc" id="cfk-ev-repeat-desc">The card for the next time is posted an hour after the start, with nobody on it yet.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select id="cfk-ev-repeat" class="form-select" aria-describedby="cfk-ev-repeat-desc">
+                        <option value="">Never</option>
+                        <option value="daily:1">Every day</option>
+                        <option value="weekly:1">Every week</option>
+                        <option value="weekly:2">Every 2 weeks</option>
+                        <option value="monthly:1">Every month</option>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-ev-channel">Channel</label></div>
+                <div class="cf-row-control">
+                    <select id="cfk-ev-channel" class="form-select">
+                        <%- include('../kit/_pick-options', { items: channels, selected: null, kind: 'channel', only: 'text', empty: 'Choose a channel' }) %>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-ev-note">Details</label></div>
+                <div class="cf-row-control"><textarea id="cfk-ev-note" class="form-control" rows="4" maxlength="1500" placeholder="What people should know before they come"></textarea></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ev-image">Picture</label>
+                    <p class="cf-row-desc" id="cfk-ev-image-desc">Upload one (up to 8 MB), or paste a link to it.</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-group">
+                        <input type="url" id="cfk-ev-image" class="form-control" maxlength="500" placeholder="https://" aria-describedby="cfk-ev-image-desc">
+                        <button type="button" class="btn btn-secondary" id="cfk-ev-upload">Upload</button>
+                    </div>
+                    <input type="file" id="cfk-ev-file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Upload a picture" hidden>
+                    <img class="ev-picture" id="cfk-ev-preview" alt="The picture on the card" hidden>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ev-seats">Seats</label>
+                    <p class="cf-row-desc" id="cfk-ev-seats-desc">Once they are taken, people go on a waiting list. Whoever moves up is mentioned under the card. Leave it empty for no limit.</p>
+                </div>
+                <div class="cf-row-control"><input type="number" id="cfk-ev-seats" class="form-control" min="1" max="9999" step="1" placeholder="No limit" aria-describedby="cfk-ev-seats-desc"></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ev-remind">Reminder</label>
+                    <p class="cf-row-desc" id="cfk-ev-remind-desc">Mentions everybody who is in, under the card. Leave it empty for none.</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-unit"><input type="number" id="cfk-ev-remind" class="form-control" min="5" max="10080" step="1" placeholder="None" aria-describedby="cfk-ev-remind-desc"><span class="cf-unit">minutes before</span></div>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-ev-role">Role to ping</label>
+                    <p class="cf-row-desc" id="cfk-ev-role-desc">When the card is posted. An event that repeats pings it each time.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select id="cfk-ev-role" class="form-select" aria-describedby="cfk-ev-role-desc">
+                        <%- include('../kit/_pick-options', { items: roles, selected: null, kind: 'role', empty: 'No ping' }) %>
+                    </select>
+                </div>
+            </div>
+            <%- include('../kit/_post-preview', { pp: { feature: 'event-card', form: '#cfk-ev-form', later: true, scripts: false } }) %>
+            <div class="cf-section-foot">
+                <span class="cf-foot-note cf-status-line" id="cfk-ev-form-error" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-secondary" id="cfk-ev-close">Discard</button>
+                <button type="submit" class="btn btn-primary" id="cfk-ev-save">Post event</button>
+            </div>
+        </div>
+    </form>
+</div>
+
+<script>
+(function () {
+    if (!document.getElementById('cfkEvents')) return;
+    const API = '/api/guilds/<%= guild.id %>/event-cards';
+    const CHANNELS = new Map(<%- (JSON.stringify(evChannels) ?? '[]').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>);
+    const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const $ = (id) => document.getElementById('cfk-ev-' + id);
+    const FIELDS = { title: 'name', repeat: 'repeat', channel_id: 'channel', note: 'note', image_url: 'image', seats: 'seats', remind_minutes: 'remind', ping_role_id: 'role' };
+    let editing = null;      // the event in the form, or null for a new one
+    let startWas = '';
+
+    const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const button = (text, run, cls) => { const b = el('button', 'btn btn-sm ' + (cls || 'btn-secondary'), text); b.type = 'button'; b.addEventListener('click', run); return b; };
+    const say = (id, text, bad) => { $(id).textContent = text || ''; $(id).classList.toggle('is-bad', !!bad); };
+    const local = (iso) => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+    const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+    async function ask(method, path, body) {
+        try {
+            const form = body instanceof FormData;
+            const r = await fetch(API + path, { method, credentials: 'same-origin', ...(body ? { body: form ? body : JSON.stringify(body) } : {}), headers: form || !body ? {} : { 'Content-Type': 'application/json' } });
+            const j = await r.json().catch(() => ({}));
+            return r.ok ? j : { error: j.error || 'Something went wrong. Try again in a moment.' };
+        } catch { return { error: 'The dashboard could not be reached. Try again in a moment.' }; }
+    }
+
+    function state(title, text, bad) {
+        const box = el('div', 'cf-state cf-state--compact' + (bad ? ' cf-state--error' : ''));
+        box.append(el('p', 'cf-state-title', title));
+        if (text) box.append(el('p', 'cf-state-text', text));
+        return box;
+    }
+
+    function answers(e) {
+        const list = el('dl', 'ev-people');
+        for (const [label, group] of [['In', e.in], ['Waiting list', e.waiting], ['Maybe', e.maybe]]) {
+            if (!group.count) continue;
+            const more = group.count - group.names.length;
+            list.append(el('dt', null, label), el('dd', null, group.names.join(', ') + (more > 0 ? ' and ' + more + ' more' : '')));
+        }
+        if (e.out) list.append(el('dt', null, 'Cannot come'), el('dd', null, String(e.out)));
+        return list;
+    }
+
+    /** "Cancel this event?" in place of the buttons, with what happens next. */
+    function askCancel(e, actions, item) {
+        const box = el('div', 'cf-notice is-warn'); const body = el('div', 'cf-notice-body ev-ask');
+        const tell = el('input'); tell.type = 'checkbox'; tell.checked = true; tell.id = 'cfk-ev-tell-' + e.id;
+        const label = el('label'); label.htmlFor = tell.id; label.append(tell, ' Tell everybody who is in, under the card');
+        const go = async (all) => {
+            box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+            const done = await ask('POST', '/' + e.id + '/cancel', { all, tell: tell.checked });
+            say('status', done.error || (done.next ? '"' + e.title + '" is cancelled. The next one is on ' + when(done.next) + '.' : '"' + e.title + '" is cancelled.'), done.error);
+            load();
+        };
+        const buttons = el('div', 'cf-form-actions');
+        buttons.append(button('Keep it', () => { box.remove(); actions.hidden = false; }));
+        if (e.repeat) buttons.append(button('Cancel this date', () => go(false), 'btn-danger'));
+        buttons.append(button(e.repeat ? 'Cancel all dates' : 'Cancel the event', () => go(true), 'btn-danger'));
+        body.append(el('span', null, 'Cancel "' + e.title + '"? The card stays and says that it is cancelled.'), label, buttons);
+        box.append(body); actions.hidden = true; item.append(box);
+        buttons.querySelector('button').focus();
+    }
+
+    function row(e) {
+        const item = el('div', 'cf-list-item cf-list-item--multi ev-item');
+        const main = el('div', 'cf-list-main');
+        const title = el('div', 'cf-list-title', e.title);
+        if (!e.url) title.append(el('span', 'cf-pill is-bad', 'Not posted'));
+        const meta = el('div', 'cf-list-meta');
+        const counts = [e.in.count + (e.seats ? ' of ' + e.seats : '') + ' in', e.waiting.count && e.waiting.count + ' waiting', e.maybe.count && e.maybe.count + ' maybe'].filter(Boolean).join(', ');
+        for (const text of [when(e.starts_at), CHANNELS.has(e.channel_id) ? '#' + CHANNELS.get(e.channel_id) : 'Deleted channel', counts, e.repeat_text, 'Host: ' + e.host].filter(Boolean)) meta.append(el('span', null, text));
+        main.append(title, meta);
+        const actions = el('div', 'cf-list-actions');
+        actions.append(button('Edit', () => open(e)));
+        if (e.url) { const a = el('a', 'btn btn-sm btn-secondary', 'Open in Discord'); a.href = e.url; a.target = '_blank'; a.rel = 'noopener'; actions.append(a); }
+        if (e.problem || !e.url) actions.append(button('Post again', async (ev) => { ev.target.disabled = true; const done = await ask('POST', '/' + e.id + '/repost'); say('status', done.error || done.note || 'Posted.', done.error); load(); }));
+        actions.append(button('Cancel event', () => askCancel(e, actions, item)));
+        item.append(main, actions);
+        if (e.problem) { const box = el('div', 'cf-notice is-warn'); box.append(el('div', 'cf-notice-body', e.problem)); item.append(box); }
+        if (e.in.count + e.waiting.count + e.maybe.count + e.out) {
+            const more = el('details', 'cf-expand'); more.append(el('summary', null, 'Who answered')); const body = el('div', 'cf-expand-body'); body.append(answers(e)); more.append(body); item.append(more);
+        }
+        return item;
+    }
+
+    async function load() {
+        const j = await ask('GET', '');
+        if (j.error) return $('list').replaceChildren(state('Could not load the events', j.error, true));
+        $('list').replaceChildren(...(j.events.length ? j.events.map(row) : [state('No events yet', 'Post one, and people can sign up for it in the channel you choose.')]));
+    }
+
+    function preview() {
+        const link = $('image').value.trim();
+        $('preview').hidden = !/^https:\/\//.test(link);
+        if ($('preview').hidden) $('preview').removeAttribute('src'); else $('preview').src = link;
+    }
+    const moved = () => { $('tell-row').hidden = !editing || !$('start').value || $('start').value === startWas; };
+
+    function open(e) {
+        editing = e || null;
+        $('form-title').textContent = e ? 'Edit "' + e.title + '"' : 'New event';
+        $('save').textContent = e ? 'Save changes' : 'Post event';
+        for (const [name, id] of Object.entries(FIELDS)) $(id).value = (e && e[name]) ?? '';
+        startWas = e ? local(e.starts_at) : '';
+        $('start').value = startWas;
+        $('tell').checked = true;
+        $('start-desc').textContent = 'In your own time zone (' + ZONE + '). Everybody else sees it in theirs.' + (e && e.repeat ? ' Moving it moves the dates after it as well.' : '');
+        say('form-error', ''); preview(); moved();
+        $('channel').dispatchEvent(new Event('change', { bubbles: true })); $('role').dispatchEvent(new Event('change', { bubbles: true }));
+        $('form').hidden = false;
+        const post = $('form').querySelector('[data-post-preview]');
+        post.setAttribute('data-pp-id', e ? e.id : '');
+        window.CFPostPreview.show(post);
+        $('form').scrollIntoView({ block: 'start' }); $('name').focus({ preventScroll: true });
+    }
+    function close() { $('form').hidden = true; editing = null; }
+
+    $('new').addEventListener('click', () => open(null));
+    $('close').addEventListener('click', close);
+    $('start').addEventListener('input', moved);
+    $('image').addEventListener('input', preview);
+    $('preview').addEventListener('error', () => { $('preview').hidden = true; });
+    $('upload').addEventListener('click', () => $('file').click());
+    $('file').addEventListener('change', async () => {
+        const file = $('file').files[0]; $('file').value = '';
+        if (!file) return;
+        const data = new FormData(); data.append('picture', file);
+        $('upload').disabled = true; say('form-error', 'Uploading the picture...');
+        const done = await ask('POST', '/picture', data);
+        $('upload').disabled = false; say('form-error', done.error, done.error);
+        if (done.url) { $('image').value = done.url; $('image').dispatchEvent(new Event('input', { bubbles: true })); }
+    });
+
+    /** The event as the form has it. "What gets posted" shows the same. */
+    function eventOf() {
+        const body = Object.fromEntries(Object.entries(FIELDS).map(([name, id]) => [name, $(id).value]));
+        body.timezone = ZONE;
+        body.start = editing && $('start').value === startWas ? '<t:' + Math.floor(new Date(editing.starts_at) / 1000) + '>' : $('start').value.replace('T', ' ');
+        return body;
+    }
+    $('form').cfForm = eventOf;
+    $('form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const body = eventOf();
+        if (!body.start) return say('form-error', 'Choose when it starts.', true);
+        if (editing) body.tell = !$('tell-row').hidden && $('tell').checked;
+        $('save').disabled = true; say('form-error', editing ? 'Saving...' : 'Posting...');
+        const done = await (editing ? ask('PATCH', '/' + editing.id, body) : ask('POST', '', body));
+        $('save').disabled = false;
+        if (done.error) return say('form-error', done.error, true);
+        say('form-error', '');
+        say('status', (editing ? 'Saved. ' : 'Posted. ') + (done.note || ''));
+        close(); load(); $('status').scrollIntoView({ block: 'nearest' });
+    });
+    load();
+})();
+</script>

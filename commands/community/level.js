@@ -5,7 +5,8 @@ import {
   AttachmentBuilder,
   ActionRowBuilder,
   ButtonBuilder,
-  ButtonStyle
+  ButtonStyle,
+  escapeMarkdown
 } from 'discord.js';
 import { generateRankCard } from '../../utils/rank-card-generator.js';
 import { effectiveRankCardSettings } from '../../core/rankcard-policy.js';
@@ -13,11 +14,20 @@ import { accessibleAttachment, rankCardAltText } from '../../utils/accessible-at
 import { displayNameFor } from '../../utils/display-name.js';
 import pool from '../../utils/db.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { resolvePeople, nameOf } from '../../core/user-resolve.js';
+import { refuseReward } from '../../core/reward-roles.js';
+import { refuseLevel, refuseSwitchOn } from '../../core/given-roles.js';
 import { parseTimeToSeconds, formatDuration } from '../../utils/timeParser.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
 import { XP_COOLDOWN_MIN, XP_COOLDOWN_MAX } from '../../core/leveling-settings.js';
+import { loadPeriodBoard, boardNote, PERIODS } from '../../core/level-periods.js';
+import { everyone } from '../../core/all-members.js';
+import { leaderboardPage } from '../../dashboard/services/leaderboard-page.js';
 
 const XP_EVENT_MAX_SECONDS = 30 * 24 * 60 * 60; // 30 days
+const medal = (rank) => [':first_place:', ':second_place:', ':third_place:'][rank - 1] ?? `${rank}.`;
+const boardUrl = (guildId, query = '') => `${process.env.DASHBOARD_URL?.replace(/\/$/, '') || 'https://certifriedmultitool.com'}/lb/${guildId}${query}`;
+const boardLink = (url) => new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel('View Full Leaderboard').setStyle(ButtonStyle.Link).setURL(url));
 
 export default {
   data: new SlashCommandBuilder()
@@ -44,6 +54,13 @@ export default {
             .setDescription('Page number')
             .setRequired(false)
             .setMinValue(1)
+        )
+        .addStringOption(option =>
+          option
+            .setName('period')
+            .setDescription('XP earned this week or this month, instead of all time')
+            .setRequired(false)
+            .addChoices({ name: 'All time', value: 'all' }, ...Object.entries(PERIODS).map(([value, name]) => ({ name, value })))
         )
     )
     .addSubcommand(subcommand =>
@@ -146,7 +163,7 @@ export default {
         .addUserOption(option =>
           option
             .setName('user')
-            .setDescription('User to reset (leave empty to reset entire server)')
+            .setDescription('The member to reset (to reset everybody, use the Leveling page)')
             .setRequired(false)
         )
     )
@@ -356,7 +373,9 @@ export default {
 
   async handleLeaderboard(interaction, levelingManager) {
     const page = interaction.options.getInteger('page') || 1;
+    const period = interaction.options.getString('period');
     await interaction.deferReply();
+    if (Object.hasOwn(PERIODS, period ?? '')) return this.showPeriodBoard(interaction, period, page);
 
     const leaderboard = await levelingManager.getLeaderboard(interaction.guild.id, page, 10);
 
@@ -376,34 +395,43 @@ export default {
     let description = '';
     const startRank = (page - 1) * 10;
     const curve = await levelingManager.curveFor(interaction.guild.id);
+    const { users } = await resolvePeople(interaction.guild, interaction.client, leaderboard.users.map((u) => u.user_id), { waitMs: 3000 });
 
     for (let i = 0; i < leaderboard.users.length; i++) {
       const userData = leaderboard.users[i];
       const rank = startRank + i + 1;
-      const medal = rank === 1 ? ':first_place:' : rank === 2 ? ':second_place:' : rank === 3 ? ':third_place:' : `${rank}.`;
 
-      try {
-        const user = await interaction.client.users.fetch(userData.user_id).catch(() => null);
-        const username = user ? displayNameFor(user, interaction.guild) : `Unknown User (${userData.user_id})`;
-        const totalXP = levelingManager.getTotalXP(userData.level, userData.xp, curve);
-
-        description += `${medal} **${username}** - Level ${userData.level} (${totalXP} total XP)\n`;
-      } catch (error) {
-        description += `${medal} Unknown User - Level ${userData.level}\n`;
-      }
+      const username = nameOf(users[userData.user_id]) || `Unknown User (${userData.user_id})`;
+      const totalXP = levelingManager.getTotalXP(userData.level, userData.xp, curve);
+      description += `${medal(rank)} **${username}** - Level ${userData.level} (${totalXP} total XP)\n`;
     }
 
     embed.setDescription(description);
 
-    const dashboardUrl = process.env.DASHBOARD_URL?.replace(/\/$/, '') || 'https://certifriedmultitool.com';
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setLabel('View Full Leaderboard')
-        .setStyle(ButtonStyle.Link)
-        .setURL(`${dashboardUrl}/lb/${interaction.guild.id}`)
-    );
+    await interaction.editReply({ embeds: [embed], components: [boardLink(boardUrl(interaction.guild.id))] });
+  },
 
-    await interaction.editReply({ embeds: [embed], components: [row] });
+  /** This week or this month: the numbers of /lb/<server>?period=... */
+  async showPeriodBoard(interaction, period, page) {
+    const { guild } = interaction;
+    const board = await loadPeriodBoard(guild.id, period);
+    // Whoever left is off the board. The bot has only a part of a large server in memory, so the whole list is asked for.
+    const { members, complete } = await everyone(guild, { timeMs: 5000, freshMs: 10 * 60_000 });
+    const ranked = complete ? board.rows.filter((r) => members.has(r.user_id)) : board.rows;
+    const { entries, page: at, totalPages, total } = await leaderboardPage(guild, ranked, { page, limit: 10 });
+    const link = boardLink(boardUrl(guild.id, `?period=${period}`));
+    if (!entries.length) {
+      return interaction.editReply({ content: `Nobody is on the board of ${PERIODS[period].toLowerCase()} yet. ${boardNote(board)}`, components: [link] });
+    }
+    const number = (n) => n.toLocaleString('en-US');
+    const lines = entries.map(({ rank, row, member }) => `${medal(rank)} **${escapeMarkdown(member.displayName)}** - ${board.measure === 'xp'
+      ? `${number(row.points)} XP${row.voice ? ` (${number(row.voice)} from voice)` : ''}` : `${number(row.points)} messages`}, level ${row.level}`);
+    const embed = new EmbedBuilder()
+      .setColor(themeColor(guild.id, 'warning'))
+      .setTitle(`${guild.name} - XP Leaderboard, ${PERIODS[period].toLowerCase()}`.slice(0, 256))
+      .setDescription(lines.join('\n'))
+      .setFooter({ text: `${boardNote(board)} Page ${at} of ${totalPages}, ${number(total)} members.` });
+    await interaction.editReply({ embeds: [embed], components: [link] });
   },
 
   async handleSetup(interaction, levelingManager) {
@@ -449,6 +477,9 @@ export default {
 
     await interaction.deferReply({ ephemeral: true });
 
+    const no = enabled ? await refuseSwitchOn({ guild: interaction.guild, guildId: interaction.guild.id, userId: interaction.user.id }, 'leveling') : null;   // the level rewards are given again
+    if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
+
     const currentConfig = await levelingManager.getConfig(interaction.guild.id);
     const newConfig = {
       enabled: enabled !== null ? enabled : currentConfig.enabled,
@@ -493,6 +524,9 @@ export default {
       if (levelUpMessage) {
         embed.addFields({ name: 'Level Up Message', value: levelUpMessage, inline: false });
       }
+      if (!(newConfig.enabled === true || newConfig.enabled === 1)) {
+        embed.addFields({ name: 'Leveling is off', value: 'These are saved, but nobody earns XP until leveling is on: `/level setup enabled:true` or the Leveling page.', inline: false });
+      }
 
       await interaction.editReply({ embeds: [embed] });
     } else {
@@ -515,6 +549,8 @@ export default {
 
     await interaction.deferReply({ ephemeral: true });
 
+    const no = await refuseLevel({ guild: interaction.guild, guildId: interaction.guild.id, userId: interaction.user.id }, user.id, { action: 'set', amount });
+    if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
     const result = await levelingManager.setXP(interaction.guild.id, user.id, amount);
 
     if (result) {
@@ -546,6 +582,8 @@ export default {
 
     await interaction.deferReply({ ephemeral: true });
 
+    const no = await refuseLevel({ guild: interaction.guild, guildId: interaction.guild.id, userId: interaction.user.id }, user.id, { action: 'add', amount });
+    if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
     // false: the xp.adjusted log below already shows the level change
     const oldLevel = await levelingManager.addXP(interaction.guild.id, user.id, amount, false);
     const rankData = await levelingManager.getUserRank(interaction.guild.id, user.id);
@@ -611,14 +649,20 @@ export default {
     await interaction.deferReply({ ephemeral: true });
 
     if (user) {
-      const success = await levelingManager.resetUser(interaction.guild.id, user.id);
-      if (success) {
+      const reset = await levelingManager.resetUser(interaction.guild.id, user.id);
+      if (reset) {
+        const { removed, skipped } = reset;
+        const roles = [
+          removed.length ? `Taken back: ${removed.map(r => `**${r.name}**`).join(', ')}.` : '',
+          skipped.length ? `The bot could not take ${skipped.map(id => `<@&${id}>`).join(', ')}: its own role has to be above it.` : ''
+        ].filter(Boolean).join(' ');
         await interaction.editReply({
-          content: `Successfully reset ${displayNameFor(user, interaction.guild)}'s level and XP.`
+          content: `Successfully reset ${displayNameFor(user, interaction.guild)}'s level and XP. ${roles}`.trim(),
+          allowedMentions: { parse: [] }
         });
         void logFeatureEvent(() => (interaction.guild), 'xp.reset', () => ({
           title: '♻️ Levels Reset',
-          fields: [['Member', userLabel(user)], ['Admin', userLabel(interaction.user)]],
+          fields: [['Member', userLabel(user)], ['Roles taken', removed.map(r => `<@&${r.id}>`).join(' ')], ['Admin', userLabel(interaction.user)]],
         }));
       } else {
         await interaction.editReply({
@@ -626,9 +670,9 @@ export default {
         });
       }
     } else {
-      // Confirm before resetting entire server
+      const page = `${(process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '')}/manage/${interaction.guild.id}?page=leveling`;
       await interaction.editReply({
-        content: 'Are you sure you want to reset ALL levels in this server? This action cannot be undone! Use this command again with a specific user to confirm, or contact a developer to perform a full reset.'
+        content: `To reset one member, choose them in this command. To reset everybody, use **Reset all levels** on the Leveling page: ${page}`
       });
     }
   },
@@ -677,6 +721,9 @@ export default {
       const role = interaction.options.getRole('role');
 
       await interaction.deferReply({ ephemeral: true });
+
+      const no = await refuseReward(interaction.guild, interaction.user.id, role.id);
+      if (no) return interaction.editReply({ content: no, allowedMentions: { parse: [] } });
 
       const success = await levelingManager.addRoleReward(interaction.guild.id, level, role.id);
 

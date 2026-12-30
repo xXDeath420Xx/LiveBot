@@ -1,5 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import gamblingManager from '../../core/gambling-manager.js';
+import { dealBlackjack, handleBlackjackButton } from '../../core/gambling-blackjack.js';
 import economyManager from '../../core/economy-manager.js';
 import { displayNameFor } from '../../utils/display-name.js';
 
@@ -15,13 +16,13 @@ async function trackGambleAchievements(interaction, result) {
 
     // 'event' achievements complete on eventData.value; 'count' ones on the progress passed (H-808: both
     // used to pass 1 / { completed: true }, so Lucky Streak and Millionaire could never be earned).
-    if (result.won && result.winAmount >= 1000) {
+    if (result.netChange >= 1000) {
         await interaction.client.achievementManager.trackAchievement(
             interaction.user.id,
             interaction.guild.id,
             'big_win',
             1,
-            { value: result.winAmount }
+            { value: result.netChange }
         );
     }
 
@@ -34,6 +35,11 @@ async function trackGambleAchievements(interaction, result) {
         );
     }
 }
+
+/** "Won 200 coins (2x)": what was paid back in all, the bet included, for every game alike. */
+const outcome = (result, config) => (result.won
+    ? `\u2705 Won ${economyManager.formatMoney(result.winAmount, config)} (${result.multiplier}x)`
+    : result.netChange === 0 ? 'Your bet is back' : `\u274c Lost ${economyManager.formatMoney(result.betAmount - result.winAmount, config)}`);
 
 export async function handleCoinflip(interaction) {
     const betAmount = interaction.options.getInteger('amount');
@@ -52,10 +58,10 @@ export async function handleCoinflip(interaction) {
     const embed = new EmbedBuilder()
         .setColor(result.won ? '#00FF00' : '#FF0000')
         .setTitle('\ud83e\ude99 Coinflip')
-        .setDescription(`You bet on **${result.userChoice}**!\n\nThe coin landed on... **${result.result}**!`)
+        .setDescription(`You bet on **${result.userChoice}**!\n\nThe coin landed on... **${result.side}**!`)
         .addFields(
             { name: 'Bet Amount', value: economyManager.formatMoney(result.betAmount, config), inline: true },
-            { name: 'Result', value: result.won ? `\u2705 Won ${economyManager.formatMoney(result.winAmount, config)}` : `\u274c Lost ${economyManager.formatMoney(result.betAmount, config)}`, inline: true },
+            { name: 'Result', value: outcome(result, config), inline: true },
             { name: 'New Balance', value: economyManager.formatMoney(result.newBalance, config), inline: true }
         )
         .setTimestamp();
@@ -83,10 +89,10 @@ export async function handleDice(interaction) {
         .setDescription(`You predicted **${result.prediction}**!\n\n\ud83c\udfb2 Dice 1: **${result.dice1}**\n\ud83c\udfb2 Dice 2: **${result.dice2}**\n**Total: ${result.total}**`)
         .addFields(
             { name: 'Bet Amount', value: economyManager.formatMoney(result.betAmount, config), inline: true },
-            { name: 'Result', value: result.won ? `\u2705 Won ${economyManager.formatMoney(result.winAmount, config)} (${result.multiplier}x)` : `\u274c Lost ${economyManager.formatMoney(result.betAmount, config)}`, inline: true },
+            { name: 'Result', value: outcome(result, config), inline: true },
             { name: 'New Balance', value: economyManager.formatMoney(result.newBalance, config), inline: true }
         )
-        .setFooter({ text: 'Exact prediction pays 5x!' })
+        .setFooter({ text: 'The right total pays 6x' })
         .setTimestamp();
 
     await interaction.reply({ embeds: [embed] });
@@ -110,45 +116,22 @@ export async function handleSlots(interaction) {
         .setDescription(`**[ ${result.slot1} | ${result.slot2} | ${result.slot3} ]**\n\n${result.resultText}`)
         .addFields(
             { name: 'Bet Amount', value: economyManager.formatMoney(result.betAmount, config), inline: true },
-            { name: 'Result', value: result.won ? `\u2705 Won ${economyManager.formatMoney(result.winAmount, config)} (${result.multiplier}x)` : `\u274c Lost ${economyManager.formatMoney(result.betAmount, config)}`, inline: true },
+            { name: 'Result', value: outcome(result, config), inline: true },
             { name: 'New Balance', value: economyManager.formatMoney(result.newBalance, config), inline: true }
         )
-        .setFooter({ text: '7\ufe0f\u20e3 Jackpot: 50x | \ud83d\udc8e Diamonds: 20x | \ud83d\udd14 Bells: 10x | Triple: 5x | Double: 2x' })
+        .setFooter({ text: '7\ufe0f\u20e3 Jackpot: 50x | \ud83d\udc8e Diamonds: 20x | \ud83d\udd14 Bells: 10x | Triple: 4x | Double: 1.5x' })
         .setTimestamp();
 
     await interaction.reply({ embeds: [embed] });
 }
 
 export async function handleBlackjack(interaction) {
-    const betAmount = interaction.options.getInteger('amount');
-    const config = await economyManager.getEconomyConfig(interaction.guild.id);
-
-    const result = await gamblingManager.playBlackjack(
-        interaction.guild.id,
-        interaction.user.id,
-        betAmount
-    );
-
-    await trackGambleAchievements(interaction, result);
-
-    const embed = new EmbedBuilder()
-        .setColor(result.won ? '#00FF00' : '#FF0000')
-        .setTitle('\ud83c\udccf Blackjack')
-        .setDescription(result.resultText)
-        .addFields(
-            { name: '\ud83d\udc64 Your Hand', value: `Cards: ${result.playerCards.join(', ')}\n**Total: ${result.playerTotal}**`, inline: true },
-            { name: '\ud83e\udd35 Dealer Hand', value: `Cards: ${result.dealerCards.join(', ')}\n**Total: ${result.dealerTotal}**`, inline: true }
-        )
-        .addFields(
-            { name: 'Bet Amount', value: economyManager.formatMoney(result.betAmount, config), inline: true },
-            { name: 'Result', value: result.won ? `\u2705 Won ${economyManager.formatMoney(result.winAmount, config)}` : `\u274c Lost ${economyManager.formatMoney(result.betAmount, config)}`, inline: true },
-            { name: 'New Balance', value: economyManager.formatMoney(result.newBalance, config), inline: true }
-        )
-        .setFooter({ text: 'Blackjack pays 2.5x | Win pays 2x | Push returns your bet' })
-        .setTimestamp();
-
-    await interaction.reply({ embeds: [embed] });
+    const result = await dealBlackjack(interaction, interaction.options.getInteger('amount'));
+    if (result) await trackGambleAchievements(interaction, result);
 }
+
+/** gbj:hit and gbj:stand (interactions/handlerRegistry.js). */
+export const handleBlackjackClick = (interaction) => handleBlackjackButton(interaction, trackGambleAchievements);
 
 export async function handleRoulette(interaction) {
     const betAmount = interaction.options.getInteger('amount');
@@ -172,7 +155,7 @@ export async function handleRoulette(interaction) {
         .setDescription(`You bet on **${result.betType}**!\n\nThe wheel landed on...\n${resultText}`)
         .addFields(
             { name: 'Bet Amount', value: economyManager.formatMoney(result.betAmount, config), inline: true },
-            { name: 'Result', value: result.won ? `\u2705 Won ${economyManager.formatMoney(result.winAmount, config)} (${result.multiplier}x)` : `\u274c Lost ${economyManager.formatMoney(result.betAmount, config)}`, inline: true },
+            { name: 'Result', value: outcome(result, config), inline: true },
             { name: 'New Balance', value: economyManager.formatMoney(result.newBalance, config), inline: true }
         )
         .setFooter({ text: 'Green pays 35x! Red/Black/Odd/Even pay 2x!' })
@@ -203,7 +186,7 @@ export async function handleHighLow(interaction) {
         .setDescription(`You guessed **${result.guess}**!\n\nThe number was...\n${numberDisplay}`)
         .addFields(
             { name: 'Bet Amount', value: economyManager.formatMoney(result.betAmount, config), inline: true },
-            { name: 'Result', value: result.won ? `\u2705 Won ${economyManager.formatMoney(result.winAmount, config)} (${result.multiplier}x)` : `\u274c Lost ${economyManager.formatMoney(result.betAmount, config)}`, inline: true },
+            { name: 'Result', value: outcome(result, config), inline: true },
             { name: 'New Balance', value: economyManager.formatMoney(result.newBalance, config), inline: true }
         )
         .setFooter({ text: 'Low: 1-50 | High: 51-100 | Win pays 1.9x' })
@@ -252,7 +235,7 @@ export async function handleStats(interaction) {
 
         embed.addFields({
             name: `${gameEmoji} ${stat.game_type.charAt(0).toUpperCase() + stat.game_type.slice(1)}`,
-            value: `Games: ${stat.total_games} | Wins: ${stat.wins} | Losses: ${stat.losses}\nWin Rate: ${winRate}% | Net: ${economyManager.formatMoney(stat.net_profit, config)}`,
+            value: `Games: ${stat.total_games} | Wins: ${stat.wins} | Losses: ${stat.losses}${stat.draws ? ` | Draws: ${stat.draws}` : ''}\nWin Rate: ${winRate}% | Net: ${economyManager.formatMoney(stat.net_profit, config)}`,
             inline: false
         });
     }

@@ -1,7 +1,11 @@
 import express from 'express';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
-import { userBits } from '../../../core/user-display.js';
+import { resolvePeople, nameOf, withNames } from '../../../core/user-resolve.js';
+import { kindLabel, SELF_KINDS } from '../../../core/audit-words.js';
+import { voiceMinutesOfPeriods } from '../../../core/voice-time.js';
+import { mayBeNamedClause } from '../../../core/privacy-settings.js';
+import { actorIn, canReadChannel } from '../../../core/staff-rights.js';
 import insightsRouter from './insights.js';
 import platformMetricsRouter from '../platform-metrics.js';
 
@@ -44,16 +48,17 @@ router.get('/manage/:guildId/serverstats', async (req, res) => {
       [guildId]
     );
     const [[prevActivity]] = await pool.execute(
-      `SELECT COALESCE(SUM(voice_minutes), 0) as voice_minutes, COALESCE(SUM(commands_used), 0) as commands_used,
+      `SELECT COALESCE(SUM(commands_used), 0) as commands_used,
               COALESCE(SUM(members_joined), 0) as members_joined, COALESCE(SUM(members_left), 0) as members_left
        FROM activity_stats WHERE guild_id = ? AND ${prevCondition}`,
       [guildId]
     );
 
-    // Get activity stats (voice, commands, reactions)
+    const voiceMinutes = await voiceMinutesOfPeriods(guildId, days);
+
+    // Get activity stats (commands, reactions, joins and leaves)
     const [[activityStats]] = await pool.execute(
       `SELECT
-         COALESCE(SUM(voice_minutes), 0) as total_voice_minutes,
          COALESCE(SUM(commands_used), 0) as total_commands,
          COALESCE(SUM(reactions_added), 0) as total_reactions,
          COALESCE(SUM(members_joined), 0) as members_joined,
@@ -78,7 +83,7 @@ router.get('/manage/:guildId/serverstats', async (req, res) => {
       `SELECT user_id, SUM(message_count) as total_messages
        FROM message_stats
        WHERE guild_id = ? AND ${statDateCondition}
-         AND user_id NOT IN (SELECT user_id FROM user_privacy_settings WHERE opt_out_message_logging = 1 OR opt_out_leaderboards = 1)
+         AND ${mayBeNamedClause()}
        GROUP BY user_id
        ORDER BY total_messages DESC
        LIMIT 10`,
@@ -100,16 +105,8 @@ router.get('/manage/:guildId/serverstats', async (req, res) => {
     const botClient = global.botManager?.getClientForGuild(guildId) || req.app?.locals?.client;
     const guild = botClient?.guilds?.cache?.get(guildId);
 
-    const topMessagers = await Promise.all(topMessagersRaw.map(async (row) => {
-      let username = null;
-      if (guild) {
-        try {
-          const member = guild.members.cache.get(row.user_id) || await guild.members.fetch(row.user_id).catch(() => null);
-          username = member?.displayName || member?.user?.username || null;
-        } catch { /* ignore */ }
-      }
-      return { ...row, username };
-    }));
+    const messagers = (await resolvePeople(guild, botClient, topMessagersRaw.map((row) => String(row.user_id)))).users;
+    const topMessagers = topMessagersRaw.map((row) => ({ ...row, username: nameOf(messagers[row.user_id]) }));
 
     const channelActivity = channelActivityRaw.map(row => {
       let channel_name = null;
@@ -153,7 +150,7 @@ router.get('/manage/:guildId/serverstats', async (req, res) => {
     // Merge activity stats into currentStats
     const mergedStats = {
       ...currentStats,
-      voice_minutes: activityStats?.total_voice_minutes || 0,
+      voice_minutes: voiceMinutes.current,
       commands_used: activityStats?.total_commands || 0,
       reactions_added: activityStats?.total_reactions || 0,
       // (Joins used to fall back to the number of message_stats rows, which is not a join count.)
@@ -165,7 +162,7 @@ router.get('/manage/:guildId/serverstats', async (req, res) => {
     const prevStats = {
       total_messages: Number(prevMessages?.total_messages) || 0,
       active_members: Number(prevMessages?.active_members) || 0,
-      voice_minutes: Number(prevActivity?.voice_minutes) || 0,
+      voice_minutes: voiceMinutes.previous,
       commands_used: Number(prevActivity?.commands_used) || 0,
       members_joined: Number(prevActivity?.members_joined) || 0,
       members_left: Number(prevActivity?.members_left) || 0
@@ -217,7 +214,7 @@ router.get('/manage/:guildId/emojistats', async (req, res) => {
     const [topUsersRaw] = await pool.execute(
       `SELECT user_id, SUM(usage_count) as total_emoji_uses
        FROM emoji_usage
-       WHERE guild_id = ? AND ${dateCondition.replace('used_at', 'stat_date')}
+       WHERE guild_id = ? AND ${dateCondition.replace('used_at', 'stat_date')} AND ${mayBeNamedClause()}
        GROUP BY user_id
        ORDER BY total_emoji_uses DESC
        LIMIT 10`,
@@ -227,16 +224,8 @@ router.get('/manage/:guildId/emojistats', async (req, res) => {
     // Resolve usernames
     const eBotClient = global.botManager?.getClientForGuild(guildId) || req.app?.locals?.client;
     const eGuild = eBotClient?.guilds?.cache?.get(guildId);
-    const topUsers = await Promise.all(topUsersRaw.map(async (row) => {
-      let username = null;
-      if (eGuild) {
-        try {
-          const member = eGuild.members.cache.get(row.user_id) || await eGuild.members.fetch(row.user_id).catch(() => null);
-          username = member?.displayName || member?.user?.username || null;
-        } catch { /* ignore */ }
-      }
-      return { ...row, username };
-    }));
+    const emojiUsers = (await resolvePeople(eGuild, eBotClient, topUsersRaw.map((row) => String(row.user_id)))).users;
+    const topUsers = topUsersRaw.map((row) => ({ ...row, username: nameOf(emojiUsers[row.user_id]) }));
 
     // Get emoji usage over time (daily)
     const [dailyUsage] = await pool.execute(
@@ -315,11 +304,39 @@ router.get('/manage/:guildId/emojistats', async (req, res) => {
   }
 });
 
-// Audit log — paginated, filterable
+// for_user_id (for whom one of our bots acted) came with migration 786. Asked once, and again after five minutes while it is missing.
+let forColumn = { known: false, at: 0 };
+async function hasForColumn() {
+  if (forColumn.known || Date.now() - forColumn.at < 5 * 60_000) return forColumn.known;
+  const known = await pool.execute('SELECT for_user_id FROM audit_logs LIMIT 0').then(() => true, () => false);
+  forColumn = { known, at: Date.now() };
+  return known;
+}
+
+/** The text of a stopped message, and the word that gave it away, only for somebody who can read its channel in Discord. */
+async function withoutHiddenTexts(guild, userId, logs) {
+  if (!logs.some((log) => log.event_type === 'AUTOMOD_ACTION')) return logs;
+  const actor = guild ? await actorIn(guild, userId) : null;
+  const may = new Map();
+  const mayRead = (id) => {
+    if (!may.has(id)) may.set(id, id ? canReadChannel(actor, id) : Promise.resolve(!!actor?.free));
+    return may.get(id);
+  };
+  return Promise.all(logs.map(async (log) => {
+    if (log.event_type !== 'AUTOMOD_ACTION' || await mayRead(log.channel_id)) return log;
+    let meta;
+    try { meta = typeof log.metadata === 'string' ? JSON.parse(log.metadata) : log.metadata; } catch { meta = null; }   // not readable: none of it
+    const { content, matchedKeyword, ...rest } = meta || {};
+    return { ...log, metadata: { ...rest, textHidden: true } };
+  }));
+}
+
+// Audit log — paginated, filterable. `user` is what somebody did and what was done to them, `by` only what they did
+// themselves (or had one of our bots do). core/audit-words.js says who that is in each kind of row.
 router.get('/manage/:guildId/audit-logs', async (req, res) => {
   try {
     const { guildId } = req.params;
-    const { type, user } = req.query;
+    const { type, user, by } = req.query;
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const days = Math.min(3650, Math.max(0, parseInt(req.query.days, 10) || 0));
@@ -330,7 +347,16 @@ router.get('/manage/:guildId/audit-logs', async (req, res) => {
     if (days) { where += ' AND timestamp >= DATE_SUB(NOW(), INTERVAL ? DAY)'; params.push(days); }
 
     if (type) { where += ' AND event_type = ?'; params.push(type); }
-    if (user) { where += ' AND (user_id = ? OR target_id = ? OR moderator_id = ?)'; params.push(user, user, user); }
+    const forToo = (user || by) && await hasForColumn() ? ' OR for_user_id = ?' : '';
+    if (user) { where += ` AND (user_id = ? OR target_id = ? OR moderator_id = ?${forToo})`; params.push(user, user, user, ...(forToo ? [user] : [])); }
+    if (by) {
+      // The moderator of a join is who invited them; a bulk delete from before kept its moderator among the values.
+      where += ` AND ((moderator_id = ? AND event_type <> 'GUILD_MEMBER_JOIN')
+        OR (event_type IN (${SELF_KINDS.map(() => '?').join(', ')}) AND moderator_id IS NULL AND COALESCE(user_id, target_id) = ?)
+        OR (event_type = 'GUILD_MEMBER_JOIN' AND user_id = ?)
+        OR (event_type = 'MESSAGE_BULK_DELETE' AND new_value LIKE ?)${forToo})`;
+      params.push(by, ...SELF_KINDS, by, by, `%"deletedBy":"${String(by).replace(/\D/g, '')}"%`, ...(forToo ? [by] : []));
+    }
 
     const [[{ total }]] = await pool.execute(`SELECT COUNT(*) as total FROM audit_logs ${where}`, params);
 
@@ -339,51 +365,20 @@ router.get('/manage/:guildId/audit-logs', async (req, res) => {
       [...params, parseInt(limit), offset]
     );
 
-    // Resolve usernames
     const botClient = global.botManager?.getClientForGuild(guildId) || req.app?.locals?.client;
-    const guild = botClient?.guilds?.cache?.get(guildId);
-    const userCache = new Map();
-
-    async function resolveName(userId) {
-      if (!userId) return null;
-      if (userCache.has(userId)) return userCache.get(userId);
-      let name = null;
-      if (guild) {
-        try {
-          const m = guild.members.cache.get(userId) || await guild.members.fetch(userId).catch(() => null);
-          name = m?.displayName || m?.user?.username || null;
-        } catch {}
-      }
-      if (!name) {
-        try { const u = await botClient.users.fetch(userId).catch(() => null); name = u?.username || null; } catch {}
-      }
-      userCache.set(userId, name);
-      return name;
-    }
-
-    const enriched = await Promise.all(logs.map(async log => {
-      const userName = await resolveName(log.user_id);
-      const targetName = await resolveName(log.target_id);
-      const moderatorName = await resolveName(log.moderator_id);
-      // Avatar + display name + @username for the page (core/user-display.js); the names above are the fallback.
-      const bits = (id, name) => (id ? userBits(guild, id, { storedName: name }) : null);
-      return {
-        ...log, userName, targetName, moderatorName,
-        user: bits(log.user_id, userName),
-        target: targetName ? bits(log.target_id, targetName) : null,
-        moderator: bits(log.moderator_id, moderatorName),
-      };
-    }));
+    const guild = req.guildObject || botClient?.guilds?.cache?.get(guildId) || null;
+    const named = await withNames(guild, botClient, await withoutHiddenTexts(guild, req.user?.id, logs));
 
     // Get available event types for filter dropdown
     const [types] = await pool.execute('SELECT DISTINCT event_type FROM audit_logs WHERE guild_id = ? ORDER BY event_type', [guildId]);
 
     res.json({
-      logs: enriched,
+      logs: named,
       total,
       page: parseInt(page),
       totalPages: Math.ceil(total / parseInt(limit)),
-      eventTypes: types.map(t => t.event_type)
+      eventTypes: types.map(t => t.event_type),
+      typeNames: Object.fromEntries(types.map(t => [t.event_type, kindLabel(t.event_type)]))
     });
   } catch (error) {
     logger.error('[Dashboard] Error fetching audit logs:', { error: error.message });

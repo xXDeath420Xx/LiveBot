@@ -1,0 +1,85 @@
+<%#
+  "Bump reminder" on the Reminders page: one form (POST bump-reminder, routes/features/bump-reminder.js) for core/bump-reminder.js.
+  Locals: bumpReminder (loadBumpReminder: the row, `timezone`, `pingNote`; missing in page tests), guild, channels, rmRoles.
+%>
+<%
+const bump = locals.bumpReminder || { enabled: 0, wait_minutes: 120, timezone: 'UTC' };
+const bumpOn = Number(bump.enabled) === 1;
+const bumpQuiet = bump.remind_at && new Date(bump.remind_at) <= new Date() ? ', after the quiet hours' : '';
+%>
+    <form class="cf-section" action="/manage/<%= guild.id %>/bump-reminder" method="POST" aria-labelledby="cfk-bump-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="cfk-bump-title">Bump reminder</h2>
+                <p class="cf-section-desc">Says once when the server can be bumped on DISBOARD again. The bot waits for DISBOARD's own "Bump done" message, so bump as you always do.</p>
+            </div>
+            <div class="cf-section-actions"><span class="cf-pill<%= bumpOn ? ' is-ok' : '' %>"><%= bumpOn ? 'On' : 'Off' %></span></div>
+        </header>
+        <div class="cf-rows">
+            <% if (bumpOn && bump.problem) { %>
+            <div class="cf-notice is-warn"><div class="cf-notice-body"><%= bump.problem %></div></div>
+            <% } %>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-bump-on">Bump reminder</label>
+                    <p class="cf-row-desc" id="cfk-bump-on-desc"><% if (!bumpOn) { %>DISBOARD's bot has to be in the server, and this bot has to see the channel you bump in.<% } else if (bump.remind_at) { %>Last bump <%- cfTime(bump.last_bump_at) %>. Next reminder <%- cfTime(bump.remind_at) %><%= bumpQuiet %>.<% } else if (bump.last_bump_at) { %>Last bump <%- cfTime(bump.last_bump_at) %>. The next bump starts the wait again.<% } else { %>No bump seen since this was switched on. The next one starts the wait.<% } %></p>
+                </div>
+                <div class="cf-row-control">
+                    <input type="checkbox" class="cf-switch" role="switch" id="cfk-bump-on" name="bump_enabled" aria-describedby="cfk-bump-on-desc"<%= bumpOn ? ' checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-bump-channel">Channel</label>
+                    <p class="cf-row-desc">Where the reminder is posted.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select id="cfk-bump-channel" class="form-select" name="bump_channel_id">
+                        <%- include('../kit/_pick-options', { items: channels, selected: bump.channel_id || null, kind: 'channel', only: 'text', empty: 'The channel of the last bump' }) %>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-bump-role">Role to ping</label>
+                    <p class="cf-row-desc" id="cfk-bump-role-desc"><%= bump.pingNote || 'Members with this role are notified. Nobody else is, whatever the text says.' %></p>
+                </div>
+                <div class="cf-row-control">
+                    <select id="cfk-bump-role" class="form-select" name="bump_role_id" aria-describedby="cfk-bump-role-desc">
+                        <%- include('../kit/_pick-options', { items: rmRoles, selected: bump.role_id || null, kind: 'role', empty: 'No ping' }) %>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-bump-text">Text</label>
+                </div>
+                <div class="cf-row-control">
+                    <textarea id="cfk-bump-text" class="form-control" name="bump_message" rows="2" maxlength="1500" placeholder="The server can be bumped on DISBOARD again. Type `/bump` to do it."><%= bump.message || '' %></textarea>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-bump-wait">Wait after a bump</label>
+                    <p class="cf-row-desc" id="cfk-bump-wait-desc">DISBOARD allows a bump every 120 minutes. Change this only if a DISBOARD plan gives your server a shorter wait.</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-unit"><input type="number" id="cfk-bump-wait" class="form-control" name="bump_wait" min="10" max="1440" step="1" value="<%= bump.wait_minutes || 120 %>" aria-describedby="cfk-bump-wait-desc"><span class="cf-unit">minutes</span></div>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <span class="cf-row-label" id="cfk-bump-quiet-title">Quiet hours</span>
+                    <p class="cf-row-desc" id="cfk-bump-quiet-desc">A reminder due in this time is posted when it is over. Times are in the server's time zone (<%= bump.timezone %>). Leave both empty for none.</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-group" role="group" aria-labelledby="cfk-bump-quiet-title" aria-describedby="cfk-bump-quiet-desc">
+                        <input type="time" class="form-control" name="bump_quiet_from" value="<%= bump.quiet_from || '' %>" aria-label="Quiet from">
+                        <input type="time" class="form-control" name="bump_quiet_to" value="<%= bump.quiet_to || '' %>" aria-label="Quiet until">
+                    </div>
+                </div>
+            </div>
+            <%- include('../kit/_post-preview', { pp: { feature: 'bump-reminder', form: 'form', label: 'The reminder', scripts: false } }) %>
+            <div class="cf-section-foot"><button type="submit" class="btn btn-primary">Save</button></div>
+        </div>
+    </form>

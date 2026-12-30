@@ -17,19 +17,19 @@ import { webPageColumns, up, down } from '../migrations/533_ticket_panel_web_pag
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
-const GUILD = '1000000000090693544';
+const GUILD = '1000000000000200250';
 const MANAGE_GUILD = (1n << 5n).toString();
 
 test('page addresses: 3-40 lowercase letters, digits and dashes, no dash at either end', () => {
     for (const ok of ['abc', 'crispys-crew', 'team-2027', 'a'.repeat(40)]) assert.ok(WEB_SLUG_RE.test(ok), ok);
-    for (const bad of ['ab', '-abc', 'abc-', 'Member72', 'a b c', 'a_b_c', 'a'.repeat(41), '../x', '']) assert.ok(!WEB_SLUG_RE.test(bad), bad);
+    for (const bad of ['ab', '-abc', 'abc-', 'Maple', 'a b c', 'a_b_c', 'a'.repeat(41), '../x', '']) assert.ok(!WEB_SLUG_RE.test(bad), bad);
 });
 
 test('a closed page shows its questions only to the server admins and the panel viewer', () => {
-    const panel = { guild_id: GUILD, extra_viewer_id: '100000000041565612' };
+    const panel = { guild_id: GUILD, extra_viewer_id: '543854176656949309' };
     assert.equal(canPreview(null, panel), false);
     assert.equal(canPreview({ id: '1', guilds: [] }, panel), false);
-    assert.equal(canPreview({ id: '100000000041565612', guilds: [] }, panel), true, 'the panel viewer');
+    assert.equal(canPreview({ id: '543854176656949309', guilds: [] }, panel), true, 'the panel viewer');
     assert.equal(canPreview({ id: '2', guilds: [{ id: GUILD, permissions: MANAGE_GUILD }] }, panel), true, 'Manage Server');
     assert.equal(canPreview({ id: '2', guilds: [{ id: GUILD, permissions: '0' }] }, panel), false, 'member without Manage Server');
     assert.equal(canPreview({ id: '2', guilds: [{ id: '999', permissions: MANAGE_GUILD }] }, panel), false, 'admin of another server');

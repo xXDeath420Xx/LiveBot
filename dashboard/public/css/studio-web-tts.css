@@ -3,8 +3,7 @@
  * (views/stream-bot-public-tts.ejs). Theme tokens only (Dark, Light and Sand come from cf-settings.css).
  */
 .tts-links { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
-.tts-buttons { flex-wrap: wrap; gap: var(--cf-2); }
-.tts-volume { display: flex; align-items: center; gap: var(--cf-2); }
+.cf-rows .tts-volume { flex-direction: row; align-items: center; gap: var(--cf-2); }
 .tts-volume input[type="range"] { flex: 1 1 auto; min-width: 8rem; }
 .tts-volume output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; color: var(--cf-text-2); }
 .tts-sub { margin: var(--cf-4) var(--cf-4) var(--cf-2); font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text-2); }
@@ -12,8 +11,8 @@
 .tts-item .cf-row-text { min-width: 0; }
 .tts-text { overflow-wrap: anywhere; }
 .tts-source .cf-row-control { width: 100%; }
-.tts-grid { display: grid; gap: var(--cf-2) var(--cf-3); grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); align-items: end; }
-.tts-grid--wide { grid-template-columns: 1fr; }
+.cf-rows .tts-grid { display: grid; gap: var(--cf-2) var(--cf-3); grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); align-items: end; }
+.cf-rows .tts-grid--wide { grid-template-columns: 1fr; }
 .tts-grid label { display: flex; flex-direction: column; gap: 4px; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
 .tts-grid label.tts-check, .tts-check { flex-direction: row; align-items: center; gap: var(--cf-2); color: var(--cf-text-1, var(--cf-text)); }
 .tts-rewards { display: flex; flex-direction: column; gap: 4px; }

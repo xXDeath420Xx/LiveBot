@@ -2,6 +2,7 @@ import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../../utils/db.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
 
 export async function handleList(interaction) {
     const achievementManager = interaction.client.achievementManager;
@@ -175,16 +176,15 @@ export async function handleLeaderboard(interaction) {
         .setDescription('Top achievement earners in this server')
         .setTimestamp();
 
-    const leaderboardText = await Promise.all(
-        leaderboard.map(async (entry, index) => {
-            const user = await interaction.client.users.fetch(entry.user_id).catch(() => null);
-            const username = displayNameFor(user, interaction.guild);
+    const name = await namesFor(interaction.guild, interaction.client, leaderboard.map((entry) => entry.user_id));
+    const leaderboardText =
+        leaderboard.map((entry, index) => {
+            const username = name(entry.user_id);
             const medal = index === 0 ? '\ud83e\udd47' : index === 1 ? '\ud83e\udd48' : index === 2 ? '\ud83e\udd49' : `**${index + 1}.**`;
 
             return `${medal} **${username}**\n` +
                    `\u2514 ${entry.achievement_count} achievements | ${entry.total_points.toLocaleString()} points`;
-        })
-    );
+        });
 
     embed.setDescription(leaderboardText.join('\n\n'));
 
@@ -212,10 +212,10 @@ export async function handleRecent(interaction) {
         .setDescription('Latest achievement completions in this server')
         .setTimestamp();
 
-    const recentText = await Promise.all(
-        recent.map(async (entry) => {
-            const user = await interaction.client.users.fetch(entry.user_id).catch(() => null);
-            const username = displayNameFor(user, interaction.guild);
+    const name = await namesFor(interaction.guild, interaction.client, recent.map((entry) => entry.user_id));
+    const recentText =
+        recent.map((entry) => {
+            const username = name(entry.user_id);
             const timeAgo = Math.floor((Date.now() - new Date(entry.completed_at)) / 1000 / 60);
             const timeText = timeAgo < 60
                 ? `${timeAgo}m ago`
@@ -225,8 +225,7 @@ export async function handleRecent(interaction) {
 
             return `${entry.icon_emoji || '\ud83c\udfc6'} **${entry.name}** (${entry.tier})\n` +
                    `\u2514 Completed by **${username}** ${timeText}`;
-        })
-    );
+        });
 
     embed.setDescription(recentText.join('\n\n'));
 
@@ -273,7 +272,7 @@ export async function handleInfo(interaction) {
     const searchName = interaction.options.getString('name').toLowerCase();
 
     const [achievements] = await pool.execute(
-        'SELECT * FROM achievements WHERE LOWER(name) LIKE ? OR LOWER(achievement_key) LIKE ?',
+        'SELECT * FROM achievements WHERE is_hidden = 0 AND (LOWER(name) LIKE ? OR LOWER(achievement_key) LIKE ?)',
         [`%${searchName}%`, `%${searchName}%`]
     );
 

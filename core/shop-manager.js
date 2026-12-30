@@ -1,6 +1,6 @@
 import db from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { getOrCreateUserEconomy, getEconomyConfig, formatMoney, logTransaction } from './economy-manager.js';
+import { getOrCreateUserEconomy, changeBalance, getEconomyConfig, formatMoney, logTransaction } from './economy-manager.js';
 
 // Shop items a member owns live in `shop_inventory` (guild_id, user_id, item_id, quantity, use_count,
 // last_used, is_equipped; UNIQUE guild_id+user_id+item_id). `user_inventory` is the Pokémon wallet and
@@ -26,9 +26,9 @@ async function safeLogTransaction(...args) {
  * @param {string} guildId - Guild ID
  * @param {string} category - Item category filter
  * @param {number} limit - Maximum items to return
- * @returns {Promise<Array>} Shop items
+ * @returns {Promise<Array>} Shop items, sorted by type and price
  */
-export async function getShopItems(guildId, category = 'all', limit = 25) {
+export async function getShopItems(guildId, category = 'all', limit = 500) {
     let query = `
         SELECT s.*,
                COALESCE((SELECT SUM(quantity) FROM shop_inventory WHERE item_id = s.id AND guild_id = ?), 0) as total_owned
@@ -243,9 +243,10 @@ export async function removeItemFromInventory(guildId, userId, itemId, quantity 
  * @param {string} userId - User ID
  * @param {number} itemId - Item ID
  * @param {number} quantity - Quantity to purchase
+ * @param {Object} [opts] - deliver(item): what the member gets besides the item (the role). When it throws, the purchase is undone.
  * @returns {Promise<Object>} Purchase result
  */
-export async function purchaseItem(guildId, userId, itemId, quantity = 1) {
+export async function purchaseItem(guildId, userId, itemId, quantity = 1, { deliver = null } = {}) {
     const config = await getEconomyConfig(guildId);
     const item = await getShopItem(itemId, guildId);
 
@@ -278,13 +279,13 @@ export async function purchaseItem(guildId, userId, itemId, quantity = 1) {
         throw new Error(`Not enough stock available. Only ${item.stock} left in stock`);
     }
 
-    // Check max per user
-    if (item.max_per_user !== -1) {
-        const currentOwned = await getUserItemQuantity(guildId, userId, itemId);
-        if (currentOwned + quantity > item.max_per_user) {
-            throw new Error(`You can only own a maximum of ${item.max_per_user} of this item. You currently own ${currentOwned}`);
+    // Check max per user, now and once more when the purchase is written
+    const checkLimit = (owned) => {
+        if (item.max_per_user !== -1 && owned + quantity > item.max_per_user) {
+            throw new Error(`You can only own a maximum of ${item.max_per_user} of this item. You currently own ${owned}`);
         }
-    }
+    };
+    checkLimit(await getUserItemQuantity(guildId, userId, itemId));
 
     // Get user economy
     const userEconomy = await getOrCreateUserEconomy(guildId, userId, config);
@@ -302,16 +303,16 @@ export async function purchaseItem(guildId, userId, itemId, quantity = 1) {
     try {
         await connection.beginTransaction();
 
-        // Lock the wallet row so concurrent purchases can't spend the same money twice
-        const [walletRows] = await connection.execute(
-            'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-            [guildId, userId]
-        );
-        walletBefore = Number(walletRows[0]?.wallet ?? 0);
-
-        if (walletBefore < totalCost) {
-            throw new Error(`You don't have enough ${config.currency_name}! You need ${formatMoney(totalCost, config)} but only have ${formatMoney(walletBefore, config)}`);
-        }
+        // Deduct the money first: the wallet stays locked, so concurrent purchases can't spend the same money twice
+        ({ before: walletBefore } = await changeBalance(guildId, userId, (row) => {
+            if (row.wallet < totalCost) {
+                throw new Error(`You don't have enough ${config.currency_name}! You need ${formatMoney(totalCost, config)} but only have ${formatMoney(row.wallet, config)}`);
+            }
+            return { wallet: -totalCost, spent: totalCost };
+        }, connection));
+        const [[own]] = await connection.execute(
+            'SELECT quantity FROM shop_inventory WHERE guild_id = ? AND user_id = ? AND item_id = ? FOR UPDATE', [guildId, userId, itemId]);
+        checkLimit(Number(own?.quantity) || 0);
 
         // Update stock if not unlimited (guarded so the last copies can't be oversold)
         if (item.stock !== -1) {
@@ -323,12 +324,6 @@ export async function purchaseItem(guildId, userId, itemId, quantity = 1) {
                 throw new Error('Not enough stock available — someone just bought the last ones');
             }
         }
-
-        // Deduct money
-        await connection.execute(
-            'UPDATE user_economy SET wallet = wallet - ?, total_spent = total_spent + ? WHERE guild_id = ? AND user_id = ?',
-            [totalCost, totalCost, guildId, userId]
-        );
 
         // Add item to inventory (UNIQUE guild_id+user_id+item_id → atomic upsert)
         await connection.execute(
@@ -343,6 +338,16 @@ export async function purchaseItem(guildId, userId, itemId, quantity = 1) {
         throw error;
     } finally {
         connection.release();
+    }
+
+    if (deliver) {
+        try {
+            await deliver(item);
+        } catch (error) {
+            logger.warn('[Shop] An item was paid but could not be delivered; giving the coins back', { guildId, userId, itemId, error: error.message });
+            await undoPurchase(guildId, userId, item, quantity, totalCost);
+            throw new Error(`${item.item_name} could not be given to you, so you have your ${formatMoney(totalCost, config)} back. Staff can check that the bot may give this role.`);
+        }
     }
 
     // Log transaction (after commit; a logging failure must not surface after the money moved)
@@ -366,15 +371,36 @@ export async function purchaseItem(guildId, userId, itemId, quantity = 1) {
     };
 }
 
+/** Put everything a purchase moved back where it was: coins, stock and the item. */
+async function undoPurchase(guildId, userId, item, quantity, totalCost) {
+    const connection = await db.getConnection();
+    try {
+        await connection.beginTransaction();
+        await changeBalance(guildId, userId, { wallet: totalCost, spent: -totalCost }, connection);
+        if (item.stock !== -1) await connection.execute('UPDATE shop_items SET stock = stock + ? WHERE id = ?', [quantity, item.id]);
+        await connection.execute('UPDATE shop_inventory SET quantity = quantity - ? WHERE guild_id = ? AND user_id = ? AND item_id = ?', [quantity, guildId, userId, item.id]);
+        await connection.execute('DELETE FROM shop_inventory WHERE guild_id = ? AND user_id = ? AND item_id = ? AND quantity <= 0', [guildId, userId, item.id]);
+        await connection.commit();
+    } catch (error) {
+        await connection.rollback();
+        logger.error('[Shop] A purchase could not be undone: the member paid and got nothing', { guildId, userId, itemId: item.id, quantity, totalCost, error: error.message });
+        throw error;
+    } finally {
+        connection.release();
+    }
+}
+
 /**
  * Sell an item back to the shop
  * @param {string} guildId - Guild ID
  * @param {string} userId - User ID
  * @param {number} itemId - Item ID
  * @param {number} quantity - Quantity to sell
+ * @param {Object} [opts] - collect(item, left): takes back what came with the item (the role) before the coins are paid, given how many
+ *        copies the member keeps. It throws to refuse the sale, and returns a function that puts it back when the sale fails.
  * @returns {Promise<Object>} Sell result
  */
-export async function sellItem(guildId, userId, itemId, quantity = 1) {
+export async function sellItem(guildId, userId, itemId, quantity = 1, { collect = null } = {}) {
     const config = await getEconomyConfig(guildId);
     const item = await getShopItem(itemId, guildId);
 
@@ -400,6 +426,7 @@ export async function sellItem(guildId, userId, itemId, quantity = 1) {
     // Make sure the seller has a wallet row to be paid into
     await getOrCreateUserEconomy(guildId, userId, config);
     const totalValue = item.sell_value * quantity;
+    const putBack = await collect?.(item, currentQuantity - quantity);
 
     // Process sale using transaction
     const connection = await db.getConnection();
@@ -422,17 +449,8 @@ export async function sellItem(guildId, userId, itemId, quantity = 1) {
             [guildId, userId, itemId]
         );
 
-        const [walletRows] = await connection.execute(
-            'SELECT wallet FROM user_economy WHERE guild_id = ? AND user_id = ? FOR UPDATE',
-            [guildId, userId]
-        );
-        walletBefore = Number(walletRows[0]?.wallet ?? 0);
-
         // Add money
-        await connection.execute(
-            'UPDATE user_economy SET wallet = wallet + ?, total_earned = total_earned + ? WHERE guild_id = ? AND user_id = ?',
-            [totalValue, totalValue, guildId, userId]
-        );
+        ({ before: walletBefore } = await changeBalance(guildId, userId, { wallet: totalValue, earned: totalValue }, connection));
 
         // Restore stock if not unlimited
         if (item.stock !== -1) {
@@ -445,6 +463,7 @@ export async function sellItem(guildId, userId, itemId, quantity = 1) {
         await connection.commit();
     } catch (error) {
         await connection.rollback();
+        await putBack?.();
         throw error;
     } finally {
         connection.release();

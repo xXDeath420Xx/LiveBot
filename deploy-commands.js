@@ -11,6 +11,7 @@ import { localizeCommands } from './utils/command-localization.js';
 import { buildDeployJson } from './core/command-mounts.js';
 import { fitSlashLimit } from './core/custom-bot-commands.js';
 import { withEntryPoint } from './utils/entry-point-command.js';
+import { forGlobalList } from './core/personal-install.js';
 
 dotenv.config();
 
@@ -68,7 +69,7 @@ async function loadCommands() {
  */
 async function deployCommands() {
   try {
-    commands = fitSlashLimit(buildDeployJson(modules)).commands;
+    commands = forGlobalList(fitSlashLimit(buildDeployJson(modules)).commands);
     logger.info(`[Deploy] Started refreshing ${commands.length} application (/) commands.`);
     if (skipped.length) {
       logger.info(`[Deploy] Held back ${skipped.length} guild-scoped command(s) from the global payload: ${skipped.join(', ')}`);

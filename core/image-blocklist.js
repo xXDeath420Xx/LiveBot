@@ -3,8 +3,9 @@
  *
  * When a user posts an image matching a blocklist entry, the message is deleted immediately. If the
  * same user lands matches in more than 2 distinct channels inside the hit window, they are banned
- * (1 day of messages swept). Gated on phishing_config.enabled; fails open on any error so the
- * message pipeline never throws.
+ * (1 day of messages swept), unless the server switched that off (phishing_config.scam_picture_ban).
+ * Gated on phishing_config.enabled and its exempt channels, and the moderators are told like for a
+ * phishing link; fails open on any error so the message pipeline never throws.
  *
  * Matching rules, thresholds and the reasoning behind them live in core/image-fingerprint.js.
  * In short: two independent fingerprints (dHash + a colour signature) must BOTH agree, and any
@@ -27,6 +28,11 @@ import {
 } from './image-fingerprint.js';
 import { isImageAttachment, imageAttachments, fetchImageBytes } from './message-images.js';
 import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
+import { actOrReport } from './manual-action.js';
+import { alertChannel, detectionEmbed } from './protection-alert.js';
+import { pictureBanOn } from './message-threat-logic.js';
+import { tellMember } from './phishing-notice.js';
+import { isExemptFromPhishing } from '../utils/report-patterns.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -104,10 +110,14 @@ function invalidateBlocklistCacheInProcess() { cache = { at: 0, rows: cache.rows
 
 /* ────────────────────────── operator API (/admin blocklist) ────────────────────────── */
 
-export async function addBlockedImage({ guildId = '0', url, label, addedBy }) {
-    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return { ok: false, reason: `could not download the image (HTTP ${res.status})` };
-    const buf = Buffer.from(await res.arrayBuffer());
+/** `url` of the picture, or the picture itself as `data` (an upload on the dashboard). */
+export async function addBlockedImage({ guildId = '0', url = null, data = null, label, addedBy }) {
+    let buf = data;
+    if (!buf) {
+        const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) return { ok: false, reason: `could not download the image (HTTP ${res.status})` };
+        buf = Buffer.from(await res.arrayBuffer());
+    }
     if (buf.length > MAX_BYTES) return { ok: false, reason: 'image is larger than 8 MB' };
 
     let fp;
@@ -129,7 +139,7 @@ export async function addBlockedImage({ guildId = '0', url, label, addedBy }) {
         const [r] = await pool.execute(
             `INSERT INTO blocked_images (guild_id, dhash, bits_set, colour_sig, label, added_by, source_url)
              VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [guildId, hex, fp.bitsSet, sigToHex(fp.colourSig), label || null, addedBy || null, url.slice(0, 500)]
+            [guildId, hex, fp.bitsSet, sigToHex(fp.colourSig), label || null, addedBy || null, url?.slice(0, 500) ?? null]
         );
         invalidateBlocklistCache();
         return { ok: true, id: r.insertId, bitsSet: fp.bitsSet };
@@ -137,6 +147,31 @@ export async function addBlockedImage({ guildId = '0', url, label, addedBy }) {
         if (e.code === 'ER_DUP_ENTRY') return { ok: false, reason: 'that image is already on the blocklist' };
         return { ok: false, reason: e.message };
     }
+}
+
+const MESSAGE_LINK = /channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})/;
+
+/**
+ * Put the pictures of one message of this server on its list, for /admin blocklist add and the Phishing links page. The message has to be
+ * there still: Discord deletes the picture with it.
+ * @returns {Promise<{ text: string } | { added: Array<{ name: string, bitsSet: number }>, skipped: Array<{ name: string, reason: string }> }>}
+ *          text: why nothing was tried
+ */
+export async function blockPicturesOf(guild, link, { label = null, by }) {
+    const [, guildId, channelId, messageId] = MESSAGE_LINK.exec(link) ?? [];
+    if (!guildId) return { text: 'That does not look like a message link. Right-click the scam message, choose Copy Message Link and paste it here.' };
+    if (guildId !== guild.id) return { text: 'That message is in a different server. You can only block images from this one.' };
+    const channel = await guild.channels.fetch(channelId).catch(() => null);
+    const message = await channel?.messages?.fetch(messageId).catch(() => null);
+    if (!message) return { text: 'I could not read that message. It may be deleted already, or I may not have access to that channel. Discord deletes the image with the message, so it has to be added while the message still exists.' };
+    const images = imageAttachments(message).slice(0, MAX_IMAGES);   // those of a forwarded message too
+    if (!images.length) return { text: 'That message has no image attachments on it.' };
+    const added = [], skipped = [];
+    for (const a of images) {
+        const r = await addBlockedImage({ guildId: guild.id, url: a.url, label: label || `${a.name} (via ${by.tag ?? by.username})`, addedBy: by.id });
+        if (r.ok) added.push({ name: a.name, bitsSet: r.bitsSet }); else skipped.push({ name: a.name, reason: r.reason });
+    }
+    return { added, skipped };
 }
 
 export async function listBlockedImages(guildId) {
@@ -157,18 +192,25 @@ export async function removeBlockedImage(id, guildId) {
 
 /* ────────────────────────── message pipeline ────────────────────────── */
 
-async function isProtectionOn(guildId) {
+/** The server's phishing settings, or null when phishing detection is off. */
+async function phishingConfig(guildId) {
     try {
         // The whole row: this key is shared with PhishingDetectionManager.getConfig, and this runs first on
         // every image post. Caching a partial row here left that scanner with no scan_images, so it skipped OCR.
-        const cfg = await configCache.get('phishing_config', guildId, async () => {
+        return await configCache.get('phishing_config', guildId, async () => {
             const [rows] = await pool.execute('SELECT * FROM phishing_config WHERE guild_id = ? AND enabled = 1', [guildId]);
             return rows[0] || null;
         });
-        return !!cfg;
     } catch {
-        return false;
+        return null;
     }
+}
+
+/** What happens to copies of a listed picture in this server (the answer to /admin blocklist add). */
+export async function copiesText(guildId) {
+    const config = await phishingConfig(guildId);
+    if (!config) return 'Copies are not deleted yet, because phishing detection is off in this server.';
+    return `Copies of these pictures are deleted.${pictureBanOn(config) ? ` Whoever posts them in ${BAN_CHANNEL_THRESHOLD + 1} channels within ${HIT_WINDOW_MINUTES / 60} hours is banned.` : ''}`;
 }
 
 // Shared with the OCR / QR scan (core/message-images.js): one download per image per message.
@@ -185,9 +227,10 @@ export async function checkBlockedImage(message) {
         const images = imageAttachments(message);
         if (!images.length) return false;
 
-        if (!(await isProtectionOn(message.guild.id))) return false;
-        // Channels and categories the server told the message protections to ignore.
-        if (await isIgnoredChannel(message.channel)) return false;
+        const config = await phishingConfig(message.guild.id);
+        if (!config) return false;
+        // The Phishing page's exempt channels, and the channels and categories every message protection ignores.
+        if (isExemptFromPhishing(message.channel, config) || await isIgnoredChannel(message.channel)) return false;
 
         const entries = await getEntries(message.guild.id);
         if (!entries.length) return false;
@@ -209,7 +252,8 @@ export async function checkBlockedImage(message) {
         // Unified allowlist / global pause: the message stays (core/protection-exempt.js logs the skip).
         if (message.member && await protectionHold(message.member, 'delete', 'Scam-image blocklist')) return false;
         // 1) Delete the offending message immediately.
-        await message.delete().catch(err => logger.warn(`[ImageBlocklist] delete failed: ${err.message}`));
+        const deleted = await message.delete().then(() => true, (err) => { logger.warn(`[ImageBlocklist] delete failed: ${err.message}`); return false; });
+        if (deleted) void tellMember(message, config);
 
         // 2) Record the hit. ON DUPLICATE KEY refreshes last_seen so the ban counts a live burst
         //    rather than every channel this user has ever tripped.
@@ -250,19 +294,25 @@ export async function checkBlockedImage(message) {
         //    Each individual match already required two independent fingerprints to agree; needing
         //    three of them, from one user, in three channels, inside the window, is what makes an
         //    automatic ban defensible.
-        if (channelCount > BAN_CHANNEL_THRESHOLD) {
-            try {
-                await guild.members.ban(author.id, {
-                    deleteMessageSeconds: 86400,
-                    reason: 'Auto-ban: posted a known scam image across 3+ channels',
-                });
-                logger.warn('[ImageBlocklist] BANNED for scam-image spread', {
-                    guildId: guild.id, userId: author.id, distinctChannels: channelCount,
-                });
-            } catch (e) {
-                logger.error('[ImageBlocklist] ban failed (check bot Ban Members perm + role position)', { error: e.message, guildId: guild.id, userId: author.id });
-            }
+        let done = 'Message deleted';
+        if (channelCount > BAN_CHANNEL_THRESHOLD && !pictureBanOn(config)) {
+            done = `Message deleted. The same kind of picture in ${channelCount} channels; the ban for that is switched off.`;
+        } else if (channelCount > BAN_CHANNEL_THRESHOLD) {
+            // When the bot cannot ban them, staff are told what to fix (core/manual-action.js).
+            const banned = await actOrReport(guild, 'ban', { member: message.member, channel, source: 'Scam-image blocklist' },
+                () => guild.members.ban(author.id, { deleteMessageSeconds: 86400, reason: 'Auto-ban: posted a known scam image across 3+ channels' }));
+            done = banned ? `Banned: the same kind of picture in ${channelCount} channels` : 'Message deleted, but I could not ban them';
+            logger.warn(`[ImageBlocklist] ${banned ? 'BANNED' : 'NOT banned'} for scam-image spread`, {
+                guildId: guild.id, userId: author.id, distinctChannels: channelCount,
+            });
         }
+        // 5) Tell the moderators, like for a phishing link.
+        const alerts = await alertChannel(guild, config.alert_channel_id, config.threat_channel_id);
+        await alerts?.send({ embeds: [detectionEmbed(guild, {
+            title: 'Known Scam Picture Removed', description: `A message in ${channel} had a picture on the scam-picture list.`,
+            user: author, channel, action: done,
+            found: [{ name: 'Matched Picture', value: `#${hit.id}${hit.label ? ` ${hit.label}` : ''}`.slice(0, 1024), inline: true }],
+        })] }).catch(err => logger.warn(`[ImageBlocklist] alert not posted: ${err.message}`));
         return true;
     } catch (e) {
         logger.error('[ImageBlocklist] handler error', { error: e.message });

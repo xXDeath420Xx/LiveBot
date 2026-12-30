@@ -45,9 +45,8 @@ const caRoles = (locals.roles || []).map(r => ({
         <div>
             <div class="page-section-title">
                 <i class="fas fa-users-cog"></i>
-                <span>Channel access</span>
+                <h1><%= locals.pageTitle || 'Channel access' %></h1>
             </div>
-            <div class="page-section-subtitle">Nothing changes until you press Convert on a channel.</div>
         </div>
     </div>
 
@@ -63,7 +62,7 @@ const caRoles = (locals.roles || []).map(r => ({
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="ca-channels-title">Channels with per-user access <span class="ca-sec-count"></span></h2>
-                <p class="cf-section-desc">Pick the role that should grant access, preview the change, then convert.</p>
+                <p class="cf-section-desc">Pick the role that should grant access, preview the change, then convert. Nothing changes until you press Convert on a channel.</p>
             </div>
             <div class="cf-section-actions">
                 <button type="button" class="btn btn-secondary" id="caScan">Scan again</button>
@@ -100,6 +99,8 @@ const caRoles = (locals.roles || []).map(r => ({
             </div>
         </div>
     </section>
+
+    <%- include('_guest-trials') %>
 </div>
 
 <script>
@@ -231,7 +232,7 @@ const caRoles = (locals.roles || []).map(r => ({
     if (!roleSel?.value) return show('bad', [el('p', { text: 'Pick the role that should grant access.' })]);
     if (!dryRun) {
       const name = roleSel.selectedOptions[0]?.textContent || 'that role';
-      if (!confirm(`Give ${name} to everyone on this channel's list and replace their per-user access with it?`)) return;
+      if (!await CFDialog.ask(`Give ${name} to everyone on this channel's list?`, 'Give the role', 'It replaces the access each of them has on their own.')) return;
     }
     show('info', [el('p', { text: dryRun ? 'Working out what would change…' : 'Converting…' })]);
     try {

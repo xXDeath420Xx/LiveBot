@@ -190,9 +190,9 @@ test('disabled servers are ignored; servers owned by the bot owner are protected
 });
 
 test('logic: limits, exemptions, the strip plan', () => {
-    assert.deepEqual(thresholdsFrom({}), { channelDeletes: 3, roleDeletes: 3, bans: 3, webhookCreates: 5, messageDeletes: 100 });
+    assert.deepEqual(thresholdsFrom({}), { channelDeletes: 3, roleDeletes: 3, bans: 3, webhookCreates: 5, messageDeletes: 100, channelCreates: 50, roleCreates: 50 });
     assert.deepEqual(thresholdsFrom({ max_channel_deletes: 7, max_role_deletes: 0, max_kick_bans: '4', max_webhook_creates: 999 }),
-        { channelDeletes: 7, roleDeletes: 3, bans: 4, webhookCreates: 5, messageDeletes: 100 });
+        { channelDeletes: 7, roleDeletes: 3, bans: 4, webhookCreates: 5, messageDeletes: 100, channelCreates: 50, roleCreates: 50 });
     assert.equal(exemptReason({ actorId: 'o', ownerId: 'o' }), 'server owner');
     assert.equal(exemptReason({ actorId: 'x', botOwnerId: 'x' }), 'bot owner');
     assert.equal(exemptReason({ actorId: 'b', fleetIds: new Set(['b']) }), 'one of our bots');

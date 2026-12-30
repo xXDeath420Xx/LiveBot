@@ -31,6 +31,11 @@ export function unescapeMarkdown(text) {
     return String(text ?? '').replace(/\\([\\*_`~|>#\-[\]().])/g, '$1');
 }
 
+/** A track's title as it was written, without discord-player's escaping. */
+export function plainTitle(track) {
+    return typeof track?.raw?.title === 'string' && track.raw.title ? track.raw.title : unescapeMarkdown(track?.title || 'Unknown');
+}
+
 /** Only playable over the network: DJ commentary / skip banter are local WAVs deleted after playing. */
 export function isRestorableUrl(url) {
     return /^https?:\/\//i.test(String(url || ''));
@@ -75,7 +80,7 @@ export function serializeTrack(track, { requestSource = null } = {}) {
     const raw = track.raw && typeof track.raw === 'object' ? track.raw : {};
     const req = track.requestedBy;
     return {
-        title: clip(typeof raw.title === 'string' && raw.title ? raw.title : unescapeMarkdown(track.title || 'Unknown'), 500),
+        title: clip(plainTitle(track), 500),
         author: clip(track.author || '', 255),
         url: clip(url, 1000),
         thumbnail: typeof track.thumbnail === 'string' ? clip(track.thumbnail, 1000) : null,

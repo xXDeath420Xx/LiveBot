@@ -180,6 +180,16 @@ export async function recordObservation(streamer, isLive, streamData = null) {
     }
 }
 
+/** Was this channel live when it was last heard of? True while its broadcast is open: it ends with offline answers, or STALE_SESSION_MS without any. */
+export function broadcastOpen(streamer) {
+    return openSessions.has(sessionKey(streamer.platform, streamer.username));
+}
+
+/** The most viewers this broadcast has had so far, or null. */
+export function broadcastPeak(streamer) {
+    return openSessions.get(sessionKey(streamer.platform, streamer.username))?.peak ?? null;
+}
+
 /** Close sessions with no live sighting for STALE_SESSION_MS. Called from the stream cycle setup. */
 export async function closeStaleSessions() {
     try {

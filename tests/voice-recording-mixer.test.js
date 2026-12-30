@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { uploadLimit } from '../core/upload-limit.js';
 
 /*
  * Voice recording mixer (core/voice-recording-mixer.js). What has to be right:
@@ -92,17 +93,15 @@ test('speaker clock: back to back within a burst, re-anchored after a pause, cla
 });
 
 test('length cap fits the upload limit', () => {
-    assert.equal(m.uploadLimitBytes(0), 10 * 1024 * 1024);
-    assert.equal(m.uploadLimitBytes(2), 50 * 1024 * 1024);
-    assert.equal(m.uploadLimitBytes(3), 100 * 1024 * 1024);
-    for (const tier of [0, 1, 2, 3]) {
-        const minutes = m.maxMinutesForLimit(m.uploadLimitBytes(tier));
+    for (const premiumTier of [0, 1, 2, 3]) {
+        const minutes = m.maxMinutesForLimit(uploadLimit({ premiumTier }));
         const worstBytes = minutes * 60 * (m.OPUS_BITRATE / 8) * 1.05;
-        assert.ok(worstBytes < m.uploadLimitBytes(tier), `tier ${tier}: ${minutes} min`);
+        assert.ok(worstBytes < uploadLimit({ premiumTier }), `boost level ${premiumTier}: ${minutes} min`);
     }
     assert.equal(m.effectiveMaxMinutes({}), 30);
     assert.equal(m.effectiveMaxMinutes({ requested: 10 }), 10);
-    assert.equal(m.effectiveMaxMinutes({ requested: 90, configured: 60 }), m.maxMinutesForLimit(m.uploadLimitBytes(0)));
+    assert.equal(m.effectiveMaxMinutes({ requested: 90, configured: 60 }), 60, 'an hour fits an unboosted server since the limit is 20 MB');
+    assert.equal(m.effectiveMaxMinutes({ requested: 120, configured: 120 }), m.maxMinutesForLimit(uploadLimit()));
     assert.equal(m.effectiveMaxMinutes({ requested: 90, configured: 60, premiumTier: 2 }), 60);
     assert.equal(m.effectiveMaxMinutes({ requested: 500, configured: 500, premiumTier: 3 }), m.HARD_MAX_MINUTES);
     assert.equal(m.effectiveMaxMinutes({ requested: 0, configured: 0 }), 30);

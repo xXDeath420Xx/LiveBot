@@ -3,11 +3,12 @@ import logger from '../utils/logger.js';
 import { logMemberJoin } from '../core/log-manager.js';
 import { handleGuildMemberAdd } from '../core/greeting-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
-import { getConfig as getTempAccessConfig, attributeJoin, startTrial } from '../core/temp-access-manager.js';
+import { startGuestTrial } from '../core/temp-access-manager.js';
 import { checkJoin as joinGateCheck, isRemoval as joinGateRemoved } from '../core/join-gate.js';
 import { recordJoin } from '../core/join-history.js';
 import { markReturned as markStreamerReturned } from '../core/streamer-departure.js';
 import { restoreOnJoin as restoreStickyRoles } from '../core/sticky-roles-manager.js';
+import { giveRolesBack } from '../core/backup-restore.js';
 import { noteMemberActivity as noteStatRoleActivity } from '../core/statrole-manager.js';
 import { enforceJoin as enforceRaidLockdown } from '../core/raid-lockdown.js';
 import { onMemberJoin as startVerification } from '../core/verification.js';
@@ -96,7 +97,7 @@ export default {
     }
 
     // Raid Detection - track join for raid detection, the auto-lockdown trigger and same-name floods.
-    // 'stop' = it removed, timed out or quarantined them: no welcome, no roles, no trial.
+    // 'stop' = one of them removed, timed out or quarantined them: no welcome, no roles, no trial.
     if (member.client.raidDetectionManager) {
       try {
         const verdict = await member.client.raidDetectionManager.trackJoin(member);
@@ -110,10 +111,10 @@ export default {
       }
     }
 
-    // Global Ban check - enforce shared ban list on join
+    // Global Ban check - enforce shared ban list on join. Removed: stop here; an alert only: carry on.
     if (member.client.globalBanManager) {
       try {
-        await member.client.globalBanManager.checkMember(member);
+        if (await member.client.globalBanManager.checkMember(member) === 'removed') return;
       } catch (error) {
         logger.error('[GuildMemberAdd] Error checking global ban', {
           error: error.message,
@@ -146,35 +147,7 @@ export default {
 
     // Backup Restore — auto-reassign roles to returning members
     try {
-      const [restoreRows] = await pool.execute(
-        'SELECT backup_restore_data, backup_restore_expires FROM guild_settings WHERE guild_id = ? AND backup_restore_data IS NOT NULL',
-        [member.guild.id]
-      );
-      if (restoreRows.length > 0 && restoreRows[0].backup_restore_data) {
-        const expires = restoreRows[0].backup_restore_expires;
-        if (expires && new Date(expires) > new Date()) {
-          const pendingRestores = JSON.parse(restoreRows[0].backup_restore_data);
-          const memberRestore = pendingRestores.find(m => m.userId === member.id);
-          if (memberRestore && memberRestore.roles.length > 0) {
-            const rolesToAdd = memberRestore.roles
-              .map(rid => member.guild.roles.cache.get(rid))
-              .filter(r => r && !r.managed);
-            if (rolesToAdd.length > 0) {
-              await member.roles.add(rolesToAdd, 'Backup restore — member rejoin');
-              if (memberRestore.nickname) {
-                await member.setNickname(memberRestore.nickname, 'Backup restore').catch(() => {});
-              }
-              logger.info(`[Backup Restore] Auto-restored ${rolesToAdd.length} roles for ${member.user.username} in ${member.guild.name} (rejoin within restore window)`);
-            }
-          }
-        } else if (expires && new Date(expires) <= new Date()) {
-          // Expired — clean up
-          await pool.execute(
-            'UPDATE guild_settings SET backup_restore_data = NULL, backup_restore_expires = NULL WHERE guild_id = ?',
-            [member.guild.id]
-          );
-        }
-      }
+      await giveRolesBack(member, pool);
     } catch (error) {
       logger.error('[GuildMemberAdd] Error checking backup restore', { error: error.message, guildId: member.guild?.id, userId: member.id });
     }
@@ -184,18 +157,12 @@ export default {
     // Never throws.
     await startVerification(member);
 
-    // Temporary access — a join through a tracked invite starts a trial that ends
+    // Temporary access — a join through a guest link starts a trial that ends
     // in removal unless the member shows any sign of life. Attribution has to
     // happen here and now: it works by noticing which invite's use count went up,
     // and that signal is gone the moment anything else fetches invites.
     try {
-      const tempCfg = await getTempAccessConfig(member.guild.id);
-      if (tempCfg?.enabled && !member.user.bot) {
-        const inviteCode = await attributeJoin(member.guild);
-        if (inviteCode) {
-          await startTrial(member, { source: 'invite', inviteCode, cfg: tempCfg });
-        }
-      }
+      await startGuestTrial(member);
     } catch (error) {
       logger.error('[GuildMemberAdd] Error starting temporary-access trial', {
         error: error.message, guildId: member.guild?.id, userId: member.id
@@ -215,6 +182,12 @@ export default {
         guildId: member.guild?.id,
         userId: member.id
       });
+    }
+
+    // A raid is recognised a few joins in, while the first ones are still on their way through the steps above.
+    if (member.client.raidDetectionManager?.wasActedOn?.(member.guild.id, member.id)) {
+      logger.info(`[GuildMemberAdd] No welcome for ${member.id} in ${member.guild.id}: they were part of a raid`);
+      return;
     }
 
     try {

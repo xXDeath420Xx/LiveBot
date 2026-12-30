@@ -8,22 +8,10 @@
  * counter (ticket_counters) only goes up, so a number is never given out twice, even after deletions.
  * Database ids stay internal: button custom ids, transcript file names and the dashboard API key by them.
  */
-import pool from '../utils/db.js';
+import { nextNumber } from './server-counter.js';
 
-/**
- * The next number for a server, taken atomically (LAST_INSERT_ID(expr) makes the new value this
- * statement's insertId, so two tickets opened at once never get the same number).
- * @param {string} guildId
- * @param {{ execute: Function }} [db]
- * @returns {Promise<number>}
- */
-export async function nextTicketNumber(guildId, db = pool) {
-    const [res] = await db.execute(
-        `INSERT INTO ticket_counters (guild_id, last_number) VALUES (?, LAST_INSERT_ID(1))
-         ON DUPLICATE KEY UPDATE last_number = LAST_INSERT_ID(last_number + 1)`,
-        [String(guildId)]);
-    return Number(res.insertId);
-}
+/** The next number for a server. Two tickets opened at once never get the same one. */
+export const nextTicketNumber = (guildId, db) => nextNumber('ticket_counters', guildId, db);
 
 /** A ticket's number as people see it. Tickets opened before migration 444 was applied fall back to the id. */
 export const ticketNumber = (ticket) => {

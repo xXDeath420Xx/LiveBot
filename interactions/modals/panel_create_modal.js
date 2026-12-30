@@ -1,7 +1,11 @@
 import { EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { stepRefusal } from '../../core/command-access.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { visibleChannels } from '../../core/hidden-channels.js';
+import { giveBack, typedIn } from '../../core/long-text.js';
+import { parseEmojiInput } from '../../core/starboard-manager.js';
 
 /**
  * Handle panel creation modal submission
@@ -9,6 +13,8 @@ import { themeColor } from '../../core/guild-theme.js';
  */
 export async function handlePanelCreateModal(interaction) {
     try {
+        const no = await stepRefusal(interaction, 'support', 'panel', 'create');
+        if (no) return void await interaction.reply({ content: no, ephemeral: true });
         await interaction.deferReply({ ephemeral: true });
 
         // Extract form data
@@ -16,23 +22,27 @@ export async function handlePanelCreateModal(interaction) {
         const embedTitle = interaction.fields.getTextInputValue('embed_title') || 'Support Ticket';
         const embedDescription = interaction.fields.getTextInputValue('embed_description') || 'Click the button below to create a support ticket. Our team will assist you shortly!';
         const buttonText = interaction.fields.getTextInputValue('button_text') || 'Create Ticket';
-        const buttonEmoji = interaction.fields.getTextInputValue('button_emoji') || null;
+        const emojiTyped = interaction.fields.getTextInputValue('button_emoji').trim();
+        const { list = [] } = emojiTyped ? parseEmojiInput(emojiTyped, interaction.guild) : {};
+        if (emojiTyped && list.length !== 1) {
+            await interaction.editReply(giveBack('The button takes one emoji: a normal one, or one of this server as :name:. Nothing was created. Press the button again to retry.', typedIn(interaction)));
+            return;
+        }
+        const buttonEmoji = list[0] ?? null;
 
         // Get all categories (for ticket channel creation)
-        const categories = interaction.guild.channels.cache.filter(c => c.type === 4).map(c => ({
+        const categories = visibleChannels(interaction.guild).filter(c => c.type === 4).map(c => ({
             id: c.id,
             name: c.name
-        }));
+        })).slice(0, 25); // Discord limit
 
         if (categories.length === 0) {
-            await interaction.editReply({
-                content: 'No categories found in this server. Please create at least one category for ticket channels.'
-            });
+            await interaction.editReply(giveBack('No categories found in this server. Please create at least one category for ticket channels.', typedIn(interaction)));
             return;
         }
 
         // Get all text channels (for panel deployment)
-        const channels = interaction.guild.channels.cache
+        const channels = visibleChannels(interaction.guild)
             .filter(c => c.type === 0 && c.permissionsFor(interaction.guild.members.me).has('SendMessages'))
             .map(c => ({
                 id: c.id,
@@ -133,10 +143,7 @@ export async function handlePanelCreateModal(interaction) {
 
     } catch (error) {
         logger.error('[Panel Create Modal Error]', error);
-        await interaction.editReply({
-            content: 'An error occurred while processing the panel creation form.',
-            ephemeral: true
-        }).catch(() => {});
+        await interaction.editReply(giveBack('An error occurred while processing the panel creation form.', typedIn(interaction))).catch(() => {});
     }
 }
 

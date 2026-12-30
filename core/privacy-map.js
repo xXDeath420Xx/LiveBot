@@ -16,7 +16,8 @@
  *   module     keyed by something other than a Discord id; the named module exports and deletes it
  *              (platform: core/platform-account-privacy.js, by the Twitch / Kick accounts linked to the member or
  *              signed in on /privacy/viewer; streambot: core/stream-bot/privacy.js; greenhouse: services/cfx/privacy;
- *              ownvoice: core/voice-clone; follows: core/twitch-follows-archive.js; sprite: the sprite tracker's own sign-in)
+ *              ownvoice: core/voice-clone; follows: core/twitch-follows-archive.js; sprite: core/sprites-closed.js, by the
+ *              tracker account linked to the member; until migrations/by-hand/781 has run)
  *   none       the matched columns are not people (counts, species ids, bot ids...); `why` says what they are
  *
  * `other` lists matched columns in a classified table that are not the member (with the reason in `why`).
@@ -35,6 +36,8 @@ export const NOT_PERSON_COLUMNS = Object.freeze(new Set([
     'max_per_user', 'max_playlists_per_user', 'active_users', 'unique_users', 'total_banned', 'quests_claimed',
     'bot_user_id', 'imported_from', 'evolution_from', 'evolution_to', 'ships_to', 'cooldown_user', 'converted_users',
     'restock_to',   // Wave G (migration 510): a store item's stock level to refill to
+    'quiet_from', 'quiet_to',   // migration 662: the hours without bump reminders
+    'deck_round_from',            // migration 705: the number of a posted question
     'max_open_per_user',   // migration 514: a ticket panel's open-ticket limit, a number
 ]));
 
@@ -55,15 +58,20 @@ export const TABLE_MAP = Object.freeze({
     birthday_card_signatures: D(['signer_user_id'], { label: 'Your signatures on birthday cards' }),
     bmc_user_links: D(['user_id'], { label: 'Buy Me a Coffee link', other: ['account_id'], why: 'account_id is the Buy Me a Coffee account' }),
     board_game_stats: D(['user_id'], { label: 'Your board game records' }),
+    open_games: D(['user_id'], { label: 'Games you are in the middle of' }),
     // Proxy members (migration 564): the member's own system. member_id / *_member_id are rows of proxy_members, not people.
     proxy_systems: D(['user_id'], { label: 'Your proxy system settings', other: ['autoproxy_member_id', 'latch_member_id'], why: 'they are ids of your own proxy members' }),
-    proxy_members: D(['user_id'], { label: 'Your proxy members (names, pronouns, brackets, pictures)' }),
+    proxy_members: D(['user_id'], { label: 'Your proxy members (names, pronouns, brackets, pictures)' }),   // the picture files: core/privacy-files.js
     proxy_fronters: D(['user_id'], { label: 'Who is fronting in your proxy system', other: ['member_id'], why: 'member_id is one of your own proxy members' }),
     proxy_switches: D(['user_id'], { label: 'Your proxy front switch history' }),
+    level_xp_daily: D(['user_id'], { label: 'Levels: the XP you earned each day' }),   // migration 701
+    stream_requests: D(['user_id'], { label: 'Your requests to have your stream announced', other: ['platform_user_id'], why: 'platform_user_id is the public channel asked for' }),   // migration 715
     stream_xp_daily: D(['discord_user_id'], { label: 'Stream XP: your daily totals for watching, chatting in and raiding members\' streams' }),   // migration 561
     community_support_entries: D(['user_id'], { label: 'Community support points', other: ['target_twitch_id'], why: 'target_twitch_id is the public Twitch channel that was supported' }),
     community_support_shoutouts: D(['user_id'], { label: 'Community support shoutouts' }),
     competition_entries: D(['user_id']),
+    activity_audit_members: D(['user_id'], { label: 'You in the activity checks of a server' }),
+    activity_audit_action_targets: D(['user_id'], { label: 'What was done after an activity check' }),
     discord_app_installs: D(['user_id'], { label: 'Your installs of the CertiFried app' }),
     dnd_campaign_players: D(['user_id']),
     dnd_characters: D(['user_id'], { label: 'Your D&D characters' }),
@@ -75,6 +83,7 @@ export const TABLE_MAP = Object.freeze({
     event_schedule_events: D(['user_id']),
     event_schedule_posts: D(['user_id']),
     event_subscriptions: D(['user_id'], { label: 'Event reminders you subscribed to' }),
+    go_live_pings: D(['user_id'], { label: 'Streamers you asked to be told about' }),
     fishing_guild_stats: D(['user_id']), fishing_records: D(['user_id']), fishing_tournament_entries: D(['user_id']),
     form_sessions: D(['user_id'], { label: 'Forms you started but did not send' }),
     game_achievements: D(['user_id']),
@@ -98,9 +107,10 @@ export const TABLE_MAP = Object.freeze({
     pokemon_market: D(['seller_user_id']),
     quotes_enhanced: D(['user_id'], { label: 'Quotes of you' }),
     reminders: D(['user_id'], { label: 'Reminders' }),
+    word_alerts: D(['user_id'], { label: 'Words you follow in servers' }),   // migration 730
     schedule_users: D(['discord_id'], { label: 'Schedule sign-in', other: ['twitch_id'], why: 'twitch_id: the platform module deletes it by Twitch account too' }),
     seedbank_directory: D(['user_id']),
-    showcase_items: D(['creator_id']),
+    showcase_items: D(['creator_id'], { label: 'Your Creator Showcase uploads' }),   // the files: core/privacy-files.js
     smoke_circle_participants: D(['user_id']),
     strain_database: D(['user_id']),
     suggestion_votes: D(['user_id']),
@@ -110,12 +120,17 @@ export const TABLE_MAP = Object.freeze({
     trivia_scores: D(['user_id']),
     twitch_analytics_user_prefs: D(['discord_user_id']),
     twitch_role_sync_members: D(['discord_user_id'], { other: ['twitch_user_id'], why: 'twitch_user_id: the platform module deletes it by Twitch account too' }),
+    twitch_link_refusals: D(['discord_user_id'], { other: ['twitch_user_id'], why: 'twitch_user_id: the platform module deletes it by Twitch account too' }),
     user_language_prefs: D(['user_id']), user_playlists: D(['user_id'], { label: 'Your playlists' }), user_suggestion_stats: D(['user_id']),
     user_linked_role_tokens: D(['discord_user_id'], { label: 'Discord linked-role connection' }),
+    voice_open_visits: D(['user_id'], { label: 'The voice channel you are in right now' }),   // migration 581
     voice_reader_user_voices: D(['user_id'], { label: 'Your voice-reader voice choice' }),
 
     // ── anonymised: other members keep the record ──────────────────────────────────────────────
     cah_decks: { action: 'anonymise', columns: ['owner_user_id', 'imported_by_user_id'], set: ['owner_user_id', 'imported_by_user_id'], label: 'Card decks you imported (kept for other players, without your id)' },
+    subscriptions: { action: 'anonymise', columns: ['linked_user_id'], set: ['linked_user_id', 'link_source'], label: 'Which streamer you are in a server that follows your stream (the server keeps following the public channel)' },   // migration 630
+    dashboard_devices: D(['user_id'], { label: 'Browsers you have signed in to the dashboard with' }),   // migration 567
+    dashboard_changes: { action: 'anonymise', columns: ['user_id'], set: ['user_id', 'user_name'], label: 'Settings you saved on a server\'s dashboard (the server keeps what changed, without your id or name)' },   // migration 566
     live_announcements: { action: 'anonymise', columns: ['discord_user_id'], set: ['discord_user_id'], label: 'Go-live posts linked to your Discord account (kept, unlinked)' },
 
     // ── kept, exported ─────────────────────────────────────────────────────────────────────────
@@ -143,6 +158,7 @@ export const TABLE_MAP = Object.freeze({
     guild_live_channel_rules: K(['excluded_user_ids', 'included_user_ids'], 'server_config'),
     guilds: K(['owner_id'], 'server_config'),
     heists: K(['host_id'], 'others_content'),
+    guild_boosters: K(['user_id'], 'operational'),   // migration 660: the only note of the extra role to take back when the boost ends
     holiday_countdown_auto_replies: K(['posted_by_user_id'], 'operational'),
     join_gate_config: K(['inactive_exempt_users'], 'server_config'),
     automod_link_whitelist: K(['target_id'], 'server_config'),
@@ -170,6 +186,8 @@ export const TABLE_MAP = Object.freeze({
     tags: K(['creator_id'], 'others_content'),
     temp_roles: K(['user_id'], 'operational'),
     temp_voice_channels: K(['owner_id'], 'operational'),
+    voice_role_grants: K(['user_id'], 'operational'),   // migration 702
+    role_invites: K(['created_by'], 'server_config'),   // migration 703
     ticket_feedback: K(['user_id'], 'staff_submissions'),
     ticket_forms: K(['dm_user_ids'], 'server_config'),
     ticket_notes: K(['author_id'], 'staff_submissions'),
@@ -220,7 +238,8 @@ export const TABLE_MAP = Object.freeze({
     global_streamer_blocklist: S(['platform_user_id', 'streamer_discord_id']),
 
     // ── secret (never exported) ────────────────────────────────────────────────────────────────
-    // CertiFried-issued ingest keys and the multicast destinations' third-party keys (stored hashed / encrypted).
+    // CertiFried-issued ingest keys and the multicast destinations' third-party keys (stored hashed / encrypted). The stream bot's
+    // privacy module exports them without keys or addresses and deletes them (platform-accounts-privacy.js, H-820; restream-privacy.js, H-824).
     stream_keys: { action: 'secret', columns: ['owner_id'] },
     stream_destinations: { action: 'secret', columns: ['account_id'] },
     // A streamer's Spotify Web API link (migration 524): encrypted tokens and their Spotify user id; core/stream-bot/music/privacy.js
@@ -332,7 +351,7 @@ export const PLAN_TABLE_NOTES = Object.freeze({
     spotify_links: { columns: ['spotify_user'], why: 'the linked Spotify account, deleted with the row' },
     economy_transactions: { columns: ['related_user_id'], why: 'the other side of a transfer: their own history keeps the row' },
     game_history: { columns: ['opponent_id'], why: 'the other player: their own history keeps the row' },
-    music_play_log: { columns: ['author', 'spotify_account'], why: 'the track artist and the bot\'s Spotify account' },
+    music_play_log: { columns: ['author', 'spotify_account'], why: 'the track artist, and whether the bot owner\'s or a linked Spotify account played it' },
     streamers: { columns: ['platform_user_id'], why: 'the tracked public channel; the Discord link is anonymised' },
     user_digimon: { columns: ['dna_partner_id'], why: 'a Digimon id' },
     voice_transcription_sessions: { columns: ['starter_user_id'], why: 'who started the transcription (actor)' },

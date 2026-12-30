@@ -9,18 +9,18 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
-const MIN = '1643797540086';
 
+// The set itself is INVITE_PERMISSIONS in core/bot-permissions.js (tests/bot-permissions.test.js).
 test('custom-bot and server-picker invites ask for the minimum set, like /invite', () => {
-    assert.match(read('dashboard/server.js'), /req\.query\.admin === '1' \? '8' : '1643797540086'/, '/invite still defines the set');
+    assert.match(read('dashboard/server.js'), /botInvite\(id, \{ admin: req\.query\.admin === '1' \}\)/, '/invite');
     for (const f of ['dashboard/middleware/auth.js', 'dashboard/routes/bots.js', 'dashboard/views/bot-management-tailwind.ejs', 'dashboard/views/bot-assignment.ejs']) {
         const src = read(f);
         assert.doesNotMatch(src, /permissions=8&/, `${f} asks for Administrator`);
-        assert.ok(src.includes(`permissions=${MIN}&`), `${f} uses the minimum set`);
+        assert.match(src, /botInvite\(/, `${f} uses the minimum set`);
+        assert.doesNotMatch(src, /admin: true/, `${f} asks for Administrator`);
     }
-    assert.equal(read('dashboard/middleware/auth.js').split(`permissions=${MIN}&`).length - 1, 2, 'both bot-not-in-server redirects');
-    const inviteBase = read('dashboard/server.js').match(/inviteBase: `[^`]+`/)[0];
-    assert.ok(inviteBase.includes(`permissions=${MIN}&`), 'bot assignment invite');
+    assert.equal(read('dashboard/middleware/auth.js').split('botInvite(botClientId, { guildId: req.params.guildId })').length - 1, 2, 'both bot-not-in-server redirects');
+    assert.match(read('dashboard/server.js'), /inviteBase: botInvite\(/, 'bot assignment invite');
 });
 
 test('TikTok rows saved for older videos keep their counts', () => {

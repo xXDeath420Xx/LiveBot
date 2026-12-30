@@ -44,7 +44,7 @@ const fmt = (n) => Number(n || 0).toLocaleString('en-US');
         <div>
             <div class="page-section-title">
                 <i class="fas fa-chart-line"></i>
-                <span>Server analytics</span>
+                <h1><%= locals.pageTitle || 'Server analytics' %></h1>
             </div>
             <div class="page-section-subtitle">Growth and activity, compared with the period before.</div>
         </div>
@@ -141,7 +141,7 @@ const fmt = (n) => Number(n || 0).toLocaleString('en-US');
     prev_joins: s.prev_joins || 0, prev_leaves: s.prev_leaves || 0, prev_commands: s.prev_commands || 0, prev_voice_minutes: s.prev_voice_minutes || 0,
 }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <% if (stats.length > 0 && hasActivity) { %>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="/vendor/chart.js-4.4.1/chart.umd.js"></script>
 <% } %>
 <script>
 (function () {

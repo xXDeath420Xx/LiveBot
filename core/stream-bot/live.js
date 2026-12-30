@@ -3,7 +3,7 @@
  * page's reads of the existing connection tables. Everything here touches the running bot or the real
  * tables, so tests replace it with fakes (the engine takes `io` as a parameter).
  *
- *   createIo({ store, hub, ingest, logger })        → { sendChat, postDiscord, postWebhook, dispatch, channelsFor }
+ *   createIo({ store, hub, ingest, logger })        → { sendChat, postDiscord, mayReadDiscord, runsServer, postWebhook, dispatch, channelsFor }
  *   linkableChannels(db, ownerId, profileId, store) → channels the user proved they own through OAuth
  *   connectionHealth(db, store, profile)            → per channel: grants, EventSub / Kick webhook state, coverage, and
  *                                                     for Kick the channel bot sign-in (kickBot: kick-scopes.js kickBotStatus)
@@ -42,7 +42,7 @@ export function createIo({ store, hub, ingest = null, logger = null }) {
         if (platform === 'kick') {
             const { sendChannelMessage } = await import('../../jobs/kick-timer-scheduler.js');
             const { resolveChannel } = await import('../../services/certifried-bot/defender/channel-tokens.js');
-            // The Kick channel bot sign-in (not the identity-only "Sign in with Kick" that linked the channel).
+            // The Kick channel bot sign-in.
             const ch = await resolveChannel(String(channelId)).catch(() => null);
             const problem = kickBotProblem(ch, 'chat:write');
             if (problem) return { ok: false, error: problem.message };
@@ -53,10 +53,11 @@ export function createIo({ store, hub, ingest = null, logger = null }) {
         return { ok: false, error: `no chat on ${platform}` };
     }
 
-    async function postDiscord({ ownerId, guildId, channelId, text }) {
+    /** The server, and whether this person may set up the bot there now: asked live, again every five minutes. */
+    async function serverOf(ownerId, guildId) {
         const client = globalThis.botManager?.getClientForGuild?.(guildId) || globalThis.__discordClient || null;
         const guild = client?.guilds?.cache?.get(guildId);
-        if (!guild) return { ok: false, error: 'CertiFried is not in that server any more' };
+        if (!guild) return { guild: null, ok: false };
         const key = `${guildId}:${ownerId}`;
         let allowed = accessCache.get(key);
         if (!allowed || Date.now() - allowed.at > ACCESS_CACHE_MS) {
@@ -65,7 +66,31 @@ export function createIo({ store, hub, ingest = null, logger = null }) {
             allowed = { at: Date.now(), ok: !!access?.ok };
             accessCache.set(key, allowed);
         }
-        if (!allowed.ok) return { ok: false, error: 'you no longer manage that server' };
+        return { guild, ok: allowed.ok };
+    }
+
+    /**
+     * May this person have the messages of that channel passed on to their chat? Only while they manage the server and could read
+     * the channel in Discord themselves. What cannot be checked is a no.
+     */
+    async function mayReadDiscord({ ownerId, guildId, channelId }) {
+        const { guild, ok } = await serverOf(ownerId, guildId);
+        if (!ok) return false;
+        const key = `${guildId}:${ownerId}:${channelId}`;
+        let read = accessCache.get(key);
+        if (!read || Date.now() - read.at > ACCESS_CACHE_MS) {
+            const [{ actorIn, canReadChannel }, { guildChannel }] = await Promise.all([import('../staff-rights.js'), import('../../utils/guild-channel.js')]);
+            const can = async () => !!await guildChannel(guild, channelId) && await canReadChannel(await actorIn(guild, ownerId), channelId);
+            read = { at: Date.now(), ok: await can().catch(() => false) };
+            accessCache.set(key, read);
+        }
+        return read.ok;
+    }
+
+    async function postDiscord({ ownerId, guildId, channelId, text }) {
+        const { guild, ok } = await serverOf(ownerId, guildId);
+        if (!guild) return { ok: false, error: 'CertiFried is not in that server any more' };
+        if (!ok) return { ok: false, error: 'you no longer manage that server' };
         const channel = guild.channels.cache.get(channelId);
         if (!channel || channel.guildId !== guildId || typeof channel.send !== 'function') return { ok: false, error: 'that channel is gone or is not a text channel' };
         try {
@@ -81,6 +106,8 @@ export function createIo({ store, hub, ingest = null, logger = null }) {
         channelsFor,
         sendChat,
         postDiscord,
+        mayReadDiscord,
+        runsServer: async (ownerId, guildId) => (await serverOf(ownerId, guildId)).ok,
         postWebhook: (url, body, opts) => postWebhook(url, body, opts),
         dispatch: (d) => hub.dispatch(d),
         invalidate(profileId) { channelCache.delete(profileId); },
@@ -103,13 +130,13 @@ export async function linkableChannels(db, ownerId, profileId, store) {
     } catch { /* table missing */ }
     try {
         const [rows] = await db.query("SELECT platform, platform_user_id, platform_username FROM stream_platform_accounts WHERE owner_discord_id = ? AND platform IN ('twitch', 'kick', 'youtube') AND status = 'active'", [String(ownerId)]);
-        for (const r of rows) add(r.platform, r.platform_user_id, r.platform_username, 'stream_platform_accounts', ({ kick: 'Kick sign-in', youtube: 'YouTube sign-in' })[r.platform] || 'Multicast Twitch connection');
+        for (const r of rows) add(r.platform, r.platform_user_id, r.platform_username, 'stream_platform_accounts', ({ kick: 'Kick sign-in', youtube: 'YouTube sign-in' })[r.platform] || 'Restream Twitch connection');
     } catch { /* table missing */ }
     return out;
 }
 
-/** Health of each linked channel, for the Connections page. */
-export async function connectionHealth(db, store, profile) {
+/** Health of each linked channel, for the Connections page. With { ask: false } nobody outside is asked: Kick's state is then only known when it was asked a moment ago. */
+export async function connectionHealth(db, store, profile, { ask = true } = {}) {
     const channels = await store.listChannels(profile.id);
     const grant = await store.getTwitchGrant(profile.id);
     const out = [];
@@ -144,27 +171,21 @@ export async function connectionHealth(db, store, profile) {
         } else if (c.platform === 'kick') {
             let webhook = { known: false, chat: null, missing: null, error: null };
             let lastChat = null;
-            let chatSend = false;
             try {
                 const m = await import('../../services/certifried-bot/kick-event-subscriptions.js');
-                webhook = await m.subscriptionStatus(c.platform_user_id);
-                lastChat = m.lastChatAt(c.platform_user_id);
+                webhook = await m.subscriptionStatus(c.platform_user_id, { ask });
+                lastChat = await m.lastChatAt(c.platform_user_id);
             } catch (err) { webhook.error = err.message; }
-            try {
-                const [rows] = await db.query("SELECT defender_enabled FROM tokes_channels WHERE platform = 'kick' AND channel_id = ? AND is_enabled = 1", [String(c.platform_user_id)]);
-                chatSend = !!rows[0]?.defender_enabled;
-            } catch { /* table missing */ }
-            // The Kick channel bot sign-in the stream bot's Kick actions use: the same join as defender/channel-tokens.js
-            // resolveChannel, without its defender_enabled filter so the page can say when Kick Defender is off.
+            // The Kick channel bot sign-in the stream bot's Kick actions use: the same join as defender/channel-tokens.js resolveChannel.
             let kickBot = null;
             try {
-                const [rows] = await db.query(`SELECT c.defender_enabled, pc.scopes, pc.needs_relink, (pc.access_token IS NOT NULL AND pc.access_token <> '') AS has_token
+                const [rows] = await db.query(`SELECT pc.scopes, pc.needs_relink, (pc.access_token IS NOT NULL AND pc.access_token <> '') AS has_token
                     FROM tokes_channels c JOIN tokes_platform_connections pc ON pc.id = c.connection_id
-                    WHERE c.platform = 'kick' AND c.channel_id = ? ORDER BY c.defender_enabled DESC, pc.id DESC LIMIT 1`, [String(c.platform_user_id)]);
+                    WHERE c.platform = 'kick' AND c.channel_id = ? LIMIT 1`, [String(c.platform_user_id)]);
                 const r = rows[0];
-                kickBot = kickBotStatus(r ? { hasToken: !!Number(r.has_token), needsRelink: !!Number(r.needs_relink), defenderEnabled: !!Number(r.defender_enabled), scopes: r.scopes } : null);
+                kickBot = kickBotStatus(r ? { hasToken: !!Number(r.has_token), needsRelink: !!Number(r.needs_relink), scopes: r.scopes } : null);
             } catch { /* tables missing: the page says it could not check */ }
-            out.push({ channel: c, platform: 'kick', webhook, lastChatAt: lastChat ? new Date(lastChat) : null, chatSend, kickBot, ok: webhook.known ? webhook.missing?.length === 0 : false });
+            out.push({ channel: c, platform: 'kick', webhook, lastChatAt: lastChat ? new Date(lastChat) : null, kickBot, ok: webhook.known ? webhook.missing?.length === 0 : false });
         } else if (c.platform === 'youtube') {
             // YouTube Live (H-741): the sign-in on file for this channel (stream_platform_accounts). Live and chat state come from
             // the YouTube service (core/stream-bot/youtube), which the Connections route adds.

@@ -3,11 +3,13 @@ import logger from '../utils/logger.js';
 import { logRoleDelete } from '../core/log-manager.js';
 import { waitForEntry } from '../utils/audit-log-correlator.js';
 import { onRoleDelete as autoRoleCategoryRoleDelete } from '../core/auto-role-categories.js';
+import { rememberGone } from '../core/gone-names.js';
 
 export default {
   name: Events.GuildRoleDelete,
   async execute(role) {
     try {
+      rememberGone(role);   // first of all: other logs of this moment name it too
       const guild = role.guild;
 
       // Clean up any reaction-role mapping on auto-role-category panels that
@@ -32,7 +34,7 @@ export default {
         await role.client.antiNukeManager.trackRoleDelete(guild, role, entry.executor);
       }
 
-      await logRoleDelete(role);
+      await logRoleDelete(role, { entry });
     } catch (error) {
       logger.error('[GuildRoleDelete] Error logging role deletion', {
         error: error.message,

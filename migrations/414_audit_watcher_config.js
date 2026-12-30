@@ -2,9 +2,8 @@
  * Wave 414 — audit bot report watcher settings.
  *
  * events/globalBanReportWatcher.js had its watched channels and its authorised reporter roles
- * hard-coded. They move here so the owner can edit them from the dashboard (Twitch Moderators
- * Community → audit bot page). Seeded with the exact values that were in the code on
- * 2026-11-18, so behaviour is unchanged by the migration itself.
+ * hard-coded. They move here so the owner can edit them from the dashboard (the audit bot page).
+ * (The values of 2026-11-18 were filled in with this migration; a new copy starts with none.)
  *
  *   audit_watch_channels  one row per channel whose reports are read
  *     guild_id    VARCHAR(20)   server the channel belongs to
@@ -16,13 +15,10 @@
  *   audit_watch_roles     roles whose members' reports are acted on
  *     guild_id, role_id (PK)
  *
- * An empty table means "nothing watched" / "nobody authorised" — the watcher falls back to the
- * old constants only when it cannot read these tables at all.
+ * An empty table means "nothing watched" / "nobody authorised".
  * Owner request 2026-11-18 ("make it manageable from my dashboard").
  * Apply directly: import { up } and call up(pool).
  */
-const GUILD = '100000000018917982';
-
 export async function up(pool) {
     await pool.query(`
         CREATE TABLE IF NOT EXISTS audit_watch_channels (
@@ -48,25 +44,6 @@ export async function up(pool) {
             KEY idx_guild (guild_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
-    // Seed only into empty tables, so re-running never resurrects something removed on the dashboard.
-    const [[{ n: ch }]] = await pool.query('SELECT COUNT(*) n FROM audit_watch_channels');
-    if (!ch) {
-        await pool.query(
-            'INSERT INTO audit_watch_channels (guild_id, channel_id, category, label) VALUES ?',
-            [[
-                [GUILD, '100000000095496256', 'auto', 'Various red flags'],
-                [GUILD, '1000000000069894299', 'spam', 'GFX spammer'],
-            ]]
-        );
-    }
-    const [[{ n: ro }]] = await pool.query('SELECT COUNT(*) n FROM audit_watch_roles');
-    if (!ro) {
-        await pool.query(
-            'INSERT INTO audit_watch_roles (guild_id, role_id) VALUES ?',
-            [['100000000086185874', '1000000000041177962', '100000000041394682', '1000000000066599781', '100000000054292987']
-                .map(r => [GUILD, r])]
-        );
-    }
 }
 
 export async function down(pool) {

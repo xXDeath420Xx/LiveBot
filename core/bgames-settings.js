@@ -13,6 +13,7 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { registerInvalidator } from './cache-bus.js';
 import { invalidate as invalidateFeatureConfig, normaliseIdList } from './feature-config.js';
 import { LOYALTY_DEFAULTS } from './loyalty-logic.js';
 
@@ -59,6 +60,8 @@ const BOOL_KEYS = new Set([
 
 const CACHE_TTL_MS = 30_000;
 const cache = new Map(); // `${feature}:${guildId}` -> { value, expires }
+// The pages save through core/feature-config.js: drop the settings kept here too, or a hunt started right after a save still runs by the old ones.
+registerInvalidator('core/feature-config.js#invalidate', (feature, guildId) => { cache.delete(`${feature}:${guildId}`); });
 
 function truthy(v) {
     return v === true || v === 1 || v === '1' || v === 'true';

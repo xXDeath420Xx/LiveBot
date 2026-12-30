@@ -1,6 +1,6 @@
 <%#
-  AutoMod: add a rule (POST add-automod-rule), the active rules with edit (POST update-automod-rule,
-  in a dialog) and remove (POST remove-automod-rule), and the AutoMod allowlist (JSON API
+  AutoMod: add a rule (POST add-automod-rule), the rules with an on/off switch (POST toggle-automod-rule),
+  edit (POST update-automod-rule, in a dialog) and remove (POST remove-automod-rule), and the AutoMod allowlist (JSON API
   /api/guilds/:id/automod/whitelist, the same list as the protection allowlist). Built on the
   settings-row kit (cf-settings.css); field names and ids are unchanged.
 %>
@@ -56,7 +56,7 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
         <div>
             <div class="page-section-title">
                 <i class="fas fa-robot"></i>
-                <span>AutoMod</span>
+                <h1><%= locals.pageTitle || 'AutoMod' %></h1>
             </div>
             <div class="page-section-subtitle">The bot's own message rules, the rules Discord enforces itself, and who they skip.</div>
         </div>
@@ -72,7 +72,7 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="am-wf-title">Filtered words</h2>
-                <p class="cf-section-desc">Matching messages are deleted and flagged for your moderators with buttons to warn, mute, kick or ban. Nobody is punished automatically.</p>
+                <p class="cf-section-desc">Matching messages are deleted and flagged for your moderators with buttons to warn, mute, kick or ban. Nobody is punished automatically. Use this list when a moderator should decide what happens; it also catches respellings and can match whole words only. For words that should be punished at once, add a <a href="#am-add-title">Banned words rule</a>.</p>
             </div>
         </header>
         <form class="cf-rows" action="/manage/<%= guild.id %>/word-filter" method="POST">
@@ -126,6 +126,7 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
                     </select>
                 </div>
             </div>
+            <%- include('../kit/_test-alert', { test: 'words', name: 'filtered word', field: 'am-wf-channel' }) %>
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="am-wf-roles">Roles to ping</label>
@@ -203,7 +204,7 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
                     <div class="cf-row cf-row--stack">
                         <div class="cf-row-text">
                             <label class="cf-row-label" for="f-automod-config_banned_words">Banned words</label>
-                            <p class="cf-row-desc">Words or phrases to block, separated by commas.</p>
+                            <p class="cf-row-desc">Words or phrases to block, separated by commas. They match anywhere, inside longer words too, and the action follows at once. For whole words only, or to let a moderator decide, use <a href="#am-wf-title">Filtered words</a>.</p>
                         </div>
                         <div class="cf-row-control">
                             <textarea id="f-automod-config_banned_words" name="config_banned_words" class="form-control" rows="3" placeholder="word one, word two, a phrase"></textarea>
@@ -300,8 +301,8 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
     <section class="cf-section" aria-labelledby="am-rules-title">
         <header class="cf-section-head">
             <div>
-                <h2 class="cf-section-title" id="am-rules-title">Active rules</h2>
-                <p class="cf-section-desc">Every rule runs on every message, except in the channels and for the roles it skips, in ticket channels, and from administrators, the server owner and members on the allowlist below. Only the first rule a message breaks acts.</p>
+                <h2 class="cf-section-title" id="am-rules-title">Rules</h2>
+                <p class="cf-section-desc">Switch a rule off to pause it; it keeps its settings. Every rule that is on runs on every message, except in the channels and for the roles it skips, in ticket channels, and from administrators, the server owner and members on the allowlist below. Only the first rule a message breaks acts.</p>
             </div>
             <div class="cf-section-actions"><span class="cf-pill<%= amRules.length ? ' is-ok' : '' %>"><%= amRules.length %> <%= amRules.length === 1 ? 'rule' : 'rules' %></span></div>
         </header>
@@ -310,7 +311,7 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
             <div class="cf-table-wrap">
                 <table class="cf-table cf-table--stack">
                     <thead>
-                        <tr><th scope="col">Filter</th><th scope="col">Settings</th><th scope="col">Action</th><th scope="col"><span class="visually-hidden">Manage</span></th></tr>
+                        <tr><th scope="col">On</th><th scope="col">Filter</th><th scope="col">Settings</th><th scope="col">Action</th><th scope="col"><span class="visually-hidden">Manage</span></th></tr>
                     </thead>
                     <tbody>
                         <% amRules.forEach(rule => {
@@ -318,7 +319,8 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
                             const t = rule.filter_type;
                         %>
                         <tr>
-                            <td data-label="Filter"><span class="cf-pill"><%= amTypeLabel[t] || String(t).replace(/_/g, ' ') %></span><% if (!Number(rule.is_enabled)) { %> <span class="cf-pill is-warn">Off</span><% } %></td>
+                            <td data-label="On"><input class="cf-switch" type="checkbox" role="switch" data-rule-switch="<%= rule.id %>" aria-label="<%= amTypeLabel[t] || String(t).replace(/_/g, ' ') %> rule" <%= Number(rule.is_enabled) ? 'checked' : '' %>></td>
+                            <td data-label="Filter"><span class="cf-pill"><%= amTypeLabel[t] || String(t).replace(/_/g, ' ') %></span></td>
                             <td data-label="Settings">
                                 <div class="am-settings">
                                     <% const amWords = Array.isArray(config.words) ? config.words : (Array.isArray(config.banned_words) ? config.banned_words : null); %>
@@ -364,6 +366,8 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
             <% } %>
         </div>
     </section>
+
+    <%- include('_own-patterns') %>
 
     <section class="cf-section" id="discordAutomodCard" data-guild-id="<%= guild.id %>" aria-labelledby="dam-title">
         <header class="cf-section-head">
@@ -525,6 +529,24 @@ document.addEventListener('DOMContentLoaded', () => {
     toggleConfig();
     toggleMuteDuration();
 });
+
+// A rule's switch saves at once; if that fails it goes back to what is saved.
+document.querySelectorAll('[data-rule-switch]').forEach((sw) => sw.addEventListener('change', async () => {
+    const on = sw.checked;
+    sw.disabled = true;
+    try {
+        const res = await fetch('/manage/<%= guild.id %>/toggle-automod-rule', {
+            method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            body: new URLSearchParams({ ruleId: sw.dataset.ruleSwitch, enabled: on ? '1' : '0' }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || 'That could not be saved. Try again in a moment.');
+        showToast(data.message, 'success');
+    } catch (err) {
+        sw.checked = !on;
+        showToast(err.message, 'error');
+    } finally { sw.disabled = false; }
+}));
 
 // "Time out, longer each time" is a Message spam action only (core/automod.js spamRuleAction).
 // For a new spam rule it is the suggested choice, as it is what spam rules did before they had a choice.
@@ -697,7 +719,7 @@ document.getElementById('edit-action')?.addEventListener('change', (e) => {
     }
 
     async function removeWhitelistUser(userId) {
-        if (!confirm('Remove this member from the allowlist? AutoMod and the other protections will apply to them again.')) return;
+        if (!await CFDialog.ask('Take this member off the allowlist?', 'Take them off', { text: 'AutoMod and the other protections apply to them again.', keep: 'Keep them on it', danger: true })) return;
         try {
             const res = await fetch('/api/guilds/' + guildId + '/automod/whitelist/' + userId, {
                 method: 'DELETE',
@@ -964,7 +986,7 @@ document.getElementById('edit-action')?.addEventListener('change', (e) => {
     });
 
     async function del(id, name) {
-        if (!confirm('Delete the rule "' + name + '"? Discord will stop enforcing it immediately.')) return;
+        if (!await CFDialog.ask('Delete the rule "' + name + '"?', 'Delete the rule', 'Discord stops enforcing it at once.')) return;
         try {
             const res = await fetch('/api/guilds/' + guildId + '/automod/rules/' + id, { method: 'DELETE', credentials: 'include' });
             const data = await res.json();

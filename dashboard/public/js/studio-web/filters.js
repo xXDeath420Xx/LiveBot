@@ -3,7 +3,8 @@
  * PUT /stream/bot/api/chat-filters/:channelId and tries a message with POST …/try (dashboard/routes/studio-web-tools.js).
  * Every rule control has data-f="<automod key>", each "skip" switch data-ex="<role>".
  * Part 3: each punishment row is data-p="<rule>" with data-pf="action|seconds|windowMin" (automod.punish). When the channel's
- * `timeouts` says CertiFried cannot time out, the page says why with the Connections link and offers only "Delete".
+ * `timeouts` says CertiFried cannot time out, the page says why with the Connections link and offers only "Delete". A caught
+ * message that could not be removed (`trouble`), or a sign-in that may not remove any (`removal`), is said above the rules.
  */
 (function () {
     'use strict';
@@ -34,8 +35,16 @@
             sel.querySelectorAll('option').forEach(function (o) { if (o.value !== 'delete') o.disabled = !ok && sel.value !== o.value; });
         });
     }
+    function fillRemoval(c) {
+        var why = c.trouble ? 'A message a filter caught could not be removed (' + S.when(c.trouble.at) + '). ' + c.trouble.why
+            : c.removal && !c.removal.ok ? c.removal.message + ' Until then messages are removed only where CertiFried\'s bot is a moderator in your channel.' : '';
+        document.getElementById('swf-rm-note').hidden = !why;
+        document.getElementById('swf-rm-text').textContent = why;
+        if (c.removal && c.removal.reconnectHref) document.getElementById('swf-rm-link').href = c.removal.reconnectHref;
+    }
     function fill(c) {
         cur = c;
+        fillRemoval(c);
         var a = c.automod || {};
         var pun = a.punish || {};
         punRows.forEach(function (row) {

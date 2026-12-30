@@ -13,7 +13,7 @@
  * else (moderate/low counts, a clean run) is an info line, so the trend is visible in Grafana. Free: the npm registry's
  * audit endpoint and a local script. Never throws.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -125,7 +125,7 @@ let task = null;
 let first = null;
 export function startDependencyAudit() {
     if (task || process.env.CF_OFFLINE_MODE === '1') return;
-    task = cron.schedule('40 5 * * 1', () => { runDependencyAudit(); }, { timezone: 'UTC' });
+    task = cron.schedule('40 5 * * 1', () => runDependencyAudit(), { name: 'dependency-audit', timezone: 'UTC' });
     if (Date.now() - lastRunMs() > STALE_MS) {
         first = setTimeout(() => { runDependencyAudit(); }, 10 * 60_000);
         first.unref?.();

@@ -8,6 +8,7 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { blockedLiveRows } from './streamer-blocklist.js';
+import { channelIn } from '../utils/guild-channel.js';
 
 const LOG = '[TeamLiveBoard]';
 const TICK_MS = 60_000;
@@ -109,8 +110,8 @@ export async function refreshTeamBoard(teamOrId, { force = false } = {}) {
     const sig = signature(state);
     if (!force && team.live_board_message_id && lastShown.get(team.id) === sig) return false;
 
-    const channel = await client.channels.fetch(team.live_board_channel_id).catch(() => null);
-    if (!channel?.isTextBased?.() || channel.guildId !== team.guild_id) {
+    const channel = await channelIn(client, team.guild_id, team.live_board_channel_id);
+    if (!channel?.isTextBased?.()) {
         warn(team.id, `team ${team.team_name} (${team.guild_id}): board channel ${team.live_board_channel_id} not found or not a text channel in that server`);
         return false;
     }

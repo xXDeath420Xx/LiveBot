@@ -13,7 +13,7 @@
  */
 import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, MessageFlags, ChannelType } from 'discord.js';
 import pool from '../../utils/db.js';
-import { invalidate, getStats } from '../../core/link-filter.js';
+import { invalidate, getStats, setRickrolls } from '../../core/link-filter.js';
 import { SOCIAL_PLATFORMS, MEDIA_HOSTS, BLOCKED_HOSTS, MONETISATION_HOSTS, registrable } from '../../core/link-policy.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { execute as handleThreats } from './link-filter-threats-handler.js';
@@ -43,6 +43,8 @@ const data = new SlashCommandBuilder()
     .addStringOption(o => o.setName('decision').setDescription('Allow or block the domain').setRequired(true)
       .addChoices({ name: 'allow — approve, and restore the message if it was removed', value: 'allow' },
                   { name: 'block — deny the domain, remove the message', value: 'deny' })))
+  .addSubcommand(s => s.setName('rickrolls').setDescription('Remove links to "Never Gonna Give You Up"')
+    .addBooleanOption(o => o.setName('enabled').setDescription('On or off').setRequired(true)))
   .addSubcommand(s => s.setName('help').setDescription('What passes, what does not, and why'))
   // ── Message threats (core/message-threats.js; dashboard page Message Threats) ──
   .addSubcommandGroup(group => group.setName('threats')
@@ -143,6 +145,12 @@ async function execute(interaction) {
     return interaction.reply({ content: '🛑 Link filter **disabled**.', ...EPHEMERAL });
   }
 
+  if (sub === 'rickrolls') {
+    const on = interaction.options.getBoolean('enabled', true);
+    await setRickrolls(guildId, on);
+    return interaction.reply({ content: on ? 'Rickrolls are removed from now on, whether the link filter is on or off.' : 'Rickrolls are left alone.', ...EPHEMERAL });
+  }
+
   if (sub === 'allow' || sub === 'deny') {
     const domain = registrable(interaction.options.getString('domain', true).trim().toLowerCase()
       .replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]);
@@ -187,7 +195,7 @@ async function execute(interaction) {
   if (sub === 'rule') {
     await interaction.deferReply(EPHEMERAL);
     const { applyLinkDecision } = await import('../../interactions/buttons/link_review.js');
-    const text = await applyLinkDecision(interaction, interaction.options.getInteger('id', true),
+    const { text } = await applyLinkDecision(interaction, interaction.options.getInteger('id', true),
       interaction.options.getString('decision', true));
     return interaction.editReply(text);
   }
@@ -221,6 +229,7 @@ async function execute(interaction) {
       { name: 'Removed', value: String(cfg?.deleted_count ?? 0), inline: true },
       { name: 'Queued', value: String(cfg?.review_count ?? 0), inline: true },
       { name: 'Review channel', value: cfg?.review_channel_id ? `<#${cfg.review_channel_id}>` : 'Dashboard only', inline: true },
+      { name: 'Rickrolls', value: Number(cfg?.rickroll_enabled) ? 'Removed' : 'Left alone', inline: true },
       { name: `Allowed here (${allow.length})`, value: allow.length ? allow.slice(0, 25).map(d => `\`${d.domain}\``).join(' ') : '—' },
       { name: `Blocked here (${deny.length})`, value: deny.length ? deny.slice(0, 25).map(d => `\`${d.domain}\``).join(' ') : '—' },
     )

@@ -1,10 +1,9 @@
 /*
  * cf-settings.css — the settings-row kit for manage feature pages.
  *
- * Loaded by both manage templates (manage-tailwind.ejs for the Cards and Compact styles,
- * manage-classic.ejs for Classic), after their own styles. Everything is drawn from the --cf-*
- * tokens, which cf-ui.css defines for every colour theme and manage-classic.ejs maps onto its
- * own palette, so a kit page follows the theme and the site style without page CSS of its own.
+ * Loaded by the manage template (manage-tailwind.ejs) after its own styles. Everything is drawn from the
+ * --cf-* tokens, which cf-ui.css defines for every colour theme, so a kit page follows the theme and the
+ * site style without page CSS of its own.
  *
  * Markup (helpers in dashboard/views/partials/kit/):
  *
@@ -36,8 +35,8 @@
  * are at least 44px tall on phones. Headings are sentence case; no icons in rows.
  *
  * Specificity: rules are scoped under .cf-rows / .cf-section / .cf-help (two classes), which
- * beats Classic's `.page-content *` colour rule and Bootstrap's single-class rules without
- * !important; !important is used only against cf-ui.css and Classic rules that use it themselves.
+ * beats Bootstrap's single-class rules without !important; !important is used only against
+ * cf-ui.css rules that use it themselves.
  */
 
 /* ---------------------------------------------------------------- page help */
@@ -52,9 +51,20 @@
     color: var(--cf-text-3);
 }
 .cf-help .cf-help-body { margin: 0; font-size: var(--cf-text-md); line-height: 1.5; color: var(--cf-text-2); max-width: 78ch; }
+.cf-help .cf-help-guides { margin: var(--cf-2) 0 0; font-size: var(--cf-text-sm); line-height: 1.5; color: var(--cf-text-3); }
+.cf-help .cf-help-guides a { color: var(--cf-accent-fg); }
 .cf-help .cf-help-actions { display: flex; gap: var(--cf-2); align-items: center; }
+.cf-help .cf-help-needs { grid-column: 1 / -1; margin: 0; }
 .cf-help .cf-help-preview { grid-column: 1 / -1; border-top: 1px solid var(--cf-border); padding-top: var(--cf-3); }
 .cf-help .cf-help-preview[hidden] { display: none; }
+/* "From Discord" (core/page-commands.js) */
+.cf-help .cf-help-cmds { grid-column: 1 / -1; border-top: 1px solid var(--cf-border); padding-top: var(--cf-3); }
+.cf-help .cf-help-cmdlist { list-style: none; margin: 4px 0 var(--cf-2); padding: 0; display: grid; gap: 4px; }
+.cf-help .cf-help-cmdlist li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--cf-3); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.cf-help .cf-help-cmdlist code { color: var(--cf-text); font-weight: 500; }
+.cf-help .cf-help-cmdhow { color: var(--cf-text-3); font-size: var(--cf-text-xs); }
+.cf-help .cf-help-cmddesc { color: var(--cf-text-2); min-width: 0; }
+.cf-help .cf-help-cmdmore { margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
 .cf-help .cf-help-note { margin: 0 0 var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text-2); line-height: 1.5; }
 .cf-help .cf-help-status { margin: 0 0 var(--cf-2); font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text); }
 .cf-help .cf-help-changes { list-style: none; margin: 0 0 var(--cf-3); padding: 0; display: grid; gap: 4px; }
@@ -76,6 +86,8 @@ input.cf-rec-changed, select.cf-rec-changed, textarea.cf-rec-changed { box-shado
 /* ---------------------------------------------------------------- sections */
 .cf-section { --cf-section-gap: var(--cf-8); margin: 0 0 var(--cf-section-gap); min-width: 0; }
 .cf-section:last-child { margin-bottom: 0; }
+/* A section another page links to (dashboard/middleware/page-parts.js) stops below the sticky header. */
+.cf-section[id] { scroll-margin-top: calc(var(--cf-header-h, 56px) + 16px); }
 /* A section that ends a <form> is its form's last child, but it still needs its gap when more of
    the page follows the form (pages with one form per section). */
 form:has(~ :not(script, style, template, link, input[type="hidden"], [hidden])) > .cf-section:last-child { margin-bottom: var(--cf-section-gap); }
@@ -114,7 +126,7 @@ form:has(~ :not(script, style, template, link, input[type="hidden"], [hidden])) 
     border-bottom-left-radius: inherit; border-bottom-right-radius: inherit;
 }
 /* A form that is one part of a panel (an "add" form under a list): its rows split the same way. */
-.cf-rows > form { display: block; margin: 0; border-radius: inherit; }
+.cf-rows > form { display: block; margin: 0; }   /* round corners come from the first and last child rules above: a divider in the middle is straight */
 .cf-rows > form > :is([hidden], .cf-hidden, :empty:not(input, select, textarea, img, canvas, iframe, video, audio, hr, svg, object)) { display: none !important; }
 .cf-rows > form > :not([hidden], .cf-hidden, :empty, script, style, template, link, input[type="hidden"]) ~ * { border-top: 1px solid var(--cf-border); }
 .cf-rows > form > :first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
@@ -130,6 +142,7 @@ form:has(~ :not(script, style, template, link, input[type="hidden"], [hidden])) 
 .cf-rows .cf-row + .cf-row { border-top: 1px solid var(--cf-border); }
 
 /* ---------------------------------------------------------------- rows */
+fieldset.cf-row { border: 0; margin: 0; min-width: 0; }   /* the browser's own frame; the hairlines above win */
 .cf-rows .cf-row {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, 22rem);
     align-items: center; gap: var(--cf-2) var(--cf-6);
@@ -145,7 +158,7 @@ form:has(~ :not(script, style, template, link, input[type="hidden"], [hidden])) 
     text-transform: none; letter-spacing: 0;
 }
 label.cf-row-label { cursor: pointer; }
-.cf-rows .cf-row-desc { margin: 2px 0 0; font-size: var(--cf-text-sm); line-height: 1.45; color: var(--cf-text-3); max-width: 70ch; }
+.cf-rows .cf-row-desc { overflow-wrap: break-word; margin: 2px 0 0; font-size: var(--cf-text-sm); line-height: 1.45; color: var(--cf-text-3); max-width: 70ch; }
 .cf-rows .cf-row-desc code, .cf-help code, .cf-section .cf-section-desc code, .cf-state .cf-state-text code,
 .cf-notice code, .cf-rows .cf-list-meta code, .cf-rows .cf-field-hint code, .cf-modal .cf-modal-desc code {
     font-size: 0.88em; padding: 1px 5px; border-radius: var(--cf-radius-sm);
@@ -153,6 +166,8 @@ label.cf-row-label { cursor: pointer; }
 }
 .cf-rows .cf-row-control { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .cf-rows .cf-row--switch .cf-row-control { align-items: flex-end; }
+/* A lone switch sits at the right edge like every other one, also in a row without cf-row--switch. */
+.cf-rows .cf-row:not(.cf-row--stack) > .cf-row-control:has(> .cf-switch:only-child) { align-items: flex-end; }
 .cf-rows .cf-row-control > select,
 .cf-rows .cf-row-control > input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
 .cf-rows .cf-row-control > textarea { width: 100%; max-width: 100%; margin: 0; }
@@ -207,9 +222,13 @@ label.cf-row-label { cursor: pointer; }
 .cf-input-unit > .cf-unit {
     display: inline-flex; align-items: center; flex: none; padding: 0 10px; white-space: nowrap;
     font-size: var(--cf-text-sm); color: var(--cf-text-2);
-    background: var(--cf-surface-2); border: 1px solid var(--cf-border-strong); border-left: 0;
+    background: var(--cf-surface-2); border: 1px solid var(--cf-field-line); border-left: 0;
     border-radius: 0 var(--cf-radius) var(--cf-radius) 0;
 }
+/* A unit in front of it ("from 10", "!command"). */
+.cf-input-unit > .cf-unit:first-child { border-left: 1px solid var(--cf-field-line); border-right: 0; border-radius: var(--cf-radius) 0 0 var(--cf-radius); }
+.cf-input-unit > .cf-unit:first-child + input { border-radius: 0 var(--cf-radius) var(--cf-radius) 0 !important; }
+.cf-input-unit > .cf-unit:first-child + input:not(:last-child) { border-radius: 0 !important; }
 
 /* Inline validation (cf-settings.js shows the browser's own message under the field). */
 .cf-rows [aria-invalid="true"], .cf-rows .is-invalid { border-color: var(--cf-danger) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--cf-danger) 18%, transparent) !important; }
@@ -223,7 +242,8 @@ label.cf-row-label { cursor: pointer; }
     padding: var(--cf-3) var(--cf-5);
     background: color-mix(in srgb, var(--cf-surface-2) 45%, var(--cf-surface));
 }
-.cf-rows .cf-section-foot .cf-foot-note { margin-right: auto; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+.cf-rows .cf-section-foot .cf-foot-note { margin-right: auto; font-size: var(--cf-text-xs); }
+.cf-rows .cf-section-foot .cf-foot-note:not(.is-ok, .is-bad, .is-warn) { color: var(--cf-text-3); }   /* a result keeps the colour of .cf-status-line */
 .cf-section .btn, .cf-help .btn { white-space: nowrap; }
 /* One Save for a form that spans several sections. */
 .cf-form-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--cf-2) var(--cf-3); margin: calc(-1 * var(--cf-3)) 0 var(--cf-8); }
@@ -366,6 +386,8 @@ a.cf-pill:hover { text-decoration: underline; }
 .cf-notice p { margin: 0; }
 .cf-notice p + p { margin-top: 4px; }
 .cf-notice a { color: inherit; text-decoration: underline; }
+/* A sentence written straight into the notice stays one paragraph: in a flex row each link in it would be a column of its own. */
+.cf-notice:not(:has(> .cf-notice-body)):has(> a:not(.btn)) { display: block; }
 .cf-notice .btn { margin-left: auto; flex: none; align-self: center; }
 .cf-rows > .cf-notice, .cf-modal-body > .cf-notice:last-child, .cf-rows :is(.cf-row-control, .cf-field, .cf-row-text) > .cf-notice { margin: 0; }
 .cf-rows > .cf-notice { border-width: 0; border-radius: 0; padding: var(--cf-3) var(--cf-5); }
@@ -461,6 +483,8 @@ button.cf-chip:focus-visible, a.cf-chip:focus-visible, .cf-chip-remove:focus-vis
 .cf-status-line { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; font-size: var(--cf-text-xs); line-height: 1.4; color: var(--cf-text-3); }
 .cf-status-line:is(.is-ok, .is-bad, .is-warn)::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .cf-status-line:empty::before { display: none; }
+.cf-row-text > .cf-status-line { display: flex; }   /* under a row's description: no gap while it is empty */
+.cf-row-text > .cf-status-line:not(:empty) { margin-top: 4px; }
 /* Status text uses the -ink tokens (cf-ui.css): the plain status colours are fill colours and miss 4.5:1 as text in Light and Sand (H-727). */
 .cf-status-line.is-ok { color: var(--cf-success-ink, var(--cf-success)); }
 .cf-status-line.is-bad { color: var(--cf-danger-ink, var(--cf-danger)); }
@@ -476,7 +500,7 @@ button.cf-chip:focus-visible, a.cf-chip:focus-visible, .cf-chip-remove:focus-vis
    The file input covers the zone (click or drop); a script adds .is-dragover while a file is over it. */
 .cf-dropzone {
     position: relative; display: block; margin: 0; padding: var(--cf-6) var(--cf-4); text-align: center; cursor: pointer;
-    border: 1px dashed var(--cf-border-strong); border-radius: var(--cf-radius); background: var(--cf-surface-2);
+    border: 1px dashed var(--cf-field-line); border-radius: var(--cf-radius); background: var(--cf-surface-2);
     transition: border-color var(--cf-fast) var(--cf-ease), background-color var(--cf-fast) var(--cf-ease);
 }
 .cf-dropzone:hover, .cf-dropzone.is-dragover, .cf-dropzone:focus-within {
@@ -506,44 +530,7 @@ button.cf-chip:focus-visible, a.cf-chip:focus-visible, .cf-chip-remove:focus-vis
 .cf-gallery-name { font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cf-gallery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* ---------------------------------------------------------------- modal / dialog shell
-   div.cf-modal[hidden] > .cf-modal-dialog[.is-wide|.is-xl] > header.cf-modal-head(.cf-modal-title,
-   .cf-modal-desc, button.cf-modal-close) + .cf-modal-body + footer.cf-modal-foot; or a native
-   <dialog class="cf-modal-dialog">. Bootstrap modals (.modal-content) get the kit's field labels. */
-.cf-modal {
-    position: fixed; inset: 0; z-index: 1060; display: flex; align-items: center; justify-content: center;
-    padding: var(--cf-4); background: rgba(0, 0, 0, 0.6);
-}
-.cf-modal-dialog {
-    position: relative; width: min(100%, var(--cf-modal-w, 34rem)); max-height: calc(100vh - 2 * var(--cf-4));
-    display: flex; flex-direction: column; min-width: 0; padding: 0; color: var(--cf-text);
-    background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); box-shadow: var(--cf-shadow-pop);
-}
-dialog.cf-modal-dialog:not([open]) { display: none; }
-dialog.cf-modal-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
-.cf-modal-dialog.is-wide { --cf-modal-w: 48rem; }
-.cf-modal-dialog.is-xl { --cf-modal-w: 70rem; }
-.cf-modal-head {
-    display: flex; align-items: flex-start; justify-content: space-between; gap: var(--cf-3); flex: none;
-    padding: var(--cf-4) var(--cf-5); border-bottom: 1px solid var(--cf-border);
-}
-.cf-modal-head > div { min-width: 0; }
-.cf-modal-title { margin: 0; font-size: var(--cf-text-lg); font-weight: 600; line-height: 1.3; color: var(--cf-text); overflow-wrap: anywhere; }
-.cf-modal-desc { margin: 2px 0 0; font-size: var(--cf-text-sm); line-height: 1.45; color: var(--cf-text-3); }
-.cf-modal-close {
-    flex: none; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; padding: 0; cursor: pointer;
-    border-radius: var(--cf-radius); background: transparent; border: 1px solid var(--cf-border); color: var(--cf-text-2); font: inherit;
-}
-.cf-modal-close:hover { background: var(--cf-surface-2); color: var(--cf-text); }
-.cf-modal-close:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
-.cf-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--cf-5); }
-.cf-modal-body > * + * { margin-top: var(--cf-4); }
-.cf-modal-foot {
-    display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--cf-2) var(--cf-3); flex: none;
-    padding: var(--cf-3) var(--cf-5); border-top: 1px solid var(--cf-border); background: color-mix(in srgb, var(--cf-surface-2) 45%, var(--cf-surface));
-    border-radius: 0 0 var(--cf-radius-lg) var(--cf-radius-lg);
-}
-.cf-modal-foot .cf-foot-note { margin-right: auto; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+/* Dialogs (.cf-modal, .cf-modal-dialog) are in cf-ui.css. Bootstrap modals (.modal-content) get the kit's field labels. */
 .modal-content .form-label { font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text); margin-bottom: 6px; }
 .modal-content .form-text { font-size: var(--cf-text-xs); color: var(--cf-text-3); margin-top: 4px; }
 .modal-content .cf-rows + .cf-rows, .modal-content .cf-notice + .cf-rows { margin-top: var(--cf-4); }
@@ -555,9 +542,7 @@ dialog.cf-modal-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 
 /* ---------------------------------------------------------------- site styles
    Cards (default): roomier rows, rounder panels (radius tokens from cf-ui.css).
-   Compact: denser rows and a flatter section head.
-   Classic: the purple accent and rounder corners come from manage-classic.ejs's tokens; titles
-   take the heavier Classic weight. */
+   Compact: denser rows and a flatter section head. */
 :root[data-style="compact"] .cf-rows .cf-row { padding: var(--cf-3) var(--cf-4); gap: var(--cf-2) var(--cf-5); }
 :root[data-style="compact"] .cf-rows .cf-row--sub { padding-left: calc(var(--cf-4) + var(--cf-4)); }
 :root[data-style="compact"] .cf-rows .cf-section-foot,
@@ -571,8 +556,6 @@ dialog.cf-modal-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     :root[data-style="compact"] .cf-rows table.cf-table--stack :is(th, td):first-child { padding-left: var(--cf-4) !important; }
 }
 :root:not([data-style="compact"]) .cf-rows .cf-row { min-height: 68px; }
-:root[data-style="classic"] .cf-section .cf-section-title { font-weight: 700; }
-:root[data-style="classic"] .cf-help { border-left: 3px solid var(--cf-accent); }
 
 /* ---------------------------------------------------------------- phones */
 @media (max-width: 640px) {
@@ -643,12 +626,6 @@ dialog.cf-modal-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
     .cf-chip-remove { width: 24px; height: 24px; margin-right: -7px; }
     .cf-gallery { --cf-gallery-min: 8.5rem; gap: var(--cf-2); }
     .cf-rows > .cf-gallery { padding: var(--cf-3) var(--cf-4); }
-    .cf-modal { padding: 0; align-items: stretch; }
-    .cf-modal-dialog { width: 100%; max-height: 100vh; border-radius: 0; }
-    .cf-modal-head, .cf-modal-body { padding: var(--cf-4); }
-    .cf-modal-foot { padding: var(--cf-3) var(--cf-4); border-radius: 0; }
-    .cf-modal-foot .btn { flex: 1 1 auto; justify-content: center; min-height: 44px; }
-    .cf-modal-foot .cf-foot-note { flex-basis: 100%; }
 }
 
 /* ---------------------------------------------------------------- option list (choices with a description)
@@ -671,6 +648,19 @@ dialog.cf-modal-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .cf-opt-desc { font-size: var(--cf-text-xs); line-height: 1.45; color: var(--cf-text-3); }
 /* On the chosen option's accent tint the muted grey drops under 4.5:1; the secondary ink keeps it readable. */
 .cf-opt:has(> input:checked) .cf-opt-desc { color: var(--cf-text-2); }
+
+/* ---------------------------------------------------------------- what gets posted
+   partials/kit/_post-preview.ejs: the line about the next post, "Show me", "Post a test", and the message drawn under them. */
+.cf-pp { display: grid; gap: var(--cf-2); min-width: 0; }
+.cf-pp-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--cf-2) var(--cf-4); }
+.cf-pp-head > .cf-row-text { flex: 1 1 16rem; min-width: 0; }
+.cf-pp-line { margin: 2px 0 0; font-size: var(--cf-text-sm); line-height: 1.45; color: var(--cf-text-2); }
+.cf-pp-line.is-warn { color: var(--cf-warning-ink, var(--cf-warning)); }
+.cf-pp-buttons { display: flex; flex-wrap: wrap; gap: var(--cf-2); }
+.cf-pp > .cf-status-line:empty { display: none; }
+.cf-pp-view { display: grid; gap: var(--cf-2); min-width: 0; }
+.cf-pp-view[hidden] { display: none; }
+.cf-pp-note { margin: 0; font-size: var(--cf-text-xs); line-height: 1.45; color: var(--cf-text-3); }
 
 /* ---------------------------------------------------------------- folding sections
    details.cf-section.cf-fold[open] > summary.cf-section-head (the h2 and description) + the panel.

@@ -4,6 +4,8 @@
  *
  *   createHelix({ auth, fetchImpl?, clientId?, logger? })
  *     createClip(profileId)                                   POST   /clips                      clips:edit
+ *     clipFiles(profileId, clipId)                            GET    /clips/downloads            channel:manage:clips → { wide, upright }: addresses
+ *                                                             of the video files, which stop working after a while; null: not made (yet)
  *     setTitle(profileId, title)                              PATCH  /channels                   channel:manage:broadcast
  *     findCategory(profileId, name)                           GET    /games?name, /search/categories
  *     setCategory(profileId, name)                            PATCH  /channels (game_id)         channel:manage:broadcast
@@ -35,7 +37,7 @@ export class HelixError extends Error {
 }
 
 export const SCOPE_FOR = Object.freeze({
-    clip: 'clips:edit', broadcast: 'channel:manage:broadcast', ad: 'channel:edit:commercial', raid: 'channel:manage:raids',
+    clip: 'clips:edit', clipFiles: 'channel:manage:clips', broadcast: 'channel:manage:broadcast', ad: 'channel:edit:commercial', raid: 'channel:manage:raids',
     poll: 'channel:manage:polls', prediction: 'channel:manage:predictions', announce: 'moderator:manage:announcements',
     shoutout: 'moderator:manage:shoutouts', chat: 'moderator:manage:chat_messages', say: 'user:write:chat',
     ban: 'moderator:manage:banned_users', redemptions: 'channel:manage:redemptions',
@@ -117,6 +119,14 @@ export function createHelix({ auth, fetchImpl = (...a) => fetch(...a), clientId 
             const c = data?.data?.[0];
             if (!c?.id) throw new HelixError(502, 'Twitch did not return a clip');
             return { id: String(c.id), url: `https://clips.twitch.tv/${encodeURIComponent(c.id)}`, editUrl: c.edit_url || null };
+        },
+
+        async clipFiles(profileId, clipId) {
+            const { data } = await call(profileId, 'GET', '/clips/downloads', { query: (me) => ({ editor_id: me.userId, broadcaster_id: me.userId, clip_id: clipId }), need: [SCOPE_FOR.clipFiles] });
+            const c = (data?.data || []).find((x) => String(x?.clip_id) === String(clipId));
+            if (!c) throw new HelixError(404, 'Twitch has no such clip on your channel', 'no_clip');
+            const file = (u) => (/^https:\/\//.test(String(u || '')) ? String(u) : null);
+            return { wide: file(c.landscape_download_url), upright: file(c.portrait_download_url) };
         },
 
         async setTitle(profileId, title) {

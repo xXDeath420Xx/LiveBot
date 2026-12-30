@@ -1,6 +1,6 @@
 <%#
-  RPG: the D&D-style RPG. The play channel (POST rpg/channel, the same setting as /rpg settings channel),
-  the top players, the classes and the full command list. Built on the settings-row kit.
+  RPG: the D&D-style RPG. The play channel (POST rpg/channel, the same setting as /rpg settings channel), the open
+  campaigns (core/page-lists/campaigns.js), the top players, the classes and the full command list. Built on the settings-row kit.
 %>
 <%
 const rpgText = (locals.channels || []).filter(c => c.type === 0 || c.type === 5);
@@ -31,7 +31,7 @@ const rpgClasses = [
         <div>
             <div class="page-section-title">
                 <i class="fas fa-dragon"></i>
-                <span>RPG</span>
+                <h1><%= locals.pageTitle || 'RPG' %></h1>
             </div>
             <div class="page-section-subtitle">D&amp;D 5e rules, played with <code>/rpg</code>.</div>
         </div>
@@ -48,7 +48,7 @@ const rpgClasses = [
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="rpg-settings-title">Play channel</h2>
-                <p class="cf-section-desc"><code>/rpg</code> commands (typed as a message) work in every channel. Chatting with the story by replying to it only works here.</p>
+                <p class="cf-section-desc"><code>/rpg</code> commands work in every channel. Chatting with the story by replying to it only works here.</p>
             </div>
         </header>
         <form action="/manage/<%= guild.id %>/rpg/channel" method="POST">
@@ -56,7 +56,7 @@ const rpgClasses = [
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-rpg-channel_id">RPG channel</label>
-                        <p class="cf-row-desc">Where replies and mentions are read as in-game actions. With no channel, that is off everywhere. Same as <code>/rpg settings channel</code>.</p>
+                        <p class="cf-row-desc">Where replies and mentions are read as in-game actions. With no channel, that is off everywhere, until the first story sets it to its own channel. Same as <code>/rpg settings channel</code>.</p>
                     </div>
                     <div class="cf-row-control">
                         <select id="f-rpg-channel_id" class="form-select" name="channel_id">
@@ -71,6 +71,8 @@ const rpgClasses = [
             </div>
         </form>
     </section>
+
+    <%- include('feature-config', { featureKey: 'rpg-campaigns', fcPart: true }) %>
 
     <section class="cf-section" aria-labelledby="rpg-top-title">
         <header class="cf-section-head">
@@ -138,5 +140,5 @@ const rpgClasses = [
         </div>
     </section>
 
-    <%- include('_game-commands', { gkCommands: [{ cmd: 'rpg' }], gkCmdNote: 'Typed as a message starting with /rpg; they are not in the / menu. Open a group to see its commands.' }) %>
+    <%- include('_game-commands', { gkCommands: [{ cmd: 'rpg' }], gkCmdNote: 'In the / menu once this server has a campaign; typed as a message starting with /rpg they always work. Open a group to see its commands.' }) %>
 </div>

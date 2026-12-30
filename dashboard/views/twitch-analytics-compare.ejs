@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'All channels · Twitch analytics · CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: 'All channels · Twitch analytics', noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/cf-analytics.css">
     <style>
@@ -75,7 +75,7 @@
                         <td data-label="Streams (30d)" class="cf-cell-end" data-v="<%= Number(r.sessions_30d || 0) %>"><%= n(r.sessions_30d) %></td>
                         <td data-label="Clips" class="cf-cell-end" data-v="<%= Number(r.clips || 0) %>"><%= n(r.clips) %></td>
                         <td data-label="Alerts (30d)" class="cf-cell-end" data-v="<%= Number(r.anomalies_30d || 0) %>"><% if (Number(r.anomalies_30d) > 0) { %><span class="cf-status is-warn"><%= n(r.anomalies_30d) %></span><% } else { %>0<% } %></td>
-                        <td data-label="Last backfill" class="cf-an-muted" data-v="<%= r.last_run_at ? new Date(r.last_run_at).getTime() : 0 %>"><%= r.last_run_at ? new Date(r.last_run_at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'Never' %></td>
+                        <td data-label="Last backfill" class="cf-an-muted" data-v="<%= r.last_run_at ? new Date(r.last_run_at).getTime() : 0 %>"><%- cfTime(r.last_run_at, { none: 'Never' }) %></td>
                     </tr>
                     <% }) %>
                 </tbody>

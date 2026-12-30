@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import SteamWatcherManager from '../core/steam-watcher-manager.js';
 import logger from '../utils/logger.js';
 
@@ -48,7 +48,7 @@ export function startSteamWatchScheduler(client) {
         stack: error.stack
       });
     }
-  });
+  }, { name: 'steam-news' });
 
   scheduledTask.start();
   logger.info('[SteamWatch] Scheduler started - checking every 5 minutes');

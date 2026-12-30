@@ -27,7 +27,7 @@ export function effectiveLiveRole({ subRoleId, teamRoleId, guildRoleId }) {
  * Tracked FOR THIS ROLE: the member still has a subscription in the server whose live role is this one. A streamer
  * who stays tracked but whose live role changed (moved to another team, the server or subscription role was changed)
  * keeps the old role forever otherwise: the check cycle only ever adds and removes the CURRENT role (audit 2026-11-22:
- * Team Aura, a role granted 2026-10-13 under team 4 stayed after the streamer's subscription moved to team 8). Pure.
+ * one server, a role granted 2026-10-13 under team 4 stayed after the streamer's subscription moved to team 8). Pure.
  * @param {string} roleId
  * @param {{ subRoleId?:string|null, teamRoleId?:string|null, guildRoleId?:string|null }[]} subs  the member's subscriptions there
  */

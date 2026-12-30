@@ -114,8 +114,8 @@ describe('state and catalogue', () => {
     });
 
     test('a website account starts with its sign-in name when it passes the name rules', async () => {
-        const a = await devPlayer('Member72 \u{1F35F}');
-        assert.equal((await state(a.token)).account.displayName, 'Member72');
+        const a = await devPlayer('Maple \u{1F35F}');
+        assert.equal((await state(a.token)).account.displayName, 'Maple');
         const b = await devPlayer('x');
         assert.equal((await state(b.token)).account.displayName, 'Grower');
         const c = await devPlayer('Support Desk');

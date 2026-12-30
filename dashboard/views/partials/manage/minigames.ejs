@@ -8,9 +8,9 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-dice"></i>
-                <span>Minigames</span>
+                <h1><%= locals.pageTitle || 'Minigames' %></h1>
             </div>
-            <div class="page-section-subtitle">Cat Bot and the timezone converter stay off until you turn them on here. Grow a Tree has no switch: it runs in a channel once an admin plants a tree there with /tree plant.</div>
+            <div class="page-section-subtitle">Cat Bot and the timezone converter stay off until you turn them on here. Grow a Tree has no switch: it begins when you plant a tree.</div>
         </div>
     </div>
 
@@ -103,19 +103,8 @@
         </div>
     </section>
 
-    <section class="cf-section" aria-labelledby="mg-tree-title">
-        <header class="cf-section-head">
-            <div>
-                <h2 class="cf-section-title" id="mg-tree-title">Grow a Tree</h2>
-                <p class="cf-section-desc">One shared tree per server. Members water it with the button under its message; nobody may water twice in a row. Plant it with <code>/tree plant</code> in Discord.</p>
-            </div>
-        </header>
-        <div class="cf-rows">
-            <div id="mgTree" class="cf-list">
-                <%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null, id: null, boxed: false, compact: true }) %>
-            </div>
-        </div>
-    </section>
+    <%# The server's tree: core/page-lists/tree.js, as /tree plant, show, rename and chop. %>
+    <%- include('feature-config', { featureKey: 'growtree', fcPart: true }) %>
 
     <section class="cf-section" aria-labelledby="mg-tz-title">
         <header class="cf-section-head">
@@ -229,12 +218,6 @@
     drawPreview();
   }
 
-  function renderTree(t) {
-    $('mgTree').replaceChildren(t.planted
-      ? h('div', { className: 'cf-list-item' }, h('div', { className: 'cf-list-main' }, h('strong', { text: t.tree.name || 'The tree' })), h('div', { className: 'mg-muted', text: 'Size ' + (Number(t.tree.size) || 0) }))
-      : h('div', { className: 'cf-state cf-state--compact' }, h('p', { className: 'cf-state-text' }, 'No tree yet. Run ', h('code', { text: '/tree plant' }), ' in the channel it should live in.')));
-  }
-
   function renderOptions(s) {
     root.querySelectorAll('[data-cat-option]').forEach(box => {
       const key = box.dataset.catOption;
@@ -250,7 +233,6 @@
       const data = await req(api('/'));
       renderCats(data.catbot.channels || []);
       renderOptions(data.catbot.settings);
-      renderTree(data.growtree);
       $('mgTz').checked = !!data.timezone.enabled;
     } catch (err) { showError(err.message); }
   }
@@ -296,7 +278,7 @@
   root.addEventListener('click', async (e) => {
     const off = e.target.closest('[data-catoff]');
     if (off) {
-      if (!confirm('Stop cats appearing in this channel? Caught cats are kept.')) return;
+      if (!await CFDialog.ask('Stop cats appearing in this channel?', 'Stop them', { text: 'Caught cats are kept.', keep: 'Keep them coming' })) return;
       try {
         await req(api('/catbot'), { method: 'POST', body: JSON.stringify({ channel_id: off.dataset.catoff, enabled: false }) });
         await load();

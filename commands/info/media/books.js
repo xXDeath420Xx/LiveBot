@@ -6,7 +6,7 @@ import { themeColor } from '../../../core/guild-theme.js';
  * Google Books answers 429 to keyless requests from this server's address (2026-11-22 command smoke test: every
  * /media book subcommand failed), so the request carries GOOGLE_BOOKS_API_KEY when one is set and, when Google says
  * no (429 / 403 / 5xx / timeout), the same query goes to Open Library (free, no key). Open Library results are shaped
- * like Google Books volumes so the embeds below work unchanged. Exported for tests.
+ * like Google Books volumes so the embeds below work unchanged; `source` says who answered. Exported for tests.
  */
 const OL_UA = { 'User-Agent': 'CertiFriedBot/1.0 (+https://certifriedmultitool.com)' };
 export function openLibraryUrl(googleUrl) {
@@ -37,13 +37,14 @@ export function openLibraryVolume(d) {
 }
 export async function getBooks(url, { get = axios.get, key = process.env.GOOGLE_BOOKS_API_KEY } = {}) {
     try {
-        return await get(key ? `${url}&key=${encodeURIComponent(key)}` : url, { timeout: 10000 });
+        const { data } = await get(key ? `${url}&key=${encodeURIComponent(key)}` : url, { timeout: 10000 });
+        return { data, source: 'Google Books' };
     } catch (err) {
         const status = err.response?.status;
         if (!(status === 429 || status === 403 || status >= 500 || ['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET'].includes(err.code))) throw err;
     }
     const r = await get(openLibraryUrl(url), { timeout: 10000, headers: OL_UA });
-    return { data: { items: (r.data?.docs || []).map(openLibraryVolume) } };
+    return { data: { items: (r.data?.docs || []).map(openLibraryVolume) }, source: 'Open Library' };
 }
 
 export async function execute(interaction) {
@@ -86,7 +87,7 @@ async function handleSearch(interaction) {
         }
 
         const book = response.data.items[0].volumeInfo;
-        const embed = createBookEmbed(book);
+        const embed = createBookEmbed(book, response.source);
 
         if (response.data.items.length > 1) {
             const otherBooks = response.data.items.slice(1, 5).map((item, index) => {
@@ -122,7 +123,7 @@ async function handleByGenre(interaction) {
         }
 
         const book = response.data.items[0].volumeInfo;
-        const embed = createBookEmbed(book);
+        const embed = createBookEmbed(book, response.source);
         embed.setTitle(`📚 ${genre.replace('+', ' ')} Recommendation`);
 
         if (response.data.items.length > 1) {
@@ -150,21 +151,22 @@ async function handleBestsellers(interaction) {
     await interaction.deferReply();
 
     try {
-        const url = `https://www.googleapis.com/books/v1/volumes?q=subject:fiction&orderBy=newest&maxResults=10&printType=books`;
-        const response = await getBooks(url);
+        // No free source has sales figures. Open Library counts what its readers open; the newest entries of a
+        // catalogue, which stood here, are books that are not out yet.
+        const response = await axios.get('https://openlibrary.org/trending/weekly.json?limit=8', { timeout: 10000, headers: OL_UA });
+        const books = (response.data?.works || []).slice(0, 8).map(openLibraryVolume);
 
-        if (!response.data.items || response.data.items.length === 0) {
-            return interaction.editReply({ content: '❌ Failed to fetch bestsellers.' });
+        if (books.length === 0) {
+            return interaction.editReply({ content: 'Open Library has no list of popular books right now. Try again later.' });
         }
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'warning'))
-            .setTitle('🏆 Popular Recent Books')
-            .setDescription('Recently published and highly rated books')
-            .setFooter({ text: 'Powered by Google Books' })
+            .setTitle('🏆 Popular books this week')
+            .setDescription('The books readers opened most on Open Library in the last seven days.')
+            .setFooter({ text: 'From Open Library' })
             .setTimestamp();
 
-        const books = response.data.items.slice(0, 8);
         books.forEach((item, index) => {
             const book = item.volumeInfo;
             const rating = book.averageRating ? ` ⭐ ${book.averageRating}/5` : '';
@@ -172,8 +174,8 @@ async function handleBestsellers(interaction) {
             const year = book.publishedDate ? ` (${book.publishedDate.substring(0, 4)})` : '';
 
             embed.addFields({
-                name: `${index + 1}. ${book.title}`,
-                value: `${authors}${year}${rating}`,
+                name: `${index + 1}. ${book.title}`.slice(0, 256),
+                value: `${authors}${year}${rating}`.trim() || 'No details',
                 inline: true
             });
         });
@@ -206,7 +208,7 @@ async function handleRandom(interaction) {
         const randomBook = response.data.items[Math.floor(Math.random() * response.data.items.length)];
         const book = randomBook.volumeInfo;
 
-        const embed = createBookEmbed(book);
+        const embed = createBookEmbed(book, response.source);
         embed.setTitle('🎲 Random Book Recommendation');
 
         return interaction.editReply({ embeds: [embed] });
@@ -220,11 +222,11 @@ async function handleRandom(interaction) {
     }
 }
 
-function createBookEmbed(book) {
+function createBookEmbed(book, source) {
     const embed = new EmbedBuilder()
         .setColor('#2ECC71')
         .setTitle(`📖 ${book.title}`)
-        .setFooter({ text: 'Powered by Google Books' })
+        .setFooter({ text: `From ${source}` })
         .setTimestamp();
 
     if (book.authors) {

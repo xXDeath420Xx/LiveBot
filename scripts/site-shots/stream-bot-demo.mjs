@@ -20,8 +20,8 @@ export const STREAM_BOT_IDS = Object.freeze([
 
 export async function streamBotPages(demo, { root, editId = 32 }) {
     const imp = (rel) => import(pathToFileURL(path.join(root, rel)).href);
-    const [view, events, scopes] = await Promise.all([
-        imp('dashboard/services/stream-bot-view.js'), imp('core/stream-bot/events.js'), imp('core/stream-bot/scopes.js'),
+    const [view, events, scopes, { startParts }] = await Promise.all([
+        imp('dashboard/services/stream-bot-view.js'), imp('core/stream-bot/events.js'), imp('core/stream-bot/scopes.js'), imp('core/stream-bot/start-parts.js'),
     ]);
     const { guild, channel, channels, member: M, D } = demo;
     const iso = (...a) => D(...a).toISOString();
@@ -114,12 +114,12 @@ export async function streamBotPages(demo, { root, editId = 32 }) {
     const grantScopes = [...scopes.STREAM_BOT_SCOPES];
     const twitchHealth = {
         ok: true, grants: { streamBot: { status: 'active', grantedAt: D(2026, 11, 18, 17, 0), scopes: grantScopes.length }, serverAnalytics: null, serverWrite: null },
-        eventsub: { total: 17, enabled: 17, failing: 0 }, coverage: scopes.coverage({ streamBot: grantScopes }), webhook: null, lastChatAt: null, chatSend: null,
+        eventsub: { total: 17, enabled: 17, failing: 0 }, coverage: scopes.coverage({ streamBot: grantScopes }), webhook: null, lastChatAt: null,
     };
     // H-787: the Kick channel bot sign-in, made before channel:write was added (the row shows the missing permission and the button).
-    const kickBot = (await imp('core/stream-bot/kick-scopes.js')).kickBotStatus({ hasToken: true, needsRelink: false, defenderEnabled: true,
+    const kickBot = (await imp('core/stream-bot/kick-scopes.js')).kickBotStatus({ hasToken: true, needsRelink: false,
         scopes: 'user:read chat:write events:subscribe channel:read moderation:ban moderation:chat_message:manage channel:rewards:write' });
-    const kickHealth = { ok: true, grants: null, eventsub: null, coverage: null, webhook: { known: true, chat: true, missing: [], error: null }, lastChatAt: iso(2026, 11, 18, 20, 39), chatSend: true, kickBot };
+    const kickHealth = { ok: true, grants: null, eventsub: null, coverage: null, webhook: { known: true, chat: true, missing: [], error: null }, lastChatAt: iso(2026, 11, 18, 20, 39), kickBot };
 
     const common = { profile };
     return {
@@ -132,13 +132,13 @@ export async function streamBotPages(demo, { root, editId = 32 }) {
             counts: [{ type: 'follow', label: 'Follow', n: 14, total: null }, { type: 'sub', label: 'Subscription', n: 3, total: null }, { type: 'cheer', label: 'Bits (cheer)', n: 2, total: 1200 },
                 { type: 'raid', label: 'Raid', n: 1, total: 42 }, { type: 'tip', label: 'Tip', n: 1, total: 5 }],
             events: eventList.slice(0, 8), automationCount: automations.length, enabledCount: automations.filter((a) => a.enabled).length,
-            grant: { login: TW.login, status: 'active' } } },
+            grant: { login: TW.login, status: 'active' }, parts: startParts() } },
         'stream-bot-events': { template: 'stream-bot/events', locals: { ...common, active: 'events', pageTitle: 'Events',
             events: eventList, filters: { q: '', type: '', platform: '', before: null },
             types: events.EVENT_TYPES.map((t) => ({ type: t.type, label: t.label })), platforms: events.PLATFORMS.map((p) => ({ id: p, label: view.PLATFORM_LABEL[p] || p })),
             olderHref: '/stream/bot/events?before=403', newestHref: null } },
         'stream-bot-automations': { template: 'stream-bot/automations', locals: { ...common, active: 'automations', pageTitle: 'Automations',
-            automations: automations.map((a) => view.automationSummary(a, offline)).sort((a, b) => a.name.localeCompare(b.name)), max: 200 } },
+            automations: automations.map((a) => view.automationSummary(a, offline)).sort((a, b) => a.name.localeCompare(b.name)), max: 2000 } },
         'stream-bot-automation-edit': { template: 'stream-bot/automation-edit', locals: { ...common, active: 'automations', pageTitle: editing.name, automation: editing,
             editorData: {
                 automation: { id: editing.id, name: editing.name, enabled: editing.enabled, trigger_type: editing.trigger_type, trigger_config: editing.trigger_config, conditions: editing.conditions, actions: editing.actions },
@@ -163,7 +163,7 @@ export async function streamBotPages(demo, { root, editId = 32 }) {
                 { id: 2, platform: 'kick', platformLabel: 'Kick', login: KK.login, displayName: KK.display_name, verifiedVia: 'stream_platform_accounts', linkedAt: iso(2026, 11, 18, 17, 5), health: kickHealth },
                 // YouTube Live (H-741): linked through the Google sign-in, not live at the moment the page was drawn.
                 { id: 3, platform: 'youtube', platformLabel: 'YouTube', login: 'maplehollow', displayName: 'Maple Hollow', channelId: 'UCmApLeHoLLoW00000000001', verifiedVia: 'stream_platform_accounts', linkedAt: iso(2026, 11, 18, 17, 10),
-                    health: { ok: true, grants: null, eventsub: null, coverage: null, webhook: null, lastChatAt: null, chatSend: null, kickBot: null, youtube: { signIn: 'ok', scopes: ['https://www.googleapis.com/auth/youtube.force-ssl'] } } },
+                    health: { ok: true, grants: null, eventsub: null, coverage: null, webhook: null, lastChatAt: null, kickBot: null, youtube: { signIn: 'ok', scopes: ['https://www.googleapis.com/auth/youtube.force-ssl'] } } },
             ],
             linkable: [],
             // A grant from before the chat moderation and shoutout scopes: the page asks to re-approve.

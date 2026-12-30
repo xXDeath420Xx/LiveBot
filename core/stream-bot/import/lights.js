@@ -108,10 +108,14 @@ export function sbLumia(name, s = {}) {
             out.actions.push({ type: 'light.brightness', device: '', brightness, durationMs, queueSeconds: Q });
             break;
         case 'LumiaStreamSetToDefault':
-            out.gaps.push({ gap: 'lumia.default', what: 'Lumia "set to default"' });
-            break;
-        default:
-            out.gaps.push({ gap: 'lumia.command', what: `Lumia command ${str(s.command || s.name || s.value, 60)}`.trim() });
+            out.actions.push({ type: 'lumia.default' });
+            return out;
+        default: {
+            const command = str(s.command || s.name || s.value, 100).trim();
+            if (command && !/[%~]/.test(command)) out.actions.push({ type: 'lumia.command', command });
+            else out.gaps.push({ gap: 'lumia.command', what: `Lumia command ${command}`.trim() });
+            return out;
+        }
     }
     if (out.actions.length) out.notes.push(`Pick the light in the light step (Lumia used ${lights ? `${lights} of its lights` : 'its own light list'}; imported as All lights)`);
     return out;

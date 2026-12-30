@@ -156,7 +156,7 @@ test('the chat bots pass the live data and look a trusted !permit up only when i
     const tw = fs.readFileSync(path.join(root, 'services/certifried-bot/automod.js'), 'utf8');
     assert.match(tw, /if \(am0\?\.links && !roles\.mod && parsePermit\(message\)\)/);
     assert.match(tw, /scheduleSecondPurge\(/);
-    assert.ok(tw.indexOf('await deleteMessage(tags') < tw.lastIndexOf('scheduleSecondPurge({ am, tags'), 'the second removal comes after the first');
+    assert.ok(tw.indexOf('await removeIt()') < tw.lastIndexOf('scheduleSecondPurge({ am, tags'), 'the second removal comes after the first');
     const off = createOffenceLog();
     assert.equal(off.size(), 0);
 });

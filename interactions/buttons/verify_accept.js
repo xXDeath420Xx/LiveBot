@@ -44,11 +44,11 @@ export async function handleVerifyWizardConfirm(interaction) {
         await wizardApply(interaction.guild, entry.input, interaction.user);
         // Wait for the background job (it reports progress for the dashboard; here we just wait).
         for (let i = 0; i < 390; i++) {           // ~13 minutes: inside the 15-minute interaction token
-            const p = wizardProgress(interaction.guildId);
+            const p = await wizardProgress(interaction.guildId);
             if (!p?.running) break;
             await new Promise(r => setTimeout(r, 2000));
         }
-        const p = wizardProgress(interaction.guildId);
+        const p = await wizardProgress(interaction.guildId);
         if (p?.running) return interaction.editReply({ content: 'Still working — check the dashboard Verification page for progress.' });
         return interaction.editReply({ content: '', embeds: [wizardResultEmbed(p)] });
     } catch (err) {

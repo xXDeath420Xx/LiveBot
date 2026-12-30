@@ -19,7 +19,11 @@
  *
  * Tested in tests/stream-bot-control.test.js.
  */
-import { makeEvent, eventUser } from '../events.js';
+import { makeEvent, eventUser, REWARD_CHOICE, rewardMatches } from '../events.js';
+
+/** What a Creator goal counts, by Twitch's goal type (channel.goal.* and GET /goals). */
+export const GOAL_UNIT = Object.freeze({ follow: 'followers', follower: 'followers', subscription: 'subs', subscription_count: 'subs', new_subscription: 'subs', new_subscription_count: 'subs',
+    new_bit: 'bits', new_cheerer: 'cheerers' });
 
 const SAMPLE_USER = { id: '100000001', login: 'maplefan_88', name: 'MapleFan_88', roles: ['subscriber'] };
 const MOD_USER = { id: '100000009', login: 'quietmod', name: 'QuietMod', roles: ['moderator'] };
@@ -69,7 +73,7 @@ export const CONTROL_EVENT_TYPES = [
     { type: 'mod.shield', label: 'Shield mode turned on or off', group: 'Moderation', platforms: ['twitch'], fields: [],
         sample: s({ user: MOD_USER, message: 'on', metadata: { active: true } }) },
     // ── channel points (W2.6) ──
-    { type: 'redemption.updated', label: 'Redemption done or refunded', group: 'Community', platforms: ['twitch', 'kick'], fields: ['user', 'reward'],
+    { type: 'redemption.updated', label: 'Redemption done or refunded', group: 'Community', platforms: ['twitch', 'kick'], fields: ['user', 'reward'], config: REWARD_CHOICE, match: rewardMatches,
         sample: s({ user: SAMPLE_USER, amount: 500, currency: 'points', metadata: { reward: 'Sound alert', rewardId: 'demo-reward', redemptionId: 'demo-redemption', status: 'fulfilled' } }) },
     // ── stream (W2.11) ──
     { type: 'stream.updated', label: 'Title or category changed', group: 'Stream', platforms: ['twitch', 'kick'], fields: ['title'], config: UPDATED_WHAT,
@@ -179,7 +183,7 @@ export function normaliseControlTwitch(subType, e) {
         case 'channel.goal.begin': case 'channel.goal.progress': case 'channel.goal.end': {
             const phase = subType.split('.').pop();
             const type = String(e.type || '');
-            const unit = { follow: 'followers', follower: 'followers', subscription: 'subs', subscription_count: 'subs', new_subscription: 'subs', new_subscription_count: 'subs', new_bit: 'bits', new_cheerer: 'cheerers' }[type] || type || null;
+            const unit = GOAL_UNIT[type] || type || null;
             return makeEvent('twitch', `goal.${phase}`, { ...base, amount: e.current_amount, currency: unit, message: e.description || null,
                 dedupeKey: phase === 'progress' ? null : `tw:goal:${phase}:${e.id}`,
                 metadata: { goalId: str(e.id, 64), goalType: str(type, 40), target: num(e.target_amount), title: str(e.description, 200), ...(phase === 'end' ? { achieved: !!e.is_achieved } : {}) } });

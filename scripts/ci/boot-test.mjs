@@ -24,15 +24,15 @@ const env = {
     PATH: process.env.PATH, HOME: process.env.HOME || '/tmp', NODE_ENV: 'production', TZ: 'UTC',
     DB_HOST: process.env.DB_HOST, DB_PORT: process.env.DB_PORT || '3306', DB_USER: process.env.DB_USER,
     DB_PASSWORD: process.env.DB_PASSWORD, DB_NAME: process.env.DB_NAME,
-    CF_OFFLINE_MODE: '1', CF_STAGING: '1', GREENHOUSE_LIVE: '0',
+    CF_OFFLINE_MODE: '1', CF_STAGING: '1',
     DASHBOARD_PORT: String(PORT), DASHBOARD_URL: `http://127.0.0.1:${PORT}/`,
     DASHBOARD_CALLBACK_URL: `http://127.0.0.1:${PORT}/auth/discord/callback`,
-    CFX_PORT: String(PORT + 1), CFX2_PORT: String(PORT + 2), CFX_HOST: '127.0.0.1', CINEMA_PORT: String(PORT + 3),
+    CFX2_PORT: String(PORT + 2), CINEMA_PORT: String(PORT + 3),
     VOICE_WORKER_API_PORT: String(PORT + 4), REDIS_HOST: '127.0.0.1', REDIS_PORT: '1', DISCORD_CLIENT_ID: '100000000000000001',
     HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost',
     PUPPETEER_SKIP_DOWNLOAD: '1', VOICE_KEK: rnd(),
 };
-for (const k of ['SESSION_SECRET', 'BOT_ENCRYPTION_KEY', 'CFX_JWT_SECRET', 'CFX2_JWT_SECRET', 'CFX2_DASHBOARD_SECRET', 'RELAY_INTERNAL_SECRET',
+for (const k of ['SESSION_SECRET', 'BOT_ENCRYPTION_KEY', 'CFX2_JWT_SECRET', 'CFX2_DASHBOARD_SECRET', 'RELAY_INTERNAL_SECRET',
     'TWITCH_EVENTSUB_SECRET', 'JELLYFIN_SHARED_SECRET', 'TOKES_BOOTSTRAP_SECRET', 'CINEMA_API_SECRET', 'WINDROSE_AGENT_SECRET', 'VOICE_WORKER_TOKEN', 'TWITCH_EXT_SECRET']) env[k] = rnd();
 
 // ---------------------------------------------------------------- 1. import the dashboard module tree
@@ -80,7 +80,7 @@ else {
     console.log(`boot-test: index.js up in ${secs} s (/api/health: status ${health.status}, database ok)`);
     await new Promise((r) => setTimeout(r, 15_000)); // late init (schedulers) gets a chance to crash
     if (exited !== null) fail(`index.js exited (${exited}) shortly after start`);
-    for (const p of ['/', '/commands', '/status', '/legal', '/privacy', '/docs', '/dashboard']) {
+    for (const p of ['/', '/commands', '/status', '/legal', '/privacy', '/docs', '/dashboard', '/game']) {   // /game: the closed game, a redirect
         const r = await get(p);
         if (r.status >= 200 && r.status < 400) console.log(`boot-test: GET ${p} -> ${r.status}`);
         else fail(`GET ${p} -> ${r.status}`);

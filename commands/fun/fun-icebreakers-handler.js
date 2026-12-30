@@ -2,18 +2,20 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { handleWouldYouRather } from './fun-partygames-handler.js';
+import { membersOf } from '../../core/user-resolve.js';
 
 export async function handleIcebreaker(interaction) {
   const category = interaction.options.getString('category') || 'fun';
+  if (category === 'wyr') return handleWouldYouRather(interaction);
   const icebreakers = {
     fun: ["If you could have dinner with any historical figure, who would it be?", "What's the weirdest food combination you actually enjoy?", "If you could instantly master any skill, what would it be?", "What's your go-to karaoke song?", "If you could live in any fictional universe, which would you choose?", "What's the most useless talent you have?", "If you could only eat one food for the rest of your life, what would it be?", "What's the best piece of advice you've ever received?", "If you won the lottery tomorrow, what's the first thing you'd do?", "What's your most unpopular opinion?"],
     deep: ["What life experience has shaped who you are today?", "What do you think is the meaning of a good life?", "What's something you're grateful for that you often take for granted?", "What's a belief you held strongly that you've since changed your mind about?", "What does success mean to you personally?", "What's the most important lesson you've learned from failure?", "If you could give your younger self one piece of advice, what would it be?", "What values are most important to you in relationships?", "What legacy do you want to leave behind?", "What's something you wish people understood about you?"],
-    wyr: ["Would you rather be able to fly or be invisible?", "Would you rather know how you die or when you die?", "Would you rather have unlimited money or unlimited time?", "Would you rather be famous now or be remembered after death?", "Would you rather lose all your memories or never be able to make new ones?", "Would you rather have the ability to read minds or see the future?", "Would you rather have no internet or no phone?", "Would you rather live in space or under the ocean?"],
     tot: ["Coffee or Tea?", "Beach or Mountains?", "Morning person or Night owl?", "Books or Movies?", "Cats or Dogs?", "Summer or Winter?", "Sweet or Savory?", "Texting or Calling?", "Introvert or Extrovert?", "Pizza or Burgers?", "City or Countryside?", "Netflix or YouTube?"],
     creative: ["If your life was a movie genre, what would it be and why?", "Create a superpower that nobody has thought of before.", "If you could invent a new holiday, what would it celebrate?", "What would be the title of your autobiography?", "If you could redesign any everyday object, what would you improve?", "What would your dream job be if money didn't matter?", "If you could combine any two animals, what would you create?", "What would your personal theme song be?"]
   };
-  const categoryEmojis = { fun: '🎉', deep: '💭', wyr: '🤔', tot: '⚡', creative: '🎨' };
-  const categoryNames = { fun: 'Fun & Casual', deep: 'Deep & Meaningful', wyr: 'Would You Rather', tot: 'This or That', creative: 'Creative' };
+  const categoryEmojis = { fun: '🎉', deep: '💭', tot: '⚡', creative: '🎨' };
+  const categoryNames = { fun: 'Fun & Casual', deep: 'Deep & Meaningful', tot: 'This or That', creative: 'Creative' };
   const questions = icebreakers[category] || icebreakers.fun;
 
   const embed = new EmbedBuilder()
@@ -77,8 +79,9 @@ export async function handleFindMatch(interaction) {
   if (matches.length === 0) return interaction.editReply({ content: '❌ No matches found with similar interests.' });
 
   const embed = new EmbedBuilder().setColor('#E91E63').setTitle('💫 Your Social Matches').setDescription('Users with similar interests!').setTimestamp();
+  const { members } = await membersOf(interaction.guild, matches.slice(0, 5).map((m) => m.userId));
   for (const match of matches.slice(0, 5)) {
-    const user = await interaction.guild.members.fetch(match.userId).catch(() => null);
+    const user = members.get(match.userId);
     if (!user) continue;
     embed.addFields({ name: `${displayNameFor(user)} - ${match.matchScore} common interest${match.matchScore > 1 ? 's' : ''}`, value: `Shared: ${match.commonInterests.join(', ')}` });
   }

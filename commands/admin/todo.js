@@ -1,6 +1,7 @@
 import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { channelIn } from '../../utils/guild-channel.js';
 import { TODO_LIMITS } from '../../core/todo-limits.js';
 
 /**
@@ -41,7 +42,7 @@ async function buildTodoEmbed(listId, title) {
 async function updateTodoMessage(client, list) {
     try {
         const embed = await buildTodoEmbed(list.id, list.title);
-        const channel = await client.channels.fetch(list.channel_id).catch(() => null);
+        const channel = await channelIn(client, list.guild_id, list.channel_id);
         if (!channel) return;
 
         if (list.message_id) {
@@ -245,9 +246,9 @@ export default {
             // Delete the embed message
             if (list.message_id) {
                 try {
-                    const channel = await interaction.client.channels.fetch(list.channel_id);
-                    const msg = await channel.messages.fetch(list.message_id);
-                    await msg.delete();
+                    const channel = await channelIn(interaction.client, list.guild_id, list.channel_id);
+                    const msg = await channel?.messages.fetch(list.message_id);
+                    await msg?.delete();
                 } catch { /* message already gone */ }
             }
 

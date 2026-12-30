@@ -20,7 +20,7 @@
     const _iso = (d) => { const t = d ? new Date(d) : null; return t && !isNaN(t) ? t.toISOString() : ''; };
     const _utcDay = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 %>
-<%- include('partials/site-head', { title: 'Event calendar, ' + _label + ' · CertiFried', description: 'Speedrun marathons and other events that publish their run schedule on CertiFried, by month.', path: '/schedule' }) %>
+<%- include('partials/site-head', { title: 'Event calendar, ' + _label, description: 'Speedrun marathons and other events that publish their run schedule on CertiFried, by month.', path: '/schedule' }) %>
     <style>
         /* Tap targets: at least 40px tall on every screen size. */
         main .btn { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }

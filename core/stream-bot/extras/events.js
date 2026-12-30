@@ -24,7 +24,7 @@
  * (W3.5 is EventSub and Helix only).
  * Tested in tests/stream-bot-wave3.test.js.
  */
-import { makeEvent, eventUser } from '../events.js';
+import { makeEvent, eventUser, twitchMoney as money } from '../events.js';
 import crypto from 'node:crypto';
 
 const s = (o) => Object.freeze(o);
@@ -112,12 +112,6 @@ export const EXTRA_INTERNAL = Object.freeze(['chat.combo', 'chat.pyramid', 'chat
 export const EXTRA_UNSTORED = Object.freeze(['whisper', 'chat.combo']);
 
 const tu = (e, p = 'user') => eventUser(e[`${p}_id`], e[`${p}_login`], e[`${p}_name`]);
-const money = (a) => {
-    if (!a || typeof a !== 'object') return { value: null, currency: null };
-    const v = num(a.value);
-    const places = Math.max(0, Math.min(4, num(a.decimal_places ?? a.decimal_place) ?? 2));
-    return { value: v == null ? null : v / 10 ** places, currency: str(a.currency, 8) };
-};
 
 export function normaliseExtraTwitch(subType, e, specKey = subType) {
     if (!e || typeof e !== 'object') return null;

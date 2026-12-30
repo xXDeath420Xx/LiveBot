@@ -8,7 +8,7 @@
     var $ = function (id) { return document.getElementById(id); };
     var data = null;
     var NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', discord: 'Discord' };
-    var WHY = { rate: 'over the limit', filtered: 'filtered', removed: 'removed while waiting', loop: 'echoes stopped', cap: 'YouTube daily cap', failed: 'not accepted', setup: 'no Discord channel' };
+    var WHY = { rate: 'over the limit', filtered: 'filtered', removed: 'removed while waiting', loop: 'echoes stopped', cap: 'YouTube daily cap', failed: 'not accepted', setup: 'no Discord channel', access: 'not passed on, because you cannot read that Discord channel or no longer manage the server' };
 
     function stats() {
         var s = data.stats || { sent: 0, dropped: {} };

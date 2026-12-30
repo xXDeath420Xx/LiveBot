@@ -1,11 +1,14 @@
 import { Events, EmbedBuilder, ChannelType, AuditLogEvent } from 'discord.js';
 import logger from '../utils/logger.js';
-import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
+import { isRoomNoise, sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { themeColor } from '../core/guild-theme.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { waitForEntry } from '../utils/audit-log-correlator.js';
 import { onChannelDelete as autoRoleCategoryChannelDelete } from '../core/auto-role-categories.js';
 import { markTicketChannelGone } from '../core/ticket-manager.js';
+import { channelName } from '../core/hidden-channels.js';
+import { asks, whoDid, whoFields } from '../core/log-who.js';
+import { rememberGone } from '../core/gone-names.js';
 
 export default {
   name: Events.ChannelDelete,
@@ -13,6 +16,7 @@ export default {
     try {
       const guild = channel.guild;
       if (!guild) return;
+      rememberGone(channel);   // first of all: other logs of this moment name it too
 
       // Inverse of the auto-role-category create flow: if the parent category is
       // registered and no sibling channel still derives the same role name, drop
@@ -36,13 +40,11 @@ export default {
         }
       }
 
-      let executorId = null;
-      if (entry) {
-        executorId = entry.executor?.id || null;
-        if (channel.client.antiNukeManager) {
-          await channel.client.antiNukeManager.trackChannelDelete(guild, channel, entry.executor);
-        }
+      if (entry && channel.client.antiNukeManager) {
+        await channel.client.antiNukeManager.trackChannelDelete(guild, channel, entry.executor);
       }
+      const by = await whoDid(guild, asks.channelDeleted(channel), { entry, waitMs: 0 });
+      if (await isRoomNoise(channel, by)) return;
 
       // Get channel type name
       const channelTypes = {
@@ -64,17 +66,17 @@ export default {
         .setTitle('🗑️ Channel Deleted')
         .setDescription(`A ${channelTypeName.toLowerCase()} has been deleted`)
         .addFields(
-          { name: 'Channel Name', value: channel.name, inline: true },
+          { name: 'Channel Name', value: channelName(channel), inline: true },
           { name: 'Type', value: channelTypeName, inline: true },
           { name: 'ID', value: `\`${channel.id}\``, inline: true }
         );
 
       // Add category if applicable
       if (channel.parent) {
-        embed.addFields({ name: 'Category', value: channel.parent.name, inline: true });
+        embed.addFields({ name: 'Category', value: channelName(channel.parent), inline: true });
       }
 
-      embed.setTimestamp();
+      embed.addFields(whoFields(by)).setTimestamp();
 
       // Send log
       await sendLogEmbed(guild, 'channelDelete', embed);
@@ -88,20 +90,21 @@ export default {
           'CHANNEL_DELETE',
           null,
           channel.id,
-          executorId,
+          null,
           channel.id,
           'Channel deleted',
           null,
-          channel.name,
+          channelName(channel),
           null,
-          { type: channel.type, typeName: channelTypeName, parentId: channel.parentId || null }
+          { type: channel.type, typeName: channelTypeName, parentId: channel.parentId || null },
+          by
         );
       }
 
       logger.info('[ChannelDelete] Channel deleted', {
         guildId: guild.id,
         channelId: channel.id,
-        channelName: channel.name,
+        channelName: channelName(channel),
         channelType: channelTypeName
       });
     } catch (error) {

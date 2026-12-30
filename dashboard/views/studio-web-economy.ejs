@@ -1,13 +1,13 @@
 <%#
   GET /studio/web/economy (dashboard/routes/studio-web-economy.js), signed in. Wave G: point games and the economy. The games,
-  point drops, the bet pool, store items' delivery (inventory, by hand) and refills, loyalty tiers, the free season pass, point
+  point drops, the bet pool, store items waiting to be handed over, loyalty tiers, the free season pass, point
   resets and account linking. Loyalty points only: they cannot be bought and have no cash value. /js/studio-web/economy.js reads
   and saves through /stream/bot/api/economy*. Everything starts switched off.
 %>
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Points games and economy · Studio Web · CertiFried', description: 'Chat games, drops, an inventory, tiers and a free season pass on your loyalty points.', noindex: true }) %>
+<%- include('partials/site-head', { title: 'Points games and economy · Studio Web', description: 'Chat games, drops, an inventory, tiers and a free season pass on your loyalty points.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-effects.css">
@@ -103,15 +103,9 @@
     </div>
     </form>
 
-    <section class="cf-section" aria-labelledby="eco-items-title">
-        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-items-title">Store items: delivery and refills</h2>
-            <p class="cf-section-desc">At once runs the item's automation when it is redeemed. Into the inventory keeps it for the viewer to !use later. By hand waits below until you mark it delivered. A refill puts the stock back up every few hours.</p></div></header>
-        <div class="cf-rows" id="eco-items"></div>
-    </section>
-
     <section class="cf-section" aria-labelledby="eco-deliv-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-deliv-title">Waiting to be delivered</h2>
-            <p class="cf-section-desc">Items set to "By hand". Refund gives the viewer their points back.</p></div></header>
+            <p class="cf-section-desc">Store items you hand over yourself. Refund gives the viewer their points back. What happens to an item when it is redeemed is set on the item, in the <a href="/stream/bot/community/store">Store</a>.</p></div></header>
         <div class="cf-rows" id="eco-deliveries"></div>
     </section>
 

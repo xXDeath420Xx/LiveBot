@@ -18,7 +18,7 @@ import {
     MOD_DM_ACTIONS, MOD_DM_TEMPLATE_MAX, MOD_PROTECTED_ROLES_MAX, MOD_DEFAULT_MUTE_MAX, MOD_DEFAULT_BAN_MAX,
     normaliseModerationSettings, buildModerationDm,
 } from '../../../../core/moderation-manager.js';
-import { BAN_REQUEST_ROLES_MAX, parseBanRequestConfig, readBanRequestConfig } from '../../../../core/ban-requests.js';
+import { BAN_REQUEST_ROLES_MAX, parseBanRequestConfig, readBanRequestConfig, refuseBanRoles } from '../../../../core/ban-requests.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -227,6 +227,8 @@ router.put('/ban-requests', async (req, res) => {
         if (approvers.error) return res.status(400).json({ error: approvers.error });
         const requesters = roleField(body.requesterRoleIds, 'requester roles');
         if (requesters.error) return res.status(400).json({ error: requesters.error });
+        const no = await refuseBanRoles(guild, req.user.id, { approverRoleIds: approvers.list, requesterRoleIds: requesters.list });
+        if (no) return res.status(403).json({ error: no });
 
         await pool.execute(`
             INSERT INTO ban_request_config (guild_id, request_channel_id, approver_role_ids, requester_role_ids)

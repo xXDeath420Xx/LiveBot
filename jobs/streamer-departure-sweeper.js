@@ -34,7 +34,7 @@
  *
  *   • `permanent = 1` — the owner's explicit "never auto-remove", already honoured by the
  *     Community Support rotation.
- *   • subscriptions whose streamer has no linked discord_user_id — 365 of 958 network-wide. They
+ *   • subscriptions whose streamer has no linked Discord member there — 365 of 958 network-wide. They
  *     cannot be matched to a member, so they are out of scope rather than guessed at.
  *   • guilds the running bot cannot see. Each bot's guild cache is only its own subset, so a guild
  *     that is missing here belongs to a different bot, NOT to nobody. Treating "I can't see it" as
@@ -43,10 +43,12 @@
  * Daily rather than hourly: the thing it measures changes on a scale of days, and the two failure
  * modes it corrects (a missed gateway event, a month-old departure) are both tolerant of a day.
  */
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
-import { DELETE_AFTER_DAYS, markReturned } from '../core/streamer-departure.js';
+import { DELETE_AFTER_DAYS, endShoutouts, markReturned, retireRemoved } from '../core/streamer-departure.js';
+import { linkedUserSql, notClaimedSql } from '../core/streamer-links.js';
+import { forgetUnfollowed } from '../core/go-live-pings.js';
 import { subscriptionGuildsGone } from '../core/guild-presence-logic.js';
 import { purgeDepartedGuildMessages } from '../core/departed-message-purge.js';
 import { purgeDepartedGuildData } from '../core/departed-guild-data-purge.js';
@@ -190,19 +192,31 @@ export async function runDepartureSweep() {
     logger.error(`[StreamerDepartureSweeper] departed-server data purge failed: ${err.message}`);
   }
 
+  try {
+    stats.removed = await retireRemoved();
+    stats.shoutoutsEnded = await endShoutouts();
+    stats.tellMe = await forgetUnfollowed();
+    if (stats.removed) logger.info(`[StreamerDepartureSweeper] deleted ${stats.removed} subscription(s) staff removed ${DELETE_AFTER_DAYS} days ago`);
+  } catch (err) {
+    logger.error(`[StreamerDepartureSweeper] deleting staff removals failed: ${err.message}`);
+  }
+
   let rows;
   try {
+    const linked = await linkedUserSql();
     const [result] = await pool.execute(
       `SELECT sub.subscription_id, sub.guild_id, sub.departed_at, sub.permanent,
-              s.discord_user_id, s.username, s.platform,
+              ${linked} AS discord_user_id, s.username, s.platform,
               DATEDIFF(NOW(), sub.departed_at) AS days_gone
          FROM subscriptions sub
          JOIN streamers s ON s.streamer_id = sub.streamer_id
-        WHERE s.discord_user_id IS NOT NULL AND s.discord_user_id <> ''
+        WHERE ${linked} IS NOT NULL${await notClaimedSql()}
           AND sub.permanent = 0
           -- Deliberately-external streamers (Twitch-team rosters, promoted partners) are not
           -- tracked on the strength of server membership, so membership must not retire them.
           AND sub.tracking_origin <> 'external'
+          -- What staff removed stays removed, member or not (retireRemoved deletes it after the same 30 days).
+          AND (sub.departed_reason IS NULL OR sub.departed_reason <> 'manual')
         ORDER BY sub.guild_id
         LIMIT ${MAX_CHECKS_PER_SWEEP}`);
     rows = result;
@@ -285,10 +299,8 @@ export async function runDepartureSweep() {
 export function startStreamerDepartureSweeper() {
   if (task) return task;
   // 04:40 — after the 03:00 backup window, well clear of the nightly jobs around midnight.
-  task = cron.schedule('40 4 * * *', () => {
-    runDepartureSweep().catch(err =>
-      logger.error(`[StreamerDepartureSweeper] sweep threw: ${err.message}`));
-  });
+  task = cron.schedule('40 4 * * *', () => runDepartureSweep().catch(err =>
+    logger.error(`[StreamerDepartureSweeper] sweep threw: ${err.message}`)), { name: 'streamer-departures' });
   logger.info('[StreamerDepartureSweeper] scheduled daily at 04:40');
   // Also run the guild-gone pass once per boot, after every client has logged in and guild
   // presence has reconciled (startup takes ~7 min), so a restart applies it without waiting a day.

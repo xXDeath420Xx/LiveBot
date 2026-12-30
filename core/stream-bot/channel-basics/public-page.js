@@ -3,8 +3,8 @@
  * Studio Web (Commands); the address is a random key (like the tip page), and "New address" replaces it.
  *
  * It shows only what the streamer chose: the channel names, an "about" line, the chat commands each channel answers (the
- * channel bot's built-ins that are on, renamed names, aliases and cooldowns, and the streamer's own commands; mods-only ones and
- * any the streamer hid are left out), the next streams on the Twitch schedule, the tip links page when that is public, and how
+ * channel bot's built-ins that are on, renamed names, aliases and cooldowns, and the streamer's own commands; those for moderators
+ * or the streamer, those of a game that is off and any the streamer hid are left out), the next streams on the Twitch schedule, the tip links page when that is public, and how
  * loyalty points are earned when loyalty is on. No viewer data, no chat, no tokens. YouTube never earns points, and the page
  * says so when a YouTube channel is linked.
  * Wave H (the Wave G leftover): with loyalty on, the point games the streamer switched on (Studio Web, Points games and economy)
@@ -16,7 +16,8 @@
  *   buildPublicView({ profile, channels, commands, schedule, base })  what the page renders (pure)
  * Tested in tests/wave-a-basics.test.js (no sign-in, nothing private on the page).
  */
-import { DEFAULT_KEYS, defaultByKey } from './defaults.js';
+import { defaultByKey } from './defaults.js';
+import { builtinState } from '../../../services/certifried-bot/command-state.js';
 import { GAME_SPECS, GAME_KEYS, economyOf } from '../economy/settings.js';
 
 const KEY = /^[A-Za-z0-9_-]{16}$/;
@@ -55,16 +56,11 @@ export async function commandList(db, channelRowId, { hidden = [], showModOnly =
     const out = [];
     for (const g of globals) {
         if (HIDDEN_BUILTINS.has(g.command_key)) continue;
-        const o = byKey.get(g.command_key);
-        const on = DEFAULT_KEYS.has(g.command_key) ? Number(o?.is_enabled) === 1 : !(o && Number(o.is_enabled) === 0);
-        if (!on) continue;
-        const modOnly = o ? Number(o.mod_only) === 1 : Number(g.mod_only) === 1;
-        if (Number(g.broadcaster_only) === 1 || (modOnly && !showModOnly)) continue;
-        const name = String(o?.custom_name || g.command_key).toLowerCase();
-        if (hide.has(name) || hide.has(g.command_key)) continue;
-        const aliases = parse(o?.custom_aliases ?? g.default_aliases);
-        out.push({ name, key: g.command_key, aliases: Array.isArray(aliases) ? aliases.map(String).slice(0, 10) : [], description: defaultByKey(g.command_key)?.description || g.description || '',
-            cooldown: Number(o?.cooldown_override ?? g.cooldown_default) || 0, modOnly, kind: 'built-in' });
+        const s = builtinState({ own: g, row: byKey.get(g.command_key) || null, feats });
+        if (!s.on || s.broadcasterOnly || (s.modOnly && !showModOnly)) continue;
+        if (hide.has(s.name) || hide.has(g.command_key)) continue;
+        out.push({ name: s.name, key: g.command_key, aliases: s.aliases.slice(0, 10), description: defaultByKey(g.command_key)?.description || g.description || '',
+            cooldown: s.cooldown, modOnly: s.modOnly, kind: 'built-in' });
     }
     for (const c of custom) {
         const name = String(c.command_name).toLowerCase();

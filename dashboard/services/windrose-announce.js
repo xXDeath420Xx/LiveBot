@@ -14,6 +14,7 @@
 
 import { query } from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { fetchChannelIn } from '../../utils/guild-channel.js';
 
 const FEATURE = 'windrose';
 
@@ -57,7 +58,7 @@ export async function announce(client, { title, description, colour = 0xd4a04a }
     let sent = 0;
     for (const t of targets) {
         try {
-            const channel = await client.channels.fetch(t.channelId);
+            const channel = await fetchChannelIn(client, t.guildId, t.channelId);
             if (!channel?.isTextBased?.()) continue;
             await channel.send({
                 embeds: [{

@@ -3,8 +3,8 @@
  *
  * The counting game has one rule: a user cannot post two numbers in a row.
  * The old per-channel toggle let takeover-manager silently flip the rule off,
- * which allowed a single user to grind the count by themselves (incident on
- * guild 100000000079832950 channel 1000000000081746144, 2026-10-15).
+ * which allowed a single user to grind the count by themselves (this
+ * happened on 2026-10-15).
  *
  * The toggle is now ripped out of code; this drops the column so future code
  * paths cannot re-introduce it by accident.

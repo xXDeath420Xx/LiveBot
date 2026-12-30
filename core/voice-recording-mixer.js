@@ -15,22 +15,14 @@
  * length is capped so the file always fits the server's Discord upload limit.
  */
 
+import { uploadLimit } from './upload-limit.js';
+
 export const SAMPLE_RATE = 48000;
 export const FRAME_SAMPLES = 960;            // 20 ms of mono audio
 export const SAMPLES_PER_MS = SAMPLE_RATE / 1000;
 export const OPUS_BITRATE = 32000;
 export const DEFAULT_MAX_MINUTES = 30;
 export const HARD_MAX_MINUTES = 120;
-
-const MIB = 1024 * 1024;
-
-/** Discord's attachment limit for a bot in a server of this boost tier. */
-export function uploadLimitBytes(premiumTier) {
-    const tier = Number(premiumTier) || 0;
-    if (tier >= 3) return 100 * MIB;
-    if (tier === 2) return 50 * MIB;
-    return 10 * MIB;
-}
 
 /** Longest recording (whole minutes) whose file fits `limitBytes`, with headroom for Ogg overhead and VBR peaks. */
 export function maxMinutesForLimit(limitBytes, bitrate = OPUS_BITRATE) {
@@ -45,7 +37,7 @@ export function maxMinutesForLimit(limitBytes, bitrate = OPUS_BITRATE) {
 export function effectiveMaxMinutes({ requested = null, configured = null, premiumTier = 0 } = {}) {
     const serverMax = Number(configured) > 0 ? Math.floor(Number(configured)) : DEFAULT_MAX_MINUTES;
     const wanted = Number(requested) > 0 ? Math.floor(Number(requested)) : serverMax;
-    return Math.max(1, Math.min(wanted, serverMax, maxMinutesForLimit(uploadLimitBytes(premiumTier)), HARD_MAX_MINUTES));
+    return Math.max(1, Math.min(wanted, serverMax, maxMinutesForLimit(uploadLimit({ premiumTier })), HARD_MAX_MINUTES));
 }
 
 /** The JSON role list in record_config.allowed_role_ids (tolerates comma lists and junk). */

@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 /*
  * A subscription created while the streamer is live is announced at once, not on the Stream Check Scheduler's next
- * pass of its bot (core/feeds/announce-now.js). Incident 2026-11-29 (ledger 7374:1795925602): member65 went live
+ * pass of its bot (core/feeds/announce-now.js). Incident 2026-11-29 (ledger 7374:1795925602): moonfern369 went live
  * 04:13:22, the EventSub push at 04:13:42 read her subscriptions and posted the one server that had her (0.4 s),
- * TMC's auto-track subscribed her at 04:13:53 in a cf-bots worker, and TMC's post waited for the scheduler pass of
- * TMC Defender at 04:16:06 (send_ms 144732). Stubbed pool: no query reaches MariaDB, nothing reaches Discord.
+ * that server's auto-track subscribed her at 04:13:53 in a cf-bots worker, and that server's post waited for the scheduler pass of
+ * that server's bot at 04:16:06 (send_ms 144732). Stubbed pool: no query reaches MariaDB, nothing reaches Discord.
  */
 process.env.BOT_ENCRYPTION_KEY ||= 'a'.repeat(64);   // stream-manager's imports want one (no secret is decrypted here)
 const { default: pool } = await import('../utils/db.js');
@@ -59,8 +59,8 @@ pool.query = async (q, p) => answer(q, p);
 pool.getConnection = async () => ({ query: async (q, p) => answer(q, p), execute: async (q, p) => answer(q, p), release() {} });
 after(async () => { announce._resetForTest(); Object.assign(pool, real); await pool.end().catch(() => {}); });
 
-const TMC = '100000000018917982', CH = '100000000062729230', LIVE_ROLE = '100000000056334704';
-const SID = 7374, LOGIN = 'member65';
+const MAPLE = '100000000000020005', CH = '905558403869310988', LIVE_ROLE = '889553268441612308';
+const SID = 7374, LOGIN = 'moonfern369';
 function member(id) {
     return { id, user: { id, tag: `u${id}`, bot: false }, roles: { cache: { has: () => false }, add: async () => {} } };
 }
@@ -80,27 +80,27 @@ async function startsStreaming(g, m, login) {
 }
 const until = async (cond, ms = 2000) => { const t0 = Date.now(); while (!cond() && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 5)); return cond(); };
 
-test('the 2026-11-29 TMC timeline: auto-track after the push gets its own check at once (bot process)', async () => {
+test('the 2026-11-29 MAPLE timeline: auto-track after the push gets its own check at once (bot process)', async () => {
     announce._resetForTest();
     const checks = [];
-    // The bot process: the push had already run and posted the other server; TMC had no subscription then.
+    // The bot process: the push had already run and posted the other server; one server had no subscription then.
     announce.startAnnounceNowHandler(async (streamerId, guildIds) => { checks.push({ streamerId, guildIds, at: Date.now() }); }, { debounceMs: 10 });
-    const uid = '100000000081926739';
+    const uid = '570805266044420106';
     db.streamers.push({ streamer_id: SID, platform: 'twitch', platform_user_id: '168250288', username: LOGIN, discord_user_id: uid });
-    db.autoTrack.push({ auto_id: 34, guild_id: TMC, role_id: null, announcement_channel_id: CH, live_role_id: LIVE_ROLE, min_level: 0, enabled: 1, delete_on_end: 0, edit_on_end: 1, grant_streamer_role: 0, track_youtube: 1, track_kick: 1 });
+    db.autoTrack.push({ auto_id: 34, guild_id: MAPLE, role_id: null, announcement_channel_id: CH, live_role_id: LIVE_ROLE, min_level: 0, enabled: 1, delete_on_end: 0, edit_on_end: 1, grant_streamer_role: 0, track_youtube: 1, track_kick: 1 });
     const m = member(uid);
     const t0 = Date.now();
-    await startsStreaming(guild(TMC, [m]), m, LOGIN);
+    await startsStreaming(guild(MAPLE, [m]), m, LOGIN);
 
-    assert.equal(db.subs.filter(s => s.guild_id === TMC && s.streamer_id === SID).length, 1, 'auto-track created the subscription');
-    // Before the fix nothing asked for a check: TMC waited for the scheduler pass of its bot (145 s that night).
+    assert.equal(db.subs.filter(s => s.guild_id === MAPLE && s.streamer_id === SID).length, 1, 'auto-track created the subscription');
+    // Before the fix nothing asked for a check: MAPLE waited for the scheduler pass of its bot (145 s that night).
     assert.ok(await until(() => checks.length > 0), 'a targeted check of the new subscription was asked for');
-    assert.deepEqual(checks[0], { streamerId: String(SID), guildIds: [TMC], at: checks[0].at });
+    assert.deepEqual(checks[0], { streamerId: String(SID), guildIds: [MAPLE], at: checks[0].at });
     assert.ok(checks[0].at - t0 < 2000, `checked within the debounce, not a scheduler cycle (${checks[0].at - t0} ms)`);
 
     // The member's status flapping (or the 30-min presence cooldown expiring) never posts twice: the subscription
     // exists, so auto-track stops before the request, and the queue would refuse a repeat anyway.
-    await startsStreaming(guild(TMC, [m]), m, LOGIN);
+    await startsStreaming(guild(MAPLE, [m]), m, LOGIN);
     await new Promise(r => setTimeout(r, 40));
     assert.equal(checks.length, 1, 'one check per new subscription');
 });
@@ -109,23 +109,23 @@ test('in a custom-bot worker the request goes over the cache bus, and only the b
     announce._resetForTest();
     const sent = [];
     announce._setPublishForTest((name, args) => { sent.push({ name, args }); return true; });
-    assert.equal(announce.requestAnnounceNow(SID, ['100000000032566637', 'junk', TMC, TMC]), 'bus');
-    assert.deepEqual(sent, [{ name: announce.BUS_NAME, args: [String(SID), ['100000000032566637', TMC]] }]);
-    assert.equal(announce.requestAnnounceNow('x', [TMC]), 'invalid');
+    assert.equal(announce.requestAnnounceNow(SID, ['100000000000020006', 'junk', MAPLE, MAPLE]), 'bus');
+    assert.deepEqual(sent, [{ name: announce.BUS_NAME, args: [String(SID), ['100000000000020006', MAPLE]] }]);
+    assert.equal(announce.requestAnnounceNow('x', [MAPLE]), 'invalid');
     assert.equal(announce.requestAnnounceNow(SID, []), 'invalid');
     announce._setPublishForTest(() => false);
-    assert.equal(announce.requestAnnounceNow(SID, [TMC]), 'none', 'no bus: dropped, the scheduler posts as before');
+    assert.equal(announce.requestAnnounceNow(SID, [MAPLE]), 'none', 'no bus: dropped, the scheduler posts as before');
 
     // A process that never started the handler (a worker, the dashboard) ignores the message.
-    const msg = (o) => JSON.stringify({ o, n: announce.BUS_NAME, a: [String(SID), [TMC]] });
+    const msg = (o) => JSON.stringify({ o, n: announce.BUS_NAME, a: [String(SID), [MAPLE]] });
     assert.equal(receiveForTest(msg('worker-a')), 'unknown');
     // The bot process registered it: the worker's message lands in its queue.
     const checks = [];
     announce.startAnnounceNowHandler(async (s, g) => { checks.push([s, g]); }, { debounceMs: 5 });
     assert.equal(receiveForTest(msg('worker-b')), 'applied');
     assert.ok(await until(() => checks.length === 1));
-    assert.deepEqual(checks, [[String(SID), [TMC]]]);
-    assert.equal(announce.requestAnnounceNow(SID, ['1000000000028253335']), 'local', 'the bot process queues its own requests directly');
+    assert.deepEqual(checks, [[String(SID), [MAPLE]]]);
+    assert.equal(announce.requestAnnounceNow(SID, ['1000000000000200070']), 'local', 'the bot process queues its own requests directly');
     assert.ok(await until(() => checks.length === 2));
     announce._resetForTest();
 });
@@ -148,20 +148,20 @@ test('queue: merges, refuses repeats, caps, one check at a time, survives a fail
             if (s === '3') throw new Error('boom');
         },
     });
-    assert.equal(q.request('1', ['100000000032566637']), 1);
-    assert.equal(q.request('1', ['100000000018917982', '100000000032566637']), 1, 'cross-pollinated servers merge in; the repeat does not');
-    assert.equal(q.request('2', ['100000000070076062']), 1);
-    assert.equal(q.request('3', ['100000000017126262']), 0, 'queue full: left to the scheduler');
+    assert.equal(q.request('1', ['100000000000020006']), 1);
+    assert.equal(q.request('1', ['100000000000020005', '100000000000020006']), 1, 'cross-pollinated servers merge in; the repeat does not');
+    assert.equal(q.request('2', ['100000000000020008']), 1);
+    assert.equal(q.request('3', ['100000000000020004']), 0, 'queue full: left to the scheduler');
     assert.equal(timers.length, 1, 'one debounce timer');
     timers.shift()();
     await q.drain();
-    assert.deepEqual(runs, [['1', ['100000000032566637', '100000000018917982']], ['2', ['100000000070076062']]]);
+    assert.deepEqual(runs, [['1', ['100000000000020006', '100000000000020005']], ['2', ['100000000000020008']]]);
     assert.equal(maxActive, 1);
 
-    assert.equal(q.request('1', ['100000000032566637']), 0, 'same streamer + server inside the gap: refused');
+    assert.equal(q.request('1', ['100000000000020006']), 0, 'same streamer + server inside the gap: refused');
     clock += 600_000;
-    assert.equal(q.request('1', ['100000000032566637']), 1, 'after the gap it may be asked again');
-    assert.equal(q.request('3', ['100000000017126262']), 1);
+    assert.equal(q.request('1', ['100000000000020006']), 1, 'after the gap it may be asked again');
+    assert.equal(q.request('3', ['100000000000020004']), 1);
     timers.shift()();
     await q.drain();
     assert.equal(q.stats.errors, 1, 'the failing check is counted');
@@ -178,11 +178,11 @@ test('queue: drain() on an empty queue does not stall later requests', async () 
         run: async (s, g) => { runs.push([s, g]); },
     });
     await q.drain();
-    assert.equal(q.request('1', [TMC]), 1);
+    assert.equal(q.request('1', [MAPLE]), 1);
     assert.equal(timers.length, 1, 'the request schedules its debounce timer');
     timers.shift()();
     await q.drain();
-    assert.deepEqual(runs, [['1', [TMC]]], 'and the request runs');
+    assert.deepEqual(runs, [['1', [MAPLE]]], 'and the request runs');
 });
 
 test('normalizeRequest takes at most MAX_GUILDS guild ids, cut before they are converted', () => {
@@ -193,8 +193,8 @@ test('normalizeRequest takes at most MAX_GUILDS guild ids, cut before they are c
 });
 
 test('checkStreamerNow can be limited to the new servers', () => {
-    const subs = [{ guild_id: '100000000032566637', id: 1 }, { guild_id: TMC, id: 2 }, { guild_id: TMC, id: 3 }];
-    assert.deepEqual(onlyGuilds(subs, [TMC]).map(s => s.id), [2, 3]);
+    const subs = [{ guild_id: '100000000000020006', id: 1 }, { guild_id: MAPLE, id: 2 }, { guild_id: MAPLE, id: 3 }];
+    assert.deepEqual(onlyGuilds(subs, [MAPLE]).map(s => s.id), [2, 3]);
     assert.equal(onlyGuilds(subs, null), subs, 'no list: every server, as for a push');
     assert.equal(onlyGuilds(subs, []), subs);
     assert.deepEqual(onlyGuilds(subs, new Set(['1'])), []);
@@ -203,27 +203,28 @@ test('checkStreamerNow can be limited to the new servers', () => {
 test('checkStreamerNow({ guildIds }) checks only the new server, through the bot that owns it', async () => {
     const sm = await import('../core/stream-manager.js');
     const platformCache = (await import('../utils/platformCache.js')).default;
-    // Helix says offline (primed cache): no network call and no post. What is checked is which servers are opened, by whom.
-    await platformCache.get('twitch', 'isLive', LOGIN, async () => false);
-    const OTHER = '100000000032566637', TMC_BOT = '1000000000088235908', OTHER_BOT = '1000000000008961488';
+    // Live (primed cache): no network call, and no post, because these bots open no server. What is checked is which are asked for, by whom.
+    platformCache.set('twitch', 'isLive', LOGIN, true);
+    platformCache.set('twitch', 'getDetails', LOGIN, { title: 'x', started_at: new Date().toISOString() });
+    const OTHER = '100000000000020006', MAPLE_BOT = '1576383029427830986', OTHER_BOT = '1440571406256439309';
     const opened = [];
     const bot = (botId, isDefaultBot = false) => ({ botId, isDefaultBot, guilds: { cache: new Map(), fetch: async (g) => { opened.push(`${botId}:${g}`); return null; } } });
-    const clients = new Map([['default', bot(null, true)], [TMC_BOT, bot(TMC_BOT)], [OTHER_BOT, bot(OTHER_BOT)]]);
+    const clients = new Map([['default', bot(null, true)], [MAPLE_BOT, bot(MAPLE_BOT)], [OTHER_BOT, bot(OTHER_BOT)]]);
     const saved = global.botManager;
     global.botManager = { clients, allClientValues: () => [...clients.values()] };
     const row = (subscription_id, guild_id) => ({
         subscription_id, guild_id, sub_channel_id: CH, explicit_channel_id: CH, sub_role_id: null, override_nickname: null, override_avatar_url: null,
         post_as_streamer: null, team_subscription_id: null, delete_on_end: 0, edit_on_end: 1, custom_message: null, ping_role_id: null,
-        streamer_id: SID, discord_user_id: '100000000081926739', username: LOGIN, platform: 'twitch', profile_image_url: null, platform_user_id: '168250288',
+        streamer_id: SID, discord_user_id: '570805266044420106', username: LOGIN, platform: 'twitch', profile_image_url: null, platform_user_id: '168250288',
     });
-    db.smSubs.push(row(7926, OTHER), row(8454, TMC));
-    db.mapping.push({ guild_id: OTHER, bot_id: OTHER_BOT }, { guild_id: TMC, bot_id: TMC_BOT });
+    db.smSubs.push(row(7926, OTHER), row(8454, MAPLE));
+    db.mapping.push({ guild_id: OTHER, bot_id: OTHER_BOT }, { guild_id: MAPLE, bot_id: MAPLE_BOT });
     try {
-        await sm.checkStreamerNow(SID, { guildIds: [TMC] });
-        assert.deepEqual(opened, [`${TMC_BOT}:${TMC}`], 'only the server with the new subscription, by its own bot');
+        await sm.checkStreamerNow(SID, { guildIds: [MAPLE] });
+        assert.deepEqual(opened, [`${MAPLE_BOT}:${MAPLE}`], 'only the server with the new subscription, by its own bot');
         opened.length = 0;
         await sm.checkStreamerNow(SID);
-        assert.deepEqual(opened.sort(), [`${OTHER_BOT}:${OTHER}`, `${TMC_BOT}:${TMC}`].sort(), 'a push still covers every server');
+        assert.deepEqual(opened.sort(), [`${OTHER_BOT}:${OTHER}`, `${MAPLE_BOT}:${MAPLE}`].sort(), 'a push still covers every server');
     } finally {
         global.botManager = saved;
         platformCache.invalidate('twitch', LOGIN);

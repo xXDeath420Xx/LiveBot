@@ -1,5 +1,5 @@
 /*
- * Game watcher overlay (2026-12-13, Member72's "count every time I get hit by the cart" in R.E.P.O.): its settings (pure).
+ * Game watcher overlay (2026-12-13, Maple's "count every time I get hit by the cart" in R.E.P.O.): its settings (pure).
  * The page (dashboard/public/js/stream-bot-overlay-watch.js) runs in OBS as a browser source, asks the streamer's own OBS
  * (OBS WebSocket on 127.0.0.1) for a picture of one source every `everyMs`, cuts out the area (x, y, w, h in % of the picture),
  * shrinks it to `width` pixels and sends it to CertiFried (frames.js). It draws nothing on stream. The OBS WebSocket password

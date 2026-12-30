@@ -11,7 +11,7 @@ import { protectionHold } from './protection-exempt.js';
 import { normaliseNukeAction } from './anti-nuke-action.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import {
-    thresholdsFrom, effectiveConfig, exemptReason, planStrip, withoutDangerous, dangerousIn, ACTION_TEXT, WINDOW_MS,
+    thresholdsFrom, forCreations, effectiveConfig, exemptReason, planStrip, withoutDangerous, dangerousIn, ACTION_TEXT, WINDOW_MS, CREATE_LIMITS,
 } from './anti-nuke-logic.js';
 
 /**
@@ -25,6 +25,9 @@ import {
  *   message deletions   events/guildAuditLogEntryCreate.js (MessageBulkDelete, MessageDelete)   max_message_deletes
  *                       (anti-purge, default 100, counted in messages: one bulk delete of 100 counts 100; our own
  *                       bots' purge commands are never counted, like everything else our bots do)
+ *   channels and roles created   events/guildAuditLogEntryCreate.js (ChannelCreate, RoleCreate)   max_channel_creates and
+ *                       max_role_creates (default 50 each). With create_action 'alert' (every server that had anti-nuke
+ *                       before migration 651) that only alerts, once in 5 minutes
  *
  * Never counted: the server owner, the bot owner, our own bots, and the server's anti-nuke trusted list
  * (anti_nuke_whitelist). The general protection allowlist does not apply (trust to delete channels and ban people is
@@ -79,6 +82,9 @@ class AntiNukeManager {
         // Track users already being punished to prevent duplicate actions
         this.punishmentInProgress = new Set();
 
+        // Who made channels or roles in bulk where that only alerts: Map<`${guildId}:${userId}:${actionType}`, told when>
+        this.creationsTold = new Map();
+
         // custom_bots ids (our bots whose sessions may run in another process), refreshed every 10 minutes
         this._customBotIds = { at: 0, ids: new Set() };
 
@@ -120,6 +126,16 @@ class AntiNukeManager {
     /** Track a webhook creation (the WebhookCreate audit-log entry) */
     async trackWebhookCreate(guild, webhook, executor) {
         await this._trackAction(guild, executor, 'webhookCreates', 'webhookCreates', 'webhook creation');
+    }
+
+    /** Track a channel creation (the ChannelCreate audit-log entry) */
+    async trackChannelCreate(guild, executor) {
+        await this._trackAction(guild, executor, 'channelCreates', 'channelCreates', 'channel creation');
+    }
+
+    /** Track a role creation (the RoleCreate audit-log entry) */
+    async trackRoleCreate(guild, executor) {
+        await this._trackAction(guild, executor, 'roleCreates', 'roleCreates', 'role creation');
     }
 
     /**
@@ -185,19 +201,43 @@ class AntiNukeManager {
             const count = this._addAction(guild.id, executor.id, actionType, weight);
             const threshold = thresholdsFrom(config)[limitKey];
             if (threshold && count >= threshold) {
-                await this._triggerAction(guild, executor, actionDescription, count, config);
+                const creating = actionType === 'channelCreates' || actionType === 'roleCreates';
+                const respond = creating ? forCreations(config) : config;
+                if (creating && respond.action_on_trigger === 'alert' && !Number(respond.lockdown_on_trigger)) {
+                    return this._alertCreations(guild, executor, actionType, actionDescription, count, respond);
+                }
+                await this._triggerAction(guild, executor, actionDescription, count, respond);
             }
         });
     }
 
+    /**
+     * Channels or roles created in bulk where that only alerts. Once per person and window: nobody is stopped, so every further
+     * one would alert again. Apart from punishmentInProgress, which must not hide what the same person deletes meanwhile.
+     */
+    async _alertCreations(guild, executor, actionType, actionDescription, count, config) {
+        const key = this._getActionKey(guild.id, executor.id, actionType);
+        const now = Date.now();
+        if (now - (this.creationsTold.get(key) ?? 0) < this.timeWindow) return;
+        for (const [k, at] of this.creationsTold) if (now - at >= this.timeWindow) this.creationsTold.delete(k);
+        this.creationsTold.set(key, now);
+        logger.warn(`[AntiNuke] ${count} ${actionDescription}s by ${executor.id} in ${guild.id} within 5 minutes (only alerted)`, { guildId: guild.id, userId: executor.id, category: 'antiNuke' });
+        await this._sendAlert(guild, executor, actionDescription, count, config, {
+            done: ['Nothing: channels and roles created in bulk only alert here.'],
+            problems: ['If this was not planned, take their roles away or ban them. Anti-nuke can do that by itself: choose it on the dashboard, under "When channels or roles are created in bulk".'],
+            lockdown: null,
+        });
+    }
+
     // Each entry is { t, n }: when, and how many (1 for most actions; a bulk delete's message count). The total within
-    // the window is what is compared with the limit, so the last 100 entries are plenty for any limit.
+    // the window is what is compared with the limit. No limit for what is counted one by one is above the 500 channels a server
+    // can have, so more entries than that are never needed.
     _addAction(guildId, userId, actionType, weight = 1) {
         const key = this._getActionKey(guildId, userId, actionType);
         const now = Date.now();
         let entries = (this.actionTracker.get(key) || []).filter(e => now - e.t < this.timeWindow);
         entries.push({ t: now, n: weight });
-        if (entries.length > 100) entries = entries.slice(-100);
+        if (entries.length > CREATE_LIMITS.channels) entries = entries.slice(-CREATE_LIMITS.channels);
         this.actionTracker.set(key, entries);
         return entries.reduce((sum, e) => sum + e.n, 0);
     }
@@ -420,12 +460,12 @@ class AntiNukeManager {
         return outcome;
     }
 
-    _alertEmbed(guild, executor, actionType, count, config, outcome) {
+    _alertEmbed(guild, executor, actionType, count, config, outcome, test = null) {
         const response = ACTION_TEXT[config.action_on_trigger] || config.action_on_trigger;
         const embed = new EmbedBuilder()
             .setColor(themeColor(guild?.id, 'danger'))
             .setTitle('🚨 Anti-Nuke Triggered')
-            .setDescription(`${userLabel(executor)}${executor.bot ? ' (a bot)' : ''} made **${count} ${actionType}s** within 5 minutes in **${guild.name}**.`)
+            .setDescription(`${test ? `${test}\n\n` : ''}${userLabel(executor)}${executor.bot ? ' (a bot)' : ''} made **${count} ${actionType}s** within 5 minutes in **${guild.name}**.`)
             .addFields(
                 { name: 'Response', value: `The setting: ${response}.`, inline: false },
                 { name: 'Done', value: (outcome.done.join('\n') || 'Nothing').slice(0, 1024), inline: false },
@@ -441,11 +481,14 @@ class AntiNukeManager {
 
     /**
      * Alert card: the server log (automod.antiNuke), the anti-nuke alert channel, and the server owner by DM.
+     * @param {string|null} [test]  the line that marks a sample (core/test-alerts.js); it is in the card itself, because the
+     *        server log can post through a webhook
+     * @returns {Promise<{ channelId:string }|undefined>} for a sample: where the server log has it
      */
-    async _sendAlert(guild, executor, actionType, count, config, outcome = { done: [], problems: [], lockdown: null }) {
-        const embed = this._alertEmbed(guild, executor, actionType, count, config, outcome);
+    async _sendAlert(guild, executor, actionType, count, config, outcome = { done: [], problems: [], lockdown: null }, test = null) {
+        const embed = this._alertEmbed(guild, executor, actionType, count, config, outcome, test);
 
-        void logFeatureEvent(() => guild, 'automod.antiNuke', () => ({
+        const logged = logFeatureEvent(() => guild, 'automod.antiNuke', () => ({
             title: '🚨 Anti-Nuke Triggered',
             description: embed.data.description,
             fields: [
@@ -473,6 +516,7 @@ class AntiNukeManager {
                     .catch(err => logger.debug(`[AntiNuke] Could not DM the owner of ${guild.id}: ${err.message}`));
             }
         }
+        return test ? logged : undefined;   // a real alert does not wait for the log
     }
 
     _periodicCleanup() {

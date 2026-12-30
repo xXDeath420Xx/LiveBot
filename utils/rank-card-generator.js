@@ -31,7 +31,8 @@ async function loadBackground(ctx, width, height, c) {
     }
     case 'preset': {
       try {
-        const presetPath = path.resolve(`./assets/rank-presets/${c.background_value}.png`);
+        // A name out of the saved settings: never a way to another folder.
+        const presetPath = path.resolve(`./assets/rank-presets/${path.basename(String(c.background_value))}.png`);
         const bg = await loadImage(presetPath);
         ctx.drawImage(bg, 0, 0, width, height);
       } catch (err) {

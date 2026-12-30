@@ -2,6 +2,9 @@
  * REST-layer delete hook (2026-11-22): records which of OUR bots deleted a message, and from which feature, without
  * touching the ~800 delete call sites. See core/delete-attribution.js for the why and the record format.
  *
+ * Other changes (2026-12-29): a role given, a channel renamed, a member timed out ... leave a note the same way, with
+ * for whom the bot did it (core/action-notes.js). Their request is not held up for it.
+ *
  * Every discord.js client (gateway clients, the bot bridge's REST-only clients, WebhookClient) sends through an
  * @discordjs/rest REST instance, and every request passes REST#resolveRequest just before the rate-limit queue sends
  * it. The wrapper lets every other request through untouched; for a message delete it captures the stack at once (the
@@ -22,6 +25,8 @@
 import {
     parseDeleteRequest, parseReplyResponse, botIdFromAuthorization, featureFromStack, captureStack, createDeleteStore, createReplyIndex,
 } from './delete-attribution.js';
+import { changedBy, changeWords, createNoteStore } from './action-notes.js';
+import { getRequester } from './correlation.js';
 
 let redisPromise = null;
 /** A small dedicated ioredis connection (same settings style as core/bot-session-lease.js), or null without Redis. */
@@ -52,6 +57,9 @@ async function sharedRedis() {
 /** The process-wide record of our bots' deletes (memory + Redis). */
 export const deleteStore = createDeleteStore({ getRedis: sharedRedis });
 
+/** The same for everything else our bots change (core/action-notes.js). */
+export const actionNotes = createNoteStore({ getRedis: sharedRedis });
+
 /** Bot user ids seen deleting through this hook (ours by definition), for the audit-log matcher to skip. */
 export const ourDeletingBots = new Set();
 
@@ -77,14 +85,35 @@ export function noteInteractionMessage(message) {
  * Wrap one REST prototype. Idempotent.
  * @returns {boolean} true when it was wrapped now
  */
-export function wrapRestPrototype(proto, { store = deleteStore, replies = replyIndex, onError = null, now = Date.now, root = undefined } = {}) {
+export function wrapRestPrototype(proto, { store = deleteStore, notes = actionNotes, replies = replyIndex, onError = null, now = Date.now, root = undefined } = {}) {
     if (!proto || typeof proto.resolveRequest !== 'function' || proto.__cfDeleteHook) return false;
     const original = proto.resolveRequest;
     proto.resolveRequest = function resolveRequest(request) {
         let target = null;
+        let changes = false;
         try { target = parseDeleteRequest(request?.method, request?.fullRoute, request?.body); } catch { target = null; }
-        if (!target) return original.call(this, request);
+        try { changes = !target && !!changedBy(request?.method, request?.fullRoute, request?.body, '0'); } catch { changes = false; }
+        if (!target && !changes) return original.call(this, request);
         const stack = captureStack();
+        const requester = getRequester();
+        if (changes) {
+            return Promise.resolve(original.call(this, request)).then((resolved) => {
+                try {
+                    const headers = resolved?.fetchOptions?.headers || {};
+                    const botId = botIdFromAuthorization(headers.Authorization ?? headers.authorization);
+                    const keys = botId ? changedBy(request.method, request.fullRoute, request.body, botId) : null;
+                    if (keys) {
+                        notes.put(keys, {
+                            botId, ...changeWords(featureFromStack(stack, root), requester),
+                            reason: typeof request?.reason === 'string' ? request.reason : null,
+                        });
+                    }
+                } catch (err) {
+                    try { onError?.(err); } catch { /* never break a change */ }
+                }
+                return resolved;
+            });
+        }
         return Promise.resolve(original.call(this, request)).then(async (resolved) => {
             try {
                 const headers = resolved?.fetchOptions?.headers || {};
@@ -104,6 +133,7 @@ export function wrapRestPrototype(proto, { store = deleteStore, replies = replyI
                     botId,
                     feature: featureFromStack(stack, root),
                     reason: typeof request?.reason === 'string' ? request.reason : null,
+                    forId: requester?.userId || null,
                     at: now(),
                 });
             } catch (err) {

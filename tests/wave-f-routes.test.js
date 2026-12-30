@@ -229,11 +229,3 @@ test('extension panel: CORS only for the extension origin; a signed token is req
     const offApp = await app({ user: null, ttsPlus: { ...ON, sources: { ...ON.sources, extension: { on: false } } } });
     assert.deepEqual((await req(offApp.a, 'GET', '/stream/bot/api/ext/tts/config', undefined, { Authorization: token({}) })).body, { ok: true, enabled: false });
 });
-
-test('the TTS extension panel is built only with --with-tts: the default panel build does not include it', () => {
-    const b = read('frontend/greenhouse/build.mjs');
-    assert.match(b, /withTts \? 'panel-tts-entry\.js' : null/);
-    assert.match(b, /withTts: args\.has\('--with-tts'\)/);
-    assert.match(read('frontend/greenhouse/src/panel-tts-entry.js'), /import '\.\/tts-panel\.js';\s*import '\.\/main\.js';/);
-    assert.doesNotMatch(read('frontend/greenhouse/src/main.js'), /tts-panel/, 'main.js (the reviewed panel) does not import it');
-});

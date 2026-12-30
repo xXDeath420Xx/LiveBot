@@ -40,20 +40,6 @@ export default {
               option.setName('limit').setDescription('Number of messages to show (default: 10)').setMinValue(1).setMaxValue(25)
             )
         )
-    )
-
-    .addSubcommandGroup(group =>
-      group
-        .setName('pokermeme')
-        .setDescription('Poker meme generation')
-        .addSubcommand(sub =>
-          sub
-            .setName('test')
-            .setDescription('Generate and post a poker meme now')
-            .addChannelOption(option =>
-              option.setName('channel').setDescription('Channel to post to (defaults to current)')
-            )
-        )
     ),
 
   async execute(interaction) {
@@ -68,7 +54,7 @@ export default {
           // Removed (H-650): auto-memes came from Reddit. Discord shows it until the next command deploy.
           return await replyRetired(interaction, 'community automeme');
         case 'pokermeme':
-          return await this.handlePokerMeme(interaction, subcommand);
+          return await replyRetired(interaction, 'community pokermeme');
       }
     } catch (error) {
       console.error('[Community Command Error]', error);
@@ -265,70 +251,5 @@ export default {
     embed.setDescription(description);
 
     await interaction.editReply({ embeds: [embed] });
-  },
-
-  // ==================== POKER MEME GROUP ====================
-  async handlePokerMeme(interaction, subcommand) {
-    const { getPokerMemeGenerator } = await import('../../jobs/poker-meme-scheduler.js');
-
-    try {
-      if (subcommand === 'test') {
-        const channel = interaction.options.getChannel('channel') || interaction.channel;
-
-        if (!channel.isTextBased()) {
-          return interaction.reply({
-            content: '❌ Please select a text channel.',
-            ephemeral: true
-          });
-        }
-
-        await interaction.deferReply({ ephemeral: true });
-
-        // Get the generator for this bot
-        let generator = getPokerMemeGenerator('default');
-
-        // Check if this guild has a custom bot
-        if (global.botManager) {
-          const managingBotId = global.botManager.guildBotMapping.get(interaction.guild.id);
-          if (managingBotId) {
-            generator = getPokerMemeGenerator(managingBotId);
-          }
-        }
-
-        if (!generator) {
-          return interaction.editReply({
-            content: '❌ Poker meme generator is not available.'
-          });
-        }
-
-        try {
-          const success = await generator.postPokerMeme(interaction.guild.id, channel.id);
-
-          if (success) {
-            return interaction.editReply({
-              content: `✅ Poker meme posted to ${channel}!`
-            });
-          } else {
-            return interaction.editReply({
-              content: '❌ Failed to generate poker meme. Trying Reddit fallback...'
-            });
-          }
-        } catch (error) {
-          console.error('[PokerMeme Test Error]', error);
-          return interaction.editReply({
-            content: '❌ Failed to post poker meme. Please try again.'
-          });
-        }
-      }
-
-    } catch (error) {
-      console.error('[PokerMeme Command Error]', error);
-
-      const replyMethod = interaction.deferred ? 'editReply' : 'reply';
-      return interaction[replyMethod]({
-        content: '❌ An error occurred while processing your request.',
-        ephemeral: true
-      });
-    }
   }
 };

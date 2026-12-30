@@ -15,7 +15,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fab fa-steam"></i>
-                <span>Steam library</span>
+                <h1><%= locals.pageTitle || 'Steam library' %></h1>
             </div>
             <div class="page-section-subtitle">Only the list of owned games is stored. SteamIDs are never shown to anyone, including you.</div>
         </div>
@@ -454,11 +454,11 @@
     }));
     $('slPublicEnable').addEventListener('click', e => busy(e.currentTarget, async () => renderConfig((await post('/public', { action: 'enable' })).config)));
     $('slPublicRotate').addEventListener('click', e => busy(e.currentTarget, async () => {
-        if (!confirm('Make a new link? The current link and any embeds using it stop working.')) return;
+        if (!await CFDialog.ask('Make a new link?', 'Make a new link', { text: 'The current link and any embeds that use it stop working.', keep: 'Keep this one', danger: true })) return;
         renderConfig((await post('/public', { action: 'rotate' })).config);
     }));
     $('slPublicDisable').addEventListener('click', e => busy(e.currentTarget, async () => {
-        if (!confirm('Turn off the public page? The link stops working.')) return;
+        if (!await CFDialog.ask('Turn off the public page?', 'Turn it off', { text: 'The link stops working.', keep: 'Leave it on', danger: true })) return;
         renderConfig((await post('/public', { action: 'disable' })).config);
     }));
     $('slPublicNames').addEventListener('change', e => {
@@ -466,7 +466,7 @@
         busy(box, async () => renderConfig((await post('/config', { publicShowNames: box.checked })).config));
     });
 
-    root.addEventListener('click', e => {
+    root.addEventListener('click', async e => {
         const copy = e.target.closest('[data-copy-from]');
         if (copy) {
             const input = $(copy.dataset.copyFrom);
@@ -478,7 +478,7 @@
         }
         const rm = e.target.closest('[data-remove]');
         if (rm) {
-            if (!confirm(`Take ${rm.dataset.name} out of this server's tally? Their link stays for other servers.`)) return;
+            if (!await CFDialog.ask(`Take ${rm.dataset.name} out of this server's tally?`, 'Take them out', { text: 'Their link stays for other servers.', keep: 'Keep them in', danger: true })) return;
             busy(rm, async () => {
                 await api(`/members/${encodeURIComponent(rm.dataset.remove)}`, { method: 'DELETE' });
                 await Promise.all([loadMembers(), loadGames(), loadOverview()]);

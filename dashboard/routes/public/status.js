@@ -239,7 +239,7 @@ const PAGE_SCRIPT = `<script>
 /** The page's site-frame locals (views/site-frame.ejs). Pure: scripts/theme-audit renders it too. */
 export function publicStatusPage() {
     return {
-        title: 'Service status · CertiFried',
+        title: 'Service status',
         description: 'Live operational status for CertiFried: the Discord bot, the dashboard and the health of the Discord, Twitch and Kick APIs.',
         path: '/api/status/public/page',
         headHtml: stylesheetTag('/css/cf-public-pages.css'),

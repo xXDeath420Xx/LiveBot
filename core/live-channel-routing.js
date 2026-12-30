@@ -33,7 +33,7 @@ const rulesCache = new Map();  // guildId -> { value: rule[], expiresAt }
 const roleCache = new Map();   // guildId -> { value: Set<roleId>, expiresAt }
 const memberCache = new Map(); // `${guildId}:${userId}` -> { value: string[]|null, expiresAt }
 
-// "Twitch Subscriber: Tier 3", "member25 Twitch Subscriber", "Subscribers" …
+// "Twitch Subscriber: Tier 3", "Piinelko Twitch Subscriber", "Subscribers" …
 const SUBSCRIBER_ROLE_NAME = /subscri/i;
 
 function parseIdList(raw) {

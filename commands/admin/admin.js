@@ -14,12 +14,11 @@ import * as embedHandler from './admin-embed-handler.js';
 import * as modHandler from './admin-mod-handler.js';
 import * as teamsyncHandler from './admin-teamsync-handler.js';
 import * as vcsoundsHandler from './admin-vcsounds-handler.js';
-import * as forumHandler from './admin-forum-handler.js';
-import * as channelAccessHandler from './admin-channelaccess-handler.js';
 import * as rolesHandler from './admin-roles-handler.js';
 import * as blocklistHandler from './admin-blocklist-handler.js';
-import { CONVERTIBLE_CHANNEL_TYPES } from './admin-channelaccess-handler.js';
+import { replyRetired } from '../../core/retired-commands.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { refuseReward } from '../../core/reward-roles.js';
 
 function requireAdmin(interaction) {
     if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
@@ -231,12 +230,12 @@ export default {
         .addSubcommandGroup(group =>
             group
                 .setName('teamsync')
-                .setDescription('Synchronize tracked teams and members across all bots')
-                .addSubcommand(sub => sub.setName('all').setDescription('Sync all teams across all bots'))
+                .setDescription('Check the Twitch teams this server follows')
+                .addSubcommand(sub => sub.setName('all').setDescription('Check every team this server follows now'))
                 .addSubcommand(sub =>
                     sub.setName('team').setDescription('Sync a specific team')
                         .addStringOption(opt => opt.setName('team_name').setDescription('The name of the Twitch team to sync').setRequired(true).setAutocomplete(true)))
-                .addSubcommand(sub => sub.setName('status').setDescription('Show current team sync status and next scheduled run'))
+                .addSubcommand(sub => sub.setName('status').setDescription('Show the teams this server follows and the next check'))
                 .addSubcommand(sub =>
                     sub.setName('exclude').setDescription('Stop team sync re-adding a streamer here')
                         .addStringOption(opt => opt.setName('streamer').setDescription('Twitch username').setRequired(true).setAutocomplete(true).setMaxLength(60))
@@ -245,66 +244,6 @@ export default {
                     sub.setName('include').setDescription('Let team sync add an excluded streamer again')
                         .addStringOption(opt => opt.setName('streamer').setDescription('Twitch username').setRequired(true).setAutocomplete(true).setMaxLength(60)))
                 .addSubcommand(sub => sub.setName('excluded').setDescription('List streamers excluded from team sync in this server'))
-        )
-
-        // ─── channel-access group (4 subcmds) ───
-        .addSubcommandGroup(group =>
-            group
-                .setName('channel-access')
-                .setDescription('Replace per-user channel whitelists with a role')
-                .addSubcommand(sub =>
-                    sub.setName('scan').setDescription('List channels that grant access per user instead of by role'))
-                .addSubcommand(sub =>
-                    sub.setName('convert').setDescription('Fold a channel\'s per-user whitelist into a role')
-                        .addChannelOption(opt => opt.setName('channel').setDescription('The channel whose whitelist should become a role.').addChannelTypes(...CONVERTIBLE_CHANNEL_TYPES).setRequired(true))
-                        .addRoleOption(opt => opt.setName('role').setDescription('The role that should grant access instead.').setRequired(true))
-                        .addBooleanOption(opt => opt.setName('dry-run').setDescription('Show what would change without touching anything.'))
-                        .addBooleanOption(opt => opt.setName('watch').setDescription('Also auto-convert any future per-user grant on this channel.')))
-                .addSubcommand(sub =>
-                    sub.setName('watch').setDescription('Auto-convert future per-user grants on a channel to a role')
-                        .addChannelOption(opt => opt.setName('channel').setDescription('The channel to watch.').addChannelTypes(...CONVERTIBLE_CHANNEL_TYPES).setRequired(true))
-                        .addRoleOption(opt => opt.setName('role').setDescription('The role new grants should become (required when enabling).'))
-                        .addBooleanOption(opt => opt.setName('enabled').setDescription('False stops watching the channel.')))
-                .addSubcommand(sub =>
-                    sub.setName('watch-list').setDescription('Show which channels are being watched'))
-        )
-
-        // ─── forum group (3 subcmds) ───
-        // Per-forum rules, applied by core/forum-manager.js on thread creation. Rows are
-        // per forum channel, so a guild can run several forums with different rules.
-        .addSubcommandGroup(group =>
-            group
-                .setName('forum')
-                .setDescription('Automatic rules for forum channels')
-                .addSubcommand(sub =>
-                    sub.setName('setup').setDescription('Set the rules applied to new posts in a forum')
-                        .addChannelOption(opt =>
-                            opt.setName('forum').setDescription('The forum channel these rules apply to')
-                                .addChannelTypes(ChannelType.GuildForum).setRequired(true))
-                        .addBooleanOption(opt =>
-                            opt.setName('require-tag').setDescription('Delete posts made without a tag, and tell the author why'))
-                        .addIntegerOption(opt =>
-                            opt.setName('slowmode').setDescription('Slowmode on new posts, in seconds (0 to clear)')
-                                .setMinValue(0).setMaxValue(21600))
-                        .addIntegerOption(opt =>
-                            opt.setName('auto-archive').setDescription('Archive a post after this long with no activity')
-                                .addChoices(
-                                    { name: '1 hour', value: 60 },
-                                    { name: '1 day', value: 1440 },
-                                    { name: '3 days', value: 4320 },
-                                    { name: '1 week', value: 10080 },
-                                ))
-                        .addBooleanOption(opt =>
-                            opt.setName('lock-on-archive').setDescription('Lock a post once it archives'))
-                        .addStringOption(opt =>
-                            opt.setName('reaction').setDescription('Emoji the bot adds to every new post (blank to clear)')))
-                .addSubcommand(sub =>
-                    sub.setName('disable').setDescription('Stop applying rules to a forum')
-                        .addChannelOption(opt =>
-                            opt.setName('forum').setDescription('The forum channel')
-                                .addChannelTypes(ChannelType.GuildForum).setRequired(true)))
-                .addSubcommand(sub =>
-                    sub.setName('list').setDescription('Show the forum rules configured in this server'))
         )
 
         // ─── temp-channel group (2 subcmds) ───
@@ -436,40 +375,14 @@ export default {
 
                 const panelChannel = interaction.options.getChannel('panel-channel');
                 const requestsChannel = interaction.options.getChannel('requests-channel');
-
-                if (!panelChannel || !requestsChannel) {
-                    return interaction.reply({
-                        content: 'Could not resolve one or both of the channels. Please make sure I have permissions to view both channels and try again.',
-                        ephemeral: true
-                    });
-                }
-
-                const embed = new EmbedBuilder()
-                    .setColor(themeColor(interaction.guildId, 'primary'))
-                    .setTitle('Request Live Stream Announcements')
-                    .setDescription('Click the button below to open a form and add your stream to the announcement list for this server.')
-                    .setFooter({ text: 'CertiFried Utility | User Requests' });
-
-                const requestButton = new ButtonBuilder()
-                    .setCustomId(`request_announcement_button_${requestsChannel.id}`)
-                    .setLabel('Request Announcements')
-                    .setStyle(ButtonStyle.Success)
-                    .setEmoji('📡');
-
-                const row = new ActionRowBuilder().addComponents(requestButton);
-
+                await interaction.deferReply({ ephemeral: true });
                 try {
-                    await panelChannel.send({ embeds: [embed], components: [row] });
-                    await interaction.reply({
-                        content: `Successfully posted the request panel in ${panelChannel} and requests will be sent to ${requestsChannel}.`,
-                        ephemeral: true
-                    });
+                    const { switchOn } = await import('../../core/stream-requests.js');
+                    const said = await switchOn(interaction.guildId, { panelChannelId: panelChannel.id, requestsChannelId: requestsChannel.id, by: interaction.user.id });
+                    await interaction.editReply(`Members can ask to be announced now. Requests go to ${requestsChannel}, where staff approve or refuse them. ${said}\nMore settings are on the Streamer sign-up page of the dashboard.`);
                 } catch (error) {
-                    logger.error('[Admin Command] Failed to post request panel', { error: error.message, stack: error.stack });
-                    await interaction.reply({
-                        content: `Could not post the panel in ${panelChannel}. Please ensure I have permissions to send messages and embeds there.`,
-                        ephemeral: true
-                    });
+                    logger.error('[Admin Command] setup-requests failed', { error: error.message, stack: error.stack });
+                    await interaction.editReply('That could not be saved. Try again in a minute.').catch(() => {});
                 }
             }
             return;
@@ -542,21 +455,10 @@ export default {
                 }
                 break;
 
-            // ─── channel-access (admin-only) ───
+            // ─── moved to /utilities on 29 December 2026 ───
             case 'channel-access':
-                if (!requireAdmin(interaction)) return;
-                switch (subcommand) {
-                    case 'scan': return channelAccessHandler.handleScan(interaction);
-                    case 'convert': return channelAccessHandler.handleConvert(interaction);
-                    case 'watch': return channelAccessHandler.handleWatch(interaction);
-                    case 'watch-list': return channelAccessHandler.handleWatchList(interaction);
-                }
-                break;
-
-            // ─── forum (admin-only) ───
             case 'forum':
-                if (!requireAdmin(interaction)) return;
-                return forumHandler.handleForum(interaction, subcommand);
+                return replyRetired(interaction, `admin ${group}`);
 
             // ─── temp-channel (admin-only) ───
             case 'temp-channel':
@@ -566,27 +468,22 @@ export default {
                     if (subcommand === 'setup') {
                         const creatorChannel = interaction.options.getChannel('creator-channel');
                         const category = interaction.options.getChannel('category');
-                        const template = interaction.options.getString('naming-template') || "{user}'s Channel";
                         const requiredRole = interaction.options.getRole('required-role');
                         const defaultUserLimit = interaction.options.getInteger('default-user-limit');
-
-                        await pool.execute(
-                            `INSERT INTO temp_channel_config
-                                (guild_id, creator_channel_id, category_id, naming_template, required_role_id, default_user_limit)
-                             VALUES (?, ?, ?, ?, ?, ?)
-                             ON DUPLICATE KEY UPDATE
-                                category_id = VALUES(category_id),
-                                naming_template = VALUES(naming_template),
-                                required_role_id = VALUES(required_role_id),
-                                default_user_limit = VALUES(default_user_limit)`,
-                            [interaction.guild.id, creatorChannel.id, category.id, template, requiredRole?.id || null, defaultUserLimit ?? null]
-                        );
+                        // The same rules and the same save as the list on the Utilities page.
+                        const { creatorFrom, saveCreator } = await import('../../core/temp-channel-config.js');
+                        const { creator, error: problem } = creatorFrom({
+                            creator_channel_id: creatorChannel.id, category_id: category.id, naming_template: interaction.options.getString('naming-template'),
+                            required_role_id: requiredRole?.id, default_user_limit: defaultUserLimit,
+                        }, interaction.guild);
+                        if (problem) return interaction.editReply(`Nothing was saved: ${problem}.`);
+                        await saveCreator(interaction.guild.id, creator);
 
                         const gateNote = requiredRole ? ` Only members with **${requiredRole.name}** can spawn a VC.` : '';
                         const limitNote = defaultUserLimit ? ` Default limit: ${defaultUserLimit}.` : '';
                         await interaction.editReply(`Creator configured! Users joining ${creatorChannel} will spawn a temp VC under **${category.name}**.${gateNote}${limitNote}`);
                     } else if (subcommand === 'disable') {
-                        // The same state the Utilities page switch turns off (core/temp-channel-config.js).
+                        // The same as Remove in the list on the Utilities page (core/temp-channel-config.js).
                         const { disableTempChannels } = await import('../../core/temp-channel-config.js');
                         const creatorChannel = interaction.options.getChannel('creator-channel');
                         if (creatorChannel) {
@@ -613,8 +510,9 @@ export default {
                     const channel = interaction.options.getChannel('channel');
                     const role = interaction.options.getRole('role');
 
-                    if (!role.editable) {
-                        await interaction.editReply('I cannot assign this role. Please make sure my role is higher than the verification role.');
+                    const no = await refuseReward(interaction.guild, interaction.user.id, role.id, { noStaff: true });
+                    if (no) {
+                        await interaction.editReply({ content: no, allowedMentions: { parse: [] } });
                         return;
                     }
 

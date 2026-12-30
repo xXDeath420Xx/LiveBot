@@ -1,7 +1,7 @@
 // Throne price lookup rewrite (core/throne-price-logic.js): the query shape and insert-on-change.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LATEST_PRICES_SQL, lastPriceMap, detectPriceChanges, pricesToRecord } from '../core/throne-price-logic.js';
+import { LATEST_PRICES_SQL, lastPriceMap, detectPriceChanges, pricesToRecord, WISHLIST_COLUMNS, wishlistValues, sameWishlist } from '../core/throne-price-logic.js';
 
 test('the lookup takes one parameter and never uses the row-constructor IN form that scanned the whole history', () => {
     assert.equal((LATEST_PRICES_SQL.match(/\?/g) || []).length, 1);
@@ -52,4 +52,22 @@ test('only new and changed prices get a history row', () => {
 test('an unchanged wishlist writes nothing', () => {
     const items = [{ id: 'a', priceRaw: 1 }, { id: 'b', priceRaw: 2 }];
     assert.deepEqual(pricesToRecord(items, new Map([['a', 1], ['b', 2]])), []);
+});
+
+test('an unchanged wishlist is recognised from its database rows, any change is not', () => {
+    const item = (o = {}) => ({ id: 'a1', name: 'Mic arm', priceFormatted: '$40.00', priceRaw: 4000.5, currency: 'USD', quantity: 1, isDigital: false, isAvailable: true,
+        notInStock: false, isFeatured: false, isCrowdfunded: true, fundingPercentage: 25, imageUrl: 'https://x.example/a.png', link: null, collectionIds: ['c1'],
+        totalContributionFormatted: '$10.00', createdAt: new Date(1700000000000), ...o });
+    // As mysql2 hands them back: numbers, or text for some number columns; NULL for a missing value.
+    const row = (it) => Object.fromEntries(wishlistValues(it).map((v, i) => [WISHLIST_COLUMNS[i], v === undefined ? null : v]));
+    const a = item(); const b = item({ id: 'b2', name: 'Lamp', totalContributionFormatted: undefined });
+    const rows = [row(b), { ...row(a), price_raw: '4000.50', created_at_throne: '1700000000000' }];
+    assert.equal(wishlistValues(a).length, WISHLIST_COLUMNS.length);
+    assert.equal(sameWishlist(rows, [a, b].map(wishlistValues)), true, 'order and number format do not matter');
+    for (const change of [{ priceRaw: 4100 }, { name: 'Mic arm 2' }, { isAvailable: false }, { fundingPercentage: 30 }, { collectionIds: [] }, { imageUrl: null }]) {
+        assert.equal(sameWishlist(rows, [item(change), b].map(wishlistValues)), false, JSON.stringify(change));
+    }
+    assert.equal(sameWishlist(rows, [wishlistValues(a)]), false, 'an item was removed');
+    assert.equal(sameWishlist([], [wishlistValues(a)]), false, 'nothing cached yet');
+    assert.equal(sameWishlist([], []), true);
 });

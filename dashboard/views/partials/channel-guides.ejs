@@ -1,0 +1,7 @@
+<%#
+  "Step by step: <guide>" under the heading of a page about your channels (Studio Web and the stream bot), in a new tab so that unsaved
+  changes stay. Which guide belongs to which page: dashboard/content/guides/pages.js. Included by studio-web-page-open.ejs and
+  stream-bot/_tabs.ejs. Locals: siteGuides and sitePath (dashboard/server.js); without them nothing is shown.
+%>
+<% const _cg = typeof locals.siteGuides?.guidesForChannelPage === 'function' ? locals.siteGuides.guidesForChannelPage(locals.sitePath) : []; %>
+<% if (_cg.length) { %><p class="cf-page-guides">Step by step: <% _cg.forEach((g, i) => { %><%= i ? ', ' : '' %><a href="/docs/guides/<%= g.slug %>" target="_blank" rel="noopener"><%= g.title %><span class="visually-hidden"> (opens in a new tab)</span></a><% }) %></p><% } %>

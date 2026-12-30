@@ -2,7 +2,7 @@
   Free game alerts: subscriptions that post free games from Steam, Epic Games, GOG and Prime Gaming
   to a channel. Everything goes through /api/guilds/:id/free-games (add, edit, pause, filters, send a
   test post, remove). Built on the settings-row kit (cf-settings.css); ids and field names are unchanged.
-  Script-built parts use createElement/textContent.
+  Script-built parts use createElement/textContent; what gets posted is drawn by kit/_post-preview.
 %>
 <%
 const fgSubs = typeof freeGamesSubs !== 'undefined' ? freeGamesSubs : [];
@@ -11,7 +11,7 @@ const fgRoleName = (id) => { const r = (roles || []).find(x => x.id === id); ret
 const fgChannelName = (id) => { const c = (channels || []).find(x => x.id === id); return c ? c.name : null; };
 // Must stay in step with SUBSCRIPTION_TOGGLES in dashboard/routes/api/features/free-games.js.
 const fgGroups = [
-    ['Offers', [['notify_free', 'Free to keep'], ['notify_weekend', 'Free weekend'], ['notify_dlc', 'DLC'], ['notify_prime', 'Prime'], ['notify_gamepass', 'Game Pass']]],
+    ['Offers', [['notify_free', 'Free to keep'], ['notify_dlc', 'DLC']]],
     ['Stores', [['filter_steam', 'Steam'], ['filter_epic', 'Epic Games'], ['filter_gog', 'GOG'], ['filter_prime', 'Prime Gaming']]],
     ['Platforms', [['filter_windows', 'Windows'], ['filter_mac', 'macOS'], ['filter_linux', 'Linux']]],
 ];
@@ -31,7 +31,7 @@ const fgGroups = [
         <div>
             <div class="page-section-title">
                 <i class="fas fa-gift"></i>
-                <span>Free game alerts</span>
+                <h1><%= locals.pageTitle || 'Free game alerts' %></h1>
             </div>
             <div class="page-section-subtitle">One subscription per channel, each with its own stores and offer types.</div>
         </div>
@@ -90,12 +90,7 @@ const fgGroups = [
                         <button type="submit" class="btn btn-primary">Add subscription</button>
                     </div>
                 </form>
-                <div class="gk-preview-wrap">
-                    <div class="gk-preview">
-                        <p class="gk-preview-label">Preview</p>
-                        <div class="cf-dc" data-fg-preview="add" aria-label="Preview of a free game alert"></div>
-                    </div>
-                </div>
+                <div class="gk-preview-wrap"><%- include('../kit/_post-preview', { pp: { feature: 'free-games', form: '#fg-add-form', open: true, plain: true } }) %></div>
             </div>
         </div>
     </section>
@@ -104,7 +99,7 @@ const fgGroups = [
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="fg-subs-title">Subscriptions <span class="gk-cmd-count"><%= fgSubs.length || '' %></span></h2>
-                <p class="cf-section-desc">Send test posts the newest free game the bot has seen to that channel, without pinging anyone.</p>
+                <p class="cf-section-desc">Send test posts the newest free game that fits its filters to that channel, without pinging anyone.</p>
             </div>
         </header>
         <div class="cf-rows">
@@ -176,8 +171,7 @@ const fgGroups = [
                     <input id="fg-edit-message" type="text" class="form-control" maxlength="200" placeholder="🎮 **Free Game Alert!**" data-no-savebar>
                     <div class="form-text">Leave empty for "Free Game Alert!".</div>
                 </div>
-                <p class="gk-preview-label">Preview</p>
-                <div class="cf-dc" data-fg-preview="edit" aria-label="Preview of a free game alert"></div>
+                <%- include('../kit/_post-preview', { pp: { feature: 'free-games', fields: { channel_id: 'fg-edit-channel', mention_role_id: 'fg-edit-role', custom_message: 'fg-edit-message' }, later: true, plain: true, scripts: false } }) %>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -212,9 +206,6 @@ const fgGroups = [
     </div>
 </div>
 
-<%# The bot's name line for the script-drawn previews. %>
-<template id="fg-author"><%- include('_gk-author') %></template>
-
 <script>
 (function () {
     var root = document.getElementById('freeGamesPage');
@@ -248,32 +239,6 @@ const fgGroups = [
         if (!res.ok || !data.success) throw new Error(data.error || 'Request failed (' + res.status + ')');
         return data;
     }
-
-    // ── Preview: the same content and embed core/free-games-manager.js posts, with a sample game.
-    function drawPreview(box, roleId, message) {
-        box.replaceChildren();
-        box.appendChild($('fg-author').content.cloneNode(true));
-        var content = (roleId ? '<@&' + roleId + '> ' : '') + (message && message.trim() ? message.trim() : '🎮 **Free Game Alert!**');
-        var text = h('div', { className: 'cf-dc-text' });
-        GK.fill(text, content);
-        var links = h('div', { className: 'cf-dc-field is-wide' }, h('span', { className: 'cf-dc-link', text: 'Open in browser ↗' }), '    ', h('span', { className: 'cf-dc-link', text: 'Open in Epic Games Launcher ↗' }));
-        var price = h('div', { className: 'cf-dc-field is-wide' });
-        GK.fill(price, '~~$19.99~~ **Free** until 2026-11-25');
-        var embed = h('div', { className: 'cf-dc-embed' },
-            h('div', { className: 'cf-dc-title is-link', text: 'Sample Game' }),
-            h('div', { className: 'cf-dc-desc', text: 'A short description of the game from its store page.' }),
-            h('div', { className: 'cf-dc-fields' }, price, links),
-            h('div', { className: 'cf-dc-image is-blank', text: 'Game art' }),
-            h('div', { className: 'cf-dc-footer', text: 'via freestuffbot.xyz • Epic Games' }));
-        embed.style.setProperty('--cf-dc-bar', '#0078F2');
-        box.append(text, embed);
-    }
-    function drawAdd() { drawPreview(document.querySelector('[data-fg-preview="add"]'), $('f-free-games-mention_role_id').value, $('f-free-games-custom_message').value); }
-    function drawEdit() { drawPreview(document.querySelector('[data-fg-preview="edit"]'), $('fg-edit-role').value, $('fg-edit-message').value); }
-    $('fg-add-form').addEventListener('input', drawAdd);
-    $('fg-add-form').addEventListener('change', drawAdd);
-    ['fg-edit-role', 'fg-edit-message'].forEach(function (id) { $(id).addEventListener('input', drawEdit); $(id).addEventListener('change', drawEdit); });
-    drawAdd();
 
     // ── Add
     $('fg-add-form').addEventListener('submit', async function (e) {
@@ -344,7 +309,9 @@ const fgGroups = [
         $('fg-edit-channel').value = sub.discord_channel_id || '';
         $('fg-edit-role').value = sub.mention_role_id || '';
         $('fg-edit-message').value = sub.custom_message || '';
-        drawEdit();
+        var preview = document.querySelector('#fgEditModal [data-post-preview]');
+        preview.setAttribute('data-pp-id', subId);
+        CFPostPreview.show(preview);
         new bootstrap.Modal($('fgEditModal')).show();
     }
     $('fg-edit-save').addEventListener('click', async function () {
@@ -369,7 +336,7 @@ const fgGroups = [
         if (act === 'filters') return fgEditFilters(id);
         if (act === 'edit') return fgEdit(id);
         if (act === 'delete') {
-            if (!confirm('Remove this free game subscription?')) return;
+            if (!await CFDialog.ask('Remove this free games subscription?', 'Remove it')) return;
             try {
                 await call(fgApi + '/' + id, 'DELETE');
                 fgStatus('Subscription removed.', 'success');
@@ -393,9 +360,8 @@ const fgGroups = [
             line.className = 'cf-status-line is-busy';
             line.textContent = 'Posting…';
             try {
-                var r = await call(fgApi + '/' + id + '/test', 'POST');
+                line.textContent = (await CFPostPreview.test(fgGuildId, 'free-games', id)).text;
                 line.className = 'cf-status-line is-ok';
-                line.textContent = 'Posted "' + (r.title || 'a free game') + '" to #' + (r.channel || 'the channel') + '.';
             } catch (err) {
                 line.className = 'cf-status-line is-bad';
                 line.textContent = err.message;

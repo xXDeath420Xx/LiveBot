@@ -1,0 +1,232 @@
+<%#
+  Requests that staff answer, and where the other ways onto the streamer list are. Included by feature-config.ejs on the
+  Streamer sign-up page. The settings are the `stream-requests` spec, saved through /feature-config/stream-requests; the
+  list and the answers are /stream-requests (core/stream-requests.js, shared with the buttons in Discord).
+%>
+<%
+const srText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.type === undefined);
+const srRoles = (roles || []).filter(r => r.name !== '@everyone');
+%>
+<style>
+    #cfkRequests .sr-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #cfkRequests .sr-refuse { display: flex; flex-wrap: wrap; gap: var(--cf-2); width: 100%; margin-top: var(--cf-2); }
+    #cfkRequests .sr-refuse .form-control { flex: 1 1 16rem; min-width: 0; }
+    #cfkRequests .cf-list-item.sr-item { flex-wrap: wrap; }
+    #cfkRequests .sr-item > .cf-list-main { flex: 1 1 0; min-width: min(100%, 14rem); }
+    #cfkRequests .cf-section-foot:has(> .cf-status-line:only-child:empty) { display: none; }
+</style>
+
+<div id="cfkRequests">
+    <section class="cf-section" id="cfk-stream-requests" aria-labelledby="cfk-sr-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="cfk-sr-title">Requests that staff answer</h2>
+                <p class="cf-section-desc">Members press a button and paste a link to their channel. Nothing is announced until staff say yes, and the member gets the answer.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-sr-enabled">Requests</label>
+                    <p class="cf-row-desc">Off: the message with the button is taken down and nobody can ask.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-sr-enabled" data-no-savebar></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-sr-panel">Button in</label>
+                    <p class="cf-row-desc">The bot posts one message with the button there.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-sr-panel" class="form-select" data-no-savebar><option value="">Choose a channel</option><% srText.forEach(c => { %><option value="<%= c.id %>" data-kind="text">#<%= c.name %></option><% }) %></select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-sr-requests">Requests go to</label>
+                    <p class="cf-row-desc">A channel for staff. You can answer here as well. Sign-ups that wait for a check go there too, also while requests are off.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-sr-requests" class="form-select" data-no-savebar><option value="">Choose a channel</option><% srText.forEach(c => { %><option value="<%= c.id %>" data-kind="text">#<%= c.name %></option><% }) %></select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-sr-announce">Announce them in</label>
+                    <p class="cf-row-desc">Where approved streamers are announced when they go live.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-sr-announce" class="form-select" data-no-savebar><option value="">Server default</option><% srText.forEach(c => { %><option value="<%= c.id %>" data-kind="text">#<%= c.name %></option><% }) %></select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-sr-roles">Who else can answer</label>
+                    <p class="cf-row-desc">People who manage the server always can.</p>
+                    <p class="cf-row-desc" id="cfk-sr-before-desc" hidden><strong>Moderators can approve again once you add their role here.</strong> Until now everybody who could see a request could approve it. Saving without a role is fine too.</p>
+                </div>
+                <div class="cf-row-control"><select id="cfk-sr-roles" class="form-select" multiple size="4" data-no-savebar><% srRoles.forEach(r => { %><option value="<%= r.id %>" data-kind="role" data-color="<%= r.hexColor || '' %>"><%= r.name %></option><% }) %></select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-sr-ping">Ping for a new request</label></div>
+                <div class="cf-row-control"><select id="cfk-sr-ping" class="form-select" data-no-savebar><option value="">Nobody</option><% srRoles.forEach(r => { %><option value="<%= r.id %>" data-kind="role" data-color="<%= r.hexColor || '' %>"><%= r.name %></option><% }) %></select></div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" id="cfk-sr-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-primary" id="cfk-sr-save" disabled>Save requests</button>
+            </div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfk-sr-open-title">
+        <header class="cf-section-head">
+            <div><h2 class="cf-section-title" id="cfk-sr-open-title">Waiting for an answer <span class="cf-tab-count" id="cfk-sr-count">0</span></h2></div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-list" id="cfk-sr-open"><%- include('../kit/_state', { kind: 'loading', title: 'Loading requests', text: null, id: null, boxed: false, compact: true }) %></div>
+            <details class="cf-row cf-row--stack" id="cfk-sr-done-box" hidden>
+                <summary>Answered lately</summary>
+                <div class="cf-list" id="cfk-sr-done"></div>
+            </details>
+            <div class="cf-section-foot"><span class="cf-status-line" id="cfk-sr-answer-status" role="status" aria-live="polite"></span></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfk-sr-ways-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="cfk-sr-ways-title">Every way onto the list</h2>
+                <p class="cf-section-desc">You can use one of them, or several at once. Nobody is added twice.</p>
+            </div>
+        </header>
+        <div class="cf-rows"><div class="cf-list" id="cfk-sr-ways"></div></div>
+    </section>
+</div>
+<script>
+(function () {
+    const root = document.getElementById('cfkRequests');
+    if (!root) return;
+    const guild = '/api/guilds/<%= guild.id %>';
+    const $ = (id) => document.getElementById('cfk-sr-' + id);
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    const say = (node, text, tone) => { node.textContent = text; node.className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
+    async function call(method, path, body) {
+        const r = await fetch(guild + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+        return j;
+    }
+    const FIELDS = { panel: 'panel_channel_id', requests: 'requests_channel_id', announce: 'announce_channel_id', ping: 'ping_role_id' };
+
+    /** A saved channel or role that is gone stays visible, so saving something else does not drop it without a word. */
+    function choose(select, value, gone) {
+        if (value && ![...select.querySelectorAll('option')].some((o) => o.value === value)) { const o = el('option', null, gone); o.value = value; select.appendChild(o); }
+        select.value = value || '';
+    }
+
+    async function loadSettings() {
+        try {
+            const { config } = await call('GET', '/feature-config/stream-requests');
+            const on = (v) => v === true || v === 1 || v === '1';
+            const list = (v) => { if (Array.isArray(v)) return v.map(String); try { return JSON.parse(v || '[]').map(String); } catch { return []; } };
+            $('enabled').checked = on(config.enabled);
+            for (const [id, key] of Object.entries(FIELDS)) choose($(id), config[key] ? String(config[key]) : '', id === 'ping' ? 'Deleted role' : 'Deleted channel');
+            const roles = list(config.approver_roles);
+            [...$('roles').querySelectorAll('option')].forEach((o) => { o.selected = roles.includes(o.value); });
+            $('roles').dispatchEvent(new Event('change'));   // js/cf-picker.js draws its chips from it
+            $('save').disabled = false;
+        } catch (e) { say($('status'), e.message, 'bad'); }
+    }
+
+    $('save').addEventListener('click', async () => {
+        const body = { enabled: $('enabled').checked, approver_roles: [...$('roles').querySelectorAll('option')].filter((o) => o.selected).map((o) => o.value) };
+        for (const [id, key] of Object.entries(FIELDS)) body[key] = $(id).value;
+        if (body.enabled && (!body.panel_channel_id || !body.requests_channel_id)) return say($('status'), 'Choose a channel for the button and one for the requests first.', 'bad');
+        $('save').disabled = true;
+        say($('status'), 'Saving', 'busy');
+        try {
+            const j = await call('PUT', '/feature-config/stream-requests', body);
+            say($('status'), String(j.message || '').replace(/^Stream requests updated\.?\s*/, 'Saved. ').trim(), 'ok');
+            await loadRequests();
+        } catch (e) { say($('status'), e.message, 'bad'); }
+        finally { $('save').disabled = false; }
+    });
+
+    function requestRow(r) {
+        const main = el('div', 'cf-list-main');
+        const top = el('div', 'cf-list-title');
+        const link = el(r.url ? 'a' : 'span', null, r.username);
+        if (r.url) { link.href = r.url; link.target = '_blank'; link.rel = 'noopener'; }
+        const who = el('span', null, r.user_id);
+        who.setAttribute('data-user-id', r.user_id);
+        top.append(link, ` on ${r.site}, asked by `, who);
+        main.appendChild(top);
+        if (r.note) main.appendChild(el('p', 'cf-row-desc sr-note', r.note));
+        if (r.signup && r.status === 'open') main.appendChild(el('p', 'cf-row-desc', 'From the sign-up channel. The bot does not know yet that this channel is theirs.'));
+        if (r.doubt) main.appendChild(el('p', 'cf-row-desc', r.doubt));
+        const facts = [new Date(r.at).toLocaleString()];
+        if (r.status !== 'open') facts.push(r.status === 'approved' ? 'approved' : 'refused', r.reason);
+        const line = el('p', 'cf-row-desc', facts.filter(Boolean).join(' \u00b7 '));
+        if (r.decided_by) {
+            const by = el('span', null, r.decided_by);
+            by.setAttribute('data-user-id', r.decided_by);
+            line.append(' \u00b7 by ', by);
+        }
+        main.appendChild(line);
+        const row = el('div', 'cf-list-item sr-item');
+        row.appendChild(main);
+        return row;
+    }
+
+    function openRow(r) {
+        const row = requestRow(r);
+        const actions = el('div', 'cf-list-actions');
+        const yes = el('button', 'btn btn-sm btn-primary', 'Approve'), no = el('button', 'btn btn-sm btn-secondary', 'Refuse');
+        const box = el('div', 'sr-refuse');
+        const reason = el('input', 'form-control'), sure = el('button', 'btn btn-sm btn-danger', 'Refuse request');
+        [yes, no, sure].forEach((b) => { b.type = 'button'; b.setAttribute('aria-label', `${b.textContent}: ${r.username} on ${r.site}`); });
+        reason.maxLength = 300;
+        reason.setAttribute('aria-label', 'Reason, the member reads it (optional)');
+        reason.setAttribute('data-no-savebar', '');
+        reason.placeholder = 'Reason, the member reads it (optional)';
+        box.append(reason, sure);
+        box.hidden = true;
+        const send = async (body) => {
+            [yes, no, sure].forEach((b) => { b.disabled = true; });
+            say($('answer-status'), 'Saving', 'busy');
+            try { const j = await call('POST', `/stream-requests/${r.id}/answer`, body); await loadRequests(); say($('answer-status'), j.message, 'ok'); }
+            catch (e) { await loadRequests(); say($('answer-status'), e.message, 'bad'); }
+        };
+        yes.addEventListener('click', () => send({ approve: true }));
+        no.addEventListener('click', () => { box.hidden = !box.hidden; if (!box.hidden) reason.focus(); });
+        sure.addEventListener('click', () => send({ approve: false, reason: reason.value.trim() }));
+        actions.append(yes, no);
+        row.append(actions, box);
+        return row;
+    }
+
+    function wayRow(title, text, on, href) {
+        const row = el('div', 'cf-list-item');
+        const main = el('div', 'cf-list-main');
+        main.append(el('span', 'cf-list-title', title), el('p', 'cf-row-desc', text));
+        const side = el('div', 'cf-list-actions');
+        side.appendChild(el('span', 'cf-pill' + (on ? ' is-ok' : ''), on === null ? 'Unknown' : on ? 'On' : 'Off'));
+        if (href) { const a = el('a', 'btn btn-sm btn-secondary', 'Open'); a.href = href; a.setAttribute('aria-label', 'Open ' + title); side.appendChild(a); }
+        row.append(main, side);
+        return row;
+    }
+
+    async function loadRequests() {
+        try {
+            const d = await call('GET', '/stream-requests');
+            $('before-desc').hidden = !d.approversUnseen;
+            $('count').textContent = String(d.open.length);
+            $('open').replaceChildren(...(d.open.length ? d.open.map(openRow) : [el('p', 'cf-list-item cf-row-desc', 'No requests are waiting.')]));
+            $('done-box').hidden = !d.answered.length;
+            $('done').replaceChildren(...d.answered.map(requestRow));
+            const page = '/manage/<%= guild.id %>?page=';
+            $('ways').replaceChildren(
+                wayRow('Sign-up channel', 'Members post a link and are added, from the level you set. With the check on, a channel that is not linked to them waits for staff. Its settings are at the top of this page.', d.ways.signup, null),
+                wayRow('Requests', 'Members press a button and staff decide.', $('enabled').checked, null),
+                wayRow('Self-promo', 'Members post a link in the self-promo channel and are followed when the channel is theirs.', d.ways.promo, page + 'self-promo'),
+                wayRow('Auto-track', 'Members with a role you choose are followed the first time they stream on Twitch.', d.ways.auto, page + 'auto-track'));
+        } catch (e) { $('open').replaceChildren(el('p', 'cf-list-item cf-row-desc', e.message)); }
+    }
+
+    loadSettings().then(loadRequests);
+})();
+</script>

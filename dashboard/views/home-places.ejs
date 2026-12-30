@@ -1,0 +1,120 @@
+<%#
+  GET /home (dashboard/routes/home.js), the start page after signing in. Locals: user (null for a Kick or Twitch sign-in only),
+  signIns [{ platform, name, text, href }], servers { shown [{ id, name, icon, own, toFix, members }], total, othersToFix, failed, more },
+  channels { list [{ platform, name, live, broken }], studio { name, on } | null, failed, more },
+  helping [{ name, areas, profileId, href, working }], look [{ where, text, href }], more (ask again, js/places.js),
+  players (partials/_music-players.ejs).
+  The parts marked data-home-part are swapped by js/places.js when the answers the page did not wait for are there.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Home', description: 'Your servers and your channels.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/cf-home.css">
+    <link rel="stylesheet" href="/css/music-player.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null, returnTo: '/home' }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page hm-page" data-home="<%= locals.more ? 'more' : 'all' %>">
+    <% if (!locals.layoutNoteEverywhere) { %><%- include('partials/layout-note') %><% } %>
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title">Home</h1>
+            <p class="cf-page-sub">Pick a server or a channel, and the menu becomes its menu.</p>
+        </div>
+    </div>
+
+    <div class="hm-two">
+        <section class="cf-section" aria-labelledby="hm-srv">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="hm-srv">Servers</h2></div></header>
+            <div class="cf-rows"><ul class="hm-list" data-home-part="servers">
+                <% if (!user) { %>
+                <li class="hm-note">Your Discord servers show up here when you also sign in with Discord.</li>
+                <li><a class="hm-more" href="/auth/discord?returnTo=%2Fhome">Sign in with Discord</a></li>
+                <% } else { %>
+                <% servers.shown.forEach((g) => { %>
+                <li><a href="/manage/<%= g.id %>">
+                    <% if (g.icon) { %><img class="hm-mark" src="https://cdn.discordapp.com/icons/<%= g.id %>/<%= g.icon %>.webp?size=64" alt="" width="36" height="36" loading="lazy"><% } else { %><span class="hm-mark" aria-hidden="true"><%= String(g.name).trim().charAt(0).toUpperCase() %></span><% } %>
+                    <span class="hm-name"><%= g.name %><small><%= [g.own ? 'Yours' : null, g.members ? g.members.toLocaleString('en-US') + ' members' : null].filter(Boolean).join(', ') %></small></span>
+                    <span class="hm-state<% if (g.toFix) { %> is-warn<% } %>"<% if (g.toFix) { %> title="Features toggled on that currently do not work as intended"<% } %>><%= g.toFix ? g.toFix + ' to fix' : '' %></span>
+                </a></li>
+                <% }) %>
+                <% if (servers.failed) { %><li class="hm-note">Your servers could not be loaded. Reload the page to try again.</li>
+                <% } else if (servers.more) { %><li class="hm-note" data-home-wait>Looking for servers where you hold a manager role.</li>
+                <% } else if (!servers.shown.length) { %><li class="hm-note">You do not manage a server with the bot yet.</li><% } %>
+                <% if (servers.total > servers.shown.length) { %><li><a class="hm-more" href="/dashboard">All <%= servers.total %> servers<% if (servers.othersToFix) { %> (<%= servers.othersToFix %> more with features toggled on that currently do not work as intended)<% } %></a></li><% } %>
+                <li><a class="hm-more" href="/invite">Add the bot to a server</a></li>
+                <% } %>
+            </ul></div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="hm-chn">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="hm-chn">Channels and Studio app</h2></div></header>
+            <div class="cf-rows"><ul class="hm-list" data-home-part="channels">
+                <% const working = helping.find((e) => e.working); %>
+                <% channels.list.forEach((c) => { %>
+                <li><a href="/stream/bot">
+                    <span class="hm-mark is-<%= c.platform.toLowerCase() %>" aria-hidden="true"><%= c.platform.charAt(0) %></span>
+                    <span class="hm-name"><%= c.name %><small><%= c.platform %></small></span>
+                    <span class="hm-state<% if (c.broken) { %> is-warn<% } else if (c.live) { %> is-live<% } %>"><%= c.broken ? 'Bot not connected' : c.live ? 'Live' : 'Offline' %></span>
+                </a></li>
+                <% }) %>
+                <% helping.forEach((e) => { %>
+                <li><button type="button" data-work-on="<%= e.profileId %>" data-then="<%= e.href %>">
+                    <span class="hm-mark" aria-hidden="true"><%= String(e.name).trim().charAt(0).toUpperCase() %></span>
+                    <span class="hm-name"><%= e.name %>&rsquo;s channel<small>You help with <%= e.areas.join(', ') %></small></span>
+                    <span class="hm-state<% if (e.working) { %> is-ok<% } %>"><%= e.working ? 'Working on it' : 'Work on it' %></span>
+                </button></li>
+                <% }) %>
+                <% if (working) { %>
+                <li class="hm-note">You are working on <%= working.name %>&rsquo;s channel. Your own channels are here again when you go back.</li>
+                <li><button type="button" class="hm-more" data-work-on="" data-then="/home">Back to your own channel</button></li>
+                <% } %>
+                <% signIns.forEach((c) => { %>
+                <li><a href="<%= c.href %>">
+                    <span class="hm-mark is-<%= c.platform.toLowerCase() %>" aria-hidden="true"><%= c.platform.charAt(0) %></span>
+                    <span class="hm-name"><%= c.text %><small><%= c.platform %>: <%= c.name %></small></span>
+                    <span class="hm-state">Open</span>
+                </a></li>
+                <% }) %>
+                <% if (channels.failed) { %><li class="hm-note">Your channels could not be loaded. Reload the page to try again.</li><% } %>
+                <% if (user && !working) { %><li><a class="hm-more" href="/stream/bot/connections"><%= channels.list.length ? 'Connect another channel' : 'Connect Twitch, Kick or YouTube' %></a></li><% } %>
+                <% if (!working) { %><li><a href="<%= channels.studio ? '/stream/bot/devices' : '/studio' %>">
+                    <span class="hm-mark is-studio" aria-hidden="true">S</span>
+                    <span class="hm-name">Studio app<small><%= channels.studio ? channels.studio.name : 'Runs next to OBS on your PC' %></small></span>
+                    <span class="hm-state<% if (channels.studio && channels.studio.on) { %> is-ok<% } %>"><%= !channels.studio ? 'Not set up' : channels.studio.on ? 'Connected' : 'Not running' %></span>
+                </a></li><% } %>
+            </ul></div>
+        </section>
+    </div>
+
+    <% if (user) { %>
+    <section class="cf-section" aria-labelledby="hm-look">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="hm-look">Needs a look</h2></div></header>
+        <div class="cf-rows" data-home-part="look">
+            <% if (look.length) { %><ul class="hm-list">
+                <% look.forEach((l) => { %><li><a href="<%= l.href %>"><span class="hm-name"><%= l.where %><small><%= l.text %></small></span><span class="hm-state">Open</span></a></li><% }) %>
+            </ul><% } else { %><div class="cf-state"><p class="cf-state-title">Nothing right now.</p></div><% } %>
+        </div>
+    </section>
+    <% } %>
+
+    <%- include('partials/_music-players') %>
+
+    <section class="cf-section" aria-labelledby="hm-also">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="hm-also">For everybody</h2></div></header>
+        <div class="cf-rows"><ul class="hm-list hm-also">
+            <% [['/greenhouse', 'Greenhouse Tycoon', 'Grow and trade plants'], ['/cah', 'Cards Against Humanity', 'Play in the browser'],
+                ['/cards', 'Greeting cards', 'One card, signed by many'], ['/kick', 'Kick Defender', 'Protection for a Kick channel'], ['/docs', 'Docs', 'Guides, step by step']].forEach(([href, name, about]) => { %>
+            <li><a href="<%= href %>"><span class="hm-name"><%= name %><small><%= about %></small></span></a></li>
+            <% }) %>
+        </ul></div>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/places.js" defer></script>
+</body>
+</html>

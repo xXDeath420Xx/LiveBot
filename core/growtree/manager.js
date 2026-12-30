@@ -153,7 +153,7 @@ export async function waterTree(guildId, userId, rng = Math.random) {
 /**
  * The fire.
  *
- * member30 is giving up a 193ft tree to start again on ours, and "the old bot left and your tree is
+ * one server is giving up a 193ft tree to start again on ours, and "the old bot left and your tree is
  * gone" is a shrug. A tree that DIED is a thing that happened to the server, and the sapling that
  * follows it means something. So the reset is a story, not an absence.
  *

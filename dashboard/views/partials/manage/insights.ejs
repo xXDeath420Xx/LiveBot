@@ -3,7 +3,8 @@
   are silent, how many people join and leave each week, and how many of them are still here 7 and 30 days later.
   Loaded from GET /manage/:id/insights/data (dashboard/routes/features/insights.js), which reads the nightly rollups
   of migration 495. Built on the settings kit (cf-settings.css); every list is built with createElement/textContent.
-  Counts only: no member is named on this page.
+  Counts only, with two exceptions that never name whoever hid from leaderboards: "Who invited them" (core/inviters.js), and
+  "Your year in a picture" (core/year-recap.js), which is made when somebody presses the button and posted only when they press Post.
 %>
 <style>
     .ins-root { --ins-s1: #3987e5; --ins-s2: #d95926; }
@@ -56,8 +57,14 @@
     .ins-table .pct { display: inline-grid; grid-template-columns: 3.2rem 5rem; gap: 8px; align-items: center; }
     .ins-table .muted { color: var(--cf-text-3); }
     .ins-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .ins-inv td { vertical-align: middle; }
+    .ins-inv-more { padding: var(--cf-3) var(--cf-5); border-top: 1px solid var(--cf-border); }
     details.ins-raw { padding: 0 var(--cf-5) var(--cf-4); font-size: var(--cf-text-sm); }
     details.ins-raw summary { cursor: pointer; color: var(--cf-text-2); padding: var(--cf-2) 0; }
+
+    .ins-recap-img { display: block; width: 100%; max-width: 760px; height: auto; border-radius: var(--cf-radius); border: 1px solid var(--cf-border); }
+    .ins-recap-img.is-old { opacity: 0.55; }
+    .ins-recap-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: var(--cf-2) var(--cf-4); }
 
     .ins-tip { position: fixed; z-index: 1000; pointer-events: none; background: var(--cf-surface-3); color: var(--cf-text); border: 1px solid var(--cf-border-strong);
         border-radius: var(--cf-radius); padding: 6px 9px; font-size: var(--cf-text-xs); box-shadow: var(--cf-shadow-pop); max-width: 16rem; }
@@ -65,13 +72,14 @@
     @media (max-width: 640px) {
         .ins-list li, .ins-pad, .ins-heat-wrap, .ins-dead, .ins-table th, .ins-table td, details.ins-raw { padding-left: var(--cf-4); padding-right: var(--cf-4); }
         .ins-flow { height: 140px; }
+        .ins-inv .when { display: none; }
     }
 </style>
 
 <div class="page-section ins-root" id="ins-root" data-guild="<%= guild.id %>">
     <div class="page-section-header">
         <div>
-            <div class="page-section-title"><i class="fas fa-chart-area" aria-hidden="true"></i><span>Server insights</span></div>
+            <div class="page-section-title"><i class="fas fa-chart-area" aria-hidden="true"></i><h1><%= locals.pageTitle || 'Server insights' %></h1></div>
             <div class="page-section-subtitle">When the server is busy, which channels carry it, and how many new members stay.</div>
         </div>
     </div>
@@ -83,6 +91,52 @@
         <div class="cf-kpi"><dt>Still here after 7 days</dt><dd class="cf-kpi-value" id="ins-k-r7">-</dd></div>
         <div class="cf-kpi"><dt>Still here after 30 days</dt><dd class="cf-kpi-value" id="ins-k-r30">-</dd></div>
     </dl>
+
+    <section class="cf-section" aria-labelledby="ins-recap-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ins-recap-title">Your year in a picture</h2>
+            <p class="cf-section-desc">Messages, the busiest day, channels, emoji and more on one picture for your members. Only you see it until you post it.</p>
+        </div></header>
+        <div class="cf-rows">
+            <div class="cf-row" id="ins-recap-start">
+                <div class="cf-row-text">
+                    <span class="cf-row-label">Not made yet</span>
+                    <p class="cf-row-desc">In December and January it shows the whole year, in between the year so far.</p>
+                </div>
+                <div class="cf-row-control"><button type="button" class="btn btn-secondary" id="ins-recap-make">Make the picture</button></div>
+            </div>
+            <div id="ins-recap-state" hidden></div>
+            <div class="cf-row cf-row--stack" id="ins-recap-view" hidden>
+                <a id="ins-recap-open" href="#" target="_blank" rel="noopener" title="Open the picture in full size"><img class="ins-recap-img" id="ins-recap-img" alt=""></a>
+            </div>
+            <div class="cf-row cf-row--stack" id="ins-recap-show" role="group" aria-labelledby="ins-recap-show-label" hidden>
+                <div class="cf-row-text">
+                    <span class="cf-row-label" id="ins-recap-show-label">What it shows</span>
+                    <p class="cf-row-desc">Only numbers worth showing are offered. Members who hid from leaderboards with /privacy are never named.</p>
+                </div>
+                <div class="ins-recap-facts" id="ins-recap-facts"></div>
+            </div>
+            <div class="cf-row" id="ins-recap-where" hidden>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="ins-recap-channel">Channel</label>
+                    <p class="cf-row-desc">The picture names only channels that everybody who sees this one can open.</p>
+                </div>
+                <div class="cf-row-control"><select class="form-select" id="ins-recap-channel"></select></div>
+            </div>
+            <div class="cf-row cf-row--stack" id="ins-recap-words" hidden>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="ins-recap-text">Text above the picture</label>
+                    <p class="cf-row-desc">Optional. Nobody is pinged by it.</p>
+                </div>
+                <div class="cf-row-control"><textarea class="form-control" id="ins-recap-text" rows="2" maxlength="2000"></textarea></div>
+            </div>
+            <div class="cf-section-foot" id="ins-recap-foot" hidden>
+                <span class="cf-foot-note" id="ins-recap-note" role="status"></span>
+                <a class="btn btn-secondary" id="ins-recap-save" href="#" download>Download</a>
+                <button type="button" class="btn btn-primary" id="ins-recap-post">Post</button>
+            </div>
+        </div>
+    </section>
 
     <section class="cf-section" aria-labelledby="ins-heat-title">
         <header class="cf-section-head"><div>
@@ -117,12 +171,28 @@
         <div class="cf-rows"><div id="ins-dead"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
     </section>
 
+    <section class="cf-section" aria-labelledby="ins-str-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ins-str-title">While your streamers are live</h2>
+            <p class="cf-section-desc">Streamers this server announces, last 4 weeks. Messages while they are live are next to the same time of day when they are not. A server is often quieter during a stream, because people are in the stream’s own chat.</p>
+        </div></header>
+        <div class="cf-rows"><div id="ins-str"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
     <section class="cf-section" aria-labelledby="ins-flow-title">
         <header class="cf-section-head"><div>
             <h2 class="cf-section-title" id="ins-flow-title">Joins and leaves</h2>
             <p class="cf-section-desc">Members who joined (above the line) and left (below it) each week, last 26 weeks. A kick or ban counts as a leave.</p>
         </div></header>
         <div class="cf-rows"><div id="ins-flow"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ins-inv-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ins-inv-title">Who invited them</h2>
+            <p class="cf-section-desc">Whose invites new members used in the last 180 days, and how many of those are still here. Somebody who came back counts once. <a href="?page=stat-roles">Stat roles</a> can give a role to members who invite many.</p>
+        </div></header>
+        <div class="cf-rows"><div id="ins-inv"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
     </section>
 
     <section class="cf-section" aria-labelledby="ins-ret-title">
@@ -285,6 +355,135 @@
         show('ins-ret', el('div', 'ins-scroll', [t]));
     }
 
+    const PLATFORM = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', trovo: 'Trovo', rumble: 'Rumble' };
+    const rate = (v) => (v == null ? '-' : v >= 10 ? Math.round(v).toLocaleString() : (Math.round(v * 10) / 10).toLocaleString());
+    function renderStreams(s) {
+        const more = s.waiting ? `${fmt(s.waiting)} more streamed too little, or almost all the time, so there is nothing to compare with yet.` : null;
+        if (!s.rows.length) {
+            return show('ins-str', s.waiting ? state('empty', 'Not enough to compare yet', 'A streamer shows up here after streaming on 3 days, with hours they were not live to compare with.')
+                : state('empty', 'No announced streamer was live in the last 4 weeks'));
+        }
+        const t = el('table', 'ins-table');
+        t.append(el('thead', null, [
+            el('tr', null, [el('th', null, 'Streamer', { rowspan: '2', scope: 'col' }), el('th', null, 'Streams', { rowspan: '2', scope: 'col' }), el('th', null, 'Messages an hour', { colspan: '2', scope: 'colgroup' }), el('th', null, 'New members a day', { colspan: '2', scope: 'colgroup' })]),
+            el('tr', null, [el('th', null, 'Live', { scope: 'col' }), el('th', 'muted', 'Same time, not live', { scope: 'col' }), el('th', null, 'Stream days', { scope: 'col' }), el('th', 'muted', 'Other days', { scope: 'col' })])]));
+        const tb = el('tbody');
+        s.rows.forEach((r) => tb.append(el('tr', null, [
+            el('td', null, [r.name, ' ', el('span', 'muted', r.platforms.map((p) => PLATFORM[p] || p).join(', '))]),
+            el('td', null, fmt(r.streams), { title: `${fmt(r.hours)} hours live` }), el('td', null, rate(r.live)), el('td', 'muted', rate(r.usual)), el('td', null, rate(r.joinsLive)), el('td', 'muted', rate(r.joinsUsual))])));
+        t.append(tb);
+        show('ins-str', el('div', null, [el('div', 'ins-scroll', [t]), more ? el('p', 'ins-note ins-pad', more) : null]));
+    }
+
+    // ── who invited them ──
+    const people = (n, rest) => `${fmt(n)} ${n === 1 ? 'member' : 'members'} ${rest}`;
+    function renderInviters(d) {
+        const notes = [];
+        if (d.unknown) notes.push(`${people(d.unknown, 'joined without anybody\u2019s invite on record: through the server\u2019s own link, Server Discovery or an invite that was gone.')}`);
+        if (d.hidden) notes.push(`${people(d.hidden, 'came through somebody who hid from leaderboards.')}`);
+        if (!d.complete) notes.push('Discord did not send the member list just now, so who is still here is not shown.');
+        const note = () => (notes.length ? el('p', 'ins-note ins-pad', notes.join(' ')) : null);
+        if (!d.inviters.length) {
+            return show('ins-inv', el('div', null, [state('empty', 'Nobody has brought in a member yet', 'The bot notes whose invite somebody used when they join. It needs Manage Server to see that.'), note()]));
+        }
+        const row = (i) => el('tr', null, [
+            el('td', null, [window.CFUser ? CFUser.cell(i.user, { size: 'sm' }) : (i.user.displayName || i.user.username || i.user.id), i.bot ? el('span', 'muted', ' bot') : null]),
+            el('td', 'when', fmt(i.recent)), el('td', null, fmt(i.joined)), el('td', null, i.here === null ? '-' : `${fmt(i.here)} (${pct(i.here / i.joined)})`)]);
+        const FIRST = 10;
+        const body = el('tbody', null, d.inviters.slice(0, FIRST).map(row));
+        const t = el('table', 'ins-table ins-inv', [el('thead', null, [el('tr', null, ['Invited by', 'Last 30 days', 'Joined', 'Still here'].map((h, n) => el('th', n === 1 ? 'when' : null, h, { scope: 'col' })))]), body]);
+        let more = null;
+        if (d.inviters.length > FIRST) {
+            const button = el('button', 'btn btn-secondary btn-sm', `Show all ${fmt(d.inviters.length)}`, { type: 'button' });
+            button.addEventListener('click', () => { body.append(...d.inviters.slice(FIRST).map(row)); more.remove(); });
+            more = el('div', 'ins-inv-more', [button]);
+        }
+        show('ins-inv', el('div', null, [el('div', 'ins-scroll', [t]), more, note()]));
+    }
+    // After cf-user.js (deferred), which draws the names.
+    document.addEventListener('DOMContentLoaded', async () => {
+        try {
+            const r = await fetch(`/manage/${GID}/insights/inviters`, { credentials: 'same-origin' });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            renderInviters(await r.json());
+        } catch (e) { show('ins-inv', state('error', 'Could not load who invited them', 'Reload the page to try again.')); }
+    });
+
+    // ── your year in a picture ──
+    (function () {
+        const $ = (id) => document.getElementById(`ins-recap-${id}`);
+        const left = new Set();       // what the picture leaves out
+        let year = '', timer = null;
+        const picture = () => `/manage/${GID}/insights/recap/picture?${new URLSearchParams({ channel: $('channel').value, leave: [...left].join(','), at: Date.now() })}`;
+        const say = (node) => { $('state').replaceChildren(node || ''); $('state').hidden = !node; };
+        const note = (...parts) => $('note').replaceChildren(...parts);
+        const ask = async (url, options) => {
+            const r = await fetch(url, { credentials: 'same-origin', ...options });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || 'That did not work. Try again in a minute.');
+            return d;
+        };
+        function draw() {
+            const none = $('facts').querySelectorAll('input:checked').length === 0;
+            $('post').disabled = none || !$('channel').value;
+            $('view').hidden = none;
+            if (none) return note('Tick at least one thing to show.');
+            $('img').classList.add('is-old');
+            $('img').src = picture();
+            $('save').href = $('open').href = $('img').src;
+            $('save').setAttribute('download', `our-${year}.png`);
+        }
+        $('img').addEventListener('load', () => { $('img').classList.remove('is-old'); });
+        $('img').addEventListener('error', () => { $('img').classList.remove('is-old'); note('The picture could not be drawn. Try again in a minute.'); });
+        /** 'busiest day Saturday 14 March' under "Busiest day" -> 'Saturday 14 March' */
+        const under = (f) => { const t = f.text.toLowerCase().startsWith(f.label.toLowerCase()) ? f.text.slice(f.label.length).trim() : f.text; return t.charAt(0).toUpperCase() + t.slice(1); };
+        /** The facts and, in `alt`, what the picture says. Asked again for another channel: who sees it decides which channels may be named. */
+        async function facts() {
+            const d = await ask(`/manage/${GID}/insights/recap?${new URLSearchParams({ channel: $('channel').value })}`);
+            year = d.year;
+            $('title').textContent = `Your ${d.year} in a picture`;
+            $('img').alt = `${d.title}: ${d.facts.map((f) => f.text).join('; ')}`;
+            $('facts').replaceChildren(...d.facts.map((f) => {
+                const tick = el('input', null, null, { type: 'checkbox', id: `ins-recap-f-${f.key}` });
+                tick.checked = !left.has(f.key);
+                tick.addEventListener('change', () => { if (tick.checked) left.delete(f.key); else left.add(f.key); note(); clearTimeout(timer); timer = setTimeout(draw, 250); });
+                return el('label', 'cf-choice', [tick, el('span', null, [f.label, el('span', 'cf-choice-desc', under(f))])], { for: tick.id });
+            }));
+            return d;
+        }
+        $('make').addEventListener('click', async () => {
+            $('make').disabled = true;
+            say(state('loading', 'Counting'));
+            try {
+                const d = await facts();
+                if (!d.enough) {
+                    return say(state('empty', 'Not enough to fill a picture yet', d.facts.length
+                        ? `So far there is this to show: ${d.facts.map((f) => f.text).join('; ')}. A picture needs three such things.`
+                        : 'It needs some messages, new members or time in voice while the bot is here. Come back when more has happened.'));
+                }
+                say(null);
+                $('channel').replaceChildren(el('option', null, 'Pick a channel', { value: '' }), ...d.channels.map((c) => el('option', null, `#${c.name}`, { value: c.id })));
+                ['view', 'show', 'where', 'words', 'foot'].forEach((id) => { $(id).hidden = false; });
+                $('start').hidden = true;
+                if (!d.channels.length) note('There is no channel where both you and the bot can write. You can still download the picture.');
+                draw();
+            } catch (e) { say(state('error', 'Could not make the picture', e.message)); } finally { $('make').disabled = false; }
+        });
+        $('channel').addEventListener('change', async () => {
+            note();
+            try { await facts(); draw(); } catch (e) { note(e.message); }
+        });
+        $('post').addEventListener('click', async () => {
+            $('post').disabled = true;
+            note('Posting');
+            try {
+                const d = await ask(`/manage/${GID}/insights/recap`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ channel: $('channel').value, leave: [...left], text: $('text').value }) });
+                note(`Posted in #${d.channel}. `, el('a', null, 'Open it', { href: d.url, target: '_blank', rel: 'noopener' }));
+            } catch (e) { note(e.message); $('post').disabled = false; }
+        });
+    })();
+
     async function load() {
         try {
             const r = await fetch(`/manage/${GID}/insights/data`, { credentials: 'same-origin' });
@@ -293,11 +492,12 @@
             document.getElementById('ins-k-msgs').textContent = fmt(d.heatmap.total);
             renderHeat(d.heatmap);
             renderChannels(d.channels, d.botSeesServer);
+            renderStreams(d.streams);
             renderFlow(d.flow);
             renderRetention(d.retention, d.retentionTotals);
             if (d.updatedAt) document.getElementById('ins-foot').append(` Last rebuilt ${new Date(d.updatedAt).toLocaleString()}.`);
         } catch (e) {
-            ['ins-heat', 'ins-busy', 'ins-quiet', 'ins-dead', 'ins-flow', 'ins-ret'].forEach((id) => show(id, state('error', 'Could not load the insights', 'Reload the page to try again.')));
+            ['ins-heat', 'ins-busy', 'ins-quiet', 'ins-dead', 'ins-str', 'ins-flow', 'ins-ret'].forEach((id) => show(id, state('error', 'Could not load the insights', 'Reload the page to try again.')));
         }
     }
     load();

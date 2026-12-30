@@ -8,11 +8,13 @@
  */
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { builtinList } from '../../services/certifried-bot/command-state.js';
 
 export const IMPORT_PAGE_ID = 'stream-bot-import';
 
 export async function importPage(demo, { root }) {
     const imp = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+    await imp('tests/fixtures/stream-bot-steps.js');   // the real step list, which imported steps are checked against
     const [fx, fb, sbp, mapper, report, catalog] = await Promise.all([
         imp('tests/fixtures/stream-bot-import.js'), imp('core/stream-bot/import/firebot.js'), imp('core/stream-bot/import/streamerbot.js'),
         imp('core/stream-bot/import/mapper.js'), imp('core/stream-bot/import/report.js'), imp('core/stream-bot/import/catalog.js'),
@@ -49,20 +51,19 @@ export async function importPage(demo, { root }) {
     };
 }
 
-/** The stream bot's Twitch commands page (/stream/bot/commands/:channelId) with invented Maple Hollow data. */
-export const CHANNEL_COMMANDS_PAGE_ID = 'stream-bot-channel-commands';
+/** The chat bot's commands page of a Kick channel (/kick/channel/:channelId/commands) with invented Maple Hollow data. */
 export function channelCommandsPage() {
     const imported = 'Imported from Firebot';
     return {
-        template: 'stream-bot/channel-commands',
+        template: 'kick/channel-commands',
         locals: {
-            active: 'commands', pageTitle: 'Commands for maplehollow_tv', bots: [],
-            channel: { id: 2, channel_id: '700000001', channel_name: 'maplehollow_tv', platform: 'twitch', features_enabled: '{"commands":false}' },
-            commands: [
-                { command_key: 'so', default_aliases: null, description: 'Shout out another streamer', category: 'community', cooldown_default: 30, mod_only: 1 },
+            user: { id: 1, name: 'maple' },
+            channel: { id: 2, channel_id: '700000002', channel_name: 'maplehollow', platform: 'kick', features_enabled: '{"commands":false,"trivia":true}' },
+            commands: builtinList([
+                { command_key: 'so', default_aliases: '["shoutout"]', description: 'Shout out another streamer', category: 'community', cooldown_default: 30, mod_only: 1 },
                 { command_key: 'trivia', default_aliases: null, description: 'Start a trivia round', category: 'games', cooldown_default: 60, mod_only: 0 },
-            ],
-            channelCommands: [{ command_key: 'trivia', is_enabled: 0, custom_aliases: null, custom_response: null, cooldown_override: null, mod_only: 0 }],
+                { command_key: 'uptime', default_aliases: null, description: 'How long the stream has been live', category: 'utility', cooldown_default: 10, mod_only: 0 },
+            ], [{ command_key: 'trivia', is_enabled: 0, custom_aliases: '["quiz"]', custom_response: null, cooldown_override: null, mod_only: 0 }], '{"commands":false,"trivia":true}'),
             customCommands: [
                 { id: 31, command_name: 'lurk', response: '{{username}} is lurking in the grove', cooldown: 0, mod_only: 0, is_enabled: 0, use_count: 0, created_by: imported },
                 { id: 32, command_name: 'socials', response: 'Find us at maplehollow.example', cooldown: 30, mod_only: 0, is_enabled: 0, use_count: 0, created_by: imported },

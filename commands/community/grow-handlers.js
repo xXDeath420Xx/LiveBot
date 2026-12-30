@@ -6,7 +6,9 @@
 import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { membersOf, namesFor } from '../../core/user-resolve.js';
 import { getConfig } from '../../core/feature-config.js';
+import { findStrain } from '../../services/certifried-bot/commands/strain.js';
 
 /**
  * The Grow Toolkit page's "Competition announcements" channel, when it is set, usable, and not
@@ -90,12 +92,57 @@ export async function handleStrainAdd(interaction) {
     }
 }
 
+// Two lists: strains members of this server added (strain_database), and the big one the chat bot's !strain reads
+// (tokes_strains). Most rows of the big one are only a name; their THC is the same guess for every strain of a type.
+const GUESSED_THC = { hybrid: [12, 20], indica: [12, 18], sativa: [14, 22] };
+const words = (json) => { try { return (Array.isArray(json) ? json : JSON.parse(json || '[]')).join(', '); } catch { return ''; } };
+const hasDetails = (s) => !!(words(s.effects) || words(s.flavors) || s.description);
+const typeName = (type) => (type && type !== 'unknown' ? type.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()) : null);
+
+function listedThc(s) {
+    const [min, max] = [Number(s.thc_min), Number(s.thc_max)];
+    const guess = GUESSED_THC[s.strain_type];
+    if (!max || (guess && min === guess[0] && max === guess[1])) return null;
+    return min && min !== max ? `${min}% to ${max}%` : `${max}%`;
+}
+
+/** The card of a strain a member added. */
+function addedStrainEmbed(s, color) {
+    const embed = new EmbedBuilder()
+        .setColor(color)
+        .setTitle(s.name)
+        .setDescription(`*by ${s.breeder}*`)
+        .addFields(
+            { name: 'Type', value: typeName(s.type), inline: true },
+            { name: 'Flower Time', value: `${s.flower_days} days`, inline: true },
+            { name: 'Difficulty', value: '⭐'.repeat(s.difficulty) + '☆'.repeat(5 - s.difficulty), inline: true }
+        )
+        .setFooter({ text: `Added in this server • Strain ID: #${s.id}` });
+    if (s.thc_range) embed.addFields({ name: 'THC', value: s.thc_range, inline: true });
+    if (s.effects) embed.addFields({ name: 'Effects', value: s.effects, inline: false });
+    if (s.flavors) embed.addFields({ name: 'Flavors/Terps', value: s.flavors, inline: false });
+    if (s.notes) embed.addFields({ name: 'Grow Notes', value: s.notes.slice(0, 1024), inline: false });
+    return embed;
+}
+
+/** The card of a strain from the big list. */
+function listedStrainEmbed(s, color) {
+    const embed = new EmbedBuilder().setColor(color).setTitle(s.name).setFooter({ text: 'From the strain list' });
+    if (!hasDetails(s)) return embed.setDescription('Only the name of this strain is known.');
+    if (s.description) embed.setDescription(s.description);
+    const fields = [
+        ['Type', typeName(s.strain_type)], ['THC', listedThc(s)], ['Effects', words(s.effects)], ['Flavors', words(s.flavors)],
+        ['Parents', [s.parent_1, s.parent_2].filter(Boolean).join(' x ')],
+    ];
+    return embed.addFields(fields.filter(([, value]) => value).map(([name, value]) => ({ name, value, inline: name === 'Type' || name === 'THC' })));
+}
+
 export async function handleStrainSearch(interaction) {
     await interaction.deferReply();
     const query = interaction.options.getString('query');
 
     try {
-        const [strains] = await pool.execute(
+        const [added] = await pool.execute(
             `SELECT id, name, breeder, type, flower_days, difficulty
             FROM strain_database
             WHERE (guild_id = ? OR guild_id IS NULL)
@@ -103,20 +150,30 @@ export async function handleStrainSearch(interaction) {
             ORDER BY name LIMIT 10`,
             [interaction.guild.id, `%${query}%`, `%${query}%`]
         );
+        const [listed] = await pool.execute(
+            `SELECT name, strain_type, effects, flavors, description FROM tokes_strains WHERE name LIKE ?
+            ORDER BY name LIKE ? DESC, (effects IS NOT NULL OR flavors IS NOT NULL OR description <> '') DESC, name LIMIT 10`,
+            [`%${query}%`, `${query}%`]
+        );
 
-        if (strains.length === 0) {
-            return await interaction.editReply(`No strains found matching "${query}". Add one with \`/grow strain add\`!`);
+        if (added.length + listed.length === 0) {
+            return await interaction.editReply({ content: `No strains found matching "${query}". Add one with \`/grow strain add\`!`, allowedMentions: { parse: [] } });
         }
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(`Strain Search: "${query}"`)
-            .setDescription(strains.map(s => {
-                const diffStars = '⭐'.repeat(s.difficulty);
-                const typeShort = s.type.charAt(0).toUpperCase();
-                return `**#${s.id}** - ${s.name} (${s.breeder})\n${typeShort} | ${s.flower_days}d | ${diffStars}`;
-            }).join('\n\n'))
-            .setFooter({ text: `Use /grow strain info <id> for details • ${strains.length} result(s)` });
+            .setTitle(`Strain Search: "${query}"`.slice(0, 256))
+            .setFooter({ text: 'Use /grow strain info with a name for details' });
+        if (added.length) {
+            embed.addFields({ name: 'Added in this server', value: added.map(s =>
+                `**#${s.id}** ${s.name} (${s.breeder}) · ${typeName(s.type)} · ${s.flower_days} days · ${'⭐'.repeat(s.difficulty)}`).join('\n').slice(0, 1024) });
+        }
+        if (listed.length) {
+            embed.addFields({ name: 'Strain list', value: listed.map(s => {
+                const about = hasDetails(s) ? [typeName(s.strain_type), words(s.effects).split(', ').slice(0, 3).join(', ')].filter(Boolean) : [];
+                return [`**${s.name}**`, ...about].join(' · ');
+            }).join('\n').slice(0, 1024) });
+        }
 
         await interaction.editReply({ embeds: [embed] });
     } catch (error) {
@@ -127,36 +184,21 @@ export async function handleStrainSearch(interaction) {
 
 export async function handleStrainInfo(interaction) {
     await interaction.deferReply();
-    const id = interaction.options.getInteger('id');
+    const asked = interaction.options.getString('strain').trim();
+    const id = asked.match(/^#?(\d+)$/)?.[1];
 
     try {
-        const [strains] = await pool.execute('SELECT * FROM strain_database WHERE id = ?', [id]);
+        const [[added]] = await pool.execute(
+            `SELECT * FROM strain_database WHERE (guild_id = ? OR guild_id IS NULL) AND ${id ? 'id' : 'name'} = ? ORDER BY id DESC LIMIT 1`,
+            [interaction.guild.id, id || asked]
+        );
+        const color = themeColor(interaction.guildId, 'accent');
+        if (added) return await interaction.editReply({ embeds: [addedStrainEmbed(added, color).setTimestamp(new Date(added.created_at))] });
 
-        if (strains.length === 0) {
-            return await interaction.editReply(`No strain found with ID #${id}`);
-        }
+        const listed = await findStrain(asked);
+        if (listed) return await interaction.editReply({ embeds: [listedStrainEmbed(listed, color)] });
 
-        const s = strains[0];
-        const difficultyStars = '⭐'.repeat(s.difficulty) + '☆'.repeat(5 - s.difficulty);
-        const typeDisplay = s.type.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase());
-
-        const embed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'accent'))
-            .setTitle(`${s.name}`)
-            .setDescription(`*by ${s.breeder}*`)
-            .addFields(
-                { name: 'Type', value: typeDisplay, inline: true },
-                { name: 'Flower Time', value: `${s.flower_days} days`, inline: true },
-                { name: 'Difficulty', value: difficultyStars, inline: true }
-            );
-
-        if (s.thc_range) embed.addFields({ name: 'THC', value: s.thc_range, inline: true });
-        if (s.effects) embed.addFields({ name: 'Effects', value: s.effects, inline: false });
-        if (s.flavors) embed.addFields({ name: 'Flavors/Terps', value: s.flavors, inline: false });
-        if (s.notes) embed.addFields({ name: 'Grow Notes', value: s.notes, inline: false });
-
-        embed.setFooter({ text: `Strain ID: #${s.id}` }).setTimestamp(new Date(s.created_at));
-        await interaction.editReply({ embeds: [embed] });
+        await interaction.editReply({ content: `No strain found for "${asked}". Try \`/grow strain search\`.`, allowedMentions: { parse: [] } });
     } catch (error) {
         console.error('[Strain] Info error:', error);
         await interaction.editReply('Failed to get strain info.');
@@ -167,35 +209,18 @@ export async function handleStrainRandom(interaction) {
     await interaction.deferReply();
 
     try {
-        const [strains] = await pool.execute(
+        const [[added]] = await pool.execute(
             `SELECT * FROM strain_database WHERE guild_id = ? OR guild_id IS NULL ORDER BY RAND() LIMIT 1`,
             [interaction.guild.id]
         );
+        const [[listed]] = await pool.execute('SELECT * FROM tokes_strains WHERE effects IS NOT NULL ORDER BY RAND() LIMIT 1');
 
-        if (strains.length === 0) {
-            return await interaction.editReply('No strains in the database yet! Add one with `/grow strain add`');
-        }
+        // The big list has thousands, so a strain of this server would hardly ever come up: half and half.
+        const own = added && (!listed || Math.random() < 0.5);
+        if (!own && !listed) return await interaction.editReply('No strains in the database yet! Add one with `/grow strain add`');
 
-        const s = strains[0];
-        const difficultyStars = '⭐'.repeat(s.difficulty) + '☆'.repeat(5 - s.difficulty);
-        const typeDisplay = s.type.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase());
-
-        const embed = new EmbedBuilder()
-            .setColor(0xE91E63)
-            .setTitle(`Random Strain: ${s.name}`)
-            .setDescription(`*by ${s.breeder}*`)
-            .addFields(
-                { name: 'Type', value: typeDisplay, inline: true },
-                { name: 'Flower Time', value: `${s.flower_days} days`, inline: true },
-                { name: 'Difficulty', value: difficultyStars, inline: true }
-            );
-
-        if (s.thc_range) embed.addFields({ name: 'THC', value: s.thc_range, inline: true });
-        if (s.effects) embed.addFields({ name: 'Effects', value: s.effects, inline: false });
-        if (s.flavors) embed.addFields({ name: 'Flavors', value: s.flavors, inline: false });
-
-        embed.setFooter({ text: `Strain ID: #${s.id} • Use /grow strain random for another` });
-        await interaction.editReply({ embeds: [embed] });
+        const embed = own ? addedStrainEmbed(added, 0xE91E63) : listedStrainEmbed(listed, 0xE91E63);
+        await interaction.editReply({ embeds: [embed.setTitle(`Random Strain: ${(own ? added : listed).name}`)] });
     } catch (error) {
         console.error('[Strain] Random error:', error);
         await interaction.editReply('Failed to get random strain.');
@@ -213,7 +238,7 @@ export async function handleStrainTop(interaction) {
         );
 
         if (strains.length === 0) {
-            return await interaction.editReply('No strains in the database yet!');
+            return await interaction.editReply('Nobody has added a strain in this server yet. `/grow strain add` adds one, and `/grow strain search` also looks through the strain list.');
         }
 
         const embed = new EmbedBuilder()
@@ -223,7 +248,7 @@ export async function handleStrainTop(interaction) {
                 const diffStars = '⭐'.repeat(s.difficulty);
                 return `**${i + 1}.** ${s.name} (${s.breeder}) - ${diffStars}`;
             }).join('\n'))
-            .setFooter({ text: 'Use /grow strain search <name> for details' });
+            .setFooter({ text: 'Use /grow strain info with a name for details' });
 
         await interaction.editReply({ embeds: [embed] });
     } catch (error) {
@@ -820,11 +845,8 @@ export async function handleMentorList(interaction) {
             return await interaction.editReply('No mentors available. Be the first with `/grow mentor register`!');
         }
 
-        const mentorList = await Promise.all(mentors.map(async (m, i) => {
-            const member = await interaction.guild.members.fetch(m.user_id).catch(() => null);
-            const name = member?.displayName || 'Unknown';
-            return `**${i + 1}. ${name}**\n└ ${m.specialties}`;
-        }));
+        const name = await namesFor(interaction.guild, interaction.client, mentors.map((m) => m.user_id));
+        const mentorList = mentors.map((m, i) => `**${i + 1}. ${name(m.user_id)}**\n└ ${m.specialties}`);
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
@@ -842,6 +864,11 @@ export async function handleMentorList(interaction) {
 export async function handleMentorFind(interaction) {
     await interaction.deferReply();
     const topic = interaction.options.getString('topic').toLowerCase();
+    /** The mentors who are still in the server, one line each. */
+    const stillHere = async (list) => {
+        const { members } = await membersOf(interaction.guild, list.map((m) => m.user_id));
+        return list.filter((m) => members.has(m.user_id)).map((m) => `• <@${m.user_id}> - ${m.specialties}`).join('\n');
+    };
 
     try {
         const [mentors] = await pool.execute(
@@ -859,25 +886,15 @@ export async function handleMentorFind(interaction) {
                 return await interaction.editReply(`No mentors found for "${topic}". None available.`);
             }
 
-            const mentorList = await Promise.all(anyMentors.map(async m => {
-                const member = await interaction.guild.members.fetch(m.user_id).catch(() => null);
-                return member ? `• ${member} - ${m.specialties}` : null;
-            }));
-
             return await interaction.editReply({
-                content: `No mentors specialize in "${topic}", but these are available:\n\n${mentorList.filter(Boolean).join('\n')}`
+                content: `No mentors specialize in "${topic}", but these are available:\n\n${await stillHere(anyMentors)}`
             });
         }
-
-        const mentorList = await Promise.all(mentors.map(async m => {
-            const member = await interaction.guild.members.fetch(m.user_id).catch(() => null);
-            return member ? `• ${member} - ${m.specialties}` : null;
-        }));
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'accent'))
             .setTitle(`Mentors for: ${topic}`)
-            .setDescription(mentorList.filter(Boolean).join('\n'))
+            .setDescription(await stillHere(mentors))
             .setFooter({ text: 'Send them a DM to start learning!' });
 
         await interaction.editReply({ embeds: [embed] });
@@ -1108,11 +1125,8 @@ export async function handleCompetitionEntries(interaction) {
             return await interaction.editReply('No entries yet! Be the first with `/grow competition enter`');
         }
 
-        const entryList = await Promise.all(entries.slice(0, 10).map(async (e, i) => {
-            const member = await interaction.guild.members.fetch(e.user_id).catch(() => null);
-            const name = member?.displayName || 'Unknown';
-            return `**${i + 1}.** ${name}${e.description ? ` - "${e.description.slice(0, 50)}"` : ''}`;
-        }));
+        const name = await namesFor(interaction.guild, interaction.client, entries.slice(0, 10).map((e) => e.user_id));
+        const entryList = entries.slice(0, 10).map((e, i) => `**${i + 1}.** ${name(e.user_id)}${e.description ? ` - "${e.description.slice(0, 50)}"` : ''}`);
 
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'accent'))
@@ -1239,7 +1253,7 @@ export async function handleTip(interaction) {
             .setTitle(`${emoji} ${tip.title}`)
             .setDescription(tip.content)
             .addFields({ name: 'Category', value: tip.category.charAt(0).toUpperCase() + tip.category.slice(1), inline: true })
-            .setFooter({ text: 'Run /grow tip again for another tip!' });
+            .setFooter({ text: 'Run /grow tools tip again for another tip.' });
 
         await interaction.reply({ embeds: [embed] });
     } catch (error) {

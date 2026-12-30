@@ -72,7 +72,7 @@
     #roleManagerPage .rm-role.rm-drop-after::after { bottom: -1px; }
     #roleManagerPage .rm-filterhint { margin: 2px 10px 6px; }
     #roleManagerPage .rm-orderbar {
-        position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--cf-2);
+        position: sticky; bottom: var(--cfs-bar-h, 0px); z-index: 1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--cf-2);
         padding: var(--cf-3) var(--cf-5); border-top: 1px solid var(--cf-border); background: var(--cf-surface);
     }
     #roleManagerPage .rm-orderbar[hidden] { display: none; }
@@ -92,7 +92,7 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-tag"></i>
-                <span>Roles</span>
+                <h1><%= locals.pageTitle || 'Roles' %></h1>
             </div>
             <div class="page-section-subtitle">
                 To create many roles at once, use <a href="/manage/<%= guild.id %>?page=bulk-roles">Bulk roles</a>.
@@ -153,7 +153,7 @@
             <header class="cf-section-head">
                 <div>
                     <h2 class="cf-section-title" id="rm-lookup-title">Look up a member</h2>
-                    <p class="cf-section-desc">See a member's roles, their role history, and what they had when they last left. A user ID works for people who have left.</p>
+                    <p class="cf-section-desc">Warn, time out, kick or ban a member, change their cases, and see their roles, their role history and what they had when they last left. A user ID works for people who have left.</p>
                 </div>
             </header>
             <div class="cf-rows">
@@ -168,6 +168,9 @@
     </div>
 </div>
 
+<%# The two panels on a member's page. Before the script: it opens ?member= as soon as its answer is there. %>
+<%- include('_member-risk') %>
+<%- include('_member-moderation') %>
 <script>
 (function () {
   const root = document.getElementById('roleManagerPage');
@@ -356,7 +359,7 @@
   }
   $('rmOrderSave').addEventListener('click', saveOrder);
   $('rmOrderReset').addEventListener('click', resetOrder);
-  window.addEventListener('beforeunload', (e) => { if (movedCount()) { e.preventDefault(); e.returnValue = ''; } });
+  (window.cfUnsavedWatch = window.cfUnsavedWatch || []).push(() => (movedCount() ? 'The new order of the roles' : ''));   // js/cf-unsaved.js asks before leaving
 
   function renderList() {
     const f = $('rmFilter').value.trim().toLowerCase();
@@ -622,7 +625,7 @@
     ['tooHigh', 'Above what you or the bot can give'], ['managed', 'Managed by an integration'],
   ];
 
-  async function openMember(userId) {
+  async function openMember(userId, said = '') {
     showTab('members');
     $('rmMemberResults').replaceChildren();
     const box = $('rmMemberDetail');
@@ -682,25 +685,29 @@
             h('div', { className: 'rm-history-what' }, HISTORY_LABEL[e.type] ? HISTORY_LABEL[e.type]() : e.type, e.roles.map(x => chip(x))))))
         : note('No role changes recorded.');
 
-      box.replaceChildren(
-        section(title, '', current),
+      const who = h('div', { className: 'cf-section' }, h('div', { className: 'cf-rows' }, h('div', { className: 'rm-head' }, title)));
+      box.replaceChildren(who,
+        section('Roles', '', current),
         section('When they last left', ll ? `Left ${when(ll.leftAt)}, ${ll.source === 'sticky' ? 'saved by Sticky Roles' : 'rebuilt from the role history below'}.` : '', left),
         section('Role history', d.historyStartsAt
           ? `Recorded by the bot since ${when(d.historyStartsAt)}. Changes made while the bot was offline aren't included.`
           : 'Nothing recorded for this member.', history));
 
       // Risk insight (core/member-insight.js), built as DOM by the shared _member-risk partial.
-      if (window.cfuRenderMemberRisk) {
-        const riskBox = document.createElement('div');
-        box.prepend(riskBox);
-        window.cfuRenderMemberRisk(riskBox, guildId, userId);
-      }
+      const riskBox = h('div', { className: 'cf-section' });
+      who.after(riskBox);
+      window.cfuRenderMemberRisk(riskBox, guildId, userId);
+      // Warn, time out, kick, ban, notes and cases (_member-moderation.ejs). `said`: what a kick or ban did, after loading again.
+      const modBox = h('div', { className: 'cf-section' });
+      who.after(modBox);
+      window.cfuRenderMemberModeration(modBox, guildId, userId, { said, reload: (message) => openMember(userId, message) });
     } catch (err) { box.replaceChildren(); showError(err.message); }
   }
 
-  load();
+  // ?member=<id> opens a member straight away (the cases on the Moderation page link here).
+  const asked = new URLSearchParams(location.search).get('member');
+  if (asked || new URLSearchParams(location.search).get('tab') === 'members') showTab('members');
+  load().then(() => { if (/^\d{17,20}$/.test(asked || '')) openMember(asked); });
 })();
 </script>
 
-
-<%- include('_member-risk') %>

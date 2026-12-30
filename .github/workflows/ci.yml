@@ -57,7 +57,6 @@ jobs:
             package-lock.json
             dashboard/package-lock.json
             stream-relay/package-lock.json
-            cinema/package-lock.json
             windrose-agent/package-lock.json
             cf-jellyfin/package-lock.json
       - name: Install (npm ci against package-lock.json)
@@ -65,19 +64,20 @@ jobs:
       - name: Lockfiles of the side services install cleanly
         run: |
           set -euo pipefail
-          for d in dashboard stream-relay cinema windrose-agent cf-jellyfin; do
+          for d in dashboard stream-relay windrose-agent cf-jellyfin; do
             echo "::group::npm ci in $d"
             (cd "$d" && npm ci --ignore-scripts --no-audit --no-fund)
             echo "::endgroup::"
           done
-          rm -rf dashboard/node_modules stream-relay/node_modules cinema/node_modules windrose-agent/node_modules cf-jellyfin/node_modules
+          # The tests load the dashboard and the relay, so their packages stay.
+          rm -rf windrose-agent/node_modules cf-jellyfin/node_modules
       - name: Lint
         run: npm run lint --if-present
       - name: Syntax check (every .js / .mjs / .cjs file)
         run: node --experimental-vm-modules --no-warnings scripts/publish/syntax-check.mjs .
       # tests/ci-list.txt holds the tests that need no MySQL, Redis or Discord.
       - name: Tests (DB-free subset)
-        run: node --test --test-force-exit --test-timeout=60000 $(grep -v '^#' tests/ci-list.txt)
+        run: node --test --test-force-exit --test-timeout=60000 --import ./tests/fixtures/flush-before-exit.js $(grep -v '^#' tests/ci-list.txt)
 
   studio:
     name: CertiFried Studio (Windows)

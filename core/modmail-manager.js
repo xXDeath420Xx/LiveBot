@@ -166,13 +166,16 @@ async function insertMessage(threadId, authorId, authorType, content, attachment
             opts.internal ? 1 : 0, opts.anonymous ? 1 : 0, opts.sourceMessageId || null,
         ]
     );
-    // Track Awaiting Response state: only user/staff replies move the needle, system messages
-    // and internal mod notes don't (migration 348 added the thread-level timestamps).
-    if (!opts.internal && (authorType === 'user' || authorType === 'staff')) {
-        const col = authorType === 'user' ? 'last_user_reply_at' : 'last_staff_reply_at';
-        pool.execute(`UPDATE modmail_threads SET ${col} = NOW() WHERE id = ?`, [threadId])
+    // The member waits for staff from now on (last_user_reply_at and last_staff_reply_at, migration 348); staffReplied() ends that.
+    if (authorType === 'user') {
+        pool.execute('UPDATE modmail_threads SET last_user_reply_at = NOW() WHERE id = ?', [threadId])
             .catch(() => { /* non-fatal */ });
     }
+}
+
+/** Staff answered, in the channel or from the dashboard. An answer that could not be delivered leaves the member waiting. */
+export async function staffReplied(threadId, delivered) {
+    await pool.execute(`UPDATE modmail_threads SET last_activity_at = NOW()${delivered ? ', last_staff_reply_at = NOW()' : ''} WHERE id = ?`, [threadId]);
 }
 
 async function touchThread(threadId) {
@@ -428,6 +431,33 @@ async function collectCarriedMessages(dm, originId, userId) {
     return out;
 }
 
+// What the member is told; also what the Modmail page shows (core/post-previews/modmail.js).
+
+/** Their conversation is open, `relayed` messages went to the staff. `isNew` false: they had one already. */
+export function openedNotice(guild, cfg, relayed, isNew = true) {
+    return new EmbedBuilder()
+        .setColor(themeColor(guild.id, 'success'))
+        .setAuthor({ name: guild.name, iconURL: guild.iconURL() ?? undefined })
+        .setTitle(isNew ? 'Conversation opened' : 'Added to your open conversation')
+        .setDescription(
+            (isNew ? `${cfg.greeting_message || DEFAULT_GREETING}\n\n` : '') +
+            `${relayed ? `${relayed} message${relayed === 1 ? ' has' : 's have'} been sent to the staff of **${guild.name}**.` : `You're connected to the staff of **${guild.name}**.`} ` +
+            'Keep writing here to add more; their replies will arrive in this DM.'
+        )
+        .setFooter({ text: 'Only server staff can read this conversation.' });
+}
+
+/** Staff closed it. `guild` is null when the bot cannot see the server any more. */
+export function closedNotice(guildId, guild, cfg, reason) {
+    return new EmbedBuilder()
+        .setColor(themeColor(guildId, 'warning'))
+        .setAuthor({ name: guild?.name || 'Server staff', iconURL: guild?.iconURL() ?? undefined })
+        .setTitle('Conversation closed')
+        .setDescription(`${cfg?.close_message || DEFAULT_CLOSE}${reason ? `\n\n**Reason:** ${truncate(reason, 1000)}` : ''}`)
+        .setFooter({ text: 'Message here again any time to start a new conversation.' })
+        .setTimestamp();
+}
+
 /**
  * The member chose a server (button or picker). Opens the thread (or reuses the open one) and
  * relays the original DM plus anything sent since.
@@ -475,17 +505,7 @@ export async function openFromPrompt(interaction, guildId, originMessageId) {
     }
     remember(lastRoute, keyFor(client, user.id), { guildId, at: Date.now() }, ROUTE_TTL_MS);
 
-    const greeting = new EmbedBuilder()
-        .setColor(themeColor(guildId, 'success'))
-        .setAuthor({ name: guild.name, iconURL: guild.iconURL() ?? undefined })
-        .setTitle(isNew ? 'Conversation opened' : 'Added to your open conversation')
-        .setDescription(
-            (isNew ? `${cfg.greeting_message || DEFAULT_GREETING}\n\n` : '') +
-            `${relayed ? `${relayed} message${relayed === 1 ? ' has' : 's have'} been sent to the staff of **${guild.name}**.` : `You're connected to the staff of **${guild.name}**.`} ` +
-            'Keep writing here to add more; their replies will arrive in this DM.'
-        )
-        .setFooter({ text: 'Only server staff can read this conversation.' });
-    await interaction.editReply({ embeds: [greeting], components: [] }).catch(() => {});
+    await interaction.editReply({ embeds: [openedNotice(guild, cfg, relayed, isNew)], components: [] }).catch(() => {});
     return true;
 }
 
@@ -784,7 +804,7 @@ export async function handleModmailStaffMessage(message) {
         await insertMessage(thread.id, message.author.id, 'staff', text, serialiseAttachments(attachments), {
             anonymous, sourceMessageId: message.id,
         });
-        await touchThread(thread.id);
+        await staffReplied(thread.id, delivered);
 
         if (delivered) {
             await message.react('✅').catch(() => {});
@@ -889,14 +909,7 @@ export async function closeThread({ client, thread, closedBy, reason = null, sha
     if (notifyMember) {
         try {
             const user = await client.users.fetch(thread.user_id);
-            const embed = new EmbedBuilder()
-                .setColor(themeColor(thread.guild_id, 'warning'))
-                .setAuthor({ name: guild?.name || 'Server staff', iconURL: guild?.iconURL() ?? undefined })
-                .setTitle('Conversation closed')
-                .setDescription(`${cfg?.close_message || DEFAULT_CLOSE}${shareReason && cleanReason ? `\n\n**Reason:** ${truncate(cleanReason, 1000)}` : ''}`)
-                .setFooter({ text: 'Message here again any time to start a new conversation.' })
-                .setTimestamp();
-            await user.send({ embeds: [embed] });
+            await user.send({ embeds: [closedNotice(thread.guild_id, guild, cfg, shareReason ? cleanReason : null)] });
         } catch (err) {
             logger.warn('[Modmail] Could not tell the member their thread closed', { threadId: thread.id, error: err.message, code: err.code });
         }

@@ -10,6 +10,7 @@
  *   invites           joins attributed to the member's invites (invite_tracker_logs, kept 180 days)
  *   account_age_days  days since the Discord account was created
  *   server_days       days since the member (last) joined this server
+ *   server_tag        1 while the member shows this server's tag next to their name (Discord's primary_guild), else 0
  */
 
 export const STAT_TYPES = Object.freeze({
@@ -19,6 +20,7 @@ export const STAT_TYPES = Object.freeze({
     invites: { label: 'Members invited', unit: 'invites', source: 'db', max: 1_000_000 },
     account_age_days: { label: 'Account age (days)', unit: 'days', source: 'member', max: 36_500 },
     server_days: { label: 'Days in this server', unit: 'days', source: 'member', max: 36_500 },
+    server_tag: { label: 'Wears the server tag', unit: '', source: 'member', max: 1, yesNo: true },
 });
 
 export const STAT_TYPE_KEYS = Object.freeze(Object.keys(STAT_TYPES));
@@ -64,7 +66,7 @@ export function normaliseRuleRows(input, { validRoleIds = null } = {}) {
             errors.push(`Rule ${i + 1}: unknown statistic "${statType}".`);
             return;
         }
-        const amount = Number(amountRaw);
+        const amount = spec.yesNo ? 1 : Number(amountRaw);
         if (!Number.isInteger(amount) || amount < 1 || amount > spec.max) {
             errors.push(`Rule ${i + 1}: the required ${spec.unit} must be a whole number from 1 to ${spec.max.toLocaleString('en-US')}.`);
             return;
@@ -91,6 +93,22 @@ export function memberTimeStats({ createdTimestamp, joinedTimestamp }, nowMs) {
     if (Number.isFinite(createdTimestamp)) out.account_age_days = Math.floor((nowMs - createdTimestamp) / DAY_MS);
     if (Number.isFinite(joinedTimestamp)) out.server_days = Math.floor((nowMs - joinedTimestamp) / DAY_MS);
     return out;
+}
+
+/**
+ * Does this person wear the tag of that server? 1 or 0; undefined when Discord has not said (then no role is given or taken for it).
+ * identityEnabled is false when they took the tag off, and null when Discord did, such as when the server lost its tag.
+ */
+export function wearsTag(user, guildId) {
+    if (!user || user.partial || user.primaryGuild === undefined) return undefined;
+    return user.primaryGuild?.identityEnabled === true && String(user.primaryGuild.identityGuildId) === String(guildId) ? 1 : 0;
+}
+
+/** The servers whose tag somebody put on or took off with this profile change. */
+export function tagServers(before, after) {
+    const [was, is] = [before?.primaryGuild, after?.primaryGuild];
+    if (was?.identityGuildId === is?.identityGuildId && was?.identityEnabled === is?.identityEnabled) return [];
+    return [...new Set([was?.identityGuildId, is?.identityGuildId].filter(Boolean).map(String))];
 }
 
 /** Smallest requirement per stat type — the cut-off for the sweep's aggregate queries. */
@@ -157,10 +175,11 @@ export function describeRule(rule) {
     const spec = STAT_TYPES[rule.stat_type];
     if (!spec) return `${rule.required_amount} ${rule.stat_type}`;
     if (rule.stat_type === 'level') return `level ${rule.required_amount}`;
+    if (rule.stat_type === 'server_tag') return 'wearing the server tag';
     return `${Number(rule.required_amount).toLocaleString('en-US')} ${spec.unit}${rule.stat_type.endsWith('_days') ? (rule.stat_type === 'server_days' ? ' in the server' : ' account age') : ''}`;
 }
 
 export default {
     STAT_TYPES, STAT_TYPE_KEYS, DB_STAT_TYPES, MEMBER_STAT_TYPES, MAX_RULES_PER_GUILD,
-    normaliseRuleRows, memberTimeStats, minimumByType, evaluateMember, describeRule,
+    normaliseRuleRows, memberTimeStats, wearsTag, tagServers, minimumByType, evaluateMember, describeRule,
 };

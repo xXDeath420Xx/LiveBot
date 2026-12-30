@@ -43,7 +43,8 @@ export async function attachWave4b(box, { fx, groups } = {}) {
     const countdowns = createCountdownStore({ db: pool, prefix, logger });
 
     const [{ withDefaults: viewerDefaults }] = await Promise.all([import('../viewers/settings.js')]);
-    const leaderboard = createLeaderboardData({ db: pool, prefix, store, viewerSettings: (p) => viewerDefaults(p?.settings?.viewers) });
+    const leaderboard = createLeaderboardData({ db: pool, prefix, store, viewerSettings: (p) => viewerDefaults(p?.settings?.viewers),
+        streamStart: (pid) => box.overlays?.ostore?.lastStreamStart(pid, new Date(Date.now() - 36 * 3600_000)) ?? null });
     const moderation = createWidgetModeration({ db: pool, prefix });
 
     const svc = box.overlays?.service || null;

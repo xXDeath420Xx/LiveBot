@@ -12,11 +12,9 @@
  * the CDN when it goes, so the fingerprint has to be taken while the message still exists.
  */
 import { EmbedBuilder, PermissionsBitField } from 'discord.js';
-import { addBlockedImage, listBlockedImages, removeBlockedImage } from '../../core/image-blocklist.js';
+import { blockPicturesOf, copiesText, listBlockedImages, removeBlockedImage } from '../../core/image-blocklist.js';
 import { themeColor } from '../../core/guild-theme.js';
 import logger from '../../utils/logger.js';
-
-const MESSAGE_LINK = /channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})/;
 
 function requireAdmin(interaction) {
     if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
@@ -33,44 +31,10 @@ export async function handleAdd(interaction) {
     const link = interaction.options.getString('message', true).trim();
     const label = interaction.options.getString('label') || null;
 
-    const parts = MESSAGE_LINK.exec(link);
-    if (!parts) {
-        return interaction.editReply(
-            'That does not look like a message link. Right-click the scam message → **Copy Message Link** and paste it here.'
-        );
-    }
-    const [, guildId, channelId, messageId] = parts;
-    if (guildId !== interaction.guildId) {
-        return interaction.editReply('That message is in a different server. You can only block images from this one.');
-    }
-
-    let message;
-    try {
-        const channel = await interaction.guild.channels.fetch(channelId);
-        message = await channel.messages.fetch(messageId);
-    } catch {
-        return interaction.editReply(
-            'I could not read that message — it may already be deleted, or I may not have access to that channel.\n'
-            + 'Discord removes the image from its CDN as soon as the message goes, so the blocklist entry has to be taken '
-            + 'while the message still exists.'
-        );
-    }
-
-    const images = [...message.attachments.values()].filter(a => a.contentType?.startsWith('image/'));
-    if (!images.length) return interaction.editReply('That message has no image attachments on it.');
-
-    const added = [];
-    const skipped = [];
-    for (const att of images.slice(0, 4)) {
-        const result = await addBlockedImage({
-            guildId: interaction.guildId,
-            url: att.url,
-            label: label || `${att.name} (via ${interaction.user.tag})`,
-            addedBy: interaction.user.id,
-        });
-        if (result.ok) added.push(`\`${att.name}\` — ${result.bitsSet}/64 bits of detail`);
-        else skipped.push(`\`${att.name}\` — ${result.reason}`);
-    }
+    const out = await blockPicturesOf(interaction.guild, link, { label, by: interaction.user });
+    if (out.text) return interaction.editReply(out.text);
+    const added = out.added.map((a) => `\`${a.name}\` — ${a.bitsSet}/64 bits of detail`);
+    const skipped = out.skipped.map((s) => `\`${s.name}\` — ${s.reason}`);
 
     logger.info('[Blocklist] operator updated the scam-image blocklist', {
         guildId: interaction.guildId, userId: interaction.user.id,
@@ -80,7 +44,7 @@ export async function handleAdd(interaction) {
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, added.length ? 'success' : 'warning'))
         .setTitle(added.length ? 'Added to the scam-image blocklist' : 'Nothing was added')
-        .setFooter({ text: 'Re-posts of these images are deleted on sight. 3 channels in 2 hours bans the poster.' });
+        .setFooter({ text: await copiesText(interaction.guildId) });
 
     if (added.length) embed.addFields({ name: `Blocked (${added.length})`, value: added.join('\n').slice(0, 1024) });
     if (skipped.length) embed.addFields({ name: `Skipped (${skipped.length})`, value: skipped.join('\n').slice(0, 1024) });

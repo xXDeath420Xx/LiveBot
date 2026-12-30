@@ -58,12 +58,41 @@ export async function getPlayer(userId) {
   const [rows] = await pool.execute('SELECT * FROM fishing_players WHERE user_id = ?', [userId]);
   if (rows.length) return normalize(rows[0]);
   await pool.execute(
-    `INSERT INTO fishing_players (user_id, coins, owned_rods, owned_locations, owned_pets)
+    `INSERT IGNORE INTO fishing_players (user_id, coins, owned_rods, owned_locations, owned_pets)
      VALUES (?, ?, ?, ?, ?)`,
     [userId, STARTER_COINS, JSON.stringify(['wooden']), JSON.stringify(['pond']), JSON.stringify([])]
   );
   const [again] = await pool.execute('SELECT * FROM fishing_players WHERE user_id = ?', [userId]);
   return normalize(again[0]);
+}
+
+/**
+ * Change a player under the lock of their row: `work(p, db)` gets the player as they are now and the connection to write with.
+ * A player is the same person in every server, so two presses can also arrive in two processes; here they are handled one after the
+ * other, and nothing is sold, claimed or given away twice. What `work` answers with ok: false is taken back.
+ * @param {string[]} also  other players it changes (a gift). All rows are locked in one order, so two people who give each other
+ *   something in the same moment do not wait for each other.
+ */
+async function changePlayer(userId, work, also = []) {
+  const ids = [userId, ...also].map(String);
+  for (const id of ids) await getPlayer(id);   // the rows have to be there to be locked
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const players = {};
+    for (const id of [...ids].sort()) {
+      const [[row]] = await conn.execute('SELECT * FROM fishing_players WHERE user_id = ? FOR UPDATE', [id]);
+      players[id] = normalize(row);
+    }
+    const result = await work(players[ids[0]], conn);
+    if (result?.ok === false) await conn.rollback(); else await conn.commit();
+    return result;
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
 }
 
 function normalize(row) {
@@ -149,10 +178,19 @@ function locationPool(location) {
 
 // ── Casting ─────────────────────────────────────────────────────────────────
 export async function cast(userId, guildId = null) {
-  const p = await getPlayer(userId);
+  const fcfg = guildId ? await getFeatureConfig('fishing', guildId).catch(() => null) : null;
+  const result = await changePlayer(userId, (p, db) => castLine(p, db, fcfg));
+  if (guildId && !result.cooldown) {
+    const fish = result.caught.filter(c => c.rarity !== 'junk');
+    await bumpGuildStats(guildId, userId, fish.length, 0);
+    await updateTournamentEntry(guildId, userId, fish);
+  }
+  return result;
+}
+
+async function castLine(p, db, fcfg) {
   const now = Date.now();
   const pet = p.pet ? PETS_BY_ID[p.pet] : null;
-  const fcfg = guildId ? await getFeatureConfig('fishing', guildId).catch(() => null) : null;
   const cooldown = castCooldownMs(fcfg ? fcfg.cooldown_seconds : null, pet);
   const remaining = p.lastCastAt + cooldown - now;
   if (remaining > 0) return { cooldown: true, remainingMs: remaining };
@@ -184,22 +222,17 @@ export async function cast(userId, guildId = null) {
   }
 
   const xpGain = caught.reduce((s, c) => s + (XP_PER_RARITY[c.rarity] || 1), 0);
-  const before = p;
-  await persistCatch(p, caught, baitConsumed, xpGain);
+  await persistCatch(p, db, caught, baitConsumed, xpGain);
 
   const newXp = p.xp + xpGain;
   const newLevel = levelFromXp(newXp);
-  const leveledUp = newLevel > before.level ? newLevel : null;
+  const leveledUp = newLevel > p.level ? newLevel : null;
 
-  // Quests (catch / rare), guild tally, tournament entry.
+  // Quests (catch / rare); the server's tally and its contest follow in cast().
   const quest = await applyQuest(p, {
     catch: caught.filter(c => c.rarity !== 'junk').length,
     rare: caught.filter(c => RARE_PLUS.includes(c.rarity)).length,
-  });
-  if (guildId) {
-    await bumpGuildStats(guildId, userId, caught.filter(c => c.rarity !== 'junk').length, 0);
-    await updateTournamentEntry(guildId, userId, caught.filter(c => c.rarity !== 'junk'));
-  }
+  }, db);
 
   return {
     cooldown: false, caught, location, rod, weather,
@@ -211,58 +244,49 @@ export async function cast(userId, guildId = null) {
   };
 }
 
-async function persistCatch(p, caught, baitConsumed, xpGain) {
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    let biggestKey = p.biggestKey, biggestWeight = p.biggestWeight, newCatches = 0, shinyCount = 0;
-    for (const c of caught) {
-      if (c.rarity === 'junk') continue;
-      newCatches++;
-      if (c.shiny) shinyCount++;
-      // sellable bucket — value_total adds up each fish's own value, so a sale pays
-      // what was caught (it used to price every fish at the species' biggest one, H-857)
-      await conn.execute(
-        `INSERT INTO fishing_inventory (user_id, fish_key, quantity, biggest_weight, value_total)
-         VALUES (?, ?, 1, ?, ?)
-         ON DUPLICATE KEY UPDATE quantity = quantity + 1,
-           biggest_weight = GREATEST(biggest_weight, VALUES(biggest_weight)),
-           value_total = value_total + VALUES(value_total)`,
-        [p.userId, c.key, c.weight, c.value]
-      );
-      // permanent bestiary record (survives selling)
-      await conn.execute(
-        `INSERT INTO fishing_records (user_id, fish_key, times_caught, best_weight, last_caught)
-         VALUES (?, ?, 1, ?, NOW())
-         ON DUPLICATE KEY UPDATE times_caught = times_caught + 1,
-           best_weight = GREATEST(best_weight, VALUES(best_weight)), last_caught = NOW()`,
-        [p.userId, c.key, c.weight]
-      );
-      if (c.weight > biggestWeight) { biggestWeight = c.weight; biggestKey = c.key; }
-    }
-    await conn.execute(
-      `UPDATE fishing_players
-         SET total_catches = total_catches + ?,
-             bait_uses = GREATEST(0, bait_uses - ?),
-             current_bait = CASE WHEN bait_uses - ? <= 0 THEN NULL ELSE current_bait END,
-             biggest_key = ?, biggest_weight = ?, last_cast_at = ?,
-             xp = xp + ?, level = ?, shiny_caught = shiny_caught + ?
-       WHERE user_id = ?`,
-      [newCatches, baitConsumed ? 1 : 0, baitConsumed ? 1 : 0, biggestKey, biggestWeight, Date.now(),
-       xpGain, levelFromXp(p.xp + xpGain), shinyCount, p.userId]
+async function persistCatch(p, db, caught, baitConsumed, xpGain) {
+  let biggestKey = p.biggestKey, biggestWeight = p.biggestWeight, newCatches = 0, shinyCount = 0;
+  for (const c of caught) {
+    if (c.rarity === 'junk') continue;
+    newCatches++;
+    if (c.shiny) shinyCount++;
+    // sellable bucket — value_total adds up each fish's own value, so a sale pays
+    // what was caught (it used to price every fish at the species' biggest one, H-857)
+    await db.execute(
+      `INSERT INTO fishing_inventory (user_id, fish_key, quantity, biggest_weight, value_total)
+       VALUES (?, ?, 1, ?, ?)
+       ON DUPLICATE KEY UPDATE quantity = quantity + 1,
+         biggest_weight = GREATEST(biggest_weight, VALUES(biggest_weight)),
+         value_total = value_total + VALUES(value_total)`,
+      [p.userId, c.key, c.weight, c.value]
     );
-    await conn.commit();
-  } catch (e) {
-    await conn.rollback().catch(() => {});
-    throw e;
-  } finally {
-    conn.release();
+    // permanent bestiary record (survives selling)
+    await db.execute(
+      `INSERT INTO fishing_records (user_id, fish_key, times_caught, best_weight, last_caught)
+       VALUES (?, ?, 1, ?, NOW())
+       ON DUPLICATE KEY UPDATE times_caught = times_caught + 1,
+         best_weight = GREATEST(best_weight, VALUES(best_weight)), last_caught = NOW()`,
+      [p.userId, c.key, c.weight]
+    );
+    if (c.weight > biggestWeight) { biggestWeight = c.weight; biggestKey = c.key; }
   }
+  // The bait goes with its last use. (One statement used to take the use off first and then ask what was left, so the bait went one
+  // cast early.)
+  const usesLeft = Math.max(0, p.baitUses - (baitConsumed ? 1 : 0));
+  await db.execute(
+    `UPDATE fishing_players
+       SET total_catches = total_catches + ?, bait_uses = ?, current_bait = ?,
+           biggest_key = ?, biggest_weight = ?, last_cast_at = ?,
+           xp = xp + ?, level = ?, shiny_caught = shiny_caught + ?
+     WHERE user_id = ?`,
+    [newCatches, usesLeft, usesLeft > 0 ? p.bait : null, biggestKey, biggestWeight, Date.now(),
+     xpGain, levelFromXp(p.xp + xpGain), shinyCount, p.userId]
+  );
 }
 
 // ── Inventory + selling ─────────────────────────────────────────────────────
-export async function getInventory(userId) {
-  const [rows] = await pool.execute(
+export async function getInventory(userId, db = pool) {
+  const [rows] = await db.execute(
     'SELECT fish_key, quantity, biggest_weight, value_total FROM fishing_inventory WHERE user_id = ? AND quantity > 0',
     [userId]
   );
@@ -284,50 +308,42 @@ export async function getInventory(userId) {
 // Sell everything (or one species). Locked species are skipped on a bulk sell.
 // Pet coin bonus is applied here. Returns { sold, coins, balance, quest }.
 export async function sell(userId, fishKeyOrAll = 'all', guildId = null) {
-  const p = await getPlayer(userId);
-  const inv = await getInventory(userId);
-  const locked = new Set(p.lockedKeys || []);
-  let targets;
-  if (fishKeyOrAll === 'all') targets = inv.filter(i => !locked.has(i.key) && !locked.has(i.baseKey));
-  else targets = inv.filter(i => i.key === fishKeyOrAll || i.baseKey === fishKeyOrAll);
-  if (!targets.length) return { sold: 0, coins: 0, balance: p.coins, skippedLocked: fishKeyOrAll === 'all' && inv.length > 0 };
+  const result = await changePlayer(userId, async (p, db) => {
+    const inv = await getInventory(userId, db);
+    const locked = new Set(p.lockedKeys || []);
+    let targets;
+    if (fishKeyOrAll === 'all') targets = inv.filter(i => !locked.has(i.key) && !locked.has(i.baseKey));
+    else targets = inv.filter(i => i.key === fishKeyOrAll || i.baseKey === fishKeyOrAll);
+    if (!targets.length) return { sold: 0, coins: 0, balance: p.coins, skippedLocked: fishKeyOrAll === 'all' && inv.length > 0 };
 
-  const bonus = sellMultiplier(p);
-  let coins = 0, sold = 0;
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
+    const bonus = sellMultiplier(p);
+    let coins = 0, sold = 0;
     for (const t of targets) {
       coins += Math.round(t.totalValue * bonus);
       sold += t.quantity;
-      await conn.execute('DELETE FROM fishing_inventory WHERE user_id = ? AND fish_key = ?', [userId, t.key]);
+      await db.execute('DELETE FROM fishing_inventory WHERE user_id = ? AND fish_key = ?', [userId, t.key]);
     }
-    await conn.execute(
+    await db.execute(
       'UPDATE fishing_players SET coins = coins + ?, lifetime_earned = lifetime_earned + ? WHERE user_id = ?',
       [coins, coins, userId]
     );
-    await conn.commit();
-  } catch (e) {
-    await conn.rollback().catch(() => {});
-    conn.release();
-    throw e;
-  }
-  conn.release();
-
-  if (guildId) await bumpGuildStats(guildId, userId, 0, coins);
-  const quest = await applyQuest(p, { sell: sold, earn: coins });
-  return { sold, coins, balance: p.coins + coins, quest };
+    const quest = await applyQuest(p, { sell: sold, earn: coins }, db);
+    return { sold, coins, balance: p.coins + coins, quest };
+  });
+  if (guildId && result.sold) await bumpGuildStats(guildId, userId, 0, result.coins);
+  return result;
 }
 
 // ── Trophy lock / unlock ─────────────────────────────────────────────────────
 export async function toggleLock(userId, query, lock) {
-  const p = await getPlayer(userId);
   const match = await resolveFishKey(userId, query);
   if (!match) return { ok: false, reason: 'No fish matching that name in your collection.' };
-  const set = new Set(p.lockedKeys || []);
-  if (lock) set.add(match.key); else set.delete(match.key);
-  await pool.execute('UPDATE fishing_players SET locked_keys = ? WHERE user_id = ?', [JSON.stringify([...set]), userId]);
-  return { ok: true, fish: match, locked: lock };
+  return changePlayer(userId, async (p, db) => {
+    const set = new Set(p.lockedKeys || []);
+    if (lock) set.add(match.key); else set.delete(match.key);
+    await db.execute('UPDATE fishing_players SET locked_keys = ? WHERE user_id = ?', [JSON.stringify([...set]), userId]);
+    return { ok: true, fish: match, locked: lock };
+  });
 }
 
 // Resolve a free-text fish name to a stored key (prefers the player's records).
@@ -361,17 +377,18 @@ export async function getRecords(userId) {
 
 // ── Shop: rods / baits / locations / pets ────────────────────────────────────
 export async function buyRod(userId, rodId) {
-  const p = await getPlayer(userId);
-  const rod = RODS_BY_ID[rodId];
-  if (!rod) return { ok: false, reason: 'No such rod.' };
-  if (p.ownedRods.includes(rodId)) return { ok: false, reason: 'You already own that rod.' };
-  if (p.coins < rod.price) return { ok: false, reason: `Not enough fishcoins (need ${rod.price.toLocaleString()}).` };
-  const owned = [...p.ownedRods, rodId];
-  // The balance is checked again in the write: two purchases at once can never take it below zero.
-  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_rods = ?, current_rod = ? WHERE user_id = ? AND coins >= ?',
-    [rod.price, JSON.stringify(owned), rodId, userId, rod.price]);
-  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${rod.price.toLocaleString()}).` };
-  return { ok: true, rod, balance: p.coins - rod.price };
+  return changePlayer(userId, async (p, db) => {
+    const rod = RODS_BY_ID[rodId];
+    if (!rod) return { ok: false, reason: 'No such rod.' };
+    if (p.ownedRods.includes(rodId)) return { ok: false, reason: 'You already own that rod.' };
+    if (p.coins < rod.price) return { ok: false, reason: `Not enough fishcoins (need ${rod.price.toLocaleString()}).` };
+    const owned = [...p.ownedRods, rodId];
+    // The balance is checked again in the write: two purchases at once can never take it below zero.
+    const [res] = await db.execute('UPDATE fishing_players SET coins = coins - ?, owned_rods = ?, current_rod = ? WHERE user_id = ? AND coins >= ?',
+      [rod.price, JSON.stringify(owned), rodId, userId, rod.price]);
+    if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${rod.price.toLocaleString()}).` };
+    return { ok: true, rod, balance: p.coins - rod.price };
+  });
 }
 export async function equipRod(userId, rodId) {
   const p = await getPlayer(userId);
@@ -380,29 +397,31 @@ export async function equipRod(userId, rodId) {
   return { ok: true, rod: RODS_BY_ID[rodId] };
 }
 export async function buyBait(userId, baitId) {
-  const p = await getPlayer(userId);
-  const bait = BAITS_BY_ID[baitId];
-  if (!bait) return { ok: false, reason: 'No such bait.' };
-  if (p.coins < bait.price) return { ok: false, reason: `Not enough fishcoins (need ${bait.price.toLocaleString()}).` };
-  const newUses = (p.bait === baitId ? p.baitUses : 0) + bait.uses;
-  // The balance is checked again in the write: two purchases at once can never take it below zero.
-  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, current_bait = ?, bait_uses = ? WHERE user_id = ? AND coins >= ?',
-    [bait.price, baitId, newUses, userId, bait.price]);
-  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${bait.price.toLocaleString()}).` };
-  return { ok: true, bait, uses: newUses, balance: p.coins - bait.price };
+  return changePlayer(userId, async (p, db) => {
+    const bait = BAITS_BY_ID[baitId];
+    if (!bait) return { ok: false, reason: 'No such bait.' };
+    if (p.coins < bait.price) return { ok: false, reason: `Not enough fishcoins (need ${bait.price.toLocaleString()}).` };
+    const newUses = (p.bait === baitId ? p.baitUses : 0) + bait.uses;
+    // The balance is checked again in the write: two purchases at once can never take it below zero.
+    const [res] = await db.execute('UPDATE fishing_players SET coins = coins - ?, current_bait = ?, bait_uses = ? WHERE user_id = ? AND coins >= ?',
+      [bait.price, baitId, newUses, userId, bait.price]);
+    if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${bait.price.toLocaleString()}).` };
+    return { ok: true, bait, uses: newUses, balance: p.coins - bait.price };
+  });
 }
 export async function buyLocation(userId, locationId) {
-  const p = await getPlayer(userId);
-  const loc = LOCATIONS_BY_ID[locationId];
-  if (!loc) return { ok: false, reason: 'No such location.' };
-  if (p.ownedLocations.includes(locationId)) return { ok: false, reason: 'You already unlocked that spot.' };
-  if (p.coins < loc.price) return { ok: false, reason: `Not enough fishcoins (need ${loc.price.toLocaleString()}).` };
-  const owned = [...p.ownedLocations, locationId];
-  // The balance is checked again in the write: two purchases at once can never take it below zero.
-  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_locations = ?, current_location = ? WHERE user_id = ? AND coins >= ?',
-    [loc.price, JSON.stringify(owned), locationId, userId, loc.price]);
-  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${loc.price.toLocaleString()}).` };
-  return { ok: true, location: loc, balance: p.coins - loc.price };
+  return changePlayer(userId, async (p, db) => {
+    const loc = LOCATIONS_BY_ID[locationId];
+    if (!loc) return { ok: false, reason: 'No such location.' };
+    if (p.ownedLocations.includes(locationId)) return { ok: false, reason: 'You already unlocked that spot.' };
+    if (p.coins < loc.price) return { ok: false, reason: `Not enough fishcoins (need ${loc.price.toLocaleString()}).` };
+    const owned = [...p.ownedLocations, locationId];
+    // The balance is checked again in the write: two purchases at once can never take it below zero.
+    const [res] = await db.execute('UPDATE fishing_players SET coins = coins - ?, owned_locations = ?, current_location = ? WHERE user_id = ? AND coins >= ?',
+      [loc.price, JSON.stringify(owned), locationId, userId, loc.price]);
+    if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${loc.price.toLocaleString()}).` };
+    return { ok: true, location: loc, balance: p.coins - loc.price };
+  });
 }
 export async function travel(userId, locationId) {
   const p = await getPlayer(userId);
@@ -411,17 +430,18 @@ export async function travel(userId, locationId) {
   return { ok: true, location: LOCATIONS_BY_ID[locationId] };
 }
 export async function buyPet(userId, petId) {
-  const p = await getPlayer(userId);
-  const pet = PETS_BY_ID[petId];
-  if (!pet) return { ok: false, reason: 'No such pet.' };
-  if (p.ownedPets.includes(petId)) return { ok: false, reason: 'You already own that pet.' };
-  if (p.coins < pet.price) return { ok: false, reason: `Not enough fishcoins (need ${pet.price.toLocaleString()}).` };
-  const owned = [...p.ownedPets, petId];
-  // The balance is checked again in the write: two purchases at once can never take it below zero.
-  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_pets = ?, current_pet = ? WHERE user_id = ? AND coins >= ?',
-    [pet.price, JSON.stringify(owned), petId, userId, pet.price]);
-  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${pet.price.toLocaleString()}).` };
-  return { ok: true, pet, balance: p.coins - pet.price };
+  return changePlayer(userId, async (p, db) => {
+    const pet = PETS_BY_ID[petId];
+    if (!pet) return { ok: false, reason: 'No such pet.' };
+    if (p.ownedPets.includes(petId)) return { ok: false, reason: 'You already own that pet.' };
+    if (p.coins < pet.price) return { ok: false, reason: `Not enough fishcoins (need ${pet.price.toLocaleString()}).` };
+    const owned = [...p.ownedPets, petId];
+    // The balance is checked again in the write: two purchases at once can never take it below zero.
+    const [res] = await db.execute('UPDATE fishing_players SET coins = coins - ?, owned_pets = ?, current_pet = ? WHERE user_id = ? AND coins >= ?',
+      [pet.price, JSON.stringify(owned), petId, userId, pet.price]);
+    if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${pet.price.toLocaleString()}).` };
+    return { ok: true, pet, balance: p.coins - pet.price };
+  });
 }
 export async function equipPet(userId, petId) {
   const p = await getPlayer(userId);
@@ -442,31 +462,33 @@ function autofisherPending(p) {
 }
 export function getAutofisher(p) { return { level: p.autofisherLevel, pending: autofisherPending(p) }; }
 export async function buyAutofisher(userId) {
-  const p = await getPlayer(userId);
-  const next = AUTOFISHER[p.autofisherLevel]; // level N → index N is the (N+1)th tier
-  if (!next) return { ok: false, reason: 'Your auto-fisher is already max level.' };
-  if (p.coins < next.price) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
-  // collect any pending before upgrading so the timer resets cleanly
-  const pend = autofisherPending(p);
-  // Guarded like the other purchases: the balance (with what it collects) must still cover it, and only one
-  // upgrade from this level can land.
-  const [res] = await pool.execute(
-    'UPDATE fishing_players SET coins = coins - ? + ?, lifetime_earned = lifetime_earned + ?, autofisher_level = ?, autofisher_claimed_at = ? WHERE user_id = ? AND autofisher_level = ? AND coins + ? >= ?',
-    [next.price, pend.coins, pend.coins, next.level, Date.now(), userId, p.autofisherLevel, pend.coins, next.price]
-  );
-  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
-  return { ok: true, tier: next, collected: pend.coins, balance: p.coins - next.price + pend.coins };
+  return changePlayer(userId, async (p, db) => {
+    const next = AUTOFISHER[p.autofisherLevel]; // level N → index N is the (N+1)th tier
+    if (!next) return { ok: false, reason: 'Your auto-fisher is already max level.' };
+    if (p.coins < next.price) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
+    // collect any pending before upgrading so the timer resets cleanly
+    const pend = autofisherPending(p);
+    // Guarded like the other purchases: the balance (with what it collects) must still cover it, and only one
+    // upgrade from this level can land.
+    const [res] = await db.execute(
+      'UPDATE fishing_players SET coins = coins - ? + ?, lifetime_earned = lifetime_earned + ?, autofisher_level = ?, autofisher_claimed_at = ? WHERE user_id = ? AND autofisher_level = ? AND coins + ? >= ?',
+      [next.price, pend.coins, pend.coins, next.level, Date.now(), userId, p.autofisherLevel, pend.coins, next.price]
+    );
+    if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
+    return { ok: true, tier: next, collected: pend.coins, balance: p.coins - next.price + pend.coins };
+  });
 }
 export async function collectAutofisher(userId) {
-  const p = await getPlayer(userId);
-  if (!p.autofisherLevel) return { ok: false, reason: 'You don\'t own an auto-fisher yet. Buy one in `/fish shop`.' };
-  const pend = autofisherPending(p);
-  if (pend.coins <= 0) return { ok: false, reason: 'Nothing banked yet — check back later.' };
-  await pool.execute(
-    'UPDATE fishing_players SET coins = coins + ?, lifetime_earned = lifetime_earned + ?, autofisher_claimed_at = ? WHERE user_id = ?',
-    [pend.coins, pend.coins, Date.now(), userId]
-  );
-  return { ok: true, coins: pend.coins, capped: pend.capped, balance: p.coins + pend.coins };
+  return changePlayer(userId, async (p, db) => {
+    if (!p.autofisherLevel) return { ok: false, reason: 'You don\'t own an auto-fisher yet. Buy one in `/fish shop`.' };
+    const pend = autofisherPending(p);
+    if (pend.coins <= 0) return { ok: false, reason: 'Nothing banked yet — check back later.' };
+    await db.execute(
+      'UPDATE fishing_players SET coins = coins + ?, lifetime_earned = lifetime_earned + ?, autofisher_claimed_at = ? WHERE user_id = ?',
+      [pend.coins, pend.coins, Date.now(), userId]
+    );
+    return { ok: true, coins: pend.coins, capped: pend.capped, balance: p.coins + pend.coins };
+  });
 }
 
 // ── Gifting / trading ────────────────────────────────────────────────────────
@@ -474,54 +496,43 @@ export async function giftCoins(fromId, toId, amount) {
   if (fromId === toId) return { ok: false, reason: "You can't gift yourself." };
   amount = Math.floor(Number(amount));
   if (!Number.isFinite(amount) || amount <= 0) return { ok: false, reason: 'Enter a positive amount.' };
-  const from = await getPlayer(fromId);
-  if (from.coins < amount) return { ok: false, reason: `You only have ${from.coins.toLocaleString()} fishcoins.` };
-  await getPlayer(toId); // ensure recipient row exists
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    await conn.execute('UPDATE fishing_players SET coins = coins - ? WHERE user_id = ?', [amount, fromId]);
-    await conn.execute('UPDATE fishing_players SET coins = coins + ? WHERE user_id = ?', [amount, toId]);
-    await conn.commit();
-  } catch (e) { await conn.rollback().catch(() => {}); conn.release(); throw e; }
-  conn.release();
-  return { ok: true, amount, balance: from.coins - amount };
+  return changePlayer(fromId, async (from, db) => {
+    if (from.coins < amount) return { ok: false, reason: `You only have ${from.coins.toLocaleString()} fishcoins.` };
+    await db.execute('UPDATE fishing_players SET coins = coins - ? WHERE user_id = ?', [amount, fromId]);
+    await db.execute('UPDATE fishing_players SET coins = coins + ? WHERE user_id = ?', [amount, toId]);
+    return { ok: true, amount, balance: from.coins - amount };
+  }, [toId]);
 }
 export async function giftFish(fromId, toId, query, qty = 1) {
   if (fromId === toId) return { ok: false, reason: "You can't gift yourself." };
   qty = Math.max(1, Math.floor(Number(qty) || 1));
-  const match = await resolveInventoryFish(fromId, query);
-  if (!match) return { ok: false, reason: 'You don\'t have that fish in your bucket.' };
-  if (match.quantity < qty) return { ok: false, reason: `You only have ${match.quantity} of those.` };
-  await getPlayer(toId);
-  const meta = metaFor(match.key);
-  // the gifted fish take their share of the bucket's value with them
-  const moved = qty >= match.quantity ? match.totalValue : Math.round(match.totalValue * qty / match.quantity);
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    await conn.execute('UPDATE fishing_inventory SET quantity = quantity - ?, value_total = ? WHERE user_id = ? AND fish_key = ?',
+  return changePlayer(fromId, async (_from, db) => {
+    const match = await resolveInventoryFish(fromId, query, db);
+    if (!match) return { ok: false, reason: 'You don\'t have that fish in your bucket.' };
+    if (match.quantity < qty) return { ok: false, reason: `You only have ${match.quantity} of those.` };
+    const meta = metaFor(match.key);
+    // the gifted fish take their share of the bucket's value with them
+    const moved = qty >= match.quantity ? match.totalValue : Math.round(match.totalValue * qty / match.quantity);
+    await db.execute('UPDATE fishing_inventory SET quantity = quantity - ?, value_total = ? WHERE user_id = ? AND fish_key = ?',
       [qty, Math.max(0, match.totalValue - moved), fromId, match.key]);
-    await conn.execute('DELETE FROM fishing_inventory WHERE user_id = ? AND fish_key = ? AND quantity <= 0', [fromId, match.key]);
-    await conn.execute(
+    await db.execute('DELETE FROM fishing_inventory WHERE user_id = ? AND fish_key = ? AND quantity <= 0', [fromId, match.key]);
+    await db.execute(
       `INSERT INTO fishing_inventory (user_id, fish_key, quantity, biggest_weight, value_total) VALUES (?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE quantity = quantity + VALUES(quantity), biggest_weight = GREATEST(biggest_weight, VALUES(biggest_weight)),
          value_total = value_total + VALUES(value_total)`,
       [toId, match.key, qty, match.biggestWeight, moved]
     );
     // recipient also earns the bestiary record
-    await conn.execute(
+    await db.execute(
       `INSERT INTO fishing_records (user_id, fish_key, times_caught, best_weight, last_caught) VALUES (?, ?, ?, ?, NOW())
        ON DUPLICATE KEY UPDATE times_caught = times_caught + VALUES(times_caught), best_weight = GREATEST(best_weight, VALUES(best_weight)), last_caught = NOW()`,
       [toId, match.key, qty, match.biggestWeight]
     );
-    await conn.commit();
-  } catch (e) { await conn.rollback().catch(() => {}); conn.release(); throw e; }
-  conn.release();
-  return { ok: true, qty, name: (match.shiny ? '✨ ' : '') + meta.name, emoji: meta.emoji };
+    return { ok: true, qty, name: (match.shiny ? '✨ ' : '') + meta.name, emoji: meta.emoji };
+  }, [toId]);
 }
-async function resolveInventoryFish(userId, query) {
-  const inv = await getInventory(userId);
+async function resolveInventoryFish(userId, query, db) {
+  const inv = await getInventory(userId, db);
   const q = String(query || '').toLowerCase().trim();
   return inv.find(i => i.name.toLowerCase() === q)
     || inv.find(i => i.name.toLowerCase().startsWith(q))
@@ -530,18 +541,19 @@ async function resolveInventoryFish(userId, query) {
 
 // ── Daily reward (streak) ────────────────────────────────────────────────────
 export async function claimDaily(userId) {
-  const p = await getPlayer(userId);
-  const today = todayStr();
-  const last = dateOnly(p.lastDaily);
-  if (last === today) return { ok: false, reason: 'You already claimed your daily today.' };
-  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-  const streak = last === yesterday ? p.dailyStreak + 1 : 1;
-  const reward = DAILY_REWARD_BASE + Math.min(streak - 1, 30) * 100;
-  await pool.execute(
-    'UPDATE fishing_players SET coins = coins + ?, lifetime_earned = lifetime_earned + ?, daily_streak = ?, last_daily = ? WHERE user_id = ?',
-    [reward, reward, streak, today, userId]
-  );
-  return { ok: true, reward, streak, balance: p.coins + reward };
+  return changePlayer(userId, async (p, db) => {
+    const today = todayStr();
+    const last = dateOnly(p.lastDaily);
+    if (last === today) return { ok: false, reason: 'You already claimed your daily today.' };
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const streak = last === yesterday ? p.dailyStreak + 1 : 1;
+    const reward = DAILY_REWARD_BASE + Math.min(streak - 1, 30) * 100;
+    await db.execute(
+      'UPDATE fishing_players SET coins = coins + ?, lifetime_earned = lifetime_earned + ?, daily_streak = ?, last_daily = ? WHERE user_id = ?',
+      [reward, reward, streak, today, userId]
+    );
+    return { ok: true, reward, streak, balance: p.coins + reward };
+  });
 }
 
 // ── Daily quest ──────────────────────────────────────────────────────────────
@@ -551,30 +563,31 @@ function rollQuest() {
   return { id: t.id, type: t.type, desc: t.desc.replace('{n}', target.toLocaleString()), target, progress: 0, reward: t.reward, claimed: false };
 }
 export async function getQuest(userId) {
-  const p = await getPlayer(userId);
-  const today = todayStr();
-  if (!p.quest || dateOnly(p.questDate) !== today) {
-    const q = rollQuest();
-    await pool.execute('UPDATE fishing_players SET quest_json = ?, quest_date = ? WHERE user_id = ?', [JSON.stringify(q), today, userId]);
-    return q;
-  }
-  return p.quest;
+  return changePlayer(userId, async (p, db) => {
+    const today = todayStr();
+    if (!p.quest || dateOnly(p.questDate) !== today) {
+      const q = rollQuest();
+      await db.execute('UPDATE fishing_players SET quest_json = ?, quest_date = ? WHERE user_id = ?', [JSON.stringify(q), today, userId]);
+      return q;
+    }
+    return p.quest;
+  });
 }
-async function applyQuest(p, deltas) {
+async function applyQuest(p, deltas, db) {
   const today = todayStr();
   let q = (p.quest && dateOnly(p.questDate) === today) ? p.quest : rollQuest();
   if (q.claimed) return q;
   const d = deltas[q.type] || 0;
   if (d <= 0) {
     if (!p.quest || dateOnly(p.questDate) !== today) {
-      await pool.execute('UPDATE fishing_players SET quest_json = ?, quest_date = ? WHERE user_id = ?', [JSON.stringify(q), today, p.userId]);
+      await db.execute('UPDATE fishing_players SET quest_json = ?, quest_date = ? WHERE user_id = ?', [JSON.stringify(q), today, p.userId]);
     }
     return q;
   }
   q.progress = Math.min(q.target, q.progress + d);
   let paid = 0;
   if (q.progress >= q.target && !q.claimed) { q.claimed = true; paid = q.reward; }
-  await pool.execute(
+  await db.execute(
     'UPDATE fishing_players SET quest_json = ?, quest_date = ?, coins = coins + ?, lifetime_earned = lifetime_earned + ? WHERE user_id = ?',
     [JSON.stringify(q), today, paid, paid, p.userId]
   );
@@ -726,6 +739,41 @@ export async function getTournamentStandings(tournamentId, limit = 10) {
     [tournamentId, limit]);
   return rows.map(r => ({ userId: r.user_id, score: Number(r.score), catches: Number(r.catches), bestKey: r.best_key, bestMeta: r.best_key ? metaFor(r.best_key) : null }));
 }
+/** This server's contests, the running one first, with how many take part. */
+export async function listTournaments(guildId, limit = 10) {
+  const [rows] = await pool.execute(
+    `SELECT t.*, UNIX_TIMESTAMP(t.ends_at) * 1000 AS ends_ms,
+            (SELECT COUNT(*) FROM fishing_tournament_entries e WHERE e.tournament_id = t.id) AS players
+       FROM fishing_tournaments t WHERE t.guild_id = ? ORDER BY (t.status = 'active') DESC, t.id DESC
+      LIMIT ${Math.max(1, Math.min(100, Number(limit) || 10))}`, [guildId]);
+  return rows;
+}
+
+const OVER = 'That contest is over.';
+
+/** Change the prize of a running contest and when it ends (`endsAt`, milliseconds; from now to a day ahead). */
+export async function changeTournament(guildId, id, { prize, endsAt }) {
+  if (!(endsAt > Date.now() && endsAt <= Date.now() + 1440 * 60000)) return { ok: false, reason: 'It can end any time from now to 24 hours ahead.' };
+  const [upd] = await pool.execute(
+    "UPDATE fishing_tournaments SET prize = ?, ends_at = FROM_UNIXTIME(?) WHERE id = ? AND guild_id = ? AND status = 'active' AND ends_at > NOW()",
+    [Math.min(5000000, Math.max(0, Math.floor(Number(prize) || 0))), Math.floor(endsAt / 1000), id, guildId]);
+  return upd.affectedRows ? { ok: true } : { ok: false, reason: OVER };
+}
+
+/** End a running contest now. The next sweep (jobs/fishing-tournament-scheduler.js, every minute) pays and posts the results as usual. */
+export async function stopTournament(guildId, id) {
+  const [upd] = await pool.execute(
+    "UPDATE fishing_tournaments SET ends_at = NOW() WHERE id = ? AND guild_id = ? AND status = 'active' AND ends_at > NOW()", [id, guildId]);
+  return upd.affectedRows ? { ok: true } : { ok: false, reason: OVER };
+}
+
+/** Take a contest that is over off the list, with its scores. */
+export async function removeTournament(guildId, id) {
+  const [del] = await pool.execute("DELETE FROM fishing_tournaments WHERE id = ? AND guild_id = ? AND status = 'ended'", [id, guildId]);
+  if (del.affectedRows) await pool.execute('DELETE FROM fishing_tournament_entries WHERE tournament_id = ?', [id]);
+  return del.affectedRows > 0;
+}
+
 // Called by the scheduler: finalize tournaments past ends_at, pay the winner.
 export async function endDueTournaments() {
   const [due] = await pool.execute(
@@ -835,15 +883,16 @@ export async function buyTitle(userId, titleId) {
   const t = TITLES_BY_ID[titleId];
   if (!t) return { ok: false, reason: 'No such title.' };
   if (!t.price) return { ok: false, reason: `**${t.name}** can't be bought — ${t.earn.toLowerCase()} to unlock it.` };
-  const p = await getPlayer(userId);
-  if ((p.ownedTitles || []).includes(t.id)) return { ok: false, reason: 'You already own that title.' };
-  if (p.coins < t.price) return { ok: false, reason: `Not enough fishcoins (need ${t.price.toLocaleString()}).` };
-  const owned = [...(p.ownedTitles || []), t.id];
-  const [res] = await pool.execute(
-    'UPDATE fishing_players SET coins = coins - ?, owned_titles = ?, current_title = ? WHERE user_id = ? AND coins >= ?',
-    [t.price, JSON.stringify(owned), t.id, userId, t.price]);
-  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${t.price.toLocaleString()}).` };
-  return { ok: true, title: t, balance: p.coins - t.price };
+  return changePlayer(userId, async (p, db) => {
+    if ((p.ownedTitles || []).includes(t.id)) return { ok: false, reason: 'You already own that title.' };
+    if (p.coins < t.price) return { ok: false, reason: `Not enough fishcoins (need ${t.price.toLocaleString()}).` };
+    const owned = [...(p.ownedTitles || []), t.id];
+    const [res] = await db.execute(
+      'UPDATE fishing_players SET coins = coins - ?, owned_titles = ?, current_title = ? WHERE user_id = ? AND coins >= ?',
+      [t.price, JSON.stringify(owned), t.id, userId, t.price]);
+    if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${t.price.toLocaleString()}).` };
+    return { ok: true, title: t, balance: p.coins - t.price };
+  });
 }
 export async function equipTitle(userId, titleId) {
   if (!titleId) {
@@ -862,14 +911,15 @@ export async function equipTitle(userId, titleId) {
 
 // ── Aquarium upgrades ────────────────────────────────────────────────────────
 export async function buyAquarium(userId) {
-  const p = await getPlayer(userId);
-  const next = AQUARIUM[p.aquariumLevel];
-  if (!next) return { ok: false, reason: 'Your aquarium is already fully upgraded.' };
-  const [res] = await pool.execute(
-    'UPDATE fishing_players SET coins = coins - ?, aquarium_level = ? WHERE user_id = ? AND aquarium_level = ? AND coins >= ?',
-    [next.price, next.level, userId, p.aquariumLevel, next.price]);
-  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
-  return { ok: true, tier: next, balance: p.coins - next.price };
+  return changePlayer(userId, async (p, db) => {
+    const next = AQUARIUM[p.aquariumLevel];
+    if (!next) return { ok: false, reason: 'Your aquarium is already fully upgraded.' };
+    const [res] = await db.execute(
+      'UPDATE fishing_players SET coins = coins - ?, aquarium_level = ? WHERE user_id = ? AND aquarium_level = ? AND coins >= ?',
+      [next.price, next.level, userId, p.aquariumLevel, next.price]);
+    if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
+    return { ok: true, tier: next, balance: p.coins - next.price };
+  });
 }
 
 // helpers exposed for autocomplete (fish-name suggestions from records/bucket)

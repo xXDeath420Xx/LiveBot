@@ -13,6 +13,8 @@
 @discordjs/rest              scripts/setup-forsaken-warriors-features.js   # transitive, undeclared
 @discordjs/rest              scripts/setup-forsaken-warriors-panels.js   # transitive, undeclared
 acorn                        scripts/apply-guild-theme.mjs   # transitive, undeclared
+acorn                        scripts/forms-to-labels.mjs   # transitive, undeclared
+acorn                        tests/fixtures/forms-in-code.js   # transitive, undeclared
 discord-api-types            scripts/grant-existing-members-verified.js   # transitive, undeclared
 discord-api-types            scripts/kick-third-party-bots.js   # transitive, undeclared
 discord-api-types            scripts/list-forsaken-warriors-channels.mjs   # transitive, undeclared

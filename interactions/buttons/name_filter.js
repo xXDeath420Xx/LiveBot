@@ -13,6 +13,7 @@
 import { EmbedBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
 import nf from '../../core/name-filters.js';
+import { slashPath } from '../../core/command-mounts.js';
 import { actorMay } from '../../commands/admin/namefilter.js';
 
 const EPHEMERAL = { flags: 64 };
@@ -57,7 +58,7 @@ export async function handleNameFilterSave(interaction) {
                 .setColor(out.failed.length ? 0xE67E22 : 0x2ECC71)
                 .setTitle(`Filter #${saved.id} saved: ${out.action === 'log' ? out.queued : out.done} ${DONE_WORD[out.action] ?? 'done'}`)
                 .setDescription([
-                    out.action === 'log' && out.queued ? 'They are in the review queue (dashboard, or `/namefilter review`).' : null,
+                    out.action === 'log' && out.queued ? `They are in the review queue (dashboard, or \`/${slashPath('namefilter')} review\`).` : null,
                     out.skipped ? `${out.skipped} skipped (gone, staff, exempt, already done, or no longer matching).` : null,
                     failed.length ? `**${out.failed.length} failed:**\n${failed.join('\n')}` : null,
                 ].filter(Boolean).join('\n\n') || 'All done.')],
@@ -76,7 +77,7 @@ export async function handleNameFilterForce(interaction) {
     const why = own(interaction, entry);
     if (why) return refuse(interaction, why);
     nf.takePending(token);
-    const out = nf.startCleanse(interaction.guild, { mode: 'force' }, interaction.user.id);
+    const out = await nf.startCleanse(interaction.guild, { mode: 'force' }, interaction.user.id);
     return interaction.update({
         content: out.ok ? 'Force cleanse started. The result is posted to the server log and shown on the dashboard\'s Name Filters page.' : out.error,
         components: [],

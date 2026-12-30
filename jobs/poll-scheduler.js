@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -41,7 +41,7 @@ export function startPollScheduler(pollsManager) {
         }
       }
     }
-  });
+  }, { name: 'polls' });
 
   logger.info('[PollScheduler] Poll scheduler started (runs every minute, multi-bot support enabled)');
 

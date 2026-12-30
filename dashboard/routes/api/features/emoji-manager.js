@@ -10,6 +10,7 @@ import { generateImage } from '../../../../utils/image-generation.js';
 import { stickerPrompt, makeEmote, emoteName, prepareEmote } from '../../../../core/emote-pack.js';
 import { splitSheet } from '../../../../core/sprite-sheet.js';
 import { EFFECTS, animateEmote, animationAvailable } from '../../../../core/emote-animate.js';
+import { mayChange, whatIsMissing } from '../../../../core/bot-permissions.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -55,6 +56,11 @@ const stickerUpload = multer({
 // Emoji slot limits by boost tier
 const EMOJI_SLOTS = { 0: 50, 1: 100, 2: 150, 3: 250 };
 const STICKER_SLOTS = { 0: 5, 1: 15, 2: 30, 3: 60 };
+
+/** Why the bot may not add one here, or not change one that somebody else added; null when it may. */
+const cannotAdd = (guild) => whatIsMissing(guild, 'add emoji or stickers', ['CreateGuildExpressions']);
+const cannotChange = (guild, madeBy) => (mayChange(guild.members.me, 'GuildExpressions', madeBy) ? null
+    : whatIsMissing(guild, 'change emoji and stickers that others added', ['ManageGuildExpressions']));
 
 /**
  * Handle multer errors with user-friendly messages
@@ -121,6 +127,7 @@ router.get('/', async (req, res) => {
 
         res.json({
             success: true,
+            missing: cannotAdd(guild),
             emojis: {
                 static: staticEmojis.sort((a, b) => a.name.localeCompare(b.name)),
                 animated: animatedEmojis.sort((a, b) => a.name.localeCompare(b.name))
@@ -149,6 +156,8 @@ router.post('/emojis', emojiUpload.single('file'), handleUploadError, async (req
         const guild = req.guildObject;
         if (!guild) return res.status(404).json({ error: 'Guild not found' });
 
+        const missing = cannotAdd(guild);
+        if (missing) return res.status(403).json({ error: missing });
         if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
         const name = req.body.name?.trim();
@@ -344,6 +353,8 @@ router.post('/emojis/generated', async (req, res) => {
         const guild = req.guildObject;
         if (!guild) return res.status(404).json({ error: 'Guild not found' });
 
+        const missing = cannotAdd(guild);
+        if (missing) return res.status(403).json({ error: missing });
         const name = req.body.name?.trim();
         if (!name || !/^[a-zA-Z0-9_]{2,32}$/.test(name)) {
             return res.status(400).json({ error: 'Emoji name must be 2-32 characters (letters, numbers, underscores only)' });
@@ -393,6 +404,8 @@ router.patch('/emojis/:emojiId', async (req, res) => {
         const emoji = await guild.emojis.fetch(req.params.emojiId);
         if (!emoji) return res.status(404).json({ error: 'Emoji not found' });
         if (emoji.managed) return res.status(400).json({ error: 'Cannot edit managed emojis (from integrations)' });
+        const missing = cannotChange(guild, emoji.author?.id);
+        if (missing) return res.status(403).json({ error: missing });
 
         const updates = {};
         if (req.body.name?.trim()) {
@@ -433,6 +446,8 @@ router.delete('/emojis/:emojiId', async (req, res) => {
         const emoji = await guild.emojis.fetch(req.params.emojiId);
         if (!emoji) return res.status(404).json({ error: 'Emoji not found' });
         if (emoji.managed) return res.status(400).json({ error: 'Cannot delete managed emojis (from integrations)' });
+        const missing = cannotChange(guild, emoji.author?.id);
+        if (missing) return res.status(403).json({ error: missing });
 
         const emojiName = emoji.name;
         await guild.emojis.delete(emoji, `Deleted via dashboard by ${req.user?.username || 'unknown'}`);
@@ -454,6 +469,8 @@ router.post('/stickers', stickerUpload.single('file'), handleUploadError, async 
         const guild = req.guildObject;
         if (!guild) return res.status(404).json({ error: 'Guild not found' });
 
+        const missing = cannotAdd(guild);
+        if (missing) return res.status(403).json({ error: missing });
         if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
         const name = req.body.name?.trim();
@@ -503,6 +520,8 @@ router.patch('/stickers/:stickerId', async (req, res) => {
 
         const sticker = await guild.stickers.fetch(req.params.stickerId);
         if (!sticker) return res.status(404).json({ error: 'Sticker not found' });
+        const missing = cannotChange(guild, sticker.user?.id);
+        if (missing) return res.status(403).json({ error: missing });
 
         const updates = {};
         if (req.body.name?.trim()) {
@@ -537,6 +556,8 @@ router.delete('/stickers/:stickerId', async (req, res) => {
 
         const sticker = await guild.stickers.fetch(req.params.stickerId);
         if (!sticker) return res.status(404).json({ error: 'Sticker not found' });
+        const missing = cannotChange(guild, sticker.user?.id);
+        if (missing) return res.status(403).json({ error: missing });
 
         const stickerName = sticker.name;
         await guild.stickers.delete(sticker, `Deleted via dashboard by ${req.user?.username || 'unknown'}`);

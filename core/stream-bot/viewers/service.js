@@ -2,7 +2,7 @@
  * Stream bot viewers: the live side (H-747; design §11).
  *
  *   createViewerService({ db, store, vstore, helix?, streamInfo?, io?, ingest?, logger?, now?, rng?, ignoreLogins? })
- *     onEvent(profileId, pub)        every event the live feed publishes: chat lines, follows, subs, gifts, Bits, raids, tips
+ *     onEvent(profileId, pub)        every event the live feed publishes: chat lines, follows, subs, gifts, Bits, Kicks, raids, tips
  *     tick()                         the watch-time sample (every 5 minutes): for each live linked channel, who is there
  *     start() / stop()               the sample timer (startStreamBot starts it; scripts and tests do not)
  *     settingsFor(profileId) / saveSettings(profileId, value)
@@ -25,7 +25,7 @@
  * YouTube; youtube/policy.js): their watch time, messages, subscriptions and memberships are counted, the points are not,
  * and the points commands answer in YouTube chat that points are Twitch and Kick only.
  *
- * Points are a tally kept for fun: earned for watch time while live, bonuses for follows, subs, gifts, Bits and raids.
+ * Points are a tally kept for fun: earned for watch time while live, bonuses for follows, subs, gifts, Bits, Kicks and raids.
  * Nothing can be bought with money, and CertiFried never handles a payment.
  */
 import { withDefaults, watchAward, rankFor, rankCrossed, currencyCommand, formatWatch, formatPoints, SAMPLE_MINUTES } from './settings.js';
@@ -190,6 +190,11 @@ export function createViewerService({
                     if (amt <= 0) return;
                     const row = await vstore.addStats(profileId, p, u, { cheers: pub.type === 'cheer' ? 1 : 0, bits: amt }, { when });
                     return bonus(profileId, s, row, Math.floor(amt / 100) * s.earn.bitsPer100, `Bits bonus (${formatPoints(amt)} Bits)`);
+                }
+                case 'kicks.gifted': {
+                    if (amt <= 0) return;
+                    const row = (await vstore.seen(profileId, p, [u], { when }))[0]?.row || null;
+                    return bonus(profileId, s, row, Math.floor(amt / 100) * s.earn.kicksPer100, `Kicks bonus (${formatPoints(amt)} Kicks)`);
                 }
                 case 'raid': {
                     const row = await vstore.addStats(profileId, p, u, { raids: 1, raidViewers: amt }, { when });

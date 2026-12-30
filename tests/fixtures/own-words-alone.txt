@@ -1,0 +1,548 @@
+# Free text that does not pass the word and link filters, one per line as "command option" or "form <beginning of its id>".
+# tests/own-words.test.js fails for a new command or form with free text that is neither here nor in SHOWN/FORMS of core/own-words.js.
+# Does the bot show it to others? Then it belongs there. Reports, tickets, appeals and notes to staff belong here: people quote in them.
+
+# reports, appeals and notes to staff: people quote there
+tournament dispute reason
+engage report check vendor
+engage report vendor name
+engage report vendor website
+engage trade dispute reason
+engage trade resolve notes
+globalban appeal evidence
+globalban appeal reason
+globalban appeals response
+globalban report evidence
+globalban report reason
+globalban vote reason
+member-flag bypass-verification reason
+qotd library themes mute
+report-dm content
+report-dm message-link
+support ticket close reason
+utilities bugs add-note note
+
+# reports, tickets, applications and what goes between staff and one person
+form stream_request_form
+form stream_request_why
+form announcement_request_form_
+form bug_report_modal
+form build_request_modal
+form dmreport:
+form domrep_modal:
+form formq_mod_
+form formrep_m_
+form forum_bug_report_submit
+form jgate_form:
+form mmail_closem:
+form scam_report_modal_
+form sgr:rejectmodal:
+form staff_modal_contact
+form staff_modal_report_scam
+form staff_modal_report_user
+form staff_modal_suggestion
+form ticket_feedback_comment_
+form ticket_form_submit_
+form vendor_report_modal_
+form wfilter_modal:
+
+# reasons and notes of moderators
+kick reason
+timeout reason
+timeout duration
+warn reason
+activity action reason
+admin blocklist add label
+admin blocklist add message
+admin mod ban duration
+admin mod ban reason
+admin mod clearinfractions reason
+admin mod kick reason
+admin mod lock reason
+admin mod mute duration
+admin mod mute reason
+admin mod purge text
+admin mod quarantine reason
+admin mod slowmode duration
+admin mod slowmode reason
+admin mod temprole duration
+admin mod temprole reason
+admin mod unban reason
+admin mod unban user-id
+admin mod unmute reason
+admin mod warn reason
+admin teamsync exclude reason
+ban reason
+lockdown extend by
+lockdown settings duration
+lockdown start duration
+lockdown start reason
+modreason add alias
+modreason add reason
+music settings djblock artist
+music settings djblock reason
+protection allowlist add note
+protection pause duration
+protection pause reason
+protection spam pattern-add pattern
+protection spam pattern-add reason
+stream ban reason
+stream ban user
+
+# the lists of the filters themselves, and questions about them
+avatarfilter add label
+commission-filter add-phrase phrase
+commission-filter remove-phrase phrase
+commission-filter unexempt value
+link-filter allow domain
+link-filter deny domain
+link-filter threats escalation-rule rule-id
+link-filter threats image-rule-add pattern
+link-filter threats image-rule-add reason
+link-filter unrule domain
+namefilter add note
+namefilter add pattern
+namefilter edit note
+namefilter test name
+tools checkurl url
+
+# only for oneself
+words add word
+my translate text
+my convert time
+my weather place
+my remind when
+my remind about
+grow calc tent size
+grow journal complete dry_weight
+grow journal complete wet_weight
+grow reminder set message
+grow reminder set time
+grow timer start strain
+notes remind me message
+notes remind me time
+redeems twitch
+selfcare habit add description
+selfcare habit add name
+selfcare habit complete name
+selfcare habit delete name
+selfcare tasks addtask due
+selfcare tasks addtask task
+selfcare wellness mood note
+todo add task
+todo create title
+
+# they ask blockedWordIn() themselves: core/voice-room-actions.js, commands/voice/voice-tools-handler.js
+setnick name
+voice reader my-name name
+voice rename name
+voice topic text
+
+# settings, names of things that exist, dates and codes
+forum setup reaction
+integrations twitch events streamer
+admin backup create name
+admin embed copy message_id
+admin embed edit message_id
+admin embed json data
+admin embed quick color
+admin roles bulk-create color
+admin temp-channel setup naming-template
+admin vcsounds addsound name
+admin vcsounds removesound name
+admin vcsounds schedule times
+admin vcsounds test sound
+ai persona prompt
+ai-reply intent
+alerts clips add streamer
+alerts clips edit streamer
+alerts freegames filters platforms
+alerts freegames filters stores
+alerts gamenews add account
+alerts gamenews add feed-url
+alerts gamenews add name
+alerts gamenews add never-if
+alerts gamenews add only-if
+alerts scheduled create embed-color
+alerts scheduled create embed-image
+alerts scheduled create embed-thumbnail
+alerts scheduled create schedule-value
+alerts scheduled edit schedule-value
+announce edit color
+announce edit message
+announce post color
+arcade emojihunt config emoji
+arcade emojihunt config hunt-channels
+arcade emojihunt start emoji
+cah decks add code
+cah decks bulk_add codes
+cah decks select deck_ids
+cah start password
+community starboard setup emoji
+erase backfill confirm
+erase member confirm
+fourthwall collection shop
+fourthwall collection slug
+fourthwall disconnect shop
+fourthwall product shop
+fourthwall product slug
+fourthwall promotions shop
+fourthwall recent shop
+fourthwall resync shop
+fourthwall route shop
+fourthwall search query
+fourthwall search shop
+fourthwall shop handle
+fourthwall stats shop
+fourthwall track shop
+fourthwall untrack shop
+integrations twitch add streamer
+integrations twitch remove streamer
+integrations twitch sync streamer
+integrations twitch viewmode streamer
+kofi setup verification-token
+kofi tier tier-name
+level xp-event start duration
+qotd setup appearance color
+qotd setup channel days
+qotd setup channel time
+qotd setup schedule days
+qotd setup schedule time
+support forms add-question choices
+support forms add-question question-text
+support forms create name
+systems live-style streamer streamer
+systems selfpromo setup platforms
+systems stream-ended set streamer
+systems temp-access revoke-invite code
+takeover execute confirm
+takeover execute exclude
+utilities bots reload-one bot-id
+windrose rcon command
+
+# what is looked up, picked or counted: names of things that exist, dates, numbers, colours, addresses
+pokemon evolve into
+admin mod announce color
+arcade greenhouse link code
+arcade servers add ip
+arcade servers minecraft ip
+arcade servers remove name
+cannabis strain lookup name
+cat game roulette on
+deals codes game
+deals search game
+digimon lookup name
+digimon market list search
+economy shop create emoji
+emoji add url
+emoji remove emoji
+emoji steal emoji
+engage achievement info name
+engage birthday set date
+engage birthday setfor date
+engage events add category
+engage events add date
+engage events add emoji
+engage events add time
+engage events category color
+engage events category emoji
+engage events twitch-sync username
+engage suggest tags color
+engage suggest tags emoji
+engage tags create embed-color
+engage tags edit embed-color
+engage tags search query
+fun animals search name
+fun astrology numerology birthdate
+fun quotes save message_id
+fun quotes search query
+fun random dice notation
+grow mentor find topic
+grow seedbank search query
+grow strain info strain
+grow strain search query
+knowledge crypto compare coin1
+knowledge crypto compare coin2
+knowledge crypto price coin
+knowledge github repo repository
+knowledge github search query
+knowledge github user username
+knowledge knowledge dictionary word
+knowledge nasa apod date
+knowledge recipe cocktail name
+knowledge recipe ingredient ingredient
+knowledge recipe search query
+knowledge urban define term
+manage commands create allowed-channels
+manage commands create required-roles
+manage commands delete name
+manage commands edit allowed-channels
+manage commands edit name
+manage commands edit required-roles
+manage giveaway cancel message-id
+manage giveaway delete message-id
+manage giveaway end message-id
+manage giveaway reroll message-id
+manage poll create duration
+manage poll end message-id
+manage poll peek message-id
+manage poll results message-id
+manage roles add-role emoji
+manage roles add-role message-id
+manage roles create-panel color
+manage roles delete-panel message-id
+manage roles remove-role message-id
+media anime character name
+media anime manga query
+media anime search query
+media book search query
+media game search query
+media movie search query
+media movie tv query
+media steam news app
+media steam price app
+media steam search query
+media steam watch app
+music dj artist
+music dj genre
+music dj playlist_link
+music dj prompt
+music dj song
+music play query
+music search query
+music seek time
+music settings djfavorite artist
+music settings djpreset artist
+music settings djpreset description
+music settings djpreset genre
+music settings djpreset playlist_link
+music settings djpreset prompt
+music settings djpreset song
+owo lootbox count
+owo pet-name animal
+owo team add animal
+owo use id
+owo-profile accent color
+owo-profile accent color2
+owo2 feed animal
+pokemon catch name
+pokemon index search
+proxy edit message
+proxy member add avatar-url
+proxy member add brackets
+proxy member add colour
+proxy member edit avatar-url
+proxy member edit brackets
+proxy member edit colour
+proxy whois message
+qotd card add image_url
+rankcard background color hex
+rankcard background gradient end
+rankcard background gradient start
+rankcard border action
+rankcard color hex
+rpg campaign end campaign
+rpg condition info name
+rpg resource use name
+rpg roll dice notation
+rpg spell cast name
+rpg spell learn name
+rpg spell prepare name
+schedule discord recurring-add start
+schedule event create slug
+schedule event create twitch
+schedule event delete event
+schedule event view event
+schedule link event
+schedule list create event
+schedule list create slug
+schedule list create start
+schedule list set-start start
+schedule list view event
+schedule run add estimate
+schedule run add setup
+schedule run edit estimate
+schedule signup create start
+schedule signup edit start
+schedule ticker event
+schedule unlink event
+server lookup id
+server role info roles
+server role members roles
+shoutout add usernames
+shoutout leaderboard month
+socials feed youtube-add channel-id
+socials feed youtube-remove channel-id
+socials streamer add username
+socials streamer edit username
+socials streamer history username
+socials streamer massadd usernames
+socials streamer massremove usernames
+socials streamer remove username
+socials tiktok lookup username
+socials twitter add username
+socials twitter lookup username
+socials twitter test username
+soundboard upload emoji
+spotify finish url
+spotify play url
+stream raid target
+stream title category_id
+throne collections username
+throne featured username
+throne gifts username
+throne leaderboard username
+throne link username
+throne profile username
+throne random username
+throne search query
+throne search username
+throne stats username
+throne track username
+throne untrack username
+throne wishlist username
+tools color convert color
+tools color gradient color1
+tools color gradient color2
+tools color info color
+tools color palette base
+tools colorrole set hex
+tools convert base number
+tools convert currency from
+tools convert currency to
+tools convert timezone from
+tools convert timezone time
+tools convert timezone to
+tools convert unit from
+tools convert unit to
+tools generate hash text
+tools qr decode url
+tools qr generate color
+tools translate my-language language
+tools translate text from
+tools translate text to
+tournament report score
+tournament seed order
+tournament setwinner score
+weather air forecast location
+weather air quality location
+weather check current location
+weather check setlocation zipcode
+weather plant identify description
+
+# searches, numbers, keys, colours, dates, links to one's own stream; voice rooms ask themselves
+form add-song-modal
+form ai-dj-modal
+form bday:modal:
+form bmc_link_submit
+form build_restyle_modal
+form cah_pwjoin:
+form cinema_seek_modal
+form colour_custom_modal
+form fourthwall_setup_submit
+form heist_stake:
+form poll_bet_modal:
+form schedstyle_modal:
+form selfpromo_friend_modal
+form selfpromo_join_modal
+form stlib_paste_modal
+form stream_signup_submit
+form theater_search_modal
+form trade_ctr:
+form vcapm:
+form vroomf:
+
+# with suggestions: names something that exists, any other text finds nothing
+admin teamsync exclude streamer
+admin teamsync include streamer
+admin teamsync team team_name
+alerts autopublish remove-channel channel-id
+alerts gamenews add game
+cat catnip perk
+cat forcespawn type
+cat packs open
+cc remove name
+cc run name
+cc show name
+digimon battle partner
+digimon evolve into
+digimon evolve partner
+digimon evolve with
+digimon explore partner
+digimon feed partner
+digimon partner partner
+digimon team add
+digimon team lead
+digimon team remove
+digimon train partner
+engage suggest list tag
+engage suggest tag tag
+engage tags delete name
+engage tags edit name
+engage tags get name
+engage tags info name
+fish gift fish fish
+fish lock fish
+fish sellone fish
+fish unlock fish
+help command
+modreason remove alias
+movie play title
+music dj preset
+music filter filter
+music playlist add name
+music playlist delete name
+music playlist play name
+music playlist remove name
+music playlist show name
+music settings djblock value
+music settings djfavorite song
+music settings djpreset name
+my convert from
+my convert to
+my language language
+my reminders delete
+my time zone
+my translate to
+my zone zone
+pokemon start starter
+proxy autoproxy member
+proxy front add member
+proxy front out member
+proxy front switch members
+proxy member edit member
+proxy member info member
+proxy member remove member
+qotd setup channel timezone
+qotd setup schedule timezone
+redeems reward
+rpg campaign join campaign
+run command
+run with
+schedule discord recurring-add timezone
+schedule list create timezone
+schedule list set-start timezone
+schedule signup create timezone
+schedule signup edit timezone
+socials twitter edit username
+socials twitter remove username
+soundboard delete sound
+soundboard play sound
+soundboard-play sound
+steam night game
+steam who game
+support forms add-question form-name
+support forms delete name
+support ticket panel form-name
+timezone list add zone
+timezone list remove zone
+timezone server zone
+timezone set zone
+timezone time zone
+tools tts preview voice
+tools tts speak voice
+tools tts voices language
+voice reader enable voice
+voice reader my-voice voice
+watch play title
+words remove word

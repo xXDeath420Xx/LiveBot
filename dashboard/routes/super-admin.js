@@ -4,9 +4,14 @@ import { requireSuperAdmin } from '../../utils/auth-middleware.js';
 import logger from '../../utils/logger.js';
 import encryption from '../../utils/encryption.js';
 import { fullBotTest, testBotConnection } from '../../utils/bot-validator.js';
+import { linkedUserSql } from '../../core/streamer-links.js';
+import { resolvePeople, ownersOf } from '../../core/user-resolve.js';
 import { registerGreenhouseAdmin } from './greenhouse-admin.js';
 
 const router = express.Router();
+
+/** Names for the lists here. Two people read them, so they may wait a little longer than a server's pages. */
+const peopleOf = async (req, ids) => (await resolvePeople(null, req.app.locals.client, ids.filter(Boolean).map(String), { waitMs: 5000 })).users;
 
 // ===========================
 // BOT CREATOR PERMISSIONS
@@ -20,30 +25,14 @@ router.get('/api/super-admin/permissions', requireSuperAdmin, async (req, res) =
         const [permissions] = await pool.execute(`
             SELECT
                 bcp.*,
-                NULL AS username,
-                NULL AS discriminator,
-                NULL AS avatar,
                 (SELECT COUNT(*) FROM custom_bots WHERE owner_user_id = bcp.user_id) as bot_count
             FROM bot_creator_permissions bcp
             ORDER BY bcp.created_at DESC
         `);
 
         // Names come from Discord (the old users table was never populated)
-        const client = req.app.locals.client;
-        for (const perm of permissions) {
-            if (!perm.username && client) {
-                try {
-                    const user = await client.users.fetch(perm.user_id).catch(() => null);
-                    if (user) {
-                        perm.username = user.username;
-                        perm.discriminator = user.discriminator;
-                        perm.avatar = user.avatar;
-                    }
-                } catch (err) {
-                    logger.warn(`[Super Admin] Could not fetch user ${perm.user_id} from Discord`);
-                }
-            }
-        }
+        const people = await peopleOf(req, permissions.map((perm) => perm.user_id));
+        for (const perm of permissions) perm.username = people[perm.user_id]?.username ?? null;
 
         res.json(permissions);
     } catch (error) {
@@ -149,28 +138,14 @@ router.get('/api/super-admin/bots', requireSuperAdmin, async (req, res) => {
         const [bots] = await pool.execute(`
             SELECT
                 cb.*,
-                NULL AS owner_username,
-                NULL AS owner_discriminator,
                 (SELECT COUNT(*) FROM guild_bot_mapping WHERE bot_id = cb.bot_id) as guild_count
             FROM custom_bots cb
             ORDER BY cb.created_at DESC
         `);
 
         // Owner names come from Discord (the old users table was never populated)
-        const client = req.app.locals.client;
-        for (const bot of bots) {
-            if (!bot.owner_username && client) {
-                try {
-                    const user = await client.users.fetch(bot.owner_user_id).catch(() => null);
-                    if (user) {
-                        bot.owner_username = user.username;
-                        bot.owner_discriminator = user.discriminator;
-                    }
-                } catch (err) {
-                    logger.warn(`[Super Admin] Could not fetch user ${bot.owner_user_id} from Discord`);
-                }
-            }
-        }
+        const owners = await peopleOf(req, bots.map((bot) => bot.owner_user_id));
+        for (const bot of bots) bot.owner_username = owners[bot.owner_user_id]?.username ?? null;
 
         // Get status for each bot, using live Discord username/avatar when available
         const botManager = global.botManager;
@@ -499,10 +474,14 @@ router.get('/api/super-admin/stats', requireSuperAdmin, async (req, res) => {
             FROM guild_bot_mapping
         `);
 
+        // What only the owner can repair (core/pc-helpers-logic.js): a notice at the top of the console.
+        const { ownerAttention } = await import('../../core/pc-helpers.js');
+
         res.json({
             bots: botStats,
             creators: permStats,
-            guilds: guildStats
+            guilds: guildStats,
+            attention: await ownerAttention().catch(() => []),
         });
     } catch (error) {
         logger.error('[Super Admin] Error fetching stats:', error);
@@ -578,31 +557,11 @@ router.get('/api/admin/stats', requireSuperAdmin, async (req, res) => {
 // Get all bot managers
 router.get('/api/super-admin/bot-managers', requireSuperAdmin, async (req, res) => {
     try {
-        const client = req.app.locals.client;
         const [managers] = await pool.execute(`
             SELECT user_id, created_at FROM bot_creator_permissions
         `);
-
-        // Fetch Discord usernames for each manager
-        const managersWithUsernames = await Promise.all(managers.map(async (manager) => {
-            try {
-                const user = await client.users.fetch(manager.user_id);
-                return {
-                    ...manager,
-                    username: user.username,
-                    discriminator: user.discriminator,
-                    avatar: user.displayAvatarURL()
-                };
-            } catch (error) {
-                logger.warn(`[Super Admin] Could not fetch user ${manager.user_id}:`, error.message);
-                return {
-                    ...manager,
-                    username: 'Unknown User',
-                    discriminator: '0000',
-                    avatar: null
-                };
-            }
-        }));
+        const people = await peopleOf(req, managers.map((m) => m.user_id));
+        const managersWithUsernames = managers.map((m) => ({ ...m, username: people[m.user_id]?.username ?? 'Unknown User', avatar: people[m.user_id]?.avatar ?? null }));
 
         res.json({
             success: true,
@@ -661,7 +620,6 @@ router.delete('/api/super-admin/bot-managers/:userId', requireSuperAdmin, async 
 // Get all custom bots
 router.get('/api/super-admin/all-bots', requireSuperAdmin, async (req, res) => {
     try {
-        const client = req.app.locals.client;
         const botManager = global.botManager;
 
         // Get all bots from database
@@ -669,13 +627,13 @@ router.get('/api/super-admin/all-bots', requireSuperAdmin, async (req, res) => {
             SELECT * FROM custom_bots ORDER BY created_at DESC
         `);
 
-        // Get runtime status from botManager and fetch owner info
-        const bots = await Promise.all(dbBots.map(async (bot) => {
+        // Runtime status from botManager, and who owns each bot
+        const owners = await peopleOf(req, dbBots.map((bot) => bot.owner_user_id));
+        const bots = dbBots.map((bot) => {
             let status = 'offline';
             let guilds = 0;
             let avatar = null;
             let username = bot.bot_name || 'Unknown Bot';
-            let owner_username = 'Unknown Owner';
 
             // Get bot runtime status
             if (botManager) {
@@ -688,25 +646,15 @@ router.get('/api/super-admin/all-bots', requireSuperAdmin, async (req, res) => {
                 }
             }
 
-            // Fetch owner username from Discord
-            if (bot.owner_user_id && client) {
-                try {
-                    const owner = await client.users.fetch(bot.owner_user_id);
-                    owner_username = owner.username;
-                } catch (error) {
-                    logger.warn(`[Super Admin] Could not fetch owner ${bot.owner_user_id}:`, error.message);
-                }
-            }
-
             return {
                 ...bot,
                 status,
                 guilds,
                 avatar,
                 username,
-                owner_username
+                owner_username: owners[bot.owner_user_id]?.username ?? 'Unknown Owner'
             };
-        }));
+        });
 
         res.json({
             success: true,
@@ -764,21 +712,24 @@ router.post('/api/admin/search-streamer', requireSuperAdmin, async (req, res) =>
         let where = 's.username LIKE ?';
         if (platform) { where += ' AND s.platform = ?'; params.push(platform); }
         const [rows] = await pool.execute(`
-            SELECT s.streamer_id, s.platform, s.username, s.discord_user_id
+            SELECT s.streamer_id, s.platform, s.username
               FROM streamers s WHERE ${where}
              ORDER BY (s.username = ?) DESC, s.username LIMIT 25`, [...params, username]);
         const ids = rows.map(r => r.streamer_id);
         const [subs] = ids.length
-            ? await pool.query('SELECT streamer_id, guild_id FROM subscriptions WHERE departed_at IS NULL AND streamer_id IN (?)', [ids])
+            ? await pool.query(`SELECT sub.streamer_id, sub.guild_id, ${await linkedUserSql()} AS discord_user_id
+                                  FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id WHERE sub.departed_at IS NULL AND sub.streamer_id IN (?)`, [ids])
             : [[]];
         const client = req.app.locals.client;
         const matches = rows.map(r => {
             const guildIds = [...new Set(subs.filter(s => s.streamer_id === r.streamer_id).map(s => s.guild_id))];
-            const du = r.discord_user_id ? client?.users.cache.get(r.discord_user_id) : null;
+            const linked = [...new Set(subs.filter(s => s.streamer_id === r.streamer_id && s.discord_user_id).map(s => s.discord_user_id))];
+            const du = linked.length ? client?.users.cache.get(linked[0]) : null;
             return {
                 streamerUsername: r.username,
                 platform: r.platform,
-                discordUserId: r.discord_user_id || null,
+                discordUserId: linked[0] || null,
+                discordUserIds: linked,   // servers can differ (core/streamer-links.js)
                 discordUsername: du ? (du.globalName || du.username) : null,
                 guilds: guildIds.map(id => ({ id, name: guildName(id) })),
             };
@@ -797,8 +748,8 @@ router.post('/api/admin/view-links', requireSuperAdmin, async (req, res) => {
         if (!SNOWFLAKE.test(userId)) return res.status(400).json({ error: 'Enter a Discord user ID (17-20 digits).' });
         const [profiles] = await pool.execute(
             `SELECT s.platform, s.username, COUNT(DISTINCT sub.guild_id) AS servers
-               FROM streamers s LEFT JOIN subscriptions sub ON sub.streamer_id = s.streamer_id AND sub.departed_at IS NULL
-              WHERE s.discord_user_id = ? GROUP BY s.streamer_id, s.platform, s.username ORDER BY s.platform, s.username`, [userId]);
+               FROM streamers s JOIN subscriptions sub ON sub.streamer_id = s.streamer_id AND sub.departed_at IS NULL
+              WHERE ${await linkedUserSql()} = ? GROUP BY s.streamer_id, s.platform, s.username ORDER BY s.platform, s.username`, [userId]);
         const [twitch] = await pool.execute(
             'SELECT guild_id, twitch_username, link_source, last_checked FROM community_twitch_links WHERE discord_user_id = ? ORDER BY last_checked DESC LIMIT 100', [userId]);
         const links = [
@@ -814,7 +765,7 @@ router.post('/api/admin/view-links', requireSuperAdmin, async (req, res) => {
 
 /** GET /api/super-admin/global-ban/watcher-status — the audit bot's report watcher (events/globalBanReportWatcher.js). */
 router.get('/api/super-admin/global-ban/watcher-status', requireSuperAdmin, (req, res) => {
-    res.json({ success: true, status: global.auditWatcherStatus || { connected: false } });
+    res.json({ success: true, status: global.botManager?.auxClients?.get('audit')?.status || global.auditWatcherStatus || { connected: false } });
 });
 
 // ===========================
@@ -1008,16 +959,11 @@ router.get('/api/super-admin/bot-only-guilds', requireSuperAdmin, async (req, re
         } catch {}
 
         const botOnlyGuilds = [];
+        const owners = await ownersOf([...botGuildsMap.values()].filter((g) => !oauthGuildIds.has(g.id)), req.app.locals.client, { waitMs: 5000 });
         for (const [guildId, guild] of botGuildsMap) {
             if (oauthGuildIds.has(guildId)) continue;
 
-            let ownerInfo = null;
-            if (guild.ownerId) {
-                try {
-                    const ownerUser = await guild.client.users.fetch(guild.ownerId).catch(() => null);
-                    ownerInfo = { id: guild.ownerId, username: ownerUser?.username || guild.ownerId };
-                } catch {}
-            }
+            const ownerInfo = guild.ownerId ? { id: guild.ownerId, username: owners[guildId]?.username || guild.ownerId } : null;
 
             const assignment = botAssignments[guildId] || null;
             botOnlyGuilds.push({

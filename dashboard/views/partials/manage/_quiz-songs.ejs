@@ -1,0 +1,84 @@
+<%#
+  The server's own songs for the music quiz. Included by feature-config.ejs on the LFG & Music Quiz page. `quizSongs` comes from
+  dashboard/services/manage-sections.js (null when the list could not be read). The forms post to /manage/:id/quiz-songs/add and
+  /delete (dashboard/routes/quiz-songs.js); cf-forms.js shows the answer and loads the page again.
+%>
+<%
+const qsSongs = locals.quizSongs || [];
+%>
+<style>#quiz-songs .qs-count { font-size: var(--cf-text-xs); font-weight: 400; color: var(--cf-text-3); }</style>
+<section class="cf-section" id="quiz-songs" aria-labelledby="qs-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="qs-title">Your songs for the music quiz <span class="qs-count"><%= qsSongs.length || '' %></span></h2>
+            <p class="cf-section-desc">Your songs come first; the built-in ones fill up the rest.</p>
+        </div>
+        <% if (qsSongs.length > 15) { %>
+        <div class="cf-section-actions">
+            <label class="cf-search"><i class="fas fa-search" aria-hidden="true"></i><input type="search" class="form-control" id="qs-search" placeholder="Search songs" aria-label="Search your songs" autocomplete="off" data-no-savebar></label>
+        </div>
+        <% } %>
+    </header>
+    <div class="cf-rows">
+        <% if (!locals.quizSongs) { %>
+        <div class="cf-state cf-state--compact"><p class="cf-state-text">Your songs could not be read just now. Load the page again in a moment.</p></div>
+        <% } else if (qsSongs.length) { %>
+        <div class="cf-table-wrap">
+            <table class="cf-table cf-table--stack">
+                <thead>
+                    <tr>
+                        <th scope="col">Song</th>
+                        <th scope="col">Artist</th>
+                        <th scope="col">Hints</th>
+                        <th scope="col"><span class="visually-hidden">Remove</span></th>
+                    </tr>
+                </thead>
+                <tbody id="qs-body">
+                    <% qsSongs.forEach((s) => { %>
+                    <tr data-text="<%= `${s.song} ${s.artist}`.toLowerCase() %>">
+                        <td data-label="Song"><%= s.song %></td>
+                        <td data-label="Artist"><%= s.artist %></td>
+                        <td data-label="Hints"><span class="cf-cell-muted"><%= s.hints.length ? s.hints.join(', ') : 'Artist and first letter' %></span></td>
+                        <td class="cf-cell-end">
+                            <form method="POST" action="/manage/<%= guild.id %>/quiz-songs/delete" data-no-savebar>
+                                <input type="hidden" name="songId" value="<%= s.id %>">
+                                <button type="submit" class="btn btn-sm btn-secondary" aria-label="Remove <%= s.song %>">Remove</button>
+                            </form>
+                        </td>
+                    </tr>
+                    <% }); %>
+                </tbody>
+            </table>
+        </div>
+        <% if (qsSongs.length > 15) { %><div class="cf-state cf-state--compact" id="qs-none" hidden><p class="cf-state-text">No songs match.</p></div><% } %>
+        <% } else { %>
+        <div class="cf-state cf-state--compact"><p class="cf-state-text">None yet, so the quiz has its built-in songs.</p></div>
+        <% } %>
+        <div><form method="POST" action="/manage/<%= guild.id %>/quiz-songs/add" data-no-savebar>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="qs-new">Add songs</label>
+                    <p class="cf-row-desc" id="qs-new-desc">One per line, as Artist - Title. Up to three hints can follow, each after a |. They are for rounds without music; a song without hints gets its artist and first letter.</p>
+                </div>
+                <div class="cf-row-control">
+                    <textarea class="form-control" id="qs-new" name="songs" rows="4" required aria-describedby="qs-new-desc" placeholder="Queen - Bohemian Rhapsody&#10;ABBA - Dancing Queen | Swedish group | 1976"></textarea>
+                </div>
+            </div>
+            <div class="cf-section-foot"><button type="submit" class="btn btn-secondary btn-sm">Add songs</button></div>
+        </form></div>
+    </div>
+</section>
+<script>
+(function () {
+    var search = document.getElementById('qs-search');
+    if (!search) return;
+    search.addEventListener('input', function () {
+        var q = search.value.trim().toLowerCase(), shown = 0;
+        document.querySelectorAll('#qs-body tr').forEach(function (tr) {
+            tr.hidden = q !== '' && tr.dataset.text.indexOf(q) === -1;
+            if (!tr.hidden) shown++;
+        });
+        document.getElementById('qs-none').hidden = shown > 0;
+    });
+})();
+</script>

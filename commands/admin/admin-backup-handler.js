@@ -3,9 +3,18 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { resolvePeople } from '../../core/user-resolve.js';
+import { userLabelOf } from '../../core/user-display.js';
 import { isRestoreDisabled, RESTORE_UNAVAILABLE_MESSAGE } from '../../utils/backup-restore-guard.js';
 import { createSnapshot } from '../../utils/backup-utils.js';
-import { loadBackupRow, previewRestore, startRestore, activeRun, normalizeSnapshot } from '../../core/backup-restore.js';
+import { loadBackupRow, previewRestore, startRestore, isRestoring, normalizeSnapshot } from '../../core/backup-restore.js';
+import { backupFacts, backupGaps } from '../../core/backup-facts.js';
+
+/** What this backup could not hold, as an embed field (none when it holds everything). */
+function gapField(snapshot) {
+    const gaps = backupGaps(backupFacts(snapshot));
+    return gaps.length ? [{ name: 'Not complete', value: gaps.map(g => `• ${g}`).join('\n') }] : [];
+}
 
 export async function handleCreate(interaction) {
     await interaction.deferReply({ ephemeral: true });
@@ -38,7 +47,8 @@ export async function handleCreate(interaction) {
             { name: 'Stickers', value: `${m.stickerCount}`, inline: true },
             { name: 'Members', value: `${d.members.length}`, inline: true },
             { name: 'Bans', value: `${m.banCount}`, inline: true },
-            { name: 'Bot settings', value: `${m.configTablesCount} tables`, inline: true }
+            { name: 'Bot settings', value: `${m.configTablesCount} tables`, inline: true },
+            ...gapField(snapshot)
         )
         .setFooter({ text: `Use /admin backup restore ${result.insertId} to see what a restore would change` })
         .setTimestamp();
@@ -88,9 +98,9 @@ export async function handleList(interaction) {
         .setTitle('📦 Server Backups')
         .setDescription(`Found ${backups.length} backup${backups.length !== 1 ? 's' : ''} for this server:\n`);
 
+    const { users } = await resolvePeople(interaction.guild, interaction.client, backups.slice(0, 10).map((b) => b.created_by_id));
     for (const backup of backups.slice(0, 10)) {
-        const creator = await interaction.guild.members.fetch(backup.created_by_id).catch(() => null);
-        const creatorName = creator ? creator.user.tag : 'Unknown User';
+        const creatorName = userLabelOf(users[backup.created_by_id]) || 'Unknown User';
         const date = new Date(backup.created_at).toLocaleString();
 
         embed.addFields({
@@ -133,7 +143,7 @@ function restorePreviewEmbed(guildId, backupRow, summary, removeExtras, extra) {
         ].filter(Boolean).join('\n\n'));
     const kept = summary.keptNotInBackup;
     const keptLines = kept ? [...kept.categories.map(n => `Category ${n}`), ...kept.channels.map(n => `#${n}`), ...kept.roles.map(n => `Role ${n}`)] : [];
-    for (const [title, lines] of [['Will be created', summary.create], ['Will be changed', summary.update], ['Will be deleted', summary.remove],
+    for (const [title, lines] of [['Will be created', summary.create], ['Will be changed', summary.update], ['Will be deleted', summary.remove], ['Blocks and protections', summary.protection],
         ['Not in the backup, kept', keptLines], ['Cannot be restored', summary.skipped], ['Good to know', summary.notes]]) {
         if (lines?.length) embed.addFields({ name: `${title} (${lines.length})`, value: clip(lines) });
     }
@@ -171,7 +181,7 @@ export async function handleRestore(interaction) {
     let removeExtras = false;
     let pv = await previewRestore({ guild, backupRow, options: { removeExtras } });
     if (!pv.ok) return interaction.editReply({ content: pv.error });
-    const running = !!activeRun(guild.id);
+    const running = await isRestoring(guild.id);
     let msg = await interaction.editReply({
         embeds: [restorePreviewEmbed(interaction.guildId, backupRow, pv.summary, removeExtras, running ? 'A restore is already running for this server.' : '')],
         components: restoreButtons(pv.summary, removeExtras, running),
@@ -326,7 +336,8 @@ export async function handleInfo(interaction) {
             { name: 'Categories', value: `${norm.categories.length}`, inline: true },
             { name: 'Roles', value: `${norm.roles.length}`, inline: true },
             { name: 'Backup Version', value: String(snapshot.version || '1.0'), inline: true },
-            { name: 'Original Server Name', value: String(originalName).slice(0, 1024), inline: true }
+            { name: 'Original Server Name', value: String(originalName).slice(0, 1024), inline: true },
+            ...gapField(snapshot)
         )
         .setFooter({ text: `Use /admin backup restore ${backupId} to see what a restore would change` })
         .setTimestamp();

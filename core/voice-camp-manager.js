@@ -4,6 +4,7 @@ import pool from '../utils/db.js';
 import { getMusicConfig } from '../utils/music_helpers.js';
 import { shouldReturnToCamp, isVoiceChannelType } from './voice-camp-helpers.js';
 import { isPinned, restorePins } from './voice-pin.js';
+import { channelIn, noteNoChannel } from '../utils/guild-channel.js';
 
 /** Delay before reconnecting after an involuntary disconnect (ms). */
 export const CAMP_REJOIN_DELAY_MS = 3000;
@@ -15,7 +16,7 @@ export const CAMP_REJOIN_DELAY_MS = 3000;
  * returnToCamp via player.client) is registered once inside initializeSchedulersAndDashboard,
  * whose `client` is the DEFAULT bot, and the shared global.player carries that same default
  * client. But camping is configured on a guild served by a CUSTOM bot, and the default bot is
- * not in that guild at all — `channels.fetch` answers 404, resolveCampChannel returns null, and
+ * not in that guild at all — the channel is not found, resolveCampChannel returns null, and
  * the rejoin silently does nothing.
  *
  * That is why camp only ever came back on a full process restart: the startup path in index.js
@@ -67,9 +68,9 @@ async function resolveCampChannel(client, guildId) {
     const campId = await getCampChannelId(guildId);
     if (!campId) return null;
 
-    const channel = await client.channels.fetch(campId).catch(() => null);
+    const channel = await channelIn(client, guildId, campId);
     if (!channel || !isVoiceChannelType(channel.type)) {
-        logger.debug(`[VoiceCamp] Camp channel ${campId} for guild ${guildId} is missing or not a voice channel`);
+        noteNoChannel(guildId, campId, 'staying in voice (24/7)');
         return null;
     }
 
@@ -161,7 +162,7 @@ export async function listCampGuilds() {
  *
  * The recovery paths are all event-driven, and the event does not always come. A voice websocket
  * that drops, a Discord voice-server move, a node that goes away — discord-player emits nothing
- * for several of these, so `disconnect` never fires and nothing notices. Guild 100000000008180757
+ * for several of these, so `disconnect` never fires and nothing notices. Guild 844406178799681586
  * sat out of its camp channel from 2026-08-31 until this was written, with not one line in the log
  * about it: no rejoin, no failure, no warning. An event that never arrives cannot be handled.
  *

@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unclassifiedColumns, MODULE_TABLES } from '../core/privacy-tables.js';
 import { TABLE_MAP } from '../core/privacy-map.js';
+import { CHILD_TABLES, unlistedChildren } from '../core/child-tables.js';
 
 const pool = (await import('../utils/db.js')).default;
 test.after(async () => { await pool.end().catch(() => {}); });
@@ -27,6 +28,21 @@ test('every person column in the database is classified for /privacy', async () 
     const s = await schema();
     assert.ok(Object.keys(s).length > 50, 'a migrated database');
     assert.deepEqual(unclassifiedColumns(s), [], 'classify these in core/privacy-map.js');
+});
+
+test('tables without a server id that belong to a row of a server are listed in core/child-tables.js', async () => {
+    const [cols] = await pool.query(
+        `SELECT c.TABLE_NAME AS t, c.COLUMN_NAME AS c FROM information_schema.COLUMNS c
+           JOIN information_schema.TABLES tb ON tb.TABLE_SCHEMA = c.TABLE_SCHEMA AND tb.TABLE_NAME = c.TABLE_NAME AND tb.TABLE_TYPE = 'BASE TABLE'
+          WHERE c.TABLE_SCHEMA = DATABASE() ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION`);
+    const [keys] = await pool.query("SELECT DISTINCT TABLE_NAME AS t FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND DELETE_RULE = 'CASCADE'");
+    const columns = {};
+    for (const { t, c } of cols) (columns[t] ||= []).push(c);
+    assert.deepEqual(unlistedChildren({ columns, cascades: new Set(keys.map((k) => k.t)) }), [], 'see core/child-tables.js');
+    for (const [child, [key, parent, parentKey]] of Object.entries(CHILD_TABLES)) {
+        if (!columns[child] || !columns[parent]) continue;
+        assert.ok(columns[child].includes(key) && columns[parent].includes(parentKey) && columns[parent].includes('guild_id'), `${child} -> ${parent}`);
+    }
 });
 
 test('module and delete entries that exist in this database name real columns', async () => {

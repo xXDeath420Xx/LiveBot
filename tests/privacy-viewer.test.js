@@ -71,7 +71,7 @@ test('sign-in: finish reads the identity, revokes the token, and refuses bad sta
     const kw = await s.finish('kick', { code: 'k1', state: ks.state }, { provider: 'kick', state: ks.state, verifier: ks.verifier, at: Date.now() });
     assert.deepEqual(kw, { platform: 'kick', id: '777001', login: 'juniperskies', name: 'JuniperSkies' });
     assert.ok(p.calls.some((c) => c.url === VIEWER_PROVIDERS.kick.token && c.body.includes(`code_verifier=${ks.verifier}`)));
-    assert.ok(p.calls.some((c) => c.url.startsWith(VIEWER_PROVIDERS.kick.revoke) && c.url.includes('token=kk-access')));
+    assert.ok(p.calls.some((c) => c.url === VIEWER_PROVIDERS.kick.revoke && c.body.includes('token=kk-access')), 'in the body: Kick reads it nowhere else');
 
     const reason = async (fn) => { try { await fn(); return null; } catch (e) { return e.reason; } };
     assert.equal(await reason(() => s.finish('twitch', { code: 'a', state: 'x'.repeat(32) }, { provider: 'twitch', state: st.state })), 'expired');

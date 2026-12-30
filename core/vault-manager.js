@@ -609,8 +609,11 @@ export async function revokeShareLink(tokenHash) {
  * Resolve a share token to its link + file. Returns { link, file } or { error, status }.
  * Every rejection reads the same to the caller - an attacker probing tokens learns only
  * "no", never "right token, wrong password" versus "expired" versus "never existed".
+ *
+ * `counted(tokenHash)`: whether the caller was counted for a download of this link already. They may go on with it although
+ * it was the last one the link allows.
  */
-export async function resolveShareToken(token) {
+export async function resolveShareToken(token, { counted = () => false } = {}) {
     if (typeof token !== 'string' || token.length < 16 || token.length > 128) {
         return { error: 'gone', status: 404 };
     }
@@ -619,7 +622,7 @@ export async function resolveShareToken(token) {
     if (!link) return { error: 'gone', status: 404 };
     if (link.revoked_at) return { error: 'gone', status: 404 };
     if (new Date(link.expires_at) <= new Date()) return { error: 'expired', status: 410 };
-    if (link.max_downloads !== null && link.download_count >= link.max_downloads) {
+    if (link.max_downloads !== null && link.download_count >= link.max_downloads && !counted(link.token_hash)) {
         return { error: 'exhausted', status: 410 };
     }
     const file = await getFile(link.file_id);

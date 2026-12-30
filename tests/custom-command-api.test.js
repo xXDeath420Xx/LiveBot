@@ -130,7 +130,7 @@ test('validation: unknown tokens, unsupported aliases, bad URLs, too many calls'
 test('every documented variable parses to something other than text', () => {
     for (const v of TEMPLATE_VARIABLES) {
         const sample = v.token.replace('https://…', 'https://x.dev').replace('|field', '|a');
-        const nodes = parse(sample);
+        const nodes = parse(sample, { useCount: true });
         assert.ok(nodes.length === 1 && nodes[0].t !== 'text', `${v.token} parses`);
         assert.ok(v.description && v.example && v.group, `${v.token} is documented`);
     }

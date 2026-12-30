@@ -13,6 +13,8 @@ export const str = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, '
 export const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
 export const list = (v) => (Array.isArray(v) ? v : []);
 export const MAX_ROWS = 50_000;
+/** The longest reply that is kept; a chat message has 500 characters. */
+export const REPLY_MAX = 2000;
 export const LOGIN = /^[a-z0-9_]{1,25}$/;
 
 export function emptyBundle(source, format) {
@@ -31,22 +33,27 @@ export function bang(name) {
 
 /**
  * A command for the mapper (same shape as the Firebot parser's): one chat reply, with roles and cooldowns.
- * translate(text, ctx) → { text, unsupported, changes }.
+ * translate(text, ctx) → { text, unsupported, changes }. options: how it answers and when ({ reply, when }, the channel commands' own
+ * options: services/certifried-bot/command-options.js). regulars: it was for the old bot's regulars and everyone above them.
  */
-export function commandEntry({ sourceId, name, aliases = [], reply, enabled = true, roles = [], cooldown = {}, uses = null, notes = [], gaps = [], translate, platforms = undefined, updatedAt = null }) {
+export function commandEntry({ sourceId, name, aliases = [], reply, enabled = true, roles = [], cooldown = {}, uses = null, notes = [], gaps = [], translate, platforms = undefined, updatedAt = null, options = null, regulars = false }) {
     const trig = bang(name);
     if (!trig) return null;
     const countKey = slugKey(`count_${trig.slice(1)}`);
-    const t = translate(String(reply ?? ''), { countKey });
-    const text = str(t.text, 2000);
+    const whole = String(reply ?? '').trim();
+    const t = translate(whole.slice(0, REPLY_MAX), { countKey });
+    const text = str(t.text, REPLY_MAX);
+    if (whole.length > REPLY_MAX) notes = [...notes, `Only the first ${REPLY_MAX} characters of its reply were taken over`];
     const counters = /\{sdb:incr:/.test(text) ? [{ sourceId: `count:${sourceId}`, name: `${trig} uses`, key: countKey, value: Math.max(0, Math.round(num(uses, 0))), gaps: [] }] : [];
     const entry = {
-        sourceId: String(sourceId), name: trig, triggers: [trig, ...aliases.map(bang).filter(Boolean)].filter((v, i, a) => a.indexOf(v) === i),
+        sourceId: String(sourceId), name: trig, triggers: [...new Set([trig, ...aliases.map(bang).filter(Boolean)])],
         regex: false, anywhere: false, enabled: enabled !== false, updatedAt: updatedAt == null ? null : str(updatedAt, 40),
         cooldown: { global: Math.max(0, num(cooldown.global, 0)), user: Math.max(0, num(cooldown.user, 0)) }, roles,
         actions: text ? [{ type: 'chat.send', platform: 'event', text }] : [], gaps, notes: [...notes, ...t.changes], vars: t.unsupported, uses: uses == null ? null : num(uses, 0),
     };
     if (platforms) entry.platforms = platforms;
+    if (options) entry.options = options;
+    if (regulars) entry.regulars = true;
     return { entry, counters };
 }
 
@@ -92,8 +99,8 @@ export function loyaltyViewers(rows, notes = []) {
     return { count: merged.length, fields: [...fields].sort(), rows: merged, settings: null, byLogin: true, notes };
 }
 
-/** A small CSV reader (quotes, commas, CRLF). */
-export function parseCsv(text) {
+/** A small CSV reader (quotes, CRLF). signs: what separates two cells; a table copied from a page has tabs, and commas in its texts. */
+export function parseCsv(text, signs = ',;\t') {
     const rows = [];
     let row = [], cell = '', q = false;
     const s = String(text ?? '');
@@ -101,8 +108,8 @@ export function parseCsv(text) {
         const c = s[i];
         if (q) {
             if (c === '"' && s[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
-        } else if (c === '"') q = true;
-        else if (c === ',' || c === ';' || c === '\t') { row.push(cell); cell = ''; } else if (c === '\n' || c === '\r') {
+        } else if (c === '"' && !cell.trim()) { q = true; cell = ''; }   // only at the start of a cell: 5" is text
+        else if (signs.includes(c)) { row.push(cell); cell = ''; } else if (c === '\n' || c === '\r') {
             if (c === '\r' && s[i + 1] === '\n') i++;
             row.push(cell); cell = '';
             if (row.some((x) => x.trim())) rows.push(row);

@@ -1,0 +1,176 @@
+<%# Trial access for guests: a role for a while, and out again unless they show up (GET, PUT /api/guilds/:id/guest-trials, core/guest-trials.js).
+    Part of Channel access; the same as /systems temp-access. Needs guild, roles and channels. The form is filled by the script. %>
+<%
+  const gtText = (locals.channels || []).filter((c) => [0, 5].includes(c.type));
+  const gtJoin = (locals.channels || []).filter((c) => [0, 2, 5].includes(c.type));
+  const gtRoles = (locals.roles || []).filter((r) => !r.managed && r.id !== guild.id);
+  const gtColor = (r) => (r.hexColor && r.hexColor !== '#000000' ? r.hexColor : '');
+%>
+<%- include('_list-kit') %>
+<section class="cf-section" aria-labelledby="cfk-trial-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-trial-title">Trial access for guests</h2>
+            <p class="cf-section-desc">Whoever comes in by a guest link, or is given the guest role, is on a trial. A message, a voice channel or any other role from your staff keeps them. Who shows no sign of life until the trial ends is removed from the server.</p>
+        </div>
+        <div class="cf-section-actions"><span class="cf-pill" id="cfk-trial-state-title"></span></div>
+    </header>
+    <form class="cf-rows" id="cfk-trial-form">
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-trial-on">Trial access</label>
+                <p class="cf-row-desc" id="cfk-trial-on-desc">While it is off no trial starts and nobody is removed; running trials wait.</p>
+            </div>
+            <div class="cf-row-control"><input class="cf-switch" type="checkbox" role="switch" id="cfk-trial-on" aria-describedby="cfk-trial-on-desc"></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-trial-role">Guest role</label>
+                <p class="cf-row-desc" id="cfk-trial-role-desc">Marks somebody as a guest. Giving it by hand starts a trial too.</p>
+            </div>
+            <div class="cf-row-control">
+                <select data-gives="everybody" class="form-select" id="cfk-trial-role" aria-describedby="cfk-trial-role-desc">
+                    <option value="">Choose a role</option>
+                    <% gtRoles.forEach((r) => { %><option value="<%= r.id %>" data-kind="role" data-color="<%= gtColor(r) %>"><%= r.name %></option>
+                    <% }) %>
+                </select>
+            </div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-trial-access">Roles guests get as well</label>
+                <p class="cf-row-desc" id="cfk-trial-access-desc">For example the role that opens your channels. Only roles you could give by hand.</p>
+            </div>
+            <div class="cf-row-control">
+                <select data-gives="everybody" class="form-select" id="cfk-trial-access" multiple size="5" aria-describedby="cfk-trial-access-desc">
+                    <% gtRoles.forEach((r) => { %><option value="<%= r.id %>" data-kind="role" data-color="<%= gtColor(r) %>"><%= r.name %></option>
+                    <% }) %>
+                </select>
+            </div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-trial-hours">Length of a trial</label>
+                <p class="cf-row-desc" id="cfk-trial-hours-desc">From 1 to 720 hours (30 days). Counts for trials that start from now on.</p>
+            </div>
+            <div class="cf-row-control"><div class="cf-input-unit"><input class="form-control" type="number" id="cfk-trial-hours" min="1" max="720" value="24" aria-describedby="cfk-trial-hours-desc"><span class="cf-unit">hours</span></div></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-trial-log">Guest log channel</label>
+                <p class="cf-row-desc" id="cfk-trial-log-desc">One line when a trial starts, when a guest stays and when one is removed.</p>
+            </div>
+            <div class="cf-row-control">
+                <select class="form-select" id="cfk-trial-log" aria-describedby="cfk-trial-log-desc">
+                    <option value="">None</option>
+                    <% gtText.forEach((c) => { %><option value="<%= c.id %>" data-kind="text">#<%= c.name %></option>
+                    <% }) %>
+                </select>
+            </div>
+        </div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-trial-tell">Tell guests why they are removed</label>
+                <p class="cf-row-desc" id="cfk-trial-tell-desc">A direct message that says the trial ran out and how to come back.</p>
+            </div>
+            <div class="cf-row-control"><input class="cf-switch" type="checkbox" role="switch" id="cfk-trial-tell" checked aria-describedby="cfk-trial-tell-desc"></div>
+        </div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-trial-keep">Guests who stay keep the guest role</label>
+                <p class="cf-row-desc" id="cfk-trial-keep-desc">Off: it is taken away once they showed up. The other roles stay either way.</p>
+            </div>
+            <div class="cf-row-control"><input class="cf-switch" type="checkbox" role="switch" id="cfk-trial-keep" aria-describedby="cfk-trial-keep-desc"></div>
+        </div>
+        <div class="cf-section-foot" id="cfk-trial-save-rows"><button type="submit" class="btn btn-primary">Save</button></div>
+    </form>
+</section>
+<section class="cf-section" id="cfk-trial-links" aria-labelledby="cfk-trial-links-title" hidden>
+    <header class="cf-section-head"><div>
+        <h2 class="cf-section-title" id="cfk-trial-links-title">Guest links</h2>
+        <p class="cf-section-desc">Invite links that start a trial. Your other invites are not affected.</p>
+    </div></header>
+    <div class="cf-rows">
+        <div class="cf-list" id="cfk-trial-links-rows"></div>
+        <form id="cfk-trial-link-form">
+            <div class="cf-row cf-row--stack"><div class="cf-fields">
+                <div class="cf-field"><label for="cfk-trial-link-channel">Leads to</label>
+                    <select class="form-select" id="cfk-trial-link-channel">
+                        <% gtJoin.forEach((c) => { %><option value="<%= c.id %>" data-kind="<%= c.type === 2 ? 'voice' : 'text' %>"><%= c.type === 2 ? '' : '#' %><%= c.name %></option>
+                        <% }) %>
+                    </select></div>
+                <div class="cf-field"><label for="cfk-trial-link-uses">How often it can be used</label>
+                    <input class="form-control" type="number" id="cfk-trial-link-uses" min="0" max="100" value="1"><span class="cf-field-hint">0: no limit. Discord takes at most 100.</span></div>
+                <div class="cf-field"><label for="cfk-trial-link-hours">Works for (hours)</label>
+                    <input class="form-control" type="number" id="cfk-trial-link-hours" min="0" max="168" value="24"><span class="cf-field-hint">0: for good. Discord takes at most 168, a week.</span></div>
+            </div></div>
+            <div class="cf-section-foot" id="cfk-trial-link-foot"><button type="submit" class="btn btn-secondary">Make a link</button></div>
+        </form>
+    </div>
+</section>
+<section class="cf-section" id="cfk-trial-guests" aria-labelledby="cfk-trial-guests-title" hidden>
+    <header class="cf-section-head"><div>
+        <h2 class="cf-section-title" id="cfk-trial-guests-title">Guests on a trial</h2>
+        <p class="cf-section-desc" id="cfk-trial-guests-desc"></p>
+    </div><div class="cf-section-actions" id="cfk-trial-guests-head"></div></header>
+    <div class="cf-rows" id="cfk-trial-guests-rows"></div>
+</section>
+<script>
+(function () {
+    const { el, when, button, call, state, person, item, line, run } = window.cfKit;
+    const $ = (id) => document.getElementById(id);
+    const api = '/api/guilds/<%= guild.id %>/guest-trials';
+    const saved = line(), links = line(), guests = line();
+    $('cfk-trial-save-rows').prepend(saved);
+    $('cfk-trial-link-foot').prepend(links);
+    $('cfk-trial-guests-head').append(guests);
+    const choose = (id, values) => {
+        for (const o of $(id).options) o.selected = values.includes(o.value);
+        $(id).dispatchEvent(new Event('change', { bubbles: true }));   // the chips of cf-picker.js follow
+    };
+
+    async function load() {
+        let d;
+        try { d = await call(api + '/'); } catch (err) { saved.say(err.message, 'bad'); return; }
+        const s = d.settings;
+        $('cfk-trial-state-title').textContent = !s ? 'Not set up' : s.enabled ? 'On' : 'Off';
+        $('cfk-trial-state-title').className = 'cf-pill' + (s && s.enabled ? ' is-ok' : '');
+        if (s) {
+            $('cfk-trial-on').checked = s.enabled; $('cfk-trial-hours').value = s.hours; $('cfk-trial-tell').checked = s.tellThem; $('cfk-trial-keep').checked = s.keepRole;
+            choose('cfk-trial-role', [s.guestRoleId]); choose('cfk-trial-access', s.accessRoleIds); choose('cfk-trial-log', [s.logChannelId || '']);
+        } else { $('cfk-trial-on').checked = true; }
+        $('cfk-trial-links').hidden = $('cfk-trial-guests').hidden = !s;
+        const old = $('cfk-trial-way-hint'); if (old) old.remove();
+        if (d.inTheWay.length) $('cfk-trial-form').prepend(el('div', { className: 'cf-notice is-warn', id: 'cfk-trial-way-hint' },
+            'Everybody who joins is given ' + (d.inTheWay.length === 1 ? 'the role ' : 'the roles ') + d.inTheWay.join(', ') + ' (Utilities, roles for new members). A role beyond the guest ones ends a trial, so guests would stay at once. Choose it under "Roles guests get as well", or take it out on the Utilities page.'));
+
+        $('cfk-trial-links-rows').replaceChildren(...(d.links.length ? d.links.map((l) => item('discord.gg/' + l.code, {
+            meta: [l.channel ? 'Leads to #' + l.channel : null, 'used ' + l.used + (l.uses ? ' of ' + l.uses : '') + (l.used === 1 && !l.uses ? ' time' : ' times'), l.hours ? 'works for ' + l.hours + ' hours' : 'works for good', 'made ' + when(l.at)].filter(Boolean).join(', '),
+            actions: [button('Copy', (e) => run(e.currentTarget, links, async () => { await navigator.clipboard.writeText('https://discord.gg/' + l.code); return { message: 'Copied' }; }), { 'aria-label': 'Copy the link ' + l.code }),
+                button('Stop', async (e) => { const b = e.currentTarget; if (await CFDialog.ask('Stop the link ' + l.code + '?', 'Stop the link', 'It is removed from Discord too.')) run(b, links, () => call(api + '/links/' + encodeURIComponent(l.code), 'DELETE'), load); }, { 'aria-label': 'Stop the link ' + l.code })],
+        })) : [state('empty', 'No guest links yet')]));
+
+        const c = d.counts;
+        $('cfk-trial-guests-desc').textContent = 'So far ' + c.stayed + ' stayed, ' + c.removed + (c.removed === 1 ? ' was' : ' were') + ' removed and ' + c.left + ' left on their own.';
+        $('cfk-trial-guests-rows').replaceChildren(...(d.guests.length ? [el('div', { className: 'cf-list' }, d.guests.map((g) => item(person(g.user), {
+            meta: 'Until ' + when(g.until) + (g.code ? ', came by ' + g.code : ', given the role'),
+            actions: [button('Let them stay', (e) => run(e.currentTarget, guests, () => call(api + '/guests/' + g.user.id + '/keep', 'POST'), load), { 'aria-label': 'Let ' + (g.user.displayName || g.user.id) + ' stay' })],
+        })))] : [state('empty', 'Nobody is on a trial now')]));
+    }
+
+    $('cfk-trial-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        run(e.currentTarget.querySelector('button[type="submit"]'), saved, () => call(api + '/', 'PUT', {
+            enabled: $('cfk-trial-on').checked, guestRoleId: $('cfk-trial-role').value, accessRoleIds: Array.from($('cfk-trial-access').options).filter((o) => o.selected).map((o) => o.value),
+            hours: $('cfk-trial-hours').value, logChannelId: $('cfk-trial-log').value || null, tellThem: $('cfk-trial-tell').checked, keepRole: $('cfk-trial-keep').checked,
+        }), load);
+    });
+    $('cfk-trial-link-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        run(e.currentTarget.querySelector('button[type="submit"]'), links, () => call(api + '/links', 'POST', {
+            channelId: $('cfk-trial-link-channel').value, uses: $('cfk-trial-link-uses').value, hours: $('cfk-trial-link-hours').value,
+        }), load);
+    });
+    load();
+})();
+</script>

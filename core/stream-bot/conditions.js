@@ -59,7 +59,7 @@ export const MATCH_MODES = Object.freeze(['command', 'contains', 'exact', 'start
 /** Power-up or Bits trigger: which uses (channel.bits.use `type`, or the power-up's own type). */
 export const BITS_KINDS = Object.freeze(['any', 'cheer', 'power_up', 'custom_power_up', 'combo', 'message_effect', 'celebration', 'gigantify_an_emote']);
 export const METADATA_OPS = Object.freeze(['eq', 'neq', 'contains', 'in', 'gt', 'lt']);
-export const LIMITS = Object.freeze({ conditions: 10, text: 500, regex: 200, regexInput: 1000, cooldownMax: 86400, windowMax: 86400, countMax: 1000 });
+export const LIMITS = Object.freeze({ conditions: 25, text: 500, regex: 200, regexInput: 1000, cooldownMax: 86400, windowMax: 86400, countMax: 1000 });
 const PATH = /^[a-z0-9_]+(?:\.[a-z0-9_]+){0,4}$/i;
 
 // ── trigger ─────────────────────────────────────────────────────────────────────────────────
@@ -307,7 +307,7 @@ export function validateTrigger(type, cfg = {}) {
         if (k) value.key = k;
         value.scope = ['channel', 'viewer'].includes(cfg.scope) ? cfg.scope : 'any';
     }
-    // Feature trigger settings (EVENT_TYPES `config`: number, select and text fields) and options on every trigger (registerTriggerOption).
+    // Feature trigger settings (EVENT_TYPES `config`: number, select, reward and text fields) and options on every trigger (registerTriggerOption).
     for (const fd of def.config || []) {
         const raw = cfg[fd.name];
         if (fd.kind === 'number') {
@@ -315,6 +315,7 @@ export function validateTrigger(type, cfg = {}) {
             if (!Number.isFinite(n) || (fd.min != null && n < fd.min) || (fd.max != null && n > fd.max)) errors.push(`${def.label}: ${fd.label} is ${fd.min ?? ''} to ${fd.max ?? ''}.`);
             else value[fd.name] = Math.round(n);
         } else if (fd.kind === 'select') value[fd.name] = (fd.options || []).includes(raw) ? raw : fd.default;
+        else if (fd.kind === 'reward') { if (/^[a-z0-9-]{1,64}$/i.test(raw?.id ?? '')) value[fd.name] = { id: String(raw.id), title: text(raw.title, 100).trim() }; }
         else value[fd.name] = text(raw, 200).trim();
     }
     for (const [k, fn] of TRIGGER_OPTIONS) {

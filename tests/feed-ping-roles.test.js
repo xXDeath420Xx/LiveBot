@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { normalizePingRole, PING_ROLE_ERROR } from '../core/feed-ping.js';
 import { buildFeedContent } from '../core/feed-message.js';
+import { clipPost } from '../jobs/twitch-clip-checker.js';
 
 const require = createRequire(import.meta.url);
 const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
@@ -29,9 +30,9 @@ test('the post lets through exactly the chosen ping', () => {
 });
 
 test('both checkers send the feed ping with each post', () => {
-    const clips = read('jobs/twitch-clip-checker.js');
-    assert.match(clips, /buildFeedContent\(\{ template: null, vars: \{\}, pingRoleId: feed\.ping_role_id \}\)/);
-    assert.match(clips, /channel\.send\(\{ content, allowedMentions, embeds: \[clipEmbed/);
+    const post = clipPost({ title: 'a', url: 'https://clips.twitch.tv/a', created_at: '2026-12-01T00:00:00Z' }, null, ROLE);
+    assert.deepEqual([post.content, post.allowedMentions], [`<@&${ROLE}>`, { parse: [], roles: [ROLE] }]);
+    assert.match(read('jobs/twitch-clip-checker.js'), /channel\.send\(clipPost\(clip, names\[clip\.game_id\], feed\.ping_role_id\)\)/);
     const fn = read('jobs/fortnite-feed-checker.js');
     assert.match(fn, /pingRoleId: feed\.ping_role_id/);
     assert.match(fn, /channel\.send\(\{ content: ping\.content, allowedMentions: ping\.allowedMentions, embeds: \[embed\] \}\)/);
@@ -77,11 +78,13 @@ test('the Social feeds page lists a Fortnite feed with the ping selector', () =>
     assert.doesNotMatch(panel.slice(0, panel.indexOf('</tr>')), /data-f="custom_message"/);
 });
 
-test('without a Fortnite feed the section is not shown', () => {
+test('without a Fortnite feed the section offers to add one', () => {
     const ejs = require('ejs');
     const file = new URL('../dashboard/views/partials/manage/feeds.ejs', import.meta.url).pathname;
     const html = ejs.render(fs.readFileSync(file, 'utf8'), {
         guild: { id: '1', members: {} }, guildId: '1', channels: [], redditFeeds: [], youtubeFeeds: [], twitterFeeds: [], roles: [],
     }, { filename: file });
-    assert.doesNotMatch(html, /fd-fortnite-title/);
+    assert.match(html, /No Fortnite feed yet/);
+    assert.match(html, /data-fd-act="add-fortnite"/);
+    assert.doesNotMatch(html, /data-feed-kind="fortnite"/);
 });

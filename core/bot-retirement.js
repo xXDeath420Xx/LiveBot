@@ -16,6 +16,8 @@ import logger from '../utils/logger.js';
 import { plan, resolveBotMeta, featuresOf } from './takeover-manager.js';
 import { getTemplates, unattributedCount } from './guild-analyzer.js';
 import { classifyTemplate, asList } from './takeover-classifier.js';
+import { backupBeforeTakeover } from '../utils/backup-utils.js';
+import { isHiddenChannel } from './hidden-channels.js';
 
 /** Hours our replacement must have been live before the incumbent may be removed. */
 export const DEFAULT_SOAK_HOURS = 24;
@@ -25,7 +27,7 @@ export const DEFAULT_SOAK_HOURS = 24;
  * happened, because no gate can detect a migration that was never run.
  */
 export const DATA_HOLDERS = Object.freeze({
-    '159985870458322944': { name: 'MEE6', what: 'levels and XP', how: 'export via mee6.xyz leaderboard API before kicking' },
+    '159985870458322944': { name: 'MEE6', what: 'levels and XP', how: 'bring them over on the Leveling page first, under "Levels from another bot"' },
     '235148962103951360': { name: 'Carl-bot', what: 'reaction-role panels and tags', how: 'panels must be rebuilt by us first' },
     '172002275412279296': { name: 'Tatsu', what: 'levels and currency', how: 'no export API — accept the loss explicitly' },
     '437808476106784770': { name: 'Arcane', what: 'levels and XP', how: 'no export API — members keep their level ROLE, but the XP totals are gone. Accept the loss explicitly.' },
@@ -57,7 +59,7 @@ export async function autoAttribute(scanId, botId, name = null, selfId = null, g
     // Channel names only exist if we were handed a live guild. Without one the classifier simply
     // loses a tiebreaker — it never depends on them, so this degrades rather than breaks.
     const channelNames = (t) => guild
-        ? asList(t.channels).map(id => guild.channels?.cache?.get(id)?.name).filter(Boolean)
+        ? asList(t.channels).map(id => guild.channels?.cache?.get(id)).filter(c => c && !isHiddenChannel(c)).map(c => c.name)
         : [];
 
     const templates = await getTemplates(scanId, botId);
@@ -389,6 +391,7 @@ export async function retire(guild, botId, { scanId, userId, soakHours = DEFAULT
     if (!verdict.ready) {
         return { ok: false, verdict, error: `blocked: ${verdict.blockers.join('; ')}` };
     }
+    await backupBeforeTakeover(guild, userId);
 
     // A waiver is a thing that happened, so we note it — but the NOTE must never be able to stop the
     // removal. It did exactly that once: a CAST(x AS JSON) that MariaDB rejects threw here and killed

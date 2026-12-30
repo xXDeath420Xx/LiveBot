@@ -5,7 +5,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Proxy members · CertiFried', description: 'For plural systems: post on Discord as each member of your system, with their own name and picture, and show who is fronting.', path: '/proxy' }) %>
+<%- include('partials/site-head', { title: 'Proxy members', description: 'For plural systems: post on Discord as each member of your system, with their own name and picture, and show who is fronting.', path: '/proxy' }) %>
     <script src="/js/csrf.js"></script>
     <style>
         .px-box { margin: 0 0 var(--cf-6); padding: var(--cf-4) var(--cf-5); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); }
@@ -48,7 +48,6 @@
       const url = locals.avatarUrl(m.avatar_file);
       return url ? `<img class="px-avatar ${cls}" src="${url}" alt="" loading="lazy">` : null;
   };
-  const _when = (d) => { try { return new Date(d).toISOString(); } catch { return ''; } };
 %>
     <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
         <div class="cfs-pagehead">
@@ -95,7 +94,7 @@
                 </fieldset>
                 <div class="px-actions">
                     <button class="btn btn-primary" type="submit">Save the front</button>
-                    <span class="px-note"><% if ((locals.fronters || []).length) { %>Now: <strong><%= locals.frontText(locals.fronters) %></strong><% if (_sys.front_changed_at) { %> since <time datetime="<%= _when(_sys.front_changed_at) %>"><%= new Date(_sys.front_changed_at).toUTCString().replace(' GMT', ' UTC') %></time><% } %><% } else { %>Nobody is set at the front.<% } %></span>
+                    <span class="px-note"><% if ((locals.fronters || []).length) { %>Now: <strong><%= locals.frontText(locals.fronters) %></strong><% if (_sys.front_changed_at) { %> since <%- cfTime(_sys.front_changed_at) %><% } %><% } else { %>Nobody is set at the front.<% } %></span>
                 </div>
             </form>
             <% } %>
@@ -194,7 +193,7 @@
         <section class="px-box" aria-labelledby="px-hist-h">
             <h2 id="px-hist-h">Recent switches</h2>
             <ul class="px-history">
-                <% locals.switches.forEach((s) => { %><li><time datetime="<%= _when(s.switched_at) %>"><%= new Date(s.switched_at).toUTCString().replace(' GMT', ' UTC') %></time><%= s.member_names || 'nobody' %></li><% }) %>
+                <% locals.switches.forEach((s) => { %><li><%- cfTime(s.switched_at) %><%= s.member_names || 'nobody' %></li><% }) %>
             </ul>
         </section>
         <% } %>

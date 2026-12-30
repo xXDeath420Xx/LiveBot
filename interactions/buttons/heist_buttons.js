@@ -5,11 +5,12 @@
  *   heist_stake:<heistId>   modal submit: join with the typed stake
  * Everything is keyed by the heist id in the customId, so old messages keep working after a restart.
  */
-import { ModalBuilder, ActionRowBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits } from 'discord.js';
+import { PermissionFlagsBits } from 'discord.js';
 import heistManager, { HeistError } from '../../core/heist-manager.js';
 import { getTarget, maxStake } from '../../core/heist-odds.js';
 import economyManager from '../../core/economy-manager.js';
 import logger from '../../utils/logger.js';
+import { modalForm } from '../../core/modal-form.js';
 
 async function fail(interaction, error, context) {
     const message = error instanceof HeistError ? error.message : 'Something went wrong with that heist — try again.';
@@ -37,18 +38,10 @@ export async function handleHeistButton(interaction) {
             const wait = await heistManager.userCooldownLeft(interaction.guild.id, interaction.user.id);
             if (wait > 0) throw new HeistError(`You're laying low after your last heist. Wait ${wait} more minute${wait === 1 ? '' : 's'}.`);
             const target = getTarget(heist.difficulty);
-            const modal = new ModalBuilder()
-                .setCustomId(`heist_stake:${heist.id}`)
-                .setTitle(`Join the ${heist.target_name} heist`.slice(0, 45));
-            const input = new TextInputBuilder()
-                .setCustomId('stake')
-                .setLabel('Your stake')
-                .setStyle(TextInputStyle.Short)
-                .setRequired(true)
-                .setMaxLength(12)
-                .setValue(String(target?.minStake ?? heist.min_bet))
-                .setPlaceholder(target ? `${target.minStake} - ${maxStake(target)}` : 'Amount');
-            modal.addComponents(new ActionRowBuilder().addComponents(input));
+            const modal = modalForm(`heist_stake:${heist.id}`, `Join the ${heist.target_name} heist`, [
+                { id: 'stake', label: 'Your stake', help: target ? `From ${target.minStake} to ${maxStake(target)}.` : null,
+                    value: String(target?.minStake ?? heist.min_bet), max: 12 },
+            ]);
             return interaction.showModal(modal);
         }
 

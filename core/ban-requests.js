@@ -11,6 +11,7 @@
  */
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
+import { actorIn, refuseAction } from './staff-rights.js';
 
 export const BAN_REQUEST_ROLES_MAX = 25;
 
@@ -35,6 +36,23 @@ export function parseBanRequestConfig(row) {
 export async function readBanRequestConfig(guildId) {
     const [rows] = await pool.execute('SELECT * FROM ban_request_config WHERE guild_id = ?', [String(guildId)]);
     return parseBanRequestConfig(rows[0]);
+}
+
+/**
+ * Why this person may not save these lists, or null: approver roles ban with /ban and requester roles kick, so whoever adds a role to them
+ * has to be allowed to do that. What is on them stays, and taking a role off is open to everybody who may open the page.
+ */
+export async function refuseBanRoles(guild, userId, now) {
+    const was = await readBanRequestConfig(guild.id);
+    const added = [['approverRoleIds', 'ban', 'an approver role can ban'], ['requesterRoleIds', 'kick', 'a requester role can kick']]
+        .filter(([list]) => now[list].some((id) => !was[list].includes(id)));
+    if (!added.length) return null;
+    const actor = await actorIn(guild, userId);
+    for (const [, action, what] of added) {
+        const no = refuseAction(actor, action);
+        if (no) return `Members with ${what} with /ban. ${no}`;
+    }
+    return null;
 }
 
 const hasRole = (member, roleIds) => roleIds.some((r) => member?.roles?.cache?.has?.(r));

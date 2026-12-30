@@ -1,20 +1,22 @@
 /*
- * /soundboard-play — send a native Discord soundboard sound into a voice
- * channel. The bot DOES NOT need to join: Discord's new
- * `POST /channels/{id}/send-soundboard-sound` endpoint plays through the
- * caller's connection on Discord's side.
- *
- * Caller must be in a voice channel; the sound rings there (same UX as
- * clicking the soundboard button in the Discord client). Requires
- * `SpeakSoundboardSounds` on the member for the channel.
+ * /soundboard-play (typed; as a slash command it would be /soundboard native, core/command-mounts.js): play one of the
+ * server's own Discord sounds in the voice channel you are in. The bot does it (core/server-sound.js), for members who could do it themselves: Discord's Use
+ * Soundboard and Speak, not muted by the server, and one of the roles that may play clips (Soundboard page).
  */
-import {
-    SlashCommandBuilder,
-    PermissionFlagsBits,
-    MessageFlags,
-    Routes,
-} from 'discord.js';
+import { ChannelType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { playServerSound } from '../../core/server-sound.js';
+import { soundboardRefusal } from '../../core/soundboard-manager.js';
+
+/** Why this member may not, or null. */
+async function refusal(member, channel) {
+    if (!channel) return 'Join a voice channel first.';
+    if (channel.type !== ChannelType.GuildVoice) return 'Discord plays these sounds in voice channels only, not on a stage.';
+    if (!channel.permissionsFor(member)?.has([PermissionFlagsBits.UseSoundboard, PermissionFlagsBits.Speak])) return 'You don\'t have permission to use the soundboard here.';
+    const { serverMute, serverDeaf } = member.voice;
+    if (serverMute || serverDeaf) return 'You are muted or deafened in this server, so you cannot play sounds.';
+    return soundboardRefusal(member, 'play');
+}
 
 export default {
     category: 'discord',
@@ -35,51 +37,31 @@ export default {
             const matches = [...sounds.values()]
                 .filter(s => !term || s.name?.toLowerCase().includes(term))
                 .slice(0, 25)
-                .map(s => ({ name: s.name, value: s.soundId ?? s.id }));
+                .map(s => ({ name: s.name, value: s.soundId }));
             return interaction.respond(matches);
         } catch { return interaction.respond([]); }
     },
 
     async execute(interaction) {
-        if (!interaction.inGuild()) {
-            return interaction.reply({ content: 'Server-only.', flags: MessageFlags.Ephemeral });
-        }
-        const voiceChannel = interaction.member?.voice?.channel;
-        if (!voiceChannel) {
-            return interaction.reply({ content: 'Join a voice channel first.', flags: MessageFlags.Ephemeral });
-        }
-        if (!voiceChannel.permissionsFor(interaction.member)?.has(PermissionFlagsBits.UseSoundboard)) {
-            return interaction.reply({ content: 'You don\'t have permission to use the soundboard here.', flags: MessageFlags.Ephemeral });
-        }
+        const { guild, member } = interaction;
+        if (!guild) return interaction.reply({ content: 'Server-only.', flags: MessageFlags.Ephemeral });
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });   // coming into the channel can take a few seconds
+        const say = (content) => interaction.editReply({ content, allowedMentions: { parse: [] } });
+        const channel = member?.voice?.channel;
+        const no = await refusal(member, channel);
+        if (no) return say(no);
 
-        const soundId = interaction.options.getString('sound', true);
-        // Resolve name OR id — autocomplete sends an id, but typed input could be a name.
-        let resolved = null;
-        try {
-            const sounds = await interaction.guild.soundboardSounds.fetch();
-            resolved = sounds.get(soundId) || [...sounds.values()].find(s => s.name === soundId);
-        } catch { /* fall through */ }
-        if (!resolved) {
-            return interaction.reply({ content: `No soundboard sound matches "${soundId}".`, flags: MessageFlags.Ephemeral });
-        }
+        // The picker sends an id; what somebody types is usually the name.
+        const wanted = interaction.options.getString('sound', true).trim();
+        const sounds = await guild.soundboardSounds.fetch().catch(() => null);
+        if (!sounds) return say('Discord did not say which sounds this server has. Try again in a moment.');
+        const sound = sounds.get(wanted) ?? [...sounds.values()].find((s) => s.name.toLowerCase() === wanted.toLowerCase());
+        if (!sound) return say(sounds.size ? `This server has no Discord sound called "${wanted.slice(0, 50)}". It has: ${[...sounds.values()].slice(0, 25).map((s) => s.name).join(', ')}.` : 'This server has no Discord sounds of its own. `/soundboard list` shows the clips of the bot.');
+        if (sound.available === false) return say(`Discord does not play **${sound.name}** at the moment: the server has fewer boosts than it needs for that many sounds.`);
 
-        try {
-            // Discord's send-soundboard-sound endpoint. Body shape:
-            //   { sound_id, source_guild_id? (for cross-guild Nitro sounds) }
-            await interaction.client.rest.post(
-                Routes.sendSoundboardSound(voiceChannel.id),
-                { body: { sound_id: resolved.soundId ?? resolved.id, source_guild_id: interaction.guild.id } },
-            );
-            logger.info('[soundboard-play] played', {
-                guildId: interaction.guild.id, soundId: resolved.soundId ?? resolved.id,
-                channelId: voiceChannel.id, by: interaction.user.id,
-            });
-            return interaction.reply({ content: `🔊 Played **${resolved.name}** in ${voiceChannel}.`, flags: MessageFlags.Ephemeral });
-        } catch (err) {
-            if (err?.code === 50013) return interaction.reply({ content: 'Discord refused — permission missing.', flags: MessageFlags.Ephemeral });
-            if (err?.code === 40060) return interaction.reply({ content: 'Rate limited by the soundboard — try again in a moment.', flags: MessageFlags.Ephemeral });
-            logger.error('[soundboard-play] failed', { err: err.message, guildId: interaction.guild.id });
-            return interaction.reply({ content: `Failed: ${err.message}`, flags: MessageFlags.Ephemeral });
-        }
+        const problem = await playServerSound(interaction.client, channel, sound);
+        if (problem) return say(problem);
+        logger.info('[soundboard-play] played', { guildId: guild.id, soundId: sound.soundId, channelId: channel.id, by: interaction.user.id });
+        return say(`🔊 Played **${sound.name}** in ${channel}.`);
     },
 };

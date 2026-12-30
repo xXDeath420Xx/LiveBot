@@ -16,6 +16,7 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { everyone, holdersOf } from './all-members.js';
 
 /** Discord's two grounds, for the readability warning. */
 const DARK = '#313338';
@@ -159,19 +160,20 @@ export async function buildPicker(guild) {
 
 /**
  * Swap a member onto one colour role. Returns the role given, or null when the
- * member asked for none.
+ * member asked for none, or for something that is not a colour of this server:
+ * the id comes from whoever pressed, and only the palette is ours to give.
  */
 export async function applyColour(member, roleId) {
-    const current = (await colourRoles(member.guild)).filter((r) => member.roles.cache.has(r.id));
+    const palette = await colourRoles(member.guild);
+    const role = roleId ? palette.find((r) => r.id === roleId) : null;
+    if (roleId && !role) return null;
+    const current = palette.filter((r) => member.roles.cache.has(r.id));
     // Remove first: if the add fails on hierarchy we must not leave two colours on.
     for (const r of current) {
         if (r.id === roleId) continue;
         await member.roles.remove(r, 'Colour picker: one colour at a time').catch(() => {});
     }
-    if (!roleId) return null;
-    if (member.roles.cache.has(roleId)) return member.guild.roles.cache.get(roleId);
-    const role = member.guild.roles.cache.get(roleId);
-    if (!role) return null;
+    if (!role || member.roles.cache.has(roleId)) return role;
     await member.roles.add(role, 'Colour picker');
     await pool.execute(
         `INSERT INTO colour_role_usage (guild_id, role_id, last_used) VALUES (?,?,NOW())
@@ -220,11 +222,14 @@ export async function retireUnusedColours(guild, olderThanDays = 30) {
         `SELECT role_id FROM color_roles
           WHERE guild_id = ? AND created_at < DATE_SUB(NOW(), INTERVAL ? DAY)`,
         [guild.id, olderThanDays]);
+    if (!rows.length) return 0;
+    const { members, complete } = await everyone(guild);
+    if (!complete) return 0;                               // who wears what is not known
     let removed = 0;
     for (const { role_id } of rows) {
         const role = guild.roles.cache.get(role_id);
         if (!role) { await pool.execute('DELETE FROM color_roles WHERE role_id = ?', [role_id]); continue; }
-        if (role.members.size > 0) continue;               // somebody is wearing it
+        if (holdersOf(members, role.id).length) continue;  // somebody is wearing it
         await role.delete('Colour picker: unused for 30 days').catch(() => {});
         await pool.execute('DELETE FROM color_roles WHERE role_id = ?', [role_id]);
         await pool.execute('DELETE FROM colour_picker_roles WHERE guild_id = ? AND role_id = ?', [guild.id, role_id]);

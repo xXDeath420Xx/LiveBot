@@ -21,6 +21,7 @@ import { containsHateTerm, rejectReason } from './hate-terms.js';
 import { evilInsults, isEvilInsultUrl } from './evil-insults.js';
 import { getGuildWordFilter } from './advanced-automod-manager.js';
 import { logFeatureEvent } from './feature-log.js';
+import { actorIn, refuseRole } from './staff-rights.js';
 import {
   TEMPLATE_VARIABLES, renderTemplate, allowedMentionsFor, mentionTokensUsed, normaliseArgs, touserOf, apiLimiter,
 } from './custom-command-vars.js';
@@ -74,6 +75,7 @@ export function apiDepsFor(guild, commandName, { log = true } = {}) {
  * @param {object} p
  *   guild, channel, sender (User), senderName, target (User; mentioned or sender), targetName,
  *   mentionedName (display name of the first mention or null), args (string[]), commandName, log,
+ *   uses (what {count} shows; 1 when left out, as on the first run),
  *   preview (true: storage reads are real, writes are not saved), store (tests: a store object)
  * @returns {Promise<{ content: string, allowedMentions: object, calls: Array, storage: Array }>}
  */
@@ -92,6 +94,7 @@ export async function renderCustomResponse(response, p) {
     'channel.id': p.channel?.id ?? '',
     'server.name': p.guild.name,
     'server.id': p.guild.id,
+    count: p.uses ?? 1,
   };
   const baseStore = p.store || kvStore;
   const { text, calls, storage } = await renderTemplate(response, { values, args }, {
@@ -103,7 +106,7 @@ export async function renderCustomResponse(response, p) {
     guildId: p.guild.id,
     userId: p.sender.id,
     onError: (err, node) => logger.warn(`[CustomCommand] storage ${node.op} '${node.key}' failed for '${p.commandName}': ${err.message}`, { guildId: p.guild.id }),
-  });
+  }, { useCount: true });
   const used = mentionTokensUsed(response);
   const ids = [used.has('user.mention') ? p.target.id : null, used.has('sender.mention') ? p.sender.id : null];
   return { content: text, allowedMentions: allowedMentionsFor(response, ids), calls, storage };
@@ -128,13 +131,32 @@ function parseIdList(value) {
 }
 
 /**
- * Count a successful run (the dashboard's Uses column). Fire-and-forget: before migration 425
- * adds the columns the UPDATE fails with ER_BAD_FIELD_ERROR, which is ignored.
+ * Count one run (the dashboard's Uses column) and return the new total. One statement, so two runs in the same moment
+ * get different numbers. Null when it could not be counted; a run never fails over its counter.
  */
+async function countUse(command) {
+  if (!command?.id) return null;
+  try {
+    const [res] = await pool.execute(
+      'UPDATE custom_commands SET use_count = LAST_INSERT_ID(use_count + 1), last_used_at = NOW() WHERE id = ?', [command.id]);
+    return res?.affectedRows ? Number(res.insertId) || null : null;
+  } catch { return null; }
+}
+
+/** Count a successful run without waiting for it. */
 function recordUse(command) {
-  if (!command?.id) return;
-  pool.execute('UPDATE custom_commands SET use_count = use_count + 1, last_used_at = NOW() WHERE id = ?', [command.id])
-    .catch(() => {});
+  void countUse(command);
+}
+
+/**
+ * Fill a reply command's response. One that shows {count} is counted before it is written, so the number includes this
+ * run; `counted` says so, and any other is counted afterwards (recordUse).
+ */
+async function renderReply(command, p) {
+  const counted = /\{count\}|\$\(\s*count\s*\)/i.test(command.response || '');
+  // The row is cached, so without a fresh total the stored one plus this run is the best guess.
+  const uses = counted ? (await countUse(command)) ?? (Number(command.use_count) || 0) + 1 : undefined;
+  return { ...await renderCustomResponse(command.response, { ...p, uses }), counted };
 }
 
 /**
@@ -196,6 +218,11 @@ export async function runCustomCommand(interaction, command) {
           await interaction.reply({ content: 'Error: The role configured for this command is invalid or I cannot manage it.', ephemeral: true });
           return true;
         }
+        const no = await refuseForOthers(command, role, interaction.member, targetMember);
+        if (no) {
+          await interaction.reply({ content: no, ephemeral: true, allowedMentions: { parse: [] } });
+          return true;
+        }
         const adding = command.action_type === 'add_role';
         await targetMember.roles[adding ? 'add' : 'remove'](role);
         recordUse(command);
@@ -213,7 +240,7 @@ export async function runCustomCommand(interaction, command) {
         try { rawArgs = interaction.options.getString('args') || interaction.options.getString('text') || ''; } catch { rawArgs = ''; }
         const needsApi = /\{api|customapi|urlfetch/i.test(command.response || '');
         if (needsApi) await interaction.deferReply();
-        const out = await renderCustomResponse(command.response, {
+        const out = await renderReply(command, {
           guild: interaction.guild,
           channel: interaction.channel,
           sender: interaction.user,
@@ -226,7 +253,7 @@ export async function runCustomCommand(interaction, command) {
         const payload = { content: out.content || '​', allowedMentions: out.allowedMentions };
         if (needsApi) await interaction.editReply(payload);
         else await interaction.reply(payload);
-        recordUse(command);
+        if (!out.counted) recordUse(command);
         return true;
       }
     }
@@ -246,6 +273,15 @@ export async function runCustomCommand(interaction, command) {
     }).catch(() => {});
     return true;
   }
+}
+
+/**
+ * Why a role command may not act on somebody else, or null. The server says who may when it limits the command to roles ("Only
+ * members with"); without a limit it takes somebody who could give or take that role in Discord. For yourself it always works.
+ */
+async function refuseForOthers(command, role, runner, target) {
+  if (target.id === runner.id || parseIdList(command.required_roles).length) return null;
+  return refuseRole(await actorIn(runner.guild, runner.id, { member: runner }), role, { give: command.action_type === 'add_role' });
 }
 
 /** Look a custom command up (cached) by guild + name. */
@@ -317,6 +353,11 @@ export async function handleCustomPrefixCommand(message, commandName, argTokens 
           await message.reply({ content: 'That role is invalid or I cannot manage it.' }).catch(() => {});
           return true;
         }
+        const no = await refuseForOthers(command, role, message.member, targetMember);
+        if (no) {
+          await message.reply({ content: no, allowedMentions: { parse: [] } }).catch(() => {});
+          return true;
+        }
         const adding = command.action_type === 'add_role';
         await targetMember.roles[adding ? 'add' : 'remove'](role);
         recordUse(command);
@@ -332,7 +373,7 @@ export async function handleCustomPrefixCommand(message, commandName, argTokens 
           const u = message.mentions.users.get(id);
           return m?.displayName || u?.globalName || u?.username || null;
         };
-        const out = await renderCustomResponse(command.response, {
+        const out = await renderReply(command, {
           guild: message.guild,
           channel: message.channel,
           sender: message.author,
@@ -346,7 +387,7 @@ export async function handleCustomPrefixCommand(message, commandName, argTokens 
           await message.reply({ content: out.content, allowedMentions: out.allowedMentions }).catch(() => {});
         }
         // A reply that only saves ({db:set:…}) sends nothing but still ran.
-        if (out.content || out.storage?.length) recordUse(command);
+        if (!out.counted && (out.content || out.storage?.length)) recordUse(command);
         return true;
       }
     }

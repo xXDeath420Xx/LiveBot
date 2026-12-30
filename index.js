@@ -1,6 +1,7 @@
 import { Client, Collection, GatewayIntentBits, Partials, Events } from 'discord.js';
 import dotenv from 'dotenv';
 import logger from './utils/logger.js';
+import { channelIn } from './utils/guild-channel.js';
 import { captureError, flushErrorTracking, errorTrackingConfigured } from './utils/error-tracking.js';
 import { isOrphanedHandshakeTimeout } from './utils/uncaught-filter.js';
 import pool from './utils/db.js';
@@ -14,14 +15,16 @@ import { assignedWorker, workerCount, workerEndpointSpec, workerPort, thisWorker
 import UptimeTracker from './utils/uptime-tracker.js';
 import memoryMonitor from './utils/memoryMonitor.js';
 import ReactionRoleManager from './core/reaction-role-manager.js';
-import { reconcileStaleJobs } from './core/member-purge.js';
+import { takeUp as takeUpErases } from './core/member-erase.js';
 import PollsManager from './core/polls-manager.js';
 import GiveawayManager from './core/giveaway-manager.js';
 import LevelingManager from './core/leveling-manager.js';
 import { withActor, attachPlayLog } from './core/music-play-log.js';
-import { runWithCorrelation, runWithoutCorrelation } from './core/correlation.js';
+import { attachMusicLive } from './core/music-live.js';
+import { outsideAudio } from './core/outside-audio.js';
+import { runWithCorrelation, runWithoutCorrelation, requesterOf } from './core/correlation.js';
 import { manageLeave, noteActivity, scheduleLeave, cancelLeave, leaveIfIdle, sweepIdle, isActivelyPlaying,
-    QUEUE_END_GRACE_MS, DJ_REFILL_GRACE_MS, EMPTY_IDLE_MS } from './core/music-leave-policy.js';
+    QUEUE_END_GRACE_MS, DJ_REFILL_GRACE_MS, EMPTY_IDLE_MS, listeners } from './core/music-leave-policy.js';
 import { closeStaleMusicQuizSessions } from './commands/games/arcade-musicquiz-handler.js';
 import { getPlayerErrorReason } from './utils/music-error-reasons.js';
 import DJManager from './core/dj-manager.js';
@@ -53,10 +56,13 @@ import { startKofiExpiry, stopKofiExpiry } from './jobs/kofi-expiry.js';
 import { startCritters, stopCritters } from './core/critters-startup.js';
 import { startGrowTreeReaper, stopGrowTreeReaper } from './jobs/growtree-reaper.js';
 import { startVaultCleanup, stopVaultCleanup } from './jobs/vault-cleanup.js';
-import { startAnnouncementUpdater, stopAnnouncementUpdater } from './jobs/announcement-updater.js';
 import { startTeamSyncScheduler, stopTeamSyncScheduler } from './jobs/team-sync-scheduler.js';
 import { startBirthdayScheduler, stopBirthdayScheduler } from './jobs/birthday-scheduler.js';
 import { startRoleReminderScheduler, stopRoleReminderScheduler } from './jobs/role-reminder-scheduler.js';
+import { startTicketQuietScheduler, stopTicketQuietScheduler } from './jobs/ticket-quiet-scheduler.js';
+import { startBoostThanksScheduler, stopBoostThanksScheduler } from './jobs/boost-thanks-scheduler.js';
+import { startBumpReminderScheduler, stopBumpReminderScheduler } from './jobs/bump-reminder-scheduler.js';
+import { startEventCardScheduler, stopEventCardScheduler } from './jobs/event-card-scheduler.js';
 import { startOnboardingReconcile, stopOnboardingReconcile } from './core/onboarding-sync.js';
 import { startTwitchScheduleScheduler, stopTwitchScheduleScheduler } from './jobs/twitch-schedule-scheduler.js';
 import { startFreeGamesScheduler, stopFreeGamesScheduler } from './jobs/free-games-scheduler.js';
@@ -65,9 +71,11 @@ import { startBuyMeACoffeeScheduler, stopBuyMeACoffeeScheduler } from './jobs/bu
 import { startQOTDScheduler, stopQOTDScheduler } from './jobs/qotd-scheduler.js';
 import { startHolidayDayAnnouncer, stopHolidayDayAnnouncer } from './jobs/holiday-day-announcer.js';
 import initReminderScheduler from './jobs/reminder-scheduler.js';
+import { commandModuleKind } from './core/command-registration.js';
 import { startTikTokVideoChecker, stopTikTokVideoChecker } from './jobs/tiktok-video-checker.js';
 import { startTwitchClipChecker, stopTwitchClipChecker } from './jobs/twitch-clip-checker.js';
 import { startFortniteFeedChecker, stopFortniteFeedChecker } from './jobs/fortnite-feed-checker.js';
+import { closeTrackerPostsSoon } from './core/sprites-closed.js';
 import { startFishingTournamentScheduler, stopFishingTournamentScheduler } from './jobs/fishing-tournament-scheduler.js';
 import { startBgamesScheduler, stopBgamesScheduler } from './jobs/bgames-scheduler.js';
 import { startEventScheduleChecker, stopEventScheduleChecker } from './jobs/event-schedule-checker.js';
@@ -77,7 +85,6 @@ import { startPvpTimeoutSweeper, stopPvpTimeoutSweeper } from './jobs/pvp-timeou
 import { startLfgExpiry } from './jobs/lfg-expiry.js';
 import AutoMemeManager from './core/auto-meme-manager.js';
 import { startAutoMemeScheduler, stopAutoMemeScheduler } from './jobs/auto-meme-scheduler.js';
-import { startPokerMemeScheduler, stopPokerMemeScheduler } from './jobs/poker-meme-scheduler.js';
 import { startCommunityRotation, stopCommunityRotation } from './jobs/community-support-rotation.js';
 import { startMonthlyResetScheduler, stopMonthlyResetScheduler } from './jobs/leveling-monthly-reset.js';
 import { startUnverifiedReaper, stopUnverifiedReaper } from './jobs/unverified-reaper.js';
@@ -97,12 +104,12 @@ import { startKickTimerScheduler, stopKickTimerScheduler } from './jobs/kick-tim
 import { startOrientationRefreshWatcher } from './core/orientation-manager.js';
 import { startTimeCapsuleScheduler, stopTimeCapsuleScheduler } from './jobs/time-capsule-scheduler.js';
 import { startHabitTrackerScheduler, stopHabitTrackerScheduler } from './jobs/habit-tracker-scheduler.js';
-import { startPetStatDecayScheduler, stopPetStatDecayScheduler } from './jobs/pet-stat-decay-scheduler.js';
 import { startThroneScheduler, stopThroneScheduler } from './jobs/throne-scheduler.js';
 import { startWeeklyRecapScheduler, stopWeeklyRecapScheduler } from './jobs/weekly-recap-scheduler.js';
 import { startTwitchAnalyticsAggregator, stopTwitchAnalyticsAggregator } from './jobs/twitch-analytics-aggregator.js';
+import { init as startTwitchAnalyticsCron } from './core/twitch-analytics-cron.js';
 import { startServerStatsScheduler, stopServerStatsScheduler } from './jobs/server-stats-scheduler.js';
-import { startStatDisplayScheduler, stopStatDisplayScheduler } from './jobs/stat-display-scheduler.js';
+import { startStatDisplayScheduler, startYouTubeCounts, stopStatDisplayScheduler } from './jobs/stat-display-scheduler.js';
 import { startFourTwentyPanelScheduler, stopFourTwentyPanelScheduler } from './jobs/fourtwenty-panel-scheduler.js';
 import { startTimezoneRolesRefresh, stopTimezoneRolesRefresh } from './jobs/timezone-roles-refresh.js';
 import { startCannabisScheduler, stopCannabisScheduler } from './jobs/cannabis-scheduler.js';
@@ -121,6 +128,7 @@ import { startPermDrift } from './core/perm-drift.js';
 import { startTuneUpWatch } from './core/tune-up/tune-up-watch.js';
 import { startStaleReviewCards } from './jobs/stale-review-cards.js';
 import { startRestoreDrill } from './jobs/restore-drill.js';
+import { startPcHelpers } from './core/pc-helpers.js';
 import { startVoiceClone, stopVoiceClone } from './core/voice-clone/index.js';
 import { attachVaultRelay, stopVaultRelay } from './core/vault-relay/index.js';
 import { startCommandUsageRollup, stopCommandUsageRollup } from './jobs/command-usage-rollup.js';
@@ -135,6 +143,9 @@ import ServerStatsManager from './core/server-stats-manager.js';
 import StatDisplayManager from './core/stat-display-manager.js';
 import EmojiStatsManager from './core/emoji-stats-manager.js';
 import ScheduleManager from './core/schedule-manager.js';
+import regularJobs from './core/schedule.js';
+import { createShutdown, takeWork, LIMITS } from './core/shutdown.js';
+import { botLeases } from './core/bot-session-lease.js';
 import BuyMeACoffeeManager from './core/buymeacoffee-manager.js';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -200,18 +211,19 @@ async function loadCommands(client) {
         const filePath = join(folderPath, file);
         const command = await import(`file://${filePath}`);
 
-        if (command.default && command.default.data && command.default.execute) {
+        const kind = commandModuleKind(command);
+        if (kind === 'command') {
           // The public command catalog scans this file for `showModal` to decide whether a
           // command can be reached from chat. Nothing else reads it.
           command.default.__filePath = filePath;
           client.commands.set(command.default.data.name, command.default);
           loadedCount++;
           logger.debug(`[Commands] Loaded ${folder}/${file}`);
-        } else if (/-handlers?\.js$/.test(file)) {
+        } else if (kind === 'helper') {
           // Subcommand logic split out of a command file and imported by it — not a command itself.
-          logger.debug(`[Commands] Skipped ${folder}/${file} (handler module)`);
+          logger.debug(`[Commands] Skipped ${folder}/${file} (helper module)`);
         } else {
-          logger.warn(`[Commands] ${folder}/${file} is missing required exports`);
+          logger.warn(`[Commands] ${folder}/${file} describes a command but cannot run it (no execute)`);
         }
       } catch (error) {
         logger.error(`[Commands] Failed to load ${folder}/${file}`, { error: error.message });
@@ -228,8 +240,11 @@ async function loadCommands(client) {
 // Every interaction (slash command, button, menu, modal) runs under its own correlation id (core/correlation.js): each
 // line it logs, and every bot-bridge call it makes, carries the field cid. Typed commands get theirs in
 // core/prefix-command-manager.js, dashboard requests in dashboard/server.js. Other gateway events run outside any id,
-// so a bot logged in during a dashboard request never tags its later events with that request's id.
-const traced = (eventName, fn) => (eventName === 'interactionCreate' ? runWithCorrelation(null, fn) : runWithoutCorrelation(fn));
+// so a bot logged in during a dashboard request never tags its later events with that request's id. The context also says
+// for whom the bot acts, for the logs (core/log-who.js).
+const traced = (eventName, args, fn) => (eventName === 'interactionCreate' ? runWithCorrelation(null, fn, requesterOf(args[0])) : runWithoutCorrelation(fn));
+
+let dashboardModule = null;   // set when the dashboard runs in this process
 
 async function loadEvents(client) {
   const eventsPath = join(__dirname, 'events');
@@ -263,10 +278,12 @@ async function loadEvents(client) {
         const eventName = event.default.name === 'ready' ? Events.ClientReady : event.default.name;
 
         if (event.default.once) {
-          client.once(eventName, (...args) => traced(eventName, () => withActor(eventName, args, () => event.default.execute(...args))));
+          client.once(eventName, (...args) => takeWork(() => traced(eventName, args, () => withActor(eventName, args, () => event.default.execute(...args)))));
         } else {
-          client.on(eventName, (...args) => traced(eventName, () => withActor(eventName, args, () => event.default.execute(...args))));
+          client.on(eventName, (...args) => takeWork(() => traced(eventName, args, () => withActor(eventName, args, () => event.default.execute(...args)))));
         }
+        // The gateway packet itself, for what discord.js does not pass on; it arrives before the event made from it.
+        for (const [type, read] of Object.entries(event.default.packets || {})) client.ws.on(type, read);
         loadedCount++;
         logger.debug(`[Events] Loaded ${file}`);
       } else if (event.default?.notAnEvent) {
@@ -312,10 +329,10 @@ async function initializeManagers(client) {
     return;
   }
   try {
-    // Once per process (the function guards itself): a job left 'running' by a restart is not
-    // running, and reporting it as such makes somebody wait for something that will never move.
-    await reconcileStaleJobs().catch(err =>
-      logger.warn(`[Core] purge job reconcile failed: ${err.message}`));
+    // An erase of former members left 'running' by a restart is not running, and reporting it as such
+    // makes somebody wait for something that will never move. Those who wait to be erased wait on.
+    await takeUpErases(client).catch(err =>
+      logger.warn(`[Core] taking up the erases of former members failed: ${err.message}`));
     await attachManagers(client);
   } finally {
     client.managersReady = true;
@@ -592,6 +609,14 @@ async function initMusicSystem(client, { worker = false } = {}) {
       // their Spotify tracks skipped the account entirely and went straight to YouTube.
       // One row per play in music_play_log (super-admin "Music activity" page) — core/music-play-log.js
       attachPlayLog(player);
+      attachMusicLive(player);
+      // The song under the voice channel (core/music-voice-status.js; switch on the Music page).
+      try {
+        const { attachSongStatus } = await import('./core/music-voice-status.js');
+        attachSongStatus(player);
+      } catch (error) {
+        logger.error('[SongStatus] Could not attach:', error);
+      }
 
       // /voice join pins the bot to one channel (core/voice-pin.js): nothing moves it to another channel while
       // pinned (queue.connect, player.play from another channel), and a dropped session is rejoined.
@@ -648,6 +673,7 @@ async function initMusicSystem(client, { worker = false } = {}) {
         // voice packets for 41 bots. Nothing uses them (/music filter + /music eq are ffmpeg
         // filters, which run in ffmpeg's own process), so they only cost stutter. Volume stays on.
         Object.assign(queue.options, { disableBiquad: true, disableEqualizer: true, disableResampler: true, disableFilterer: true });
+        queue.onStreamExtracted = (stream) => outsideAudio(stream);   // a song from another site comes in through our own proxy
         import('./handlers/music/player.js')
           .then(({ spotifyConnectStream }) => { queue.onBeforeCreateStream = spotifyConnectStream; })
           .catch(e => logger.warn(`[Music] could not attach Spotify hook: ${e.message}`));
@@ -800,7 +826,7 @@ async function initMusicSystem(client, { worker = false } = {}) {
         logger.info(`[Music] Player paused in guild ${queue.guild.id}`);
         client.musicPanelManager?.get(queue.guild.id)?.updatePanel(queue);
         // Paused with nobody in the channel isn't "playing": leave if that's still true in EMPTY_IDLE_MS.
-        if (queue.channel && !queue.channel.members.some(m => !m.user.bot)) {
+        if (queue.channel && !listeners(queue)) {
           scheduleLeave(queue, EMPTY_IDLE_MS, leaveOpts('paused with nobody listening', { requireEmpty: true }));
         }
       });
@@ -860,86 +886,10 @@ async function initMusicSystem(client, { worker = false } = {}) {
           const { isAutoplayEnabled, getAutoplaySource, is247Enabled } = await import('./utils/music_helpers.js');
           const autoplayEnabled = await isAutoplayEnabled(queue.guild.id);
 
-          // A VC sound drop / soundboard clip is not a song to find "similar tracks" for.
-          const soundEffect = queue.metadata?.isVCSoundDrop || queue.metadata?.soundboard;
-          if (autoplayEnabled && queue.history.previousTrack && !soundEffect) {
-            logger.info(`[Autoplay] Queue empty, fetching similar tracks for guild ${queue.guild.id}`);
-            const source = await getAutoplaySource(queue.guild.id);
-            const previousTrack = queue.history.previousTrack;
-
-            try {
-              // Pick similar songs, resolve each to the REAL Spotify track, and queue those — the
-              // queue's Spotify hook then plays them through the linked account (go-librespot).
-              // The old path searched YouTube for "<title> <artist> similar", which with YouTube
-              // walled fell through to SoundCloud and queued random covers.
-              const playedTitles = new Set([previousTrack, ...(queue.history.tracks?.toArray?.() || [])]
-                .map(t => String(t?.title || '').toLowerCase()));
-              let candidates = [];
-              if (source === 'ai') {
-                const { generatePlaylistRecommendations } = await import('./utils/gemini-api.js');
-                const recs = await generatePlaylistRecommendations(previousTrack.title, previousTrack.author, null, [], null).catch(() => []);
-                candidates = (recs || []).map(r => ({ title: r.title, artist: r.artist }));
-              }
-              if (candidates.length === 0) {
-                const { default: LastFMAPIService } = await import('./utils/services/lastfm-api.js');
-                const similar = await new LastFMAPIService().getSimilarTracks(previousTrack.author, previousTrack.title, 25);
-                // Shuffle the top 15 so autoplay doesn't loop the same three songs.
-                candidates = similar.slice(0, 15).sort(() => Math.random() - 0.5);
-                // Small/new artists often have no similar-TRACK data — use similar ARTISTS instead
-                // (Spotify search by artist name returns their most popular track).
-                if (candidates.length === 0) {
-                  const artists = await new LastFMAPIService().getSimilarArtists(previousTrack.author, 10);
-                  candidates = artists.sort(() => Math.random() - 0.5).map(a => ({ title: '', artist: a }));
-                }
-              }
-              // "Spyro <3 PS2" is not a new song after "Spyro": skip anything whose normalized title
-              // contains (or is contained in) something already played.
-              const norm = (t) => String(t || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-              const playedNorm = [...playedTitles].map(norm).filter(Boolean);
-              const isRepeat = (title) => { const n = norm(title); return !!n && playedNorm.some(p => n.includes(p) || p.includes(n)); };
-
-              const { searchSpotifyTrack } = await import('./core/spotify-resolver.js');
-              const newTracks = [];
-              for (const c of candidates) {
-                if (newTracks.length >= 3) break;
-                if (c.title && isRepeat(c.title)) continue;
-                const hit = await searchSpotifyTrack(`${c.title} ${c.artist}`.trim());
-                if (!hit?.url) continue;
-                const r = await player.search(hit.url, { requestedBy: client.user }).catch(() => null);
-                const t = r?.tracks?.[0];
-                if (t && !isRepeat(t.title)) {
-                  newTracks.push(t);
-                  playedNorm.push(norm(t.title));
-                }
-              }
-
-              // Last resort (no Last.fm/Spotify match): the old free-text search.
-              if (newTracks.length === 0) {
-                const searchQuery = `${previousTrack.title} ${previousTrack.author || ''} similar`.trim();
-                logger.info(`[Autoplay] No Spotify matches — falling back to search: ${searchQuery}`);
-                const result = await player.search(searchQuery, {
-                  requestedBy: client.user,
-                  searchEngine: 'ext:com.certifried.ytdlp-universal'
-                });
-                newTracks.push(...result.tracks.filter(t =>
-                  t.url !== previousTrack.url && !isRepeat(t.title)
-                ).slice(0, 3));
-              }
-
-              if (newTracks.length > 0) {
-                for (const track of newTracks) {
-                  queue.addTrack(track);
-                }
-                logger.info(`[Autoplay] Added ${newTracks.length} similar tracks to queue: ${newTracks.map(t => `${t.author} - ${t.title}`).join(' | ')}`);
-
-                // Start playing if not already
-                if (!queue.isPlaying()) {
-                  await queue.node.play();
-                }
-              }
-            } catch (autoplayError) {
-              logger.error(`[Autoplay] Error fetching similar tracks: ${autoplayError.message}`);
-            }
+          if (autoplayEnabled) {
+            const { continueQueue } = await import('./core/music-autoplay.js');
+            await continueQueue({ queue, player, source: await getAutoplaySource(queue.guild.id), requestedBy: client.user })
+              .catch(err => logger.error(`[Autoplay] Could not go on in guild ${queue.guild.id}: ${err.message}`));
           }
 
           // 24/7 Mode: Don't disconnect even if queue is empty
@@ -1077,7 +1027,7 @@ async function initMusicSystem(client, { worker = false } = {}) {
             // updatePanel() on the first player event — via the guild's owning client.
             const panel = new MusicPanel(client, panelData.guild_id);
             client.musicPanelManager.set(panelData.guild_id, panel);
-            const channel = await client.channels.fetch(panelData.channel_id).catch(() => null);
+            const channel = await channelIn(client, panelData.guild_id, panelData.channel_id);
             panel.message = channel ? await channel.messages.fetch(panelData.message_id).catch(() => null) : null;
             if (panel.message) {
               logger.info(`[Music] Loaded music panel for guild ${panelData.guild_id}`);
@@ -1118,11 +1068,11 @@ async function initMusicSystem(client, { worker = false } = {}) {
         logger.error('[ChromeJanitor] Could not start:', error);
       }
 
-      // Voice transcription: load opt-outs, close sessions a restart orphaned, start the
-      // transcript retention sweep. Once per process — sessions live in one shared map.
+      // Voice transcription: load opt-outs, post the transcripts of sessions the restart interrupted (and start
+      // their captions again), start the transcript retention sweep. Once per process — sessions live in one shared map.
       try {
         const { initTranscription } = await import('./core/voice-transcription-manager.js');
-        await initTranscription();
+        await initTranscription({ client });
       } catch (error) {
         logger.error('[Transcribe] Error initialising transcription:', error);
       }
@@ -1173,16 +1123,16 @@ async function startSchedulersAndDashboard(client) {
     .then(({ startSpawnEngine }) => startSpawnEngine())
     .catch(err => logger.error(`[CatBot] engine start failed: ${err.message}`));
 
+  // Blackjack, trivia and other games nobody has touched for a while are ended, bets included (core/open-games.js).
+  import('./core/open-games.js')
+    .then(({ startOpenGames }) => startOpenGames())
+    .catch(err => logger.error(`[OpenGames] start failed: ${err.message}`));
+
   // Index every slash command so `!play`, `?ban`, `@bot play …` reach them. Built
   // eagerly here so the first user doesn't pay for it; shared across custom bots.
   import('./core/universal-commands.js')
     .then(({ buildIndex }) => buildIndex(client))
     .catch(err => logger.error(`[UniversalCmd] index failed: ${err.message}`));
-
-  // Cinema panel reaper: edit a dangling control panel to "ended" when a movie
-  // finishes unattended (state cleared by the cinema service, no Stop pressed).
-  (await import('./jobs/cinema-panel-reaper.js')).startCinemaPanelReaper(client);
-  logger.info('[Core] Cinema panel reaper initialized');
 
   // Retry blocked command deployments every 5 min. Without this, a bot whose
   // boot deploy timed out stays without commands until next PM2 restart, even
@@ -1220,11 +1170,6 @@ async function startSchedulersAndDashboard(client) {
   startAutoMemeScheduler(client);
   logger.info('[Core] Auto-Meme scheduler initialized');
 
-  startPokerMemeScheduler(client);
-  logger.info('[Core] Poker Meme scheduler initialized');
-
-  startAnnouncementUpdater(client);
-  logger.info('[Core] Announcement updater initialized');
 
   startTeamSyncScheduler(client);
   logger.info('[Core] Team sync scheduler initialized');
@@ -1233,6 +1178,10 @@ async function startSchedulersAndDashboard(client) {
   startBirthdayScheduler(client.birthdayManager);
   logger.info('[Core] Birthday scheduler initialized');
   startRoleReminderScheduler();
+  startTicketQuietScheduler();
+  startBoostThanksScheduler();
+  startBumpReminderScheduler();
+  startEventCardScheduler();
   startOnboardingReconcile();
 
   // Start reminder scheduler
@@ -1247,6 +1196,7 @@ async function startSchedulersAndDashboard(client) {
   startTikTokVideoChecker(client);
   startTwitchClipChecker(client);
   startFortniteFeedChecker(client);
+  closeTrackerPostsSoon();   // the sprite tracker closed on 30 December 2026: its posts become one sentence
   startEventScheduleChecker(client);
   startEventReminderScheduler(client); // Discord event reminders, start posts, recurring events (once per process)
   startStatRoleScheduler(client);      // stat roles sweep, every 15 min
@@ -1335,16 +1285,13 @@ async function startSchedulersAndDashboard(client) {
   startHabitTrackerScheduler(client);
   logger.info('[Core] Habit tracker scheduler initialized');
 
-  // Start pet stat decay scheduler
-  startPetStatDecayScheduler(client);
-  logger.info('[Core] Pet stat decay scheduler initialized');
-
   // Start server stats scheduler
   startServerStatsScheduler(client);
   logger.info('[Core] Server stats scheduler initialized');
 
   // Start stat display scheduler (voice channel counters)
   startStatDisplayScheduler(client);
+  startYouTubeCounts();   // this process only: one read an hour for the displays of every bot
   logger.info('[Core] Stat display scheduler initialized');
 
   // Self-updating 4:20 world clock panels (/cannabis clock post)
@@ -1375,8 +1322,8 @@ async function startSchedulersAndDashboard(client) {
   startPurgeRuleSweeper(client);
   logger.info('[Core] Purge rule sweeper initialized');
 
-  // Start auto-backup scheduler (weekly)
-  startBackupScheduler(client);
+  // Start auto-backup scheduler (weekly, and a first one after joining a server)
+  startBackupScheduler();
   logger.info('[Core] Auto-backup scheduler initialized');
 
   // Start cross-network live notification scheduler
@@ -1391,10 +1338,11 @@ async function startSchedulersAndDashboard(client) {
   startThroneScheduler();
   startWeeklyRecapScheduler();
   startTwitchAnalyticsAggregator();
+  startTwitchAnalyticsCron();   // nightly backfill, weekly summary, records, big moments: this process only
   logger.info('[Core] Throne notification scheduler initialized');
 
   // Start phishing list updater (syncs domain lists every 4 hours)
-  startPhishingListUpdater(client);
+  startPhishingListUpdater();
   logger.info('[Core] Phishing list updater initialized');
 
   // Start global ban aggregator (processes auto-aggregation every 15 minutes)
@@ -1410,6 +1358,8 @@ async function startSchedulersAndDashboard(client) {
   startDependencyAudit();   // weekly npm audit + check-deps (Loki rule DependencyAuditHigh)
   startStaleReviewCards();   // review-queue rows / cards with no staff action for 7 days are closed; weekly summary per server
   startRestoreDrill();   // monthly: newest backup restored into cert_restore_drill, compared, dropped (Loki RestoreDrillFailed)
+  // Since when the helpers on the owner's PC are watched (core/pc-helpers.js): one that falls silent shows in the owner console.
+  startPcHelpers().catch((err) => logger.warn('[Core] PC helpers are not watched', { error: err?.message }));
   // Own voice (invite-only, core/voice-clone): its janitor and the loopback training API for the owner's PC (127.0.0.1:4650).
   startVoiceClone({ logger }).catch((err) => logger.warn('[Core] Own voice not started', { error: err?.message }));
   // Vault send-to-my-PC uploads (core/vault-relay): the loopback relay between the dashboard and the owner's PC receiver
@@ -1436,8 +1386,8 @@ async function startSchedulersAndDashboard(client) {
 
   // Start dashboard
   try {
-    const dashboard = await import('./dashboard/server.js');
-    dashboard.default.start(client);
+    dashboardModule = await import('./dashboard/server.js');
+    dashboardModule.default.start(client);
     logger.info('[Core] Dashboard started successfully');
   } catch (error) {
     logger.error('[Core] Failed to start dashboard', { error: error.message });
@@ -1471,15 +1421,6 @@ async function startSchedulersAndDashboard(client) {
     }
   } catch (error) {
     logger.error('[Core] Failed to initialize Twitch EventSub', { error: error.message, stack: error.stack });
-  }
-
-  // Stream live-post editor — refreshes active go-live embeds every 5 minutes with
-  // current viewer count + uptime (P2.4 — Sapphire parity).
-  try {
-    const { startStreamLiveEditor } = await import('./jobs/stream-live-editor.js');
-    startStreamLiveEditor();
-  } catch (err) {
-    logger.warn('[Core] Failed to start stream live editor', { err: err.message });
   }
 
   // Daily DM-disable renewer — re-sets incident-actions dmsDisabledUntil for guilds that opted in.
@@ -1540,23 +1481,6 @@ async function startSchedulersAndDashboard(client) {
   } catch (error) {
     logger.error('[Core] Failed to start CertiFriedUtility bot', { error: error.message, stack: error.stack });
   }
-
-  // Start CertiFried Extension Game Server (port 4020). Not once Greenhouse Tycoon is live (GREENHOUSE_LIVE=1,
-  // docs/greenhouse-cutover.md): then neither the old game server nor any of its jobs start.
-  try {
-    const { isGreenhouseLive } = await import('./services/cfx/integrations/cutover.js');
-    if (isGreenhouseLive()) {
-      logger.info('[Core] Greenhouse Tycoon is live (GREENHOUSE_LIVE=1): the old game server (port 4020) and its jobs are not started');
-    } else {
-      const { certiFriedExtension } = await import('./services/certifried-extension/index.js');
-      await certiFriedExtension.start();
-      global.certiFriedExtension = certiFriedExtension;
-      logger.info('[Core] CertiFried Extension game server started on port 4020');
-    }
-  } catch (error) {
-    logger.error('[Core] Failed to start CertiFried Extension', { error: error.message, stack: error.stack });
-  }
-
 }
 
 /**
@@ -1676,12 +1600,6 @@ async function startWorker() {
   }));
   botManager.markStartupComplete();
 
-  // Boot repairs for Chibi's Channel (idempotent). They need Chibi's gateway session, which lives in a worker since the
-  // custom bots moved here (audit B-7); each script returns at once in every process that does not own Chibi's bot.
-  for (const [tag, file, fn] of [['ChibiRepair', './scripts/fix-chibi-panels.js', 'runChibiPanelRepair'], ['WindroseSetup', './scripts/setup-windrose-chibi.js', 'runWindroseSetup']]) {
-    try { await (await import(file))[fn](); } catch (err) { logger.error(`[${tag}] Failed to run: ${err.message}`); }
-  }
-
   // What runs here (reliability phase 3; the full table is core/bot-loop-routing.js): only what needs THIS worker's
   // gateway sessions or the managers attached to its clients. Everything else (feeds, live posts, schedules, sweeps)
   // runs once, in the bot process, through its REST clients for these bots; running it here too would post twice.
@@ -1708,6 +1626,8 @@ async function startWorker() {
   // channels of guilds this process owns) and active word games
   import('./core/catbot/spawn-manager.js').then(({ startSpawnEngine }) => startSpawnEngine()).catch((err) => logger.warn(`[Worker ${id}] Cat Bot: ${err.message}`));
   import('./core/word-game-manager.js').then((m) => m.rehydrateWordGames()).catch((err) => logger.warn(`[Worker ${id}] word games: ${err.message}`));
+  // blackjack, trivia and other games nobody has touched for a while (core/open-games.js)
+  import('./core/open-games.js').then((m) => m.startOpenGames()).catch((err) => logger.warn(`[Worker ${id}] open games: ${err.message}`));
   // slash commands: per-server shortcuts and blocked-deploy retries for this worker's bots (the main bot is not here)
   (await import('./core/guild-shortcuts.js')).startGuildShortcuts(botManager);
   setInterval(() => botManager.retryBlockedDeployments(), 5 * 60 * 1000);
@@ -1831,7 +1751,7 @@ async function start() {
     const LOGIN_STAGGER_MS = 150;
     // Each bot's manager-init is chained INSIDE its own promise so it runs
     // as soon as that bot is ready, independent of any other bot. Previously,
-    // a single hung deploy (e.g. Member75's REST rate-limit retry that never
+    // a single hung deploy (e.g. one bot's REST rate-limit retry that never
     // exits) blocked Promise.allSettled forever, leaving every custom bot
     // without managers and breaking schedulers fleet-wide.
     const loginResults = await Promise.allSettled(
@@ -1910,7 +1830,6 @@ async function start() {
       startFreeGamesScheduler(client); // Add Free games managers for custom bots
       startSteamWatchScheduler(client); // Add Steam Watch managers for custom bots
       startAutoMemeScheduler(client); // Add Auto-Meme managers for custom bots
-      startPokerMemeScheduler(client); // Add Poker Meme generators for custom bots
       startTikTokVideoChecker(client); // Add TikTok video checker for custom bots
       // Start stat display schedulers for each custom bot client
       for (const [botId, botClient] of botManager.clients) {
@@ -1922,25 +1841,6 @@ async function start() {
         }
       }
       logger.info('[BotManager] Schedulers started for custom bots');
-    }
-
-    // One-shot repair for Chibi's Channel after the botched server transfer
-    // (idempotent — skips if already correct)
-    try {
-      const { runChibiPanelRepair } = await import('./scripts/fix-chibi-panels.js');
-      await runChibiPanelRepair();
-    } catch (err) {
-      logger.error(`[ChibiRepair] Failed to run: ${err.message}`);
-    }
-
-    // Windrose game setup for Chibi's Channel — role, category, news
-    // channel, panel button, Steam watcher (idempotent — skips per-step
-    // when target state is already correct)
-    try {
-      const { runWindroseSetup } = await import('./scripts/setup-windrose-chibi.js');
-      await runWindroseSetup();
-    } catch (err) {
-      logger.error(`[WindroseSetup] Failed to run: ${err.message}`);
     }
 
     // Initialize TTS cleanup scheduler and check yt-dlp version
@@ -1973,259 +1873,90 @@ async function start() {
 }
 
 /**
- * Graceful shutdown handler
+ * How this process ends (core/shutdown.js: the order, the limits, and who writes what is only in memory). The workers with
+ * the custom bots use the same; what they never started has nothing to stop.
  */
-async function shutdown() {
-  logger.info('[Shutdown] Shutting down gracefully...');
+const STOPS = [
+    stopAnnouncementScheduler, stopSocialFeedScheduler, stopStreamCheckScheduler, stopCritters, stopTeamSyncScheduler,
+    stopTempAccessReaper, stopEconomyEventsScheduler, stopTimedModerationJob, stopStreamerDepartureSweeper,
+    stopVoiceCampReconciler, stopBirthdayScheduler, stopRoleReminderScheduler, stopTicketQuietScheduler,
+    stopBoostThanksScheduler, stopBumpReminderScheduler, stopEventCardScheduler, stopOnboardingReconcile,
+    stopTikTokVideoChecker, stopEventScheduleChecker, stopEventReminderScheduler, stopStatRoleScheduler,
+    stopThroneScheduler, stopCommunityRotation, stopAffiliateRecheckScheduler, stopTimeCapsuleScheduler,
+    stopHabitTrackerScheduler, stopServerStatsScheduler, stopStatDisplayScheduler, stopGamePatchScheduler,
+    stopFourTwentyPanelScheduler, stopTimezoneRolesRefresh, stopCannabisScheduler, stopPurgeScheduler,
+    stopPurgeRuleSweeper, stopRetentionSweeper, stopVoiceClone, stopVaultRelay, stopCommandUsageRollup,
+    stopGlobalBanAggregator, stopFourthwallCleanup, stopFourthwallTracker, stopQOTDScheduler, stopHolidayDayAnnouncer,
+    stopFishingTournamentScheduler, stopBgamesScheduler, stopAutoMemeScheduler,
+    () => cleanupScheduler.stop(),
+    () => clearInterval(botManager.getDefaultClient()?.giveawayScheduler),
+    () => botManager.getDefaultClient()?.pollScheduler?.stop?.(),
+    () => botManager.getDefaultClient()?.reminderManager?.stopScheduler(),
+    () => botManager.getDefaultClient()?.weatherManager?.stop(),
+];
+const CLIENT_MANAGERS = ['selfbotDetectionManager', 'antiNukeManager', 'adaptiveSpamManager', 'raidDetectionManager', 'globalBanManager'];
 
-  try {
-    // Buffered message_logs rows first (at most ~1 s of messages; utils/message-cache.js write-behind buffer): from
-    // here on every message is written at once, and the pool closes only after the final flush below.
-    try { await shutdownMessageCache(3000); } catch (e) { logger.warn(`[MessageCache] Flush on shutdown failed: ${e.message}`); }
-
-    // Music first, while voice is still up: final queue snapshots for the restore (and the client
-    // teardown below can no longer delete those rows); close recordings (delivered on next boot).
-    try {
-      const { freezeQueuePersistence } = await import('./core/music-queue-persistence.js');
-      await freezeQueuePersistence(4000);
-    } catch (e) { logger.warn(`[MusicRestore] Final queue snapshot failed: ${e.message}`); }
-    try {
-      const { shutdownRecordings } = await import('./core/voice-recorder.js');
-      await shutdownRecordings(4000);
-    } catch (e) { logger.warn(`[Recorder] Closing recordings on shutdown failed: ${e.message}`); }
-
-    // Log shutdown event for uptime tracking
-    if (global.uptimeTracker) {
-      await global.uptimeTracker.logStop('Graceful shutdown');
-      logger.info('[UptimeTracker] Shutdown event logged');
-    }
-
-    // Stop TTS cleanup scheduler
-    try {
-      const { stopTTSCleanupScheduler } = await import('./utils/external-tools.js');
-      stopTTSCleanupScheduler();
-      logger.info('[Scheduler] TTS cleanup scheduler stopped');
-    } catch (e) {
-      // Ignore if module not loaded
-    }
-
-    // Stop rate limiter
-    try {
-      const { stopRateLimiter } = await import('./utils/rate-limiter.js');
-      stopRateLimiter();
-      logger.info('[Scheduler] Rate limiter stopped');
-    } catch (e) {
-      // Ignore if module not loaded
-    }
-
-    // Stop announcement scheduler
-    stopAnnouncementScheduler();
-    logger.info('[Scheduler] Announcement scheduler stopped');
-
-    // Get default client from botManager (fixes undefined client reference)
-    const defaultClient = botManager.getDefaultClient();
-
-    // Stop poll scheduler
-    if (defaultClient?.pollScheduler) {
-      if (typeof defaultClient.pollScheduler.stop === 'function') {
-        defaultClient.pollScheduler.stop();
-      }
-      logger.info('[Scheduler] Poll scheduler stopped');
-    }
-
-    // Stop giveaway scheduler
-    if (defaultClient?.giveawayScheduler) {
-      clearInterval(defaultClient.giveawayScheduler);
-      logger.info('[Scheduler] Giveaway scheduler stopped');
-    }
-
-    // Stop social feed scheduler
-    stopSocialFeedScheduler();
-    logger.info('[Scheduler] Social feed scheduler stopped');
-
-    // Stop streaming schedulers
-    stopStreamCheckScheduler();
-    stopCritters();
-    logger.info('[Scheduler] Stream check scheduler stopped');
-
-    stopAnnouncementUpdater();
-    logger.info('[Scheduler] Announcement updater stopped');
-
-    stopTeamSyncScheduler();
-    logger.info('[Scheduler] Team sync scheduler stopped');
-
-    stopTempAccessReaper();
-    logger.info('[Scheduler] Temporary-access reaper stopped');
-    stopEconomyEventsScheduler();
-    logger.info('[Scheduler] Economy events scheduler stopped');
-    stopTimedModerationJob();
-    logger.info('[Scheduler] Timed moderation job stopped');
-
-    stopStreamerDepartureSweeper();
-    logger.info('[Scheduler] Streamer departure sweeper stopped');
-
-    stopVoiceCampReconciler();
-    logger.info('[Scheduler] Voice camp reconciler stopped');
-
-    // Stop birthday scheduler
-    stopBirthdayScheduler();
-    stopRoleReminderScheduler();
-    stopOnboardingReconcile();
-    logger.info('[Scheduler] Birthday scheduler stopped');
-
-    // Stop reminder scheduler on default client
-    if (defaultClient?.reminderManager) {
-      defaultClient.reminderManager.stopScheduler();
-      logger.info('[Scheduler] Reminder scheduler stopped');
-    }
-
-    // Stop weather alerts on default client
-    if (defaultClient?.weatherManager) {
-      defaultClient.weatherManager.stop();
-      logger.info('[Scheduler] Weather alerts stopped');
-    }
-
-    // Stop TikTok video checker
-    stopTikTokVideoChecker();
-    stopEventScheduleChecker();
-    stopEventReminderScheduler();
-    stopStatRoleScheduler();
-    logger.info('[Scheduler] TikTok video checker stopped');
-
-    // Stop Throne notification scheduler
-    stopThroneScheduler();
-    logger.info('[Scheduler] Throne notification scheduler stopped');
-
-    // Stop community support schedulers
-    stopCommunityRotation();
-    import('./jobs/stream-xp-scheduler.js').then((m) => m.stopStreamXp()).catch(() => {});
-    logger.info('[Scheduler] Community rotation scheduler stopped');
-    stopAffiliateRecheckScheduler();
-    logger.info('[Scheduler] Affiliate re-check scheduler stopped');
-
-    // Stop time capsule scheduler
-    stopTimeCapsuleScheduler();
-    logger.info('[Scheduler] Time capsule scheduler stopped');
-
-    // Stop habit tracker scheduler
-    stopHabitTrackerScheduler();
-    logger.info('[Scheduler] Habit tracker scheduler stopped');
-
-    // Stop pet stat decay scheduler
-    stopPetStatDecayScheduler();
-    logger.info('[Scheduler] Pet stat decay scheduler stopped');
-
-    // Stop server stats scheduler
-    stopServerStatsScheduler();
-    logger.info('[Scheduler] Server stats scheduler stopped');
-
-    // Stop stat display scheduler
-    stopStatDisplayScheduler();
-    stopGamePatchScheduler();
-    stopFourTwentyPanelScheduler();
-    stopTimezoneRolesRefresh();
-    stopCannabisScheduler();
-    logger.info('[Scheduler] Stat display scheduler stopped');
-
-    // Stop purge scheduler
-    stopPurgeScheduler();
-    stopPurgeRuleSweeper();
-
-    // Stop cleanup scheduler
-    cleanupScheduler.stop();
-    stopRetentionSweeper();
-    stopVoiceClone();
-    stopVaultRelay();
-    stopCommandUsageRollup();
-    // Write any command uses still buffered (core/command-usage.js); never rejects.
-    await flushCommandUsage();
-    logger.info('[Scheduler] Cleanup scheduler stopped');
-
-    // Stop global ban aggregator
-    stopGlobalBanAggregator();
-    logger.info('[Scheduler] Global ban aggregator stopped');
-
-    // Stop Fourthwall cleanup scheduler
-    stopFourthwallCleanup();
-    logger.info('[Scheduler] Fourthwall cleanup stopped');
-
-    // Stop Fourthwall shop tracker
-    stopFourthwallTracker();
-    logger.info('[Scheduler] Fourthwall shop tracker stopped');
-
-    // Stop QOTD scheduler
-    stopQOTDScheduler();
-    stopHolidayDayAnnouncer();
-    logger.info('[Scheduler] QOTD scheduler stopped');
-
-    // Stop fishing tournament scheduler
-    stopFishingTournamentScheduler();
-    logger.info('[Scheduler] Fishing tournament scheduler stopped');
-    stopBgamesScheduler();
-
-    // Stop auto-meme scheduler
-    stopAutoMemeScheduler();
-    logger.info('[Scheduler] Auto-meme scheduler stopped');
-
-    // Stop poker meme scheduler
-    stopPokerMemeScheduler();
-    logger.info('[Scheduler] Poker meme scheduler stopped');
-
-    // Stop managers on all clients
-    const allClients = botManager.getAllClients();
-    for (const botClient of allClients) {
-      // Stop manager intervals
-      if (botClient.selfbotDetectionManager?.stop) {
-        botClient.selfbotDetectionManager.stop();
-      }
-      if (botClient.antiNukeManager?.stop) {
-        botClient.antiNukeManager.stop();
-      }
-      if (botClient.adaptiveSpamManager?.stop) {
-        botClient.adaptiveSpamManager.stop();
-      }
-      if (botClient.raidDetectionManager?.stop) {
-        botClient.raidDetectionManager.stop();
-      }
-      if (botClient.globalBanManager?.stop) {
-        botClient.globalBanManager.stop();
-      }
-      if (botClient.scheduleManager?.stopTickerUpdates) {
-        botClient.scheduleManager.stopTickerUpdates();
-      }
-      if (botClient.pollsManager?.stopScheduler) {
-        botClient.pollsManager.stopScheduler();
-      }
-      // Destroy bounded maps in leveling manager
-      if (botClient.levelingManager?.xpCooldowns?.destroy) {
-        botClient.levelingManager.xpCooldowns.destroy();
-      }
-    }
-    logger.info('[Managers] All manager intervals stopped');
-
-    // Destroy all Discord clients
-    for (const botClient of allClients) {
-      botClient.destroy();
-      logger.info(`[Discord] Client ${botClient.botId || 'default'} destroyed`);
-    }
-
-    // Anything stored while the clients were closing, then the pool
-    try { const left = await shutdownMessageCache(3000); if (left) logger.warn(`[MessageCache] ${left} buffered message(s) not written at shutdown`); } catch { /* never block shutdown */ }
-    // Close database pool
-    await pool.end();
-    logger.info('[Database] Connection pool closed');
-
-    logger.info('[Shutdown] Shutdown complete');
-    process.exit(0);
-  } catch (error) {
-    logger.error('[Shutdown] Error during shutdown', { error: error.message });
-    process.exit(1);
+function stopNewWork() {
+  regularJobs.close();
+  for (const stop of STOPS) {
+    try { stop()?.catch?.(() => {}); } catch (error) { logger.warn(`[Shutdown] ${stop.name || 'a scheduler'}: ${error.message}`); }
   }
 }
 
+/** Everything of the bots themselves: their managers' timers, then the sessions, then the leases for the next process. */
+async function closeBots() {
+  const clients = botManager.getAllClients();
+  for (const client of clients) {
+    for (const name of CLIENT_MANAGERS) client[name]?.stop?.();
+    client.scheduleManager?.stopTickerUpdates?.();
+    client.pollsManager?.stopScheduler?.();
+    client.levelingManager?.xpCooldowns?.destroy?.();
+  }
+  await Promise.allSettled(clients.map((client) => client.destroy()));
+  await botLeases(logger).releaseAll();
+}
+
+let crashed = false;
+const shutdown = createShutdown({
+  stopNewWork,
+  log: logger,
+  steps: {
+    open: [
+      ['web requests', () => dashboardModule?.stopDashboard(LIMITS.open - 100)],
+    ],
+    // Music and recordings while the bots are still in voice: a client that closes deletes the queue it was playing.
+    // Their own limits stay a little below that of the phase, so that what is ready by then is kept.
+    save: [
+      ['messages', () => shutdownMessageCache(LIMITS.save - 300)],
+      ['music queues', async () => (await import('./core/music-queue-persistence.js')).freezeQueuePersistence(LIMITS.save - 300)],
+      ['recordings', async () => (await import('./core/voice-recorder.js')).shutdownRecordings(LIMITS.save - 300)],
+      // The song under a voice channel, and translations a server has removed after some minutes: now, while the bot can.
+      ['song lines', async () => (await import('./core/music-voice-status.js')).clearSongsNow(1500)],
+      ['translations', async () => (await import('./core/translate/reaction-translate.js')).removePendingTranslations(2000)],
+      ['command uses', () => flushCommandUsage()],
+      ['stream XP', async () => (await import('./jobs/stream-xp-scheduler.js')).stopStreamXp()],
+      ['spam patterns', () => Promise.all(botManager.getAllClients().map((client) => client.adaptiveSpamManager?.persistPatternStats?.()))],
+      // A crash has its own line already (utils/uptime-tracker.js).
+      ['uptime', () => (crashed ? null : global.uptimeTracker?.logStop('Graceful shutdown'))],
+    ],
+    close: [
+      ['bots', closeBots],
+      ['Twitch and Kick chat', () => global.certiFriedBot?.stop()],
+    ],
+    database: [
+      // Anything stored while the clients were closing, then the pool.
+      ['pool', async () => {
+        const left = await shutdownMessageCache(300);
+        if (left) logger.warn(`[MessageCache] ${left} buffered message(s) not written at shutdown`);
+        await pool.end();
+      }],
+    ],
+  },
+});
+
 // Handle process termination signals
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => { void shutdown('SIGINT'); });
+process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 process.on('unhandledRejection', (error) => {
   logger.error('[Process] Unhandled Promise Rejection', { error: error?.message, stack: error?.stack });
   captureError('bot', error, { tags: { handler: 'unhandledRejection' } });   // GlitchTip (utils/error-tracking.js)
@@ -2243,7 +1974,8 @@ process.on('uncaughtException', (error) => {
   }
   logger.error('[Process] Uncaught Exception', { error: error.message, stack: error.stack });
   captureError('bot', error, { tags: { handler: 'uncaughtException' }, level: 'fatal' });
-  flushErrorTracking(1500).finally(() => shutdown());
+  crashed = true;
+  flushErrorTracking(1500).finally(() => shutdown('an uncaught exception', 1));
 });
 
 // Start the bot

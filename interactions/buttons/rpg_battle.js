@@ -52,6 +52,10 @@ export async function handleBattleAttack(interaction) {
                 embed.addFields({ name: 'LEVEL UP!', value: `You are now level ${result.rewards.newLevel}!` });
             }
 
+            if (result.rewards.quests?.length) {
+                embed.addFields({ name: 'Quests', value: result.rewards.quests.join('\n').slice(0, 1024) });
+            }
+
             await interaction.editReply({ embeds: [embed], components: [] });
         } else if (result.status === 'defeat') {
             const embed = new EmbedBuilder()

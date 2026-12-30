@@ -85,20 +85,6 @@ export async function handleLetter(interaction) {
   return interaction.reply({ embeds: [embed] });
 }
 
-export async function handleFact(interaction) {
-  await interaction.deferReply();
-  const category = interaction.options.getString('category') || 'number';
-  try {
-    let url;
-    if (category === 'number') { const num = Math.floor(Math.random() * 1000); url = `http://numbersapi.com/${num}/trivia?json`; }
-    else if (category === 'date') { url = `http://numbersapi.com/${Math.floor(Math.random() * 12) + 1}/${Math.floor(Math.random() * 28) + 1}/date?json`; }
-    else { url = `http://numbersapi.com/${Math.floor(Math.random() * 2024) + 1}/year?json`; }
-    const response = await axios.get(url, { timeout: 10000 });
-    const embed = new EmbedBuilder().setColor('#FF5722').setTitle('📚 Random Fact').setDescription(response.data.text).setFooter({ text: 'Powered by Numbers API' }).setTimestamp();
-    return interaction.editReply({ embeds: [embed] });
-  } catch { return interaction.editReply({ content: '❌ Failed to fetch random fact. Please try again later.' }); }
-}
-
 export async function handleActivity(interaction) {
   await interaction.deferReply();
   const type = interaction.options.getString('type') || 'any';

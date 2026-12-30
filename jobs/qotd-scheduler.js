@@ -1,7 +1,9 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { postQOTD, shouldPost, qotdEnabledFor } from '../core/qotd-poster.js';
+import { postQOTD } from '../core/qotd-poster.js';
+import { qotdEnabledFor } from '../core/qotd-channels.js';
+import { shouldPost } from '../core/qotd-schedule.js';
 
 let schedulerTask = null;
 
@@ -58,12 +60,8 @@ export function startQOTDScheduler(client) {
 
                         const result = await postQOTD(botClient, channelConfig);
 
-                        if (result.success) {
-                            logger.info('[QOTD Scheduler] Posted successfully', {
-                                channelId: channelConfig.channel_id,
-                                messageId: result.messageId
-                            });
-                        } else {
+                        // `missing`: something is not set up. The page says so, and this runs every 5 minutes.
+                        if (!result.success && !result.missing) {
                             logger.error('[QOTD Scheduler] Failed to post', {
                                 channelId: channelConfig.channel_id,
                                 error: result.error
@@ -95,7 +93,7 @@ export function startQOTDScheduler(client) {
                 stack: error.stack
             });
         }
-    });
+    }, { name: 'qotd' });
 
     logger.info('[QOTD Scheduler] Scheduler started (every 5 minutes)');
 }

@@ -2,7 +2,7 @@ import { PermissionsBitField, EmbedBuilder } from 'discord.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { themeColor } from '../../../core/guild-theme.js';
-import { TYPES as QUESTION_TYPES, isValidType, parseOptions, serialiseOptions } from '../../../core/form-questions.js';
+import { choicesProblem, TYPES as QUESTION_TYPES, isValidType, parseOptions, serialiseOptions } from '../../../core/form-questions.js';
 
 /**
  * Autocomplete handler for forms subcommand group.
@@ -99,10 +99,12 @@ async function execute(interaction) {
                 await interaction.editReply("That answer format isn't recognised.");
                 return;
             }
-            const options = serialiseOptions(questionType, rawChoices ? rawChoices.split("|") : null);
-            if (QUESTION_TYPES[questionType].needsOptions && !options) {
-                await interaction.editReply(
-                    `A **${QUESTION_TYPES[questionType].label}** question needs choices. Add them with \`choices:\` — separate them with \`|\`, e.g. \`Twitch|YouTube|Kick\`.`);
+            const choices = rawChoices ? rawChoices.split("|") : null;
+            const options = serialiseOptions(questionType, choices);
+            const problem = choicesProblem(questionType, choices);
+            if (problem) {
+                await interaction.editReply(options ? problem
+                    : `A **${QUESTION_TYPES[questionType].label}** question needs choices. Add them with \`choices:\` — separate them with \`|\`, e.g. \`Twitch|YouTube|Kick\`.`);
                 return;
             }
 

@@ -15,7 +15,7 @@ import { parseCron, cronMatches } from './cron.js';
 import { scheduleKey } from './events.js';
 import { botEvent } from './events.js';
 
-export const SCHEDULER_LIMITS = Object.freeze({ perProfile: 50, expiredPerTick: 200 });
+export const SCHEDULER_LIMITS = Object.freeze({ expiredPerTick: 200 });
 
 export function createScheduler({ db, store, raise, isLive = async () => false, logger = null, now = () => Date.now(), prefix = 'stream_bot_' } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBotWave4] ${msg}`, meta); } catch { /* ignore */ } };
@@ -36,8 +36,7 @@ export function createScheduler({ db, store, raise, isLive = async () => false, 
             if (!key) continue;
             const pid = Number(r.profile_id);
             if (!byProfile.has(pid)) byProfile.set(pid, new Map());
-            const m = byProfile.get(pid);
-            if (m.size < SCHEDULER_LIMITS.perProfile) m.set(key, cfg);
+            byProfile.get(pid).set(key, cfg);
         }
         const due = [];
         for (const [pid, m] of byProfile) {

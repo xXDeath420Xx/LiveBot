@@ -53,3 +53,18 @@ test('a script rewritten while it runs does not execute stray lines after main',
     assert.equal(child.trim(), 'done');
     fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('the voice service restarts alone', () => assert.deepEqual(apps(['services/voice-sidecar/server.py']), ['voice-sidecar']));
+test('the helpers on the owner\'s PC, the Studio app, docs and tests restart nothing', () => {
+    assert.deepEqual(apps(['windows/shared/LiveState.ps1', 'windows/voice-worker/voice-worker.ps1', 'desktop/main.js', 'docs/agent-deploy.md', 'tests/a.test.js', 'scripts/deploy.sh']), []);
+    assert.deepEqual(apps(['windows/shared/LiveState.ps1', 'core/basics.js'])[0], 'CertiFriedUtility');
+});
+test('custom bots restart with the main bot only when something they load changed, and always when that cannot be told', () => {
+    const need = src.match(/^workers_need_restart\(\) \{[\s\S]*?^\}$/m)[0];
+    const bots = (answer) => execFileSync('bash', ['-c', `set -Eeuo pipefail; PROD=/tmp; resolve() { echo "$1"; }; next_tree() { [ "$1" = b ] && echo /tmp; }; prod_node_bin() { echo /usr/bin; }; timeout() { ${answer}; }
+        workers_enabled() { true; }; dash_enabled() { true; }; dash_serves_all() { true; }; g() { echo dashboard/routes/x.js; }\n${need}\n${fn}\naffected_apps a b`], { encoding: 'utf8' }).trim().split(/\s+/);
+    assert.deepEqual(bots('echo "skip none of the 1 changed file(s) is loaded by the custom bots"'), ['CertiFriedUtility', 'cf-dashboard']);
+    assert.deepEqual(bots('echo "restart 1 of 1"'), ['CertiFriedUtility', 'cf-bots', 'cf-dashboard']);
+    assert.deepEqual(bots('return 124'), ['CertiFriedUtility', 'cf-bots', 'cf-dashboard']);
+    assert.deepEqual(bots('true'), ['CertiFriedUtility', 'cf-bots', 'cf-dashboard'], 'an empty answer is not a skip');
+});

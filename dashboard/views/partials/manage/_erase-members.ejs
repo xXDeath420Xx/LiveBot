@@ -1,0 +1,242 @@
+<%# Erase former members (/api/guilds/:id/erase, core/member-erase.js): count, look at what goes and what stays, erase it; and the settings,
+    with erasing people automatically when they leave. Part of Moderation; the same jobs as /utilities erase. Everything here is loaded by the
+    script, because a job may be running. %>
+<%- include('_list-kit') %>
+<section class="cf-section" id="cfk-erase" aria-labelledby="cfk-erase-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-erase-title">Erase former members</h2>
+            <p class="cf-section-desc">Deletes what people who have left wrote here, and what bots posted about them. Count first: that shows what would go, and deletes nothing. Only administrators can do this, here or with <code>/utilities erase</code>.</p>
+        </div>
+    </header>
+    <div class="cf-rows" id="cfk-erase-rows">
+        <form id="cfk-erase-form" data-no-savebar>
+            <div class="cf-row cf-row--stack"><div class="cf-fields">
+                <div class="cf-field"><label for="cfk-erase-who">Whose messages</label>
+                    <select class="form-select" id="cfk-erase-who">
+                        <option value="">Everybody who has left</option>
+                        <option value="one">One person who has left</option>
+                    </select></div>
+                <div class="cf-field" id="cfk-erase-one" hidden><label for="cfk-erase-person">Their user ID</label>
+                    <input type="text" class="form-control" id="cfk-erase-person" inputmode="numeric" autocomplete="off" placeholder="17 to 20 digits">
+                    <span class="cf-field-hint">It is in the logs and on their cases. A count of everybody lists people by name.</span></div>
+                <div class="cf-field"><label for="cfk-erase-days">From the last (days)</label>
+                    <input type="number" class="form-control" id="cfk-erase-days" min="1" step="1" placeholder="All of them">
+                    <span class="cf-field-hint">Empty counts everything, however old.</span></div>
+            </div></div>
+            <div class="cf-section-foot" id="cfk-erase-foot"><button type="submit" class="btn btn-primary">Count</button></div>
+        </form>
+    </div>
+</section>
+<section class="cf-section" id="cfk-erauto" aria-labelledby="cfk-erauto-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-erauto-title">Settings for erasing</h2>
+            <p class="cf-section-desc">They count for every erase: from here, with the command, and automatic ones. After a change, count again before you erase.</p>
+        </div>
+    </header>
+    <form class="cf-rows" id="cfk-erase-settings">
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-erase-records">Keep moderation records</label>
+                <p class="cf-row-desc" id="cfk-erase-records-desc">Channels for moderation logs and cases stay as they are, so that you can still see why somebody was banned.</p>
+            </div>
+            <div class="cf-row-control"><input class="cf-switch" type="checkbox" role="switch" id="cfk-erase-records" data-erase="exempt_mod_logs" aria-describedby="cfk-erase-records-desc"></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-erase-channels">Channels to leave alone</label>
+                <p class="cf-row-desc" id="cfk-erase-channels-desc">Nothing is deleted in them, nor in their threads and posts.</p>
+            </div>
+            <div class="cf-row-control"><select class="form-select" id="cfk-erase-channels" multiple size="5" aria-describedby="cfk-erase-channels-desc"></select></div>
+        </div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-erase-mentions">Also delete what mentions them</label>
+                <p class="cf-row-desc" id="cfk-erase-mentions-desc">Messages of other members that mention them, and bot posts that name somebody else too, such as the winners of a giveaway. Off, those stay.</p>
+            </div>
+            <div class="cf-row-control"><input class="cf-switch" type="checkbox" role="switch" id="cfk-erase-mentions" data-erase="include_mentions" aria-describedby="cfk-erase-mentions-desc"></div>
+        </div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-erase-archive">Keep a copy for 30 days</label>
+                <p class="cf-row-desc" id="cfk-erase-archive-desc">In case something went that you still need: administrators can download the texts here, without pictures and files. They cannot be put back into Discord, and after 30 days the copy is gone too.</p>
+            </div>
+            <div class="cf-row-control"><input class="cf-switch" type="checkbox" role="switch" id="cfk-erase-archive" data-erase="archive_before" aria-describedby="cfk-erase-archive-desc"></div>
+        </div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-erase-enabled">Erase people automatically</label>
+                <p class="cf-row-desc" id="cfk-erase-enabled-desc">Whoever leaves from then on is erased for good once the waiting time is over, and nobody is asked again. Whoever is back by then is left alone.</p>
+            </div>
+            <div class="cf-row-control"><input class="cf-switch" type="checkbox" role="switch" id="cfk-erase-enabled" data-erase="enabled" aria-describedby="cfk-erase-enabled-desc"></div>
+        </div>
+        <div class="cf-row cf-row--sub" id="cfk-erase-when" hidden>
+            <div class="cf-row-text"><p class="cf-row-label" id="cfk-erase-when-title">When they</p></div>
+            <div class="cf-row-control"><div class="cf-choices" role="group" aria-labelledby="cfk-erase-when-title">
+                <label class="cf-choice"><input type="checkbox" id="cfk-erase-leave" data-erase="on_leave"> <span>leave</span></label>
+                <label class="cf-choice"><input type="checkbox" id="cfk-erase-kick" data-erase="on_kick"> <span>are kicked</span></label>
+                <label class="cf-choice"><input type="checkbox" id="cfk-erase-ban" data-erase="on_ban"> <span>are banned</span></label>
+            </div></div>
+        </div>
+        <div class="cf-row cf-row--sub" id="cfk-erase-waiting" hidden>
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-erase-wait">Waiting time</label>
+                <p class="cf-row-desc" id="cfk-erase-wait-desc">For somebody who left by mistake or whose connection broke. At most 1440 minutes, a day.</p>
+            </div>
+            <div class="cf-row-control"><div class="cf-input-unit">
+                <input type="number" class="form-control" id="cfk-erase-wait" min="0" max="1440" step="1" required aria-describedby="cfk-erase-wait-desc">
+                <span class="cf-unit">minutes</span>
+            </div></div>
+        </div>
+        <div class="cf-section-foot" id="cfk-erauto-foot"><button type="submit" class="btn btn-primary">Save</button></div>
+    </form>
+</section>
+<script>
+(function () {
+    const { el, when, button, call, state, person, item, line, run } = window.cfKit;
+    const $ = (id) => document.getElementById(id);
+    const guildId = '<%= guild.id %>';
+    const api = '/api/guilds/' + guildId + '/erase';
+    const rows = $('cfk-erase-rows'), form = $('cfk-erase-form'), settings = $('cfk-erase-settings');
+    const said = line(), saved = line();
+    $('cfk-erase-foot').prepend(said);
+    $('cfk-erauto-foot').prepend(saved);
+    let admin = false, was = {}, timer = null;
+
+    const num = (x) => x.toLocaleString();
+    const some = (x, one, many) => num(x) + ' ' + (x === 1 ? one : many);
+    const tags = (list) => list.map((c) => '#' + (c.name || c)).join(', ');
+    const pill = (text, tone) => el('span', { className: 'cf-pill' + (tone ? ' is-' + tone : '') }, text);
+    const fold = (title, ...body) => el('details', { className: 'cf-expand' }, el('summary', {}, title), el('div', { className: 'cf-expand-body' }, body));
+    const text = (...t) => el('p', { className: 'cf-row-desc' }, t);
+    const act = (btn, path, body) => run(btn, said, () => call(api + path, 'POST', body || {}), () => load());
+    const count = (btn, body) => act(btn, '/count', body);
+
+    // ── a job that runs, or that did not get to its end ──
+    const far = (j) => num(j.channelsDone) + ' of ' + some(j.channelsTotal, 'channel', 'channels');
+    const made = (j) => (j.live ? some(j.deleted, 'message erased', 'messages erased') : j.finding ? some(j.read, 'message read', 'messages read') : some(j.found, 'message found', 'messages found'));
+    function openRow(j) {
+        const title = j.live ? 'Erasing' : 'Counting';
+        const does = (label, path, sure) => button(label, async (e) => { const b = e.currentTarget; if (!sure || await CFDialog.ask(...sure)) act(b, '/' + j.id + path); }, { 'aria-label': label + ': ' + title });
+        if (j.status === 'running') {
+            return item([title, pill('Running', 'info')], {
+                meta: (j.finding ? 'Finding out who has left: ' : '') + far(j) + ', ' + made(j),
+                actions: admin ? [does('Stop', '/stop', j.live ? ['Stop erasing?', 'Stop erasing', { text: 'What is erased by now stays erased.', keep: 'Let it go on' }] : null)] : [],
+            });
+        }
+        if (j.status === 'interrupted') {
+            return item([title, pill('Interrupted', 'warn')], {
+                meta: 'It got to ' + far(j) + ', ' + made(j) + ', and can go on from there.', body: j.error ? 'What stopped it: ' + j.error : null,
+                actions: admin ? [does('Go on', '/resume'), does('Leave it', '/stop')] : [],
+            });
+        }
+        return item([title, j.status === 'failed' ? pill('Did not finish', 'bad') : pill('Stopped')], {
+            meta: when(j.end || j.at) + ', after ' + far(j) + ', ' + made(j), body: j.error ? 'What stopped it: ' + j.error : null,
+        });
+    }
+
+    // ── what a finished job found ──
+    const copy = (j) => (j.copyUntil ? el('a', { className: 'btn btn-secondary btn-sm', href: api + '/' + j.id + '/copy', download: '', 'aria-label': 'Download the copy of job ' + j.id }, 'Download the copy') : null);
+    const more = (n) => (n > 0 ? ' and ' + num(n) + ' more' : '');
+    function stays(j) {
+        const of = (kind) => tags(j.stays.filter((c) => c.kind === kind));
+        return [
+            j.mentions ? null : 'What other members wrote, also when it mentions them, and bot posts that name somebody else too',
+            of('record') ? 'Moderation records: ' + of('record') : null,
+            of('chosen') ? 'Channels you leave alone: ' + of('chosen') : null,
+            of('locked') ? 'Where the bot may not delete messages: ' + of('locked') : null,
+            of('unreadable') ? 'Where the bot may not read: ' + of('unreadable') : null,
+            j.hidden ? some(j.hidden, 'channel', 'channels') + ' the bot cannot see' : null,
+            j.blind.length ? 'Private threads that are closed, because the bot needs Manage Threads to see them, in ' + tags(j.blind) : null,
+            j.unread.length ? 'Not read to the end, because Discord did not answer: ' + tags(j.unread) + '. Count again to find the rest' : null,
+            'Discord\'s own audit log, which keeps 45 days',
+        ].filter(Boolean);
+    }
+    const lists = (j) => [
+        j.channels.length ? fold('In ' + some(j.channelCount, 'channel', 'channels'), text(j.channels.map((c) => '#' + c.name + ' ' + num(j.live ? c.deleted : c.found)).join(', ') + more(j.channelCount - j.channels.length))) : null,
+        j.people.length > 1 ? fold(some(j.peopleTotal, 'person', 'people'), el('div', { className: 'cf-list' }, j.people.map((p) => el('div', { className: 'cf-list-item' },
+            el('div', { className: 'cf-list-main' }, person(p), el('p', { className: 'cf-list-meta' }, some(p.messages, 'message', 'messages'))), el('div', { className: 'cf-list-actions' },
+                button('Count only them', (e) => count(e.currentTarget, { userId: p.id }), { 'aria-label': 'Count only the messages of ' + (p.username || p.id) }))))),
+        j.peopleTotal > j.people.length ? text(more(j.peopleTotal - j.people.length).trim()) : null) : null,
+        j.stays.length || j.channels.length ? fold('What stays', stays(j).map((t) => text(t + '.'))) : null,
+    ].filter(Boolean);
+
+    function countRows(j) {
+        const by = j.one && j.people[0] ? j.people[0].username || j.people[0].id : some(j.peopleTotal, 'person who has left', 'people who have left');
+        const meta = ['Counted ' + when(j.end), j.days ? 'from the last ' + some(j.days, 'day', 'days') : null].filter(Boolean).join(', ');
+        if (!j.found) return [state('empty', 'Nothing to erase', meta + '. Nobody who has left wrote anything where the bot may delete.'), ...lists(j)];
+        if (!j.ready) return [item(some(j.found, 'message', 'messages') + (j.erased ? ' counted, and erased since' : ' counted'), { meta, body: j.erased ? null : 'Erasing from here needs an update of the database that has not run yet.' })];
+        const ask = el('div', { className: 'cf-row cf-row--stack', hidden: true },
+            el('p', { className: 'cf-list-title' }, j.found === 1 ? 'Erase this message for good?' : 'Erase these ' + num(j.found) + ' messages for good?'),
+            text('Discord has no undo, and neither do we. It takes about ' + some(j.minutes, 'minute', 'minutes') + '. Whoever is back in the server by then is left out, and so is everything written after the count.'
+                + (was.archive_before ? ' You can download the texts here for 30 days.' : ' There will be no copy.')),
+            el('div', { className: 'cf-list-actions' }, button('Erase for good', (e) => act(e.currentTarget, '/' + j.id + '/start'), { className: 'btn btn-danger btn-sm' }), button('Cancel', () => { ask.hidden = true; })));
+        return [item([some(j.found, 'message', 'messages') + ' by or about ' + by, pill('Nothing is erased yet')], {
+            meta, body: j.outdated ? 'The settings below were changed since. Count again before you erase.' : null,
+            actions: admin && !j.outdated ? [button('Erase them', () => { ask.hidden = !ask.hidden; if (!ask.hidden) ask.querySelector('button:last-child').focus(); })] : [],
+        }), ask, ...lists(j)];
+    }
+    const doneRow = (j) => item(some(j.deleted, 'message', 'messages') + ' erased', {
+        meta: [when(j.end), j.peopleTotal ? some(j.peopleTotal, 'person', 'people') : null, j.failed ? some(j.failed, 'message', 'messages') + ' could not be deleted, usually because they were gone already' : null].filter(Boolean).join(', '),
+        actions: [copy(j)].filter(Boolean),
+    });
+    const jobRows = (j) => (j.status !== 'complete' ? [openRow(j)] : j.live ? [doneRow(j), ...lists(j)] : countRows(j));
+    const earlier = (j) => el('div', { className: 'cf-list-item' },
+        el('div', { className: 'cf-list-main' }, when(j.at) + ': ' + (j.live ? some(j.deleted, 'message', 'messages') + ' erased' + (j.automatic ? ' automatically' : '') : some(j.found, 'message', 'messages') + ' counted')
+            + ({ complete: '', running: ', still running', interrupted: ', interrupted', failed: ', did not finish' }[j.status] ?? ', stopped')),
+        copy(j) ? el('div', { className: 'cf-list-actions' }, copy(j)) : null);
+
+    // ── the page ──
+    const BOXES = [...settings.querySelectorAll('[data-erase]')];
+    const showWhen = () => { for (const id of ['cfk-erase-when', 'cfk-erase-waiting']) $(id).hidden = !$('cfk-erase-enabled').checked; };
+    /** The saved settings into the form: when the page opens and after a save, not after a count, which may find changes nobody has saved yet. */
+    function fill(d) {
+        for (const box of BOXES) box.checked = d.settings[box.dataset.erase];
+        $('cfk-erase-wait').value = d.settings.grace_minutes;
+        $('cfk-erase-channels').replaceChildren(...d.channels.map((c) => el('option', { value: c.id, selected: d.settings.exempt_channels.includes(c.id) }, '#' + c.name)));
+        showWhen();
+        for (const f of [form, settings]) for (const control of f.querySelectorAll('input, select, button')) control.disabled = !d.canErase;
+        if (!d.canErase) { said.say(d.why); saved.say(d.why); } else if (d.waiting) saved.say(some(d.waiting, 'person who left is', 'people who left are') + ' waiting to be erased.');
+    }
+    const show = (nodes) => { for (const node of [...rows.children]) if (node !== form) node.remove(); rows.append(...nodes); };
+    async function load(settingsToo) {
+        clearTimeout(timer);
+        let d;
+        try { d = await call(api + '/'); } catch (err) { show([state('error', 'This could not be loaded', err.message)]); return; }
+        admin = d.canErase;
+        was = d.settings;
+        if (settingsToo) fill(d);
+        show([...(d.job ? jobRows(d.job) : []), ...(d.earlier.length ? [fold('Earlier', el('div', { className: 'cf-list' }, d.earlier.map(earlier)))] : [])]);
+        if (d.job && d.job.status === 'running') timer = setTimeout(watch, 4000);
+    }
+    /** While a job runs: its numbers only. When it ends, everything once more. */
+    async function watch() {
+        let j = null;
+        try { j = (await call(api + '/progress')).job; } catch { /* the next look */ }
+        if (j && j.status !== 'running') return load();
+        if (j) rows.querySelector('.cf-list-item--multi')?.replaceWith(openRow(j));
+        timer = setTimeout(watch, 4000);
+    }
+
+    $('cfk-erase-who').addEventListener('change', (e) => { $('cfk-erase-one').hidden = !e.target.value; });
+    $('cfk-erase-enabled').addEventListener('change', showWhen);
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        count(form.querySelector('button[type="submit"]'), { userId: $('cfk-erase-who').value ? $('cfk-erase-person').value.trim() : null, days: $('cfk-erase-days').value || null });
+    });
+    settings.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = Object.fromEntries(BOXES.map((box) => [box.dataset.erase, box.checked]));
+        if (body.enabled && !was.enabled && !await CFDialog.ask('Erase everybody who leaves from now on?', 'Switch it on', { text: 'It happens automatically and for good, and nobody is asked again. People who left before stay until you erase them above.', keep: 'Leave it off', danger: true })) {
+            settings.dispatchEvent(new CustomEvent('cf:dirty'));
+            return;
+        }
+        run(settings.querySelector('button[type="submit"]'), saved, () => call(api + '/settings', 'PUT', {
+            ...body, grace_minutes: $('cfk-erase-wait').value, exempt_channels: Array.from($('cfk-erase-channels').selectedOptions, (o) => o.value),
+        }), () => load(true));
+    });
+    show([state('loading', 'Loading')]);
+    load(true);
+})();
+</script>

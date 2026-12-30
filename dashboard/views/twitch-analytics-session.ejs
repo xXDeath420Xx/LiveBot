@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
 <head>
-<%- include('partials/site-head', { title: 'Stream of ' + (new Date(session.started_at).toISOString().slice(0, 10)) + ' — Twitch analytics | CertiFried', noindex: true }) %>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<%- include('partials/site-head', { title: `Stream of ${cfTime.date(session.started_at)} · Twitch analytics`, noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/cf-analytics.css">
     <style>
@@ -17,8 +17,6 @@
     const fmt = n => Number(n || 0).toLocaleString('en-US');
     const durMin = Number(session.duration_minutes) || 0;
     const durH = Math.floor(durMin / 60), durM = durMin % 60;
-    const when = (d) => new Date(d).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-    const clock = (d) => new Date(d).toISOString().slice(11, 16);
     const kindLabel = { hype_train: 'Hype train', poll: 'Poll', prediction: 'Prediction', charity: 'Charity' };
     const safeJson = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
 %>
@@ -29,9 +27,9 @@
     <header class="cf-an-head">
         <span class="cf-an-head-icon" aria-hidden="true"><i class="fab fa-twitch"></i></span>
         <div class="cf-an-head-text">
-            <h1 class="cf-an-title">Stream on <%= new Date(session.started_at).toISOString().slice(0, 10) %>
+            <h1 class="cf-an-title">Stream on <%- cfTime(session.started_at, { day: true }) %>
                 <% if (!session.ended_at) { %><span class="cf-status is-live">Live now</span><% } %></h1>
-            <p class="cf-an-sub"><%= when(session.started_at) %><%= session.ended_at ? ' to ' + clock(session.ended_at) + ' UTC' : '' %> · <%= durMin ? `${durH}h ${durM}m` : 'in progress' %><% if (session.primary_category_name) { %> · <%= session.primary_category_name %><% } %></p>
+            <p class="cf-an-sub"><%- cfTime(session.started_at) %><% if (session.ended_at) { %> to <%- cfTime(session.ended_at) %><% } %> · <%= durMin ? `${durH}h ${durM}m` : 'in progress' %><% if (session.primary_category_name) { %> · <%= session.primary_category_name %><% } %></p>
             <% if (session.title_at_start) { %><p class="ss-title"><%= session.title_at_start %></p><% } %>
         </div>
         <div class="cf-an-actions">
@@ -190,7 +188,7 @@
 })();
 </script>
 <% if (snapshots.length) { %>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="/vendor/chart.js-4.4.1/chart.umd.js"></script>
 <script src="/js/cf-chart-theme.js"></script>
 <script>
 (function () {

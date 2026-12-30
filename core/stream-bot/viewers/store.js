@@ -5,7 +5,8 @@
  *
  * One row per viewer per profile and platform. A person's Twitch and Kick rows can be linked by the streamer
  * (person_id on the second row points at the first, the primary); the primary holds the points, watch time and
- * messages stay on each row and are added up where a person is shown. Every query carries profile_id, except the
+ * messages stay on each row and are added up where a person is shown, YouTube's left out: they stand beside the others
+ * (youtube/policy.js), and a linked YouTube account has its own place in the lists by watch time and messages. Every query carries profile_id, except the
  * /privacy ones, which find a viewer's rows in every profile by platform account.
  *
  * `available()` is false until migration 464 has run, so the live code does nothing instead of failing when CertiFried
@@ -15,6 +16,7 @@
 
 const NUM_MAX = 999_999_999_999;
 const CHUNK = 400;
+const LINKED_YT = "platform = 'youtube' AND person_id IS NOT NULL";
 const SORTS = Object.freeze({
     points: 'shown_points', watch: 'v.watch_minutes', messages: 'v.messages', last_seen: 'v.last_seen_at', first_seen: 'v.first_seen_at',
     name: 'COALESCE(v.display_name, v.login, v.platform_user_id)',
@@ -241,15 +243,16 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
             const primaryId = row.personId || row.id;
             const rows = (await q(`SELECT * FROM ${V} WHERE profile_id = ? AND (id = ? OR person_id = ?) ORDER BY person_id IS NOT NULL, id`, [profileId, primaryId, primaryId])).map(viewerRow);
             const primary = rows.find((r) => r.id === primaryId) || row;
-            const sum = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
+            const others = rows.filter((r) => r.platform !== 'youtube'), counted = others.length ? others : rows;
+            const sum = (k) => counted.reduce((s, r) => s + (Number(r[k]) || 0), 0);
             const tipAmounts = {};
-            for (const r of rows) for (const [c, n] of Object.entries(r.tipAmounts || {})) tipAmounts[c] = Math.round(((tipAmounts[c] || 0) + Number(n)) * 100) / 100;
+            for (const r of counted) for (const [c, n] of Object.entries(r.tipAmounts || {})) tipAmounts[c] = Math.round(((tipAmounts[c] || 0) + Number(n)) * 100) / 100;
             return {
-                primary, rows, points: primary.points,
+                primary, rows, points: primary.points, youtube: counted === rows ? null : rows.find((r) => r.platform === 'youtube') || null,
                 totals: {
                     watchMinutes: sum('watchMinutes'), messages: sum('messages'), follows: sum('follows'), subs: sum('subs'), gifts: sum('gifts'),
                     giftedSubs: sum('giftedSubs'), cheers: sum('cheers'), bits: sum('bits'), raids: sum('raids'), raidViewers: sum('raidViewers'), tips: sum('tips'), tipAmounts,
-                    subMonths: Math.max(0, ...rows.map((r) => r.subMonths)),
+                    subMonths: Math.max(0, ...counted.map((r) => r.subMonths)),
                     firstSeenAt: rows.map((r) => r.firstSeenAt).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0] || null,
                     lastSeenAt: rows.map((r) => r.lastSeenAt).filter(Boolean).sort((a, b) => new Date(b) - new Date(a))[0] || null,
                 },
@@ -286,7 +289,7 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
             const ex = (exclude || []).map((s) => String(s).toLowerCase()).filter(Boolean).slice(0, 200);
             const exSql = ex.length ? ` AND (v.login IS NULL OR v.login NOT IN (${ex.map(() => '?').join(', ')}))` : '';
             const metric = by === 'watch' ? 'SUM(v.watch_minutes)' : by === 'messages' ? 'SUM(v.messages)' : 'SUM(CASE WHEN v.person_id IS NULL THEN v.points ELSE 0 END)';
-            const rows = await q(`SELECT COALESCE(v.person_id, v.id) AS pid, ${metric} AS value FROM ${V} v WHERE v.profile_id = ?${exSql}
+            const rows = await q(`SELECT CASE WHEN v.platform = 'youtube' THEN v.id ELSE COALESCE(v.person_id, v.id) END AS pid, ${metric} AS value FROM ${V} v WHERE v.profile_id = ?${exSql}
                                   GROUP BY pid HAVING value > 0 ORDER BY value DESC, pid ASC LIMIT ${n}`, [profileId, ...ex]);
             if (!rows.length) return [];
             const names = new Map((await q(`SELECT id, platform, login, display_name, platform_user_id FROM ${V} WHERE profile_id = ? AND id IN (${rows.map(() => '?').join(', ')})`,
@@ -313,7 +316,7 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
             for (let i = 0; i < ids.length; i += CHUNK) {
                 const chunk = ids.slice(i, i + CHUNK);
                 const marks = chunk.map(() => '?').join(', ');
-                const rows = await q(`SELECT COALESCE(person_id, id) AS pid, SUM(watch_minutes) AS watch, SUM(messages) AS msgs,
+                const rows = await q(`SELECT COALESCE(person_id, id) AS pid, SUM(CASE WHEN ${LINKED_YT} THEN 0 ELSE watch_minutes END) AS watch, SUM(CASE WHEN ${LINKED_YT} THEN 0 ELSE messages END) AS msgs,
                                              MAX(CASE WHEN person_id IS NULL THEN points END) AS points, MAX(CASE WHEN person_id IS NULL THEN rank_name END) AS rank_name
                                       FROM ${V} WHERE profile_id = ? AND (id IN (${marks}) OR person_id IN (${marks})) GROUP BY pid`, [profileId, ...chunk, ...chunk]);
                 for (const r of rows) out.set(Number(r.pid), { watch: Number(r.watch) || 0, messages: Number(r.msgs) || 0, points: Number(r.points) || 0, rankName: r.rank_name || null });

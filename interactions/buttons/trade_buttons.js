@@ -1,16 +1,17 @@
 /*
  * Trade offer buttons and the counter-offer form (core/trade-manager.js).
- *   trade:acc:<id>   accept the current terms (only the side the terms wait for) — settles atomically
+ *   trade:acc:<id>:<n>  accept the terms after n changes (only the side the terms wait for) — settles atomically. Without n (an offer
+ *                    from before this was added) or with other terms now, nothing is accepted and the message shows them again
  *   trade:ctr:<id>   open the Counter / Edit form (trade_ctr:<id>), prefilled with the current terms
  *   trade:dec:<id>   decline (awaiting side) / withdraw (other side)
  *   trade:can:<id>   same as decline — the manager decides declined vs cancelled by who pressed it
  *   trade_ctr:<id>   modal submit: "You give" / "You want" in the trade grammar (core/trade-offer.js)
  * Keyed by trade id; the trade itself lives in the `trades` table, so this survives restarts.
  */
-import { ModalBuilder, ActionRowBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 import tradeManager, { TradeError } from '../../core/trade-manager.js';
 import { offerToText, parseOfferText } from '../../core/trade-offer.js';
 import logger from '../../utils/logger.js';
+import { modalForm } from '../../core/modal-form.js';
 
 async function fail(interaction, error, context) {
     const message = error instanceof TradeError ? error.message : 'Something went wrong with that trade — try again.';
@@ -34,7 +35,7 @@ async function redraw(interaction, trade, note = null) {
 }
 
 export async function handleTradeButton(interaction) {
-    const [, action, rawId] = interaction.customId.split(':');
+    const [, action, rawId, terms] = interaction.customId.split(':');
     const tradeId = parseInt(rawId, 10);
     try {
         if (!Number.isInteger(tradeId) || !interaction.guild) throw new TradeError('That trade button is no longer valid.');
@@ -44,7 +45,11 @@ export async function handleTradeButton(interaction) {
         if (!isParty) throw new TradeError('Only the two traders can use these buttons.');
 
         if (action === 'acc') {
-            const done = await tradeManager.acceptTrade({ tradeId, userId: interaction.user.id, guild: interaction.guild });
+            if (trade.status === 'pending' && trade.awaiting_id === interaction.user.id && Number(terms ?? NaN) !== Number(trade.counter_count)) {
+                await redraw(interaction, trade);
+                return interaction.followUp({ content: 'These are the terms now. Have a look, and press Accept again if you agree.', ephemeral: true });
+            }
+            const done = await tradeManager.acceptTrade({ tradeId, userId: interaction.user.id, terms: Number(terms), guild: interaction.guild });
             await redraw(interaction, done, 'Everything has changed hands.');
             const other = interaction.user.id === done.initiator_id ? done.recipient_id : done.initiator_id;
             await interaction.followUp({
@@ -59,26 +64,12 @@ export async function handleTradeButton(interaction) {
             const mine = interaction.user.id === trade.initiator_id ? trade.initiator_offer : trade.recipient_offer;
             const theirs = interaction.user.id === trade.initiator_id ? trade.recipient_offer : trade.initiator_offer;
             const counter = trade.awaiting_id === interaction.user.id;
-            const modal = new ModalBuilder()
-                .setCustomId(`trade_ctr:${trade.id}`)
-                .setTitle(counter ? `Counter-offer for trade #${trade.id}` : `Edit your offer (trade #${trade.id})`);
-            const give = new TextInputBuilder()
-                .setCustomId('give')
-                .setLabel('You give')
-                .setStyle(TextInputStyle.Paragraph)
-                .setRequired(false)
-                .setMaxLength(500)
-                .setPlaceholder('e.g. 500 coins, item 12 x2, card 45 — or "nothing"')
-                .setValue(offerToText(mine));
-            const want = new TextInputBuilder()
-                .setCustomId('want')
-                .setLabel('You want')
-                .setStyle(TextInputStyle.Paragraph)
-                .setRequired(false)
-                .setMaxLength(500)
-                .setPlaceholder('e.g. 1.5k coins, item 7, card 102 — or "nothing"')
-                .setValue(offerToText(theirs));
-            modal.addComponents(new ActionRowBuilder().addComponents(give), new ActionRowBuilder().addComponents(want));
+            const modal = modalForm(`trade_ctr:${trade.id}`, counter ? `Counter-offer for trade #${trade.id}` : `Edit your offer (trade #${trade.id})`, [
+                { id: 'give', label: 'You give', help: 'For example 500 coins, item 12 x2, card 45. Or: nothing.', type: 'paragraph',
+                    required: false, value: offerToText(mine), max: 500 },
+                { id: 'want', label: 'You want', help: 'For example 1.5k coins, item 7, card 102. Or: nothing.', type: 'paragraph', required: false,
+                    value: offerToText(theirs), max: 500 },
+            ]);
             return interaction.showModal(modal);
         }
 

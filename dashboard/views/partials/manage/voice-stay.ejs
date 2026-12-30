@@ -23,7 +23,17 @@
     .vs-cmds code { font-size: var(--cf-text-xs); padding: 1px 6px; border-radius: 6px; background: var(--cf-surface-2); border: 1px solid var(--cf-border); color: var(--cf-text); }
 </style>
 
-<div class="vs-root" id="vs-root" data-guild="<%= guild.id %>">
+<div class="page-section vs-root" id="vs-root" data-guild="<%= guild.id %>">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title">
+                <i class="fas fa-headset" aria-hidden="true"></i>
+                <h1><%= locals.pageTitle || 'Stay in voice' %></h1>
+            </div>
+            <div class="page-section-subtitle">Keep the bot in a voice channel for the chat reader, captions and translation, with or without music.</div>
+        </div>
+    </div>
+
     <section class="cf-section" aria-labelledby="vs-where-title">
         <header class="cf-section-head">
             <div>
@@ -76,7 +86,7 @@
             else if (k in el && typeof v !== 'string') el[k] = v;
             else el.setAttribute(k, v === true ? '' : v);
         }
-        for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+        for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
         return el;
     }
     async function call(url, options = {}) {

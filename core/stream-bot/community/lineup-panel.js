@@ -40,6 +40,7 @@
  */
 import { escapeMarkdown, PermissionFlagsBits } from 'discord.js';
 import { registerInvalidator, publishInvalidate } from '../../cache-bus.js';
+import { fetchChannelIn, guildChannel } from '../../../utils/guild-channel.js';
 
 export const PANEL_STATUSES = Object.freeze(['ok', 'gone', 'no_access', 'no_bot', 'error']);
 const ACTIVE = Object.freeze(['ok', 'no_access', 'no_bot', 'error']);
@@ -290,7 +291,7 @@ export async function deletePanelMessage(row, clients = defaultClients()) {
     try {
         const client = clients.byBotUserId(row.botUserId) || clients.forGuild(row.guildId);
         if (!client) return false;
-        const ch = await client.channels.fetch(row.channelId);
+        const ch = await fetchChannelIn(client, row.guildId, row.channelId);
         if (!ch?.messages?.delete) return false;
         await ch.messages.delete(row.messageId);
         return true;
@@ -355,7 +356,7 @@ export function createLineupPanel({
         }
         lastEditAt.set(pid, now());
         try {
-            const channel = await client.channels.fetch(row.channelId);
+            const channel = await fetchChannelIn(client, row.guildId, row.channelId);
             await channel.messages.edit(row.messageId, buildLineupPanel(view));
         } catch (err) {
             lastEditAt.set(pid, now());
@@ -455,7 +456,7 @@ export function createLineupPanel({
             if (!client || !guild) return { ok: false, error: PANEL_TEXT.notInServer };
             const access = await Promise.resolve().then(() => canManage(guild, profile.ownerDiscordId)).catch(() => null);
             if (!access?.ok) return { ok: false, error: PANEL_TEXT.notManaged };
-            const channel = await client.channels.fetch(c).catch(() => null);
+            const channel = await guildChannel(guild, c);
             if (!channel || String(channel.guildId) !== g || typeof channel.send !== 'function' || (typeof channel.isTextBased === 'function' && !channel.isTextBased())) {
                 return { ok: false, error: PANEL_TEXT.badChannel };
             }

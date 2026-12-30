@@ -8,11 +8,11 @@ import logger from '../utils/logger.js';
 export function initReminderScheduler(client) {
     logger.info('[Reminder Scheduler] Initializing reminder schedulers for all bots');
 
-    // Start scheduler for default bot
-    if (client && client.reminderManager) {
+    // Start scheduler for default bot. A custom-bot worker passes null: the main bot's reminders run in its own process.
+    if (client?.reminderManager) {
         client.reminderManager.startScheduler(30);
         logger.info('[Reminder Scheduler] Started for default bot');
-    } else {
+    } else if (client) {
         logger.warn('[Reminder Scheduler] Reminder manager not available for default bot');
     }
 

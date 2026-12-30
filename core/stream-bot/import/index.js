@@ -1,18 +1,19 @@
 /*
  * Stream bot import from Firebot and Streamer.bot (docs/superpowers/specs/2026-11-19-stream-bot-design.md §6).
  *
- *   readUpload({ name, buffer, wantViewers }) → { bundle, skipped: [{ path, reason }], kind }   throws ImportError
+ *   readUpload({ name, buffer, wantViewers, as }) → { bundle, skipped: [{ path, reason }], kind }   throws ImportError
  *       Accepts: a Firebot setup (.firebotsetup JSON), a zipped Firebot profile folder, a Streamer.bot import string
  *       or .sb file (text), a Streamer.bot export JSON, a zipped Streamer.bot data folder; Wave H (gap #24): the JSON that
  *       Nightbot's and StreamElements' own APIs return (nightbot.js, streamelements.js; several files of one source are
- *       combined in the preview, mergeBundles) and a loyalty CSV (username, points, watch minutes). Programs and scripts are
+ *       combined in the preview, mergeBundles) and a loyalty CSV (username, points, watch minutes); a typed list of commands
+ *       (typed-list.js; as: 'list' when it came from its own box, so nothing else is guessed). Programs and scripts are
  *       refused or skipped unread; credentials are stripped by the parsers and once more here, and a bundle that
  *       still scans as holding one is refused.
  *   createImportService({ store, importStore, db, logger }) → { preview, clear, getPreview, run, … } for the route
  *
  * Module map: zip.js (ZIP reader), secrets.js (strip and scan), variables.js (variable translation), catalog.js
  * (gaps, integrations, categories), firebot.js / streamerbot.js (parsers → bundle), mapper.js (bundle → plan),
- * report.js (what the page shows), apply.js (writes, idempotent), privacy.js (/privacy export rows).
+ * report.js (what the page shows), apply.js (writes, idempotent), remove.js (takes an import out again), privacy.js (/privacy export rows).
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -26,8 +27,10 @@ import { buildPlan, SOURCE_LABEL } from './mapper.js';
 import { dedupeCommands } from './dedupe.js';
 import { reportOf } from './report.js';
 import { applyPlan } from './apply.js';
+import { planRemoval, removeImport } from './remove.js';
 import { isNightbot, parseNightbot } from './nightbot.js';
 import { parseMoobot } from './moobot.js';
+import { isTypedList, parseTypedList, LIST_MAX } from './typed-list.js';
 import { fetchPublicLists, PUBLIC_SOURCES } from './public-lists.js';
 import { isStreamElements, parseStreamElements, parseLoyaltyCsv } from './streamelements.js';
 import { looksLikeLoyaltyCsv, mergeLoyalty } from './bot-common.js';
@@ -66,8 +69,8 @@ async function firebotQuotes(files) {
 }
 
 /** What kind of upload is this, and parse it. */
-export async function readUpload({ name = '', buffer, wantViewers = false } = {}) {
-    if (!Buffer.isBuffer(buffer) || !buffer.length) throw new ImportError('empty', 'Choose a file, or paste a Streamer.bot import string.');
+export async function readUpload({ name = '', buffer, wantViewers = false, as = null } = {}) {
+    if (!Buffer.isBuffer(buffer) || !buffer.length) throw new ImportError('empty', as === 'list' ? 'Type or paste your commands first.' : 'Choose a file, or paste a Streamer.bot import string.');
     if (buffer.length > UPLOAD_MAX_BYTES) throw new ImportError('too_big', `The upload is larger than ${UPLOAD_MAX_BYTES / 1048576} MB.`);
     if (looksExecutable(buffer)) throw new ImportError('executable', 'That is a program or a script, not a Firebot or Streamer.bot export.');
     let bundle, kind, skipped = [];
@@ -95,10 +98,15 @@ export async function readUpload({ name = '', buffer, wantViewers = false } = {}
     } else {
         const s = text(buffer).trim();
         let obj = null;
-        if (s.startsWith('{') || s.startsWith('[')) {
+        if (as === 'list' || isTypedList(s)) {
+            if (s.length > LIST_MAX) throw new ImportError('too_big', `That list is larger than ${LIST_MAX / 1048576} MB. Paste it in several parts.`);
+            kind = 'typed-list';
+            bundle = parseTypedList(s);
+            if (!bundle.commands.length && !bundle.timers.length) throw new ImportError('empty_list', 'No command was found in that list. Write one per line, such as !discord = Join us at discord.gg/example.');
+        } else if (s.startsWith('{') || s.startsWith('[')) {
             try { obj = JSON.parse(s); } catch { throw new ImportError('bad_json', 'That file is not valid JSON.'); }
         }
-        if (!obj && looksLikeLoyaltyCsv(s)) {
+        if (bundle) { /* a typed list */ } else if (!obj && looksLikeLoyaltyCsv(s)) {
             // Wave H (gap #24): a loyalty CSV (username, points, watch minutes), as StreamElements' leaderboard or a sheet.
             kind = 'loyalty-csv';
             bundle = parseLoyaltyCsv(s);
@@ -133,9 +141,9 @@ export async function readUpload({ name = '', buffer, wantViewers = false } = {}
     return { bundle: clean, kind, skipped };
 }
 
-/** Sources whose exports come as several files (commands, timers, points …): a second upload adds to the first. */
+/** Sources whose exports come as several files (commands, timers, points …): a second upload adds to the first. A typed list stays in its box, so a second reading replaces the first. */
 export const MERGEABLE = new Set(['nightbot', 'streamelements']);
-export const SOURCES = Object.freeze(['firebot', 'streamerbot', 'nightbot', 'streamelements', 'moobot']);
+export const SOURCES = Object.freeze(['firebot', 'streamerbot', 'nightbot', 'streamelements', 'moobot', 'list']);
 
 /** Two bundles of the same source as one: a later item with the same source id wins; loyalty rows merge by name. */
 export function mergeBundles(a, b) {
@@ -194,16 +202,17 @@ export function createImportService({ store, importStore, db, cache = createPrev
     async function context(profileId, { wantViewers = false } = {}) {
         const channels = (await store.listChannels(profileId)).map((c) => ({ platform: c.platform, platformUserId: c.platform_user_id, login: c.login }));
         const channelBots = await importStore.channelBotsFor(channels);
-        return { channels, channelBots, builtins: await channelBuiltins(db), wantViewers };
+        const regulars = !!(await importStore.hasGroup?.(profileId, 'regulars').catch(() => false));
+        return { channels, channelBots, builtins: await channelBuiltins(db), wantViewers, regulars };
     }
     const order = (p) => SOURCES.map((s) => p.bundles[s]).filter(Boolean);
     return {
         cache,
         context,
-        async upload(profileId, { name, buffer, wantViewers = false }) {
+        async upload(profileId, { name, buffer, wantViewers = false, as = null }) {
             // Viewer rows are read into the preview so ticking Viewer stats later needs no new upload; they are only
             // written when the box is ticked.
-            const r = await readUpload({ name, buffer, wantViewers: true });
+            const r = await readUpload({ name, buffer, wantViewers: true, as });
             const p = cache.add(profileId, { bundle: r.bundle, fileName: name, kind: r.kind, skipped: r.skipped });
             return this.preview(profileId, { wantViewers, pending: p });
         },
@@ -259,14 +268,26 @@ export function createImportService({ store, importStore, db, cache = createPrev
         async run(profileId, { categories, wantViewers = false, channelPageHref }) {
             const p = cache.get(profileId);
             if (!p) return null;
-            const plan = buildPlan(dedupeCommands(order(p), p.prefer || {}).bundles, await context(profileId, { wantViewers }));
+            const plan = buildPlan(dedupeCommands(order(p), p.prefer || {}).bundles, { ...(await context(profileId, { wantViewers })), withoutRegulars: !categories.includes('regulars') });
             const sources = order(p).map((b) => b.source).join(',');
             const fileNames = Object.values(p.files).map((f) => f.name).filter(Boolean).join(', ');
             const out = await applyPlan({ store, importStore, profileId, plan, categories, meta: { sources, fileNames }, channelPageHref, resolveLogins });
             cache.clear(profileId);
             // Wave H activity log (#54): one entry per run; the signed-in actor when there is one, otherwise "Import".
             await activity({ profileId, actor: currentActor() ? null : { kind: 'import', name: sources }, area: 'import', action: 'import',
-                target: (fileNames || sources).slice(0, 120), after: { sources, categories, counts: out.counts } });
+                target: (fileNames || order(p).map((b) => SOURCE_LABEL[b.source]).join(', ')).slice(0, 120), after: { sources, categories, counts: out.counts } });
+            return out;
+        },
+        /** One past import with what "Remove what this import added" would take out now: { import, removal: { remove, left } } or null. */
+        async past(profileId, importId) {
+            const plan = await planRemoval({ store, importStore, profileId, importId });
+            return plan ? { import: plan.imp, removal: { remove: plan.remove.length, left: plan.left.length } } : null;
+        },
+        async remove(profileId, importId) {
+            const out = await removeImport({ store, importStore, profileId, importId });
+            if (out?.removed) {
+                await activity({ profileId, actor: currentActor() ? null : { kind: 'import', name: 'import' }, area: 'import', action: 'delete', target: `import ${importId}`, after: { removed: out.removed, left: out.left.length } });
+            }
             return out;
         },
     };

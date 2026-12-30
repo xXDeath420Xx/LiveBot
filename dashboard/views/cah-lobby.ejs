@@ -214,7 +214,7 @@
     #guild-picker-group { background: var(--bg-card); padding: 1rem; border-radius: var(--cf-radius-lg); border: 1px solid var(--border-color); }
 </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'Cards Against Humanity · CertiFried', description: 'Cards Against Humanity on CertiFried: play in the browser or in Discord, with community card packs and your own decks.' }) %>
+<%- include('partials/site-head', { title: 'Cards Against Humanity', description: 'Cards Against Humanity on CertiFried: play in the browser or in Discord, with community card packs and your own decks.' }) %>
 </head>
 <body>
 <%- include('components/cah-shell-nav', { user, page: 'lobbies' }) %>
@@ -229,7 +229,7 @@
             <% } %>
             <div class="hero-stats">
                 <div class="hero-stat">
-                    <span class="num"><%= (decks?.length || 0).toLocaleString() %></span>
+                    <span class="num"><%= packTotal.toLocaleString() %></span>
                     <span class="lbl">Card packs</span>
                 </div>
                 <div class="hero-stat">
@@ -390,7 +390,7 @@
 
                         <div class="form-field">
                             <label for="f-cah-lobby-joinpassword">Password <span class="opt">(optional)</span></label>
-                            <input id="f-cah-lobby-joinpassword" name="joinPassword" type="text" placeholder="Leave blank for no password" maxlength="64" autocomplete="off">
+                            <input id="f-cah-lobby-joinpassword" name="joinPassword" type="password" placeholder="Leave blank for no password" maxlength="64" autocomplete="new-password" data-secret>
                         </div>
 
                         <button type="button" class="advanced-toggle" aria-expanded="false" aria-controls="advanced" onclick="var o=document.getElementById('advanced').classList.toggle('open');this.setAttribute('aria-expanded',o);this.querySelector('.chev').textContent=o?'▾':'▸';">
@@ -442,29 +442,13 @@
                         <label for="deck-filter">Filter packs</label>
                         <input class="deck-filter" id="deck-filter" type="search" placeholder="Filter by name or code">
                     </div>
-                    <div class="deck-picker-tall" id="deck-picker">
-                        <% if (decks && decks.length > 0) { %>
-                            <% decks.forEach(d => { %>
-                                <div class="deck-row" data-name="<%= (d.name || '').toLowerCase() %>" data-code="<%= (d.cast_id || '').toLowerCase() %>" data-nsfw="<%= d.nsfw ? 1 : 0 %>">
-                                    <label>
-                                        <input type="checkbox" name="deckCheck" value="<%= d.id %>" id="deck-<%= d.id %>" <%= d.source === 'builtin' && !d.nsfw ? 'checked' : '' %>>
-                                        <span class="deck-name"><%= d.name %></span>
-                                    </label>
-                                    <% if (d.cast_id) { %><span class="deck-code"><%= d.cast_id %></span><% } %>
-                                    <span class="deck-stats"><%= d.white_count %>w/<%= d.black_count %>b</span>
-                                    <% if (d.nsfw) { %><span class="pill pill-red">NSFW</span><% } %>
-                                </div>
-                            <% }); %>
-                        <% } else { %>
-                            <div class="deck-empty">
-                                No card packs loaded. <a href="/cah/my-decks">Make your own deck</a>.
-                            </div>
-                        <% } %>
-                    </div>
+                    <div class="deck-picker-tall" id="deck-picker" data-total="<%= packTotal %>"></div>
+                    <p class="hint" id="deck-note" role="status"></p>
+                    <script type="application/json" id="cah-first-packs"><%- (JSON.stringify(firstPacks) ?? '[]').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
                     <div class="deck-tools">
-                        <button type="button" class="btn btn-outline btn-sm" onclick="selectAllDecks(true)">Select all shown</button>
-                        <button type="button" class="btn btn-outline btn-sm" onclick="selectAllDecks(false)">Clear shown</button>
-                        <button type="button" class="btn btn-outline btn-sm" onclick="selectAllDecks('sfw')">SFW only</button>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="cahPacks.select(true)">Select all that match</button>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="cahPacks.select(false)">Clear all that match</button>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="cahPacks.select('sfw')">SFW only</button>
                     </div>
                     <input type="hidden" name="deckIds" id="deck-ids">
                     <input type="hidden" name="deckCodes" id="deck-codes">
@@ -479,6 +463,7 @@
     </div>
 </div>
 
+<script src="/js/cah-packs.js"></script>
 <script>
     // ─── Presets ──────────────────────────────────────────────────────
     const PRESETS = {
@@ -607,36 +592,17 @@
     function switchTab(name) {
         document.querySelectorAll('.modal-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
         document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.dataset.panel === name));
+        if (name === 'decks') cahPacks.load();
     }
 
-    // ─── Deck selection ──────────────────────────────────────────────
+    // ─── Deck selection (public/js/cah-packs.js keeps what is ticked) ─
     function collectCheckedDeckIds() {
-        const ids = Array.from(document.querySelectorAll('input[name="deckCheck"]:checked')).map(c => c.value);
+        const ids = cahPacks.ids();
         document.getElementById('deck-ids').value = ids.join(',');
         // Private decks added by share code: the server needs the code to let this game use them
-        const codes = Array.from(document.querySelectorAll('input[name="deckCheck"]:checked'))
-            .map(c => c.closest('.deck-row')?.dataset.share).filter(Boolean);
-        document.getElementById('deck-codes').value = codes.join(',');
+        document.getElementById('deck-codes').value = cahPacks.codes().join(',');
         return ids;
     }
-    function selectAllDecks(mode) {
-        document.querySelectorAll('.deck-row').forEach(row => {
-            if (row.style.display === 'none') return;
-            const cb = row.querySelector('input[type=checkbox]');
-            if (!cb) return;
-            if (mode === true) cb.checked = true;
-            else if (mode === false) cb.checked = false;
-            else if (mode === 'sfw') cb.checked = row.dataset.nsfw === '0';
-        });
-        updateDeckCount();
-    }
-    document.getElementById('deck-filter')?.addEventListener('input', (e) => {
-        const q = e.target.value.toLowerCase().trim();
-        document.querySelectorAll('.deck-row').forEach(row => {
-            const match = !q || row.dataset.name.includes(q) || row.dataset.code.includes(q);
-            row.style.display = match ? '' : 'none';
-        });
-    });
 
     // ─── Submit ──────────────────────────────────────────────────────
     const CREATE_ERRORS = {
@@ -686,42 +652,13 @@
             const data = await res.json().catch(() => ({ ok: false }));
             if (!data.ok || !data.deck) { msg.textContent = 'No deck has that code.'; return; }
             const d = data.deck;
-            let cb = document.getElementById('deck-' + d.id);
-            if (!cb) {
-                const picker = document.getElementById('deck-picker');
-                picker.querySelector('.deck-empty')?.remove();
-                const row = document.createElement('div');
-                row.className = 'deck-row';
-                row.dataset.name = String(d.name || '').toLowerCase();
-                row.dataset.code = String(d.share_code || '').toLowerCase();
-                row.dataset.nsfw = '0';
-                const label = document.createElement('label');
-                cb = document.createElement('input');
-                cb.type = 'checkbox'; cb.name = 'deckCheck'; cb.value = String(d.id); cb.id = 'deck-' + d.id;
-                const nm = document.createElement('span'); nm.className = 'deck-name'; nm.textContent = d.name;
-                label.append(cb, nm);
-                const cd = document.createElement('span'); cd.className = 'deck-code'; cd.textContent = d.share_code;
-                row.append(label, cd);
-                picker.prepend(row);
-            }
-            cb.checked = true;
-            cb.closest('.deck-row').style.display = '';
-            cb.closest('.deck-row').dataset.share = String(d.share_code || code).toUpperCase();
+            cahPacks.add(d, code);
             input.value = '';
             msg.textContent = 'Added "' + d.name + '".';
-            updateDeckCount();
         } catch (_) {
             msg.textContent = 'Could not look up that code. Try again.';
         }
     }
-    function updateDeckCount() {
-        const n = document.querySelectorAll('input[name="deckCheck"]:checked').length;
-        const el = document.getElementById('deck-count-label');
-        if (el) el.textContent = n ? '(' + n + ')' : '';
-    }
-    document.getElementById('deck-picker')?.addEventListener('change', updateDeckCount);
-    updateDeckCount();
-
     // ─── Option element helpers ──────────────────────────────────────
     function optEl(value, label) { const o = document.createElement('option'); o.value = value; o.textContent = label; return o; }
     function replaceOptions(selectEl, options) { selectEl.replaceChildren(...options.map(o => optEl(o.value, o.label))); }

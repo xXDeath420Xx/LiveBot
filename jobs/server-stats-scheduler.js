@@ -1,11 +1,22 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
 
 let scheduledTask = null;
 
+/** Every server of every bot, once: seen through the bot that serves it when two of ours are in it. */
+export function serversToCount(botManager) {
+  const servers = new Map();
+  for (const [, client] of botManager.allClientEntries()) {
+    for (const guild of client.guilds.cache.values()) {
+      if (!servers.has(guild.id)) servers.set(guild.id, botManager.getClientForGuild(guild.id)?.guilds.cache.get(guild.id) ?? guild);
+    }
+  }
+  return [...servers.values()];
+}
+
 /**
  * Start the server stats scheduler
- * Takes daily snapshots of server statistics
+ * Takes daily snapshots of server statistics, for the servers of every bot
  * @param {Client} client - Discord client instance
  */
 export function startServerStatsScheduler(client) {
@@ -26,8 +37,7 @@ export function startServerStatsScheduler(client) {
 
       let snapshotCount = 0;
 
-      // Take a snapshot for each guild the bot is in
-      for (const guild of client.guilds.cache.values()) {
+      for (const guild of serversToCount(global.botManager)) {
         try {
           await client.serverStatsManager.takeSnapshot(guild);
           snapshotCount++;
@@ -49,7 +59,7 @@ export function startServerStatsScheduler(client) {
         stack: error.stack
       });
     }
-  });
+  }, { name: 'server-stats' });
 
   logger.info('[ServerStatsScheduler] Scheduler started (runs daily at 1 AM)');
   scheduledTask.start();

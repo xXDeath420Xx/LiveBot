@@ -26,10 +26,12 @@ import { protectionHold } from './protection-exempt.js';
 import { actOrReport } from './manual-action.js';
 import { getConfig as getJoinGateConfig, setConfig as setJoinGateConfig, invalidate as invalidateJoinGate } from './join-gate.js';
 import { hasDeadline } from './temp-access-manager.js';
+import { jobBoard } from './job-progress.js';
 import { getVerifyConfig, recordEvent } from './verification.js';
 import { VERIFY_EVENT_LABEL } from './verification-logic.js';
 import { CATEGORY_SQL } from './verification-log-logic.js';
 import { activityFor, activityOf, markInactivity, trackingSince, flushActivity } from './member-activity.js';
+import { isHiddenChannel } from './hidden-channels.js';
 import {
     normaliseInactivityConfig, validateInactivitySettings, evaluateMember, planSweep, summarise, previewRows,
     kickReason, warningText, kickDmText, warningPayload, kickPayload, describeInactivity, ruleText, SWEEP_INTERVAL_MS, MANUAL_RUN_COOLDOWN_MS, DAY_MS,
@@ -54,7 +56,7 @@ export const EVENT_ACTIONS = ['prune_inactive_kicked', 'prune_inactive_warned', 
 const snapshots = new Map();     // guildId -> { at, members: compact[] }
 const inflight = new Map();      // guildId -> Promise<compact[]>
 const evalCache = new Map();     // guildId -> { at, result }
-const running = new Set();       // guildIds being swept
+const sweeps = jobBoard('inactivity-sweep');   // one sweep per server at a time, the page's or the scheduled one, in whichever process
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 export async function getInactivityConfig(guildId) {
@@ -236,7 +238,7 @@ async function rejoinInvite(guild) {
     if (guild.vanityURLCode) return `https://discord.gg/${guild.vanityURLCode}`;
     const me = guild.members.me;
     if (!me) return null;
-    const usable = (c) => c?.isTextBased?.() && !c.isThread?.() && c.permissionsFor?.(me)?.has(PermissionFlagsBits.CreateInstantInvite);
+    const usable = (c) => c?.isTextBased?.() && !c.isThread?.() && !isHiddenChannel(c) && c.permissionsFor?.(me)?.has(PermissionFlagsBits.CreateInstantInvite);
     const channel = [guild.systemChannel, guild.rulesChannel].find(usable)
         || guild.channels.cache.filter(usable).sort((a, b) => a.rawPosition - b.rawPosition).first();
     if (!channel) return null;
@@ -293,8 +295,8 @@ async function kickOne(guild, cfg, planned, ctxBase, gate) {
  * @returns {Promise<object|null>} the summary stored as inactive_last_result
  */
 export async function sweepGuild(guild, { manual = false, actor = null } = {}) {
-    if (running.has(guild.id)) return null;
-    running.add(guild.id);
+    const job = await sweeps.start(guild.id);
+    if (!job) return null;
     const started = Date.now();
     const result = { at: started, manual, by: actor?.username ?? null, kicked: 0, warned: 0, logged: 0, held: 0, failed: 0,
         skipped: 0, deferredKicks: 0, deferredWarnings: 0, capReached: null, due: 0, error: null, names: [] };
@@ -348,7 +350,7 @@ export async function sweepGuild(guild, { manual = false, actor = null } = {}) {
         result.error = String(err.message).slice(0, 200);
         logger.error(`[InactivityPrune] sweep of ${guild.id} failed: ${err.message}`, { stack: err.stack });
     } finally {
-        running.delete(guild.id);
+        await sweeps.finish(guild.id, job);
         dropGuildCache(guild.id);
         result.ms = Date.now() - started;
         if (result.error !== 'off') {
@@ -401,7 +403,7 @@ export async function sweepInactivityDue(resolveGuild) {
 export async function runInactivityNow(guild, actor = null) {
     const cfg = await getInactivityConfig(guild.id);
     if (!cfg.enabled) throw new InactivityError('Switch on at least one inactivity rule first.');
-    if (running.has(guild.id)) throw new InactivityError('A sweep is already running.');
+    if ((await sweeps.status(guild.id))?.running) throw new InactivityError('A sweep is already running.');
     if (cfg.lastSweepAt && Date.now() - cfg.lastSweepAt < MANUAL_RUN_COOLDOWN_MS) {
         const mins = Math.ceil((MANUAL_RUN_COOLDOWN_MS - (Date.now() - cfg.lastSweepAt)) / 60_000);
         throw new InactivityError(`The last sweep was moments ago. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
@@ -418,7 +420,7 @@ export async function inactivityStatus(guild) {
     return {
         ...cfg,
         describe: describeInactivity(cfg),
-        running: running.has(guild.id),
+        running: !!(await sweeps.status(guild.id))?.running,
         trackingSinceMs: since,
         judgedFromMs: Math.max(since ?? 0, guild.joinedTimestamp ?? 0) || null,
         kickedToday: today,

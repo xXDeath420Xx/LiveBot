@@ -19,9 +19,10 @@
  * reads the way it did before the filter interrupted it, and as an attributed embed otherwise.
  */
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import pool from '../../utils/db.js';
+import pool, { transaction } from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { contentKey, triggerKeysOf, invalidate } from '../../core/commission-spam-filter.js';
+import { slashPath } from '../../core/command-mounts.js';
 
 const staffOf = m => m?.permissions?.has(PermissionFlagsBits.ModerateMembers)
   || m?.permissions?.has(PermissionFlagsBits.ManageMessages)
@@ -29,7 +30,7 @@ const staffOf = m => m?.permissions?.has(PermissionFlagsBits.ModerateMembers)
 
 async function repost(interaction, row) {
   const ch = interaction.guild.channels.cache.get(row.channel_id);
-  if (!ch?.isTextBased?.()) return { ok: false, why: 'the original channel is gone' };
+  if (!ch?.isTextBased?.()) return { ok: false, gone: true, why: 'the original channel is gone' };
 
   const files = [];
   try {
@@ -117,31 +118,41 @@ async function runUndo(interaction, row, id, action) {
 
     logger.info(`[CommissionFilter] trigger "${key}" disabled in ${interaction.guild.id} by ${interaction.user.id}`, { category: 'automod' });
     return `🚫 **\`${key}\`** will no longer trigger the filter in this server.\n`
-      + 'Existing removals are untouched. Reverse it with `/commission-filter unexempt`.';
+      + 'Existing removals are untouched. Reverse it with `/' + slashPath('commission-filter') + ' unexempt`.';
   }
 
   // ── ↩️ restore this message and never catch it again ──────────────────────
-  if (row.verdict === 'false_positive') {
+  if (row.verdict === 'false_positive' && row.restored_at) {
     return `Already restored${row.restored_by ? ` by <@${row.restored_by}>` : ''}.`;
-  }
-
-  const restored = await repost(interaction, row);
-
-  const key = contentKey(row.content);
-  if (key) {
-    await pool.execute(
-      `INSERT INTO commission_spam_exemptions (guild_id, kind, value, note, created_by)
-       VALUES (?, 'content', ?, ?, ?)
-       ON DUPLICATE KEY UPDATE note = VALUES(note), created_by = VALUES(created_by)`,
-      [interaction.guild.id, key, `false positive — removal #${id}`, interaction.user.id]);
   }
 
   // 'false_positive' is not 'confirmed', so adaptiveBoostFor() stops counting this against the
   // poster. A wrong call must not quietly lower the bar for them later.
-  await pool.execute(
-    `UPDATE commission_spam_decisions
-     SET verdict = 'false_positive', restored_at = NOW(), restored_by = ?, decided_by = ?, decided_at = NOW()
-     WHERE id = ?`, [interaction.user.id, interaction.user.id, id]);
+  // Together with the exemption, and before the repost, so that two moderators who press together put the message back once.
+  const key = contentKey(row.content);
+  const claimed = await transaction(async (db) => {
+    const [first] = await db.execute(
+      `UPDATE commission_spam_decisions
+       SET verdict = 'false_positive', restored_at = NOW(), restored_by = ?, decided_by = ?, decided_at = NOW()
+       WHERE id = ? AND restored_at IS NULL`, [interaction.user.id, interaction.user.id, id]);
+    if (first.affectedRows && key) {
+      await db.execute(
+        `INSERT INTO commission_spam_exemptions (guild_id, kind, value, note, created_by)
+         VALUES (?, 'content', ?, ?, ?)
+         ON DUPLICATE KEY UPDATE note = VALUES(note), created_by = VALUES(created_by)`,
+        [interaction.guild.id, key, `false positive — removal #${id}`, interaction.user.id]);
+    }
+    return first.affectedRows > 0;
+  });
+  if (!claimed) return 'Somebody else restored it a moment ago.';
+
+  const restored = await repost(interaction, row);
+  if (!restored.ok && !restored.gone) {
+    // The ruling and the exemption stay, but the message is not back: still open, for when the bot may post there.
+    await pool.execute('UPDATE commission_spam_decisions SET restored_at = NULL, restored_by = NULL WHERE id = ?', [id]);
+    invalidate(interaction.guild.id);
+    return `⚠️ The message could not be put back: ${restored.why}. It will not be removed again, and the poster's record is cleared. Undo the removal again once the bot can post there.`;
+  }
 
   if (row.deleted) {
     pool.execute(
@@ -167,7 +178,7 @@ async function runUndo(interaction, row, id, action) {
 
   return (restored.ok ? `↩️ Restored (${restored.how}).` : `⚠️ Could not repost — ${restored.why}. The exemption was still saved.`)
     + '\nThis exact message will never be removed by the filter again, and the poster\'s record is cleared.'
-    + '\nIf the **rule itself** is wrong for this server, use `/commission-filter undo mode:stop-matching` too.';
+    + `\nIf the **rule itself** is wrong for this server, use \`/${slashPath('commission-filter')} undo mode:stop-matching\` too.`;
 }
 
 export default { handleCommissionFalsePositive };

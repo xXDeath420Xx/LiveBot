@@ -7,7 +7,7 @@
  *   createExtras({ config, logger, helperPath, uio, obs, runAction, onSeen, onChange, WebSocketImpl, dgram, spawnImpl })
  *     handlers()       router `extra`: midi.send, file.write, file.read_line, vts.*, voicemod.*, wavelink.*, lumia.*, tits.*, obsbot.*
  *     capabilities()   what the hello announces besides the old ones
- *     obsContext       { resolveFile, allowRaw } for obs.media_file and obs.raw
+ *     obsContext       { resolveFile, allowRaw, ownPages } for obs.media_file, obs.raw and obs.browser_url
  *     view()           what the window shows (no secrets: only whether each one is saved)
  *     ipc(handle, { pickFolder })   the window's calls
  *     start() / close()
@@ -98,7 +98,11 @@ function createExtras({ config, logger = null, helperPath = null, uio, obs, runA
             return out;
         },
         capabilities: () => ['midi', 'files', ...APPS],
-        obsContext: { resolveFile, allowRaw: () => !!s().obs?.allowRaw },
+        obsContext: {
+            resolveFile, allowRaw: () => !!s().obs?.allowRaw,
+            // Where CertiFried's own overlays are: the server this app is connected to, and Studio's captions and chat pages (tools.js).
+            ownPages: () => [s().server, `http://127.0.0.1:${Number(s().tools?.localPort) || 43392}`],
+        },
         view() {
             const st = s();
             return {

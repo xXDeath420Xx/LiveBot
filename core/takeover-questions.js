@@ -17,7 +17,7 @@ export const QUESTIONS = Object.freeze([
     why: 'Ko-fi keeps a token that only you can copy out of your own Ko-fi settings — no bot can fetch it. '
        + 'It is the one thing in this whole plan we genuinely cannot do for you.',
     options: [
-      { v: 'token', label: "I'll get the token", detail: 'member29 takes over supporter roles automatically' },
+      { v: 'token', label: "I'll get the token", detail: 'Our bot takes over supporter roles automatically' },
       { v: 'keep',  label: 'Leave Ko-fi Bot alone', detail: 'It stays in the server, nothing changes' },
       { v: 'drop',  label: "Drop it — I don't use it", detail: 'Ko-fi Bot leaves, no supporter roles' },
     ],
@@ -38,7 +38,7 @@ export const QUESTIONS = Object.freeze([
     key: 'blerp',
     section: 'Decisions',
     q: 'Blerp soundboard',
-    why: 'member29 has a soundboard — upload clips, get a panel of buttons. What it does not have is Blerp\'s big '
+    why: 'Our bot has a soundboard — upload clips, get a panel of buttons. What it does not have is Blerp\'s big '
        + 'hosted library of sounds nobody here uploaded.',
     options: [
       { v: 'keep',   label: 'Keep Blerp',   detail: 'People use it for the library' },
@@ -50,7 +50,7 @@ export const QUESTIONS = Object.freeze([
     key: 'tree',
     section: 'Decisions',
     q: 'The tree',
-    why: 'We can read your tree live: it is called "member28", it is 193ft tall, and we know who watered it last. '
+    why: 'We can read your tree live: it is called "Oak", it is 193ft tall, and we know who watered it last. '
        + 'So starting over is a choice, not something forced on you.',
     options: [
       { v: 'carry', label: 'Carry it over at 193ft', detail: 'Same tree, same height, nobody loses progress' },

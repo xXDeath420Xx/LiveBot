@@ -43,10 +43,15 @@ import { profileByPageKey } from '../../core/stream-bot/channel-basics/public-pa
 import { isMediaKeyShape } from '../../core/stream-bot/community/media.js';
 import { TTS2_LIMITS, WHO_LABEL, APPROVAL_LABEL, ttsPlusOf } from '../../core/stream-bot/tts/settings.js';
 import { TTS_ACTIONS, OVERLAY_ACTIONS } from '../../core/stream-bot/tts/remote.js';
-import { createExtVerifier, extOrigin, extClientId } from '../../core/stream-bot/tts/ext.js';
+import { createExtVerifier } from '../../core/stream-bot/tts/ext.js';
+import { extPreflight, extToken, linkedProfile } from '../../core/stream-bot/ext-panel/request.js';
+import { extExample } from '../../core/stream-bot/ext-panel/example.js';
+import { extRelease, extPageUrl } from '../../core/stream-bot/ext-panel/release.js';
 import { plainText } from '../../core/stream-bot/tts/parse.js';
 import { setOverlayHeaders } from '../../core/stream-bot/overlays/http.js';
 import { YT_POINTS_REPLY } from '../../core/stream-bot/youtube/policy.js';
+import { alsoAnswers } from '../../core/stream-bot/chat-words.js';
+import { getVoiceInfo } from '../../utils/piper-tts.js';
 
 const LOG = '[StudioWebTTS]';
 const PAGES = Object.freeze({ tts: 'studio-web-tts', 'overlay-remote': 'studio-web-overlay-remote' });
@@ -75,7 +80,7 @@ function sendFile(res, file, mime) {
     });
 }
 
-export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = {}, verifyExt = null } = {}) {
+export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = {}, verifyExt = null, example = extExample, release = extRelease } = {}) {
     const router = express.Router();
     const lim = { read: 60, save: 30, control: 60, test: 10, page: 30, file: 120, ext: 30, ...limits };
     const userKey = (req) => `u:${String(req.user?.id || 'anon')}`;
@@ -110,7 +115,7 @@ export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = 
         router.get(`/studio/web/${p}`, needPage, (req, res) => {
             try {
                 res.setHeader('Cache-Control', 'no-store');
-                res.render(view, { user: req.user, limits: TTS2_LIMITS, who: WHO_LABEL, approval: APPROVAL_LABEL });
+                res.render(view, { user: req.user, extUrl: extPageUrl(), limits: TTS2_LIMITS, who: WHO_LABEL, approval: APPROVAL_LABEL });
             } catch (err) {
                 logger.error(`${LOG} page failed`, { page: p, error: err?.message });
                 if (!res.headersSent) res.status(500).render('error-tailwind', { user: req.user, error: 'This Studio Web page could not be loaded. Try again in a minute.' });
@@ -141,9 +146,6 @@ export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = 
         const lib = await tts.libraryFor(profile, s);
         const m = sb.community?.media || null;
         const ts = m ? await m.ttsSettingsOf(profile.id) : null;
-        const automations = await sb.store.listAutomations(profile.id).catch(() => []);
-        const oldTts = automations.filter((a) => a.enabled && (a.actions || []).some((x) => x?.type === 'tts.say') && a.trigger_type === 'chat'
-            && new RegExp(`^!${s.sources.chat.command}\\b`, 'i').test(String(a.trigger_config?.match?.text || '')));
         let statusUrl = null;
         try { if (m && profile.settings?.mediashare?.overlay?.keyEnc) statusUrl = `${m.pageUrl(await m.pageKey(profile.id))}/status`; } catch { /* no address yet */ }
         res.json({
@@ -154,10 +156,10 @@ export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = 
             volume: ts?.volume ?? null, mask: ts ? ts.mask : null,
             mediaPage: { open: m ? m.pageCount(profile.id) : 0, settingsHref: '/stream/bot/community/media' },
             guideUrl: tts.guideUrl(profile), publicPageOn: profile.settings?.publicPage?.public === true,
-            conflicts: oldTts.map((a) => ({ id: a.id, name: a.name })),
+            conflicts: await alsoAnswers({ db, store: sb.store, profile }, { tts: s }),
             permissions: await permissions(sb, profile, s),
             youtubeNote: YT_POINTS_REPLY,
-            extension: { clientId: extClientId(), panelShipped: false },
+            extension: { release: await release.current() },
         });
     }));
     router.put('/stream/bot/api/tts', needApi, saveLimiter, route(async (req, res, { tts, profile }) => {
@@ -264,6 +266,11 @@ export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = 
                 file = k.available() ? await k.kokoroPreviewFile(id).catch(() => null) : null;
             }
             if (!file) return res.status(404).end();
+            // The streamer's own voice (only their own library has it): the clip carries its hidden mark.
+            if (getVoiceInfo(id)?.ownerId) {
+                const { markedPreview } = await import('../../core/voice-clone/personal-voices.js');
+                return res.status(200).set({ 'Content-Type': 'audio/wav', 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff' }).send(await markedPreview(id, file));
+            }
             return sendFile(res, file, 'audio/wav');
         } catch (err) {
             logger.warn(`${LOG} voice preview failed`, { error: err?.message });
@@ -327,35 +334,25 @@ export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = 
     });
 
     // ── the Twitch extension panel (gap #70) ──
-    function cors(req, res) {
-        const origin = req.headers.origin;
-        res.setHeader('Vary', 'Origin');
-        if (!extOrigin(origin)) return false;
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Max-Age', '600');
-        return true;
-    }
-    router.options(['/stream/bot/api/ext/tts/config', '/stream/bot/api/ext/tts/send'], (req, res) => { if (!cors(req, res)) return res.status(403).end(); return res.status(204).end(); });
+    const EXT_METHODS = 'GET, POST, OPTIONS';
+    router.options(['/stream/bot/api/ext/tts/config', '/stream/bot/api/ext/tts/send'], extPreflight(EXT_METHODS));
     async function extContext(req, res) {
-        cors(req, res);
-        res.setHeader('Cache-Control', 'no-store');
-        const t = ext(req.headers.authorization);
-        if (!t.ok) { res.status(t.error === 'unavailable' ? 503 : 401).json({ ok: false, error: t.error }); return null; }
+        const t = extToken(req, res, { verify: ext, methods: EXT_METHODS });
+        if (!t) return null;
         const sb = await getSb();
-        const [p] = await sb.store.profilesForChannel('twitch', String(t.channelId)).catch(() => []);
-        const profile = p ? await sb.store.getProfile(p.profileId).catch(() => null) : null;
-        if (!profile?.enabled || !sb.tts) { res.status(404).json({ ok: false, error: 'not_set_up', message: 'This channel does not use CertiFried text to speech.' }); return null; }
+        const profile = await linkedProfile(sb, t.channelId);
+        const room = profile ? null : example.get(t.channelId);   // example data for Twitch's reviewers
+        if (!room && (!profile || !sb.tts)) { res.status(404).json({ ok: false, error: 'not_set_up', message: 'This channel does not use CertiFried text to speech.' }); return null; }
         const s = ttsPlusOf(profile);
-        return { sb, profile, s, t, on: s.enabled && s.sources.extension.on };
+        return { sb, profile, room, s, t, on: room ? room.on.tts : s.enabled && s.sources.extension.on };
     }
     router.get('/stream/bot/api/ext/tts/config', extLimiter, async (req, res) => {
         try {
             const c = await extContext(req, res);
             if (!c) return undefined;
-            const { sb, profile, s, t, on } = c;
+            const { sb, profile, room, s, t, on } = c;
             if (!on) return res.json({ ok: true, enabled: false });
+            if (room) return res.json(room.ttsConfig(t));
             const lib = await sb.tts.libraryFor(profile, s);
             let balance = null;
             let currency = 'points';
@@ -380,9 +377,10 @@ export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = 
         try {
             const c = await extContext(req, res);
             if (!c) return undefined;
-            const { sb, profile, s, t, on } = c;
+            const { sb, profile, room, s, t, on } = c;
             if (!on) return res.status(409).json({ ok: false, error: 'off', message: 'Text to speech from this panel is switched off.' });
             if (!t.userId) return res.status(403).json({ ok: false, error: 'needs_identity', message: 'Share your Twitch identity with the panel so your points can be used.' });
+            if (room) { const r = await room.send(t, { text: req.body?.text, voice: String(req.body?.voice || '') }); return res.status(r.ok ? 200 : 409).json(r); }
             const text = String(req.body?.text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, s.caps.chars);
             if (!text) return res.status(400).json({ ok: false, error: 'invalid', message: 'Type a message.' });
             const lib = await sb.tts.libraryFor(profile, s);
@@ -390,7 +388,9 @@ export function createTtsRouter({ getSb = getStreamBot, db = realPool, limits = 
             if (voice && !lib.byTag(voice)) return res.status(400).json({ ok: false, error: 'invalid', message: 'Pick one of the voices in the list.' });
             const viewer = await sb.viewers?.vstore?.byAccount(profile.id, 'twitch', t.userId).catch(() => null);
             if (!viewer) return res.status(409).json({ ok: false, error: 'unknown_viewer', message: 'Say something in chat first, so CertiFried knows you.' });
-            const roles = t.role === 'broadcaster' ? ['broadcaster'] : t.role === 'moderator' ? ['moderator'] : (viewer.roles || []);
+            // Who moderates here is what Twitch says now. The viewer's record is as old as their last chat line: somebody who was a
+            // moderator then does not skip the check today.
+            const roles = ['broadcaster', 'moderator'].includes(t.role) ? [t.role] : (viewer.roles || []).filter((r) => !['broadcaster', 'moderator'].includes(r));
             const r = await sb.tts.accept(profile, { source: 'extension', platform: 'twitch', channelId: String(t.channelId),
                 user: { id: String(t.userId), login: viewer.login, name: viewer.name, roles }, text: voice ? `${voice}: ${text}` : text });
             if (!r.ok) {

@@ -29,6 +29,23 @@ test("channel lists: JSON array or comma-separated", () => {
     assert.deepEqual(parseIdList(""), []);
 });
 
+test("drops are planned only where the server has a clip to play, its own or a default one, that is switched on", async () => {
+    const { default: pool } = await import("../utils/db.js");
+    const { default: VCSoundManager } = await import("../core/vc-sound-manager.js");
+    const on = ["with", "without", "off"], clips = [["with", 1], ["off", 0]];
+    const execute = pool.execute;
+    pool.execute = async (sql) => {
+        const asks = /EXISTS\s*\(\s*SELECT 1 FROM vc_sound_files/.test(sql) && /enabled = TRUE/.test(sql.slice(sql.indexOf("EXISTS")));
+        return [on.filter((id) => !asks || clips.some(([g, used]) => used && (g === id || g === "default"))).map((guild_id) => ({ guild_id, schedule_times: null }))];
+    };
+    try {
+        const planned = async () => (await VCSoundManager.prototype.getEnabledGuilds.call({})).map((r) => r.guild_id);
+        assert.deepEqual(await planned(), ["with"]);
+        clips.push(["default", 1]);
+        assert.deepEqual(await planned(), on);
+    } finally { pool.execute = execute; await pool.end().catch(() => {}); }
+});
+
 test("the page offers the scheduler modes and the command limits", () => {
     const f = Object.fromEntries(FEATURE_SPECS["vc-sounds"].fields.map((x) => [x.key, x]));
     assert.deepEqual(f.mode.options.map((o) => o.value), ["random", "scheduled", "both"]);

@@ -10,6 +10,8 @@
  *                                           the support-role members it can be assigned to
  *   POST   /:ticketId/notes                 { note } — staff note, never shown to the member
  *   POST   /:ticketId/assign                { staff_id } — assign / move; '' or null unassigns
+ *   POST   /:ticketId/ask-close             asks the member in the ticket whether it can be closed
+ *                                           (core/ticket-ask-close.js)
  *   POST   /:ticketId/close                 { reason } — closes through core/ticket-manager.js
  *                                           closeTicket(), the same path as the Close button and
  *                                           /ticket close (transcript, member DM, log channel,
@@ -25,11 +27,14 @@ import { PermissionsBitField, EmbedBuilder } from 'discord.js';
 import pool from '../../../../utils/db.js';
 import { ticketNumber, ticketLabel } from '../../../../core/ticket-number.js';
 import logger from '../../../../utils/logger.js';
+import { guildChannel } from '../../../../utils/guild-channel.js';
 import { closeTicket, setTicketAssignee, claimArchiveClose } from '../../../../core/ticket-manager.js';
 import { loadTranscript } from '../../../../core/ticket-transcripts.js';
 import { themeColor } from '../../../../core/guild-theme.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
 import { staffRoleIdsFor, closePath } from '../../../../core/ticket-rules.js';
+import { askToClose } from '../../../../core/ticket-ask-close.js';
+import { resolvePeople } from '../../../../core/user-resolve.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -70,20 +75,17 @@ function iso(d) {
     return Number.isNaN(t.getTime()) ? null : t.toISOString();
 }
 
-/** { id, name, avatar, in_server } for a user id, from the guild/user cache, fetching the user if needed. */
-async function person(client, guild, id, { fetch = false } = {}) {
-    if (!id || id === '0') return null;
-    const member = guild?.members?.cache?.get(String(id)) || null;
-    let user = member?.user || client?.users?.cache?.get(String(id)) || null;
-    if (!user && fetch && client) user = await client.users.fetch(String(id)).catch(() => null);
-    return {
-        id: String(id),
-        name: member?.displayName || user?.globalName || user?.username || null,
-        username: user?.username || null,
-        avatar: (member || user)?.displayAvatarURL?.({ size: 64 }) || null,
-        in_server: !!member,
+/** The people of one answer, looked up together: → (id) => { id, name, username, avatar, in_server }, null when there is no id. */
+async function peopleOf(client, guild, ids) {
+    const nobody = (id) => !id || id === '0';
+    const { users } = await resolvePeople(guild, client, ids.filter((id) => !nobody(id)).map(String));
+    return (id) => {
+        if (nobody(id)) return null;
+        const u = users[String(id)] || {};
+        return { id: String(id), name: u.displayName ?? null, username: u.username ?? null, avatar: u.avatar ?? null, in_server: !!u.inServer };
     };
 }
+const personOf = async (client, guild, id) => (await peopleOf(client, guild, [id]))(id);
 
 /** The ticket's panel row, or null (old one-panel setup / panel deleted). */
 async function panelFor(ticket) {
@@ -153,16 +155,11 @@ function shapeSavedMessage(m) {
     };
 }
 
-async function loadNotes(client, guild, ticketId) {
+async function loadNotes(ticketId) {
     try {
         const [rows] = await pool.execute(
             'SELECT id, author_id, note, created_at FROM ticket_notes WHERE ticket_id = ? ORDER BY created_at, id LIMIT 200', [ticketId]);
-        return Promise.all(rows.map(async r => ({
-            id: r.id,
-            note: r.note,
-            created_at: iso(r.created_at),
-            author: await person(client, guild, r.author_id),
-        })));
+        return rows;
     } catch (err) {
         if (!isMissingTable(err)) logger.warn(`[API Tickets] notes load failed: ${err.message}`);
         return [];
@@ -182,17 +179,18 @@ router.get('/', async (req, res) => {
                FROM tickets WHERE guild_id = ? AND status = ?
               ORDER BY ${status === 'closed' ? 'closed_at DESC,' : ''} id DESC LIMIT ${limit}`,
             [guildId, status]);
-        const tickets = await Promise.all(rows.map(async t => ({
+        const person = await peopleOf(client, guild, rows.flatMap(t => [t.user_id, t.claimed_by_id, t.closed_by_id]));
+        const tickets = rows.map(t => ({
             id: t.id,
             number: ticketNumber(t),
             subject: t.subject || 'Support ticket',
             status: t.status,
             created_at: iso(t.created_at),
             closed_at: iso(t.closed_at),
-            opener: t.user_id === '0' ? { id: '0', name: 'Website applicant', in_server: false } : await person(client, guild, t.user_id),
-            assignee: await person(client, guild, t.claimed_by_id),
-            closed_by: await person(client, guild, t.closed_by_id),
-        })));
+            opener: t.user_id === '0' ? { id: '0', name: 'Website applicant', in_server: false } : person(t.user_id),
+            assignee: person(t.claimed_by_id),
+            closed_by: person(t.closed_by_id),
+        }));
         res.json({ success: true, status, tickets });
     } catch (error) {
         logger.error('[API Tickets] list failed', { guildId, error: error.message });
@@ -212,7 +210,7 @@ router.get('/:ticketId', async (req, res) => {
         const supportRoleId = supportRoleIds[0] || null;
 
         let channel = null;
-        if (ticket.status === 'open' && client) channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
+        if (ticket.status === 'open') channel = await guildChannel(guild, ticket.channel_id);
 
         let messages = [];
         let source = 'none';
@@ -236,6 +234,8 @@ router.get('/:ticketId', async (req, res) => {
 
         // Members who can take the ticket: the staff roles' members (no bots), plus the
         // current assignee if they are not in it any more.
+        const notes = await loadNotes(ticket.id);
+        const person = await peopleOf(client, guild, [ticket.user_id, ticket.claimed_by_id, ticket.closed_by_id, ...notes.map(n => n.author_id)]);
         const staff = [];
         const role = supportRoleId ? guild?.roles?.cache?.get(supportRoleId) : null;
         const seen = new Set();
@@ -251,7 +251,7 @@ router.get('/:ticketId', async (req, res) => {
             if (staff.length >= 200) break;
         }
         if (ticket.claimed_by_id && !staff.some(s => s.id === ticket.claimed_by_id)) {
-            const p = await person(client, guild, ticket.claimed_by_id);
+            const p = person(ticket.claimed_by_id);
             if (p) staff.push({ id: p.id, name: p.name || p.id, username: p.username });
         }
         staff.sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -267,6 +267,8 @@ router.get('/:ticketId', async (req, res) => {
                 closed_at: iso(ticket.closed_at),
                 last_user_reply_at: iso(ticket.last_user_reply_at),
                 last_staff_reply_at: iso(ticket.last_staff_reply_at),
+                close_asked_at: iso(ticket.close_asked_at),
+                close_due_at: iso(ticket.close_due_at),
                 channel: { id: ticket.channel_id, exists: !!channel, name: channel?.name || null },
                 panel: panel ? { id: panel.panel_id, name: panel.panel_name } : null,
                 support_role: role ? { id: role.id, name: role.name } : (supportRoleId ? { id: supportRoleId, name: null } : null),
@@ -274,14 +276,14 @@ router.get('/:ticketId', async (req, res) => {
             },
             opener: ticket.user_id === '0'
                 ? { id: '0', name: 'Website applicant', username: null, avatar: null, in_server: false }
-                : await person(client, guild, ticket.user_id, { fetch: true }),
-            assignee: await person(client, guild, ticket.claimed_by_id, { fetch: true }),
-            closed_by: await person(client, guild, ticket.closed_by_id, { fetch: true }),
+                : person(ticket.user_id),
+            assignee: person(ticket.claimed_by_id),
+            closed_by: person(ticket.closed_by_id),
             messages,
             messages_source: source,
             truncated_notice: truncatedNotice,
             transcript_viewer: transcriptViewer,
-            notes: await loadNotes(client, guild, ticket.id),
+            notes: notes.map(n => ({ id: n.id, note: n.note, created_at: iso(n.created_at), author: person(n.author_id) })),
             staff,
         });
     } catch (error) {
@@ -310,7 +312,7 @@ router.post('/:ticketId/notes', async (req, res) => {
         const client = clientFor(req);
         res.json({
             success: true,
-            note: { id: result.insertId, note, created_at: new Date().toISOString(), author: await person(client, guildFor(req), req.user.id) },
+            note: { id: result.insertId, note, created_at: new Date().toISOString(), author: await personOf(client, guildFor(req), req.user.id) },
         });
     } catch (error) {
         logger.error('[API Tickets] note failed', { guildId: req.params.guildId, ticketId: req.params.ticketId, error: error.message });
@@ -344,13 +346,34 @@ router.post('/:ticketId/assign', async (req, res) => {
         }
         const actor = await client.users.fetch(String(req.user.id)).catch(() => null);
         if (!actor) return res.status(500).json({ error: 'Could not look up your Discord account.' });
-        const channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
+        const channel = await guildChannel(guild, ticket.channel_id);
         const result = await setTicketAssignee({ guild, ticket, staffMember, actor, channel });
         if (!result.ok) return res.status(409).json({ error: result.error });
-        res.json({ success: true, changed: result.changed, assignee: staffMember ? await person(client, guild, staffMember.id) : null });
+        res.json({ success: true, changed: result.changed, assignee: staffMember ? await personOf(client, guild, staffMember.id) : null });
     } catch (error) {
         logger.error('[API Tickets] assign failed', { guildId: req.params.guildId, ticketId: req.params.ticketId, error: error.message });
         res.status(500).json({ error: 'Failed to assign the ticket' });
+    }
+});
+
+// ── Ask to close ──
+router.post('/:ticketId/ask-close', async (req, res) => {
+    try {
+        const ticket = await ticketInGuild(req, res);
+        if (!ticket) return;
+        const client = clientFor(req);
+        const guild = guildFor(req);
+        if (!client || !guild) return res.status(503).json({ error: 'The bot is not connected to this server right now.' });
+        const actor = await client.users.fetch(String(req.user.id)).catch(() => null);
+        if (!actor) return res.status(500).json({ error: 'Could not look up your Discord account.' });
+        const channel = await guildChannel(guild, ticket.channel_id);
+        if (!channel) return res.status(409).json({ error: 'The ticket channel is gone, so nobody can be asked in it.' });
+        const asked = await askToClose({ guild, channel, ticket, panel: await panelFor(ticket), actor });
+        if (!asked.ok) return res.status(409).json({ error: asked.error });
+        res.json({ success: true, closes_at: iso(asked.closesAt) });
+    } catch (error) {
+        logger.error('[API Tickets] ask to close failed', { guildId: req.params.guildId, ticketId: req.params.ticketId, error: error.message });
+        res.status(500).json({ error: 'Failed to ask the member' });
     }
 });
 
@@ -372,7 +395,7 @@ router.post('/:ticketId/close', async (req, res) => {
         if (!closer) return res.status(500).json({ error: 'Could not look up your Discord account.' });
 
         closing.add(ticket.id);
-        const channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
+        const channel = await guildChannel(guild, ticket.channel_id);
         if (!channel) {
             // The channel was deleted by hand: nothing to archive or delete, so record the close.
             const [r] = await pool.execute(

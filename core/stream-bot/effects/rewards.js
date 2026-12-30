@@ -9,7 +9,10 @@
  *   createRewardManager({ twitch, kick, channelsOf, now })
  *     list(profile)                 → { twitch: { ok, rewards[] } | { ok: false, error }, kick: {...} }
  *     create(profile, platform, input) / update(profile, platform, id, input) / remove(profile, platform, id)
+ *     copy(profile, platform, id)   a reward another app made, made again by CertiFried: same settings, switched off, "<name> (copy)"
+ *                                   (a channel cannot have two rewards with one name)
  *     applyRules(profile, rules, ctx)    switch rewards to what the rules want (only changes, remembered per reward)
+ *   followReward(store, profileId, from, to, { also })   automations that wait for one reward wait for another (also: for either) → { changed, tied }
  *   parseRewardsCommand(text)       → { on, group } | null       "!rewards on boss" (pure)
  *
  * Twitch: POST / PATCH / DELETE /channel_points/custom_rewards, scope channel:manage:redemptions (in the Stream bot grant; a grant
@@ -21,6 +24,7 @@
  */
 import { ruleWants } from './settings.js';
 import { friendlyError } from '../control/platform.js';
+import { copyName } from '../copy-name.js';
 
 export const REWARD_LIMITS = Object.freeze({
     twitch: { title: 45, prompt: 200, maxRewards: 50, cooldownMax: 604_800 },
@@ -87,13 +91,42 @@ export function parseRewardsCommand(text) {
     return { on: /^(on|enable)$/i.test(m[1]), group: m[2].toLowerCase() };
 }
 
+/**
+ * Automations that wait for one reward wait for another one instead: by their trigger (trigger_config.reward, { id, title }) or by the
+ * condition "Event detail: rewardId". With `also` a condition answers to both; a trigger holds one reward, so it keeps the first one.
+ * Used when an imported reward is made again and when another app's reward is copied.
+ * → { changed, tied }: how many automations changed, and how many stayed with the first one because of their trigger
+ */
+export async function followReward(store, profileId, from, to, { also = false } = {}) {
+    let changed = 0;
+    let tied = 0;
+    for (const a of await store.listAutomations(profileId)) {
+        if (a.trigger_type !== 'redemption' && a.trigger_type !== 'redemption.updated') continue;
+        const own = a.trigger_config?.reward?.id === from;
+        if (own && also) { tied++; continue; }
+        let hit = own;
+        const conditions = (a.conditions || []).map((c) => {
+            if (c.type !== 'metadata' || c.path !== 'rewardId' || !['eq', 'in'].includes(c.op)) return c;
+            const ids = String(c.value).split('|').map((x) => x.trim()).filter(Boolean);
+            if (!ids.includes(from) || ids.includes(to)) return c;
+            hit = true;
+            const next = also ? [...ids, to] : ids.map((x) => (x === from ? to : x));
+            return { ...c, op: next.length > 1 ? 'in' : 'eq', value: next.join('|') };
+        });
+        if (!hit) continue;
+        await store.updateAutomation(profileId, a.id, { ...a, conditions, ...(own ? { trigger_config: { ...a.trigger_config, reward: { ...a.trigger_config.reward, id: to } } } : {}) });
+        changed++;
+    }
+    return { changed, tied };
+}
+
 /** Plain words for a failed call, with "Reconnect … to enable channel point rewards" for a missing permission. */
 export function rewardError(err, platform) {
     if (err?.code === 'missing_scope' || err?.code === 'no_grant') return { status: 409, error: 'scope_missing', message: 'Reconnect Twitch to enable channel point rewards (Connections, Re-approve).', reconnectHref: '/stream/bot/connections' };
     if (err?.scope && err?.href) return { status: 409, error: 'scope_missing', message: `Reconnect Kick to enable channel point rewards. ${String(err.message || '').slice(0, 200)}`, reconnectHref: err.href };
     const status = Number(err?.status) || 0;
     const msg = String(err?.message || '');
-    if (status === 403) return { status: 403, error: 'not_ours', message: `${platform === 'kick' ? 'Kick' : 'Twitch'} only lets the app that made a reward change or delete it. Change this one where it was made.` };
+    if (status === 403) return { status: 403, error: 'not_ours', message: `${platform === 'kick' ? 'Kick' : 'Twitch'} only lets the app that made a reward change or delete it. Change this one where it was made, or make a CertiFried copy of it.` };
     if (/DUPLICATE/i.test(msg) || /already exists/i.test(msg)) return { status: 409, error: 'duplicate', message: 'A reward with that name already exists on your channel.' };
     if (/maximum|limit/i.test(msg) && status === 400) return { status: 409, error: 'limit', message: 'Your channel already has the most rewards allowed (50).' };
     const f = friendlyError(err);
@@ -137,6 +170,15 @@ export function createRewardManager({ twitch, kick, channelsOf, logger = null } 
             log('twitch reward created', { profileId: profile.id });
             return { ok: true, reward: r };
         } catch (err) { return { ok: false, ...rewardError(err, platform) }; }
+    }
+
+    async function copy(profile, platform, id) {
+        const all = (await list(profile))[platform];
+        if (!all?.ok) return { ok: false, status: all?.status || 409, error: all?.error || 'no_channel', message: all?.message || `Link a ${platform === 'kick' ? 'Kick' : 'Twitch'} channel on Connections first.`, reconnectHref: all?.reconnectHref };
+        const r = all.rewards.find((x) => x.id === String(id));
+        if (!r) return { ok: false, status: 404, error: 'not_found', message: 'That reward does not exist any more.' };
+        if (r.manageable !== false) return { ok: false, status: 409, error: 'ours', message: 'CertiFried can change this reward already, so it needs no copy.' };
+        return create(profile, platform, { ...r, title: copyName(r.title, all.rewards.map((x) => x.title), REWARD_LIMITS[platform].title), enabled: false });
     }
 
     async function update(profile, platform, id, input) {
@@ -189,7 +231,7 @@ export function createRewardManager({ twitch, kick, channelsOf, logger = null } 
         return out;
     }
 
-    return { list, create, update, remove, setEnabled, applyRules, _applied: applied };
+    return { list, create, copy, update, remove, setEnabled, applyRules, _applied: applied };
 }
 
-export default { cleanReward, twitchRewardBody, kickRewardBody, parseRewardsCommand, rewardError, createRewardManager, REWARD_LIMITS };
+export default { cleanReward, twitchRewardBody, kickRewardBody, followReward, parseRewardsCommand, rewardError, createRewardManager, REWARD_LIMITS };

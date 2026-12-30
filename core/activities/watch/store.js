@@ -1,8 +1,9 @@
 /*
  * Watch Together: saved sessions (table activity_watch_sessions, migration 467), so a dashboard restart does not end a
  * film people are watching. One row per session: the server, voice channel, Activity instance, the host (user_id, so
- * /privacy export lists it and /privacy delete removes it), the title and the player state. Rows are deleted 30 days
- * after their last change (data_retention_policy). No viewer list is saved: who is watching lives in memory only.
+ * /privacy export lists it and /privacy delete removes it), the title and the player state, with how many are watching.
+ * Rows are deleted 30 days after their last change (data_retention_policy). No viewer list is saved: who is watching lives in
+ * memory only. registry.js reads the running sessions here for /movie and the film panel, in every process.
  */
 const TABLE = 'activity_watch_sessions';
 

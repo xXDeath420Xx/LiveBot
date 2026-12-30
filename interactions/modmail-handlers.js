@@ -9,13 +9,14 @@
  *   Staff side mmail_close:<threadId>               button  → modal mmail_closem:<threadId>
  *              mmail_block:<threadId>               button  block the member and close
  */
-import { ActionRowBuilder, EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import { themeColor } from '../core/guild-theme.js';
 import { IDS, isSnowflake, parseCustomId } from '../core/modmail-format.js';
 import {
     openFromPrompt, routeMessage, clearPrompt, getThread, getModmailConfig, isStaff, closeThread, blockUser,
 } from '../core/modmail-manager.js';
+import { modalForm } from '../core/modal-form.js';
 
 const EPHEMERAL = 64;
 
@@ -106,16 +107,9 @@ export async function handleModmailClose(interaction) {
     try {
         const { thread, error } = await staffThread(interaction, IDS.close);
         if (error) return safeReply(interaction, error);
-        const modal = new ModalBuilder()
-            .setCustomId(`${IDS.closeModal}${thread.id}`)
-            .setTitle(`Close modmail #${thread.id}`);
-        const reason = new TextInputBuilder()
-            .setCustomId('reason')
-            .setLabel('Reason (sent to the member — optional)')
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(false)
-            .setMaxLength(1000);
-        modal.addComponents(new ActionRowBuilder().addComponents(reason));
+        const modal = modalForm(`${IDS.closeModal}${thread.id}`, `Close modmail #${thread.id}`, [
+            { id: 'reason', label: 'Reason (optional)', help: 'It is sent to the member.', type: 'paragraph', required: false, max: 1000 },
+        ]);
         await interaction.showModal(modal);
     } catch (err) {
         logger.error('[Modmail] Close button failed', { error: err.message, stack: err.stack });

@@ -7,6 +7,9 @@
  * untranslatable text, no translation (rate limit or both engines down), a flag in the message's
  * own language, a repeat of the same flag on the same message. Everything that touches the database is injected; the defaults import
  * it at call time, so this module loads without MySQL.
+ *
+ * The timer lives in memory. When the bot stops in an orderly way, what is still waiting is removed right then, a little
+ * early (removePendingTranslations, index.js shutdown), because the next start would not know of it. Only a crash leaves one.
  */
 import { langForFlag, lineTag, matchServerLang } from './langs.js';
 import { isTranslatable, sameTextLoosely } from './text.js';
@@ -16,6 +19,7 @@ const DEDUPE_MS = 24 * 60 * 60 * 1000;
 const MAX_REPLY = 1900;
 
 const seen = new Map(); // `${messageId}:${lang}` -> expiry timestamp
+const waiting = new Map(); // our reply -> its timer, until it is removed
 
 export const defaultDeps = {
     now: () => Date.now(),
@@ -93,12 +97,22 @@ export async function handleTranslateReaction(reaction, user, deps = {}) {
         const sent = await message.reply({ content, allowedMentions: { parse: [] } });
         const minutes = Number(cfg.reaction_delete_after_min) || 0;
         if (minutes > 0 && sent?.delete) {
-            const timer = d.setTimer(() => { sent.delete().catch(() => {}); }, minutes * 60000);
+            const timer = d.setTimer(() => { waiting.delete(sent); sent.delete().catch(() => {}); }, minutes * 60000);
             timer?.unref?.();
+            waiting.set(sent, timer);
         }
     } catch (err) {
         seen.delete(key);
         await warn(`[Translate] reaction reply failed: ${err.message}`);
     }
     return true;
+}
+
+/** The bot is about to stop: remove the replies whose time has not come yet. At most `ms` long. → how many */
+export async function removePendingTranslations(ms = 2000) {
+    const replies = [...waiting.keys()];
+    for (const timer of waiting.values()) clearTimeout(timer);
+    waiting.clear();
+    if (replies.length) await Promise.race([Promise.allSettled(replies.map((m) => m.delete())), new Promise((r) => { setTimeout(r, ms); })]);
+    return replies.length;
 }

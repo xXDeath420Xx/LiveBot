@@ -19,6 +19,7 @@ const fake = async (sql, params) => {
 };
 pool.execute = fake;
 pool.query = fake;
+pool.getConnection = async () => ({ execute: fake, beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release() {} });
 
 const buys = [
   ['rod', () => buyRod('u1', 'void'), 7000000],

@@ -1,9 +1,13 @@
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, ModalBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { channelIn } from '../../utils/guild-channel.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
 import { getConfig as getFeatureConfig } from '../../core/feature-config.js';
+import { openedFrom } from '../../core/pressed-component.js';
+import { modalForm } from '../../core/modal-form.js';
 
 /** Statuses a post can be acted on in: 'full' still lets members leave and the host close it. */
 const LIVE_STATUSES = ['open', 'full'];
@@ -41,7 +45,7 @@ function resolveLfgChannel(interaction, cfg) {
  */
 export async function markLfgMessageClosed(client, post, label = 'Closed') {
     try {
-        const channel = await client?.channels?.fetch(post.channel_id).catch(() => null);
+        const channel = await channelIn(client, post.guild_id, post.channel_id);
         const msg = channel?.messages ? await channel.messages.fetch(post.message_id).catch(() => null) : null;
         if (!msg?.embeds?.[0]) return false;
         const embed = EmbedBuilder.from(msg.embeds[0]).setColor(themeColor(post.guild_id, 'danger'));
@@ -193,14 +197,10 @@ export async function handleListLfg(interaction) {
             .setTitle('🎮 Active LFG Posts')
             .setTimestamp();
 
-        const postList = await Promise.all(posts.map(async (post) => {
-            const creator = await interaction.client.users.fetch(post.creator_id).catch(() => null);
-            const creatorName = displayNameFor(creator, interaction.guild);
-
-            return `**${post.game_name}** - ${post.activity_type}\n` +
-                `Players: ${post.current_players}/${post.max_players} | Host: ${creatorName}\n` +
-                `[Jump to Post](https://discord.com/channels/${post.guild_id}/${post.channel_id}/${post.message_id})`;
-        }));
+        const name = await namesFor(interaction.guild, interaction.client, posts.map((post) => post.creator_id));
+        const postList = posts.map((post) => `**${post.game_name}** - ${post.activity_type}\n` +
+            `Players: ${post.current_players}/${post.max_players} | Host: ${name(post.creator_id)}\n` +
+            `[Jump to Post](https://discord.com/channels/${post.guild_id}/${post.channel_id}/${post.message_id})`);
 
         embed.setDescription(postList.join('\n\n'));
 
@@ -238,6 +238,35 @@ export async function handleClose(interaction) {
     }
 }
 
+/**
+ * Take a seat in a group or give it back, under the post's row lock: people who press in the same moment are handled one after the
+ * other, so the last seat goes to one of them and a double click counts once.
+ * @returns {Promise<{ no: string } | { count: number }>}
+ */
+async function changeSeat(postId, userId, join) {
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [[now]] = await connection.execute('SELECT * FROM lfg_posts WHERE id = ? FOR UPDATE', [postId]);
+        const [[seat]] = await connection.execute('SELECT id FROM lfg_participants WHERE lfg_id = ? AND user_id = ?', [postId, userId]);
+        const no = join
+            ? (seat ? '❌ You are already in this group!' : now.status !== 'open' || now.current_players >= now.max_players ? '❌ This group is full!' : null)
+            : (seat ? null : '❌ You are not in this group!');
+        if (no) { await connection.rollback(); return { no }; }
+        const count = now.current_players + (join ? 1 : -1);
+        if (join) await connection.execute('INSERT INTO lfg_participants (lfg_id, user_id) VALUES (?, ?)', [postId, userId]);
+        else await connection.execute('DELETE FROM lfg_participants WHERE id = ?', [seat.id]);
+        await connection.execute('UPDATE lfg_posts SET current_players = ?, status = ? WHERE id = ?', [count, count >= now.max_players ? 'full' : 'open', postId]);
+        await connection.commit();
+        return { count };
+    } catch (error) {
+        await connection.rollback().catch(() => {});
+        throw error;
+    } finally {
+        connection.release();
+    }
+}
+
 export async function handleButton(interaction) {
     try {
         const messageId = interaction.message.id;
@@ -254,55 +283,27 @@ export async function handleButton(interaction) {
         }
 
         if (interaction.customId === 'lfg_join') {
-            const [[existing]] = await pool.execute(
-                'SELECT * FROM lfg_participants WHERE lfg_id = ? AND user_id = ?',
-                [post.id, interaction.user.id]
-            );
+            const { no, count } = await changeSeat(post.id, interaction.user.id, true);
+            if (no) return interaction.reply({ content: no, ephemeral: true });
 
-            if (existing) {
-                return interaction.reply({ content: '❌ You are already in this group!', ephemeral: true });
-            }
-
-            if (post.current_players >= post.max_players) {
-                return interaction.reply({ content: '❌ This group is full!', ephemeral: true });
-            }
-
-            await pool.execute('INSERT INTO lfg_participants (lfg_id, user_id) VALUES (?, ?)', [post.id, interaction.user.id]);
-            await pool.execute('UPDATE lfg_posts SET current_players = current_players + 1 WHERE id = ?', [post.id]);
-
-            const newCount = post.current_players + 1;
             const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-            embed.data.fields[0].value = `${newCount}/${post.max_players}`;
+            embed.data.fields[0].value = `${count}/${post.max_players}`;
+            if (count >= post.max_players) embed.data.fields[1].value = 'Full';
             setRoster(embed, await participantIds(post.id));
 
-            if (newCount >= post.max_players) {
-                embed.data.fields[1].value = 'Full';
-                await pool.execute('UPDATE lfg_posts SET status = "full" WHERE id = ?', [post.id]);
-            }
-
             await interaction.update({ embeds: [embed] });
-            return interaction.followUp({ content: `✅ You joined the group! (${newCount}/${post.max_players})`, ephemeral: true });
+            return interaction.followUp({ content: `✅ You joined the group! (${count}/${post.max_players})`, ephemeral: true });
 
         } else if (interaction.customId === 'lfg_leave') {
-            const [[participant]] = await pool.execute(
-                'SELECT * FROM lfg_participants WHERE lfg_id = ? AND user_id = ?',
-                [post.id, interaction.user.id]
-            );
-
-            if (!participant) {
-                return interaction.reply({ content: '❌ You are not in this group!', ephemeral: true });
-            }
-
             if (interaction.user.id === post.creator_id) {
                 return interaction.reply({ content: '❌ You can\'t leave your own group! Use `/arcade lfg close` instead.', ephemeral: true });
             }
 
-            await pool.execute('DELETE FROM lfg_participants WHERE lfg_id = ? AND user_id = ?', [post.id, interaction.user.id]);
-            await pool.execute('UPDATE lfg_posts SET current_players = current_players - 1, status = "open" WHERE id = ?', [post.id]);
+            const { no, count } = await changeSeat(post.id, interaction.user.id, false);
+            if (no) return interaction.reply({ content: no, ephemeral: true });
 
-            const newCount = post.current_players - 1;
             const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-            embed.data.fields[0].value = `${newCount}/${post.max_players}`;
+            embed.data.fields[0].value = `${count}/${post.max_players}`;
             embed.data.fields[1].value = 'Open';
             setRoster(embed, await participantIds(post.id));
 
@@ -332,7 +333,7 @@ export async function handleButton(interaction) {
     }
 }
 
-// ── Sign-up panel (2026-12-11, Ironbound's World of Warcraft section) ─────────────────────────────────────────────
+// ── Sign-up panel (2026-12-11, a server's World of Warcraft section) ─────────────────────────────────────────────
 // A message with one button per activity (Raid / Dungeon / Questing). A button opens a short form (players, start
 // time, details); sending it posts the normal LFG card above, pinging the role the button names. Everything the
 // buttons need rides in their custom ids (`lfgp:<activity>:<role id or empty>:<game>`), so a panel keeps working
@@ -399,21 +400,12 @@ export async function handlePanelButton(interaction) {
     if (!p || p.prefix !== 'lfgp') return interaction.reply({ content: '❌ This button is out of date.', ephemeral: true });
     if (!(await lfgEnabled(interaction.guildId))) return interaction.reply({ content: '❌ LFG is turned off in this server.', ephemeral: true });
     const a = LFG_PANEL_ACTIVITIES[p.activity];
-    const input = (id, label, style, extra = {}) => {
-        const t = new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(style).setRequired(!!extra.required);
-        if (extra.value) t.setValue(extra.value);
-        if (extra.placeholder) t.setPlaceholder(extra.placeholder);
-        if (extra.max) t.setMaxLength(extra.max);
-        return new ActionRowBuilder().addComponents(t);
-    };
-    const modal = new ModalBuilder()
-        .setCustomId(lfgPanelId('lfgpm', p.activity, p.roleId, p.game))
-        .setTitle(`${a.label}: ${p.game}`.slice(0, 45))
-        .addComponents(
-            input('players', 'Players (including you, 2-25)', TextInputStyle.Short, { required: true, value: String(a.players), max: 2 }),
-            input('time', 'Start time', TextInputStyle.Short, { placeholder: 'e.g. Tonight 8pm ET, in 30 minutes', max: 100 }),
-            input('details', 'What are you running?', TextInputStyle.Paragraph, { placeholder: 'e.g. Heroic raid, need 2 tanks and a healer', max: 500 }),
-        );
+    const modal = modalForm(lfgPanelId('lfgpm', p.activity, p.roleId, p.game), `${a.label}: ${p.game}`, [
+        { id: 'players', label: 'Players', help: 'Including you, from 2 to 25.', value: a.players, max: 2 },
+        { id: 'time', label: 'Start time', required: false, placeholder: 'e.g. Tonight 8pm ET, in 30 minutes', max: 100 },
+        { id: 'details', label: 'What are you running?', type: 'paragraph', required: false,
+            placeholder: 'e.g. Heroic raid, need 2 tanks and a healer', max: 500 },
+    ]);
     return interaction.showModal(modal);
 }
 
@@ -424,6 +416,10 @@ export async function handlePanelModal(interaction) {
     if (!(await lfgEnabled(interaction.guildId))) return interaction.reply({ content: '❌ LFG is turned off in this server.', ephemeral: true });
     const players = lfgPlayers(interaction.fields.getTextInputValue('players'));
     if (!players) return interaction.reply({ content: '❌ Players must be a whole number from 2 to 25.', ephemeral: true });
+    // The role it pings and the game ride in the form's id, so it counts only when the panel shows that button.
+    if (!openedFrom(interaction, lfgPanelId('lfgp', p.activity, p.roleId, p.game))) {
+        return interaction.reply({ content: 'This panel has changed. Press its button again.', ephemeral: true });
+    }
     const field = (id) => { try { return interaction.fields.getTextInputValue(id).trim(); } catch { return ''; } };
     return postLfg(interaction, {
         game: p.game,

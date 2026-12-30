@@ -1,4 +1,5 @@
 import pool from '../utils/db.js';
+import { refuseSwitchOn } from './given-roles.js';
 import configCache from '../utils/configCache.js';
 import logger from '../utils/logger.js';
 
@@ -48,7 +49,7 @@ export const REGISTRY = [
     { key: 'leveling', name: 'Leveling & XP', category: 'Community', page: 'leveling', command: '/level', detect: 'level_config',
       description: 'Members earn XP for chatting and voice, with rank cards and role rewards.' },
     { key: 'welcome', name: 'Welcome & goodbye', category: 'Community', page: 'welcome', command: '/manage welcome', detect: 'welcome_settings',
-      description: 'Greet people when they join, with an optional generated banner.' },
+      description: 'Greet people when they join and thank those who boost, with an optional generated banner.' },
     { key: 'birthdays', name: 'Birthdays', category: 'Community', page: 'birthday', command: '/engage birthday', detect: 'birthday_config', detectWhere: 'enabled = 1',
       description: 'Members register a birthday and the bot announces it on the day.' },
     { key: 'reaction_roles', name: 'Reaction roles', category: 'Community', page: 'reaction-roles', command: '/manage roles', detect: 'reaction_role_panels',
@@ -59,6 +60,8 @@ export const REGISTRY = [
       description: 'A suggestion box with voting and staff responses.' },
     { key: 'qotd', name: 'Question of the day', category: 'Community', page: 'qotd', command: '/qotd', detect: 'qotd_channels',
       description: 'Posts a discussion prompt on a schedule.' },
+    { key: 'word_alerts', name: 'Word alerts', category: 'Community', page: 'word-alerts', command: '/words add', detect: 'guild_feature_config', detectWhere: "feature_key = 'word-alerts'",
+      description: 'Members get a private message when somebody writes a word they follow, in channels they can read.' },
     { key: 'confessions', name: 'Anonymous confessions', category: 'Community', page: 'confessions', command: '/fun confess', detect: 'confession_config', detectWhere: 'enabled = 1',
       description: 'Members post anonymously, with optional staff approval first.' },
 
@@ -78,7 +81,9 @@ export const REGISTRY = [
       description: 'New members pass an I agree button or a CAPTCHA before they can see the server.' },
     { key: 'global_ban', name: 'Global ban network', category: 'Moderation', page: 'global-ban', detect: 'global_ban_config',
       description: 'Shares bans across servers that opt in to the same network.' },
-    { key: 'tickets', name: 'Support tickets', category: 'Moderation', page: 'tickets', detect: 'ticket_config',
+    { key: 'channel_post_rules', name: 'Channel post rules', category: 'Moderation', page: 'channel-post-rules', detect: 'channel_post_rules', detectWhere: 'enabled = 1',
+      description: 'What may be posted in a channel and by whom, and a thread under each post if you like.' },
+    { key: 'tickets', name: 'Support tickets', category: 'Moderation', page: 'tickets', detect: ['ticket_config', 'ticket_panels'],
       description: 'Members open private channels to talk to staff.' },
 
     // ── Streaming ────────────────────────────────────────────────────────
@@ -86,6 +91,10 @@ export const REGISTRY = [
       description: 'Announces when tracked streamers go live on Twitch, Kick, YouTube and more.' },
     { key: 'self_promo', name: 'Self-promo signup', category: 'Streaming', page: 'self-promo', detect: 'self_promo_config',
       description: 'Members add their own stream link and get tracked automatically.' },
+    { key: 'stream_requests', name: 'Stream requests', category: 'Streaming', page: 'stream-signup', command: '/admin setup-requests',
+      description: 'Members ask to be announced with a button, and staff say yes or no.' },
+    { key: 'stream_roundup', name: 'Monthly stream round-up', category: 'Streaming', page: 'streamers', command: '/socials streamer roundup',
+      description: 'A post on the 1st with who was live for how long, the favourite games and the longest stream.' },
     { key: 'twitch_schedule', name: 'Twitch schedule sync', category: 'Streaming', page: 'twitch-schedules', detect: 'twitch_schedule_sync_config',
       description: 'Mirrors a streamer\'s Twitch schedule into Discord as a weekly board.' },
     { key: 'stream_team', name: 'Stream teams', category: 'Streaming', page: 'teams', detect: 'twitch_teams',
@@ -106,19 +115,21 @@ export const REGISTRY = [
       description: 'Server-wide targets with a deadline, live progress and a reward for everyone who helps.' },
     { key: 'loyalty', name: 'Loyalty points', category: 'Community', page: 'loyalty', command: '/level loyalty', detect: 'loyalty_rewards',
       description: 'Members earn points for daily activity and spend them on roles and rewards.' },
-    { key: 'counting', name: 'Counting', category: 'Games', page: 'counting', detect: 'counting_channels',
+    { key: 'counting', name: 'Counting', category: 'Games', page: 'counting', detect: 'counting_channels', detectWhere: 'is_active = 1',
       description: 'Members count upward together in a channel.' },
-    { key: 'word_games', name: 'Word games', category: 'Games', page: 'wordgames', command: '/wordgame', detect: 'word_game_channels',
+    { key: 'word_games', name: 'Word games', category: 'Games', page: 'wordgames', command: '/wordgame', detect: 'word_game_channels', detectWhere: 'enabled = 1',
       description: 'Wordle-likes, word searches and last-letter chains in chat.' },
+    { key: 'trivia', name: 'Trivia and hangman', category: 'Games', page: 'games', command: '/arcade trivia', detect: 'game_stats', detectWhere: "game_type IN ('trivia', 'hangman')",
+      description: 'Questions and hidden words to guess in chat, with your own if you add some.' },
     { key: 'pokemon', name: 'Pokémon', category: 'Games', page: 'pokemon', command: '/pokemon', detect: 'pokemon_settings',
       description: 'Pokémon spawn in chat to be caught, traded and battled.' },
     { key: 'digimon', name: 'Digimon', category: 'Games', page: 'digimon', command: '/digimon', detect: 'digimon_settings', detectWhere: 'enabled = 1',
       description: 'Raise a partner Digimon, tame wild ones, battle, and take a daily "which Digimon are you" quiz.' },
-    { key: 'catbot', name: 'Cat collecting', category: 'Games', page: 'minigames', command: '/cat', detect: 'catbot_channels',
+    { key: 'catbot', name: 'Cat collecting', category: 'Games', page: 'minigames', command: '/cat', detect: 'catbot_channels', detectWhere: 'enabled = 1',
       description: 'Cats appear in chat to catch, collect and trade.' },
     { key: 'growtree', name: 'Grow a tree', category: 'Games', page: 'minigames', command: '/tree', detect: 'gat_trees',
       description: 'The whole server waters one tree and grows it together.' },
-    { key: 'fishing', name: 'Fishing', category: 'Games', page: 'fishing', command: '/fish', detect: 'fishing_players',
+    { key: 'fishing', name: 'Fishing', category: 'Games', page: 'fishing', command: '/fish', detect: 'fishing_guild_stats',
       description: 'Catch fish, build a collection, enter tournaments.' },
     { key: 'rpg', name: 'D&D campaigns', category: 'Games', page: 'rpg', command: '/rpg', detect: 'dnd_campaigns',
       description: 'Dice, characters and AI-run campaigns.' },
@@ -142,6 +153,10 @@ export const REGISTRY = [
       description: 'Voice channels whose names show live member and activity counts.' },
     { key: 'free_games', name: 'Free game alerts', category: 'Utility', page: 'free-games', detect: 'free_games_subscriptions',
       description: 'Announces free games from Epic, Steam, GOG and others.' },
+    { key: 'event_signups', name: 'Event sign-ups', category: 'Utility', page: 'event-reminders', command: '/schedule signup', detect: 'steam_game_nights', detectWhere: 'title IS NOT NULL',
+      description: 'Cards people sign up on for any event, with seats, a waiting list and a reminder.' },
+    { key: 'bump_reminder', name: 'Bump reminder', category: 'Utility', page: 'reminders', detect: 'bump_reminders', detectWhere: 'enabled = 1',
+      description: 'Pings a role when the server can be bumped on DISBOARD again.' },
     { key: 'backups', name: 'Server backups', category: 'Utility', page: 'backups', detect: 'server_backups',
       description: 'Snapshot roles, channels and settings so they can be restored.' },
 
@@ -170,6 +185,7 @@ const BY_KEY = new Map(REGISTRY.map((f) => [f.key, f]));
  *                       (anti-raid: detection or auto-lockdown); `offAlso` lists the columns turned off
  *                       with it; `defaultOn` when the feature runs with no row at all (economy and prefix
  *                       commands run on built-in defaults until a server saves settings).
+ *   { managed: key }    core/feature-config.js; `needs`: settings without which it cannot be switched on here
  *   { bgames: key }     core/bgames-settings.js (guild_feature_config JSON): the `enabled` the emoji-hunt,
  *                       community-goal, loyalty and tournament managers check.
  *   { managed: key }    a generated page's `enabled` (core/feature-config.js), enforced by the
@@ -223,17 +239,25 @@ export const SWITCHES = {
     loyalty: { bgames: 'loyalty' },
     tournaments: { bgames: 'tournaments' },
     fishing: { managed: 'fishing' },
+    word_alerts: { managed: 'word-alerts' },
     word_games: { managed: 'wordgames' },
     board_games: { managed: 'boardgames' },
     proxy_members: { managed: 'proxy' },
+    stream_roundup: { managed: 'stream-roundup', needs: ['channel_id'], refresh: async (g) => (await import('./stream-roundup.js')).startRoundup(String(g)) },
+    stream_requests: { managed: 'stream-requests', needs: ['panel_channel_id', 'requests_channel_id'],
+        refresh: async (g) => (await import('./stream-requests.js')).syncPanel(String(g)) },
 
     giveaways: { flag: ['manage:giveaway'] },  // /giveaway (a shortcut) arrives as manage:giveaway
     polls: { flag: ['manage:poll'] },
     growtree: { flag: ['tree'] },
+    trivia: { flag: ['arcade:trivia', 'arcade:hangman'] },
     rpg: { flag: ['rpg'] },
     cah: { flag: ['cah'] },
-    // music_config's enabled columns are not read by anything, so music is flag-gated.
-    music: { flag: ['music'] },
+    // utils/music_helpers.js refuses every music command unless music_config.enabled is 1, so that column is the
+    // switch (it used to be a flag, which could show Music as on while every command said it was disabled).
+    // No row yet: switching on creates one, with the page's defaults.
+    music: { table: 'music_config', column: 'enabled', createOnEnable: true,
+        refresh: async (g) => (await import('../utils/music_helpers.js')).invalidateMusicConfigCache(g) },
     // vc_sound_config.enabled is VC sound drops, not the soundboard panel.
     soundboard: { flag: ['soundboard'] },
 };
@@ -247,17 +271,19 @@ const truthy = (v) => v === true || v === 1 || v === '1' || v === 'true';
 /** Has this guild any config row for the feature (its detect table, with detectWhere)? */
 async function detectRow(feature, guildId) {
     if (!feature.detect) return false;
-    try {
-        const [result] = await pool.execute(
-            `SELECT 1 FROM \`${feature.detect}\` WHERE guild_id = ?${feature.detectWhere ? ` AND ${feature.detectWhere}` : ''} LIMIT 1`,
-            [guildId]
-        );
-        return result.length > 0;
-    } catch (error) {
-        // A missing or renamed detect table must not blank the catalog.
-        logger.debug(`[FeatureFlags] detect failed for ${feature.key} (${feature.detect}): ${error.message}`);
-        return false;
+    for (const table of [feature.detect].flat()) {
+        try {
+            const [result] = await pool.execute(
+                `SELECT 1 FROM \`${table}\` WHERE guild_id = ?${feature.detectWhere ? ` AND ${feature.detectWhere}` : ''} LIMIT 1`,
+                [guildId]
+            );
+            if (result.length) return true;
+        } catch (error) {
+            // A missing or renamed detect table must not blank the catalog.
+            logger.debug(`[FeatureFlags] detect failed for ${feature.key} (${table}): ${error.message}`);
+        }
     }
+    return false;
 }
 
 /** Stored `enabled` (true/false, or null when never saved) and the value in effect, for bgames/managed. */
@@ -275,6 +301,9 @@ async function settingEnabled(sw, storedConfig) {
     const stored = raw === undefined || raw === null || raw === '' ? null : truthy(raw);
     return { stored, effective: stored ?? fallback };
 }
+
+/** Is a bgames/managed feature on: switched on by hand, or in use and not switched off. */
+const settingIsOn = (s, configured) => s.stored === true || (configured && s.effective);
 
 function parseConfig(v) {
     if (!v) return {};
@@ -345,6 +374,7 @@ export async function clearFlag(guildId, key) {
 
 /**
  * Turn a feature on or off for a guild the way SWITCHES says (its own switch, or the flag).
+ * Switching one on gives the roles it has stored again, so `configuredBy` is asked about those with staff permissions (core/given-roles.js).
  * Returns { ok: true } or { ok: false, status, error, needsSetup? }; never a half-written state.
  */
 export async function setFeatureState(guildId, key, enabled, configuredBy = null) {
@@ -353,12 +383,20 @@ export async function setFeatureState(guildId, key, enabled, configuredBy = null
     const sw = SWITCHES[key];
     if (!sw) return { ok: false, status: 409, error: `${feature.name} is turned on and off from its own page.` };
     const on = Boolean(enabled);
+    const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) ?? null;
+    const no = on ? await refuseSwitchOn({ guild, guildId, userId: configuredBy }, key) : null;
+    if (no) return { ok: false, status: 403, error: no };
+    // Every change of anti-nuke is posted in the server, this switch included.
+    const nuke = key === 'anti_nuke' ? await import('./anti-nuke-settings.js') : null;
+    const nukeBefore = nuke ? await nuke.antiNukeRow(guildId) : null;
 
     if (sw.table) {
         const [rows] = await pool.execute(`SELECT 1 FROM \`${sw.table}\` WHERE guild_id = ? LIMIT 1`, [guildId]);
         if (on) {
             if (rows.length) {
                 await pool.execute(`UPDATE \`${sw.table}\` SET \`${sw.column}\` = 1 WHERE guild_id = ?`, [guildId]);
+            } else if (sw.createOnEnable) {
+                await pool.execute(`INSERT INTO \`${sw.table}\` (guild_id, \`${sw.column}\`) VALUES (?, 1)`, [guildId]);
             } else if (!sw.defaultOn) {
                 return { ok: false, status: 409, needsSetup: true, error: `${feature.name} needs setting up on its page first.` };
             }
@@ -378,6 +416,10 @@ export async function setFeatureState(guildId, key, enabled, configuredBy = null
     } else if (sw.bgames) {
         await (await import('./bgames-settings.js')).updateSettings(sw.bgames, guildId, { enabled: on }, configuredBy);
     } else if (sw.managed) {
+        if (on && sw.needs) {
+            const now = await (await import('./feature-config.js')).getConfig(sw.managed, guildId);
+            if (sw.needs.some((k) => !now[k])) return { ok: false, status: 409, needsSetup: true, error: `${feature.name} needs setting up on its page first.` };
+        }
         await (await import('./feature-config.js')).setConfig(sw.managed, guildId, { enabled: on ? 1 : 0 }, configuredBy);
     } else if (sw.flag) {
         if (on) {
@@ -399,6 +441,7 @@ export async function setFeatureState(guildId, key, enabled, configuredBy = null
     } catch (err) {
         logger.debug(`[FeatureFlags] cache refresh after switching ${key}: ${err.message}`);
     }
+    if (nuke) void nuke.logAntiNukeChange(guildId, nukeBefore, { by: configuredBy, where: 'Feature catalog' });
     import('./guild-shortcuts.js').then(m => m.refreshSoon(guildId)).catch(() => {});
     return { ok: true };
 }
@@ -417,8 +460,9 @@ export async function flagGateFor(guildId, commandName, subKey) {
 
 /**
  * guildId → Set of feature keys that are on there, for the given keys, by the same rule as
- * catalogFor(): the feature's own switch where it has one, otherwise detected config unless
- * flagged off, or flagged on. Not for `defaultOn` features (they are on in every guild without a row).
+ * catalogFor(): the feature's own switch where it has one (one switched on by hand counts at once, also before
+ * the first game), otherwise detected config unless flagged off, or flagged on. Not for `defaultOn` features
+ * (they are on in every guild without a row). Rejects when a lookup fails: then nobody knows, and nothing should change.
  */
 export async function guildsWithFeaturesOn(keys) {
     const byGuild = new Map();
@@ -436,20 +480,26 @@ export async function guildsWithFeaturesOn(keys) {
                 continue;
             }
             if (!feature.detect) continue;
-            const [rows] = await pool.query(
-                `SELECT DISTINCT guild_id FROM \`${feature.detect}\`${feature.detectWhere ? ` WHERE ${feature.detectWhere}` : ''}`);
+            const rows = [];
+            for (const table of [feature.detect].flat()) {
+                rows.push(...(await pool.query(`SELECT DISTINCT guild_id FROM \`${table}\`${feature.detectWhere ? ` WHERE ${feature.detectWhere}` : ''}`))[0]);
+            }
             if (sw?.bgames || sw?.managed) {
                 const [cfgRows] = await pool.query(
                     'SELECT guild_id, config FROM guild_feature_config WHERE feature_key = ?', [sw.bgames || sw.managed]);
                 const stored = new Map(cfgRows.map((r) => [String(r.guild_id), parseConfig(r.config)]));
-                for (const r of rows) {
-                    if ((await settingEnabled(sw, stored.get(String(r.guild_id)))).effective) add(r.guild_id, key);
+                const configured = new Set(rows.map((r) => String(r.guild_id)));
+                for (const g of new Set([...configured, ...stored.keys()])) {
+                    if (settingIsOn(await settingEnabled(sw, stored.get(g)), configured.has(g))) add(g, key);
                 }
             } else {
                 for (const r of rows) add(r.guild_id, key);
             }
         } catch (e) {
-            logger.debug(`[FeatureFlags] guildsWithFeaturesOn failed for ${key}: ${e.message}`);
+            // A table or column that is not there yet: on nowhere. Any other failure must not pass for "off": the commands of the
+            // feature would leave Discord's menu in every server until the next look.
+            if (!['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(e?.code)) throw e;
+            logger.debug(`[FeatureFlags] guildsWithFeaturesOn skipped ${key}: ${e.message}`);
         }
     }
     if (flagKeys.length) {
@@ -523,7 +573,7 @@ async function computeCatalog(guildId) {
             if (sw?.bgames || sw?.managed) {
                 const s = await settingEnabled(sw, managed.get(sw.bgames || sw.managed));
                 explicit = s.stored;
-                active = configured && s.effective;
+                active = settingIsOn(s, configured);
             } else {
                 const flag = flags.get(feature.key);
                 explicit = flag ?? null;

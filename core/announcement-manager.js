@@ -1,6 +1,9 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { buildAnnouncement, readAnnouncement } from './announcement-card.js';
+import { UPLOAD_LIMIT, uploadSize } from './upload-limit.js';
+import { pingsIn, pingsOf } from './ping-rules.js';
+import { actorIn } from './staff-rights.js';
 
 /**
  * Posting side of the announcement cards, shared by `/manage announce` and the dashboard's Announce
@@ -8,7 +11,9 @@ import { buildAnnouncement, readAnnouncement } from './announcement-card.js';
  * remembers where each post is (`announcement_posts`, migration 250).
  */
 
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = UPLOAD_LIMIT;
+/** Said wherever a picture is refused for its size. */
+export const IMAGE_TOO_BIG = `That picture is over ${uploadSize()}.`;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
 
 function uploadName(name) {
@@ -23,8 +28,17 @@ async function loadImage(image) {
     const res = await fetch(image.url);
     if (!res.ok) throw new Error(`Couldn't download the picture (HTTP ${res.status}).`);
     const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.length > MAX_IMAGE_BYTES) throw new Error('That picture is over 10 MB.');
+    if (buffer.length > MAX_IMAGE_BYTES) throw new Error(IMAGE_TOO_BIG);
     return { buffer, name: image.name };
+}
+
+/** Why an announcement may not ping this for that person, or null: they have to be able to ping it in that channel themselves. */
+export async function refuseAnnouncementPing(channel, pingRoleId, userId) {
+    if (!pingRoleId || (await actorIn(channel.guild, userId))?.free) return null;
+    const text = pingRoleId === 'everyone' ? '@everyone' : `<@&${pingRoleId}>`;
+    const asked = pingsIn(text), may = await pingsOf(text, { guild: channel.guild, channel, authorId: userId });
+    return may.parse.length === asked.parse.length && may.roles.length === asked.roles.length ? null
+        : 'You cannot ping that in this channel yourself, so the bot cannot do it for you. Choose another role, or none.';
 }
 
 /**
@@ -73,11 +87,11 @@ export async function deleteAnnouncement(channel, messageId) {
     } catch (err) {
         if (err.code !== 10008) throw err; // already gone is fine
     }
-    await markDeleted(messageId);
+    await markDeleted(channel.guildId, messageId);
 }
 
-export async function markDeleted(messageId) {
-    await pool.execute('UPDATE announcement_posts SET deleted_at = NOW() WHERE message_id = ?', [messageId]);
+export async function markDeleted(guildId, messageId) {
+    await pool.execute('UPDATE announcement_posts SET deleted_at = NOW() WHERE guild_id = ? AND message_id = ?', [guildId, messageId]);
 }
 
 export async function listAnnouncements(guildId, limit = 25) {

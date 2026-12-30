@@ -7,9 +7,9 @@
         <div>
             <div class="page-section-title">
                 <i class="fas fa-user-ninja"></i>
-                <span>Message threats</span>
+                <h1><%= locals.pageTitle || 'Message threats' %></h1>
             </div>
-            <div class="page-section-subtitle">Scams that slip past ordinary link filters. Each check is off until you switch it on.</div>
+            <div class="page-section-subtitle">Scams that slip past ordinary link filters. Each check is off until you switch it on, except the scam wording alert, which only tells your moderators.</div>
         </div>
     </div>
 
@@ -57,12 +57,13 @@
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="mtCardChannel">Evidence channel</label>
-                    <p class="cf-row-desc" id="mtCardChannel-desc">Without one, the Phishing detection alert channel is used.</p>
+                    <p class="cf-row-desc" id="mtCardChannel-desc">Without one, the Phishing detection alert channel is used, or else your mod log or server log.</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="mtCardChannel" class="form-select" aria-describedby="mtCardChannel-desc"></select>
                 </div>
             </div>
+            <%- include('../kit/_test-alert', { test: 'threats', name: 'message threat', field: 'mtCardChannel' }) %>
             <div class="cf-row cf-row--stack">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="mtPingRolePick">Ping on review alerts: roles</label>
@@ -217,6 +218,7 @@
             <div class="cf-section-foot">
                 <button type="button" class="btn btn-primary" data-save="esc">Save</button>
             </div>
+            <div class="cf-notice is-warn" id="cfk-esc-no-rule" hidden>AutoMod escalation is on, but no rule is chosen, so it never acts on a hit. Choose at least one rule below, or switch it off.</div>
             <div class="cf-rows-head" id="mt-rules-head">AutoMod rules in this server</div>
             <div id="mtRules" class="cf-list"><div class="cf-state cf-state--loading cf-state--compact" role="status"><span class="cf-spinner" aria-hidden="true"></span><p class="cf-state-title">Loading AutoMod rules</p></div></div>
             <div class="cf-section-foot">
@@ -337,6 +339,30 @@
             </div>
             <div class="cf-rows-head" id="mt-ocr-list-head">Rules</div>
             <div id="mtOcrList" class="cf-list"></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="mt-words-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="mt-words-title">Scam wording alert</h2>
+                <p class="cf-section-desc">Tells your moderators about a message that reads like a scam: a crypto wallet address, a shortened link, "send payment to", gift card
+                    codes, or somebody who says they are staff. The message stays up. Members with a role named like trader, trusted, veteran, elite, moderator, admin
+                    or staff are skipped.</p>
+            </div>
+            <div class="cf-section-actions"><span id="mtWordsBadge" class="cf-pill"></span></div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="mtWordsEnabled">Alert on scam wording</label>
+                    <p class="cf-row-desc" id="mtWordsEnabled-desc">Posted in the evidence channel chosen above.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="mtWordsEnabled" aria-describedby="mtWordsEnabled-desc"></div>
+            </div>
+            <div class="cf-section-foot">
+                <button type="button" class="btn btn-primary" data-save="words">Save</button>
+            </div>
         </div>
     </section>
 
@@ -469,7 +495,7 @@
   const SOURCE_LABEL = {
     obfuscated_url: 'Obfuscated URL', automod_escalation: 'AutoMod escalation', anti_everyone: 'Anti-everyone', qr: 'QR code',
     image_rule: 'Image-text rule', 'auto-list': 'Phishing domain', 'image-domain': 'Phishing domain (image)', 'image-genre': 'Image scam',
-    evidence_flagged: 'Evidence post', ai_moderation: 'AI moderation',
+    evidence_flagged: 'Evidence post', ai_moderation: 'AI moderation', shared_host: 'Link to check',
   };
   const OUTCOME_LABEL = {
     banned: 'Banned', timeout: 'Timed out', deleted: 'Deleted', flagged: 'Flagged', review: 'Review alert', logged: 'Logged',
@@ -497,7 +523,7 @@
       else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? '' : v);
     }
-    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const icon = (cls) => el('i', { class: cls });
@@ -584,7 +610,9 @@
     $('mtEscEnabled').checked = s.escalation.enabled;
     options($('mtEscAction'), o.esc, ACTION_LABEL, s.escalation.action);
     $('mtEscReview').checked = s.escalation.reviewAlerts;
-    badge($('mtEscBadge'), s.escalation.enabled, s.escalation.enabled ? `On · ${s.escalation.ruleIds.length} rule(s) enforced` : 'Off');
+    const noRule = s.escalation.enabled && !s.escalation.ruleIds.length;
+    badge($('mtEscBadge'), s.escalation.enabled && !noRule, noRule ? 'On, no rule chosen' : s.escalation.enabled ? `On · ${s.escalation.ruleIds.length} rule(s) enforced` : 'Off');
+    $('cfk-esc-no-rule').hidden = !noRule;
 
     $('mtQrEnabled').checked = s.qr.enabled;
     $('mtQrStrict').checked = s.qr.strict;
@@ -600,6 +628,9 @@
     options($('mtOcrType'), o.ocrTypes, OCR_TYPE_LABEL, $('mtOcrType').value || 'contains');
     options($('mtOcrAction'), o.ocr, OCR_ACTION_LABEL, $('mtOcrAction').value || 'log');
     badge($('mtOcrBadge'), s.ocrRules.enabled, s.ocrRules.enabled ? `On · ${state.ocrRules.filter(r => Number(r.enabled)).length} rule(s)` : 'Off');
+
+    $('mtWordsEnabled').checked = s.scamWords.enabled;
+    badge($('mtWordsBadge'), s.scamWords.enabled);
 
     $('mtInstallNote').textContent = state.botPerms.manageGuild ? `Adds "${state.automodRule.name}" (blocks the obfuscation tricks; ${state.automodRule.patterns} patterns) and enforces it.`
       : 'The bot needs the Manage Server permission to read and create AutoMod rules.';
@@ -677,8 +708,8 @@
         el('div', { class: 'cf-list-actions mt-rule-actions' },
           on,
           action,
-          el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: () => {
-            if (!confirm(`Delete image-text rule #${r.id}?`)) return;
+          el('button', { type: 'button', class: 'btn btn-sm btn-secondary', disabled: !can(), onclick: async () => {
+            if (!await CFDialog.ask(`Delete image-text rule #${r.id}?`, 'Delete the rule')) return;
             act(() => req(api(`/ocr-rules/${r.id}`), { method: 'DELETE' }), `Rule #${r.id} deleted.`);
           } }, 'Delete')));
     }) : [stateRow('No image-text rules yet.')]));
@@ -692,8 +723,8 @@
     $('mtIgnored').replaceChildren(...(state.ignored.length ? state.ignored.map(r => el('span', { class: 'cf-chip', title: r.kind === 'category' ? `${r.name || r.id} (and new channels in it)` : (r.name || r.id) },
       r.kind === 'category' ? icon('fas fa-folder') : icon('fas fa-hashtag'),
       el('span', { text: r.kind === 'category' ? `${r.name || r.id} (and new channels in it)` : (r.name || r.id) }),
-      el('button', { type: 'button', class: 'cf-chip-remove', title: 'Stop ignoring', 'aria-label': 'Stop ignoring', disabled: !can(), onclick: () => {
-        if (!confirm(`Check ${r.name || r.id} again?`)) return;
+      el('button', { type: 'button', class: 'cf-chip-remove', title: 'Stop ignoring', 'aria-label': 'Stop ignoring', disabled: !can(), onclick: async () => {
+        if (!await CFDialog.ask(`Check ${r.name || r.id} again?`, 'Check it again')) return;
         act(() => req(api(`/ignore/${r.kind}/${r.id}`), { method: 'DELETE' }), `${r.name || r.id} is checked again.`);
       } }, icon('fas fa-times')),
     )) : [el('span', { class: 'mt-muted', text: 'Nothing is ignored.' })]));
@@ -760,9 +791,9 @@
     }) : [stateRow(reviewTab === 'pending' ? 'Nobody is waiting for a decision.' : 'Nothing here.')]));
   }
 
-  function decide(ids, decision) {
+  async function decide(ids, decision) {
     if (!ids.length) return;
-    if (decision === 'ban' && !confirm(`Ban ${ids.length} member(s) and delete their messages from the last 14 days?`)) return;
+    if (decision === 'ban' && !await CFDialog.ask(`Ban ${ids.length === 1 ? 'this member' : `${ids.length} members`}?`, 'Ban them', 'Their messages from the last 14 days are deleted.')) return;
     act(() => post('/reviews/decide', { userIds: ids, decision }), (o) => {
       const parts = [`${o.done.length} ${decision === 'ban' ? 'banned' : 'dismissed'}`];
       if (o.failed.length) parts.push(`${o.failed.length} could not be banned: ${o.failed[0].why}`);
@@ -821,12 +852,13 @@
     esc: () => ({ esc_enabled: $('mtEscEnabled').checked, esc_action: $('mtEscAction').value, esc_review_alerts: $('mtEscReview').checked }),
     qr: () => ({ qr_enabled: $('mtQrEnabled').checked, qr_strict: $('mtQrStrict').checked, qr_action: $('mtQrAction').value, qr_timeout_minutes: Number($('mtQrTimeout').value) }),
     ocr: () => ({ ocr_rules_enabled: $('mtOcrEnabled').checked, ocr_timeout_minutes: Number($('mtOcrTimeout').value) }),
+    words: () => ({ scam_words_alert: $('mtWordsEnabled').checked }),
   };
   for (const b of root.querySelectorAll('[data-save]')) {
-    b.addEventListener('click', () => {
+    b.addEventListener('click', async () => {
       const body = SAVES[b.dataset.save]();
       const banning = (body.obf_enabled && body.obf_action === 'ban') || (body.esc_enabled && body.esc_action === 'ban') || (body.qr_enabled && body.qr_action === 'ban');
-      if (banning && !confirm('This switches on automatic bans for that stage. Bans pass the circuit breaker and respect the allowlist and pause. Continue?')) return;
+      if (banning && !await CFDialog.ask('Switch automatic bans on for this stage?', 'Switch them on', { text: 'Bans pass the circuit breaker and respect the allowlist and pause.', danger: true })) return;
       act(() => post('/settings', body), 'Saved.');
     });
   }
@@ -861,12 +893,12 @@
   }
   $('mtPingMemberFind').addEventListener('click', findPingMembers);
   $('mtPingMemberQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); findPingMembers(); } });
-  $('mtBreakerReset').addEventListener('click', () => {
-    if (!confirm('Turn automatic bans back on? Check the recent bans first.')) return;
+  $('mtBreakerReset').addEventListener('click', async () => {
+    if (!await CFDialog.ask('Turn automatic bans back on?', 'Turn them on', 'Check the recent bans first.')) return;
     act(() => post('/breaker/reset'), 'Circuit breaker reset. Automatic bans are back on.');
   });
-  $('mtInstallRule').addEventListener('click', () => {
-    if (!confirm(`Create (or refresh) the "${state.automodRule.name}" AutoMod rule? It blocks messages using these obfuscation tricks and is enforced by escalation.`)) return;
+  $('mtInstallRule').addEventListener('click', async () => {
+    if (!await CFDialog.ask(`Create or refresh the "${state.automodRule.name}" AutoMod rule?`, 'Create the rule', 'It blocks messages that use these obfuscation tricks and is enforced by escalation.')) return;
     act(() => post('/automod-rules/install'), (o) => `${o.created ? 'Installed' : 'Updated'} the AutoMod rule (${o.ruleId}) and enforced it.`);
   });
   $('mtUrlBtn').addEventListener('click', async () => {
@@ -878,9 +910,9 @@
       $('mtUrlResult').replaceChildren(el('div', { class: `mt-verdict ${r.verdict}` },
         el('strong', { text: r.title }),
         el('ul', { class: 'mt-reasons' }, ...r.reasons.map(x => el('li', { text: x.replace(/\*\*/g, '') }))),
-        el('div', { class: 'mt-muted', text: r.listSize ? `Phishing list: ${r.listSize.toLocaleString()} domains` : 'The phishing list is not loaded in this process.' }),
+        el('div', { class: 'mt-muted', text: r.available ? `Phishing list: ${r.listSize.toLocaleString()} domains` : 'The phishing list cannot be read right now.' }),
         r.host && r.verdict !== 'safe' ? el('a', { class: 'btn btn-sm btn-secondary',
-          href: `/manage/${guildId}?page=domain-reports&kind=${r.verdict === 'malicious' && r.listed ? 'dispute' : 'report'}&url=${encodeURIComponent(r.host)}` },
+          href: `/manage/${guildId}?page=domain-reports&kind=${r.verdict === 'malicious' && r.listed ? 'dispute' : 'report'}&url=${encodeURIComponent(r.sharedHost ? url : r.host)}` },
           r.verdict === 'malicious' && r.listed ? 'Dispute this block' : 'Report as phishing') : null));
     } catch (err) { showError(err.message); }
   });

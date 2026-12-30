@@ -1,6 +1,7 @@
 import { EmbedBuilder } from 'discord.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { namesFor } from '../../core/user-resolve.js';
 
 export async function handleStats(interaction) {
     const voiceActivityManager = interaction.client.voiceActivityManager;
@@ -86,21 +87,13 @@ export async function handleLeaderboard(interaction) {
         .setTimestamp();
 
     let description = '';
+    const name = await namesFor(interaction.guild, interaction.client, topUsers.map((u) => u.user_id));
 
     for (let i = 0; i < topUsers.length; i++) {
         const userData = topUsers[i];
         const rank = i + 1;
         const medal = rank === 1 ? ':first_place:' : rank === 2 ? ':second_place:' : rank === 3 ? ':third_place:' : `${rank}.`;
-
-        try {
-            const user = await interaction.client.users.fetch(userData.user_id).catch(() => null);
-            const username = displayNameFor(user, interaction.guild);
-            const timeFormatted = voiceActivityManager.formatDuration(userData.total_time);
-
-            description += `${medal} **${username}** - ${timeFormatted} (${userData.sessions} sessions)\n`;
-        } catch (error) {
-            description += `${medal} Unknown User - ${voiceActivityManager.formatDuration(userData.total_time)}\n`;
-        }
+        description += `${medal} **${name(userData.user_id)}** - ${voiceActivityManager.formatDuration(userData.total_time)} (${userData.sessions} sessions)\n`;
     }
 
     embed.setDescription(description);

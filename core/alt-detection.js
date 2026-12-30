@@ -30,9 +30,11 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
+import { letIn } from './quarantine.js';
 import { fingerprintUrl } from './avatar-protection.js';
 import { avatarTargets, fpToString, fpFromString } from './avatar-match-logic.js';
 import { entryConfidence, normaliseThreshold } from './global-ban-confidence.js';
+import { jobBoard } from './job-progress.js';
 import {
     settingsFrom, shouldWatch, actionFor, namesOf, nameKey, snowflakeTime, rankMatches, reasonsText, parseReasons,
     LEVEL_LABEL, ACTION_LABEL,
@@ -353,7 +355,7 @@ export async function checkAltOnJoin(member, cfg) {
             dm: action === 'apply' ? applyDm(guild) : action === 'kick' ? kickDm(guild) : null,
         });
         outcome = action === 'apply' && res.outcome === 'kicked' ? 'apply' : res.outcome;
-        problem = res.problem || null;
+        problem = res.problem || res.note || null;
     }
 
     const flagId = await recordFlag(guild.id, member, match, action, outcome, problem);
@@ -390,7 +392,8 @@ async function flagRow(guildId, flagId) {
 async function releaseQuarantine(guild, userId, why) {
     const [[q]] = await pool.execute('SELECT quarantine_role_id FROM quarantine_config WHERE guild_id = ?', [guild.id]).catch(() => [[null]]);
     const member = await guild.members.fetch(userId).catch(() => null);
-    if (member && q?.quarantine_role_id) await member.roles.remove(q.quarantine_role_id, why).catch(() => {});
+    const [[row]] = await pool.execute("SELECT quarantined_at FROM quarantined_users WHERE guild_id = ? AND user_id = ? AND reason LIKE 'Alt detection%'", [guild.id, userId]).catch(() => [[null]]);
+    if (member) await letIn(member, q?.quarantine_role_id, row?.quarantined_at, why).catch(() => {});
     await pool.execute("DELETE FROM quarantined_users WHERE guild_id = ? AND user_id = ? AND reason LIKE 'Alt detection%'", [guild.id, userId]).catch(() => {});
     return !!member;
 }
@@ -412,7 +415,7 @@ export async function dismissFlag(guild, flagId, actorId, { mayUnban = true } = 
     const why = 'Alt detection: marked not an alt by staff';
     let undone = null;
     try {
-        if (row.outcome === 'quarantined') { await releaseQuarantine(guild, row.user_id, why); undone = 'released'; }
+        if (row.outcome === 'quarantined' || (row.action === 'quarantine' && row.outcome === 'timed_out')) { await releaseQuarantine(guild, row.user_id, why); undone = 'released'; }
         else if (row.outcome === 'banned') { await guild.members.unban(row.user_id, why); undone = 'unbanned'; }
     } catch (err) {
         logger.warn(`[AltDetection] undo after "not an alt" failed for ${row.user_id} in ${guild.id}: ${err.message}`);
@@ -493,12 +496,10 @@ export async function lookup(guild, userId) {
 
 // ── backfill from the ban list ───────────────────────────────────────────────
 
-const backfills = new Map();   // guildId -> { startedAt, total, done, added, finishedAt, problem }
+const backfills = jobBoard('alt-backfill');   // { running, startedAt, total, done, added, finishedAt, problem }
 
 /** Progress of the ban-list backfill for one server, or null. */
-export function backfillStatus(guildId) {
-    return backfills.get(String(guildId)) || null;
-}
+export const backfillStatus = (guildId) => backfills.status(String(guildId));
 
 async function fetchBans(guild, max) {
     const bans = [];
@@ -520,10 +521,8 @@ async function fetchBans(guild, max) {
  */
 export async function backfillGuild(guild, { max = BACKFILL_MAX_BANS } = {}) {
     const guildId = String(guild.id);
-    const running = backfills.get(guildId);
-    if (running && !running.finishedAt) return { alreadyRunning: true };
-    const state = { startedAt: Date.now(), total: 0, done: 0, added: 0, finishedAt: null, problem: null };
-    backfills.set(guildId, state);
+    const state = await backfills.start(guildId, { total: 0, done: 0, added: 0, finishedAt: null, problem: null });
+    if (!state) return { alreadyRunning: true };
     try {
         const { bans, complete } = await fetchBans(guild, max);
         state.total = bans.length;
@@ -569,7 +568,7 @@ export async function backfillGuild(guild, { max = BACKFILL_MAX_BANS } = {}) {
         state.problem = err.message;
         logger.warn(`[AltDetection] ban list backfill of ${guildId} failed: ${err.message}`);
     } finally {
-        state.finishedAt = Date.now();
+        await backfills.finish(guildId, state);
     }
     return { ...state };
 }
@@ -697,13 +696,13 @@ export async function pageData(guild, guildId, query = {}) {
         counts: { ban: bySource.ban || 0, kick: bySource.kick || 0, protection: bySource.protection || 0, shared },
         open: open.map((r) => flagView(guild, r, watchById)),
         recent: recent.map((r) => flagView(guild, r, watchById)),
-        backfill: backfillStatus(guildId),
+        backfill: await backfillStatus(guildId),
         lookup: lookupResult,
     };
 }
 
 /** For tests: forget cached lists and the refresh clock. */
-export function _reset() { watchCache.clear(); backfills.clear(); lastGlobalRun = 0; globalRunning = false; }
+export function _reset() { watchCache.clear(); backfills._reset(); lastGlobalRun = 0; globalRunning = false; }
 
 export default {
     getSettings, candidatesFor, profileOf, recordRemoval, removeFromWatch, dismissedFor, checkAltOnJoin, dismissFlag, confirmFlag,

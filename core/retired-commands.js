@@ -2,19 +2,25 @@
  * Commands that were retired and removed from the command definitions (register H-650; the owner approved
  * removing them on 2026-11-19): the Reddit feed subcommands of /socials feed and /community automeme
  * (Reddit closed its API to new apps, H-201), and the six /arcade cfx subcommands (CertiFried Tycoon,
- * replaced by Greenhouse Tycoon).
+ * which Greenhouse Tycoon replaced on 2026-11-19). Removed since: poker memes (a daily picture for one server that is gone),
+ * facts about a chosen year (their website closed), /socials rumble (core/paused-platforms.js) and the sprite tracker's /sprites.
+ *
+ * Groups that moved to another command say where they are now.
  *
  * Typed as a text command (`/arcade cfx stats`, `!automeme setup`, `/feed reddit-add`) they answer with the
  * reason instead of a list of other subcommands (core/universal-commands.js). A slash command Discord still
  * shows until the next command deploy answers the same way (the parent command's fallback).
  */
 import { MessageFlags } from 'discord.js';
-import { isGreenhouseLive, oldGameMovedMessage } from '../services/cfx/integrations/cutover.js';
-import { FROZEN_MESSAGE } from '../services/certifried-extension/freeze.js';
+import { oldGameMovedMessage } from '../services/cfx/integrations/cutover.js';
+import { pausedPlatformText } from './paused-platforms.js';
 
 const REDDIT_FEEDS = 'Reddit feeds are not available: Reddit closed its API to new apps.';
 const AUTOMEME = 'Auto-memes are not available: they came from Reddit, which closed its API to new apps.';
-const oldGame = () => (isGreenhouseLive() ? oldGameMovedMessage() : FROZEN_MESSAGE);
+const YEAR_FACTS = 'Facts about a chosen year are not available: the website they came from is gone. `/knowledge knowledge onthisday` tells what happened on a day.';
+
+// A group that is a command of its own now (core/command-mounts.js). Typed by its bare name it runs as before.
+const moved = (from, to) => ({ paths: [from], message: () => `\`/${from}\` is \`/${to}\` now. Nothing else about it changed.` });
 
 // Each path also matches what the chat bridge accepts in its place: a bare group name (`feed …`, `cfx …`).
 export const RETIRED = Object.freeze([
@@ -22,7 +28,14 @@ export const RETIRED = Object.freeze([
     { paths: ['socials feed reddit-remove', 'feed reddit-remove'], message: () => REDDIT_FEEDS },
     { paths: ['socials feed reddit-list', 'feed reddit-list'], message: () => REDDIT_FEEDS },
     { paths: ['community automeme', 'automeme'], message: () => AUTOMEME },
-    { paths: ['arcade cfx', 'cfx'], message: oldGame },
+    { paths: ['socials rumble', 'rumble'], message: () => pausedPlatformText('rumble') },
+    { paths: ['arcade cfx', 'cfx'], message: () => oldGameMovedMessage() },
+    { paths: ['community pokermeme', 'pokermeme'], message: () => 'Poker memes are not available any more. `/fun creatememe` makes a meme picture with your own text.' },
+    { paths: ['tools sprites', 'sprites'], message: () => 'The sprite tracker was closed on 30 December 2026.' },
+    { paths: ['knowledge facts year', 'facts year'], message: () => YEAR_FACTS },
+    moved('admin channel-access', 'utilities channel-access'),
+    moved('admin forum', 'utilities forum'),
+    moved('protection selfbot', 'utilities selfbot'),
 ]);
 
 /**

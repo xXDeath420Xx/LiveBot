@@ -150,7 +150,7 @@ test('opt-ins: only the voice owner or an admin, recorded with who; "I said" def
 
 test('the channel reader: own messages always; others only with the opt-in in the owner\'s server; "I said" per toggle', async (t) => {
     if (getVoiceInfo('bear')?.ownerId !== BEAR) { t.skip('the live bear voice is not installed here'); return; }
-    let rules = { ownerUserId: BEAR, status: 'active', viewerText: false, iSaid: true };
+    let rules = { ownerUserId: BEAR, status: 'active', viewerText: false, iSaid: true, wmId: 7 };
     setOwnVoiceRulesForTests(async () => rules);
     const msg = (author, guildOwner, managed = false) => ({ author: { id: author }, guild: { ownerId: guildOwner, members: { cache: new Map(managed ? [[BEAR, { permissions: { has: () => true } }]] : []), fetch: async () => null } }, member: { displayName: 'x' } });
     assert.equal(await ownVoiceUsable(msg(BEAR, OTHER), 'bear'), true, 'Bear\'s own message');
@@ -194,11 +194,11 @@ test('region exception: super-admin only, recorded with basis, who and when; the
 test('the channel reader: an owner-approved server counts as the voice owner\'s own (with the opt-in)', async (t) => {
     if (getVoiceInfo('bear')?.ownerId !== BEAR) { t.skip('the live bear voice is not installed here'); return; }
     const G = '222222222222222222';
-    setOwnVoiceRulesForTests(async () => ({ ownerUserId: BEAR, status: 'active', viewerText: true, iSaid: true, readerGuilds: [G] }));
+    setOwnVoiceRulesForTests(async () => ({ ownerUserId: BEAR, status: 'active', viewerText: true, iSaid: true, wmId: 7, readerGuilds: [G] }));
     const msg = (gid) => ({ author: { id: OTHER }, guild: { id: gid, ownerId: OWNER, members: { cache: new Map(), fetch: async () => null } } });
     assert.equal(await ownVoiceUsable(msg(G), 'bear'), true);
     assert.equal(await ownVoiceUsable(msg('333333333333333333'), 'bear'), false);
-    setOwnVoiceRulesForTests(async () => ({ ownerUserId: BEAR, status: 'active', viewerText: false, iSaid: true, readerGuilds: [G] }));
+    setOwnVoiceRulesForTests(async () => ({ ownerUserId: BEAR, status: 'active', viewerText: false, iSaid: true, wmId: 7, readerGuilds: [G] }));
     assert.equal(await ownVoiceUsable(msg(G), 'bear'), false, 'the server list alone is not the opt-in');
 });
 

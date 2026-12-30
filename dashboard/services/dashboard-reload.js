@@ -8,7 +8,7 @@
  *   scripts/reload-dashboard.mjs  writes REQUEST_FILE ({ id, reason, at }), mode 0600
  *   the dashboard (server.js)     polls that one file's stat (fs.watchFile, 1 s), debounces,
  *                                 runs the reload (view-engine reload(): compiled templates,
- *                                 include paths, asset ?v= hashes, classic CSS map, ejs cache)
+ *                                 include paths, asset ?v= hashes, ejs cache)
  *                                 and writes ACK_FILE ({ id, ok, generation, cleared, at })
  *   the script                    waits for the ack with its id, so "reloaded" is confirmed by
  *                                 the server, not assumed

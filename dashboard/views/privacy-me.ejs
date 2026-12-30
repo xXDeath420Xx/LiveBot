@@ -6,10 +6,11 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Your Discord data · CertiFried', description: 'Signed in with Discord? Choose what the CertiFried bot keeps about you, download a copy of your data, or delete it.', path: '/privacy/me' }) %>
+<%- include('partials/site-head', { title: 'Your Discord data', description: 'Signed in with Discord? Choose what the CertiFried bot keeps about you, download a copy of your data, or delete it.', path: '/privacy/me' }) %>
     <style>
         .pm-box { margin: 0 0 var(--cf-6); padding: var(--cf-4) var(--cf-5); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); }
         .pm-box h2 { margin-top: 0; }
+        .pm-box li { overflow-wrap: anywhere; }
         .pm-actions { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; margin-top: var(--cf-3); }
         .pm-note { color: var(--cf-text-2); font-size: var(--cf-text-sm); }
         .pm-status { margin: 0 0 var(--cf-6); padding: var(--cf-3) var(--cf-4); border: 1px solid var(--cf-border); border-left: 3px solid var(--cf-accent-line); border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); }
@@ -68,12 +69,22 @@
                 </fieldset>
                 <fieldset class="pm-choices">
                     <legend>Leaderboards</legend>
-                    <label class="pm-choice"><input type="radio" name="leaderboards" value="show" <%= _s.leaderboards === 'show' ? 'checked' : '' %>><strong>Show me</strong><span>You appear on level, economy and emoji leaderboards in servers that use them.</span></label>
-                    <label class="pm-choice"><input type="radio" name="leaderboards" value="hide" <%= _s.leaderboards === 'hide' ? 'checked' : '' %>><strong>Hide me</strong><span>You are left out of public leaderboards. Your progress is still counted.</span></label>
+                    <label class="pm-choice"><input type="radio" name="leaderboards" value="show" <%= _s.leaderboards === 'show' ? 'checked' : '' %>><strong>Show me</strong><span>You appear on level, coin, activity, achievement, loyalty and emoji leaderboards in servers that use them.</span></label>
+                    <label class="pm-choice"><input type="radio" name="leaderboards" value="hide" <%= _s.leaderboards === 'hide' ? 'checked' : '' %>><strong>Hide me</strong><span>You are left out of level, coin, activity, achievement, loyalty and emoji leaderboards and of the weekly recap. Your progress is still counted. Scoreboards of games still show you.</span></label>
                 </fieldset>
                 <button type="submit" class="btn btn-primary">Save my choices</button>
             </form>
             <p class="pm-note">Moderation applies to everyone: a server&rsquo;s filters, warnings and bans work as before, and moderation records are kept. Voice transcription and the chat reader have their own switch: <code>/voice privacy opt-out</code>.</p>
+        </section>
+
+        <section class="pm-box" aria-labelledby="pm-live-h">
+            <h2 id="pm-live-h">Streamers you are told about</h2>
+            <% if (_s.goLive && _s.goLive.length) { %>
+            <p>You are mentioned in these servers when they go live. Take one back on your <a href="/settings#go-live-mentions">settings page</a>, or with the button under the go-live post.</p>
+            <ul><% _s.goLive.forEach((c) => { %><li><strong><%= c.name %></strong> (<%= c.platform %>) in <%= c.guildName %></li><% }) %></ul>
+            <% } else { %>
+            <p>None. You choose them with the button &ldquo;Tell me next time&rdquo; under a go-live post, in servers that have it switched on.</p>
+            <% } %>
         </section>
 
         <section class="pm-box" aria-labelledby="pm-exp-h">

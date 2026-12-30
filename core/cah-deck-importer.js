@@ -21,8 +21,10 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { jobBoard } from './job-progress.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
+import { looksAdult } from './cah-adult-check.js';
 
 const BASE_URL = process.env.CAST_BASE_URL || 'https://api.crcast.cc/v1/cc/decks';
 const LIST_BASE_URL = process.env.CAST_LIST_BASE_URL || 'https://api.crcast.cc/v1/decks';
@@ -141,8 +143,8 @@ async function fetchDeckAll(castCode) {
  * @param {string} castCode - the 5-char deck code from cast.clrtd.com
  * @param {object} opts
  * @param {string} [opts.importedBy] - Discord user id of the importer (for audit)
- * @param {boolean} [opts.markNsfw=false] - flag the deck as NSFW (host can also override)
- * @returns {Promise<{ok:boolean, deckId?:number, white?:number, black?:number, reason?:string}>}
+ * @param {boolean} [opts.markNsfw=false] - flag the deck as NSFW; without it the cards decide (core/cah-adult-check.js)
+ * @returns {Promise<{ok:boolean, deckId?:number, white?:number, black?:number, nsfw?:boolean, reason?:string}>}
  */
 export async function importCastDeck(castCode, { importedBy = null, markNsfw = false, skipRateLimit = false } = {}) {
     const code = String(castCode).trim().toUpperCase();
@@ -179,6 +181,7 @@ export async function importCastDeck(castCode, { importedBy = null, markNsfw = f
     if (whiteRows.length === 0 && blackRows.length === 0) {
         return { ok: false, reason: 'empty_deck' };
     }
+    const nsfw = markNsfw || looksAdult([name, description, ...whiteRows, ...blackRows.map(c => c.text)]);
 
     const conn = await pool.getConnection();
     try {
@@ -193,7 +196,7 @@ export async function importCastDeck(castCode, { importedBy = null, markNsfw = f
             deckId = existing[0].id;
             await conn.execute(
                 `UPDATE cah_decks SET name=?, description=?, author_username=?, nsfw=GREATEST(nsfw, ?), refreshed_at=NOW() WHERE id=?`,
-                [name, description, authorUsername, markNsfw ? 1 : 0, deckId]
+                [name, description, authorUsername, nsfw ? 1 : 0, deckId]
             );
             // Wipe old cards so refresh is atomic
             await conn.execute('DELETE FROM cah_white_cards WHERE deck_id = ?', [deckId]);
@@ -202,7 +205,7 @@ export async function importCastDeck(castCode, { importedBy = null, markNsfw = f
             const [ins] = await conn.execute(
                 `INSERT INTO cah_decks (cast_id, name, description, source, author_username, nsfw, imported_by_user_id)
                  VALUES (?, ?, ?, 'cast', ?, ?, ?)`,
-                [code, name, description, authorUsername, markNsfw ? 1 : 0, importedBy]
+                [code, name, description, authorUsername, nsfw ? 1 : 0, importedBy]
             );
             deckId = ins.insertId;
         }
@@ -223,7 +226,7 @@ export async function importCastDeck(castCode, { importedBy = null, markNsfw = f
 
         await conn.commit();
         logger.info(`[cast-import] ${code} → deck #${deckId}: ${whiteRows.length} white, ${blackRows.length} black`);
-        return { ok: true, deckId, white: whiteRows.length, black: blackRows.length };
+        return { ok: true, deckId, white: whiteRows.length, black: blackRows.length, nsfw };
     } catch (err) {
         await conn.rollback();
         logger.error(`[cast-import] DB write failed for ${code}: ${err.message}`);
@@ -538,75 +541,59 @@ export async function importCardlessDecks({ importedBy = null, limit = null, con
     return { processed, ok, failed, results: summaryByCode };
 }
 
-// ─── Discovery + import status tracking (in-memory) ────────────────────────────
-// A long-running discovery+import job can take many minutes. We expose its
-// state via a module singleton so the dashboard can poll progress.
-let discoveryJob = null;
+// ─── Discovery + import status tracking ────────────────────────────────────────
+// A discovery+import takes many minutes. One runs at a time for the whole bot, and every process
+// (the command's, either dashboard's) sees its progress (core/job-progress.js).
+const discovery = jobBoard('cah-discovery');
+const WHOLE_BOT = 'bot';   // the board's key: this job belongs to no server
+const startDiscovery = (phase) => discovery.start(WHOLE_BOT, {
+    phase, discovered: 0, inserted: 0, updated: 0, cardImported: 0, cardFailed: 0, cardTotal: 0, finishedAt: null, error: null
+});
 
-export function getDiscoveryStatus() {
-    if (!discoveryJob) return { running: false };
-    return {
-        running: discoveryJob.running,
-        phase: discoveryJob.phase,
-        discovered: discoveryJob.discovered,
-        inserted: discoveryJob.inserted,
-        updated: discoveryJob.updated,
-        cardImported: discoveryJob.cardImported,
-        cardFailed: discoveryJob.cardFailed,
-        cardTotal: discoveryJob.cardTotal,
-        startedAt: discoveryJob.startedAt,
-        finishedAt: discoveryJob.finishedAt,
-        error: discoveryJob.error
-    };
+export async function getDiscoveryStatus() {
+    return await discovery.status(WHOLE_BOT) ?? { running: false };
 }
 
 /**
  * Long-running orchestrator: discover all decks → persist metadata → fetch
  * cards for any deck without them. Fire-and-forget; poll via getDiscoveryStatus().
  */
-export function startDiscoveryAndImport({ importedBy = null, sort = 'popular', sfw = null } = {}) {
-    if (discoveryJob?.running) return { ok: false, reason: 'already_running', status: getDiscoveryStatus() };
-    discoveryJob = {
-        running: true,
-        phase: 'discovering',
-        discovered: 0, inserted: 0, updated: 0,
-        cardImported: 0, cardFailed: 0, cardTotal: 0,
-        startedAt: new Date(), finishedAt: null, error: null
-    };
+export async function startDiscoveryAndImport({ importedBy = null, sort = 'popular', sfw = null } = {}) {
+    const job = await startDiscovery('discovering');
+    if (!job) return { ok: false, reason: 'already_running', status: await getDiscoveryStatus() };
     (async () => {
         try {
             const found = await discoverCastDecks({
                 sort, sfw, pageSize: 50, pageDelayMs: 800,
-                onProgress: p => { discoveryJob.discovered = p.totalDiscovered; }
+                onProgress: p => { job.discovered = p.totalDiscovered; }
             });
-            discoveryJob.discovered = found.length;
-            discoveryJob.phase = 'persisting';
+            job.discovered = found.length;
+            job.phase = 'persisting';
             const persist = await persistDiscoveredMetadata(found, { importedBy });
-            discoveryJob.inserted = persist.inserted;
-            discoveryJob.updated = persist.updated;
-            discoveryJob.phase = 'importing_cards';
+            job.inserted = persist.inserted;
+            job.updated = persist.updated;
+            job.phase = 'importing_cards';
             const cards = await importCardlessDecks({
                 importedBy, concurrency: 2, perRequestDelayMs: 500,
                 onProgress: p => {
-                    discoveryJob.cardImported = p.ok;
-                    discoveryJob.cardFailed = p.failed;
-                    discoveryJob.cardTotal = p.total;
+                    job.cardImported = p.ok;
+                    job.cardFailed = p.failed;
+                    job.cardTotal = p.total;
                 }
             });
-            discoveryJob.cardImported = cards.ok;
-            discoveryJob.cardFailed = cards.failed;
-            discoveryJob.cardTotal = cards.processed;
-            discoveryJob.phase = 'done';
+            job.cardImported = cards.ok;
+            job.cardFailed = cards.failed;
+            job.cardTotal = cards.processed;
+            job.phase = 'done';
         } catch (err) {
-            discoveryJob.error = err.message;
-            discoveryJob.phase = 'failed';
+            job.error = err.message;
+            job.phase = 'failed';
             logger.error(`[cast-discover] orchestrator failed: ${err.message}`);
         } finally {
-            discoveryJob.running = false;
-            discoveryJob.finishedAt = new Date();
+            await discovery.finish(WHOLE_BOT, job);
         }
     })();
-    return { ok: true, status: getDiscoveryStatus() };
+    return { ok: true, status: await getDiscoveryStatus() };
 }
 
 // ─── Many Decks (decks.rereadgames.com) ───────────────────────────────────────
@@ -662,6 +649,7 @@ export async function importManyDecksDeck(code, { importedBy = null, markNsfw = 
         .map(c => ({ ...c, draw: inferDraw(c.pick) }));
 
     if (whiteRows.length === 0 && blackRows.length === 0) return { ok: false, reason: 'empty_deck' };
+    const nsfw = markNsfw || looksAdult([name, ...whiteRows, ...blackRows.map(c => c.text)]);
 
     const conn = await pool.getConnection();
     try {
@@ -674,7 +662,7 @@ export async function importManyDecksDeck(code, { importedBy = null, markNsfw = 
             deckId = existing[0].id;
             await conn.execute(
                 `UPDATE cah_decks SET name=?, description=?, author_username=?, nsfw=GREATEST(nsfw, ?), refreshed_at=NOW() WHERE id=?`,
-                [name, description, authorUsername, markNsfw ? 1 : 0, deckId]
+                [name, description, authorUsername, nsfw ? 1 : 0, deckId]
             );
             await conn.execute(`DELETE FROM cah_white_cards WHERE deck_id = ?`, [deckId]);
             await conn.execute(`DELETE FROM cah_black_cards WHERE deck_id = ?`, [deckId]);
@@ -682,7 +670,7 @@ export async function importManyDecksDeck(code, { importedBy = null, markNsfw = 
             const [ins] = await conn.execute(
                 `INSERT INTO cah_decks (cast_id, name, description, source, author_username, nsfw, imported_by_user_id)
                  VALUES (?, ?, ?, 'manydecks', ?, ?, ?)`,
-                [id, name, description, authorUsername, markNsfw ? 1 : 0, importedBy]
+                [id, name, description, authorUsername, nsfw ? 1 : 0, importedBy]
             );
             deckId = ins.insertId;
         }
@@ -698,7 +686,7 @@ export async function importManyDecksDeck(code, { importedBy = null, markNsfw = 
         }
         await conn.commit();
         logger.info(`[md-import] ${id} → deck #${deckId}: ${whiteRows.length} white, ${blackRows.length} black`);
-        return { ok: true, deckId, white: whiteRows.length, black: blackRows.length };
+        return { ok: true, deckId, white: whiteRows.length, black: blackRows.length, nsfw };
     } catch (err) {
         await conn.rollback();
         logger.error(`[md-import] DB write failed for ${id}: ${err.message}`);
@@ -770,30 +758,23 @@ export async function persistManyDecksMetadata(discovered, { importedBy = null }
 
 /**
  * Orchestrator for Many Decks. Mirrors startDiscoveryAndImport but for the MD
- * source. Uses the same discoveryJob singleton so the UI's progress poll just
- * works.
+ * source. Uses the same job, so the UI's progress poll just works.
  */
-export function startManyDecksDiscovery({ importedBy = null, language = null } = {}) {
-    if (discoveryJob?.running) return { ok: false, reason: 'already_running', status: getDiscoveryStatus() };
-    discoveryJob = {
-        running: true, phase: 'discovering_manydecks',
-        discovered: 0, inserted: 0, updated: 0,
-        cardImported: 0, cardFailed: 0, cardTotal: 0,
-        startedAt: new Date(), finishedAt: null, error: null,
-        source: 'manydecks'
-    };
+export async function startManyDecksDiscovery({ importedBy = null, language = null } = {}) {
+    const job = await startDiscovery('discovering_manydecks');
+    if (!job) return { ok: false, reason: 'already_running', status: await getDiscoveryStatus() };
     (async () => {
         try {
             const found = await discoverManyDecks({
                 language, pageDelayMs: 800,
-                onProgress: p => { discoveryJob.discovered = p.totalDiscovered; }
+                onProgress: p => { job.discovered = p.totalDiscovered; }
             });
-            discoveryJob.discovered = found.length;
-            discoveryJob.phase = 'persisting';
+            job.discovered = found.length;
+            job.phase = 'persisting';
             const persist = await persistManyDecksMetadata(found, { importedBy });
-            discoveryJob.inserted = persist.inserted;
-            discoveryJob.updated = persist.updated;
-            discoveryJob.phase = 'importing_cards';
+            job.inserted = persist.inserted;
+            job.updated = persist.updated;
+            job.phase = 'importing_cards';
 
             // For each metadata row without cards, fetch via importManyDecksDeck
             const [rows] = await pool.execute(
@@ -801,27 +782,26 @@ export function startManyDecksDiscovery({ importedBy = null, language = null } =
                  AND (SELECT COUNT(*) FROM cah_white_cards w WHERE w.deck_id=d.id)=0
                  AND (SELECT COUNT(*) FROM cah_black_cards b WHERE b.deck_id=d.id)=0`
             );
-            discoveryJob.cardTotal = rows.length;
+            job.cardTotal = rows.length;
             let ok = 0, failed = 0;
             for (let i = 0; i < rows.length; i += 2) {
                 const batch = rows.slice(i, i + 2);
                 const results = await Promise.all(batch.map(r => importManyDecksDeck(r.cast_id, { importedBy, skipRateLimit: true })));
                 results.forEach(r => { if (r.ok) ok++; else failed++; });
-                discoveryJob.cardImported = ok;
-                discoveryJob.cardFailed = failed;
+                job.cardImported = ok;
+                job.cardFailed = failed;
                 await new Promise(r => setTimeout(r, 500));
             }
-            discoveryJob.phase = 'done';
+            job.phase = 'done';
         } catch (err) {
-            discoveryJob.error = err.message;
-            discoveryJob.phase = 'failed';
+            job.error = err.message;
+            job.phase = 'failed';
             logger.error(`[md-discover] orchestrator failed: ${err.message}`);
         } finally {
-            discoveryJob.running = false;
-            discoveryJob.finishedAt = new Date();
+            await discovery.finish(WHOLE_BOT, job);
         }
     })();
-    return { ok: true, status: getDiscoveryStatus() };
+    return { ok: true, status: await getDiscoveryStatus() };
 }
 
 export async function listDecks({ source = null, limit = 10000, forUserId = null, onlyWithCards = false, language = 'en' } = {}) {

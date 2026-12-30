@@ -68,15 +68,18 @@ const BASE_EXTRA = new Set(['event.type', 'event.platform', 'amount', 'currency'
     'clip.url', 'clip.id', 'poll.id', 'prediction.id']);
 /** renderTemplate's extraVars: the fixed names plus any {args.<name>} (names are lower-cased by the parser). */
 const REGISTERED_VARS = new Set();
+const REGISTERED_PATTERNS = [];
 const VAR_PROVIDERS = [];
-const EXTRA = Object.freeze({ has: (n) => BASE_EXTRA.has(n) || REGISTERED_VARS.has(n) || /^args\.[a-z0-9_]{1,32}$/.test(n) });
+const EXTRA = Object.freeze({ has: (n) => BASE_EXTRA.has(n) || REGISTERED_VARS.has(n) || /^args\.[a-z0-9_]{1,32}$/.test(n) || REGISTERED_PATTERNS.some((re) => re.test(n)) });
 /**
  * Registration hook for feature modules (core/stream-bot/music/register.js): plain variable names (lower case), their
  * descriptions for the editor, and values({ ev, profileId, template }) → { name: value } (or a promise of it) at render time.
  * A provider that reads the database looks at `template` and returns {} unless the text uses one of its names.
+ * `pattern`: a RegExp for names that cannot be listed, such as one for each currency.
  */
-export function registerTemplateVars({ names = [], vars = [], values } = {}) {
+export function registerTemplateVars({ names = [], pattern = null, vars = [], values } = {}) {
     if (typeof values !== 'function') return false;
+    if (pattern) REGISTERED_PATTERNS.push(pattern);
     for (const n of names) REGISTERED_VARS.add(String(n).toLowerCase());
     for (const v of vars) if (!STREAM_VARS.some((x) => x.token === v.token)) STREAM_VARS.push(v);
     VAR_PROVIDERS.push(values);
@@ -175,10 +178,11 @@ export function createTargetFinder({ viewerByLogin = null, resolveLogins = null,
 /**
  * @param {object} deps { variableStore, fetcher?(url), onError?(err), findTarget?({ profileId, platform, login }) → user id | null,
  *                      rewardCount?(ev) → number | null ({reward.count}) }
- * @returns {(template, { ev, profileId, automationId, channelName }) => Promise<string>}
+ * @returns {(template, { ev, profileId, automationId, channelName, encodeUrl? }) => Promise<string>}   encodeUrl: every value is URL-encoded
+ *          (the template's own text is not), for a template that is a web address (safe-fill.js); clean(value) → value: the same, for others
  */
 export function createRenderer({ variableStore, fetcher = null, onError = () => {}, findTarget = null, rewardCount = null } = {}) {
-    return async function render(template, { ev, profileId, automationId = 0, channelName = '', vars = null, stream = null } = {}) {
+    return async function render(template, { ev, profileId, automationId = 0, channelName = '', vars = null, stream = null, encodeUrl = false, clean = null } = {}) {
         if (!template) return '';
         const values = templateValues(ev, { channelName });
         for (const p of VAR_PROVIDERS) { try { Object.assign(values, (await p({ ev, profileId, template: String(template) })) || {}); } catch { /* a feature's values never break a run */ } }
@@ -203,7 +207,7 @@ export function createRenderer({ variableStore, fetcher = null, onError = () => 
         let targetOwner = null;   // looked up once a render, and only when the text uses {tdb:}
         const target = () => (targetOwner ||= targetOwnerOf(ev, profileId, findTarget));
         const storage = variableStore ? { store: variableStore, guildId: profileId, userId: viewerOwner(ev), target, onError } : null;
-        const { text } = await renderTemplate(String(template), { values, args }, api, storage, { extraVars: EXTRA, targetDb: true });
+        const { text } = await renderTemplate(String(template), { values, args }, api, storage, { extraVars: EXTRA, targetDb: true, encodeUrl, clean });
         return text;
     };
 }

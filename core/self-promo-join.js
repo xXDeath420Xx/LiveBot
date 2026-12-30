@@ -10,30 +10,17 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import encryption from '../utils/encryption.js';
 import { parseStreamUrl } from '../utils/stream-url-parser.js';
 import {
   validatePlatformUser, isStreamerAlreadyTracked, getTeamSubscriptionId, createStreamerAndSubscription,
 } from './self-promo-handler.js';
 import { syncLinkedPlatforms } from './streamer-sync.js';
-import * as rumbleApi from '../utils/platforms/rumble.js';
+import { linkInServer, serverLink } from './streamer-links.js';
+import { pausedPlatformText } from './paused-platforms.js';
+import { takenOffText } from './streamer-departure.js';
+import { openedFrom } from './pressed-component.js';
 
 const keyOf = (platform, username) => `${platform}:${String(username).toLowerCase()}`;
-
-// Rumble can't be verified from a URL (Cloudflare-blocked) — it needs the
-// streamer's Live Stream API key, collected in the form's optional field and
-// stored encrypted so utils/platforms/rumble.js can look it up by username.
-async function storeRumbleKey(username, key, guildId, addedBy) {
-  await pool.execute(`CREATE TABLE IF NOT EXISTS rumble_stream_keys (
-    rumble_username VARCHAR(255) NOT NULL PRIMARY KEY, api_key TEXT NOT NULL,
-    discord_user_id VARCHAR(20) NULL, added_by VARCHAR(20) NULL, guild_id VARCHAR(20) NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)`);
-  await pool.execute(
-    `INSERT INTO rumble_stream_keys (rumble_username, api_key, discord_user_id, added_by, guild_id)
-     VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE api_key=VALUES(api_key), discord_user_id=VALUES(discord_user_id), guild_id=VALUES(guild_id)`,
-    [username, JSON.stringify(encryption.encrypt(key)), addedBy || null, addedBy || null, guildId || null]
-  );
-}
 
 /** Pure: parse a pasted block (links one per line / space / comma) → deduped {platform, username}. */
 export function parseLinksBlock(text) {
@@ -121,51 +108,56 @@ export async function getJoinConfigForChannel(guildId, channelId) {
 }
 
 /**
- * The member's link is already tracked. If nobody owns it yet (a friend added it
- * via "Track a friend's stream", or it predates linking), let the member claim it
+ * May this member use this panel? Asked by its button and again by its form.
+ * A panel for one channel (`selfpromo_join:<channel>`, for example for the streams of the staff) is open to whoever can see it, so it
+ * counts only with a message that shows that button.
+ * @param {string} button  'selfpromo_join' or 'selfpromo_friend'
+ * @param {string} goal    'to add yourself to self-promo'
+ * @returns {Promise<{ cfg: { channelId: string, minLevel: number } } | { no: string }>}
+ */
+export async function panelAccess(interaction, button, goal) {
+  const channelId = interaction.customId.split(':')[1] || null;
+  if (channelId && !openedFrom(interaction, `${button}:${channelId}`)) return { no: 'This panel has changed. Press its button again.' };
+  const cfg = await getJoinConfigForChannel(interaction.guildId, channelId);
+  if (!cfg) return { no: 'Self-promo isn’t set up in this server yet.' };
+  if (cfg.minLevel > 0) {
+    const rank = await interaction.client?.levelingManager?.getUserRank?.(interaction.guildId, interaction.user.id).catch(() => null);
+    const level = Number(rank?.level) || 0;
+    if (level < cfg.minLevel) {
+      return { no: `🔒 You need **Level ${cfg.minLevel}** ${goal} — you're **Level ${level}**. Keep chatting and hanging out in voice to level up!` };
+    }
+  }
+  return { cfg };
+}
+
+/**
+ * The member's link is already tracked. If nobody in this server owns it yet (a friend
+ * added it via "Track a friend's stream", or it predates linking), let the member claim it
  * — the same trust "Add my stream" gives a fresh add. Never steals a stream that is
- * already linked to someone else. tracking_origin is left alone: an 'external'
+ * already linked to someone else, and counts in this server only (core/streamer-links.js).
+ * tracking_origin is left alone: an 'external'
  * row may be a partner, and flipping it would expose them to departure untracking.
  */
 async function alreadyOrClaim(member, platform, platformUserId, canonicalUsername) {
-  const [rows] = await pool.execute(
-    'SELECT discord_user_id FROM streamers WHERE platform = ? AND platform_user_id = ?',
+  const [[streamer]] = await pool.execute(
+    'SELECT streamer_id FROM streamers WHERE platform = ? AND platform_user_id = ?',
     [platform, platformUserId]
   );
-  const owner = rows[0]?.discord_user_id || null;
+  const { userId: owner } = await serverLink(member.guild.id, streamer?.streamer_id ?? null);
   if (owner === String(member.id)) return { status: 'already', platform, username: canonicalUsername };
   if (owner) return { status: 'owned', platform, username: canonicalUsername };
-  // Guarded on IS NULL so two members claiming at once can't overwrite each other.
-  const [res] = await pool.execute(
-    'UPDATE streamers SET discord_user_id = ? WHERE platform = ? AND platform_user_id = ? AND discord_user_id IS NULL',
-    [member.id, platform, platformUserId]
-  );
-  if (res.affectedRows !== 1) return { status: 'owned', platform, username: canonicalUsername };
+  const link = await linkInServer({ guildId: member.guild.id, streamerId: streamer?.streamer_id ?? null, userId: member.id, source: 'claim' });
+  if (!link.ok) return { status: 'owned', platform, username: canonicalUsername };
   logger.info('[SelfPromoJoin] member claimed an unlinked tracked stream', { userId: member.id, platform, username: canonicalUsername });
   return { status: 'linked', platform, username: canonicalUsername };
 }
 
-async function addOne(guild, member, channelId, platform, username, opts = {}) {
-  // Rumble is verified from its channel page like everything else. A key is only
-  // stored if the member volunteered one (it serves as a fallback for detection).
-  if (platform === 'rumble') {
-    const v = await rumbleApi.validateUser(username);
-    if (!v) return { status: 'invalid', platform, username };
-    const { canonicalUsername, platformUserId } = v;
-    const key = opts.rumbleKey;
-    if (key) {
-      const kv = await rumbleApi.validateKey(key);
-      if (kv.ok) await storeRumbleKey(canonicalUsername, key, guild.id, member.id);
-    }
-    const { tracked } = await isStreamerAlreadyTracked(guild.id, 'rumble', platformUserId);
-    if (tracked) return alreadyOrClaim(member, 'rumble', platformUserId, canonicalUsername);
-    const teamId = await getTeamSubscriptionId(guild.id, member.id).catch(() => null);
-    const ok = await createStreamerAndSubscription(guild.id, 'rumble', platformUserId, canonicalUsername, member.id, channelId, teamId);
-    return { status: ok ? 'added' : 'error', platform, username: canonicalUsername };
-  }
+async function addOne(guild, member, channelId, platform, username) {
+  if (pausedPlatformText(platform)) return { status: 'paused', platform, username };
   const validated = await validatePlatformUser(platform, username);
   if (!validated) return { status: 'invalid', platform, username };
-  const { tracked } = await isStreamerAlreadyTracked(guild.id, platform, validated.platformUserId);
+  const { tracked, removed } = await isStreamerAlreadyTracked(guild.id, platform, validated.platformUserId);
+  if (removed) return { status: 'removed', platform, username: validated.canonicalUsername };
   if (tracked) return alreadyOrClaim(member, platform, validated.platformUserId, validated.canonicalUsername);
   const teamId = await getTeamSubscriptionId(guild.id, member.id).catch(() => null);
   const ok = await createStreamerAndSubscription(
@@ -175,11 +167,11 @@ async function addOne(guild, member, channelId, platform, username, opts = {}) {
 }
 
 /** Add the pasted links for this member, then sync their other linked platforms. */
-export async function joinFromText(guild, member, channelId, text, opts = {}) {
+export async function joinFromText(guild, member, channelId, text) {
   const entries = parseLinksBlock(text);
   const results = [];
   for (const e of entries) {
-    try { results.push(await addOne(guild, member, channelId, e.platform, e.username, opts)); }
+    try { results.push(await addOne(guild, member, channelId, e.platform, e.username)); }
     catch (err) {
       logger.warn('[SelfPromoJoin] addOne failed', { error: err.message, platform: e.platform, username: e.username });
       results.push({ status: 'error', platform: e.platform, username: e.username });
@@ -196,18 +188,17 @@ export async function joinFromText(guild, member, channelId, text, opts = {}) {
 
 /**
  * "Track a friend's stream" — the member is adding SOMEONE ELSE's channel, so
- * nothing is tied to the clicker: no discord_user_id link (streamers.discord_user_id
- * is global, a wrong link would follow that streamer network-wide), no team
+ * nothing is tied to the clicker: no link to their Discord account, no team
  * routing, no linked-platform sync. tracking_origin='external' because the
  * streamer isn't known to be a member, so the departure sweeper leaves them be.
  */
 async function addFriendOne(guild, channelId, platform, username) {
-  const validated = platform === 'rumble'
-    ? await rumbleApi.validateUser(username)
-    : await validatePlatformUser(platform, username);
+  if (pausedPlatformText(platform)) return { status: 'paused', platform, username };
+  const validated = await validatePlatformUser(platform, username);
   if (!validated) return { status: 'invalid', platform, username };
   const { platformUserId, canonicalUsername } = validated;
-  const { tracked } = await isStreamerAlreadyTracked(guild.id, platform, platformUserId);
+  const { tracked, removed } = await isStreamerAlreadyTracked(guild.id, platform, platformUserId);
+  if (removed) return { status: 'removed', platform, username: canonicalUsername };
   if (tracked) return { status: 'already', platform, username: canonicalUsername };
   const ok = await createStreamerAndSubscription(
     guild.id, platform, platformUserId, canonicalUsername, null, channelId, null, { trackingOrigin: 'external' }
@@ -246,5 +237,7 @@ export function summarize(results) {
   if (owned.length) lines.push(`🔒 Already linked to another member — ask a mod if that's yours: ${fmt(owned)}`);
   if (invalid.length) lines.push(`❌ Couldn't verify (check the spelling/URL): ${fmt(invalid)}`);
   if (error.length) lines.push(`⚠️ Hit an error adding: ${fmt(error)}`);
+  for (const r of by('removed')) lines.push(`Not added: ${takenOffText(r.username)}`);
+  for (const r of by('paused')) lines.push(`Not added: ${fmt([r])}. ${pausedPlatformText(r.platform)}`);
   return lines.join('\n');
 }

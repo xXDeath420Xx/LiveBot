@@ -2,7 +2,9 @@
   /docs/guides and /docs/guides/:slug: the guides index and every guide, one template driven by the data in
   dashboard/content/guides/ (route in dashboard/server.js). Screenshots come from
   dashboard/public/img/guides/manifest.json (scripts/site-shots/run.mjs).
-  Locals: guide (null on the index), guides, areas, guideImage(id), inline(text), user, clientId.
+  Locals: guide (null on the index), guides, areas, guideImage(id), inline(text, { pages, seen }), user, clientId;
+  for a guide: pages (the dashboard pages it explains), pageNames (Map title -> page) and channelPages (the pages about your
+  channels it explains: [{ href, label }]) from content/guides/pages.js.
 %>
 <%
   const _guides = locals.guides || [];
@@ -10,8 +12,12 @@
   const _img = typeof locals.guideImage === 'function' ? locals.guideImage : () => null;
   const _inline = typeof locals.inline === 'function' ? locals.inline : (t) => String(t);
   const _g = locals.guide || null;
+  const _pages = (_g && locals.pages) || [];
+  const _channels = (_g && locals.channelPages) || [];
+  // The names of dashboard pages in a text are links (/open/<page>), once per block of text.
+  const _block = () => { const seen = new Set(); return (t) => _inline(t, { pages: locals.pageNames || null, seen }); };
   const _bySlug = new Map(_guides.map((x) => [x.slug, x]));
-  const _title = _g ? `${_g.title} · Guides · CertiFried` : 'Guides · CertiFried';
+  const _title = _g ? `${_g.title} · Guides` : 'Guides';
   const _desc = _g ? _g.summary : 'Step-by-step guides for setting up CertiFried on a Discord server: alerts, moderation, levels, tickets, music and more.';
   const _path = _g ? `/docs/guides/${_g.slug}` : '/docs/guides';
   // An <img> with its real size, so the page never jumps while it loads.
@@ -50,6 +56,11 @@
         .gd-figure a:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 3px; }
         .gd-figure img { display: block; width: 100%; height: auto; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-shot-bg); }
         .gd-figure figcaption { margin-top: var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+        .gd-open { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2) var(--cf-3); margin: 0 0 var(--cf-8); padding: var(--cf-3) var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); }
+        .gd-open h2 { margin: 0; font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text); }
+        .gd-open ul { display: flex; flex-wrap: wrap; gap: var(--cf-2); margin: 0; padding: 0; list-style: none; }
+        .gd-open p { flex-basis: 100%; margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .gd-open p a { color: var(--cf-text-2); }
         .gd-steps { list-style: none; counter-reset: gd; margin: 0; padding: 0; }
         .gd-steps > li { counter-increment: gd; position: relative; margin: 0; padding: 0 0 var(--cf-6) 44px; }
         .gd-steps > li::before {
@@ -110,6 +121,19 @@
             <h1><%= _g.title %></h1>
             <p class="cfs-lede"><%- _inline(_g.summary) %></p>
         </div>
+        <% if (_pages.length) { %>
+        <section class="gd-open" aria-labelledby="open-h">
+            <h2 id="open-h">Open on your dashboard</h2>
+            <ul><% _pages.forEach(function (p) { %><li><a class="btn btn-secondary btn-sm" href="/open/<%= p.page %>" rel="nofollow"><%= p.title %></a></li><% }); %></ul>
+            <p>Opens for the server you managed last. <a href="/open/<%= _pages[0].page %>?choose=1" rel="nofollow">Choose another server</a></p>
+        </section>
+        <% } %>
+        <% if (_channels.length) { %>
+        <section class="gd-open" aria-labelledby="open-c">
+            <h2 id="open-c">Open for your channels</h2>
+            <ul><% _channels.forEach(function (p) { %><li><a class="btn btn-secondary btn-sm" href="<%= p.href %>" rel="nofollow"><%= p.label %></a></li><% }); %></ul>
+        </section>
+        <% } %>
         <div class="cfs-prose">
             <% const _res = _g.result && _img(_g.result.image); if (_res) { %>
             <h2 id="result">What you'll get</h2>
@@ -121,7 +145,7 @@
 
             <% if (_g.before && _g.before.length) { %>
             <h2 id="before">Before you start</h2>
-            <% _g.before.forEach(function (t) { %><p><%- _inline(t) %></p><% }); %>
+            <% const _bt = _block(); _g.before.forEach(function (t) { %><p><%- _bt(t) %></p><% }); %>
             <% } %>
 
             <h2 id="steps">Steps</h2>
@@ -129,7 +153,7 @@
                 <% _g.steps.forEach(function (s, i) { %>
                 <li>
                     <h3 id="step-<%= i + 1 %>"><%- _inline(s.title) %></h3>
-                    <% (s.text || []).forEach(function (t) { %><p><%- _inline(t) %></p><% }); %>
+                    <% const _st = _block(); (s.text || []).forEach(function (t) { %><p><%- _st(t) %></p><% }); %>
                     <% if (s.command) { %><div class="gd-cmd"><code><%= s.command %></code><button type="button" class="gd-copy" data-copy="<%= s.command %>" aria-label="Copy the command <%= s.command %>">Copy</button></div><% } %>
                     <% const _si = s.image && _img(s.image); if (_si) { %>
                     <figure class="gd-figure"><a href="<%= _si.src %>"><%- _pic(s.image) %></a></figure>
@@ -141,7 +165,7 @@
             <% if (_g.notes && _g.notes.length) { %>
             <h2 id="good-to-know">Good to know</h2>
             <ul>
-                <% _g.notes.forEach(function (t) { %><li><%- _inline(t) %></li><% }); %>
+                <% const _nt = _block(); _g.notes.forEach(function (t) { %><li><%- _nt(t) %></li><% }); %>
             </ul>
             <% } %>
 

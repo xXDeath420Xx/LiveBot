@@ -1,6 +1,8 @@
-import cron from 'node-cron';
+import cron from '../core/schedule.js';
 import logger from '../utils/logger.js';
+import pool from '../utils/db.js';
 import TwitchScheduleManager from '../core/twitch-schedule-manager.js';
+import { cancelLeftovers, setDiscordEvents } from '../core/twitch-schedule-events.js';
 
 let scheduledTask = null;
 const scheduleManagers = new Map(); // Map of botId -> manager
@@ -71,7 +73,7 @@ export function startTwitchScheduleScheduler(client) {
     }
 
     logger.info('[TwitchScheduleScheduler] Completed Twitch schedule sync check');
-  });
+  }, { name: 'twitch-schedules' });
 
   logger.info(`[TwitchScheduleScheduler] Twitch schedule scheduler started for ${scheduleManagers.size} bot(s) (ticks every 5 min, per-sync intervals enforced in processAllSyncs)`);
 
@@ -137,6 +139,26 @@ export function getTwitchScheduleManager(guildId) {
 
   // Fall back to default bot's manager
   return scheduleManagers.get('default');
+}
+
+/**
+ * The switch "Also add the next streams to Discord events" of one schedule, from the page, its address or the command: saved, and the events
+ * are made or cancelled at once. False when this database cannot keep it yet.
+ */
+export async function switchDiscordEvents(guildId, syncId, on) {
+  if (!(await setDiscordEvents(syncId, guildId, on))) return false;
+  const manager = getTwitchScheduleManager(guildId);
+  if (!manager) return true;   // the check every five minutes does it
+  const failed = (error) => logger.warn(`[TwitchScheduleScheduler] Discord events of schedule ${syncId}: ${error.message}`, { guildId });
+  if (!on) {
+    void cancelLeftovers(manager.client, { guildId }).catch(failed);
+    return true;
+  }
+  const [[sync]] = await pool.execute(
+    `SELECT tss.*, s.platform_user_id, s.username FROM twitch_schedule_sync_config tss JOIN streamers s ON s.streamer_id = tss.streamer_id
+      WHERE tss.id = ? AND tss.guild_id = ?`, [syncId, guildId]);
+  if (sync) void manager.syncDiscordEvents(sync).catch(failed);
+  return true;
 }
 
 export default {

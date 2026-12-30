@@ -4,7 +4,7 @@
 #   pwsh -NoProfile -File install.ps1 -Uninstall  remove the task and the worker folder
 #
 # Steps, in order; it stops at the first one that fails:
-#   1. Copies highlights-worker.ps1, HighlightsWorker.Rules.ps1, analyze.py and the tests to
+#   1. Copies highlights-worker.ps1, HighlightsWorker.Rules.ps1, analyze.py, the tests and ..\shared\LiveState.ps1 to
 #      %LOCALAPPDATA%\CertiFriedHighlightsWorker\bin, and creates the drop folder %USERPROFILE%\Videos\CertiFried VODs.
 #   2. Checks the WSL Python it uses (~/voice-lab/venv-rvc: torch with CUDA, transformers, numpy) and ffmpeg. Nothing is
 #      installed with pip.
@@ -32,6 +32,7 @@ if ($Uninstall) {
 # 1. files
 New-Item -ItemType Directory -Force -Path $Bin, $Drop | Out-Null
 foreach ($f in 'highlights-worker.ps1', 'HighlightsWorker.Rules.ps1', 'highlights-worker.tests.ps1', 'analyze.py') { Copy-Item -Force (Join-Path $Src $f) (Join-Path $Bin $f) }
+Copy-Item -Force (Join-Path $Src '..\shared\LiveState.ps1') (Join-Path $Bin 'LiveState.ps1')
 'Files: installed.'
 
 # 2. WSL python + ffmpeg

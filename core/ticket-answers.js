@@ -4,37 +4,15 @@
  * (interactions/buttons/ticket_create.js, and the step-by-step flow in interactions/buttons/form_flow.js).
  */
 import { resolveStreamerIdentity } from '../utils/platforms/resolve-identity.js';
+import { embedsOf } from './long-text.js';
 
 /**
- * The answers as embed fields: one per question (name = the question, value = the answer), an answer longer than
- * a field continues in the next one, and a full embed (25 fields or about 6000 characters) continues in a new one
- * from makeEmbed(), up to Discord's 10 per message. Used to be one "Form Responses" field: cut at 1024 characters
- * on the website, and on Discord a message Discord refused outright once the answers passed 1024. Returns the
- * embeds to send, `first` included.
+ * The answers as embed fields, every one in full: one per question (name = the question, value = the answer), going on in more fields and
+ * more embeds from makeEmbed() as needed. `first` is the first of the embeds. messagesOf() (core/long-text.js) then says which of them
+ * fit in one message.
  */
-export function answerEmbeds(first, responses, makeEmbed) {
-    const embeds = [first];
-    const size = (e) => (e.data.title || '').length + (e.data.description || '').length
-        + (e.data.fields || []).reduce((n, f) => n + f.name.length + f.value.length, 0);
-    const add = (name, value) => {
-        let e = embeds[embeds.length - 1];
-        if ((e.data.fields || []).length >= 25 || size(e) + name.length + value.length > 5800) {
-            if (embeds.length >= 10) return false;
-            e = makeEmbed();
-            embeds.push(e);
-        }
-        e.addFields({ name, value });
-        return true;
-    };
-    for (const [question, answer] of Object.entries(responses || {})) {
-        const name = String(question).slice(0, 250) || 'Question';
-        const text = String(answer ?? '').trim() || '(no answer)';
-        for (let i = 0; i < text.length; i += 1024) {
-            if (!add(i ? `${name.slice(0, 236)} (continued)` : name, text.slice(i, i + 1024))) return embeds;
-        }
-    }
-    return embeds;
-}
+export const answerEmbeds = (first, responses, makeEmbed) => embedsOf(first,
+    Object.entries(responses || {}).map(([name, answer]) => ({ name, value: String(answer ?? '').trim() || '(no answer)' })), makeEmbed);
 
 /** A Twitch login from a URL, @name or bare name, or ''. */
 export function parseTwitchHandle(raw) {

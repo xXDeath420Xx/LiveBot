@@ -58,8 +58,9 @@ test("'alert' and 'mute' do not delete the message", async () => {
 });
 
 test('every place the action is chosen offers delete+warn', async () => {
-    assert.ok(/\['mute', 'kick', 'ban', 'delete\+warn', 'alert'\]\.includes\(action\)/.test(read('dashboard/server.js')), 'Raid lockdown page save route');
-    assert.ok(/const ACTIONS = \['alert', 'mute', 'kick', 'ban', 'delete\+warn'\];/.test(read('dashboard/routes/audit-bot.js')), 'audit bot save route');
+    // Both pages save through core/adaptive-spam-settings.js (tests/adaptive-spam-settings.test.js).
+    const { SPAM_ACTIONS } = await import('../core/adaptive-spam-settings.js');
+    assert.ok(SPAM_ACTIONS.includes('delete+warn'));
     assert.ok(/\['delete\+warn','Delete and warn'\]/.test(read('dashboard/views/audit-bot.ejs')), 'audit bot page');
 
     const protection = (await import('../commands/admin/protection.js')).default.data.toJSON();

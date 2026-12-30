@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
     extensionOf, isImageAttachment, sanitizeFilename, filenameFromUrl, isSignedUrlExpired, trimUrl,
-    uploadLimitBytes, packBatches, resolveCachePath, clampMaxMb,
+    packBatches, resolveCachePath, clampMaxMb,
 } from '../core/evidence-helpers.js';
 
 const CDN = 'https://cdn.discordapp.com/attachments/1/2/20261005_081204.jpg?backend=b2&ex=6ac4f60c&is=6ac3a48c&hm=abc&';
@@ -42,8 +42,6 @@ test('URLs are kept whole when they fit, query stripped when they do not', () =>
 });
 
 test('upload batches respect the boost-tier limit and ten files per message', () => {
-    assert.ok(uploadLimitBytes(0) < 10 * 1024 * 1024);
-    assert.ok(uploadLimitBytes(3) > 90 * 1024 * 1024);
     const MB = 1024 * 1024;
     const files = [{ size: 4 * MB }, { size: 4 * MB }, { size: 4 * MB }, { size: 20 * MB }, ...Array.from({ length: 12 }, () => ({ size: 1000 }))];
     const { batches, tooLarge } = packBatches(files, 9 * MB, 10);

@@ -37,13 +37,27 @@ const ALIASES = {
   nzst: 'Pacific/Auckland', nzdt: 'Pacific/Auckland',
 };
 
-/** Resolve user input ("pst", "america/new_york", "Europe/Paris") to a canonical IANA zone. */
+// "berlin", "new_york" -> the zones named after that city. "Australia/North" and "Brazil/West" are not cities.
+const CITIES = new Map();
+for (const z of ZONES) {
+  const city = z.split('/').at(-1).toLowerCase();
+  if (!/^(Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)\//.test(z) || /^(north|south|west|act|lhi|nsw)$/.test(city)) continue;
+  CITIES.set(city, [...(CITIES.get(city) || []), z]);
+}
+
+/** Resolve user input ("pst", "america/new_york", "Europe/Paris", "Berlin") to a canonical IANA zone. */
 export function resolveZone(input) {
   if (!input) return null;
-  const raw = String(input).trim();
-  const lower = raw.toLowerCase();
-  return ALIASES[lower] || ZONES_LOWER.get(lower) || null;
+  const lower = String(input).trim().toLowerCase().replace(/\s+/g, '_');
+  const exact = ALIASES[lower] || ZONES_LOWER.get(lower);
+  if (exact) return exact;
+  // Two zones with one city are an old and a new name of the same (America/Buenos_Aires), or not to be told apart.
+  const city = CITIES.get(lower) || [];
+  return new Set(city.map(z => offsetAt(z, new Date()))).size === 1 ? city.at(-1) : null;
 }
+
+/** Every zone that is named after a place, for a list to choose from. */
+export const zoneNames = () => [...CITIES.values()].map(z => z.at(-1)).sort();
 
 /** Autocomplete: rank zones that contain the query, prefixes first. */
 export function searchZones(query, limit = 25) {
@@ -73,6 +87,67 @@ export function formatIn(date, zone, format = '12') {
 /** UTC offset of a zone at a given instant, in minutes (DST-correct). */
 function offsetAt(zone, date) {
   return moment(date).tz(zone).utcOffset();
+}
+
+// ── A time somebody writes down ("2h", "tomorrow 8pm") ───────────
+
+const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 7 * 86_400_000 };
+const AMOUNT = /(\d+(?:[.,]\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?)(?![a-z])/gi;
+
+/** "2h", "1h 30m", "in 90 minutes", "2 days": milliseconds from now, or null when it is not written that way. */
+function fromNow(text) {
+  const t = text.trim().replace(/^in\s+/i, '');
+  if (t.replace(AMOUNT, '').replace(/\band\b/gi, '').replace(/[\s,.]/g, '') || !t) return null;
+  let ms = 0;
+  for (const [, n, unit] of t.matchAll(AMOUNT)) ms += Number(n.replace(',', '.')) * UNIT_MS[unit[0].toLowerCase()];
+  return Math.round(ms);
+}
+
+const LAST_TIME = Date.parse('2038-01-19T03:00:00Z');   // what a TIMESTAMP column can hold
+
+/**
+ * When somebody wants something, as they write it: from now ("2h", "in 3 days") or a time on the clock in their own zone
+ * ("8pm", "friday 18:30", "2027-01-05 09:00", "8pm UTC"). A day without a time means 9:00 in the morning there.
+ * @returns {{ at: Date } | { problem: 'zone'|'unclear'|'past'|'far' }}   zone: a clock time, and no zone to read it in
+ */
+export function parseWhen(input, { zone = null, now = new Date() } = {}) {
+  const text = String(input ?? '').trim();
+  const ms = fromNow(text);
+  let at;
+  if (ms !== null) at = new Date(now.getTime() + ms);
+  else {
+    let found;
+    try {
+      [found] = chrono.parse(text, { instant: now, timezone: zone ? offsetAt(zone, now) : 0 }, { forwardDate: true });
+    } catch { /* nothing readable in it */ }
+    // What is left unread would be misunderstood ("every day at 8" is not one time).
+    const rest = found && text.replace(found.text, '').replace(/\b(on|at|by|the)\b/gi, '').replace(/[\s,.;:!-]/g, '');
+    if (!found || rest || found.end) return { problem: 'unclear' };
+    const c = found.start;
+    if (c.isCertain('timezoneOffset')) at = c.date();
+    else if (!zone) return { problem: 'zone' };
+    else {
+      const wholeDay = !c.isCertain('hour') && (c.isCertain('day') || c.isCertain('weekday'))
+        && !/morning|afternoon|evening|night|noon|midday/i.test(found.text) && !/^(in|within)\b|\b(later|from now|after)\b/i.test(text);
+      const [h, m, s] = wholeDay ? [9, 0, 0] : [c.get('hour'), c.get('minute'), c.isCertain('second') ? c.get('second') : 0];
+      // In the zone, not with today's offset: a time after the clocks change is still that time there.
+      at = moment.tz([c.get('year'), c.get('month') - 1, c.get('day'), h, m, s], zone).toDate();
+    }
+  }
+  if (!(at.getTime() > now.getTime())) return { problem: 'past' };
+  return at.getTime() > LAST_TIME ? { problem: 'far' } : { at };
+}
+
+/** The next time of something that repeats every `seconds`: whole days stay the same time on the clock in `zone`. */
+export function nextRepeat(from, seconds, { zone = null, now = new Date() } = {}) {
+  const start = new Date(from).getTime();
+  const days = seconds / 86_400;
+  if (!zone || !Number.isInteger(days)) {
+    return new Date(start + Math.max(1, Math.floor((now.getTime() - start) / (seconds * 1000)) + 1) * seconds * 1000);
+  }
+  let steps = Math.max(1, Math.floor((now.getTime() - start) / (seconds * 1000)));
+  while (moment.tz(start, zone).add(steps * days, 'days').valueOf() <= now.getTime()) steps++;
+  return moment.tz(start, zone).add(steps * days, 'days').toDate();
 }
 
 // ── Settings ─────────────────────────────────────────────────────────────────

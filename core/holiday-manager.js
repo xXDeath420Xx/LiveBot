@@ -23,6 +23,7 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { EmbedBuilder } from 'discord.js';
+import { getGuildTimezone, getLocalDateParts } from '../utils/guild-timezone.js';
 
 const LOG = '[HolidayManager]';
 
@@ -312,6 +313,13 @@ export async function listGuildConfig(guildId) {
     });
 }
 
+/**
+ * Does the bot post anything for this holiday here? On by itself is not enough: nothing is posted before somebody pins a countdown or
+ * chooses a channel for the post on the day. Migration 531 left rows for 4/20 that are on and have neither.
+ * @param {object} config  one of listGuildConfig()
+ */
+export const isHolidaySetUp = (config, pinned) => !!pinned || !!(config.announceOnDay && config.announceChannelId);
+
 /** The stored row for one (guild, holiday), or null. Never throws — a read failure means "defaults". */
 export async function getGuildHolidayRow(guildId, slug) {
     if (!guildId || !slug) return null;
@@ -390,6 +398,24 @@ export async function upsertGuildConfig(guildId, slug, patch = {}) {
          ON DUPLICATE KEY UPDATE ${updates}`,
         insertVals
     );
+}
+
+/**
+ * The post on the day was switched on, or got its channel, on the day itself after its hour: it has missed nothing, so this year counts
+ * as done and the first one comes next year. Catching up is for a bot that was away (jobs/holiday-day-announcer.js).
+ * @param {number} hour  the local hour from which the post goes out
+ * @returns {Promise<boolean>} whether that was so
+ */
+export async function skipTodaysPost(guildId, slug, hour, now = new Date()) {
+    const local = getLocalDateParts(now, await getGuildTimezone(guildId));
+    if (local.hour < hour) return false;
+    const info = await computeCountdown(slug, { from: new Date(Date.UTC(local.year, local.month, local.day)) });
+    if (!info?.isToday) return false;
+    await pool.execute(
+        'UPDATE holiday_countdowns SET last_announced_year = ? WHERE guild_id = ? AND slug = ? AND (last_announced_year IS NULL OR last_announced_year < ?)',
+        [info.year, guildId, slug, info.year]
+    );
+    return true;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -486,10 +512,20 @@ export function publicCountdownUrl(slug, { cacheBustDay = true } = {}) {
     return `${base}?d=${stamp}`;
 }
 
+/** The bot that serves a server: its own bot when it has one, else the main bot's `client`. */
+export function guildClientFor(client, guildId) {
+    try {
+        return global.botManager?.getClientForGuild?.(guildId) || client;
+    } catch {
+        return client;
+    }
+}
+
 /**
- * Iterate every live pin and edit its message to today's countdown. Called
- * once a day (and on boot after a short delay). Pins whose channel/message
- * can't be edited are marked disabled with a reason.
+ * Iterate every live pin and edit its message to today's countdown. Runs in the main bot's process, once for every
+ * server, each through its own bot (on boot after a short delay, then every 6 hours). Pins whose channel/message
+ * can't be edited are marked disabled with a reason; a server no bot can see right now (still connecting) is left
+ * for the next pass.
  */
 export async function refreshAllPins(client) {
     const [pins] = await pool.execute(
@@ -507,8 +543,8 @@ export async function refreshAllPins(client) {
             // Turned off for this guild: leave the message as it is and stop editing it.
             // Not a failure, so the pin is not disabled and resumes if switched back on.
             if (!info.enabled) { skipped++; continue; }
-            const guild = client.guilds.cache.get(p.guild_id);
-            if (!guild) { throw new Error('guild not visible'); }
+            const guild = guildClientFor(client, p.guild_id)?.guilds?.cache?.get(p.guild_id);
+            if (!guild) { skipped++; continue; }
             const channel = await guild.channels.fetch(p.channel_id).catch(() => null);
             if (!channel?.isTextBased?.()) throw new Error('channel missing');
             const message = p.message_id

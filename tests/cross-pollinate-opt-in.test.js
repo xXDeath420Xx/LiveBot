@@ -24,10 +24,16 @@ test('pushing a streamer out only reaches servers that switched it on', () => {
     assert.match(body.slice(select, select + 300), /cross_pollinate_enabled = 1/);
 });
 
+test('only accounts people signed in to are shared between servers', () => {
+    const push = between(src, 'export async function crossPollinateStreamer', 'export async function backfillCrossPollinate');
+    assert.ok(push.indexOf('isSignedIn(streamerId, discordUserId)') < push.indexOf('FROM guilds'), 'asked first');
+    assert.doesNotMatch(src, /FROM streamers WHERE discord_user_id/, 'a link typed or claimed in one server is not used in another');
+});
+
 test('pulling streamers into a server stops before any work while it is off', () => {
     const body = between(src, 'export async function crossPollinateGuild');
     const gate = body.indexOf('isCrossPollinateEnabled(guildId)');
-    assert.ok(gate > 0 && gate < body.indexOf('FROM streamers'), 'the opt-in is read before streamers are listed');
+    assert.ok(gate > 0 && gate < body.indexOf('signedInStreamers()'), 'the opt-in is read before streamers are listed');
     assert.ok(gate < body.indexOf('INSERT INTO subscriptions'));
 });
 

@@ -3,10 +3,11 @@
  */
 import { EmbedBuilder } from 'discord.js';
 import logger from '../../../../utils/logger.js';
-import { parseCharacterFromURL, convertToRPGCharacter } from '../../../../utils/pdf-character-parser.js';
+import { parseCharacterFromURL, convertToRPGCharacter, classNote } from '../../../../utils/pdf-character-parser.js';
 import { createProgressBar, formatAbilityScore } from '../utils.js';
 import { themeColor } from '../../../../core/guild-theme.js';
-import { MessageContextAdapter } from '../../../../core/message-context-adapter.js';
+import RPGCampaignManager from '../../../../core/rpg-campaign-manager.js';
+import { askFirst } from '../../../../interactions/buttons/are_you_sure.js';
 import { startStatSetup } from './stat-setup.js';
 
 export async function handleCharacter(interaction, subcommand, characterManager) {
@@ -34,9 +35,9 @@ async function handleCreate(interaction, characterManager) {
     const statsChoice = interaction.options.getString?.('stats') ?? null;
     const args = { name, className, species, background, backstory };
 
-    // D&D 5E stat generation (H-876): the slash command asks how to set ability scores unless
-    // "class defaults" was picked. Text commands cannot show buttons, so they keep the class defaults.
-    if (!(interaction instanceof MessageContextAdapter) && statsChoice !== 'class') {
+    // D&D 5E stat generation (H-876): the command asks how to set ability scores unless "class defaults" was picked. /rpg is a typed
+    // command: the buttons sit on a normal message then, and only the player who typed it can use them (stat-setup.js).
+    if (statsChoice !== 'class') {
         if (await characterManager.getCharacter(interaction.user.id, interaction.guild.id)) {
             await interaction.reply({ content: 'You already have a character in this server. Delete it first to create a new one.', ephemeral: true });
             return;
@@ -85,11 +86,7 @@ async function handleCreate(interaction, characterManager) {
         throw error;
     }
 
-    const embed = buildCreatedEmbed(interaction.guildId, characterManager, args, result, 'class');
-    if (interaction instanceof MessageContextAdapter) {
-        embed.setFooter({ text: 'Class default scores • the /rpg character create slash command lets you roll them • /rpg character view for the full sheet' });
-    }
-    await interaction.editReply({ embeds: [embed] });
+    await interaction.editReply({ embeds: [buildCreatedEmbed(interaction.guildId, characterManager, args, result, 'class')] });
 }
 
 /** The public "character created" card, shared by the class-defaults path and the stat setup (H-876). */
@@ -151,10 +148,6 @@ function buildCreatedEmbed(guildId, characterManager, { name, className, species
  * their scores by roll, standard array or point buy. Imported D&D Beyond sheets keep theirs.
  */
 async function handleRollStats(interaction, characterManager) {
-    if (interaction instanceof MessageContextAdapter) {
-        await interaction.reply({ content: 'Use the `/rpg character rollstats` slash command: choosing scores needs buttons.' });
-        return;
-    }
     const character = await characterManager.getCharacter(interaction.user.id, interaction.guild.id);
     if (!character) {
         await interaction.reply({ content: 'You don\'t have a character yet. `/rpg character create` lets you roll your scores.', ephemeral: true });
@@ -285,12 +278,19 @@ async function handleDelete(interaction, characterManager) {
         return;
     }
 
-    await characterManager.deleteCharacter(interaction.user.id, interaction.guild.id);
+    await askFirst(interaction, 'character', `Delete **${character.character_name}**, level ${character.level} ${character.class}? The level, items and gold go too, and this cannot be undone.`, { arg: character.character_id });
+}
 
-    await interaction.reply({
-        content: `Your character **${character.character_name}** has been deleted.`,
-        ephemeral: true
-    });
+/** The "yes" to that question (interactions/buttons/are_you_sure.js). `characterId`: the character it was about. */
+export async function deleteForSure(interaction, characterId) {
+    const characterManager = interaction.client.rpgCharacterManager;
+    const character = await characterManager.getCharacter(interaction.user.id, interaction.guild.id);
+    if (!character || String(character.character_id) !== characterId) return 'That character is gone already. Nothing was changed.';
+    if (!await characterManager.deleteCharacter(interaction.user.id, interaction.guild.id)) throw new Error('the character could not be deleted');
+    // Its place in a campaign goes with it
+    const campaign = await RPGCampaignManager.getUserActiveCampaign(interaction.user.id, interaction.guild.id);
+    if (campaign) await RPGCampaignManager.leaveCampaign(campaign.campaign_id, interaction.user.id);
+    return `Your character **${character.character_name}** has been deleted.`;
 }
 
 async function handleImport(interaction, characterManager) {
@@ -356,6 +356,9 @@ async function handleImport(interaction, characterManager) {
                 { name: 'WIS', value: formatAbilityScore(rpgCharacter.wisdom), inline: true },
                 { name: 'CHA', value: formatAbilityScore(rpgCharacter.charisma), inline: true }
             );
+
+        const note = classNote(parsedData);
+        if (note) embed.addFields({ name: 'Class', value: note.slice(0, 1024), inline: false });
 
         const currency = [];
         if (rpgCharacter.platinum > 0) currency.push(`${rpgCharacter.platinum} PP`);
