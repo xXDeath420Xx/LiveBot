@@ -48,7 +48,7 @@ function appFns(...names) {
 
 test('settings: PC control is off by default, lead word "computer", no folders, nicknames or approved programs', () => {
     const { DEFAULTS } = require('../src/main/config');
-    assert.deepEqual(DEFAULTS.voice.pc, { enabled: false, leadWord: 'computer', folders: [], nicknames: [], openWith: [], whileLive: false, sites: [], browser: 'firefox', webGuessAi: true, webAiModel: 'qwen2.5:7b', webFirstResult: true });
+    assert.deepEqual(DEFAULTS.voice.pc, { enabled: false, leadWord: 'computer', folders: [], nicknames: [], openWith: [], whileLive: false, sites: [], browser: 'auto', webGuessAi: true, webAiModel: 'qwen2.5:7b', webFirstResult: true });
 });
 
 test('main.js: only the Whisper engine gets PC control', () => {
@@ -388,7 +388,8 @@ test('12b main.js: the PC controller is told when Studio is live (OBS streaming)
     const main = read('src', 'main', 'main.js');
     const pv = callText(main, 'createPcVoice');
     assert.match(pv, /\bisLive: \(\) => isLive\(\)/);
-    assert.match(main, /function isLive\(\) \{\s*return isLiveFrom\(\(\) => obs\?\.snapshot\?\.\(\)\);/, 'main.isLive is the tested helper');
+    assert.match(main, /function liveNow\(\) \{\s*return live\.liveState\(\{ snapshot: \(\) => obs\?\.snapshot\?\.\(\), host: config\?\.get\?\.\(\)\.obs\?\.host, obsRunning: obsRunning\.running \}\);/, 'the live state comes from the tested helper');
+    assert.match(main, /function isLive\(\) \{\s*return live\.mayBeLive\(liveNow\(\)\);/, 'and "unknown" counts as live');
     assert.match(main, /obs\.on\('state', \(\) => \{ try \{ pcVoice\?\.paused\?\.\(\);/, 'an OBS state change samples the pause (B2)');
     const help = main.slice(main.indexOf("handle('voice:pc-help'"), main.indexOf("handle('voice:pc-help'") + 1200);
     assert.ok(!/pausedWhileLive/.test(help), 'B3: the renderer works the live pause out itself from the OBS snapshot');
@@ -412,8 +413,7 @@ test('12b app.js: the opt-in saves whileLive through voice:pc-set; paused-for-st
     const h = js.slice(js.indexOf("$('pc-while-live').addEventListener"), js.indexOf("$('pc-while-live').addEventListener") + 600);
     assert.match(h, /pcSet\(\{ whileLive: /);
     const fn = js.slice(js.indexOf('function renderPc('), js.indexOf('async function openPcHelp'));
-    assert.match(fn, /S\.obs\.snapshot/);
-    assert.match(fn, /\.streaming\b/);
+    assert.match(fn, /S\.live\b/, 'the live state main.js worked out (behaviour: live-unknown.test.js)');
     assert.match(fn, /pc\.whileLive/);
     assert.match(fn, /\$\('pc-live-paused'\)\.hidden = /);
 });
@@ -836,6 +836,7 @@ test('Review Focus 5: createWebHelpers gives the resolver a live lock that fails
             createRegistryReader: (o) => { cap.reg = o; return { refresh: async () => {}, read: (e) => `read:${e}` }; },
             createWebResolver: (o) => { cap.resolver = o; return { resolve() {} }; },
             createWebBrowser: (o) => { cap.browser = o; return { found() {} }; },
+            createDefaultBrowser: () => () => 'C:\\Default\\firefox.exe',
             execFile: () => {},
             // final fix 18: a Resolver (c-ares, no libuv thread) with a short timeout; A then AAAA
             dns: { promises: { Resolver: class {
@@ -873,10 +874,11 @@ test('Review Focus 5: createWebHelpers gives the resolver a live lock that fails
     assert.deepEqual(cap.asked.slice(0, 1), [['A', 'example.com']], 'A first; AAAA only when A has nothing');
     assert.ok(!cap.asked.some(([t, h]) => t === 'AAAA' && h === 'example.com'));
     state.live = false;
-    for (const [pick, want] of [['firefox', 'firefox'], ['chrome', 'chrome'], ['edge', 'edge'], ['brave', 'brave'], ['opera', 'firefox'], [undefined, 'firefox'], ['__proto__', 'firefox']]) {
+    for (const pick of ['auto', 'firefox', 'operagx', undefined]) {
         state.cfg = { browser: pick };
-        assert.equal(cap.browser.getChoice(), want, String(pick));
+        assert.equal(cap.browser.getChoice(), pick, 'as saved; web-browser.js checks it (its own tests)');
     }
+    assert.equal(cap.browser.getDefault(), 'C:\\Default\\firefox.exe', 'Windows is asked for the default browser');
     assert.equal(cap.browser.launch(), 'launched', 'the Studio App starts the browser');
     assert.equal(cap.browser.win32, 'W');
     assert.equal(cap.browser.readRegistry('firefox.exe'), 'read:firefox.exe');
@@ -1204,6 +1206,11 @@ test('Voice tab: app.js saves sites like nicknames, and the browser, AI and firs
     for (const c of ['voice:pc-browsers', 'voice:pc-ai-models']) assert.match(js, new RegExp(`call\\('${c}'`), c);
     assert.match(js, /\(not found\)/);
     assert.match(js, /\$\('pc-browser-none'\)\.hidden = /);
+    // every browser web-browser.js knows has its name in the window, and "Automatic" is there
+    const { BROWSERS } = require('../src/main/web-browser');
+    const names = new Function(`return (${/const BROWSER_NAMES = (\{[^}]*\});/.exec(js)[1]});`)();   // eslint-disable-line no-new-func
+    assert.deepEqual(names, { auto: 'Automatic', ...Object.fromEntries(Object.values(BROWSERS).map((b) => [b.id, b.name])) });
+    for (const b of Object.values(BROWSERS)) assert.ok(read('src', 'renderer', 'index.html').includes(b.name), `${b.name} is named under the picker`);
     assert.match(js, /\$\('pc-web-ai-note'\)\.hidden = /);
     const tab = read('src', 'renderer', 'index.html');
     assert.match(tab, /id="pc-browser-none"[^>]*>No supported browser found</);
@@ -1229,11 +1236,12 @@ function pcWebTab({ main, pc = { browser: 'firefox', webGuessAi: true, webAiMode
         el: (tag, a) => ({ tag, ...a }),
         call: (ch) => main(ch),
         renderPc: () => { renders += 1; api.renderPcWeb(S.voice.settings.pc); },
-        BROWSER_NAMES: { firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave' },
+        BROWSER_NAMES: { auto: 'Automatic', firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave' },
     };
     // eslint-disable-next-line no-new-func
     const api = new Function(...Object.keys(deps), `
-        let pcBrowsers = null, pcModels = null, pcWebAt = 0, pcWebLoading = null;
+        let pcBrowsers = null, pcAuto = null, pcModels = null, pcWebAt = 0, pcWebLoading = null;
+        ${/\n( {4}const autoBrowserName = .*;)\n/.exec(read('src', 'renderer', 'app.js').replace(/\r\n/g, '\n'))[1]}
         ${appFns('loadPcWeb', 'renderPcWeb')}
         return { loadPcWeb, renderPcWeb, state: () => ({ pcBrowsers, pcModels }) };`)(...Object.values(deps));
     const texts = (id) => $(id).options.map((o) => o.text);
@@ -1243,11 +1251,12 @@ function pcWebTab({ main, pc = { browser: 'firefox', webGuessAi: true, webAiMode
 test('final fix 12: a failed browser or model call is "not known yet", never "none found"', async () => {
     const x = pcWebTab({ main: async () => { throw new Error('ipc'); } });
     x.renderPcWeb({ browser: 'firefox', webAiModel: 'qwen2.5:14b' });
-    assert.deepEqual(x.texts('pc-browser'), ['Firefox'], 'before any answer: the saved browser, no "(not found)"');
+    assert.deepEqual(x.texts('pc-browser'), ['Automatic', 'Firefox'], 'before any answer: the saved browser, no "(not found)"');
     assert.deepEqual(x.texts('pc-web-ai-model'), ['qwen2.5:14b']);
     await x.loadPcWeb();
     assert.deepEqual(x.state(), { pcBrowsers: null, pcModels: null });
-    assert.deepEqual(x.texts('pc-browser'), ['Firefox']);
+    assert.deepEqual(x.texts('pc-browser'), ['Automatic', 'Firefox']);
+    assert.equal(x.$('pc-browser-gone').hidden, true);
     assert.equal(x.$('pc-browser-none').hidden, true, 'no "No supported browser found"');
     assert.equal(x.$('pc-web-ai-note').hidden, true, 'no "Ollama is not running"');
     assert.deepEqual(x.texts('pc-web-ai-model'), ['qwen2.5:14b']);
@@ -1256,11 +1265,12 @@ test('final fix 12: a failed browser or model call is "not known yet", never "no
 test('final fix 12: browsers are shown without waiting for the models (two calls, not one Promise.all)', async () => {
     let releaseModels;
     const x = pcWebTab({ main: (ch) => (ch === 'voice:pc-browsers'
-        ? Promise.resolve({ browsers: [{ id: 'chrome', name: 'Chrome' }] })
+        ? Promise.resolve({ browsers: [{ id: 'chrome', name: 'Chrome' }], auto: 'chrome' })
         : new Promise((res) => { releaseModels = () => res({ models: [] }); })) });
     const done = x.loadPcWeb();
     await new Promise((r) => setImmediate(r));
-    assert.deepEqual(x.texts('pc-browser'), ['Chrome', 'Firefox (not found)'], 'the answer counts: the saved one is not found');
+    assert.deepEqual(x.texts('pc-browser'), ['Automatic (Chrome)', 'Chrome', 'Firefox (not found)'], 'the answer counts: the saved one is not found');
+    assert.deepEqual([x.$('pc-browser-gone').hidden, x.$('pc-browser-gone').textContent], [false, 'Firefox is not on this PC, so websites open in Chrome.']);
     assert.equal(x.$('pc-browser-none').hidden, true);
     assert.equal(x.$('pc-web-ai-note').hidden, true, 'models still unknown');
     releaseModels();
@@ -1269,6 +1279,7 @@ test('final fix 12: browsers are shown without waiting for the models (two calls
     const none = pcWebTab({ main: async (ch) => (ch === 'voice:pc-browsers' ? { browsers: [] } : { models: ['qwen2.5:7b'] }) });
     await none.loadPcWeb();
     assert.equal(none.$('pc-browser-none').hidden, false, 'an answer of no browsers: say so');
+    assert.equal(none.$('pc-browser-gone').hidden, true, 'and no word about another one');
     assert.deepEqual(none.texts('pc-web-ai-model'), ['qwen2.5:14b', 'qwen2.5:7b']);
 });
 
@@ -1323,14 +1334,14 @@ test('voice:pc-browsers refreshes the registry and lists id and name; voice:pc-a
     };
     const browsers = make('voice:pc-browsers', {
         webRegistry: { refresh: async () => { calls.push('refresh'); } },
-        webHelpers: { browser: { found: () => { calls.push('found'); return [{ id: 'firefox', name: 'Firefox', exe: 'C:\\x.exe' }, { id: 'edge', name: 'Edge', exe: 'C:\\y.exe' }]; } } },
+        webHelpers: { browser: { auto: () => 'edge', found: () => { calls.push('found'); return [{ id: 'firefox', name: 'Firefox', exe: 'C:\\x.exe' }, { id: 'edge', name: 'Edge', exe: 'C:\\y.exe' }]; } } },
     });
-    assert.deepEqual(await browsers(), { browsers: [{ id: 'firefox', name: 'Firefox' }, { id: 'edge', name: 'Edge' }] });
+    assert.deepEqual(await browsers(), { browsers: [{ id: 'firefox', name: 'Firefox' }, { id: 'edge', name: 'Edge' }], auto: 'edge' });
     assert.deepEqual(calls, ['refresh', 'found'], 'the registry is read again before found()');
     const none = make('voice:pc-browsers', { webRegistry: null, webHelpers: null });
-    assert.deepEqual(await none(), { browsers: [] }, 'helpers failed to start: an empty list');
-    const failing = make('voice:pc-browsers', { webRegistry: { refresh: async () => { throw new Error('reg'); } }, webHelpers: { browser: { found: () => [{ id: 'chrome', name: 'Chrome' }] } } });
-    assert.deepEqual(await failing(), { browsers: [{ id: 'chrome', name: 'Chrome' }] });
+    assert.deepEqual(await none(), { browsers: [], auto: null }, 'helpers failed to start: an empty list');
+    const failing = make('voice:pc-browsers', { webRegistry: { refresh: async () => { throw new Error('reg'); } }, webHelpers: { browser: { auto: () => 'chrome', found: () => [{ id: 'chrome', name: 'Chrome' }] } } });
+    assert.deepEqual(await failing(), { browsers: [{ id: 'chrome', name: 'Chrome' }], auto: 'chrome' });
     const models = make('voice:pc-ai-models', { webHelpers: { web: { aiModels: async () => ['qwen2.5:7b', 'llama3'] } } });
     assert.deepEqual(await models(), { models: ['qwen2.5:7b', 'llama3'] });
     assert.deepEqual(await make('voice:pc-ai-models', { webHelpers: null })(), { models: [] });

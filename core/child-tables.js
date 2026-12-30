@@ -14,6 +14,7 @@ export const CHILD_TABLES = Object.freeze({
     activity_audit_members: ['audit_id', 'activity_audits', 'audit_id'],
     activity_audit_action_targets: ['action_id', 'activity_audit_actions', 'action_id'],
     steam_game_night_rsvps: ['night_id', 'steam_game_nights', 'id'],
+    event_date_votes: ['poll_id', 'event_date_polls', 'id'],
     poll_votes: ['poll_id', 'polls', 'id'],
     emoji_hunt_guesses: ['hunt_id', 'emoji_hunts', 'id'],
     fishing_tournament_entries: ['tournament_id', 'fishing_tournaments', 'id'],

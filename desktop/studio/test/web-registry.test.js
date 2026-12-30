@@ -37,12 +37,14 @@ test('refresh runs reg.exe by full path, no shell, once per browser per hive; re
     await r.refresh();
     assert.equal(r.read('firefox.exe'), 'C:\\FF\\firefox.exe');
     assert.equal(r.read('chrome.exe'), null);
-    assert.equal(r.read('notepad.exe'), null, 'only the four browsers');
-    assert.ok(ef.calls.length >= 4 && ef.calls.length <= 8);
+    assert.equal(r.read('notepad.exe'), null, 'only the browsers Studio knows');
+    const keys = ef.calls.map(([, args]) => args[1]);
+    assert.equal(new Set(keys).size, keys.length, 'each key once, although two browsers are called opera.exe');
+    assert.equal(keys.length, 11, 'six names, HKLM and HKCU, but not HKCU for the one HKLM already named');
     for (const [file, args, opts] of ef.calls) {
         assert.equal(file, 'C:\\Windows\\System32\\reg.exe');
         assert.equal(args[0], 'query');
-        assert.match(args[1], /^HK(LM|CU)\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\(firefox|chrome|msedge|brave)\.exe$/);
+        assert.match(args[1], /^HK(LM|CU)\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\(firefox|chrome|msedge|brave|vivaldi|opera)\.exe$/);
         assert.deepEqual(args.slice(2), ['/ve']);
         assert.equal(opts.shell, false);
         assert.ok(opts.timeout > 0 && opts.timeout <= 5000);

@@ -63,8 +63,9 @@
  *                            intent (the one run, or the one held for "confirm") carries that id: an alt-tab between
  *                            "close this" and "confirm" never moves the close to another window. Unresolved: refused
  *                            (result 'not_running'), nothing runs
- *       isLive()             true while Studio is live (main.js isLive(): OBS connected and streaming; recording alone is
- *                            not live). Read on every call; default () => false. Owner's decision (2026-12-10): viewers'
+ *       isLive()             true while Studio is live or cannot tell (main.js isLive(): OBS streams, or it runs and does
+ *                            not answer; recording alone is not live). Read on every call; default () => false.
+ *                            Owner's decision (2026-12-10): viewers'
  *                            text-to-speech played on stream can reach the mic and say "computer, mute my mic", so while
  *                            live and not pc.whileLive PC control is PAUSED: consider() returns null for everything (the
  *                            stretch goes down the stream path exactly as when PC control is off), and the pending

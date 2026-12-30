@@ -364,6 +364,8 @@ schedule run add setup
 schedule run edit estimate
 schedule signup create start
 schedule signup edit start
+schedule signup find-date closes
+schedule signup find-date dates
 schedule ticker event
 schedule unlink event
 server lookup id
@@ -524,6 +526,7 @@ schedule list create timezone
 schedule list set-start timezone
 schedule signup create timezone
 schedule signup edit timezone
+schedule signup find-date timezone
 socials twitter edit username
 socials twitter remove username
 soundboard delete sound

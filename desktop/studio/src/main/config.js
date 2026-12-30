@@ -58,8 +58,9 @@ const DEFAULTS = Object.freeze({
         // the owner approved for "open ... in <app>" (none: that command is refused); whileLive (Task 12b): keep PC control on while
         // streaming (off: paused while OBS streams, so viewers' text-to-speech cannot run a PC command).
         pc: { enabled: false, leadWord: 'computer', folders: [], nicknames: [], openWith: [], whileLive: false,
-            // voice browser: website nicknames [{ name, url }], the browser id, and the web guess / first-result switches
-            sites: [], browser: 'firefox', webGuessAi: true, webAiModel: 'qwen2.5:7b', webFirstResult: true } },
+            // voice browser: website nicknames [{ name, url }], the browser ('auto': Windows' default, else the first one found; or an id
+            // of web-browser.js), and the web guess / first-result switches
+            sites: [], browser: 'auto', webGuessAi: true, webAiModel: 'qwen2.5:7b', webFirstResult: true } },
     // 0.2.10: Sound Alerts and Blerp sources whose audio CertiFried manages, with their old settings for undo (alert-audio.js).
     alertAudio: { managed: false, at: null, sources: [] },
     // 0.2.11: programs the server's "Run a program on your PC" step may start, by name (programs.js). Empty: none.

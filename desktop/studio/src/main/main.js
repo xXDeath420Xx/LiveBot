@@ -68,7 +68,8 @@ const { createStreamMatcher } = require('./stream-matcher');
 const { SERVER_OUTCOME, voiceSummary, isPcOutcome } = require('./voice-server-log');
 const { prepareWords, containsPrivate } = require('./privacy-guard');
 const { createPrivateCheck } = require('./private-cache');
-const { isLiveFrom } = require('./live-state');
+const live = require('./live-state');
+const { createObsRunning } = require('./obs-running');
 // 0.2.31: PC voice commands ("computer, minimise Chrome"): windows, volume, files and folders, Whisper engine only. Nothing about
 // them goes to CertiFried: the server log gets an empty 'noise' line (voice-server-log.js), the activity list a plain label.
 const { createWin32 } = require('./pc-win32');
@@ -82,6 +83,7 @@ const { execFile } = require('node:child_process');
 const { createWebResolver } = require('./web-resolve');
 const { createWebBrowser } = require('./web-browser');
 const { createRegistryReader } = require('./web-registry');
+const { createDefaultBrowser } = require('./web-default');
 const { HOST, isApp } = require('./host');
 const { fallbackMic, appDefaultMic } = require('./voice-input');
 const { claim, isHeld, ELECTRON_MUTEX, APP_MUTEX } = require('./exclusive');
@@ -209,7 +211,8 @@ function uiState() {
         link: linkView(),
         sound: { settings: s.sound, library: library.list().map(({ name, source }) => ({ name, source })), localDir: library.localDir, lastSync, playing: sound.state() },
         hotkeys: s.hotkeys, hotkeyFailures, automations,
-        app: s.app, update: updater ? { ...updater.status, live: isLive(), ...demoUpdate() } : { state: 'idle' },
+        live: liveNow(),
+        app: s.app, update: updater ? { ...updateView(), ...demoUpdate() } : { state: 'idle' },
         keySending: keys.available,
         voice: voiceView(),
         alertAudio: alertAudio ? alertAudio.status() : null,
@@ -863,8 +866,8 @@ async function pcAppList() {
 
 /**
  * The website resolver and the browser for the browser voice commands. The browser is started by the CertiFried Studio App's
- * own process when Studio runs inside it (appLaunch.launch). voice.pc.browser: firefox | chrome | edge | brave; an unknown id
- * (hand-edited settings) is Firefox. The App Paths registry is read once now into a cache (found() is synchronous).
+ * own process when Studio runs inside it (appLaunch.launch). voice.pc.browser: 'auto' (Windows' default, else the first one
+ * found) or an id of web-browser.js. The App Paths registry is read once now into a cache (found() is synchronous).
  * The ".com exists" check asks DNS directly (a Resolver: c-ares, so a slow DNS server holds no libuv thread), A then AAAA,
  * 1.5 s and one try each: true when either answers with an address. A Resolver is made per lookup: one made at startup
  * keeps the DNS servers it read then, so after a VPN or WAN failover change every check would time out.
@@ -886,7 +889,8 @@ function createWebHelpers({ win32 }) {
     const browser = createWebBrowser({
         win32, launch: appLaunch.launch, env: process.env, logger: log,
         readRegistry: (exe) => webRegistry.read(exe),
-        getChoice: () => (['firefox', 'chrome', 'edge', 'brave'].includes(pcSettings().browser) ? pcSettings().browser : 'firefox'),
+        getDefault: createDefaultBrowser({ logger: log }),
+        getChoice: () => pcSettings().browser,
     });
     return { web, browser };
 }
@@ -1563,9 +1567,21 @@ function trayImage(on) {
     return img.isEmpty() ? nativeImage.createFromPath(path.join(ASSETS, 'icon.png')).resize({ width: 16, height: 16 }) : img.resize({ width: 16, height: 16 });
 }
 
-// 0.2.16: "live" means OBS is streaming. Studio never restarts itself, and while live the tray will not restart it either.
+// "Live" means OBS is streaming: 'live', 'not_live', or 'unknown' while OBS runs (or sits on another PC) and does not answer.
+const obsRunning = createObsRunning({
+    logger: { warn: (...a) => log?.warn(...a) },
+    onChange: () => { try { pcVoice?.paused?.(); } catch { /* ignore */ } updateTray(); pushState(); },
+});
+function liveNow() {
+    return live.liveState({ snapshot: () => obs?.snapshot?.(), host: config?.get?.().obs?.host, obsRunning: obsRunning.running });
+}
+/** For everything that must not happen during a stream: true while live and while Studio cannot tell. */
 function isLive() {
-    return isLiveFrom(() => obs?.snapshot?.());
+    return live.mayBeLive(liveNow());
+}
+function updateView() {
+    const state = liveNow();
+    return { ...updater.status, live: live.mayBeLive(state), unsure: state === 'unknown' };
 }
 
 // Screenshots for the guide only (unpackaged): CF_STUDIO_DEMO_UPDATE='{"state":"ready","version":"0.2.17"}'.
@@ -1576,7 +1592,7 @@ function demoUpdate() {
 
 function installUpdate({ confirmLive = false } = {}) {
     if (updater?.status.state !== 'ready') throw new Error('No update is ready yet.');
-    if (isLive() && !confirmLive) return { live: true };
+    if (isLive() && !confirmLive) return { live: true, unsure: liveNow() === 'unknown' };
     if (updater.installNow()) quitting = true;
     return {};
 }
@@ -1586,10 +1602,11 @@ function updateTray() {
     if (!tray) return;
     const on = engine?.status === 'connected';
     const line = `CertiFried: ${ENGINE_STATUS[engine?.status || 'idle'] || '-'} · OBS: ${OBS_STATUS[obs.status] || obs.status}`;
-    const u = updater ? { ...updater.status, live: isLive() } : { state: 'idle' };
+    const u = updater ? updateView() : { state: 'idle' };
     const ut = updateText(u);
     const updateItem = ut.canInstall
-        ? (u.live ? { label: `Restart and update to ${u.version} (after you stop streaming)`, enabled: false } : { label: `Restart and update to ${u.version}`, click: () => { try { installUpdate(); } catch { /* nothing ready */ } } })
+        ? (u.unsure ? { label: `Update to ${u.version}...`, click: showWindow }   // the window asks first: OBS does not say whether you are live
+            : u.live ? { label: `Restart and update to ${u.version} (after you stop streaming)`, enabled: false } : { label: `Restart and update to ${u.version}`, click: () => { try { installUpdate(); } catch { /* nothing ready */ } } })
         : { label: 'Check for updates', enabled: ut.canCheck && !!updater, click: () => { updater.check({ manual: true }).catch(() => {}); } };
     // Rebuilt only when something on it changed (OBS state events are frequent).
     const key = JSON.stringify([on, line, ut.tray, updateItem.label, updateItem.enabled]);
@@ -1761,7 +1778,7 @@ function registerIpc() {
         pushState();
         return {};
     });
-    handle('app:checkUpdates', async () => ({ update: { ...(await updater.check({ manual: true })), live: isLive() } }));
+    handle('app:checkUpdates', async () => ({ update: { ...(await updater.check({ manual: true })), ...updateView() } }));
     handle('app:installUpdate', async ({ confirmLive }) => installUpdate({ confirmLive: confirmLive === true }));
     handle('app:openLogs', async () => { await shell.openPath(path.dirname(log.file)); return {}; });
     handle('app:openPage', async ({ page }) => {
@@ -2155,9 +2172,9 @@ function registerIpc() {
     // The Voice tab's browser picker: the registry is read again, so a browser installed since startup shows up.
     handle('voice:pc-browsers', async () => {
         try { await webRegistry?.refresh(); } catch (e) { log.warn('the browser list could not be refreshed', { error: e?.message }); }
-        let list = [];
-        try { list = webHelpers?.browser?.found() || []; } catch (e) { log.warn('the browsers could not be listed', { error: e?.message }); }
-        return { browsers: list.map((b) => ({ id: b.id, name: b.name })) };
+        let list = [], auto = null;
+        try { list = webHelpers?.browser?.found() || []; auto = webHelpers?.browser?.auto() || null; } catch (e) { log.warn('the browsers could not be listed', { error: e?.message }); }
+        return { browsers: list.map((b) => ({ id: b.id, name: b.name })), auto };
     });
     // Ollama's models for the "local AI guess" picker; empty when Ollama is not running
     handle('voice:pc-ai-models', async () => {
@@ -2458,6 +2475,7 @@ app.whenReady().then(() => {
 
     obs.on('status', (st, d) => {
         log.info('OBS', { status: st, ...(d || {}) });
+        obsRunning.watch(st !== 'connected');
         if (st === 'connected') {
             addActivity({ kind: 'info', title: `OBS connected${d?.version ? ` (${d.version})` : ''}`, ok: true });
             vodSafe.ensure('connect').catch(() => {});
@@ -2508,7 +2526,7 @@ app.whenReady().then(() => {
         updateTray();
     });
 
-    step('OBS', () => obs.configure(config.get().obs));
+    step('OBS', () => { obsRunning.watch(true); obs.configure(config.get().obs); });
     step('hotkeys', applyHotkeys);
     step('CertiFried connection', buildEngine);
     step('lights', () => { if (config.get().lights.enabled) findLights().catch((e) => log.warn('lights could not be found', { error: e.message })); });
@@ -2572,7 +2590,7 @@ app.on('will-quit', () => {
     try { pcAudio?.stop(); } catch { /* ignore */ }
     try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
     try { engine?.stop(); } catch { /* ignore */ }
-    try { obs?.stop(); } catch { /* ignore */ }
+    try { obs?.stop(); obsRunning.watch(false); } catch { /* ignore */ }
     try { lights?.close(); } catch { /* ignore */ }
     try { voicemeeter?.close(); } catch { /* ignore */ }
     try { heartSender?.close(); heart?.close(); } catch { /* ignore */ }

@@ -181,6 +181,7 @@ export const TABLE_MAP = Object.freeze({
     smoke_circles: K(['host_id'], 'others_content'),
     statrole_grants: K(['user_id'], 'operational'),
     steam_game_nights: K(['host_id'], 'others_content'),
+    event_date_polls: K(['host_id'], 'others_content'),   // migration 792
     steam_watchers: K(['mention_user_ids'], 'server_config'),
     suggestions: K(['user_id'], 'staff_submissions'),
     tags: K(['creator_id'], 'others_content'),

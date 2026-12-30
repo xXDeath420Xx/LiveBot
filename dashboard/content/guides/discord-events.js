@@ -1,13 +1,13 @@
 // Checked against: dashboard/views/partials/manage/discord-native.ejs, dashboard/routes/api/features/welcome-screen.js,
 // dashboard/routes/api/features/onboarding.js, dashboard/routes/api/features/discord-soundboard.js,
 // dashboard/routes/api/features/scheduled-events.js, core/manage-nav.js, core/feature-config-spec.js (event-reminders),
-// core/event-reminder-manager.js, core/event-reminder-helpers.js, core/event-cards.js, commands/community/schedule.js (discord and signup groups),
+// core/event-reminder-manager.js, core/event-reminder-helpers.js, core/event-cards.js, core/event-date-polls.js, core/event-calendar.js, commands/community/schedule.js (discord and signup groups),
 // core/command-registration.js, core/universal-commands.js (describePath), docs/command-split-2026-11-18.md.
 export default {
     slug: 'discord-events',
     title: 'Server events, welcome screen and onboarding',
     area: 'tools',
-    summary: 'Edit Discord\'s own welcome screen, onboarding, soundboard and server events from the dashboard, let people sign up for an event, and remind them before it starts.',
+    summary: 'Edit Discord\'s own welcome screen, onboarding, soundboard and server events from the dashboard, let people sign up for an event or find a date for it, put the events into calendars, and remind people before the start.',
     result: {
         image: 'discord-events-discord',
         caption: 'The post the bot makes in your channel when a server event starts, with a ping for the role you chose.',
@@ -47,6 +47,22 @@ export default {
             command: '/schedule signup create title:Movie night start:2027-01-15 20:00 timezone:Europe/London seats:8 reminder:30',
         },
         {
+            title: 'Find a date with a poll',
+            text: [
+                'On **Event sign-ups and reminders**, under **Find a date**, select **New poll**. Give it a **Title**, a **Channel** and 2 to 25 **Dates**; more do not fit in the menu Discord shows. Everybody sees the dates in their own time, marks all they can make, and can change that until **Voting closes**. Leave that empty and voting closes an hour before the first date, or halfway to it when it is less than two hours away.',
+                'When voting closes, the host is mentioned under the card with the best dates. The bot never chooses: the host, or somebody with **Manage Events**, presses **Choose a date** on the card or **Choose** on the dashboard, before or after voting closes. The event is posted then, and everybody who can make that date is in and is told; **Can\'t come** takes them out. On the dashboard you can add seats, a reminder and repeats first.',
+            ],
+            command: '/schedule signup find-date title:Movie night dates:2027-01-15 20:00, 2027-01-16 20:00, 2027-01-22 19:00 timezone:Europe/London',
+        },
+        {
+            title: 'Show the events in a calendar',
+            text: [
+                'For one event, press **Add to calendar** on its card: you get a file for any calendar app and a button for Google Calendar. That is a copy, so later changes do not reach it.',
+                'For all of them, make a link on **Event sign-ups and reminders** under **Calendar link**. It is off until you do. Google Calendar, Apple Calendar, Outlook and other apps read the sign-up events from it, also changed and cancelled ones; nothing goes back from the calendar to Discord. Whoever has the link can read the title, time and details of every sign-up event, also from private channels, but no names of members. **Make a new link** and **Turn off** stop the old one at once.',
+                'Calendar apps look for changes when they like, so a change does not show at once. Google does not say how often it looks; it can take a day or longer.',
+            ],
+        },
+        {
             title: 'Remind members and announce the start',
             text: [
                 'For Discord server events: on **Event sign-ups and reminders**, turn on **DM reminders to members who clicked Interested** and set **Remind this many minutes before the start** (5 to 1440, 30 by default). Both reminders and announcements are off until you turn them on.',
@@ -67,7 +83,7 @@ export default {
     notes: [
         'Reminder DMs go only to members who clicked **Interested** on the event, and a member gets at most 6 of them an hour. Each DM has a **Stop reminders from this server** button; `/schedule discord reminders enabled:False` does the same.',
         'Moving an event to a new start time sends its reminder and start announcement again for the new time. A start announcement is skipped if the bot was offline for the first 15 minutes after the start.',
-        '`/schedule signup` posts, changes, lists and cancels the same events as the dashboard and needs **Manage Events**. You can only choose a channel you can write in and a role you may ping yourself. When a card is deleted in Discord, no reminder goes out for it and it does not repeat; **Post again** on the dashboard brings it back with its answers.',
+        '`/schedule signup` posts, changes, lists and cancels the same events as the dashboard, posts date polls and needs **Manage Events**. You can only choose a channel you can write in and a role you may ping yourself. When a card is deleted in Discord, no reminder goes out for it and it does not repeat; **Post again** on the dashboard brings it back with its answers.',
         'Taking a repeating event off the list leaves the event that is planned already. `/schedule discord recurring-list` shows the ids, `recurring-pause id: paused:True` pauses one, and `recurring-remove id: cancel_upcoming:True` cancels its planned event as well.',
         'A repeating event that fails to create its next event 10 times in a row pauses itself; your server log says so when that log category is switched on, and the overview of the dashboard lists it. Fix the cause, then press **Resume**.',
         '`/schedule discord settings` needs **Manage Server**; the dashboard page has the same settings.',

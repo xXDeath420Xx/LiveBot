@@ -103,6 +103,7 @@ export const LISTED = Object.freeze([
     ['Polls (your vote and your bet)', `polls poll_votes poll_bets tournaments tournament_participants tournament_matches competition_entries
         grow_competitions lfg_posts lfg_participants mentors`],
     ['Your answer on the card of an event or a game night', 'steam_game_nights steam_game_night_rsvps'],
+    ['Which dates you can make', 'event_date_polls event_date_votes'],
     ['Event reminders you signed up for', `event_subscriptions event_reminder_optouts event_schedule_events event_schedule_posts recurring_events
         scheduled_events_config`],
     ['Your answers to a server\'s forms', 'form_submissions form_replies form_dm_deliveries form_sessions'],

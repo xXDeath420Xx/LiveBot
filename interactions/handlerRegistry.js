@@ -127,6 +127,7 @@ import { handleActivityOpen } from '../handlers/activities/launch.js';
 import { handleFishAgain, handleFishSellAll, handleFishInv, handleFishPrestige } from './buttons/fish_actions.js';
 import { handleSoundboardPlay, handleSoundboardPage } from './buttons/soundboard_play.js';
 import { handleSteamLibraryButton, handleSteamLibraryPasteModal } from './buttons/steam_library.js';
+import { handleEventDates } from './buttons/event_dates.js';
 import { handleDiscoverSelect } from './discover-handler.js';
 import { handleHelpCategorySelect, handleHelpPage } from '../commands/tools/help.js';
 import { handleHeistButton, handleHeistStakeModal } from './buttons/heist_buttons.js';
@@ -428,6 +429,8 @@ export const buttonHandlers = {
 
   // Steam library panel (static ids) + game night RSVPs (stlib_rsvp:<nightId>:<in|maybe|out>).
   'stlib_': handleSteamLibraryButton,
+  // Date polls (evdate_<what>:<pollId>); their menus are below.
+  'evdate_': handleEventDates,
   // Economy heists (heist:join|cancel:<heistId>) and trades (trade:acc|ctr|dec|can:<tradeId>); ids ride in the customId.
   'heist:': handleHeistButton,
   'trade:': handleTradeButton,
@@ -458,6 +461,8 @@ export const selectMenuHandlers = {
   'vroomi:': handleRoomPick,
   // Go Fish's "Ask for…" menu in a player's private hand view (core/board-games/manager.js): bgm:<matchId>:ask
   'bgm:': handleBoardGameButton,
+  // Date polls: the dates somebody can make, and the one the host chooses
+  'evdate_': handleEventDates,
   'forward-msg:dst:': handleForwardMessageSelect,
   'build_add_channel_cat': handleAddChannelCategory,
   // one menu per shade group: colour_pick:pinks, colour_pick:warm, …

@@ -210,6 +210,8 @@ test('control of the PC by voice: off, paused while live, nothing of it reaches 
     assert.ok(privacy.includes('id="voice-web"') && privacy.includes('DuckDuckGo') && privacy.includes('that one name'), 'privacy: what is looked up');
     assert.ok(!privacy.includes('It only opens addresses on certifriedmultitool.com'), 'privacy: the sentence that stopped being true');
     assert.ok(render('studio-how-it-works', f).includes('id="pc-voice"'), 'how it works: a section');
+    const { BROWSERS } = require(path.join(studio, 'src/main/web-browser.js'));
+    for (const b of Object.values(BROWSERS)) for (const page of ['studio-privacy', 'studio-how-it-works']) assert.ok(render(page, f).includes(b.name), `${page} names ${b.name}`);
     assert.ok(render('studio-overview', f).includes('href="/studio/how-it-works#pc-voice"'), 'overview: a line');
     assert.ok(render('studio-faq', f).includes('id="pc-voice-others"'), 'questions: who can use it');
     const { getGuide } = await import('../dashboard/content/guides/index.js');

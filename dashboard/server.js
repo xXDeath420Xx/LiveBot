@@ -119,6 +119,7 @@ import publicScamsRouter from './routes/public/scams.js';
 import { threatsRouter } from './routes/public/threats.js';
 import * as openData from './content/open-data.js';
 import publicCountdownRouter from './routes/public/countdown.js';
+import eventCalendarRouter from './routes/public/event-calendar.js';
 import streamRouter from './routes/stream.js';
 import showcaseRouter from './routes/showcase.js';
 import closedPages from './routes/closed-pages.js';
@@ -657,6 +658,9 @@ function start(botClient) {
     // Public holiday countdown pages — /countdown/:slug (HTML, OG unfurl), .png, .json.
     // Mounted at '/' because the router owns the full /countdown/* path prefix.
     app.use('/', publicCountdownRouter);
+
+    // The calendar of a server's events for calendar apps: /calendar/<secret>.ics. The secret in the address is the access.
+    app.use('/', eventCalendarRouter);
 
     // Ko-fi webhook receiver — form-urlencoded, parsed by the router itself. No signature
     // header exists; auth is the URL token + the verification_token inside the payload.

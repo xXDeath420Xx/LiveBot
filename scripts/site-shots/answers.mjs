@@ -57,7 +57,8 @@ export function commonAnswers(demo) {
         [at('streaming/teams/excluded'), () => ({ success: true, excluded: [] })],
         [at('stream-roundup'), () => ({ success: true, zone: 'Europe/London', last: 'Last post: October 2026.' })],
         [at('staff-links'), () => ({ on: false, channels: [], roles: [] })],
-        [at('event-cards'), () => ({ events: [] })],
+        [at('event-cards'), () => ({ events: [], polls: [] })],
+        [at('event-cards/calendar'), () => ({ link: null })],
         [at('music-panel'), () => ({ channelId: null, channel: null })],
     ];
 }

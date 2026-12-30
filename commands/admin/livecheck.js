@@ -7,7 +7,7 @@
  * this guild's streamers only, and reports what newly fired.
  */
 import { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
-import { rescanGuildStreamers } from '../../core/stream-manager.js';
+import { rescanServer, membersText } from '../../core/live-members.js';
 
 const data = new SlashCommandBuilder()
     .setName('livecheck')
@@ -22,16 +22,18 @@ async function execute(interaction) {
     await interaction.deferReply({ flags: 64 });
     const fresh = interaction.options.getBoolean('force') ?? true;
     try {
-        const result = await rescanGuildStreamers(interaction.guildId, { fresh });
+        const result = await rescanServer(interaction.guildId, interaction.guild, { fresh });
         const embed = new EmbedBuilder()
             .setColor(result.announced ? 0x4fc38a : 0x7aa2f7)
             .setTitle(result.announced ? '✅ Rescan complete — found live streamers' : 'ℹ️ Rescan complete — nothing new')
             .setDescription([
-                `**${result.scope}** tracked streamer(s) scanned`,
+                result.scope ? `**${result.scope}** tracked streamer(s) scanned` : 'This server follows nobody yet, so there was no list to scan.',
                 result.announced ? `**${result.announced}** newly announced` : 'No streamers newly announced.',
                 result.noAnswer ? `${result.noAnswer} gave no answer; the bot asks them again every minute` : '',
                 result.errors ? `*${result.errors} error(s) during scan — see logs*` : '',
             ].filter(Boolean).join('\n'));
+        const members = membersText(result.members);
+        if (members) embed.addFields({ name: 'Live members who are not on the list', value: `${members}\nAdd them on the dashboard: Streamers, "Rescan live".`.slice(0, 1024) });
         if (result.newlyLive?.length) {
             embed.addFields({
                 name: 'Just posted',

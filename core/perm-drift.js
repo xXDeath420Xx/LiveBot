@@ -175,6 +175,7 @@ export async function collectNeeds(guildId, guild = null) {
     for (const r of await rows('SELECT channel_id FROM channel_post_rules WHERE guild_id = ? AND enabled = 1 AND thread_enabled = 1', g)) ch(r.channel_id, 'Threads under posts', ['ViewChannel', 'CreatePublicThreads']);
 
     for (const r of await rows('SELECT DISTINCT channel_id FROM steam_game_nights WHERE guild_id = ? AND title IS NOT NULL AND closed_at IS NULL', g)) ch(r.channel_id, 'Event sign-ups');
+    for (const r of await rows('SELECT DISTINCT channel_id FROM event_date_polls WHERE guild_id = ? AND closed_at IS NULL', g)) ch(r.channel_id, 'Date polls');
     // The song under the voice channel: only where somebody switched it on. Not chosen means on where the permission is there.
     const [music] = await rows('SELECT enabled, song_status FROM music_config WHERE guild_id = ?', g);
     if (music && on(music.enabled) && on(music.song_status)) needs.push({ kind: 'guild', feature: 'The song under the voice channel', perms: ['SetVoiceChannelStatus'], quiet: true, page: 'music' });

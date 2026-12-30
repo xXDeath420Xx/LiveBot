@@ -69,7 +69,7 @@ export async function scanGuildForActiveStreamers(client, guildId) {
             if (member.user.bot) continue;
             if (!isStreamingToTrack(member.presence, wantYouTube)) continue;
 
-            await autoRegisterStreamer(null, member.presence);
+            await autoRegisterStreamer(null, member.presence, { asked: true });
             found++;
         }
 
@@ -210,16 +210,18 @@ export default {
 /**
  * Auto-register a member who starts streaming: Twitch on every mapping, YouTube on mappings with track_youtube.
  */
-async function autoRegisterStreamer(oldPresence, newPresence) {
-    await autoRegisterTwitch(oldPresence, newPresence);
-    await autoRegisterYouTubeStatus(oldPresence, newPresence);
+// asked: staff saved a rule or pressed the button. The half-hour pause between looks is not for them: it also starts in a server
+// without a rule, so the first rule somebody saved passed over everybody who had gone live in the half hour before it.
+async function autoRegisterStreamer(oldPresence, newPresence, { asked = false } = {}) {
+    await autoRegisterTwitch(oldPresence, newPresence, asked);
+    await autoRegisterYouTubeStatus(oldPresence, newPresence, asked);
 }
 
 /**
  * YouTube: a Streaming status with a YouTube URL starts (core/auto-track-platforms.js does the rest).
  * Its own cooldown key, so a Twitch check never holds a YouTube one back.
  */
-async function autoRegisterYouTubeStatus(oldPresence, newPresence) {
+async function autoRegisterYouTubeStatus(oldPresence, newPresence, asked = false) {
     try {
         const now = streamingActivity(newPresence.activities, 'youtube');
         if (!now || streamingActivity(oldPresence?.activities, 'youtube')) return;
@@ -231,7 +233,7 @@ async function autoRegisterYouTubeStatus(oldPresence, newPresence) {
 
         const cacheKey = `${guildId}:${userId}:youtube`;
         const lastCheck = recentlyChecked.get(cacheKey);
-        if (lastCheck && Date.now() - lastCheck < CHECK_COOLDOWN_MS) return;
+        if (!asked && lastCheck && Date.now() - lastCheck < CHECK_COOLDOWN_MS) return;
         recentlyChecked.set(cacheKey, Date.now());
 
         const member = newPresence.member || await newPresence.guild.members.fetch(userId).catch(() => null);
@@ -248,7 +250,7 @@ async function autoRegisterYouTubeStatus(oldPresence, newPresence) {
  * Auto-register Twitch streamers when a member with a configured role starts streaming.
  * Acts as a fallback — skips members already tracked by self-promo, teams, or manual subs.
  */
-async function autoRegisterTwitch(oldPresence, newPresence) {
+async function autoRegisterTwitch(oldPresence, newPresence, asked = false) {
     try {
         // Check if the user just started a Twitch streaming activity
         const allStreamingActivities = newPresence.activities?.filter(a => a.type === ActivityType.Streaming);
@@ -273,7 +275,7 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
 
         // Cooldown check
         const lastCheck = recentlyChecked.get(cacheKey);
-        if (lastCheck && Date.now() - lastCheck < CHECK_COOLDOWN_MS) return;
+        if (!asked && lastCheck && Date.now() - lastCheck < CHECK_COOLDOWN_MS) return;
         recentlyChecked.set(cacheKey, Date.now());
 
         // ── community_twitch_links auto-population ───────────────────────────

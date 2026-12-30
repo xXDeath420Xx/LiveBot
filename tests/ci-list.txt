@@ -552,6 +552,7 @@ tests/read-forms.test.js
 tests/forms-to-labels.test.js
 tests/own-server-channels.test.js
 tests/event-cards.test.js
+tests/event-dates.test.js
 tests/ticket-parity-flow.test.js
 tests/auto-publisher-channels.test.js
 tests/auto-track-options.test.js
@@ -890,6 +891,9 @@ tests/holiday-custom-bot-pins.test.js
 tests/holiday-fourtwenty-default.test.js
 tests/next-time-only.test.js
 tests/takeover-cannabis-optin.test.js
+tests/takeover-page-stays-open.test.js
+tests/takeover-panel-roles.test.js
+tests/takeover-panel-reading.test.js
 tests/migration-531-smoke-grandfather.test.js
 tests/twitch-client-channel-sync.test.js
 tests/team-apply-page.test.js
@@ -969,6 +973,7 @@ tests/tiktok-video-switch.test.js
 tests/rss-feed-window.test.js
 tests/live-end.test.js
 tests/live-rescan.test.js
+tests/live-members.test.js
 tests/streamer-bulk-change.test.js
 tests/supporter-round.test.js
 tests/team-channel-guard.test.js

@@ -191,9 +191,9 @@ export const PAGE_HELP = Object.freeze({
     starboard: { help: 'Reposts messages that get enough of a chosen reaction to a highlights channel. You can run several boards, each with its own channel, emoji, threshold and channel rules.' },
     birthday: { help: 'Members save their birthday and the bot announces it on the day, with an optional card and role.' },
     confessions: { help: 'Members send a confession to the bot and it posts it without their name. Members never see who sent one; server admins can reveal the sender on this page for 30 days to deal with abuse, and every reveal is written to the audit log.' },
-    cannabis: { help: `Off until you switch it on: smoke circles, a strain database, trivia and stats for cannabis servers. From ${ADULT_ONLY_FROM_DAY} the commands and the 4:20 clock only work in channels marked 18+ in Discord; a role can limit them to adults as well.` },
+    cannabis: { help: `Off until you switch it on: smoke circles, a strain database, trivia and stats for cannabis servers. From ${ADULT_ONLY_FROM_DAY} the commands and what the bot posts by itself keep to channels marked 18+ in Discord; a role can limit them to adults as well.` },
     communitygoals: { help: 'Server-wide goals, such as a message or member count, with live progress, an announcement at each milestone and a reward for everybody who helped. Add, change and stop them here.' },
-    grow: { help: `Off until you switch it on: calculators, a strain database, grow journals, timers and competitions for growers. From ${ADULT_ONLY_FROM_DAY} the commands and journal posts only work in channels marked 18+ in Discord; a role can limit them to adults as well.` },
+    grow: { help: `Off until you switch it on: calculators, a strain database, grow journals, timers and competitions for growers. From ${ADULT_ONLY_FROM_DAY} the commands and what the bot posts by itself keep to channels marked 18+ in Discord; a role can limit them to adults as well.` },
     qotd: { help: 'Asks a question in a channel every day or on chosen days, from our library or from decks of your own, as a message or a poll. The page shows what comes next, and can post one now.' },
     rankcard: { help: 'Defaults and limits for the rank card members see with the rank command, including whether they may upload their own background.' },
     selfcare: { help: 'Tools for habits, mood tracking, breathing exercises, tasks and daily challenges. Mood tracking is always private; with private replies on, the typed commands such as /habit answer by DM.' },
@@ -203,7 +203,7 @@ export const PAGE_HELP = Object.freeze({
     polls: { help: 'Create polls with a button for each answer, see the results, and edit or end the ones still open.' },
     suggestions: { help: 'Members post suggestions that others vote on, or that wait for staff approval first if you require it. Staff approve, reject, tag or mark them implemented, and the author is told by DM.' },
     'event-reminders': {
-        help: 'Post an event people sign up for, with seats, a waiting list and a reminder. For events made in Discord itself, it can remind members who clicked Interested and announce the start in a channel.',
+        help: 'Post an event people sign up for, with seats, a waiting list and a reminder, or a poll that finds its date, and link it all to calendar apps. For events made in Discord itself, it can remind who clicked Interested and announce the start.',
         recommended: {
             note: 'DM reminders 30 minutes before the start. Members can opt out from the DM itself.',
             values: { 'fc-f-dm_reminders_enabled': true, 'fc-f-reminder_minutes': 30 },

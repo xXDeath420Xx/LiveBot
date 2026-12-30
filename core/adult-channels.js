@@ -13,12 +13,16 @@ import { isAgeRestricted } from './nsfw-logic.js';
  *                                        old prefix commands (core/prefix-command-manager.js). It is Discord's rule, not a
  *                                        choice of the server, so it holds for administrators and the bot owner too.
  *   refusedHere(interaction)             for the buttons and forms of an answer that is still open
- *   mayPostHere(channel)                 for the 4:20 clock (core/fourtwenty-panel.js) and the copies of grow journals
- *                                        (commands/community/grow-journal-handler.js), which the bot posts by itself
+ *   mayPostHere(channel)                 for everything the bot posts by itself: the 4:20 clock (core/fourtwenty-panel.js), the
+ *                                        toke leaderboard and the turns of a smoke circle (jobs/cannabis-scheduler.js), copies of
+ *                                        grow journals (commands/community/grow-journal-handler.js), grow tips
+ *                                        (events/scheduledGrowTips.js), grow reminders (jobs/grow-reminder-scheduler.js) and
+ *                                        competitions (commands/community/grow-handlers.js)
  *
  * Which commands: those of the features with `adultOnly` in core/feature-config-spec.js. A thread counts as the channel it
- * belongs to. What else the bot posts by itself (the toke leaderboard, grow tips, reminders, competitions) goes on; the
- * settings pages say which of those channels is not marked and what stops there (core/adult-channel-notice.js).
+ * belongs to. The settings pages say which of the chosen channels is not marked and what stops there
+ * (core/adult-channel-notice.js). Two things are not lost with their channel: a grow reminder comes by DM, or waits where the
+ * server has reminder DMs off, and a competition is announced where the command was used.
  *
  * Discord has a mark for the commands themselves too (`nsfw: true`). It is not used, on purpose: an app in the App Directory
  * may not have one command with it, and the main bot is kept fit for the directory (core/guild-scoped-deploy.js); where no

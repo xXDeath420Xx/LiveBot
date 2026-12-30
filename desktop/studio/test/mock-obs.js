@@ -42,6 +42,7 @@ function freshState() {
         profile: { 'Output.Mode': 'Advanced', 'AdvOut.TrackIndex': '1', 'AdvOut.VodTrackEnabled': 'true', 'AdvOut.VodTrackIndex': '2', 'AdvOut.RecTracks': '1',
             'Audio.MonitoringDeviceId': '{0.0.0.00000000}.{22222222-2222-4222-8222-222222222222}', 'Audio.MonitoringDeviceName': 'Headphones (mock)' },
         profileWrites: [],
+        silent: new Set(),   // request types that fail, for tests of an OBS that does not say whether it streams
         uuidSeq: 0,
     };
 }
@@ -72,6 +73,7 @@ async function startMockObs({ password = null, rpcVersion = 1 } = {}) {
             if (eventName) emit(eventName, { outputActive: on, outputState: on ? 'OBS_WEBSOCKET_OUTPUT_STARTED' : 'OBS_WEBSOCKET_OUTPUT_STOPPED' });
             return res({});
         };
+        if (state.silent.has(type)) return res(undefined, 702, 'No answer (test).');
         switch (type) {
             case 'GetVersion': return res({ obsVersion: '31.0.0', obsWebSocketVersion: '5.5.0', rpcVersion: 1 });
             case 'GetSceneList': return res({ currentProgramSceneName: state.program, currentPreviewSceneName: state.preview, scenes: Object.keys(state.scenes).map((s, i, a) => ({ sceneName: s, sceneIndex: a.length - 1 - i })) });

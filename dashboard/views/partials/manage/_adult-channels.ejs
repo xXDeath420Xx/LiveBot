@@ -25,7 +25,7 @@ const acCanMark = !!ac && (ac.markable.length > 0 || ac.chosen.some((c) => c.can
     <div class="cf-notice <%= acStarted && !(ac && ac.on && ac.nowhere) ? 'is-info' : 'is-warn' %>" role="note">
         <div class="cf-notice-body">
             <span class="cf-notice-title"><%= acStarted ? 'These commands only answer in channels marked 18+ in Discord.' : `From ${adultRule.fromText}, these commands only answer in channels marked 18+ in Discord.` %></span>
-            <p><%= acStarted ? 'Somebody' : 'Until then nothing changes. After that, somebody' %> who uses one in another channel, typed or from the menu, is told where it works. A thread counts as the channel it belongs to. <%= feature === 'grow' ? 'Journal posts follow the same rule.' : 'The 4:20 clock follows the same rule.' %><% if (ac && ac.on && ac.nowhere) { %> <strong><%= ac.limited ? 'None of the channels the commands are limited to is marked' : 'No channel in this server is marked' %><%= acStarted ? ', so they answer nowhere.' : ' yet.' %></strong><% } %></p>
+            <p><%= acStarted ? 'Somebody' : 'Until then nothing changes. After that, somebody' %> who uses one in another channel, typed or from the menu, is told where it works. A thread counts as the channel it belongs to. <%= feature === 'grow' ? 'What the bot posts by itself follows the same rule: journal posts, daily tips, competitions and reminders. A reminder comes by DM instead, or waits where reminder DMs are off.' : 'What the bot posts by itself follows the same rule: the 4:20 clock, the leaderboard and the turns of a smoke circle.' %><% if (ac && ac.on && ac.nowhere) { %> <strong><%= ac.limited ? 'None of the channels the commands are limited to is marked' : 'No channel in this server is marked' %><%= acStarted ? ', so they answer nowhere.' : ' yet.' %></strong><% } %></p>
         </div>
     </div>
     <div class="cf-rows">
@@ -50,8 +50,7 @@ const acCanMark = !!ac && (ac.markable.length > 0 || ac.chosen.some((c) => c.can
             <div class="cf-row-text">
                 <span class="cf-row-label">#<%= c.name %> <span class="cf-pill is-warn">Not marked</span></span>
                 <% if (c.commands.length) { %><p class="cf-row-desc">Chosen under <%= acList(c.commands) %>. <%= acFrom %> do not answer here until it is marked.</p><% } %>
-                <% if (c.stops.length) { %><p class="cf-row-desc">The bot posts here by itself: <%= acList(c.stops) %>. <%= acStarted ? 'That has stopped until the channel is marked.' : `From ${adultRule.fromText.replace(/,.*/, '')} that stops until the channel is marked.` %></p><% } %>
-                <% if (c.posts.length) { %><p class="cf-row-desc">The bot posts here by itself: <%= acList(c.posts) %>. That goes on until you mark the channel or choose another one.</p><% } %>
+                <% if (c.posts.length) { %><p class="cf-row-desc">The bot posts here by itself: <%= acList(c.posts) %>. <%= acStarted ? 'That has stopped until the channel is marked.' : `From ${adultRule.fromText.replace(/,.*/, '')} that stops until the channel is marked.` %></p><% } %>
             </div>
             <div class="cf-row-control">
                 <% if (c.canMark) { %>

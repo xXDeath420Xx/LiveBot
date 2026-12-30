@@ -10,12 +10,13 @@ import socketService from '../../../services/SocketService.js';
 import * as kickApi from '../../../../utils/platforms/kick.js';
 import { getTwitchUser } from '../../../../utils/platforms/twitch-api.js';
 import { getStreamEndDefaults } from '../../../../core/stream-end-defaults.js';
-import { linkedUserSql } from '../../../../core/streamer-links.js';
+import { linkedUserSql, linkInServer } from '../../../../core/streamer-links.js';
 import { pausedPlatformText } from '../../../../core/paused-platforms.js';
 import { ON_LIST_SQL, removeSubscription, restartSubscriptions } from '../../../../core/streamer-departure.js';
 import { PermissionFlagsBits } from 'discord.js';
 import { validateAnnounceTemplate } from '../../../../utils/announce-template.js';
 import { refuseNewRewards } from '../../../../core/reward-roles.js';
+import { requestAnnounceNow } from '../../../../core/feeds/announce-now.js';
 import { refuseGiven } from '../../../services/given-roles.js';
 
 const router = express.Router({ mergeParams: true });
@@ -157,7 +158,8 @@ router.post('/subscriptions', async (req, res) => {
             announcement_channel_id,
             live_role_id,
             custom_message,
-            delete_on_end
+            delete_on_end,
+            seen_user_id
         } = req.body;
 
         if (!platform || !username) {
@@ -234,6 +236,15 @@ router.post('/subscriptions', async (req, res) => {
             deleteOnEnd,
             editOnEnd
         ]);
+
+        // Added from "Rescan live": whose stream it is, when Discord showed that here, and the post goes out now instead of with the next round.
+        if (seen_user_id && platform === 'twitch') {
+            const [[seen]] = await pool.execute(
+                "SELECT discord_user_id FROM community_twitch_links WHERE guild_id = ? AND discord_user_id = ? AND twitch_user_id = ? AND link_source <> 'guess'",
+                [guildId, String(seen_user_id), platformUserId]);
+            if (seen) await linkInServer({ guildId, streamerId, userId: seen.discord_user_id, source: 'seen' });
+        }
+        requestAnnounceNow(streamerId, [guildId]);
 
         res.json({ success: true, message: 'Subscription added' });
     } catch (error) {

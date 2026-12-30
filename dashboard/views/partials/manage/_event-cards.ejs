@@ -2,6 +2,7 @@
   The first part of the page "Event sign-ups and reminders" (event-reminders): the events that are still to come, who answered, and the form to post or change one.
   Included by feature-config.ejs. Talks to /api/guilds/:id/event-cards (dashboard/routes/api/features/event-cards.js); the rules are in
   core/event-cards.js. Times are the browser's own, and every reader sees them in theirs. DOM is built with createElement/textContent only.
+  The date polls and the calendar link under it are in _event-dates.ejs, which uses what this script puts on #cfkEvents as cfEvents.
   Locals: guild, channels, roles.
 %>
 <%
@@ -136,11 +137,11 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
             </div>
         </div>
     </form>
-</div>
 
 <script>
 (function () {
-    if (!document.getElementById('cfkEvents')) return;
+    const root = document.getElementById('cfkEvents');
+    if (!root) return;
     const API = '/api/guilds/<%= guild.id %>/event-cards';
     const CHANNELS = new Map(<%- (JSON.stringify(evChannels) ?? '[]').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>);
     const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -148,6 +149,7 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
     const FIELDS = { title: 'name', repeat: 'repeat', channel_id: 'channel', note: 'note', image_url: 'image', seats: 'seats', remind_minutes: 'remind', ping_role_id: 'role' };
     let editing = null;      // the event in the form, or null for a new one
     let startWas = '';
+    let from = null;         // { poll, date }: the event is made of a date of a poll
 
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
     const button = (text, run, cls) => { const b = el('button', 'btn btn-sm ' + (cls || 'btn-secondary'), text); b.type = 'button'; b.addEventListener('click', run); return b; };
@@ -171,20 +173,26 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
         return box;
     }
 
+    const showPeople = (group) => { const more = group.count - group.names.length; return group.names.join(', ') + (more > 0 ? ' and ' + more + ' more' : ''); };
     function answers(e) {
         const list = el('dl', 'ev-people');
         for (const [label, group] of [['In', e.in], ['Waiting list', e.waiting], ['Maybe', e.maybe]]) {
             if (!group.count) continue;
-            const more = group.count - group.names.length;
-            list.append(el('dt', null, label), el('dd', null, group.names.join(', ') + (more > 0 ? ' and ' + more + ' more' : '')));
+            list.append(el('dt', null, label), el('dd', null, showPeople(group)));
         }
         if (e.out) list.append(el('dt', null, 'Cannot come'), el('dd', null, String(e.out)));
         return list;
     }
 
+    /** A question with its buttons. */
+    function notice(text, buttons, ...between) {
+        const box = el('div', 'cf-notice is-warn'), body = el('div', 'cf-notice-body ev-ask'), foot = el('div', 'cf-form-actions');
+        foot.append(...buttons); body.append(el('span', null, text), ...between, foot); box.append(body);
+        return box;
+    }
+
     /** "Cancel this event?" in place of the buttons, with what happens next. */
     function askCancel(e, actions, item) {
-        const box = el('div', 'cf-notice is-warn'); const body = el('div', 'cf-notice-body ev-ask');
         const tell = el('input'); tell.type = 'checkbox'; tell.checked = true; tell.id = 'cfk-ev-tell-' + e.id;
         const label = el('label'); label.htmlFor = tell.id; label.append(tell, ' Tell everybody who is in, under the card');
         const go = async (all) => {
@@ -193,13 +201,13 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
             say('status', done.error || (done.next ? '"' + e.title + '" is cancelled. The next one is on ' + when(done.next) + '.' : '"' + e.title + '" is cancelled.'), done.error);
             load();
         };
-        const buttons = el('div', 'cf-form-actions');
-        buttons.append(button('Keep it', () => { box.remove(); actions.hidden = false; }));
-        if (e.repeat) buttons.append(button('Cancel this date', () => go(false), 'btn-danger'));
-        buttons.append(button(e.repeat ? 'Cancel all dates' : 'Cancel the event', () => go(true), 'btn-danger'));
-        body.append(el('span', null, 'Cancel "' + e.title + '"? The card stays and says that it is cancelled.'), label, buttons);
-        box.append(body); actions.hidden = true; item.append(box);
-        buttons.querySelector('button').focus();
+        const box = notice('Cancel "' + e.title + '"? The card stays and says that it is cancelled.', [
+            button('Keep it', () => { box.remove(); actions.hidden = false; }),
+            ...(e.repeat ? [button('Cancel this date', () => go(false), 'btn-danger')] : []),
+            button(e.repeat ? 'Cancel all dates' : 'Cancel the event', () => go(true), 'btn-danger'),
+        ], label);
+        actions.hidden = true; item.append(box);
+        box.querySelector('button').focus();
     }
 
     function row(e) {
@@ -226,6 +234,8 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
 
     async function load() {
         const j = await ask('GET', '');
+        root.cfEvents.last = j;
+        root.cfEvents.polls?.(j.polls || [], j.error);
         if (j.error) return $('list').replaceChildren(state('Could not load the events', j.error, true));
         $('list').replaceChildren(...(j.events.length ? j.events.map(row) : [state('No events yet', 'Post one, and people can sign up for it in the channel you choose.')]));
     }
@@ -237,15 +247,18 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
     }
     const moved = () => { $('tell-row').hidden = !editing || !$('start').value || $('start').value === startWas; };
 
-    function open(e) {
-        editing = e || null;
-        $('form-title').textContent = e ? 'Edit "' + e.title + '"' : 'New event';
+    /** The form for a new event, for `e`, or for a date of a poll (`of`), whose start is fixed. */
+    function open(e, of) {
+        editing = e || null; from = of || null;
+        const has = e || (of && { title: of.poll.title, note: of.poll.note, channel_id: of.poll.channel_id });
+        $('form-title').textContent = e ? 'Edit "' + e.title + '"' : of ? 'Event on ' + when(of.date.at) : 'New event';
         $('save').textContent = e ? 'Save changes' : 'Post event';
-        for (const [name, id] of Object.entries(FIELDS)) $(id).value = (e && e[name]) ?? '';
-        startWas = e ? local(e.starts_at) : '';
+        for (const [name, id] of Object.entries(FIELDS)) $(id).value = (has && has[name]) ?? '';
+        startWas = e ? local(e.starts_at) : of ? local(of.date.at) : '';
+        $('start').disabled = !!of;
         $('start').value = startWas;
         $('tell').checked = true;
-        $('start-desc').textContent = 'In your own time zone (' + ZONE + '). Everybody else sees it in theirs.' + (e && e.repeat ? ' Moving it moves the dates after it as well.' : '');
+        $('start-desc').textContent = of ? 'The date you chose. ' + (of.date.can.count ? 'Whoever can make it is in and is told: ' + showPeople(of.date.can) + '.' : 'Nobody has said yet that they can make it.') : 'In your own time zone (' + ZONE + '). Everybody else sees it in theirs.' + (e && e.repeat ? ' Moving it moves the dates after it as well.' : '');
         say('form-error', ''); preview(); moved();
         $('channel').dispatchEvent(new Event('change', { bubbles: true })); $('role').dispatchEvent(new Event('change', { bubbles: true }));
         $('form').hidden = false;
@@ -254,7 +267,7 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
         window.CFPostPreview.show(post);
         $('form').scrollIntoView({ block: 'start' }); $('name').focus({ preventScroll: true });
     }
-    function close() { $('form').hidden = true; editing = null; }
+    function close() { $('form').hidden = true; editing = from = null; }
 
     $('new').addEventListener('click', () => open(null));
     $('close').addEventListener('click', close);
@@ -276,7 +289,8 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
     function eventOf() {
         const body = Object.fromEntries(Object.entries(FIELDS).map(([name, id]) => [name, $(id).value]));
         body.timezone = ZONE;
-        body.start = editing && $('start').value === startWas ? '<t:' + Math.floor(new Date(editing.starts_at) / 1000) + '>' : $('start').value.replace('T', ' ');
+        const fixed = from ? from.date.at : editing && $('start').value === startWas ? editing.starts_at : null;
+        body.start = fixed ? '<t:' + Math.floor(new Date(fixed) / 1000) + '>' : $('start').value.replace('T', ' ');
         return body;
     }
     $('form').cfForm = eventOf;
@@ -286,13 +300,16 @@ const evChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
         if (!body.start) return say('form-error', 'Choose when it starts.', true);
         if (editing) body.tell = !$('tell-row').hidden && $('tell').checked;
         $('save').disabled = true; say('form-error', editing ? 'Saving...' : 'Posting...');
-        const done = await (editing ? ask('PATCH', '/' + editing.id, body) : ask('POST', '', body));
+        const done = await (editing ? ask('PATCH', '/' + editing.id, body) : from ? ask('POST', '/polls/' + from.poll.id + '/choose', { ...body, place: from.date.place }) : ask('POST', '', body));
         $('save').disabled = false;
         if (done.error) return say('form-error', done.error, true);
         say('form-error', '');
         say('status', (editing ? 'Saved. ' : 'Posted. ') + (done.note || ''));
         close(); load(); $('status').scrollIntoView({ block: 'nearest' });
     });
+    root.cfEvents = { ask, el, button, state, when, local, showPeople, notice, CHANNELS, ZONE, reload: load, openFrom: (poll, date) => open(null, { poll, date }) };
     load();
 })();
 </script>
+<%- include('_event-dates', { guild: guild, channels: channels, roles: roles }) %>
+</div>

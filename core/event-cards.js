@@ -6,6 +6,7 @@
  *   seats     go to the first who say "I'm in", by the time of their answer. The others wait in line, and whoever moves up is told
  *   reminder  one message under the card, for the people who are in
  *   repeats   an hour after the start the card closes and the card for the next time is posted, with nobody on it yet
+ * An event can come from a poll that finds its date (core/event-date-polls.js), and go into people's calendars (core/event-calendar.js).
  * Everything is said in the channel under the card, nothing by DM. The dashboard (page event-reminders, API
  * dashboard/routes/api/features/event-cards.js), /schedule signup and the buttons (interactions/buttons/steam_library.js) all go through
  * this file; what is due is done every minute by jobs/event-card-scheduler.js in the bot process, and each step is claimed in the database
@@ -31,7 +32,7 @@ const CLOSES_AFTER = 60 * 60 * 1000;    // after the start
 const TRY_AGAIN = 15 * 60 * 1000;       // a card that could not be posted
 const UNKNOWN_MESSAGE = 10008, NO_ACCESS = [50001, 50013];
 const OVER = 'That event is over, or somebody deleted it.';
-const DELETED = 'Its card was deleted in Discord. Post it again if people should still see it.';
+export const DELETED = 'Its card was deleted in Discord. Post it again if people should still see it.';
 
 export const notMigrated = (err) => err?.code === 'ER_NO_SUCH_TABLE' || err?.code === 'ER_BAD_FIELD_ERROR';
 const ms = (value) => (value ? new Date(value).getTime() : 0);
@@ -48,7 +49,7 @@ export function span(minutes) {
 
 // ── what somebody typed ─────────────────────────────────────────────────────────────────────
 
-function startOf(text, zone) {
+export function startOf(text, zone) {
     const p = parseLocalDateTime(text);
     const at = p ? localToUtc(p.year, p.month, p.day, p.hour, p.minute, zone) : parseWhen(text)?.getTime();
     return Number.isFinite(at) ? new Date(Math.floor(at / 60_000) * 60_000) : null;
@@ -61,6 +62,19 @@ function wallClock(date, zone) {
     return `${p.year}-${two(p.month + 1)}-${two(p.day)} ${two(p.hour)}:${two(p.minute)}`;
 }
 
+const line = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+/** The title, the details, the channel and the role, which an event and a date poll have in common. `what`: "An event". */
+export function cleanWords(input, what) {
+    const title = line(input.title), channel = line(input.channel_id);
+    const note = String(input.note ?? '').replace(/\r\n/g, '\n').trim();
+    if (!title) return { error: `${what} needs a title.` };
+    if (title.length > TITLE_MAX) return { error: `The title can have at most ${TITLE_MAX} characters.` };
+    if (note.length > NOTE_MAX) return { error: `The details can have at most ${NOTE_MAX} characters.` };
+    if (!channel) return { error: 'Choose a channel for the card.' };
+    return { words: { title, note: note || null, channel_id: channel, ping_role_id: line(input.ping_role_id) || null } };
+}
+
 /**
  * Check an event before it is saved.
  * @param {{ title, start, timezone?, channel_id, note?, image_url?, seats?, remind_minutes?, repeat?, ping_role_id? }} input
@@ -69,14 +83,10 @@ function wallClock(date, zone) {
  * @returns {{ event: object } | { error: string }}   event: the columns to save
  */
 export function cleanEvent(input, { was = null, now = Date.now() } = {}) {
-    const line = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
     const number = (v, min, max) => { const text = line(v); if (!text) return null; const n = Number(text); return Number.isInteger(n) && n >= min && n <= max ? n : NaN; };
-    const title = line(input.title), image = line(input.image_url), repeat = line(input.repeat), channel = line(input.channel_id);
-    const note = String(input.note ?? '').replace(/\r\n/g, '\n').trim();
-    if (!title) return { error: 'An event needs a title.' };
-    if (title.length > TITLE_MAX) return { error: `The title can have at most ${TITLE_MAX} characters.` };
-    if (note.length > NOTE_MAX) return { error: `The details can have at most ${NOTE_MAX} characters.` };
-    if (!channel) return { error: 'Choose a channel for the card.' };
+    const image = line(input.image_url), repeat = line(input.repeat);
+    const { words, error } = cleanWords(input, 'An event');
+    if (error) return { error };
     if (image && (image.length > 500 || !/^https:\/\/[^\s/]+\.\S+$/.test(image))) return { error: 'The link to the picture has to start with https:// and can have at most 500 characters.' };
     const seats = number(input.seats, 1, SEATS_MAX);
     if (Number.isNaN(seats)) return { error: `The number of seats has to be between 1 and ${SEATS_MAX}. Leave it empty for no limit.` };
@@ -94,8 +104,7 @@ export function cleanEvent(input, { was = null, now = Date.now() } = {}) {
     const rule = !repeat ? null : !moved && repeatOf(was.repeat_rule) === repeat ? was.repeat_rule
         : JSON.stringify(buildRule({ freq, interval: Number(interval), tz: zone, start: wallClock(startsAt, zone) }));
     return { event: {
-        title, note: note || null, image_url: image || null, seats, starts_at: startsAt, remind_minutes: remind, repeat_rule: rule,
-        channel_id: channel, ping_role_id: line(input.ping_role_id) || null,
+        ...words, image_url: image || null, seats, starts_at: startsAt, remind_minutes: remind, repeat_rule: rule,
     } };
 }
 
@@ -149,7 +158,8 @@ export async function eventMessage(row, guild, { db = pool, answers = null } = {
     const button = (status, label, style) => new ButtonBuilder().setCustomId(`stlib_rsvp:${row.id}:${status}`).setLabel(label).setStyle(style);
     return { embeds: [embed], components: open ? [new ActionRowBuilder().addComponents(
         button('in', row.seats && seated.length >= row.seats ? 'Join the waiting list' : 'I\'m in', ButtonStyle.Success),
-        button('maybe', 'Maybe', ButtonStyle.Secondary), button('out', 'Can\'t come', ButtonStyle.Secondary))] : [] };
+        button('maybe', 'Maybe', ButtonStyle.Secondary), button('out', 'Can\'t come', ButtonStyle.Secondary),
+        button('calendar', 'Add to calendar', ButtonStyle.Secondary))] : [] };
 }
 
 /** The same as it is posted, with the ping if one is set; also what the page shows before (core/post-previews/event-card.js). */
@@ -164,10 +174,11 @@ const startsSoon = (row) => `${named(row)} starts ${stamp(row, 'R')}.`;
 /** The reminder under the card, for the people who are in. */
 export const reminderPost = (row, ids) => mentioning(ids, startsSoon(row));
 
-function whyNot(channel, err) {
-    if (!channel) return 'Its channel is not on this server any more, or the bot cannot see it. Choose another one.';
+/** Why a card is not there, in a sentence. `what to do` is different for a date poll (core/event-date-polls.js). */
+export function whyNot(channel, err, { gone = 'Choose another one.', refused = 'Discord did not accept the card. Check the picture, then save it again.' } = {}) {
+    if (!channel) return `Its channel is not on this server any more, or the bot cannot see it. ${gone}`;
     if (NO_ACCESS.includes(err?.code)) return `The bot may not post in #${channel.name}. Allow it View Channel, Send Messages and Embed Links there.`;
-    return 'Discord did not accept the card. Check the picture, then save it again.';
+    return refused;
 }
 
 /** Post the card, with the ping if one is set. When it does not get through, the card that was there stays its card. Returns what went wrong, or null. */
@@ -190,7 +201,7 @@ async function post(guild, row, { db, now }) {
 }
 
 /** Draw the posted card again. Returns what went wrong, or null. */
-async function redraw(guild, row, { db, answers = null }) {
+export async function redraw(guild, row, { db, answers = null }) {
     if (!row.message_id) return null;
     const channel = await guildChannel(guild, row.channel_id);
     if (!channel?.messages) return whyNot(null);
@@ -203,22 +214,24 @@ async function redraw(guild, row, { db, answers = null }) {
     }
 }
 
-/** Messages under the card that mention these people and nobody else. Returns what went wrong, or null. */
-async function tell(guild, row, ids, text) {
-    if (!ids.length) return null;
+/** A message under the card of an event or a date poll. Returns what went wrong, or null. */
+export async function sayUnder(guild, row, message, words) {
     const channel = await guildChannel(guild, row.channel_id);
-    if (!channel?.send) return whyNot(null);
+    if (!channel?.send) return whyNot(null, null, words);
+    try {
+        await channel.send({ ...message, ...(row.message_id ? { reply: { messageReference: row.message_id, failIfNotExists: false } } : {}) });
+        return null;
+    } catch (err) {
+        logger.info(`[EventCards] nothing was said under card ${row.id}: ${err.message}`, { guildId: guild.id, category: 'events' });
+        return whyNot(channel, err, { refused: 'Discord did not accept the message.' });
+    }
+}
+
+/** Messages under the card that mention these people and nobody else. Returns what went wrong, or null. */
+export async function tell(guild, row, ids, text) {
     for (let i = 0; i < ids.length; i += 60) {   // Discord: 100 mentions and 2000 characters in a message
-        const some = ids.slice(i, i + 60);
-        try {
-            await channel.send({
-                ...mentioning(some, text),
-                ...(row.message_id ? { reply: { messageReference: row.message_id, failIfNotExists: false } } : {}),
-            });
-        } catch (err) {
-            logger.info(`[EventCards] nobody was told about card ${row.id}: ${err.message}`, { guildId: guild.id, category: 'events' });
-            return whyNot(channel, err);
-        }
+        const problem = await sayUnder(guild, row, mentioning(ids.slice(i, i + 60), text));
+        if (problem) return problem;
     }
     return null;
 }
@@ -280,16 +293,19 @@ export async function dropMember(guild, userId, { db = pool } = {}) {
 
 // ── making, changing and cancelling ─────────────────────────────────────────────────────────
 
+/** Somebody has a card posted that is not there: from here on nobody takes its row away (discardUnposted). False when the row is gone. */
+const takePost = async (row, { db, now }) => (await db.execute('UPDATE steam_game_nights SET tried_at = ?, problem = NULL WHERE id = ? AND message_id IS NULL AND closed_at IS NULL', [new Date(now), row.id]))[0].affectedRows > 0;
+
 /** Is the time for the reminder over already? Then there is none. */
 const tooLate = (e, now) => !!e.remind_minutes && ms(e.starts_at) - e.remind_minutes * 60_000 <= now;
 
 /** The row for a card that is posted right after this. Its `tried_at` keeps the minute job, in another process, from posting it as well. */
-async function insert(e, { guildId, hostId, prev = null }, { db, now }) {
+async function insert(e, { guildId, hostId, prev = null, pollId = null }, { db, now }) {
     const [made] = await db.execute(
         `INSERT IGNORE INTO steam_game_nights
-            (guild_id, channel_id, host_id, title, note, image_url, seats, starts_at, remind_minutes, reminded_at, ping_role_id, repeat_rule, prev_id, tried_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [guildId, e.channel_id, hostId, e.title, e.note, e.image_url, e.seats, e.starts_at, e.remind_minutes, tooLate(e, now) ? new Date(now) : null, e.ping_role_id, e.repeat_rule, prev, new Date(now)]);
+            (guild_id, channel_id, host_id, title, note, image_url, seats, starts_at, remind_minutes, reminded_at, ping_role_id, repeat_rule, prev_id, tried_at${pollId ? ', poll_id' : ''})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${pollId ? ', ?' : ''})`,
+        [guildId, e.channel_id, hostId, e.title, e.note, e.image_url, e.seats, e.starts_at, e.remind_minutes, tooLate(e, now) ? new Date(now) : null, e.ping_role_id, e.repeat_rule, prev, new Date(now), ...(pollId ? [pollId] : [])]);
     return made.affectedRows ? { ...e, id: made.insertId, guild_id: guildId, host_id: hostId, message_id: null, closed_at: null, cancelled: 0 } : null;
 }
 
@@ -302,15 +318,42 @@ export async function openEvent(guildId, id, db = pool) {
 /** The people who said they are coming, with or without a seat. */
 const coming = (answers) => answers.filter((a) => a.status === 'in').map((a) => a.id);
 
-/** Post a new event. Returns { row } or { error }, a sentence. */
-export async function createEvent({ guild, userId, input, db = pool, now = Date.now() }) {
+/** Calendars see by these two that an event is not what it was. Before migration 792 there is no calendar to tell. */
+async function noteChange(id, { db, now }) {
+    await db.execute('UPDATE steam_game_nights SET revision = revision + 1, changed_at = ? WHERE id = ?', [new Date(now), id]).catch((err) => { if (!notMigrated(err)) throw err; });
+}
+
+/** Whoever can make the date that was chosen is in, in the order they said so. An answer somebody gave on the event's card since stays. */
+export const seatVoters = (id, { pollId, place }, db) => db.execute(
+    `INSERT IGNORE INTO steam_game_night_rsvps (night_id, discord_user_id, status, updated_at)
+     SELECT ?, discord_user_id, 'in', said_at FROM event_date_votes WHERE poll_id = ? AND place = ? AND can = 1`, [id, pollId, place]);
+
+/** Tell those a poll has signed up (`voters`): who has a seat, and who waits for one. Whoever came by the event's own card knows. */
+export async function tellVoters(guild, row, voters, { db }) {
+    const answers = await answersTo(row.id, db);
+    await movedUp(row, answers, db);
+    const theirs = (list) => list.filter((a) => voters.includes(a.id));
+    const all = seating(answers, row.seats), seated = theirs(all.seated), waiting = theirs(all.waiting);
+    const date = `${named(row)} is on ${stamp(row, 'F')}. You said you can make it`;
+    return await tell(guild, row, seated.map((a) => a.id), `${date}, so you are in. If you cannot come after all, press "Can't come" on the card.`)
+        || tell(guild, row, waiting.map((a) => a.id), `${date}, but the seats are taken by those who said so before you. You are on the waiting list.`);
+}
+
+/**
+ * Post a new event. Returns { row } or { error }, a sentence.
+ * @param {{ pollId: number, place: number, hostId: string }} [from]  the poll it comes from (core/event-date-polls.js) and the date that was
+ *        chosen: whoever can make it is on the card from the start
+ */
+export async function createEvent({ guild, userId, input, from = null, db = pool, now = Date.now() }) {
     const { event, error } = cleanEvent(input, { now });
     const refused = error || await refusePostChange(guild, userId, { was: null, now: asPost(event) });
     if (refused) return { error: refused };
-    const row = await insert(event, { guildId: guild.id, hostId: userId }, { db, now });
-    if (!row) return { error: 'The event could not be saved. Try again in a moment.' };
+    const row = await insert(event, { guildId: guild.id, hostId: from?.hostId ?? userId, pollId: from?.pollId }, { db, now });
+    if (!row) return { error: from ? 'A date has been chosen already.' : 'The event could not be saved. Try again in a moment.' };
+    if (from) await seatVoters(row.id, from, db);
     const problem = await post(guild, row, { db, now });
     if (!problem) return { row, late: tooLate(row, now) };
+    if (from) await db.execute('DELETE FROM steam_game_night_rsvps WHERE night_id = ?', [row.id]);
     await db.execute('DELETE FROM steam_game_nights WHERE id = ? AND message_id IS NULL', [row.id]);
     return { error: problem };
 }
@@ -335,12 +378,14 @@ export async function editEvent({ guild, userId, id, input, tellThem = false, db
           WHERE id = ? AND closed_at IS NULL`,
         [event.channel_id, event.title, event.note, event.image_url, event.seats, event.starts_at, event.remind_minutes, reminded, event.ping_role_id, event.repeat_rule, was.id]);
     if (!saved.affectedRows) return { error: OVER };
+    await noteChange(was.id, { db, now });
     const row = { ...was, ...event, reminded_at: reminded };
     let problem;
     if (event.channel_id === was.channel_id && was.message_id) {
         problem = await redraw(guild, row, { db, answers });
         if (problem) await db.execute('UPDATE steam_game_nights SET problem = ? WHERE id = ?', [problem, row.id]);
     } else {
+        if (!was.message_id && !await takePost(was, { db, now })) return { error: OVER };
         row.message_id = null;
         problem = await post(guild, row, { db, now });
         if (was.message_id && !problem) await (await guildChannel(guild, was.channel_id))?.messages.delete(was.message_id).catch(() => {});
@@ -364,6 +409,7 @@ export async function repostEvent({ guild, userId, id, db = pool, now = Date.now
     const refused = await refusePostChange(guild, userId, { was: null, now: asPost(row) });
     if (refused) return { error: refused };
     const old = row.message_id;
+    if (!old && !await takePost(row, { db, now })) return { error: OVER };
     const problem = await post(guild, row, { db, now });
     if (problem) return { error: problem };
     if (old) await (await guildChannel(guild, row.channel_id))?.messages.delete(old).catch(() => {});
@@ -391,6 +437,7 @@ export async function cancelEvent({ guild, id, all = false, tellThem = true, db 
     const next = all ? null : await openNext(guild, row, { db, now });
     const [claim] = await db.execute('UPDATE steam_game_nights SET closed_at = ?, cancelled = 1 WHERE id = ? AND closed_at IS NULL', [new Date(now), row.id]);
     if (!claim.affectedRows) return { error: OVER };
+    await noteChange(row.id, { db, now });
     Object.assign(row, { closed_at: new Date(now), cancelled: 1 });
     const answers = await answersTo(row.id, db);
     await redraw(guild, row, { db, answers });
@@ -409,7 +456,7 @@ export async function listEvents(guildId, { db = pool } = {}) {
 // ── what is due ─────────────────────────────────────────────────────────────────────────────
 
 /** Was the card deleted in Discord? Throws when Discord does not say. */
-async function isDeleted(guild, row) {
+export async function isDeleted(guild, row) {
     try {
         const channel = await guild.channels.fetch(row.channel_id);
         await channel.messages.fetch({ message: row.message_id, force: true });
@@ -447,6 +494,19 @@ async function close(guild, row, { db, now }) {
     if (claim.affectedRows) await redraw(guild, { ...row, closed_at: new Date(now) }, { db });
 }
 
+/** A card is posted once more: until that is done, nobody takes its row away (discardUnposted). */
+const claimPost = async (row, { db, now }) => (await db.execute(
+    'UPDATE steam_game_nights SET tried_at = ?, problem = NULL WHERE id = ? AND message_id IS NULL AND closed_at IS NULL AND (tried_at IS NULL OR tried_at <= ?)',
+    [new Date(now), row.id, new Date(now - TRY_AGAIN)]))[0].affectedRows > 0;
+
+/** Take away the event of a poll whose card never got through, unless it is just being posted. */
+export async function discardUnposted(pollId, { db, now }) {
+    const [[row]] = await db.execute('SELECT id FROM steam_game_nights WHERE poll_id = ? AND message_id IS NULL', [pollId]);
+    if (!row) return;
+    const [gone] = await db.execute('DELETE FROM steam_game_nights WHERE id = ? AND message_id IS NULL AND (problem IS NOT NULL OR tried_at IS NULL OR tried_at <= ?)', [row.id, new Date(now - 2 * 60_000)]);
+    if (gone.affectedRows) await db.execute('DELETE FROM steam_game_night_rsvps WHERE night_id = ?', [row.id]);
+}
+
 /** Send the reminders that are due, post the cards that did not get through, and close what is over. */
 export async function runEventCards({ db = pool, botManager = globalThis.botManager, now = Date.now() } = {}) {
     let due;
@@ -467,7 +527,7 @@ export async function runEventCards({ db = pool, botManager = globalThis.botMana
             const guild = botManager?.getClientForGuild?.(row.guild_id)?.guilds?.cache?.get(row.guild_id);
             if (!guild) continue;   // its bot is not connected: the next minute tries again
             if (ms(row.starts_at) <= now - CLOSES_AFTER) await close(guild, row, { db, now });
-            else if (!row.message_id) { if (ms(row.starts_at) > now) await post(guild, row, { db, now }); } else await remind(guild, row, { db, now });
+            else if (!row.message_id) { if (ms(row.starts_at) > now && await claimPost(row, { db, now })) await post(guild, row, { db, now }); } else await remind(guild, row, { db, now });
         } catch (err) {
             logger.warn(`[EventCards] card ${row.id}: ${err.message}`, { guildId: row.guild_id, category: 'events' });
         }

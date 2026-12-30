@@ -616,6 +616,17 @@ test('C6: the INPUT layout is for 64-bit Windows; anything else is refused clear
     }
 });
 
+test('exePath: the full path of the window\'s program, or \'\'; the process is closed again and windows() never carries a path', () => {
+    const { state, koffi } = fakeDesktop();
+    const w = createWin32({ koffi, arch: 'x64' });
+    assert.equal(w.exePath('1001'), 'C:\\Program Files\\Google\\Chrome\\Application\\CHROME.EXE');
+    assert.equal(w.exePath('01001'), w.exePath('1001'), 'ids are numbers');
+    for (const none of ['424242', 'nope', '0', null, 1001]) assert.equal(w.exePath(none), '', String(none));
+    assert.equal(w.exePath('1005'), '', 'Windows will not say');
+    assert.equal(state.openHandles, 0);
+    assert.ok(w.windows().every((x) => !JSON.stringify(x).includes(':\\')), 'names only');
+});
+
 test('className: the window class, or null (gone / no class / not a window id)', () => {
     const { koffi, state } = fakeDesktop({
         windows: [

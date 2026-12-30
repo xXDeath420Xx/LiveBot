@@ -266,7 +266,7 @@ test('an event sign-up: the card before it is posted, the reminder under it, and
     assert.equal(shown.messages.length, 2);
     assert.deepEqual([shown.messages[0].content, shown.messages[0].embeds[0].title, shown.messages[0].embeds[0].description], [`<@&${ROLE}>`, 'Film evening', 'Bring snacks']);
     assert.match(words(shown), /In \(0 of 12\)/);
-    assert.deepEqual(shown.messages[0].buttons.map((b) => b.label), ["I'm in", 'Maybe', "Can't come"]);
+    assert.deepEqual(shown.messages[0].buttons.map((b) => b.label), ["I'm in", 'Maybe', "Can't come", 'Add to calendar']);
     assert.equal(shown.messages[1].content, `<@${ADMIN}>\n**Film evening** starts <t:${Date.UTC(2026, 11, 29, 13) / 1000}:R>.`, 'an hour before, whenever that is');
     assert.equal(shown.line.text, `Next post: when you choose "Post event", then the reminder Thursday 19:00, your server's time, and the card for the next time, an hour after the start.`);
     await w.test('event-card', { form });
@@ -287,6 +287,23 @@ test('an event sign-up that is posted: with everybody who answered', async (t) =
     assert.match(words(shown), /In \(1\)/);
     assert.equal(shown.line.text, 'Next post: none by itself. Saving changes the card.');
     await assert.rejects(w.show('event-card', { id: 7, form }), { status: 404 });
+});
+
+test('a date poll: the card before it is posted, and what the host reads when voting closes', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 29, 12) });
+    const form = { title: 'Film evening', dates: '2027-01-02 20:00\n2027-01-03 20:00', closes: '', timezone: 'Europe/Berlin', channel_id: NEWS, note: 'Bring snacks', ping_role_id: ROLE };
+    const w = previewWorld();
+    const shown = await w.show('event-dates', { form });
+    assert.deepEqual([shown.messages.length, shown.messages[0].content, shown.messages[0].embeds[0].title], [2, `<@&${ROLE}>`, 'Film evening']);
+    assert.match(shown.messages[0].embeds[0].description, /^Bring snacks\n\nMark every date/);
+    assert.match(shown.messages[1].content, /^<@\d+>\nVoting for \*\*Film evening\*\* is closed\. The best date is <t:\d+:F>: 1 of 1 who voted can make it/);
+    assert.equal(shown.line.text, `Next post: when you choose "Post poll", then the best dates for the host when voting closes, Saturday 19:00, your server's time.`);
+    await w.test('event-dates', { form });
+    assert.deepEqual([w.sent.length, w.sent[0].components.flatMap((r) => r.components).every((c) => c.disabled), w.wrote], [1, true, []]);
+    const empty = await w.show('event-dates', { form: { channel_id: NEWS } });
+    assert.equal(empty.line.text, 'Nothing comes yet: a poll needs a title.');
+    assert.match(empty.note, /^Example: the title, the dates and the vote in the second message are made up\./);
+    assert.equal((await w.show('event-dates', { form: { ...form, dates: 'friday' } })).note, 'Date 1 cannot be read. Write it as 2027-01-15 20:00 (year-month-day hour:minute).');
 });
 
 test('the weekly recap: the last seven days of the server, when the next one comes with the day of the form, and no AI for a look', async (t) => {

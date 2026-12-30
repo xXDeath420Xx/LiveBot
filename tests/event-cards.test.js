@@ -9,12 +9,13 @@ import express from 'express';
 import sharp from 'sharp';
 
 /*
- * Event sign-ups: the game night card for any event, with seats, a waiting list, a reminder and repeats. The two tables are kept in
- * memory with what their queries do; a server with two channels stands in for Discord. Game nights have to look and work as before.
+ * Event sign-ups: the game night card for any event, with seats, a waiting list, a reminder and repeats. The tables are kept in memory and
+ * a server with two channels stands in for Discord (fixtures/event-world.js). Game nights have to look and work as before.
  */
 process.env.BOT_ENCRYPTION_KEY ||= 'a'.repeat(64);
 const { default: pool } = await import('../utils/db.js');
 const E = await import('../core/event-cards.js');
+const { ADMIN, ANA, BEN, CH, CLEO, DAN, DAY, G, HELPER, HOUR, MIN, OTHER, ROLE, discordTime, now, start, world } = await import('./fixtures/event-world.js');
 const { savePicture, PICTURE_MAX } = await import('../core/event-card-picture.js');
 const { serverImageName, REF_COLUMNS } = await import('../core/server-image-uploads.js');
 const { handleSteamLibraryButton } = await import('../interactions/buttons/steam_library.js');
@@ -28,97 +29,6 @@ const real = { execute: pool.execute, query: pool.query };
 test.afterEach(() => { Object.assign(pool, real); delete globalThis.botManager; });
 test.after(() => pool.end().catch(() => {}));
 
-const G = '200000000000000001', CH = '400000000000000001', OTHER = '400000000000000002', ROLE = '500000000000000001', ADMIN = '300000000000000009', HELPER = '300000000000000008';
-const [ANA, BEN, CLEO, DAN] = [1, 2, 3, 4].map((n) => `30000000000000000${n}`);
-const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-const now = Date.UTC(2026, 11, 29, 12);
-const no = (code, message = 'Discord said no') => Object.assign(new Error(message), { code });
-const discordTime = (at, style) => `<t:${at / 1000}:${style}>`;
-
-function world() {
-    const w = { nights: [], answers: [], posts: [], refuse: null, tick: 0, slowDiscord: null };
-    const card = (id) => w.nights.find((n) => n.id === id);
-    const answer = (night, user) => w.answers.find((a) => a.night_id === night && a.discord_user_id === user);
-    const open = (n) => n && n.title !== null && n.closed_at === null;
-    const change = (rows, values) => { for (const r of rows) Object.assign(r, values); return [{ affectedRows: rows.length }]; };
-    const inOrder = (list) => [...list].sort((a, b) => a.updated_at - b.updated_at).map((a) => ({ ...a, id: a.discord_user_id }));
-    w.db = { execute: async (sql, p = []) => {
-        const s = sql.replace(/\s+/g, ' ').trim();
-        if (p.includes(undefined)) throw new Error(`undefined in ${s}`);
-        assert.equal((s.match(/\?/g) ?? []).length, p.length, s);
-        if (w.old && /title|closed_at|waited/.test(s)) throw no('ER_BAD_FIELD_ERROR');
-        if (/^INSERT IGNORE INTO steam_game_nights/.test(s)) {
-            const [guild_id, channel_id, host_id, title, note, image_url, seats, starts_at, remind_minutes, reminded_at, ping_role_id, repeat_rule, prev_id, tried_at] = p;
-            if (prev_id && w.nights.some((n) => n.prev_id === prev_id)) return [{ affectedRows: 0, insertId: 0 }];
-            const id = w.nights.length + 1;
-            w.nights.push({ id, guild_id, channel_id, message_id: null, host_id, app_id: null, when_text: null, starts_at, note, title, image_url, seats, remind_minutes, reminded_at, ping_role_id, repeat_rule, prev_id, closed_at: null, cancelled: 0, tried_at, problem: null });
-            return [{ affectedRows: 1, insertId: id }];
-        }
-        if (/^INSERT INTO steam_game_night_rsvps/.test(s)) {
-            const had = answer(p[0], p[1]); w.tick++;
-            if (!had) w.answers.push({ night_id: p[0], discord_user_id: p[1], status: p[2], waited: 0, updated_at: w.tick });
-            else if (had.status !== p[2]) { if (/waited = IF/.test(s)) had.waited = 0; had.status = p[2]; had.updated_at = w.tick; }
-            return [{ affectedRows: 1 }];
-        }
-        if (/SELECT n\.\* FROM steam_game_night_rsvps r JOIN/.test(s)) return [w.nights.filter((n) => open(n) && n.guild_id === p[1] && answer(n.id, p[0])).map((n) => ({ ...n }))];
-        if (/^SELECT night_id, .* WHERE night_id IN \(\?\)/.test(s)) return [inOrder(w.answers.filter((a) => p[0].includes(a.night_id)))];
-        if (/FROM steam_game_night_rsvps WHERE night_id = \?/.test(s) && /^SELECT/.test(s)) return [inOrder(w.answers.filter((a) => a.night_id === p[0]))];
-        if (/SET waited = \?, updated_at = updated_at/.test(s)) return change([answer(p[1], p[2])].filter((a) => a?.waited === p[3]), { waited: p[0] });
-        if (/^DELETE FROM steam_game_night_rsvps/.test(s)) { w.answers = w.answers.filter((a) => a !== answer(p[0], p[1])); return [{ affectedRows: 1 }]; }
-        if (/^DELETE FROM steam_game_nights WHERE id = \? AND message_id IS NULL/.test(s)) { w.nights = w.nights.filter((n) => n.id !== p[0] || n.message_id); return [{ affectedRows: 1 }]; }
-        if (/^SELECT \* FROM steam_game_nights WHERE id = \? AND guild_id = \?/.test(s)) return [w.nights.filter((n) => open(n) && n.id === p[0] && n.guild_id === p[1]).map((n) => ({ ...n }))];
-        if (/^SELECT \* FROM steam_game_nights WHERE id = \?/.test(s)) return [w.nights.filter((n) => n.id === p[0]).map((n) => ({ ...n }))];
-        if (/^SELECT \* FROM steam_game_nights WHERE guild_id = \?/.test(s)) return [w.nights.filter((n) => open(n) && n.guild_id === p[0]).map((n) => ({ ...n }))];
-        if (/^SELECT \* FROM steam_game_nights WHERE closed_at IS NULL AND title IS NOT NULL/.test(s)) {
-            return [w.nights.filter((n) => open(n) && (n.starts_at <= p[0] || (!n.message_id && (!n.tried_at || n.tried_at <= p[1]))
-                || (!n.reminded_at && n.remind_minutes && n.starts_at > p[2] && n.starts_at - n.remind_minutes * MIN <= p[3]))).map((n) => ({ ...n }))];
-        }
-        if (/SET message_id = \?, problem = \?, tried_at = \?/.test(s)) return change([card(p[3])], { message_id: p[0], problem: p[1], tried_at: p[2] });
-        if (/SET channel_id = \?, title = \?/.test(s)) {
-            const [channel_id, title, note, image_url, seats, starts_at, remind_minutes, reminded_at, ping_role_id, repeat_rule, id] = p;
-            return change([card(id)].filter(open), { channel_id, title, note, image_url, seats, starts_at, remind_minutes, reminded_at, ping_role_id, repeat_rule, problem: null });
-        }
-        if (/SET channel_id = \?, message_id = \?, problem = NULL/.test(s)) return change([card(p[2])], { channel_id: p[0], message_id: p[1], problem: null });
-        if (/SET reminded_at = NULL WHERE id = \?/.test(s)) return change([card(p[0])], { reminded_at: null });
-        if (/SET reminded_at = \?, problem = \? WHERE id = \? AND reminded_at IS NULL/.test(s)) return change([card(p[2])].filter((n) => !n.reminded_at), { reminded_at: p[0], problem: p[1] });
-        if (/SET problem = \? WHERE id = \?/.test(s)) return change([card(p[1])], { problem: p[0] });
-        if (/SET closed_at = \?/.test(s)) return change([card(p[1])].filter(open), { closed_at: p[0], ...(/cancelled = 1/.test(s) ? { cancelled: 1 } : {}) });
-        if (/^SELECT/.test(s)) return [[]];
-        throw new Error('unexpected SQL: ' + s);
-    } };
-    w.db.query = w.db.execute;
-    const channel = (id, name) => ({
-        id, name, isTextBased: () => true, permissionsFor: () => ({ has: () => !w.readOnly?.includes(id) }),
-        send: async (m) => { await w.meanwhile?.(); if (w.refuse || w.refuseIn === id) throw no(w.refuse || 50013); const post = { id: String(900000000000000000n + BigInt(w.posts.length + 1)), in: id, ...m }; w.posts.push(post); return post; },
-        messages: {
-            fetch: async ({ message }) => { if (w.slowDiscord) throw no(w.slowDiscord); if (!w.posts.some((m) => m.id === message && !m.deleted)) throw no(10008); return {}; },
-            edit: async (mid, m) => { const post = w.posts.find((x) => x.id === mid && !x.deleted); if (!post) throw no(10008); Object.assign(post, m, { edits: (post.edits ?? 0) + 1 }); },
-            delete: async (mid) => { w.posts.find((x) => x.id === mid).deleted = true; },
-        },
-    });
-    const cache = new Map([[CH, channel(CH, 'events')], [OTHER, channel(OTHER, 'general')]]);
-    const people = { [ANA]: 'Ana', [BEN]: 'Ben', [CLEO]: 'Cleo', [DAN]: 'Dan', [ADMIN]: 'Ada' };
-    // HELPER may manage the server, but not mention every role
-    const helper = { id: HELPER, permissions: { has: (bit) => bit !== 8n && bit !== 1n << 17n }, roles: { highest: { position: 5 } } };
-    w.guild = {
-        id: G, name: 'Test server', ownerId: ADMIN, client: null, roles: { cache: new Map([[ROLE, { id: ROLE, name: 'Raiders', mentionable: false }]]) },
-        channels: { cache, fetch: async (id) => { if (!cache.has(id)) throw no(10003); return cache.get(id); } },
-        members: { cache: new Map(Object.entries(people).map(([id, displayName]) => [id, { id, displayName, user: { id, username: displayName.toLowerCase() } }])), me: { permissions: { has: () => true } }, fetch: async (id) => (id === HELPER ? helper : w.guild.members.cache.get(id)) },
-    };
-    w.create = (input = {}, userId = ADMIN, at = now) => E.createEvent({ guild: w.guild, userId, input: { title: 'Raid night', start: '2027-01-15 20:00', timezone: 'Europe/Berlin', channel_id: CH, ...input }, db: w.db, now: at });
-    w.edit = (id, input, { userId = ADMIN, at = now, tellThem = false } = {}) => { const n = card(id); return E.editEvent({ guild: w.guild, userId, id, tellThem, db: w.db, now: at, input: { ...n, start: `<t:${n.starts_at / 1000}>`, timezone: 'UTC', repeat: E.repeatOf(n.repeat_rule), ...input } }); };
-    w.run = (at, botManager = { getClientForGuild: () => ({ guilds: { cache: new Map([[G, w.guild]]) } }) }) => E.runEventCards({ db: w.db, now: at, botManager });
-    /** Somebody presses a button. Returns what only they see. */
-    w.press = async (userId, status, id = 1) => {
-        const night = { ...card(id) }; const said = [];
-        const post = w.posts.find((m) => m.id === night.message_id);
-        await E.answerEvent({ guild: w.guild, user: { id: userId }, deferUpdate: async () => {}, editReply: async (m) => { Object.assign(post, m); }, followUp: async (m) => { said.push(m.content); } }, night, status, { db: w.db });
-        return said;
-    };
-    w.look = (n = 0) => { const e = w.posts[n].embeds[0].toJSON(); return { title: e.title, footer: e.footer?.text, ...Object.fromEntries(e.fields.map((f) => [f.name, f.value.replace(/\]\(https:\/\/discord\.com\/users\/\d+\)/g, '').replace(/\[/g, '')])), buttons: w.posts[n].components.flatMap((r) => r.toJSON().components.map((b) => b.label)) }; };
-    return w;
-}
-const start = Date.UTC(2027, 0, 15, 19);   // 20:00 in Berlin
 
 test('what somebody types: times in their own zone, whole numbers, a link that is one, and a sentence for the rest', () => {
     const ok = { title: ' Raid\n night ', start: '2027-01-15 20:00', timezone: 'Europe/Berlin', channel_id: CH };
@@ -144,8 +54,8 @@ test('the card: posted in the chosen channel, with the ping of the chosen role a
     const embed = w.posts[0].embeds[0].toJSON();
     assert.deepEqual([embed.description, embed.image.url], ['Bring potions', 'https://example.com/raid.png']);
     assert.deepEqual(w.look(), { title: 'Raid night', footer: 'Everybody who is in is reminded here 30 minutes before the start.', When: `${discordTime(start, 'F')} (${discordTime(start, 'R')})`, Host: 'Ada',
-        Repeats: 'Every week on Friday at 20:00 (Europe/Berlin)', 'In (0 of 2)': 'Nobody yet', buttons: ['I\'m in', 'Maybe', 'Can\'t come'] });
-    assert.deepEqual(w.posts[0].components[0].toJSON().components.map((b) => b.custom_id), ['in', 'maybe', 'out'].map((s) => `stlib_rsvp:1:${s}`));
+        Repeats: 'Every week on Friday at 20:00 (Europe/Berlin)', 'In (0 of 2)': 'Nobody yet', buttons: ['I\'m in', 'Maybe', 'Can\'t come', 'Add to calendar'] });
+    assert.deepEqual(w.posts[0].components[0].toJSON().components.map((b) => b.custom_id), ['in', 'maybe', 'out', 'calendar'].map((s) => `stlib_rsvp:1:${s}`));
 
     const many = Array.from({ length: 400 }, (_, i) => ({ id: String(310000000000000000n + BigInt(i)), status: ['in', 'maybe', 'out'][i % 3], waited: 0 }));
     const { embedLength } = await import('discord.js');

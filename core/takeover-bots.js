@@ -210,7 +210,8 @@ const CATALOG = [
     why: 'Tickets shut down in March 2025, so it has not opened a ticket since. /support panel does what it did.',
   },
   { name: 'Sesh', ids: ['616754792965865495'], aliases: [/^sesh\b/i], features: ['events'], coverage: 'partial',
-    why: 'sign-ups, seats, a waiting list, reminders and repeating events are all here. sesh\'s polls for finding a date and its calendar sync are not.' },
+    why: 'sign-ups, seats, a waiting list, reminders, repeating events and polls for finding a date are all here, and a link shows the events in Google Calendar, Apple Calendar or Outlook. '
+      + 'That link goes one way: what is changed in the calendar does not come back to Discord, as it does with sesh\'s two-way sync.' },
 
   // ── Single-purpose ───────────────────────────────────────────────────────────
   { name: 'counting', ids: ['510016054391734273'], features: ['counting'], coverage: 'full' },

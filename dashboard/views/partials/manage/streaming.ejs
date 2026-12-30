@@ -233,7 +233,7 @@ td[data-label="Streamer"] { min-width: 10rem; }   /* a reason under Status must 
                             data-bs-toggle="modal" data-bs-target="#bulk-actions-modal">
                         <span>Change selected (<span id="bulk-count">0</span>)</span>
                     </button>
-                    <button type="button" class="btn btn-primary" id="cf-rescan-live-btn" title="Force a live-check for every tracked streamer in this server">
+                    <button type="button" class="btn btn-primary" id="cf-rescan-live-btn" title="Checks every streamer on this list, and looks for members who are live and not on it">
                         <i class="fas fa-rotate" aria-hidden="true"></i> <span>Rescan live</span>
                     </button>
                     <button type="button" class="btn btn-secondary" id="cf-departed-btn" title="Streamers taken off the list in the last 30 days. Put one back from here.">
@@ -393,6 +393,28 @@ td[data-label="Streamer"] { min-width: 10rem; }   /* a reason under Status must 
                 <div class="cf-row cf-row--stack">
                     <div data-st="lrc-out" aria-live="polite"><p class="cf-row-desc">Not run yet.</p></div>
                 </div>
+            </div>
+        </section>
+
+        <section class="cf-section" id="cfk-live-members" aria-labelledby="cfk-live-members-title" hidden>
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="cfk-live-members-title" tabindex="-1">Members who are live now</h2>
+                    <p class="cf-section-desc">They stream on Twitch and are not on this server's list, so nothing is posted for them. Add the ones you want announced.</p>
+                    <p class="cf-section-desc cf-status-line" id="cfk-live-members-status" role="status" aria-live="polite"></p>
+                </div>
+                <div class="cf-section-actions"><button type="button" class="btn btn-sm btn-secondary" id="cfk-live-members-close">Close</button></div>
+            </header>
+            <div class="cf-rows">
+                <div class="cf-row" id="cfk-live-members-where">
+                    <div class="cf-row-text"><label class="cf-row-label" for="cfk-live-members-channel">Post in</label></div>
+                    <div class="cf-row-control">
+                        <select id="cfk-live-members-channel" class="form-select">
+                            <%- include('../kit/_options', { items: channels, selected: defaultChannelId || null, prefix: '#', empty: 'Choose a channel' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div id="cfk-live-members-list"></div>
             </div>
         </section>
 
@@ -3134,6 +3156,47 @@ async function atDelete(autoId) {
     return node;
   }
 
+  // Members who are live and not on the list (core/live-members.js), as the last scan found them.
+  const lm = Object.fromEntries(['where', 'channel', 'list', 'status', 'close'].map((k) => [k, document.getElementById('cfk-live-members-' + k)]));
+  const lmSay = (text, tone) => { lm.status.textContent = text; lm.status.className = 'cf-section-desc cf-status-line' + (tone ? ' is-' + tone : ''); };
+  let added = false;
+
+  function showLiveMembers(j) {
+    const m = j.members;
+    lm.list.replaceChildren(); lmSay('');
+    lm.where.hidden = !m?.live.length;
+    const note = (text) => lm.list.append(el('p', { className: 'cf-list-item cf-row-desc', text }));
+    if (!m) note('The members could not be checked this time. Try again in a moment.');
+    else if (!m.live.length) {
+      note((m.known ? `None of the ${m.known} member${m.known === 1 ? '' : 's'} whose Twitch account is known here and who are not on the list ${m.known === 1 ? 'is' : 'are'} live now.` : 'No Twitch account is known here for a member who is not on the list.')
+        + ' The bot learns of an account when Discord shows the member as streaming. For that, they connect Twitch to Discord and leave "Display on profile" and their activity status on. Anybody else can be added by name.');
+    }
+    if (m?.noAnswer) note(`Twitch gave no answer for ${m.noAnswer} of them.`);
+    for (const x of m?.live || []) {
+      const main = el('div', { className: 'cf-list-main' });
+      const link = el('a', { className: 'st-name', href: 'https://www.twitch.tv/' + encodeURIComponent(x.login), target: '_blank', rel: 'noopener', text: x.login });
+      main.append(link, el('span', { className: 'st-meta', text: [x.name, x.game, `${x.viewers} viewer${x.viewers === 1 ? '' : 's'}`, x.title].filter(Boolean).join(' \u00b7 ') }));
+      const add = el('button', { className: 'btn btn-sm btn-primary', type: 'button', text: 'Add', 'aria-label': 'Add ' + x.login });
+      add.addEventListener('click', async () => {
+        if (!lm.channel.value) { lm.channel.focus(); return lmSay('Choose the channel to post in first.', 'bad'); }
+        add.disabled = true; lmSay('Adding ' + x.login, 'busy');
+        try {
+          const r = await fetch(base + '/subscriptions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'twitch', username: x.login, announcement_channel_id: lm.channel.value, seen_user_id: x.userId }) });
+          const done = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(done.error || `Request failed (${r.status})`);
+          add.textContent = 'Added'; added = true;
+          lmSay(`${x.login} is on the list. The post for this stream follows in a moment.`, 'ok');
+        } catch (e) { add.disabled = false; lmSay(e.message, 'bad'); }
+      });
+      const row = el('div', { className: 'cf-list-item' });
+      row.append(main, add); lm.list.append(row);
+    }
+    const card = document.getElementById('cfk-live-members');
+    card.hidden = false; card.scrollIntoView({ block: 'start' });
+    document.getElementById('cfk-live-members-title').focus({ preventScroll: true });
+  }
+  lm.close?.addEventListener('click', () => { document.getElementById('cfk-live-members').hidden = true; if (added) location.reload(); });
+
   async function rescan(btn) {
     btn.disabled = true;
     const original = btn.innerHTML;
@@ -3163,11 +3226,13 @@ async function atDelete(autoId) {
         if (label) label.textContent = `Scanning… ${Math.round((Date.now() - j.startedAt) / 1000)}s`;
         if (Date.now() > deadline) throw new Error('still running after 10 minutes; check back later');
       }
-      const summary = (j.scope ? `${j.scanned} scanned` : 'none to scan')
-        + (j.announced ? ` · ${j.announced} newly announced` : ' · nothing new')
+      const found = j.members?.live.length || 0;
+      const summary = (j.scope ? `${j.scanned} on the list scanned` + (j.announced ? ` · ${j.announced} newly announced` : ' · nothing new') : 'nobody is on the list yet')
+        + (found ? ` · ${found} live member${found === 1 ? '' : 's'} not on it` : '')
         + (j.noAnswer ? ` · ${j.noAnswer} without an answer from their platform` : '')
         + (j.errors ? ` · ${j.errors} error(s)` : '');
       CFDialog.say('Scan finished: ' + summary, 'success');
+      if (found || !j.scope || !j.members) showLiveMembers(j);
     } catch (e) {
       CFDialog.say('The scan failed: ' + e.message, 'error');
     } finally {

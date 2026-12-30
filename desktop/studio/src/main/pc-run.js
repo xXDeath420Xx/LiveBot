@@ -124,8 +124,8 @@ const RATE_MAX = 30;
 const RATE_MS = 60000;
 const SPAWN_WAIT_MS = 5000;
 const WRONG_MS = 120000;         // "wrong site" corrects the site opened within this long
-const LIVE_SITES = 'Only your nicknames and known sites open while live';
-const LIVE_SEARCH = 'Searching is not available while live';
+const LIVE_SITES = 'Only your nicknames and known sites open while you are live, or while Studio cannot reach OBS';
+const LIVE_SEARCH = 'Searching is not available while you are live, or while Studio cannot reach OBS';
 const REALPATH_WAIT_MS = 5000;   // a target that does not answer: failed, never a run that waits forever
 // A full drive path. Never relative, drive-relative (C:x, \x), a device path (\\?\, \\.\) or a share (\\server\...):
 // realpath on a server that does not answer holds a thread long after the cap (fix round 1), so shares are refused.

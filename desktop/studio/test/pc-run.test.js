@@ -1411,7 +1411,7 @@ test('web.go opens the resolved address and answers with the step; a nickname st
 test('web.go: live-locked resolver answer is refused not_allowed and nothing is opened', async () => {
     const x = setup({ resolve: () => ({ ok: false, code: 'live' }), isLiveLocked: () => true });
     assert.deepEqual(await x.run('web.go', { site: 'something unknown' }),
-        { ok: false, code: 'not_allowed', error: 'Only your nicknames and known sites open while live' });
+        { ok: false, code: 'not_allowed', error: 'Only your nicknames and known sites open while you are live, or while Studio cannot reach OBS' });
     assert.deepEqual(x.browser.calls, []);
     const y = setup({ resolve: () => ({ ok: false, code: 'bad_params' }) });
     assert.equal((await y.run('web.go', { site: 'x' })).code, 'bad_params');
@@ -1422,7 +1422,7 @@ test('web.go: a resolver that wrongly answers step 3+ (or no step) while live-lo
     for (const step of [3, 4, 5, 6, undefined, '2']) {
         const x = setup({ resolve: () => ({ ok: true, url: 'https://example.com', step }), isLiveLocked: () => true });
         assert.deepEqual(await x.run('web.go', { site: 'unknown thing' }),
-            { ok: false, code: 'not_allowed', error: 'Only your nicknames and known sites open while live' }, String(step));
+            { ok: false, code: 'not_allowed', error: 'Only your nicknames and known sites open while you are live, or while Studio cannot reach OBS' }, String(step));
         assert.deepEqual(x.browser.calls, []);
     }
     // final fix 2 (spec §5.7, R4/R11): step 0, an address said as an address, opens while live too
@@ -1438,7 +1438,7 @@ test('web.go: a resolver that wrongly answers step 3+ (or no step) while live-lo
 
 test('web.search: live locked is refused and nothing opens; otherwise Google', async () => {
     const x = setup({ isLiveLocked: () => true });
-    assert.deepEqual(await x.run('web.search', { topic: 'bread' }), { ok: false, code: 'not_allowed', error: 'Searching is not available while live' });
+    assert.deepEqual(await x.run('web.search', { topic: 'bread' }), { ok: false, code: 'not_allowed', error: 'Searching is not available while you are live, or while Studio cannot reach OBS' });
     assert.deepEqual(x.browser.calls, []);
     const y = setup();
     assert.deepEqual(await y.run('web.search', { topic: 'a & b' }), { ok: true, step: 6, url: 'https://www.google.com/search?q=a%20%26%20b' });

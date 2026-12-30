@@ -38,6 +38,8 @@
  *                               lastCheckAt, lastMatchAt, error }   (no words, no text)
  *     stop()                  Studio closing: timer and reader stop; hidden items stay hidden and remembered
  */
+const { outputsNow } = require('./live-state');
+
 const CLEAN_CHECKS = 3;
 const SHOT_WIDTH = 1280;
 const MAX_WORDS = 50;
@@ -121,10 +123,8 @@ function createPrivacyGuard({ obs, getSettings = () => ({}), saveHidden = () => 
     function changed() { try { onChange(); } catch { /* ignore */ } }
     function activity(e) { try { onActivity(e); } catch { /* ignore */ } }
 
-    async function isLive() {
-        const [s, r] = await Promise.all([call('GetStreamStatus').catch(() => ({})), call('GetRecordStatus').catch(() => ({}))]);
-        return !!s.outputActive || !!r.outputActive;
-    }
+    /** No answer from OBS counts as live: a hidden source is shown again only when OBS says that the stream is over. */
+    const isLive = async () => (await outputsNow(call)).live !== false;
     async function itemsOf(scene, group) {
         const r = group ? await call('GetGroupSceneItemList', { sceneName: scene }) : await call('GetSceneItemList', { sceneName: scene });
         return r?.sceneItems || [];

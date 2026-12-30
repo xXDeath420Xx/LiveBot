@@ -15,6 +15,7 @@
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { mayPostHere } from '../core/adult-channels.js';
 import { getCannabisSettings } from '../core/cannabis-settings.js';
 import { themeColor } from '../core/guild-theme.js';
 import { keepRowsWithFeatureOn, splitRowsByFeatureState } from '../core/opt-in-features.js';
@@ -44,6 +45,7 @@ function clientFor(guildId) {
 async function sendTo(client, guildId, channelId, payload) {
     const channel = await channelIn(client, guildId, channelId);
     if (!channel?.isTextBased?.()) { noteNoChannel(guildId, channelId, 'a line about a smoke circle'); return null; }
+    if (!mayPostHere(channel)) return null;   // the circle runs out by itself, as nobody can puff here either
     return channel.send(payload).catch(err => {
         logger.warn(`[Cannabis] Could not post in ${channelId}: ${err.message}`);
         return null;
@@ -180,6 +182,7 @@ export async function refreshLeaderboard(guildId, channelId) {
     if (!client) return 'no-client';
     const channel = await channelIn(client, guildId, channelId);
     if (!channel?.isTextBased?.()) { noteNoChannel(guildId, channelId, 'the toke leaderboard'); return 'no-channel'; }
+    if (!mayPostHere(channel)) return 'not-marked';   // the last one stays as it is until the channel is marked 18+
 
     const text = await leaderboardText(guildId);
     const description = text || 'No tokes recorded in this server yet. Be the first with `/cannabis toke`.';

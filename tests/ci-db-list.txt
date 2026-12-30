@@ -28,6 +28,7 @@ tests/ai-moderation.test.js
 tests/birthday-edge-cases.test.js
 tests/birthday-guild-zone-db.test.js
 tests/birthday-card-close-db.test.js
+tests/event-dates-db.test.js
 tests/page-lists-db.test.js
 tests/pokemon-items-db.test.js
 tests/card-giphy.test.js

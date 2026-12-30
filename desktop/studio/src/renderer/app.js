@@ -108,7 +108,8 @@
         $('obs-address').textContent = o.settings.enabled ? `${o.settings.host}:${o.settings.port}` : 'Off';
         $('obs-version').textContent = o.snapshot.version || '-';
         $('obs-scene').textContent = o.snapshot.currentScene || '-';
-        $('obs-output').textContent = o.snapshot.connected ? [o.snapshot.streaming ? 'Streaming' : 'Not streaming', o.snapshot.recording ? 'recording' : 'not recording'].join(', ') : '-';
+        const known = (v, yes, no) => (v === true ? yes : v === false ? no : null);   // null: OBS has not said yet
+        $('obs-output').textContent = [known(o.snapshot.streaming, 'Streaming', 'Not streaming'), known(o.snapshot.recording, 'recording', 'not recording')].filter(Boolean).join(', ') || '-';
         $('obs-note').textContent = o.status === 'auth_failed' ? (o.hasPassword ? 'OBS did not accept the password. Check it in Settings.' : 'OBS needs a password.')
             : o.status === 'unreachable' ? 'OBS is not running, or the WebSocket server is off, or the port is different. The app keeps trying.' : '';
 
@@ -440,7 +441,8 @@
     async function installUpdate() {
         try {
             const r = await call('app:installUpdate');
-            if (r.live && confirm("You're live. Restarting closes Studio for about half a minute: alerts, hotkeys and automations pause until it is back. Your stream in OBS keeps going.\n\nRestart and update now?")) {
+            const why = r.unsure ? 'Studio cannot reach OBS, so it does not know whether you are live.' : "You're live.";
+            if (r.live && confirm(`${why} Restarting closes Studio for about half a minute: alerts, hotkeys and automations pause until it is back. A stream in OBS keeps going.\n\nRestart and update now?`)) {
                 await call('app:installUpdate', { confirmLive: true });
             }
         } catch (err) { setMsg('update-line', err.message, 'bad'); }
@@ -460,7 +462,7 @@
         const b = $('update-banner');
         if (u.state === 'ready') {
             b.replaceChildren(
-                el('span', { text: `Version ${u.version} is ready. ${u.live ? "Studio won't restart while you're live; it" : 'It'} also installs the next time you quit Studio.` }),
+                el('span', { text: `Version ${u.version} is ready. ${u.live && !u.unsure ? "Studio won't restart while you're live; it" : 'It'} also installs the next time you quit Studio.` }),
                 el('button', { class: 'btn primary', type: 'button', text: 'Restart and update', onclick: () => installUpdate() }));
             b.hidden = false;
         } else if (u.state === 'portable-available') {
@@ -1144,8 +1146,9 @@
     let pcAppsPending = false;   // H10: main's first Start-menu scan has not ended yet ('voice-pc-apps' says when it has)
     let pcHelp = null;    // the last voice:pc-help answer
     // voice browser: the browsers found on this PC and Ollama's models, asked for again when the Voice tab opens
-    const BROWSER_NAMES = { firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave' };
+    const BROWSER_NAMES = { auto: 'Automatic', firefox: 'Firefox', chrome: 'Chrome', brave: 'Brave', vivaldi: 'Vivaldi', opera: 'Opera', operagx: 'Opera GX', edge: 'Edge' };
     let pcBrowsers = null;   // [{ id, name }] once asked, else null
+    let pcAuto = null;       // the browser "Automatic" means on this PC now, from the same answer
     let pcModels = null;     // [name] once asked, else null (empty: Ollama is not running)
     let pcWebAt = 0;
     let pcWebLoading = null;
@@ -1200,25 +1203,30 @@
         if (!pcWebLoading && Date.now() - pcWebAt > 10000) {
             const show = () => { if (S && S.voice) renderPc(S.voice); };
             const browsers = Promise.resolve().then(() => call('voice:pc-browsers'))
-                .then((b) => { pcBrowsers = b && Array.isArray(b.browsers) ? b.browsers : null; }, () => { pcBrowsers = null; }).then(show);
+                .then((b) => { pcBrowsers = b && Array.isArray(b.browsers) ? b.browsers : null; pcAuto = (b && b.auto) || null; }, () => { pcBrowsers = null; }).then(show);
             const models = Promise.resolve().then(() => call('voice:pc-ai-models'))
                 .then((m) => { pcModels = m && Array.isArray(m.models) ? m.models : null; }, () => { pcModels = null; }).then(show);
             pcWebLoading = Promise.all([browsers, models]).catch(() => {}).finally(() => { pcWebAt = Date.now(); pcWebLoading = null; });
         }
         return pcWebLoading;
     }
-    // the browser picker lists the browsers found, plus the saved one when it is not found; the model picker lists Ollama's
+    const autoBrowserName = () => (pcBrowsers !== null && BROWSER_NAMES[pcAuto]) || '';
+    // the browser picker lists "Automatic", the browsers found, and the saved one when it is not found; the model picker lists Ollama's
     // models, plus the saved one so it is never lost while Ollama is off. Not known yet (null): the saved ones, no claim.
     function renderPcWeb(pc) {
-        const saved = BROWSER_NAMES[pc.browser] ? pc.browser : 'firefox';
-        const list = pcBrowsers === null ? [{ id: saved, name: BROWSER_NAMES[saved] }]
-            : pcBrowsers.map((b) => ({ id: b.id, name: b.name || BROWSER_NAMES[b.id] || b.id }));
-        if (!list.some((b) => b.id === saved)) list.push({ id: saved, name: `${BROWSER_NAMES[saved]} (not found)` });
+        const saved = BROWSER_NAMES[pc.browser] ? pc.browser : 'auto';
+        const known = pcBrowsers !== null;
+        const now = autoBrowserName();
+        const list = [{ id: 'auto', name: now ? `Automatic (${now})` : 'Automatic' }, ...(pcBrowsers || []).map((b) => ({ id: b.id, name: b.name || BROWSER_NAMES[b.id] || b.id }))];
+        const gone = !list.some((b) => b.id === saved);
+        if (gone) list.push({ id: saved, name: known ? `${BROWSER_NAMES[saved]} (not found)` : BROWSER_NAMES[saved] });
         if ($('pc-browser') !== document.activeElement) {
             $('pc-browser').replaceChildren(...list.map((b) => el('option', { value: b.id, text: b.name })));
             $('pc-browser').value = saved;
         }
-        $('pc-browser-none').hidden = pcBrowsers === null || pcBrowsers.length > 0;
+        $('pc-browser-none').hidden = !known || pcBrowsers.length > 0;
+        $('pc-browser-gone').hidden = !(known && gone && now);
+        $('pc-browser-gone').textContent = gone && now ? `${BROWSER_NAMES[saved]} is not on this PC, so websites open in ${now}.` : '';
         if (document.activeElement !== $('pc-web-ai')) $('pc-web-ai').checked = pc.webGuessAi !== false;
         if (document.activeElement !== $('pc-web-first')) $('pc-web-first').checked = pc.webFirstResult !== false;
         const model = pc.webAiModel || 'qwen2.5:7b';
@@ -1247,9 +1255,9 @@
         const pc = (v.settings && v.settings.pc) || {};
         const on = !!pc.enabled;
         const paused = on && v.engine === 'windows';   // the live engine; a help answer can be minutes old
-        // Task 12b: live = OBS connected and streaming (as main.js isLive()); recording alone does not pause it
-        const snap = (S && S.obs && S.obs.snapshot) || {};
-        const liveOff = on && !!(snap.connected && snap.streaming) && pc.whileLive !== true;
+        // Task 12b: paused while OBS streams, and while Studio cannot tell (main.js liveNow()); recording alone does not pause it
+        const state = (S && S.live) || 'unknown';
+        const liveOff = on && state !== 'not_live' && pc.whileLive !== true;
         if (document.activeElement !== $('pc-enabled')) $('pc-enabled').checked = on;
         $('pc-enabled').disabled = !v.available;
         if (document.activeElement !== $('pc-while-live')) $('pc-while-live').checked = pc.whileLive === true;
@@ -1257,6 +1265,8 @@
         pill('pc-pill', !on ? 'Off' : paused || liveOff ? 'Paused' : 'On', !on ? '' : paused || liveOff ? 'warn' : 'ok');
         $('pc-paused').hidden = !paused;
         $('pc-live-paused').hidden = !liveOff;
+        $('pc-live-paused').textContent = state === 'live' ? "PC voice control is paused while you're streaming."
+            : 'PC voice control is paused: Studio cannot reach OBS, so it does not know whether you are live. Check the OBS connection in Settings, or close OBS.';
         $('pc-settings').hidden = !on;
         if (document.activeElement !== $('pc-lead')) $('pc-lead').value = pc.leadWord || 'computer';
         // a folder's name is not redrawn while it is being typed
@@ -1397,7 +1407,9 @@
     });
     $('pc-browser').addEventListener('change', async (e) => {
         const id = e.target.value;
-        const ok = await pcSet({ browser: id }, 'pc-web-msg', `Websites now open in ${BROWSER_NAMES[id] || id}.`);
+        const now = autoBrowserName();
+        const text = id !== 'auto' ? `Websites now open in ${BROWSER_NAMES[id] || id}.` : `Websites now open in the browser Windows uses${now ? `, on this PC ${now}` : ''}.`;
+        const ok = await pcSet({ browser: id }, 'pc-web-msg', text);
         if (!ok) renderPcWeb(pcSettings());
     });
     $('pc-web-ai').addEventListener('change', async (e) => {

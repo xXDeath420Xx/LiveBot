@@ -8,7 +8,9 @@
  *   obs.status      'off' | 'connecting' | 'connected' | 'unreachable' | 'auth_failed' | 'too_old'
  *   obs.connected   true when requests can be made
  *   obs.call(type, data)        throws code obs_not_connected when it is not
- *   obs.snapshot()  { connected, version, studioMode, currentScene, scenes[], sources{}, inputs[], filters{} }
+ *   obs.snapshot()  { connected, version, studioMode, currentScene, scenes[], sources{}, inputs[], filters{}, streaming, recording }
+ *                   streaming and recording: true, false, or null while OBS has not said (not connected, just connected, no
+ *                   answer). null is not "no": live-state.js makes 'unknown' of it.
  *   events: 'status' (status, detail), 'state' (snapshot), 'event' ({ type, metadata }), 'obs-event' (raw name, data) for a fixed list
  *
  * Forwarded events (to the engine, so automations can trigger on them): obs.scene_changed, obs.stream_started,
@@ -40,6 +42,7 @@ const OUTPUT_EVENTS = {
 };
 
 const { metersToLevels } = require('./audio-levels');
+const { outputsNow } = require('./live-state');
 const clip = (s) => String(s ?? '').slice(0, CAPS.name);
 
 function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword = () => null, retry = { min: 2000, max: 30000 } } = {}) {
@@ -52,6 +55,8 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
     let attempt = 0;
     let retryTimer = null;
     let refreshTimer = null;
+    let outputsTimer = null;
+    let outputChanges = 0;   // counts OBS's own "started" and "stopped", which are newer than any answer still on its way
     let generation = 0;
     let snap = emptySnap();
     let wantMeters = false;
@@ -59,7 +64,7 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
     const log = (lvl, m, meta) => { try { logger?.[lvl]?.(`[obs] ${m}`, meta); } catch { /* ignore */ } };
 
     function emptySnap() {
-        return { connected: false, version: null, studioMode: false, currentScene: null, scenes: [], sources: {}, inputs: [], filters: {}, streaming: false, recording: false };
+        return { connected: false, version: null, studioMode: false, currentScene: null, scenes: [], sources: {}, inputs: [], filters: {}, streaming: null, recording: null };
     }
     function setStatus(s, d = null) {
         if (s === status && JSON.stringify(d) === JSON.stringify(detail)) return;
@@ -70,6 +75,7 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
     function teardown() {
         clearTimeout(retryTimer); retryTimer = null;
         clearTimeout(refreshTimer); refreshTimer = null;
+        clearTimeout(outputsTimer); outputsTimer = null;
         generation++;
         const c = client;
         client = null;
@@ -147,9 +153,11 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
                 if (gen !== generation) return;
                 const type = map[d?.outputState];
                 if (!type) return;
+                outputChanges++;
                 if (evName === 'StreamStateChanged') snap.streaming = type === 'obs.stream_started';
                 if (evName === 'RecordStateChanged') snap.recording = type !== 'obs.recording_stopped';
                 em.emit('event', { type, metadata: {} });
+                em.emit('state', snapshot());   // the tray, the voice pause and the window follow at once
             });
         }
         c.on('ReplayBufferSaved', (d) => {
@@ -177,14 +185,25 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
         refreshTimer.unref?.();
     }
 
+    /** Asks OBS whether it streams and records. No answer leaves what is known; still nothing known: asked again in a few seconds. */
+    async function readOutputs(c, gen) {
+        const before = outputChanges;
+        const out = await outputsNow((type) => c.call(type));
+        if (gen !== generation) return;
+        if (before === outputChanges) { snap.streaming = out.streaming ?? snap.streaming; snap.recording = out.recording ?? snap.recording; }
+        if (snap.streaming !== null && snap.recording !== null) return;
+        clearTimeout(outputsTimer);
+        outputsTimer = setTimeout(() => { readOutputs(c, gen).then(() => { if (gen === generation) em.emit('state', snapshot()); }).catch(() => {}); }, retry.outputs ?? 3000);
+        outputsTimer.unref?.();
+    }
+
     /** Read scenes, their items, inputs and filters (capped) into the snapshot. */
     async function refresh(gen = generation) {
         const c = client;
         if (!c || gen !== generation) return;
         try {
-            const [scenes, inputs, studio, stream, record] = await Promise.all([
-                c.call('GetSceneList'), c.call('GetInputList'), c.call('GetStudioModeEnabled').catch(() => ({})),
-                c.call('GetStreamStatus').catch(() => ({})), c.call('GetRecordStatus').catch(() => ({})),
+            const [scenes, inputs, studio] = await Promise.all([
+                c.call('GetSceneList'), c.call('GetInputList'), c.call('GetStudioModeEnabled').catch(() => ({})), readOutputs(c, gen),
             ]);
             if (gen !== generation) return;
             const sceneNames = (scenes?.scenes || []).slice().sort((a, b) => (b.sceneIndex ?? 0) - (a.sceneIndex ?? 0)).map((s) => clip(s.sceneName)).slice(0, CAPS.scenes);
@@ -210,7 +229,6 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
                 connected: true, studioMode: !!studio?.studioModeEnabled,
                 currentScene: clip(scenes?.currentProgramSceneName || scenes?.sceneName) || null,
                 scenes: sceneNames, sources, inputs: inputList, filters,
-                streaming: !!stream?.outputActive, recording: !!record?.outputActive,
             });
             em.emit('state', snapshot());
         } catch (e) {

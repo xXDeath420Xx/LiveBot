@@ -189,7 +189,7 @@ export const NOT_SAVED = Object.freeze(Object.fromEntries(Object.entries({
         critter_profiles critter_proposals critter_quests critter_rings critter_team_active critter_team_slots critter_teams
         critter_tier_counts critter_wallet critter_wallpapers_owned critter_weapon_perks critter_weapons custom_commands_kv daily_joints digimon_inventory
         digimon_market digimon_quiz_results digimon_trades dnd_campaigns dnd_characters dnd_dice_rolls dnd_dungeon_runs dnd_parties
-        dnd_pvp_matches dnd_pvp_stats economy_transactions emoji_hunt_leaderboard emoji_hunts event_reminder_optouts event_schedule_events
+        dnd_pvp_matches dnd_pvp_stats economy_transactions emoji_hunt_leaderboard emoji_hunts event_date_polls event_date_votes event_reminder_optouts event_schedule_events
         event_schedule_posts event_subscriptions fishing_guild_stats fishing_tournaments gambling_history game_achievements game_history
         go_live_pings
         game_stats gat_contributors gat_encounters gat_trees giveaways grow_competitions grow_harvest_stats grow_journals grow_reminders
@@ -226,7 +226,7 @@ export const NOT_SAVED = Object.freeze(Object.fromEntries(Object.entries({
         twitch_schedule_events voice_channel_status voice_open_visits voice_pins voice_role_grants
         welcome_card_bag welcome_role_reminders`,
     'Sign-ins, secret addresses and payments. They are connected again, not copied.': `
-        fourthwall_connections fourthwall_event_routing fourthwall_orphan_webhooks fourthwall_seen_events fourthwall_undelivered_events kofi_claim_codes kofi_links kofi_supporters
+        event_calendar_links fourthwall_connections fourthwall_event_routing fourthwall_orphan_webhooks fourthwall_seen_events fourthwall_undelivered_events kofi_claim_codes kofi_links kofi_supporters
         kofi_transactions rumble_stream_keys throne_webhook_events throne_webhook_subscriptions twitch_action_audit_log
         twitch_ai_provider_log twitch_analytics_share_tokens webhook_config`,
     'Kept by CertiFried about the server, or set at Discord; a copied row would say something that is not so.': `

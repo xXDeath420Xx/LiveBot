@@ -1,6 +1,7 @@
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { EmbedBuilder } from 'discord.js';
+import { mayPostHere } from '../core/adult-channels.js';
 import { getConfig } from '../core/feature-config.js';
 import { keepRowsWithFeatureOn } from '../core/opt-in-features.js';
 import { channelIn } from '../utils/guild-channel.js';
@@ -16,10 +17,18 @@ const REMINDER_TYPES = {
     custom: { emoji: '', name: 'Grow Reminder', color: '#95A5A6' }
 };
 
+const waiting = new Set();   // ids of reminders that wait for their channel to be marked, so that the log says it once
+
+/** May this server's reminders go by DM (Grow Toolkit page, "Send reminders by DM")? Yes, unless it is switched off. */
+async function dmAllowed(guildId) {
+    const { reminder_dm: dm } = await getConfig('grow', guildId);
+    return dm === undefined || dm === null || dm === true || dm === 1 || dm === '1';
+}
+
 /**
- * Check and process due grow reminders
+ * Check and process due grow reminders. Exported for tests.
  */
-async function checkGrowReminders(client) {
+export async function checkGrowReminders(client) {
     try {
         // Build guild filter for multi-bot support
         let guildFilter = '';
@@ -48,12 +57,19 @@ async function checkGrowReminders(client) {
         if (reminders.length === 0) return;
 
         const botInfo = client.isDefaultBot ? 'default bot' : `custom bot ${client.botId}`;
-        logger.info(`[GrowReminder] Processing ${reminders.length} due grow reminders for ${botInfo}`);
+        const fresh = reminders.filter((r) => !waiting.has(r.id)).length;
+        if (fresh) logger.info(`[GrowReminder] Processing ${fresh} due grow reminders for ${botInfo}`);
 
         for (const reminder of reminders) {
             try {
                 const guildClient = global.botManager?.getClientForGuild(reminder.guild_id) || client;
-                await sendGrowReminder(reminder, guildClient);
+                // It has to wait: it stays due, and goes out once its channel is marked 18+.
+                if (await sendGrowReminder(reminder, guildClient) === 'waits') {
+                    if (!waiting.has(reminder.id)) logger.info(`[GrowReminder] Reminder ${reminder.id} waits: channel ${reminder.channel_id} is not marked 18+ and reminder DMs are off in ${reminder.guild_id}`);
+                    waiting.add(reminder.id);
+                    continue;
+                }
+                waiting.delete(reminder.id);
 
                 // Update the reminder
                 if (reminder.repeat_interval_hours && reminder.repeat_interval_hours > 0) {
@@ -79,10 +95,15 @@ async function checkGrowReminders(client) {
 }
 
 /**
- * Send a grow reminder to the user
+ * Send a grow reminder to the user. 'waits' when it may not be posted in its channel (not marked 18+, core/adult-channels.js) and the
+ * server has reminder DMs off.
  */
 async function sendGrowReminder(reminder, client) {
     try {
+        const channel = reminder.channel_id ? await channelIn(client, reminder.guild_id, reminder.channel_id) : null;
+        const unmarked = !!channel && !mayPostHere(channel);
+        if (unmarked && !(await dmAllowed(reminder.guild_id))) return 'waits';
+
         const user = await client.users.fetch(reminder.user_id).catch(() => null);
         if (!user) {
             logger.warn(`[GrowReminder] Could not find user ${reminder.user_id}`);
@@ -118,16 +139,16 @@ async function sendGrowReminder(reminder, client) {
         }
 
         if (reminder.channel_id) {
-            const channel = await channelIn(client, reminder.guild_id, reminder.channel_id);
-            if (channel && channel.isTextBased()) {
+            if (unmarked) {
+                await user.send({ content: `This comes by DM because <#${reminder.channel_id}> is not marked 18+.`, embeds: [embed] });
+                logger.info(`[GrowReminder] Channel ${channel.id} is not marked 18+, sent DM to ${user.id}`);
+            } else if (channel && channel.isTextBased()) {
                 await channel.send({ content: `<@${reminder.user_id}>`, embeds: [embed] });
                 logger.info(`[GrowReminder] Sent channel reminder to ${channel.id}`);
             } else {
                 // The channel is gone. Fall back to a DM only if the server allows reminder DMs
                 // (Grow Toolkit page, "Send reminders by DM").
-                const cfg = await getConfig('grow', reminder.guild_id);
-                const dmOk = cfg.reminder_dm === undefined || cfg.reminder_dm === null || cfg.reminder_dm === true || cfg.reminder_dm === 1 || cfg.reminder_dm === '1';
-                if (dmOk) {
+                if (await dmAllowed(reminder.guild_id)) {
                     await user.send({ embeds: [embed] });
                     logger.info(`[GrowReminder] Channel not found, sent DM to ${user.id}`);
                 } else {

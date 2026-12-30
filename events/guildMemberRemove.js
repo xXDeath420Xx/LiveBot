@@ -16,6 +16,7 @@ import { AuditLogEvent } from 'discord.js';
 import { recordNetworkLeave } from '../core/network-intel.js';
 import { closeTicketsOnLeave } from '../core/ticket-manager.js';
 import { dropMember as dropFromEvents } from '../core/event-cards.js';
+import { dropVoter } from '../core/event-date-polls.js';
 import { recordRemoval as watchForAlts } from '../core/alt-detection.js';
 import { forgetMember as forgetFollowedWords } from '../core/word-alerts.js';
 
@@ -46,6 +47,9 @@ export default {
     // Their seats at events that are still to come go to whoever waits for one (core/event-cards.js).
     dropFromEvents(member.guild, member.id).catch((error) => {
       logger.warn(`[GuildMemberRemove] event sign-ups failed for ${member.id}: ${error.message}`);
+    });
+    dropVoter(member.guild, member.id).catch((error) => {
+      logger.warn(`[GuildMemberRemove] date polls failed for ${member.id}: ${error.message}`);
     });
 
     // Erase their traces, if this server has asked for that.

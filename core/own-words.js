@@ -50,7 +50,7 @@ export const SHOWN = Object.freeze({
     'rpg play action': 'action', 'rpg play combat': 'target details', 'rpg play examine': 'target', 'rpg play explore': 'target', 'rpg play say': 'dialogue',
     'rpg play social': 'target message', 'schedule discord recurring-add': 'name location description', 'schedule event create': 'name description',
     'schedule list create': 'name', 'schedule run add': 'game category runners', 'schedule run edit': 'game category runners',
-    'schedule signup create': 'title note', 'schedule signup edit': 'title note', 'shoutout add': 'message', 'showcase upload': 'title',
+    'schedule signup create': 'title note', 'schedule signup edit': 'title note', 'schedule signup find-date': 'title note', 'shoutout add': 'message', 'showcase upload': 'title',
     'socials streamer setup': 'message', 'socials twitter add': 'custom_message', 'socials twitter edit': 'custom_message', 'soundboard upload': 'name',
     'steam night': 'when note', 'stream title': 'title', 'support ticket panel': 'title description', 'tools afk': 'message',
     'tools generate base64': 'text', 'tools qr generate': 'content', 'tools translate text': 'text', 'tools translate detect': 'text', 'tools code run': 'code input', 'tools tts speak': 'text',

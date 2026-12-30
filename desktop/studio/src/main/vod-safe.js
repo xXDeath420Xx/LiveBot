@@ -55,6 +55,8 @@
  *     setRecordWithoutMusic(on) recording tracks = the VOD track only (on), or back to what they were (off); idle only
  *     onObsEvent(type, data)   feed OBS events in
  */
+const { outputsNow } = require('./live-state');
+
 const TRACKS = [1, 2, 3, 4, 5, 6];
 const MUSIC_NAME = 'CertiFried Music';
 // CertiFried's own alert box and Text and media overlay are named by Studio (obs-overlays.js) so they are listed here too.
@@ -102,9 +104,10 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
         for (const fn of listeners) { try { fn(st); } catch { /* ignore */ } }
     }
 
+    /** No answer from OBS counts as on air: the tracks are changed only when OBS says that nothing runs. */
     async function isLive() {
-        const [s, r] = await Promise.all([call('GetStreamStatus').catch(() => ({})), call('GetRecordStatus').catch(() => ({}))]);
-        return { streaming: !!s.outputActive, recording: !!r.outputActive, live: !!s.outputActive || !!r.outputActive };
+        const o = await outputsNow(call);
+        return { streaming: o.streaming !== false, recording: o.recording !== false, live: o.live !== false };
     }
 
     /** Find the music input by its UUID, then by name; create it when missing. Returns { name, uuid }. */
@@ -379,8 +382,9 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
         },
         async setRecordWithoutMusic(on) {
             const s = await ensure('record setting');
-            const { recording } = await isLive();
+            const { recording } = await outputsNow(call);
             if (recording) throw fail('recording', 'Stop recording first.');
+            if (recording === null) throw fail('recording', 'OBS did not say whether it is recording, so nothing was changed. Try again in a moment.');
             if (!s.vodTrack) throw fail('no_vod_track', 'Turn on VOD protection first.');
             const backup = await backupProfile().catch(() => null);
             if (!backup) throw fail('no_backup', REASONS.no_backup);

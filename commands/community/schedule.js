@@ -212,7 +212,7 @@ export default {
             .addRoleOption(opt => opt.setName('announce_role').setDescription('Role to ping in start announcements'))
         )
     )
-    // Event cards with "I'm in", "Maybe" and "Can't come" (core/event-cards.js); also on the dashboard, page event-reminders
+    // Event cards with "I'm in", "Maybe" and "Can't come" (core/event-cards.js), and polls that find a date (core/event-date-polls.js); also on the dashboard, page event-reminders
     .addSubcommandGroup(group =>
       group
         .setName('signup')
@@ -222,6 +222,18 @@ export default {
             .setDescription('Post a card for an event (Manage Events)')
             .addStringOption(opt => opt.setName('title').setDescription('What it is').setRequired(true).setMaxLength(200))
             .addStringOption(opt => opt.setName('start').setDescription('YYYY-MM-DD HH:MM (24h), or "in 2h 30m"').setRequired(true)))
+            .addChannelOption(opt => opt.setName('channel').setDescription('Where the card goes (default: here)')
+              .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+            .addRoleOption(opt => opt.setName('ping_role').setDescription('Role to ping when the card is posted'))
+        )
+        .addSubcommand(sub =>
+          sub.setName('find-date')
+            .setDescription('Post a poll with several dates; the one you choose becomes the event (Manage Events)')
+            .addStringOption(opt => opt.setName('title').setDescription('What it is').setRequired(true).setMaxLength(200))
+            .addStringOption(opt => opt.setName('dates').setDescription('2 to 25 dates as YYYY-MM-DD HH:MM (24h), with commas between them').setRequired(true).setMaxLength(1000))
+            .addStringOption(opt => opt.setName('timezone').setDescription('Time zone of the dates (default: yours, then the server\'s)').setAutocomplete(true))
+            .addStringOption(opt => opt.setName('closes').setDescription('When voting closes (default: 1 hour before the first date, or halfway if that is under 2 hours away)'))
+            .addStringOption(opt => opt.setName('note').setDescription('Details shown on the card').setMaxLength(1500))
             .addChannelOption(opt => opt.setName('channel').setDescription('Where the card goes (default: here)')
               .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
             .addRoleOption(opt => opt.setName('ping_role').setDescription('Role to ping when the card is posted'))
@@ -982,16 +994,22 @@ export default {
     }
     const { guild, user, options } = interaction;
     const cards = await import('../../core/event-cards.js');
+    const polls = await import('../../core/event-date-polls.js');
     const when = (row) => `<t:${Math.floor(new Date(row.starts_at).getTime() / 1000)}:F>`;
     const link = (row) => `https://discord.com/channels/${guild.id}/${row.channel_id}/${row.message_id}`;
 
     if (subcommand === 'list') {
       await interaction.deferReply({ ephemeral: true });
       const events = await cards.listEvents(guild.id);
-      if (!events.length) return interaction.editReply({ content: 'No events yet. Post one with `/schedule signup create`, or on the dashboard under Event sign-ups and reminders.' });
+      const open = await polls.listPolls(guild.id);
+      if (!events.length && !open.length) return interaction.editReply({ content: 'No events yet. Post one with `/schedule signup create`, or on the dashboard under Event sign-ups and reminders.' });
       const lines = events.slice(0, 20).map((e) => `**${escapeMarkdown(e.title)}** (#${e.id})\n${when(e)}, ${e.seated.length}${e.seats ? ` of ${e.seats}` : ''} in`
         + `${e.waiting.length ? `, ${e.waiting.length} waiting` : ''}${e.repeat_rule ? ', repeats' : ''}\n${e.message_id ? link(e) : e.problem || 'Not posted yet'}`);
-      const embed = new EmbedBuilder().setColor(themeColor(guild.id, 'primary')).setTitle('Events to come').setDescription(lines.join('\n\n').slice(0, 4096));
+      const embed = new EmbedBuilder().setColor(themeColor(guild.id, 'primary')).setTitle('Events to come').setDescription(lines.join('\n\n').slice(0, 4096) || 'No events yet.');
+      if (open.length) {
+        const text = open.slice(0, 5).map((p) => `**${escapeMarkdown(p.title.slice(0, 60))}**, ${p.tally.length} dates, ${p.voters} voted, ${p.stopped_at ? 'voting is closed' : `closes <t:${Math.floor(new Date(p.closes_at).getTime() / 1000)}:R>`}${p.message_id ? `\n${link(p)}` : ''}`);
+        embed.addFields({ name: `Polls for a date (${open.length})`, value: text.join('\n').slice(0, 1024) });
+      }
       if (events.length > 20) embed.setFooter({ text: `The next 20 of ${events.length}. The dashboard shows all of them.` });
       return interaction.editReply({ embeds: [embed] });
     }
@@ -1014,6 +1032,23 @@ export default {
     const typed = options.getString('timezone');
     const timezone = typed ? resolveZone(typed) : resolveZone((await getUserSettings(user.id).catch(() => null))?.time_zone) || resolveZone(await getGuildTimezone(guild.id)) || 'UTC';
     if (!timezone) return interaction.editReply({ content: `Unknown time zone \`${typed.slice(0, 60).replace(/`/g, '')}\`. Pick one from the list, for example \`America/New_York\`.` });
+
+    if (subcommand === 'find-date') {
+      const made = await polls.createPoll({
+        guild, userId: user.id,
+        input: {
+          title: options.getString('title'), dates: options.getString('dates'), closes: options.getString('closes'), timezone,
+          note: options.getString('note'), channel_id: (options.getChannel('channel') ?? interaction.channel).id, ping_role_id: options.getRole('ping_role')?.id
+        }
+      });
+      if (made.error) return interaction.editReply({ content: made.error });
+      return interaction.editReply({ content: [
+        `Posted: ${link(made.row)}`,
+        `Voting closes <t:${Math.floor(made.row.closes_at.getTime() / 1000)}:F>, and the best dates are told to you under the card then. The times were read in ${timezone}.`,
+        'Press "Choose a date" on the card, or choose on the dashboard, and the event is posted.',
+        (await import('../../core/feed-target.js')).pingProblem(guild, guild.channels.cache.get(made.row.channel_id) ?? null, made.row.ping_role_id)
+      ].filter(Boolean).join('\n') });
+    }
 
     let image = was?.image_url;
     const picture = options.getAttachment('picture');

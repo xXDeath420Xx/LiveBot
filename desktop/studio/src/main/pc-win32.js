@@ -30,6 +30,8 @@
  *                   UIPI blocking (an elevated window in front) does not show in the return value at all, so the
  *                   foreground check stays the honest answer.
  *     close(id)   → PostMessageW(WM_CLOSE): the app's own close, never forced
+ *     exePath(id) → the full path of the window's program, or '' (gone, no id, Windows will not say). For telling apart two
+ *                   programs whose files have the same name (Opera and Opera GX); never logged and never in windows().
  *     className(id) → the window class (GetClassNameW, at most 256 chars), or null for a window that has gone / no id.
  *                   Read-only, so a hung window still answers. (For batch G9: folder windows are 'CabinetWClass'.)
  *     monitors()  → [{ id: 'm-<index>', name, work, primary }] in EnumDisplayMonitors order; with 2 or 3 screens side
@@ -252,7 +254,7 @@ function createWin32({ koffi = null, arch = process.arch, sleep = realSleep, foc
         return a.DwmGetWindowAttribute(h, DWMWA_CLOAKED, buf, 4) === 0 && buf.readUInt32LE(0) !== 0;
     }
 
-    function processName(a, pid) {
+    function programPath(a, pid) {
         if (!pid) return '';
         const hp = a.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if (!hp) return '';
@@ -261,8 +263,7 @@ function createWin32({ koffi = null, arch = process.arch, sleep = realSleep, foc
             const size = Buffer.alloc(4);
             size.writeUInt32LE(1024, 0);
             if (!a.QueryFullProcessImageNameW(hp, 0, buf, size)) return '';
-            const full = buf.toString('utf16le', 0, size.readUInt32LE(0) * 2);
-            return path.win32.basename(full).toLowerCase();
+            return buf.toString('utf16le', 0, size.readUInt32LE(0) * 2);
         } finally {
             a.CloseHandle(hp);
         }
@@ -321,7 +322,7 @@ function createWin32({ koffi = null, arch = process.arch, sleep = realSleep, foc
             if (Number(a.GetWindowLongPtrW(h, GWL_EXSTYLE)) & WS_EX_TOOLWINDOW) continue;
             if (cloaked(a, h)) continue;
             const pid = pidOf(a, h);
-            if (!names.has(pid)) names.set(pid, processName(a, pid));
+            if (!names.has(pid)) names.set(pid, path.win32.basename(programPath(a, pid)).toLowerCase());
             const state = a.IsIconic(h) ? 'minimised' : (a.IsZoomed(h) ? 'maximised' : 'normal');
             out.push({
                 id: String(h),
@@ -447,6 +448,12 @@ function createWin32({ koffi = null, arch = process.arch, sleep = realSleep, foc
         return !!a.PostMessageW(h, WM_CLOSE, 0, 0);
     }
 
+    function exePath(id) {
+        const a = lib();
+        const h = handle(id);
+        return h === null ? '' : programPath(a, pidOf(a, h));
+    }
+
     function className(id) {
         const a = lib();
         const h = handle(id);
@@ -494,7 +501,7 @@ function createWin32({ koffi = null, arch = process.arch, sleep = realSleep, foc
         return false;
     }
 
-    return { windows, foreground, show, place, focus, close, className, monitors, key, combo, keysHeld };
+    return { windows, foreground, show, place, focus, close, exePath, className, monitors, key, combo, keysHeld };
 }
 
 module.exports = { FOCUS_POLL_MS, FOCUS_WAIT_MS, createWin32, snapRect, halfRect, fullRect, moveRect, windowKey, MEDIA_KEYS, COMBOS };

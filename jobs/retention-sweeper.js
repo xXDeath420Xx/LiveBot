@@ -87,6 +87,7 @@ const SWEEP_GUARDS = Object.freeze({
     takeover_archived_messages: '`purge_job_id` IS NOT NULL',
     // Answers to an event card (migration 665) stay while the event is still to come, however early they were given.
     steam_game_night_rsvps: "NOT EXISTS (SELECT 1 FROM steam_game_nights n WHERE n.id = `steam_game_night_rsvps`.`night_id` AND n.closed_at IS NULL AND n.starts_at > NOW())",
+    event_date_votes: "NOT EXISTS (SELECT 1 FROM event_date_polls p WHERE p.id = `event_date_votes`.`poll_id` AND p.closed_at IS NULL)",   // migration 792: while the poll is open
     alt_flags: "(`status` <> 'dismissed' OR NOT EXISTS (SELECT 1 FROM alt_watchlist w WHERE w.user_id = `alt_flags`.`matched_user_id`"
         + " AND w.guild_id IN (`alt_flags`.`guild_id`, 'global')))",
 });

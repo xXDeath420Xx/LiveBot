@@ -20,6 +20,8 @@
  *     undo()      → { restored: [names], missing: [names] } and forgets the record
  *     status()    { managed, at, sources: [names] }
  */
+const { outputsNow } = require('./live-state');
+
 const TRACKS = [1, 2, 3, 4, 5, 6];
 const URL_KIND = [[/(^|\.)soundalerts\.com$/i, 'soundalerts'], [/(^|\.)blerp\.com$/i, 'blerp']];
 const NAME_KIND = [[/sound ?alerts?/i, 'soundalerts'], [/\bblerp\b/i, 'blerp']];
@@ -57,8 +59,9 @@ function createAlertAudio({ obs, getVod = async () => ({}), getSaved = () => ({}
     }
 
     async function liveCheck() {
-        const [s, r] = await Promise.all([call('GetStreamStatus').catch(() => ({})), call('GetRecordStatus').catch(() => ({}))]);
-        if (s.outputActive || r.outputActive) throw fail('live', 'OBS is streaming or recording. Try again after the stream.');
+        const { live } = await outputsNow(call);
+        if (live) throw fail('live', 'OBS is streaming or recording. Try again after the stream.');
+        if (live === null) throw fail('live_unknown', 'OBS did not say whether it is streaming, so nothing was changed. Try again in a moment.');
     }
 
     async function apply() {

@@ -12,7 +12,11 @@ const PF = 'C:\\Program Files';
 const FIREFOX = `${PF}\\Mozilla Firefox\\firefox.exe`;
 const CHROME = `${PF}\\Google\\Chrome\\Application\\chrome.exe`;
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const BRAVE = 'C:\\Users\\x\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe';
+const LOCAL = 'C:\\Users\\x\\AppData\\Local';
+const BRAVE = `${LOCAL}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe`;
+const VIVALDI = `${LOCAL}\\Vivaldi\\Application\\vivaldi.exe`;
+const OPERA = `${LOCAL}\\Programs\\Opera\\opera.exe`;
+const OPERA_GX = `${LOCAL}\\Programs\\Opera GX\\opera.exe`;
 const ENV = { ProgramFiles: PF, 'ProgramFiles(x86)': 'C:\\Program Files (x86)', LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' };
 
 // A fake win32: windows top first (z = index), a foreground, focus that obeys or refuses, a log of every call in order.
@@ -60,7 +64,7 @@ function make(opts = {}) {
     const have = new Set(opts.have || [FIREFOX]);
     const b = createWebBrowser({
         win32: w.win32, spawnImpl: sp.spawnImpl, exists: (p) => have.has(p), readRegistry: opts.readRegistry || (() => null),
-        getChoice: () => opts.choice || 'firefox', env: ENV, settleMs: 0, launch: opts.launch || null,
+        getChoice: () => opts.choice || 'firefox', getDefault: opts.getDefault || (() => opts.default || null), env: ENV, settleMs: 0, launch: opts.launch || null,
         frontWaitMs: opts.frontWaitMs ?? 0, frontPollMs: opts.frontPollMs ?? 1,
     });
     return { b, w, sp };
@@ -68,9 +72,10 @@ function make(opts = {}) {
 const thrown = async (fn) => { try { await fn(); } catch (e) { return e; } return null; };
 
 test('found(): only the browsers whose exe exists, one entry per id, with their full path', () => {
-    const { b } = make({ have: [FIREFOX, CHROME, EDGE, BRAVE] });
+    const { b } = make({ have: [FIREFOX, CHROME, EDGE, BRAVE, VIVALDI, OPERA, OPERA_GX] });
     assert.deepEqual(b.found().map((x) => [x.id, x.name, x.exe]), [
-        ['firefox', 'Firefox', FIREFOX], ['chrome', 'Chrome', CHROME], ['edge', 'Edge', EDGE], ['brave', 'Brave', BRAVE],
+        ['firefox', 'Firefox', FIREFOX], ['chrome', 'Chrome', CHROME], ['brave', 'Brave', BRAVE], ['vivaldi', 'Vivaldi', VIVALDI],
+        ['opera', 'Opera', OPERA], ['operagx', 'Opera GX', OPERA_GX], ['edge', 'Edge', EDGE],
     ]);
     assert.deepEqual(make({ have: [CHROME] }).b.found().map((x) => x.id), ['chrome']);
     assert.deepEqual(make({ have: [] }).b.found(), []);
@@ -81,7 +86,7 @@ test('found(): the App Paths value wins, then Program Files, Program Files (x86)
     const asked = [];
     const { b } = make({ have: [reg, FIREFOX], readRegistry: (exe) => { asked.push(exe); return exe === 'firefox.exe' ? `"${reg}"` : null; } });
     assert.equal(b.found().find((x) => x.id === 'firefox').exe, reg);
-    assert.deepEqual(asked, ['firefox.exe', 'chrome.exe', 'msedge.exe', 'brave.exe']);
+    assert.deepEqual([...new Set(asked)].sort(), ['brave.exe', 'chrome.exe', 'firefox.exe', 'msedge.exe', 'opera.exe', 'vivaldi.exe']);
     // a registry path that does not exist, is not a drive path, or names another program is ignored
     for (const bad of ['D:\\gone\\firefox.exe', 'firefox.exe', '\\\\server\\share\\firefox.exe', 'D:\\Apps\\evil.exe', '']) {
         const { b: b2 } = make({ have: bad === 'D:\\gone\\firefox.exe' ? [FIREFOX] : [bad, FIREFOX], readRegistry: () => bad });
@@ -131,14 +136,85 @@ test('open: http only with allowHttp (a saved nickname)', async () => {
     assert.equal((await thrown(() => b.open('file:///x', { allowHttp: true }))).code, 'bad_params');
 });
 
-test('open: the chosen browser missing is not_found by its name; nothing spawned', async () => {
-    const { b, sp } = make({ have: [CHROME] });
+test('open: a saved browser that is not on this PC: the page opens in the automatic one', async () => {
+    for (const [choice, have, def, want] of [
+        ['firefox', [CHROME, EDGE], null, CHROME],            // the first one found
+        ['brave', [CHROME, EDGE], EDGE, EDGE],                // Windows' default
+        ['brave', [CHROME, EDGE, BRAVE], EDGE, BRAVE],        // it is there: the choice counts, whatever Windows says
+    ]) {
+        const { b, sp } = make({ choice, have, default: def });
+        await b.open('https://youtube.com/');
+        assert.deepEqual(sp.calls.map((c) => c[0]), [want], `${choice}, default ${def}`);
+    }
+});
+
+test('open: none of the browsers on this PC is not_found; nothing spawned', async () => {
+    const { b, sp } = make({ have: [] });
     const e = await thrown(() => b.open('https://youtube.com/'));
-    assert.equal(e.code, 'not_found');
-    assert.equal(e.message, 'Firefox is not installed');
+    assert.deepEqual([e.code, e.message], ['not_found', 'Studio found none of the browsers it knows on this PC']);
     assert.equal(sp.calls.length, 0);
-    const { b: b2 } = make({ choice: 'brave', have: [CHROME] });
-    assert.equal((await thrown(() => b2.open('https://a.com/'))).message, 'Brave is not installed');
+    assert.equal(b.auto(), null);
+});
+
+test('automatic: the default browser of Windows when Studio knows it and it is there, else the first one found', async () => {
+    const ALL = [FIREFOX, CHROME, EDGE, BRAVE, VIVALDI, OPERA, OPERA_GX];
+    const of = (def, have = ALL, choice = 'auto') => make({ choice, have, default: def }).b.auto();
+    for (const [def, want] of [[EDGE, 'edge'], [BRAVE, 'brave'], [VIVALDI, 'vivaldi'], [OPERA, 'opera'], [OPERA_GX, 'operagx'], [`"${CHROME.toUpperCase()}"`, 'chrome']]) assert.equal(of(def), want, def);
+    assert.equal(of('C:\\Program Files\\Zen Browser\\zen.exe'), 'firefox', 'a browser Studio does not know');
+    assert.equal(of(null, [EDGE, OPERA]), 'opera', 'Edge comes last: every Windows has it');
+    assert.equal(of(`${PF}\\Mozilla Firefox\\firefox.exe`, [CHROME]), 'chrome', 'named by Windows but gone');
+    assert.equal(make({ choice: 'auto', have: [CHROME], getDefault: () => { throw new Error('dll'); } }).b.auto(), 'chrome');
+    // no choice, a broken one, or one that throws is automatic too
+    for (const choice of [undefined, 'safari', '__proto__', 'constructor']) {
+        const w = fakeWin32(); const sp = fakeSpawn();
+        const b = createWebBrowser({ win32: w.win32, spawnImpl: sp.spawnImpl, exists: (p) => p === EDGE, getChoice: () => choice, env: ENV, frontWaitMs: 0 });
+        await b.open('https://a.com/');
+        assert.equal(sp.calls[0][0], EDGE, String(choice));
+    }
+    // read again every time: a change in Windows' settings counts for the next page
+    let def = CHROME;
+    const moving = make({ choice: 'auto', have: ALL, getDefault: () => def });
+    assert.equal(moving.b.auto(), 'chrome');
+    def = OPERA_GX;
+    await moving.b.open('https://a.com/');
+    assert.deepEqual(moving.sp.calls[0].slice(0, 2), [OPERA_GX, ['https://a.com/']]);
+});
+
+test('a browser in a folder of its own is found when Windows opens web pages with it', () => {
+    const own = 'D:\\Apps\\Vivaldi 7\\vivaldi.exe';
+    const { b } = make({ have: [own, EDGE], default: own });
+    assert.deepEqual(b.found().map((x) => [x.id, x.exe]), [['vivaldi', own], ['edge', EDGE]]);
+    for (const bad of ['vivaldi.exe', '\\\\server\\share\\vivaldi.exe', 'D:\\Apps\\other.exe']) assert.deepEqual(make({ have: [bad, EDGE], default: bad }).b.found().map((x) => x.id), ['edge'], bad);
+});
+
+test('Opera and Opera GX: one file name, told apart by the folder', () => {
+    // App Paths has one entry for both; it belongs to the one in its folder, the other is found where its installer puts it
+    const reg = (p) => (exe) => (exe === 'opera.exe' ? `"${p}"` : null);
+    assert.deepEqual(make({ have: [OPERA, OPERA_GX], readRegistry: reg(OPERA_GX) }).b.found().map((x) => [x.id, x.exe]), [['opera', OPERA], ['operagx', OPERA_GX]]);
+    assert.deepEqual(make({ have: [OPERA_GX], readRegistry: reg(OPERA_GX) }).b.found().map((x) => x.id), ['operagx'], 'Opera GX alone is not Opera');
+    assert.deepEqual(make({ have: [OPERA], readRegistry: reg(OPERA) }).b.found().map((x) => x.id), ['opera']);
+    // older versions: a launcher.exe beside a folder per version; and an installation for all users
+    const old = `${LOCAL}\\Programs\\Opera\\launcher.exe`;
+    const all = `${PF}\\Opera GX\\opera.exe`;
+    assert.deepEqual(make({ have: [old, all] }).b.found().map((x) => [x.id, x.exe]), [['opera', old], ['operagx', all]]);
+    const versioned = `${LOCAL}\\Programs\\Opera GX\\142.0.1.2\\opera.exe`;
+    assert.equal(make({ choice: 'auto', have: [versioned, OPERA], default: versioned }).b.auto(), 'operagx');
+});
+
+test('Opera and Opera GX open side by side: the keys go to the chosen one', async () => {
+    const paths = { 5001: OPERA_GX, 5002: `${LOCAL}\\Programs\\Opera\\opera.exe` };
+    const windows = [{ id: '5001', title: 'YouTube - Opera', process: 'opera.exe' }, { id: '5002', title: 'Mail - Opera', process: 'opera.exe' }];
+    const run = async (choice, foreground, exePath = (id) => paths[id] || '') => {
+        const w = fakeWin32({ windows, foreground });
+        if (exePath) w.win32.exePath = exePath;
+        const { b } = make({ win: w, choice, have: [OPERA, OPERA_GX] });
+        return [b.isFront(), await b.tab('refresh'), w.state.log];
+    };
+    assert.deepEqual(await run('opera', '5001'), [false, { ok: true }, [['focus', '5002'], ['combo', 'refresh'], ['focus', '5001']]]);
+    assert.deepEqual(await run('operagx', '5001'), [true, { ok: true }, [['combo', 'refresh']]]);
+    // Windows does not say which program it is: the file name decides, as for every other browser
+    assert.deepEqual(await run('opera', '5001', () => ''), [true, { ok: true }, [['combo', 'refresh']]]);
+    assert.deepEqual(await run('opera', '5001', null), [true, { ok: true }, [['combo', 'refresh']]]);
 });
 
 test('open: through launch when given, otherwise spawn; a failing launch or spawn is failed', async () => {
@@ -360,22 +436,22 @@ test('final fix 17: the tab keys go to the main browser window: Picture-in-Pictu
     assert.deepEqual(only.w.state.log, []);
 });
 
-test('residual (b): a Chrome, Edge or Brave Picture in picture window never gets the tab keys', async () => {
-    for (const [choice, exe] of [['chrome', 'chrome.exe'], ['edge', 'msedge.exe'], ['brave', 'brave.exe']]) {
+test('residual (b): a Picture in picture window of a Chromium browser never gets the tab keys', async () => {
+    for (const [choice, exe, file] of [['chrome', 'chrome.exe', CHROME], ['edge', 'msedge.exe', EDGE], ['brave', 'brave.exe', BRAVE], ['vivaldi', 'vivaldi.exe', VIVALDI], ['operagx', 'opera.exe', OPERA_GX]]) {
         for (const title of ['Picture in picture', 'Picture-in-Picture', 'picture in-picture', ' PICTURE-IN PICTURE ']) {
             const wins = [
                 { id: '4001', title, process: exe },   // topmost: lowest z
                 { id: '4002', title: 'YouTube - Google Chrome', process: exe },
             ];
-            const x = make({ choice, winOpts: { windows: wins, foreground: '4001' } });
+            const x = make({ choice, have: [file], winOpts: { windows: wins, foreground: '4001' } });
             assert.deepEqual(await x.b.tab('nextTab'), { ok: true }, `${choice} ${title}`);
             assert.deepEqual(x.w.state.log.slice(0, 2), [['focus', '4002'], ['combo', 'nextTab']], `${choice} ${title}`);
-            const only = make({ choice, winOpts: { windows: wins.slice(0, 1) } });
+            const only = make({ choice, have: [file], winOpts: { windows: wins.slice(0, 1) } });
             assert.equal((await only.b.tab('closeTab')).code, 'not_running', `${choice} ${title}: no window for tabs`);
         }
     }
     // a page whose title merely contains the words is still a main window
-    const page = make({ choice: 'chrome', winOpts: { windows: [{ id: '4003', title: 'Picture in picture - YouTube - Google Chrome', process: 'chrome.exe' }] } });
+    const page = make({ choice: 'chrome', have: [CHROME], winOpts: { windows: [{ id: '4003', title: 'Picture in picture - YouTube - Google Chrome', process: 'chrome.exe' }] } });
     assert.deepEqual(await page.b.tab('closeTab'), { ok: true });
 });
 
@@ -384,7 +460,7 @@ test('isFront: whether the window in front is the chosen browser (case-insensiti
     assert.equal(make({ winOpts: { foreground: '3001' } }).b.isFront(), true);
     assert.equal(make({ winOpts: { foreground: '03002' } }).b.isFront(), true);
     assert.equal(make({ winOpts: { foreground: null } }).b.isFront(), false);
-    assert.equal(make({ choice: 'chrome', winOpts: { foreground: '3001' } }).b.isFront(), false);
+    assert.equal(make({ choice: 'chrome', have: [CHROME, FIREFOX], winOpts: { foreground: '3001' } }).b.isFront(), false);
     const w = fakeWin32();
     w.win32.foreground = () => { throw new Error('x'); };
     assert.equal(make({ win: w }).b.isFront(), false);

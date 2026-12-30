@@ -26,6 +26,10 @@
   #takeoverPage .to-list:not(:has(> *)) { padding: var(--cf-4) var(--cf-5); }
   #takeoverPage .to-list > * { padding: var(--cf-3) var(--cf-5); min-width: 0; }
   #takeoverPage .to-list > * + * { border-top: 1px solid var(--cf-border); }
+  #takeoverPage .to-list > #toReview { padding: 0; }
+  #takeoverPage .to-list > #toReview:empty { display: none; }
+  #takeoverPage #toReview > * { padding: var(--cf-3) var(--cf-5); }
+  #takeoverPage #toReview > * + * { border-top: 1px solid var(--cf-border); }
   #takeoverPage .to-list > .cf-state { padding: var(--cf-4) var(--cf-5); }
   #takeoverPage .to-list strong, #takeoverPage .to-list b { color: var(--cf-text); font-weight: 600; }
 
@@ -110,6 +114,10 @@
   #takeoverPage .to-panel-h { font-weight: 500; font-size: var(--cf-text-sm); color: var(--cf-text); margin-bottom: 4px; display: flex; gap: var(--cf-2); align-items: baseline; flex-wrap: wrap; }
   #takeoverPage .to-opt { display: flex; gap: var(--cf-2); align-items: baseline; flex-wrap: wrap; padding: 3px 0; font-size: var(--cf-text-sm); border-top: 1px solid var(--cf-border); }
   #takeoverPage .to-opt-e { min-width: 2.2rem; }
+  #takeoverPage .to-opt select { width: auto; max-width: 100%; margin: 0; }
+  #takeoverPage .to-opt > .btn { margin-left: auto; }
+  #takeoverPage .to-opt-say { flex-basis: 100%; }
+  #takeoverPage .to-opt-say:empty { display: none; }
   #takeoverPage .to-opt-r { min-width: 9rem; color: var(--cf-text); }
   #takeoverPage .to-opt-why { flex-basis: 100%; font-size: var(--cf-text-xs); color: var(--cf-text-3); padding-left: 2.7rem; }
 
@@ -467,6 +475,11 @@
     const el = $('toBots');
     if (!d.bots.length) { el.textContent = d.scan ? 'No bots posted in this server.' : 'Run a scan to see results.'; return; }
 
+    // Every tick and every scan update draws this list again. What is open stays open: the open box
+    // itself is moved into the new list, with whatever was unfolded, typed or ticked in it.
+    const kept = new Map([...el.querySelectorAll('.to-bot.open')].map(c => [c.dataset.bot, c.querySelector('[data-body]')]));
+    const focused = document.activeElement;
+
     el.innerHTML = d.bots.map(b => `
       <div class="to-bot" data-bot="${esc(b.bot_id)}">
         <div class="to-bot-head" data-toggle="${esc(b.bot_id)}">
@@ -484,21 +497,67 @@
         </div>
         <div class="to-bot-body" data-body="${esc(b.bot_id)}"></div>
       </div>`).join('');
+
+    for (const card of el.querySelectorAll('.to-bot')) {
+      const body = kept.get(card.dataset.bot);
+      if (!body) continue;
+      card.classList.add('open');
+      card.querySelector('[data-body]').replaceWith(body);
+      if (focused && body.contains(focused)) focused.focus({ preventScroll: true });
+    }
   }
 
   // The last-loaded evidence per bot. A family tick needs the template ids it stands for, and
   // re-fetching them on every click would make ticking a 174-shape family feel broken.
   const evidence = new Map();
 
+  // The latest request per bot. An older answer that arrives late is dropped, so it cannot undo a tick.
+  const asked = new Map();
+  const nextTurn = (botId) => { const n = (asked.get(botId) || 0) + 1; asked.set(botId, n); return n; };
+
+  // The fields in a bot's box a person can be in the middle of. One bot per box, so the hook's name is enough.
+  const FIELDS = ['confirm', 'waiveack', 'waive', 'auto', 'ack', 'parityack', 'retire'];
+  const fieldName = (el) => el.dataset.famtick
+    ? `fam:${el.closest('[data-famkey]').dataset.famkey}` : FIELDS.find(f => f in el.dataset);
+
+  /** Fills a bot's box again and puts back what was unfolded, typed and focused. */
+  function fillBody(body, html) {
+    const open = new Set([...body.querySelectorAll('.to-fam.open')].map(f => f.dataset.famkey));
+    const typed = new Map([...body.querySelectorAll('[data-confirm], [data-waiveack], [data-waive]')]
+      .map(el => [fieldName(el), { value: el.value, checked: el.checked }]));
+    const active = document.activeElement;
+    const focus = active && active !== body && body.contains(active) && active.dataset ? fieldName(active) : null;
+
+    body.innerHTML = html;
+
+    for (const f of body.querySelectorAll('[data-famkey]')) if (open.has(f.dataset.famkey)) f.classList.add('open');
+    for (const el of body.querySelectorAll('input, button')) {
+      const name = fieldName(el);
+      const was = typed.get(name);
+      if (was && el.type === 'checkbox') el.checked = was.checked;
+      else if (was) el.value = was.value;
+      if (focus && name === focus) el.focus({ preventScroll: true });
+    }
+  }
+
+  /** Reads the open boxes again without closing them. One that fails keeps what it shows. */
+  const refreshOpen = () => Promise.all([...root.querySelectorAll('.to-bot.open')]
+    .map(card => openBot(card.dataset.bot).catch(err => showError(err.message))));
+
   async function openBot(botId) {
-    const body = root.querySelector(`[data-body="${botId}"]`);
-    body.innerHTML = 'Loading evidence…';
+    const turn = nextTurn(botId);
+    const box = () => root.querySelector(`[data-body="${botId}"]`);
+    // Only an empty box says it is loading. One that is filled stays readable until the new answer is here.
+    if (!box().querySelector('.to-actions')) box().innerHTML = 'Loading evidence…';
 
     const bot = state.bots.find(b => b.bot_id === botId);
     const [tpl, gates] = await Promise.all([
       req(api(`/bots/${botId}/templates`)),
       bot.kind === 'bot' && bot.present ? req(api(`/bots/${botId}/gates`)).catch(e => ({ error: e.message })) : null,
     ]);
+
+    const body = box();
+    if (asked.get(botId) !== turn || !body) return;
 
     evidence.set(botId, tpl);
     const templates = renderCustomCommands(tpl) + renderFamilies(botId, tpl);
@@ -513,13 +572,13 @@
           </div>`).join('') +
         retireBox(gates, bot);
 
-    body.innerHTML = `
+    fillBody(body, `
       <div class="to-actions">
         <button type="button" class="btn btn-sm btn-secondary" data-auto="${botId}">Read its messages and classify them</button>
         <span class="to-muted">${tpl.templates.filter(t => !t.attributed).length} of ${tpl.templates.length} shapes unexplained</span>
       </div>
       ${templates}
-      ${gateHtml}`;
+      ${gateHtml}`);
   }
 
   /**
@@ -590,7 +649,7 @@
         : '';
 
       return `
-        <div class="to-fam ${done ? 'done' : ''}">
+        <div class="to-fam ${done ? 'done' : ''}" data-famkey="${esc(f.key)}">
           <div class="to-fam-head" data-fam="${i}">
             <label class="to-fam-tick" onclick="event.stopPropagation()">
               <input type="checkbox" data-famtick="${esc(botId)}" data-famidx="${i}" ${done ? 'checked' : ''}>
@@ -795,6 +854,8 @@
     renderDecisions(p.decisions);
     renderReadiness(p.readiness);
     const headline = renderHeadline(p);
+    // A step somebody unticked stays unticked when the plan is drawn again.
+    const off = new Set([...$('toSteps').querySelectorAll('[data-step]')].filter(x => !x.disabled && !x.checked).map(x => x.dataset.step));
     $('toSteps').innerHTML = headline + (p.steps.map(s => {
       const st = s.status || (s.done ? 'done' : s.blocked ? 'blocked' : 'ready');
       const m = STATUS_META[st] || STATUS_META.ready;
@@ -802,7 +863,7 @@
       const applyable = st === 'ready';
       return `
       <div class="to-step to-st-${esc(st)}">
-        <input type="checkbox" data-step="${esc(s.key)}" ${applyable ? 'checked' : 'disabled'}>
+        <input type="checkbox" data-step="${esc(s.key)}" ${!applyable ? 'disabled' : off.has(s.key) ? '' : 'checked'}>
         <div>
           <strong>${esc(s.label)}</strong>
           <span class="cf-chip ${chipTone(m.cls)}">${esc(st === 'declined' ? `${owner()} said no` : m.text)}</span>
@@ -927,20 +988,86 @@
     likely:  ['warn', 'inferred'],
     guess:   ['no',   'GUESS — read this'],
     unknown: ['no',   'no role — will be dropped'],
+    chosen:  ['ok',   'chosen by staff'],
+    'left-out': ['off', 'left out'],
   };
+
+  let roleList = [];   // what can be chosen for an option
+
+  /** One option of a panel: what it gives, how we know, and the button to say it yourself. */
+  function optionHtml(o, messageId, i) {
+    const [cls, label] = RUNG[o.roleConfidence] ?? ['warn', o.roleConfidence];
+    return `<span class="to-opt-e">${esc(o.emoji || o.text || o.label || '?')}</span>
+          <span class="to-opt-r">${o.roleId ? esc(o.label ?? o.roleId) : '<i>nothing</i>'}</span>
+          <span class="cf-chip ${chipTone(cls)}">${esc(label)}</span>
+          ${messageId && roleList.length ? `<button type="button" class="btn btn-sm btn-secondary" data-pickrole="${esc(messageId)}" data-optidx="${i}">${o.roleId ? 'Change role' : 'Choose role'}</button>` : ''}
+          ${o.evidence ? `<div class="to-opt-why">${esc(o.evidence)}</div>` : ''}
+          <div class="to-opt-say cf-status-line" role="status"></div>`;
+  }
+
+  const optionOf = (messageId, i) => profileShown?.panels?.value?.find(p => p.messageId === messageId)?.options?.[i];
+  let profileShown = null;
+
+  /** Swaps the button for the list of roles. Nothing is saved before Save is pressed. */
+  function pickRole(btn) {
+    const { pickrole: messageId, optidx } = btn.dataset;
+    const row = btn.closest('.to-opt');
+    const o = optionOf(messageId, Number(optidx));
+    if (!o) return;
+    const select = document.createElement('select');
+    select.className = 'form-select';
+    select.setAttribute('aria-label', `Role for ${o.emoji || o.text || 'this option'}`);
+    const add = (value, text, off) => { const x = document.createElement('option'); x.value = value; x.textContent = text; x.disabled = !!off; select.append(x); };
+    add('?', 'Choose a role', true);
+    add('', 'Leave this option out');
+    for (const r of roleList) add(r.id, r.blocked ? `${r.name} (the bot cannot give this one)` : r.name, r.blocked);
+    select.value = o.roleId && roleList.some(r => r.id === o.roleId) ? o.roleId : o.roleConfidence === 'left-out' ? '' : '?';
+
+    const small = (text, tone, run) => { const b = document.createElement('button'); b.type = 'button'; b.className = `btn btn-sm ${tone}`; b.textContent = text; b.addEventListener('click', run); return b; };
+    const say = (text, tone) => { const s = row.querySelector('.to-opt-say'); s.textContent = text; s.className = `to-opt-say cf-status-line${tone ? ` is-${tone}` : ''}`; };
+    const draw = () => { row.innerHTML = optionHtml(optionOf(messageId, Number(optidx)), messageId, Number(optidx)); };
+    const cancel = small('Cancel', 'btn-secondary', () => { draw(); row.querySelector('[data-pickrole]').focus(); });
+    const save = small('Save', 'btn-primary', async () => {
+      if (select.value === '?') { say('Choose a role first.', 'bad'); return select.focus(); }
+      save.disabled = cancel.disabled = select.disabled = true;
+      try {
+        const r = await req(api('/profile/panel-role'), { method: 'POST', body: JSON.stringify({ message_id: messageId, index: Number(optidx), emoji: o.emoji ?? null, role_id: select.value || null }) });
+        Object.assign(o, r.option);
+        draw();
+        say(r.warning || 'Saved.', r.warning ? 'warn' : 'ok');
+        $('toReview').innerHTML = reviewHtml(r.review);
+        // A choice made after the approval has to be approved as well.
+        $('toApprove').hidden = false;
+        $('toProfileState').innerHTML = profileState(false);
+        row.querySelector('[data-pickrole]').focus();
+      } catch (err) {
+        save.disabled = cancel.disabled = select.disabled = false;
+        say(err.message, 'bad');
+      }
+    });
+    btn.replaceWith(select, save, cancel);
+    select.focus();
+  }
+
+  const profileState = (approved) => approved
+    ? '<span class="cf-chip is-ok">Approved</span> The plan can use this.'
+    : '<span class="cf-chip is-warn">Proposed</span> Nothing will be written from this until you approve it.';
+
+  // The fields that will be wrong, first on the page.
+  function reviewHtml(review) {
+    if (!review?.length) return '';
+    return '<div class="to-qsec">Check these before approving</div>' + review.map(r => {
+      const [cls, label] = CONF[r.confidence] ?? ['warn', r.confidence];
+      return `<div class="to-q ${cls}">
+          <div class="to-qq">${esc(r.key)} <span class="cf-chip ${chipTone(cls === 'ask' ? 'warn' : 'seq')}">${esc(label)}</span></div>
+          <div class="to-qa">${esc(r.evidence)}</div></div>`;
+    }).join('');
+  }
 
   function renderPanels(list) {
     if (!list?.length) return '—';
     return list.map(pan => {
-      const opts = (pan.options || []).map(o => {
-        const [cls, label] = RUNG[o.roleConfidence] ?? ['warn', o.roleConfidence];
-        return `<div class="to-opt">
-          <span class="to-opt-e">${esc(o.emoji || o.label || '?')}</span>
-          <span class="to-opt-r">${o.roleId ? esc(o.label ?? o.roleId) : '<i>nothing</i>'}</span>
-          <span class="cf-chip ${chipTone(cls)}">${esc(label)}</span>
-          ${o.evidence ? `<div class="to-opt-why">${esc(o.evidence)}</div>` : ''}
-        </div>`;
-      }).join('');
+      const opts = (pan.options || []).map((o, i) => `<div class="to-opt">${optionHtml(o, pan.messageId, i)}</div>`).join('');
       return `<div class="to-panel">
         <div class="to-panel-h">${esc(pan.name)}
           <span class="to-muted">${pan.kind === 'buttons' ? 'button panel' : 'reaction panel'} ·
@@ -952,6 +1079,8 @@
 
   function renderProfile(d) {
     const p = d.profile;
+    profileShown = p;
+    if (d.roles) roleList = d.handVerified ? [] : d.roles;
     const btnDerive = $('toDerive');
     const btnApprove = $('toApprove');
 
@@ -978,21 +1107,11 @@
     btnApprove.hidden = approved;
     btnDerive.textContent = 'Read it again';
 
-    let html = `<div class="to-qsum">${approved
-      ? '<span class="cf-chip is-ok">Approved</span> The plan can use this.'
-      : '<span class="cf-chip is-warn">Proposed</span> Nothing will be written from this until you approve it.'}
+    let html = `<div class="to-qsum"><span id="toProfileState">${profileState(approved)}</span>
       Read ${p.stats?.messagesRead ?? '?'} messages across ${p.stats?.channelsRead ?? '?'} channels.</div>`;
 
     // Review list first. These are the fields that will be wrong.
-    if (d.review?.length) {
-      html += `<div class="to-qsec">Check these before approving</div>`;
-      for (const r of d.review) {
-        const [cls, label] = CONF[r.confidence] ?? ['warn', r.confidence];
-        html += `<div class="to-q ${cls}">
-          <div class="to-qq">${esc(r.key)} <span class="cf-chip ${chipTone(cls === 'ask' ? 'warn' : 'seq')}">${esc(label)}</span></div>
-          <div class="to-qa">${esc(r.evidence)}</div></div>`;
-      }
-    }
+    html += `<div id="toReview">${reviewHtml(d.review)}</div>`;
 
     html += `<div class="to-qsec">What it found</div>`;
     const rows = [
@@ -1043,7 +1162,8 @@
       renderScan(state);
       renderBots(state);
 
-      req(api('/profile')).then(renderProfile).catch(() => {
+      // Not while somebody is choosing a role in it.
+      req(api('/profile')).then((d) => { if (!$('toProfile').querySelector('.to-opt select')) renderProfile(d); }).catch(() => {
         $('toProfile').textContent = 'Could not load the profile.';
       });
 
@@ -1058,6 +1178,7 @@
 
       if (state.scanning && !poll) poll = setInterval(load, 3000);
       if (!state.scanning && poll) { clearInterval(poll); poll = null; }
+      if (!state.scanning) await refreshOpen();
     } catch (err) {
       showError(err.message);
       // First load failed: the panels still show their loading rows, so say they could not load.
@@ -1153,6 +1274,9 @@
       return;
     }
 
+    const pick = e.target.closest('[data-pickrole]');
+    if (pick) { pickRole(pick); return; }
+
     // Expand a behaviour to read the actual messages behind it.
     const fam = e.target.closest('[data-fam]');
     if (fam) { fam.closest('.to-fam').classList.toggle('open'); return; }
@@ -1217,6 +1341,10 @@
     }
   });
 
+  // Several ticks in a row are one refresh, after the last of them is saved.
+  let ticking = 0;
+  let tickError = null;
+
   root.addEventListener('change', async (e) => {
     // A whole behaviour at once — one decision, however many shapes it covers.
     const tick = e.target.closest('[data-famtick]');
@@ -1224,6 +1352,8 @@
       const botId = tick.dataset.famtick;
       const f = evidence.get(botId)?.families?.[Number(tick.dataset.famidx)];
       if (!f) return;
+      ticking++;
+      nextTurn(botId);
       try {
         await req(api(`/bots/${botId}/attribute-family`), {
           method: 'POST',
@@ -1234,8 +1364,10 @@
           }),
         });
         tick.closest('.to-fam').classList.toggle('done', tick.checked);
-        await load();
-      } catch (err) { showError(err.message); tick.checked = !tick.checked; }
+      } catch (err) { tickError = err.message; tick.checked = !tick.checked; }
+      if (--ticking) return;
+      await load();
+      if (tickError) { showError(tickError); tickError = null; }
       return;
     }
 

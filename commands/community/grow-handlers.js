@@ -7,19 +7,21 @@ import { EmbedBuilder } from 'discord.js';
 import pool from '../../utils/db.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { membersOf, namesFor } from '../../core/user-resolve.js';
+import { mayPostHere } from '../../core/adult-channels.js';
 import { getConfig } from '../../core/feature-config.js';
 import { findStrain } from '../../services/certifried-bot/commands/strain.js';
 
 /**
- * The Grow Toolkit page's "Competition announcements" channel, when it is set, usable, and not
- * the channel the command was run in (there the normal reply already is the announcement).
+ * The Grow Toolkit page's "Competition announcements" channel, when it is set, usable, marked 18+
+ * where that is needed (core/adult-channels.js), and not the channel the command was run in (there
+ * the normal reply already is the announcement).
  */
 async function competitionChannel(interaction) {
     const cfg = await getConfig('grow', interaction.guild.id);
     const id = cfg.competition_channel_id ? String(cfg.competition_channel_id) : null;
     if (!id || id === interaction.channelId) return null;
     const channel = interaction.guild.channels.cache.get(id) || await interaction.guild.channels.fetch(id).catch(() => null);
-    return channel?.isTextBased?.() ? channel : null;
+    return channel?.isTextBased?.() && mayPostHere(channel) ? channel : null;
 }
 
 /**

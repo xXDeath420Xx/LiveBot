@@ -50,7 +50,7 @@ export default {
                 'Say the lead word, then what you want: "computer, open Discord", "computer, minimise Chrome", "computer, set the volume to 50", "computer, move the newest clip to my Desktop folder". **What can I say** lists every command, and **Lead word** changes "computer" to another word.',
                 'Closing something and moving or copying files wait until you say "confirm" or "do it" within 6 seconds. "Computer, undo that" puts the last moved files back. Nothing is ever deleted, and Studio, OBS and Windows are never closed.',
                 'Websites need Studio 0.2.36 or newer: "computer, go to YouTube", "computer, google how to bake bread", "computer, new tab". Pick the browser and add **Website nicknames** for your own places further down on the same tab. A name Studio does not know is looked up, and may be searched for with DuckDuckGo or Google in your browser.',
-                'While OBS is streaming, all of this is paused, because text to speech from your speakers can say "computer" too. **Keep PC voice control on while streaming** changes that.',
+                'While OBS is streaming, all of this is paused, because text to speech from your speakers can say "computer" too. **Keep PC voice control on while streaming** changes that. From Studio 0.2.37 on it is also paused while OBS is open and Studio cannot reach it.',
             ],
         },
     ],

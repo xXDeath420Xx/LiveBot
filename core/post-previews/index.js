@@ -62,6 +62,7 @@ export const FEATURES = Object.freeze({
     reminder: () => import('./reminders.js'),
     'bump-reminder': async () => ({ default: (await import('./reminders.js')).bump }),
     'event-card': () => import('./event-card.js'),
+    'event-dates': () => import('./event-dates.js'),
     'event-start': () => import('./events.js'),
     birthday: () => import('./birthday.js'),
     'birthday-card': async () => ({ default: (await import('./birthday.js')).card }),

@@ -353,7 +353,7 @@ test('window, tray and main process are wired to the new flow', () => {
     const main = read('src', 'main', 'main.js');
     assert.match(main, /label: 'Check for updates'/, 'tray item');
     assert.match(main, /Restart and update to \$\{u\.version\} \(after you stop streaming\)/, 'tray will not restart while live');
-    assert.match(main, /if \(isLive\(\) && !confirmLive\) return \{ live: true \};/);
+    assert.match(main, /if \(isLive\(\) && !confirmLive\) return \{ live: true, unsure: /, 'asked first while live, and while Studio cannot tell (behaviour: live-unknown.test.js)');
     assert.match(main, /patch\.checkUpdates === true\) updater\.start\(\)/, 'turning checks on takes effect at once');
     assert.equal((main.match(/updater\.installNow\(\)/g) || []).length, 1, 'only installUpdate() restarts');
     const src = read('src', 'main', 'updater.js');

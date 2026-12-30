@@ -20,7 +20,8 @@ import {
     getScan, getLatestScan, getBots, getFailedChannels, getTemplates, attribute, scannableChannels,
 } from '../../../../core/guild-analyzer.js';
 import { plan, apply, postPanels, postTwitchLinkPanel, postForestFire, executeAll, profileFor, KNOWN_BOTS, WEBHOOK_ONLY, resolveBotMeta, needsEvidence, presentBotNames, featuresOf, FEATURES } from '../../../../core/takeover-manager.js';
-import { deriveProfile, getProfile, approveProfile, needsReview } from '../../../../core/takeover-profile.js';
+import { deriveProfile, getProfile, approveProfile, choosePanelRole, needsReview } from '../../../../core/takeover-profile.js';
+import { cannotGive, refuseReward, powerWarning } from '../../../../core/reward-roles.js';
 import { evaluate, retire, autoAttribute, acknowledgeExtraction, acknowledgeParity, DATA_HOLDERS, DEFAULT_SOAK_HOURS } from '../../../../core/bot-retirement.js';
 import { QUESTIONS, CATALOGUE } from '../../../../core/takeover-questions.js';
 import { classifyTemplate, summariseBot, asList } from '../../../../core/takeover-classifier.js';
@@ -380,6 +381,12 @@ router.get('/plan', async (req, res) => {
 
 // ── Profile: the things we can only learn by reading this server's history ────
 
+/** The roles somebody can choose for a panel option, highest first. Not @everyone and not the ones that belong to a bot or a boost. */
+function rolesToChoose(guild) {
+    return [...(guild?.roles?.cache?.values() ?? [])].filter(r => r.id !== guild.id && !r.managed)
+        .sort((a, b) => b.position - a.position).map(r => ({ id: r.id, name: r.name, blocked: !!cannotGive(r) }));
+}
+
 /** The stored profile, plus the list of fields derivation is NOT sure about. */
 router.get('/profile', async (req, res) => {
     try {
@@ -387,6 +394,7 @@ router.get('/profile', async (req, res) => {
         res.json({
             profile,
             review: profile ? needsReview(profile) : [],
+            roles: rolesToChoose(req.botClient?.guilds?.cache?.get(req.params.guildId)),
             // A hand-written profile always wins over a derived one, so where a guild has one the UI
             // must not offer to overwrite something it cannot actually overwrite.
             handVerified: !!(await profileFor(req.params.guildId))?.source?.startsWith('hand'),
@@ -411,6 +419,27 @@ router.post('/profile/derive', async (req, res) => {
     } catch (err) {
         logger.error(`[API takeover] derive failed: ${err.message}`, { stack: err.stack });
         res.status(500).json({ error: err.message });
+    }
+});
+
+/** Say which role one option of a panel gives, or that it stays out (role_id null). The same checks as on the Reaction roles page. */
+router.post('/profile/panel-role', async (req, res) => {
+    try {
+        const guild = resolveGuild(req, res);
+        if (!guild) return;
+        const { message_id, index, emoji = null, role_id = null } = req.body ?? {};
+        if (!/^\d{17,20}$/.test(String(message_id ?? '')) || !Number.isInteger(index) || index < 0) return res.status(400).json({ error: 'That option is not known.' });
+        if (role_id !== null) {
+            const no = await refuseReward(guild, req.user.id, role_id);
+            if (no) return res.status(400).json({ error: no });
+        }
+        const role = role_id === null ? null : guild.roles.cache.get(String(role_id));
+        const { option, profile } = await choosePanelRole(guild.id, { messageId: String(message_id), index, emoji, role: role && { id: role.id, name: role.name }, userId: req.user.id });
+        logger.info(`[Takeover] ${req.user.id} set the role of a panel option in ${guild.id}: ${role?.id ?? 'left out'}`);
+        res.json({ success: true, option, review: needsReview(profile), warning: role ? powerWarning(role) : '' });
+    } catch (err) {
+        if (!err.status) logger.error(`[API takeover] panel role failed: ${err.message}`);
+        res.status(err.status || 500).json({ error: err.status ? err.message : 'The role could not be saved. Try again in a moment.' });
     }
 });
 

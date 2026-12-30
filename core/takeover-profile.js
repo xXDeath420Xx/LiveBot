@@ -203,6 +203,27 @@ const SHORTCODES = {
   aries: '♈', taurus: '♉', gemini: '♊', cancer: '♋', leo: '♌', virgo: '♍',
   libra: '♎', scorpius: '♏', scorpio: '♏', sagittarius: '♐', capricorn: '♑',
   aquarius: '♒', pisces: '♓',
+  arrow_forward: '▶️', arrow_backward: '◀️', play_pause: '⏯️', stop_button: '⏹️', record_button: '⏺️',
+  arrow_up: '⬆️', arrow_down: '⬇️', arrow_left: '⬅️', arrow_right: '➡️',
+  zero: '0️⃣', one: '1️⃣', two: '2️⃣', three: '3️⃣', four: '4️⃣', five: '5️⃣', six: '6️⃣', seven: '7️⃣', eight: '8️⃣', nine: '9️⃣',
+  keycap_ten: '🔟', hash: '#️⃣', 100: '💯', underage: '🔞', infinity: '♾️', male_sign: '♂️', female_sign: '♀️',
+  slight_smile: '🙂', slightly_smiling_face: '🙂', smile: '😄', smiley: '😃', grinning: '😀', joy: '😂', sob: '😭', sunglasses: '😎',
+  heart_eyes: '😍', thinking: '🤔', angry: '😠', poop: '💩', skull: '💀', ghost: '👻', alien: '👽', space_invader: '👾',
+  eyes: '👀', clap: '👏', pray: '🙏', muscle: '💪', v: '✌️', ok_hand: '👌', point_right: '👉',
+  monkey: '🐒', monkey_face: '🐵', dog: '🐶', cat: '🐱', fox: '🦊', fox_face: '🦊', bear: '🐻', panda_face: '🐼', koala: '🐨', tiger: '🐯',
+  lion_face: '🦁', cow: '🐮', pig: '🐷', frog: '🐸', penguin: '🐧', bird: '🐦', eagle: '🦅', duck: '🦆', owl: '🦉', wolf: '🐺',
+  unicorn: '🦄', bee: '🐝', butterfly: '🦋', snail: '🐌', turtle: '🐢', snake: '🐍', dragon: '🐉', dragon_face: '🐲', octopus: '🐙',
+  fish: '🐟', dolphin: '🐬', whale: '🐳', shark: '🦈', giraffe: '🦒', elephant: '🐘',
+  apple: '🍎', green_apple: '🍏', grapes: '🍇', melon: '🍈', lemon: '🍋', tomato: '🍅', watermelon: '🍉', strawberry: '🍓', peach: '🍑',
+  cherries: '🍒', pineapple: '🍍', banana: '🍌', tangerine: '🍊', pear: '🍐', eggplant: '🍆', candy: '🍬', lollipop: '🍭', cookie: '🍪',
+  doughnut: '🍩', cake: '🍰', birthday: '🎂', pizza: '🍕', hamburger: '🍔', popcorn: '🍿', coffee: '☕', beer: '🍺', beers: '🍻',
+  black_joker: '🃏', game_die: '🎲', dart: '🎯', bow_and_arrow: '🏹', crossed_swords: '⚔️', shield: '🛡️', dagger: '🗡️', gun: '🔫',
+  bomb: '💣', soccer: '⚽', basketball: '🏀', football: '🏈', baseball: '⚾', tennis: '🎾', '8ball': '🎱', trophy: '🏆', medal: '🏅',
+  microphone: '🎤', guitar: '🎸', clapper: '🎬', loudspeaker: '📢', mega: '📣', newspaper: '📰', moneybag: '💰', money_with_wings: '💸',
+  sunny: '☀️', cloud: '☁️', snowflake: '❄️', rainbow: '🌈', crescent_moon: '🌙', full_moon: '🌕', earth_americas: '🌎', earth_africa: '🌍',
+  earth_asia: '🌏', globe_with_meridians: '🌐', sunrise_over_mountains: '🌄', rose: '🌹', sunflower: '🌻', cherry_blossom: '🌸', tulip: '🌷',
+  seedling: '🌱', herb: '🌿', four_leaf_clover: '🍀', mushroom: '🍄', leaves: '🍃', maple_leaf: '🍁',
+  lock: '🔒', key: '🔑', mag: '🔍', hammer: '🔨', wrench: '🔧', gear: '⚙️', link: '🔗', house: '🏠', red_car: '🚗', airplane: '✈️',
 };
 
 /** A regional indicator letter, so `flag_eu` and `regional_indicator_a` need no table of their own. */
@@ -336,9 +357,60 @@ function parseEmojiLabels(text) {
   return out;
 }
 
-/** Every role id mentioned on the same line as a given emoji. The only zero-inference signal there is. */
-function roleIdOnLine(line) {
-  return (String(line ?? '').match(/<@&(\d+)>/) ?? [])[1] ?? null;
+/** Where on a line this reaction is written: as the character, as `:name:` or as a custom emoji. -1 when it is not there. */
+function reactionAt(line, emoji) {
+  if (emoji.id) return line.search(new RegExp(`<a?:\\w+:${emoji.id}>|:${emoji.name}:`));
+  const forms = emojiAliases(emoji.name).map(a => a.replace(/\uFE0F/g, '')).map(a => (/^[\w+-]+$/.test(a) ? `:${a}:` : a));
+  const at = forms.map(f => {
+    const i = line.indexOf(f);
+    // Part of a longer emoji (a person with a skin tone, a joined family) is another emoji.
+    return i >= 0 && !/^[\u200D\u{1F3FB}-\u{1F3FF}]/u.test(line.slice(i + f.length)) ? i : -1;
+  }).filter(i => i >= 0);
+  return at.length ? Math.min(...at) : -1;
+}
+
+/**
+ * What the panel itself says each reaction gives, line by line. The only signal without any guessing in it, so it goes before all others.
+ *
+ * A panel names the role before the emoji as often as after it ("@Visionaries 💙 for blind peeps", "♊: @Gemini"), and often says
+ * nothing else on the line. Only emojis people can really press count, so decoration is not taken for an option. A line with as many
+ * mentions as such emojis is read in order; any other number says nothing certain. An emoji given two roles is left open.
+ *
+ * Without a mention, the name can stand before the emoji too: "Kick - :monkey:". That is a label like any other, to be looked up.
+ * @returns {{ roles: Map<string, string|null>, labels: Map<string, string> }}  by the reaction's id, or its name
+ */
+export function readPanelLines(text, reactions) {
+  const roles = new Map(), labels = new Map();
+  for (const raw of String(text ?? '').replace(/\uFE0F/g, '').split(/\r?\n/)) {
+    const hits = reactions.map(r => ({ key: r.emoji.id ?? r.emoji.name, at: reactionAt(raw, r.emoji) })).filter(h => h.at >= 0).sort((a, b) => a.at - b.at);
+    if (!hits.length) continue;
+    const mentions = [...new Set([...raw.matchAll(/<@&(\d+)>/g)].map(m => m[1]))];
+    if (mentions.length) {
+      if (mentions.length !== hits.length) continue;
+      hits.forEach((h, i) => roles.set(h.key, roles.has(h.key) && roles.get(h.key) !== mentions[i] ? null : mentions[i]));
+    } else if (hits.length === 1) {
+      const before = /^(.{1,60}?)\s*(?:[-–—:=>|]|→)+\s*$/u.exec(raw.slice(0, hits[0].at));
+      const rest = raw.slice(hits[0].at).replace(/^(<a?:\w+:\d+>|:[\w+-]+:)/, '').replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u20E3\u200D\s\d#*.]/gu, '');
+      const label = before && !rest && tidyLabel(before[1]);
+      if (label && !labels.has(hits[0].key)) labels.set(hits[0].key, label);
+    }
+  }
+  return { roles, labels };
+}
+
+/**
+ * A guess must not take a role that a panel names for another emoji: ♊ once came out as "He/Him", because the people who picked their
+ * sign had also picked their pronouns.
+ */
+export function dropTakenGuesses(panels) {
+  const named = new Set(panels.flatMap(p => p.options).filter(o => o.roleConfidence === 'certain').map(o => o.roleId));
+  for (const o of panels.flatMap(p => p.options)) {
+    const guess = o.guessed;
+    delete o.guessed;
+    if (!guess || !named.has(o.roleId)) continue;
+    Object.assign(o, { roleId: null, label: null, roleConfidence: 'unknown', evidence: `the panel does not say what this emoji grants; "${o.label}" belongs to another one` });
+  }
+  return panels;
 }
 
 /** Strip decoration people put in role names — emoji, brackets, separators — down to words. */
@@ -559,7 +631,7 @@ async function roleFromReactors(reaction, guild, members, { minReactors = 4, min
  *   guess   — the emoji's name happens to match a role name.
  *   unknown — nothing. Dropped before posting rather than shipped as a dead button.
  */
-async function derivePanels(messages, guild, members) {
+export async function derivePanels(messages, guild, members) {
   const panels = [];
   const channels = new Map();
   let pollsSkipped = 0;
@@ -582,6 +654,7 @@ async function derivePanels(messages, guild, members) {
     if (isPollText(m, title, body)) { pollsSkipped++; continue; }
 
     const labels = parseEmojiLabels(body);
+    const said = readPanelLines(body, reactions);
 
     const options = [];
 
@@ -599,6 +672,7 @@ async function derivePanels(messages, guild, members) {
         animated: !!b.emoji?.animated,
         roleId: chosen?.id ?? null,
         label: chosen?.name ?? b.label ?? null,
+        text: b.label ?? null,
         roleConfidence: byId ? 'certain' : byLabel ? (byLabel.how === 'exact' ? 'likely' : 'guess') : 'unknown',
         evidence: byId ? `the button's own customId carries role ${embedded}`
           : byLabel ? describeMatch(b.label, byLabel)
@@ -609,13 +683,16 @@ async function derivePanels(messages, guild, members) {
     // ── Reaction panels. ──
     for (const r of reactions) {
       // Every notation this reaction could appear as in the panel's text.
-      const fromText = emojiAliases(r.emoji.name).map(a => labels.get(a)).find(Boolean) ?? null;
+      const key = r.emoji.id ?? r.emoji.name;
+      const before = said.labels.get(key);
+      const fromText = emojiAliases(r.emoji.name).map(a => labels.get(a)).find(Boolean) ?? (before ? { label: before, how: 'listed' } : null);
 
-      let roleId = null, label = fromText?.label ?? null, confidence = 'unknown', evidence = null;
+      let roleId = null, label = fromText?.label ?? null, confidence = 'unknown', evidence = null, guessed = false;
 
-      // 1. A role mention on the same line. Nothing to interpret.
-      const mentioned = fromText && roleIdOnLine(fromText.line);
-      if (mentioned && guild.roles.cache.has(mentioned)) {
+      // 1. The panel names the role on the emoji's own line. Nothing to interpret.
+      const mentioned = said.roles.get(key);
+      const gone = mentioned && !guild.roles.cache.has(mentioned);
+      if (mentioned && !gone) {
         roleId = mentioned;
         label = guild.roles.cache.get(mentioned).name;
         confidence = 'certain';
@@ -624,7 +701,7 @@ async function derivePanels(messages, guild, members) {
 
       // 2. The panel's own text labels it — either listed one per line, or explained in a sentence
       //    ("selecting either 🟣 for Affiliate or ⚪ for Non-Affiliate").
-      if (!roleId && fromText) {
+      if (!roleId && !gone && fromText) {
         const byLabel = roleByName(guild, fromText.label);
         if (byLabel) {
           roleId = byLabel.role.id;
@@ -639,7 +716,7 @@ async function derivePanels(messages, guild, members) {
 
       // 3. A rules/agreement gate. There is no lexical bridge between 👍 and "Members" — the meaning
       //    is in what the post says, not in the emoji.
-      if (!roleId) {
+      if (!roleId && !gone) {
         const gate = agreementRole(guild, { title, body, optionCount: reactions.length + buttons.length });
         if (gate) {
           roleId = gate.role.id;
@@ -650,9 +727,10 @@ async function derivePanels(messages, guild, members) {
       }
 
       // 4. Who actually pressed it, and what are they wearing?
-      if (!roleId) {
+      if (!roleId && !gone) {
         const crowd = await roleFromReactors(r, guild, members).catch(() => null);
         if (crowd) {
+          guessed = true;
           roleId = crowd.role.id;
           label = crowd.role.name;
           confidence = 'likely';
@@ -662,9 +740,10 @@ async function derivePanels(messages, guild, members) {
       }
 
       // 5. The emoji's own name matches a role. Weak, and labelled as such.
-      if (!roleId) {
+      if (!roleId && !gone) {
         const byEmojiName = roleByName(guild, r.emoji.name);
         if (byEmojiName?.how === 'exact') {
+          guessed = true;
           roleId = byEmojiName.role.id;
           label = byEmojiName.role.name;
           confidence = 'guess';
@@ -673,7 +752,8 @@ async function derivePanels(messages, guild, members) {
       }
 
       if (!roleId) {
-        evidence = fromText
+        evidence = gone ? 'the panel names a role that does not exist any more'
+          : fromText
           ? `the panel reads "${r.emoji.name} ${fromText.label}" but no role is called that`
           : 'the panel does not say what this emoji grants, and nobody who reacted shares a distinctive role';
       }
@@ -686,6 +766,7 @@ async function derivePanels(messages, guild, members) {
         label,
         roleConfidence: confidence,
         evidence,
+        guessed,
       });
     }
 
@@ -713,34 +794,95 @@ async function derivePanels(messages, guild, members) {
     channels.set(m.channelId, (channels.get(m.channelId) ?? 0) + 1);
   }
 
+  dropTakenGuesses(panels);
+
   // The self-assign channel is simply wherever most of the panels are.
   const top = [...channels.entries()].sort((a, b) => b[1] - a[1])[0];
-  const all = panels.flatMap(p => p.options);
-  const by = (c) => all.filter(o => o.roleConfidence === c).length;
-  const resolved = all.filter(o => o.roleId).length;
-
-  // The panel field's own confidence is the WEAKEST rung anything landed on, not an average. A panel
-  // is posted as a unit, and one dead button in it is a member clicking something that does nothing.
-  const overall = !panels.length ? 'none'
-    : by('unknown') ? 'guess'
-      : by('guess') ? 'guess'
-        : by('likely') ? 'likely'
-          : 'certain';
 
   return {
-    panels: field(panels, overall,
-      panels.length
-        ? `${panels.length} panel(s), ${all.length} option(s): ${by('certain')} resolved from a role id in the `
-          + `panel itself, ${by('likely')} from its wording or from what the members who pressed it are `
-          + `wearing, ${by('guess')} from an emoji name alone, ${all.length - resolved} not resolved at all. `
-          + (all.length - resolved
-            ? 'The unresolved ones are dropped before posting — a button with no role does nothing when clicked.'
-            : 'Check the ones marked likely or guess before approving.')
-          + (pollsSkipped ? ` ${pollsSkipped} poll(s) left out — a poll grants no role.` : '')
-        : `no role panels found${pollsSkipped ? ` (${pollsSkipped} poll(s) left out — a poll grants no role)` : ''}`),
+    panels: panelsField(panels, pollsSkipped),
     selfAssignChannel: field(top?.[0] ?? null, top ? 'certain' : 'none',
       top ? `${top[1]} panel(s) live here` : 'no panel channel found'),
   };
+}
+
+/** The panels with how sure we are of them. Made again after staff chose a role, so the numbers are never the old ones. */
+export function panelsField(panels, pollsSkipped = 0) {
+  const all = panels.flatMap(p => p.options);
+  const by = (c) => all.filter(o => o.roleConfidence === c).length;
+
+  // The field's own confidence is the WEAKEST rung anything landed on, not an average. A panel
+  // is posted as a unit, and one dead button in it is a member clicking something that does nothing.
+  const overall = !panels.length ? 'none'
+    : by('unknown') || by('guess') ? 'guess'
+      : by('likely') ? 'likely'
+        : 'certain';
+  const polls = pollsSkipped ? `${pollsSkipped} poll(s) left out, a poll grants no role` : '';
+
+  return {
+    ...field(panels, overall,
+      panels.length
+        ? `${panels.length} panel(s), ${all.length} option(s): ${by('certain')} resolved from a role id in the `
+          + `panel itself, ${by('likely')} from its wording or from what the members who pressed it are `
+          + `wearing, ${by('guess')} from an emoji name alone, ${by('unknown')} not resolved at all`
+          + (by('chosen') ? `, ${by('chosen')} chosen by staff` : '')
+          + (by('left-out') ? `, ${by('left-out')} left out by staff` : '') + '. '
+          + (by('unknown')
+            ? 'The unresolved ones are dropped before posting, because a button with no role does nothing. Choose their roles here first.'
+            : 'Check the ones marked likely or guess before approving.')
+          + (polls ? ` ${polls}.` : '')
+        : `no role panels found${polls ? ` (${polls})` : ''}`),
+    pollsSkipped,
+  };
+}
+
+const CHOSEN = new Set(['chosen', 'left-out']);
+const sameOption = (a, b) => (a.emojiId || b.emojiId ? a.emojiId === b.emojiId : (a.emoji ?? '') === (b.emoji ?? ''))
+  && (a.emoji || a.emojiId || a.text === b.text);
+
+/** What staff chose before is kept when the history is read again, unless that role is gone. */
+export function keepChoices(panels, before, roleExists) {
+  for (const pan of panels) {
+    const was = before?.find(p => p.messageId === pan.messageId);
+    for (const o of pan.options) {
+      const old = was?.options.find(x => CHOSEN.has(x.roleConfidence) && sameOption(x, o));
+      if (!old || (old.roleId && !roleExists(old.roleId))) continue;
+      const { roleId, label, roleConfidence, evidence, chosenBy } = old;
+      Object.assign(o, { roleId, label, roleConfidence, evidence, chosenBy });
+    }
+  }
+  return panels;
+}
+
+/**
+ * Staff say which role one option gives, or that it stays out (role null). The profile has to be approved again after that: whoever
+ * approved it had not seen this. The row is locked, so two choices made at the same moment are both kept.
+ * @param {{ messageId: string, index: number, emoji: string|null, role: {id: string, name: string}|null, userId: string }} choice
+ *   emoji: what the page showed at that place; if it is another one by now, nothing is saved
+ */
+export async function choosePanelRole(guildId, { messageId, index, emoji, role, userId }, db = pool) {
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[row]] = await conn.execute('SELECT data FROM takeover_profiles WHERE guild_id = ? FOR UPDATE', [guildId]);
+    const data = typeof row?.data === 'string' ? JSON.parse(row.data) : row?.data;
+    const panels = data?.panels?.value ?? [];
+    const option = panels.find(p => p.messageId === messageId)?.options?.[index];
+    if (!option || (option.emoji ?? null) !== (emoji ?? null)) {
+      throw Object.assign(new Error('This panel has changed since the page was opened. Reload the page and choose again.'), { status: 409 });
+    }
+    Object.assign(option, role
+      ? { roleId: role.id, label: role.name, roleConfidence: 'chosen', evidence: 'chosen by staff on this page', chosenBy: userId }
+      : { roleId: null, label: null, roleConfidence: 'left-out', evidence: 'staff said to leave this one out', chosenBy: userId });
+    data.panels = panelsField(panels, data.panels.pollsSkipped);
+    await conn.execute("UPDATE takeover_profiles SET data = ?, status = 'proposed', approved_by = NULL, approved_at = NULL WHERE guild_id = ?",
+      [JSON.stringify(data), guildId]);
+    await conn.commit();
+    return { option, profile: { ...data, status: 'proposed' } };
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally { conn.release(); }
 }
 
 /**
@@ -938,11 +1080,15 @@ export async function deriveProfile(guild, { onProgress } = {}) {
 
   const { panels, selfAssignChannel } = await derivePanels(messages, guild, members);
 
+  const before = await getProfile(guild.id);
+  keepChoices(panels.value, before?.panels?.value, id => guild.roles.cache.has(id));
+  const checked = panelsField(panels.value, panels.pollsSkipped);
+
   const profile = {
     guildId: guild.id,
     guildName: guild.name,
     streamers: deriveStreamers(messages),
-    panels,
+    panels: checked,
     selfAssignChannel,
     customCommands: deriveCustomCommands(messages),
     birthdayRole: deriveBirthdayRole(guild),
@@ -1011,7 +1157,7 @@ export function needsReview(profile) {
   const opts = rolePanels(profile?.panels?.value).flatMap(p => p.options.map(o => ({ ...o, panel: p.name })));
 
   // A button with no role does NOTHING when clicked. Visible, but harmless.
-  const unresolved = opts.filter(o => !o.roleId);
+  const unresolved = opts.filter(o => !o.roleId && o.roleConfidence !== 'left-out');
   if (unresolved.length) {
     out.push({
       key: 'panels.unresolved',
@@ -1049,4 +1195,4 @@ export function needsReview(profile) {
   return out;
 }
 
-export default { deriveProfile, getProfile, approveProfile, needsReview, rolePanels };
+export default { deriveProfile, getProfile, approveProfile, choosePanelRole, needsReview, rolePanels };

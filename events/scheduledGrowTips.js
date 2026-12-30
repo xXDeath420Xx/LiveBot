@@ -6,6 +6,7 @@
 import { EmbedBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { mayPostHere } from '../core/adult-channels.js';
 import { getConfig, listGuildsWithFeatureOn } from '../core/feature-config.js';
 
 // Track last tip posted per guild to avoid duplicates
@@ -99,9 +100,10 @@ export function botCanPostIn(channel, guild) {
     return !!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]);
 }
 
-async function postDailyTip(guild) {
+/** One tip in the server's tips channel, if there is one that may have it. Exported for tests. */
+export async function postDailyTip(guild) {
     const tipChannel = tipChannelFor(guild, await getConfig('grow', guild.id));
-    if (!tipChannel) return;
+    if (!tipChannel || !mayPostHere(tipChannel)) return;
     if (!botCanPostIn(tipChannel, guild)) {
         logger.debug(`[GrowTips] Missing permissions in the tips channel of ${guild.name}, skipping`);
         return;

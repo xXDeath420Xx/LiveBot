@@ -265,6 +265,7 @@ export const LIVE_SOURCES = Object.freeze([
     src('fourtwenty', '4:20 panel', 'The bot refreshes it.', 'holidays', 'fourtwenty_panels', 'message_id'),
     src('steam-panel', 'Steam library panel', 'The bot updates it as the library changes.', 'steam-library', 'steam_library_config', 'panel_message_id'),
     src('event-card', 'Event card', 'The bot updates its sign-ups.', 'event-reminders', 'steam_game_nights', 'message_id', { where: 'title IS NOT NULL' }),
+    src('date-poll', 'Date poll', 'The bot updates its votes.', 'event-reminders', 'event_date_polls', 'message_id'),
     src('steam-night', 'Game night', 'The bot updates its sign-ups.', 'steam-library', 'steam_game_nights', 'message_id'),
     src('music-panel', 'Music player panel', 'The bot rewrites it as tracks change.', 'music', 'music_panels', 'message_id'),
     src('theater-panel', 'Cinema panel', 'The bot updates it during a watch session.', null, 'theater_panels', 'message_id'),

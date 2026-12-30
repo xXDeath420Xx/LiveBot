@@ -114,12 +114,13 @@ input[readonly] { cursor: pointer; }
 input.recording { border-color: var(--cf-accent); box-shadow: 0 0 0 3px var(--cf-accent-soft); }
 #pair-code { font-family: var(--cf-mono); letter-spacing: 0.06em; text-transform: uppercase; width: 140px; }
 .check { display: flex; gap: 8px; align-items: center; margin: 8px 0; font-size: 14px; }
-.check input { accent-color: var(--cf-accent); width: 15px; height: 15px; }
+.check input { accent-color: var(--cf-accent); width: 15px; height: 15px; flex: none; }
 /* Setup step 5: a starter scene, and the OBS scene picked for it by hand */
 .scene-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .scene-row .check { flex: 1 1 260px; }
 .scene-row .scene-pick { font-size: 13px; padding: 3px 8px; max-width: 100%; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 8px 0; }
+.form-grid > .field { align-content: start; }   /* a longer text beside it does not stretch the box */
 .row-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 
 .seg { display: inline-flex; border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius); overflow: hidden; }

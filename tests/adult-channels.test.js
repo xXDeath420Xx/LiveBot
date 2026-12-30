@@ -7,7 +7,7 @@ import { Collection } from 'discord.js';
 
 /*
  * Cannabis and grow commands answer only in channels marked 18+ in Discord, from the date in core/adult-channels.js; until
- * then everything is as it was (MKT-8). The real handlers run: slash commands, /run, typed commands on the main bot and on a
+ * then everything is as it was (MKT-8). What the bot posts by itself keeps to them too. The real handlers run: slash commands, /run, typed commands on the main bot and on a
  * custom bot, the old prefix commands, and a button of an answer that was still open. No Discord and no database.
  */
 process.env.BOT_ENCRYPTION_KEY ||= '0'.repeat(64);
@@ -21,14 +21,25 @@ const modules = await Promise.all(['community/cannabis', 'community/cannafriend-
 const commands = new Collection(modules.map(({ default: c }) => [c.data.name, c]));
 const { refreshAll } = await import('../core/fourtwenty-panel.js');
 const { handleMilestone } = await import('../commands/community/grow-journal-handler.js');
+const { handleCompetitionCreate } = await import('../commands/community/grow-handlers.js');
+const { refreshLeaderboard, checkTurns } = await import('../jobs/cannabis-scheduler.js');
+const { checkGrowReminders } = await import('../jobs/grow-reminder-scheduler.js');
+const { postDailyTip } = await import('../events/scheduledGrowTips.js');
 const { invalidate } = await import('../core/feature-config.js');
-let growConfig = { enabled: 1 };
+let growConfig = { enabled: 1 }, reminders = [], circles = [];
+const written = [];
 
 const GUILD = '100000000000000001', MEMBER = '200000000000000001', OWNER = '200000000000000099', BOT = '500000000000000001';
 const real = { execute: pool.execute, query: pool.query, getConnection: pool.getConnection };
 test.after(() => { Object.assign(pool, real); delete global.botManager; });
 pool.getConnection = async () => { throw new Error('no database in this test'); };
 pool.execute = pool.query = async (sql, p = []) => {
+    if (/^\s*(UPDATE|DELETE).*(grow_reminders|smoke_circles)/s.test(sql)) written.push(sql.trim().split(/\s+/).slice(0, 3).join(' '));
+    if (/FROM grow_reminders/.test(sql) && /^\s*SELECT/.test(sql)) return [reminders];
+    if (/FROM smoke_circles/.test(sql) && /expires_at <= NOW/.test(sql) && /^\s*SELECT/.test(sql)) return [circles];
+    if (/FROM smoke_circle_participants/.test(sql)) return [[{ user_id: MEMBER }, { user_id: OWNER }]];
+    if (/FROM toke_user_stats/.test(sql)) return [[{ user_id: MEMBER, total_tokes: 3, level: 1 }]];
+    if (/FROM grow_tips/.test(sql)) return [[{ title: 'Water less', content: 'Let the pot dry out.', category: 'watering' }]];
     if (/FROM guild_feature_config/.test(sql) && p[1] === 'grow') return [[{ config: JSON.stringify(growConfig) }]];
     if (/FROM grow_journals WHERE id = \?/.test(sql)) return [[{ id: 9, title: 'Balcony', is_public: 1 }]];
     if (/FROM guild_feature_config/.test(sql) && p[1] === 'cannabis') return [[{ config: '{"enabled":1}' }]];
@@ -182,4 +193,93 @@ test('grow journals: from the date on, a public update is copied only into a cha
     await milestone(MARKED_THREAD);
     assert.deepEqual(copies, [PLAIN.id, MARKED.id, MARKED_THREAD.id]);
     assert.equal(embedHere.length, 4, 'the member always gets the answer');
+});
+
+/** A bot that is in the server, with the two channels; posts[] says where something was posted, dms[] what came by DM. */
+function poster(t) {
+    const posts = [], dms = [];
+    const channels = [PLAIN, MARKED, MARKED_THREAD];
+    const before = channels.map((c) => c.send);
+    for (const c of channels) c.send = async () => { posts.push(c.id); return { id: '700000000000000009' }; };
+    const history = PLAIN.messages.fetch;
+    PLAIN.messages.fetch = async (what) => (typeof what === 'string' ? null : new Collection());
+    const cache = new Map(channels.map((c) => [c.id, c]));
+    const g = { id: GUILD, name: 'A server', members: { me: { id: BOT } }, channels: { cache, fetch: async (id) => cache.get(id) } };
+    const bot = client({ guilds: { cache: new Collection([[GUILD, g]]) }, users: { cache: new Collection(), fetch: async (id) => ({ id, send: async (m) => { dms.push(m); } }) } });
+    global.botManager = { clients: new Map([['default', bot]]), getClientForGuild: () => bot };
+    const grow = (over) => { growConfig = { enabled: 1, ...over }; invalidate('grow', GUILD); };
+    written.length = 0;
+    t.after(() => { channels.forEach((c, i) => { c.send = before[i]; }); PLAIN.nsfw = false; PLAIN.messages.fetch = history; reminders = []; circles = []; grow(); });
+    return { posts, dms, guild: g, bot, grow };
+}
+
+test('the toke leaderboard and the daily tip: from the date on only in a marked channel, and again once it is marked', async (t) => {
+    const { posts, guild, grow } = poster(t);
+    at(t, AFTER);
+    grow({ tips_channel_id: PLAIN.id });
+    assert.equal(await refreshLeaderboard(GUILD, PLAIN.id), 'not-marked');
+    await postDailyTip(guild);
+    assert.deepEqual(posts, []);
+    PLAIN.nsfw = true;
+    assert.equal(await refreshLeaderboard(GUILD, PLAIN.id), 'posted');
+    await postDailyTip(guild);
+    assert.deepEqual(posts, [PLAIN.id, PLAIN.id]);
+    PLAIN.nsfw = false;
+    at(t, BEFORE);
+    await postDailyTip(guild);
+    assert.equal(posts.length, 3, 'before the date as always');
+});
+
+test('a smoke circle in a channel that is not marked says nothing any more, and still moves on to its end', async (t) => {
+    const { posts } = poster(t);
+    at(t, AFTER);
+    circles = [{ id: 5, guild_id: GUILD, channel_id: PLAIN.id, current_turn: 0, total_puffs: 0 }];
+    await checkTurns();
+    assert.deepEqual(posts, []);
+    assert.deepEqual(written, ['UPDATE smoke_circles SET']);
+    circles = [{ id: 6, guild_id: GUILD, channel_id: MARKED.id, current_turn: 0, total_puffs: 0 }];
+    await checkTurns();
+    assert.deepEqual(posts, [MARKED.id]);
+});
+
+test('a grow reminder is never lost: by DM where the channel is not marked, or it waits until it is', async (t) => {
+    const { posts, dms, bot, grow } = poster(t);
+    const reminder = (where) => [{ id: 3, guild_id: GUILD, user_id: MEMBER, channel_id: where.id, reminder_type: 'water', repeat_interval_hours: null }];
+    at(t, BEFORE);
+    reminders = reminder(PLAIN);
+    await checkGrowReminders(bot);
+    assert.deepEqual([posts, dms.length], [[PLAIN.id], 0]);
+    at(t, AFTER);
+    await checkGrowReminders(bot);
+    assert.equal(posts.length, 1);
+    assert.match(dms[0].content, /not marked 18\+/);
+    reminders = reminder(MARKED_THREAD);
+    await checkGrowReminders(bot);
+    assert.deepEqual([posts, dms.length], [[PLAIN.id, MARKED_THREAD.id], 1], 'a thread counts as its channel');
+    grow({ reminder_dm: false });
+    reminders = reminder(PLAIN);
+    written.length = 0;
+    await checkGrowReminders(bot);
+    assert.deepEqual([posts.length, dms.length, written], [2, 1, []], 'nothing sent, and it is still due');
+    PLAIN.nsfw = true;
+    await checkGrowReminders(bot);
+    assert.deepEqual([posts.at(-1), written], [PLAIN.id, ['DELETE FROM grow_reminders']], 'it goes out once the channel is marked');
+});
+
+test('a competition is announced where the command was used when the chosen channel is not marked', async (t) => {
+    const { posts, guild, grow } = poster(t);
+    const create = async (where) => {
+        const answers = [];
+        grow({ competition_channel_id: where.id });
+        await handleCompetitionCreate({
+            guild, guildId: GUILD, channel: { id: '300000000000000009' }, channelId: '300000000000000009', member: { permissions: { has: () => true } }, deferReply: async () => {},
+            options: { getString: (n) => (n === 'title' ? 'Best bud' : null), getInteger: () => 7 }, editReply: async (m) => { answers.push(m); return { id: '700000000000000009' }; },
+        });
+        return answers;
+    };
+    at(t, AFTER);
+    assert.equal((await create(PLAIN))[0].embeds.length, 1, 'the answer is the announcement');
+    assert.deepEqual(posts, []);
+    assert.match((await create(MARKED))[0].content, /announced in <#300000000000000002>/);
+    assert.deepEqual(posts, [MARKED.id]);
 });

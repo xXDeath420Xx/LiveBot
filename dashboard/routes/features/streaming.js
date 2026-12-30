@@ -2,7 +2,7 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
-import { rescanGuildStreamers } from '../../../core/stream-manager.js';
+import { rescanServer } from '../../../core/live-members.js';
 import { listDeparted, restartSubscriptions } from '../../../core/streamer-departure.js';
 import { validateAnnounceTemplate } from '../../../utils/announce-template.js';
 import { createRescanJobs } from '../../services/rescan-jobs.js';
@@ -102,7 +102,7 @@ router.post('/:guildId/streaming/rescan', ensureAuth, ensureGuildPerms, async (r
   }
   const startedAt = Date.now();
   rescanJobs.set(guildId, { status: 'running', startedAt });
-  rescanGuildStreamers(guildId)
+  rescanServer(guildId, global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || null)
     .then(result => rescanJobs.set(guildId, { status: 'done', startedAt, finishedAt: Date.now(), result }))
     .catch(error => {
       logger.error('[Streaming] rescan error', { error: error.message, guildId });

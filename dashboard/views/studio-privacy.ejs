@@ -43,6 +43,8 @@
   0.2.33 to 0.2.35 (12-12 to 12-16): nothing new sent or kept. 0.2.35: "computer, open the Studio".
   0.2.36 (2026-12-17): websites and tabs by voice: web-address.js, web-resolve.js (steps 0 to 6), web-browser.js, web-sites.json; main.js
   createWebHelpers (DNS Resolver), Ollama on 127.0.0.1:11434; pc-run.js isLiveLocked (while live only steps 0 to 2).
+  0.2.37: nothing new is sent or kept. web-default.js asks Windows for the default browser; web-browser.js also knows Vivaldi, Opera and
+  Opera GX; obs-running.js looks for OBS among the running programs while there is no connection to it (the answer stays in memory).
   tests/legal-studio-pages.test.js re-checks the facts that can drift (defaults, log size, dependencies, retention) and fails when Studio's
   version is newer than STUDIO_FACTS.checkedVersion: read what changed, bring this page up to date, then raise it.
 %>
@@ -146,7 +148,7 @@
                 <p>Studio also opens your web browser on certifriedmultitool.com when you choose Sign in with CertiFried, Guide or Devices. The only other pages it opens are the ones you ask for by voice.</p>
 
                 <h2 id="voice-web">Websites you open by voice</h2>
-                <p>Only with Studio 0.2.36 or later and "Control this PC by voice" turned on. "Computer, go to ..." and "computer, google ..." open a page in your own browser (Firefox, Chrome, Edge or Brave, as you choose), and that site sees an ordinary visit from it. To find the address of the site you named, Studio tries these in order:</p>
+                <p>Only with Studio 0.2.36 or later and "Control this PC by voice" turned on. "Computer, go to ..." and "computer, google ..." open a page in your own browser (Firefox, Chrome, Edge or Brave, and in Studio 0.2.37 and later also Vivaldi, Opera or Opera GX, as you choose), and that site sees an ordinary visit from it. To find the address of the site you named, Studio tries these in order:</p>
                 <ol>
                     <li>An address you said in full (such as "example dot com"), a website nickname you saved, or one of about twenty well-known sites on Studio's own list. Nothing is looked up.</li>
                     <li>The words you said, joined together and followed by .com. Studio asks your PC's DNS server, usually your router's or internet provider's, whether that address exists, so your words leave your PC as that one name.</li>
@@ -160,7 +162,7 @@
                     <li>The pairing tokens of your Hue bridges and Nanoleaf panels, your lights' network addresses, and the Stream Deck token.</li>
                     <li>Your heart-rate device's name and Bluetooth address, and its readings while "Send it to CertiFried" is off. Studio reads the device directly; nothing goes through Pulsoid or your phone.</li>
                     <li>What a Bluetooth scan under Heart rate hears (Studio 0.2.17 and later): the names, Bluetooth addresses, signal strength and advertised data of nearby devices, and the services of devices you ask Studio to check. It is shown in the window and written to Studio's own log file on your PC, so a watch that is not found can be looked into. It is never sent to CertiFried.</li>
-                    <li>What starts your triggers: MIDI messages, controller and mouse buttons (Studio never reads where the pointer is), the lines of files it follows, and which programs are running (only the names on your triggers are compared, every 5 seconds, and only while such a trigger exists). The one exception is a trigger where you ticked "Send what it saw to the automation" (Studio 0.2.18 and later): it sends the values listed above with its run, and nothing else it watches.</li>
+                    <li>What starts your triggers: MIDI messages, controller and mouse buttons (Studio never reads where the pointer is), the lines of files it follows, and which programs are running (only the names on your triggers are compared, every 5 seconds, and only while such a trigger exists; Studio 0.2.37 and later also look for OBS among them while they cannot reach it, to know whether you could be live). The one exception is a trigger where you ticked "Send what it saw to the automation" (Studio 0.2.18 and later): it sends the values listed above with its run, and nothing else it watches.</li>
                     <li>The contents of files a step reads: "Show a line from a file in an OBS text source" puts the line in your OBS text source and tells CertiFried only how many lines the file has. Text a "Write to a file" step writes comes from your automation.</li>
                     <li>Your VTube Studio token, Voicemod API key and Lumia Stream token. Studio uses them only to talk to those apps on this PC.</li>
                     <li>Your game servers (Studio 0.2.22): their names, addresses and RCON or telnet passwords, and the game connector's login and password. Passwords are kept with Windows' protection like your other secrets and are sent only to the game server you entered (which can be on this PC, your network or a host you rent). A step names the server; CertiFried never learns its address or password. RetroArch, BizHawk and game mods are reached on this PC only (127.0.0.1).</li>

@@ -720,7 +720,9 @@
           </details>
           <div class="form-grid" id="pc-web">
             <label class="field"><span>Browser</span><select id="pc-browser"></select></label>
+            <p class="muted">Automatic takes the default browser of Windows, or the first one found when Studio does not know that one. Studio knows Firefox, Chrome, Brave, Vivaldi, Opera, Opera GX and Edge.</p>
             <p class="muted" id="pc-browser-none" hidden>No supported browser found</p>
+            <p class="msg warn" id="pc-browser-gone" role="status" hidden></p>
             <label class="check"><input type="checkbox" id="pc-web-ai"> Let the local AI guess website addresses</label>
             <label class="field"><span>AI model</span><select id="pc-web-ai-model"></select></label>
             <p class="muted" id="pc-web-ai-note" hidden>Ollama is not running</p>

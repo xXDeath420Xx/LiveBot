@@ -29,7 +29,7 @@
  *       openWith   at most MAX_LIST openWithIds, duplicates dropped (R27: the only programs a file is handed to)
  *       sites      at most MAX_LIST { name, url } (voice browser): name as a nickname's (letter or digit, 1..MAX_NAME, no two
  *                  alike; it may match an app nickname, they are other lists); url stored as web-address nicknameUrl() gives it
- *       browser    one of `browsers` (the ids found on this PC) or the one already saved
+ *       browser    'auto', one of `browsers` (the ids found on this PC) or the one already saved
  *       webGuessAi, webFirstResult  booleans;  webAiModel  a model name, 1..MAX_MODEL of A-Z a-z 0-9 . _ : / -
  *       One bad part refuses the whole patch, with a message for the streamer.
  *   newFolderPaths(patch, current, { picked })  -> string[]   the full paths in patch.folders that are not saved yet (at
@@ -209,7 +209,7 @@ function cleanPcPatch(patch, { appIds = [], openWithIds = appIds, exists = () =>
         if (Object.hasOwn(patch, 'sites')) value.sites = cleanSites(patch.sites);
         if (Object.hasOwn(patch, 'browser')) {
             const found = Array.isArray(browsers) ? browsers : [];
-            if (typeof patch.browser !== 'string' || !patch.browser || !(found.includes(patch.browser) || patch.browser === cur.browser)) refuse('Pick one of the browsers Studio found on this PC.');
+            if (typeof patch.browser !== 'string' || !patch.browser || !(patch.browser === 'auto' || found.includes(patch.browser) || patch.browser === cur.browser)) refuse('Pick one of the browsers Studio found on this PC.');
             value.browser = patch.browser;
         }
         if (Object.hasOwn(patch, 'webGuessAi')) {

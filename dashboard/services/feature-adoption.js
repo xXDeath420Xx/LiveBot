@@ -143,6 +143,8 @@ export const FEATURES = [
     ['Server join requests', COMM, T('guild_join_requests'), T('guild_join_requests'), [['guild_join_requests', 'applied_at']]],
     ['Event schedule board', COMM, T('event_schedule_config', 'is_enabled = 1'), T('event_schedule_config'), [['event_schedule_posts', 'last_synced']]],
     ['Event sign-ups', COMM, T('steam_game_nights', 'title IS NOT NULL'), T('steam_game_nights', 'title IS NOT NULL'), [['steam_game_nights', 'created_at', 'title IS NOT NULL']]],
+    ['Date polls', COMM, T('event_date_polls'), T('event_date_polls'), [['event_date_polls', 'created_at']]],
+    ['Event calendar link', COMM, T('event_calendar_links'), T('event_calendar_links')],
     ['Boost thanks', COMM, T('welcome_settings', 'boost_enabled = 1'), null, [['guild_boosters', 'created_at']]],
     ['Threads under posts', COMM, T('channel_post_rules', 'enabled = 1 AND thread_enabled = 1'), null],
     ['Bump reminder', COMM, T('bump_reminders', 'enabled = 1'), T('bump_reminders'), [['bump_reminders', 'reminded_at']]],

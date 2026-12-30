@@ -5,7 +5,7 @@
  *   stlib_paste    → modal for a profile link (unverified; guild can turn it off)
  *   stlib_refresh  → re-read the library from Steam (10-min cooldown)
  *   stlib_leave    → stop counting in this server (deletes all data if shared nowhere else)
- *   stlib_rsvp:<nightId>:<in|maybe|out> → answers on a game night card, and on an event card (core/event-cards.js)
+ *   stlib_rsvp:<nightId>:<in|maybe|out> → answers on a game night card, and on an event card (core/event-cards.js); there also `calendar`
  * Modal: stlib_paste_modal.
  */
 import {
@@ -17,6 +17,7 @@ import {
     getNight, setRsvp, buildNightMessage, resolveSteamInput,
 } from '../../core/steam-library-manager.js';
 import { answerEvent } from '../../core/event-cards.js';
+import { offerEvent } from '../../core/event-calendar.js';
 import logger from '../../utils/logger.js';
 import { modalForm } from '../../core/modal-form.js';
 
@@ -128,12 +129,13 @@ export async function handleSteamLibraryPasteModal(interaction) {
 
 async function handleRsvp(interaction) {
     const [, nightId, status] = interaction.customId.split(':');
-    if (!['in', 'maybe', 'out'].includes(status)) return;
+    if (!['in', 'maybe', 'out', 'calendar'].includes(status)) return;
     const night = await getNight(Number(nightId));
     if (!night || night.guild_id !== interaction.guildId) {
         return interaction.reply({ content: 'This game night no longer exists.', ...EPHEMERAL });
     }
-    if (night.title) return answerEvent(interaction, night, status);
+    if (night.title) return status === 'calendar' ? offerEvent(interaction, night) : answerEvent(interaction, night, status);
+    if (status === 'calendar') return;
     await setRsvp(night.id, interaction.user.id, status);
     return interaction.update(await buildNightMessage(night));
 }

@@ -9,8 +9,8 @@
  *                                       null. That list is only ever shown on the dashboard: nothing is posted, nobody
  *                                       gets a DM
  *
- * What the bot writes by itself: the 4:20 clock and the copies of grow journals stop in a channel that is not marked, from the same
- * date on; the rest goes on until the server marks the channel or chooses another one. The page says which is which.
+ * What the bot posts by itself stops in a channel that is not marked too, from the same date on, until the server marks the channel
+ * or chooses another one. The page names what that is.
  */
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
@@ -35,8 +35,6 @@ export function botCanMark(channel) {
 
 // Channel settings that say where a command may be used. In every other channel a setting names, the bot posts by itself.
 const WHERE_COMMANDS_WORK = new Set(['allowed_channels', 'circle_channel_id']);
-// What the bot no longer posts in a channel that is not marked (mayPostHere in core/adult-channels.js).
-const STOPS = new Set(['journal_channel_id', '4:20 clock']);
 // Channels the bot posts in that are not a setting on the page.
 const POSTS_ELSEWHERE = {
     cannabis: ['4:20 clock', 'SELECT DISTINCT channel_id FROM fourtwenty_panels WHERE guild_id = ?'],
@@ -49,8 +47,8 @@ const POSTS_ELSEWHERE = {
  * @returns {Promise<{ feature: string, on: boolean, started: boolean, marked: object[], chosen: object[], markable: object[],
  *   limited: boolean, nowhere: boolean }>}
  *   marked    [{ id, name }] every channel marked 18+
- *   chosen    [{ id, name, commands: string[], posts: string[], stops: string[], canMark }] chosen for this feature and not marked;
- *             what for. stops: what the bot posts there by itself and no longer does once the rule applies; posts: what goes on
+ *   chosen    [{ id, name, commands: string[], posts: string[], canMark }] chosen for this feature and not marked; what for.
+ *             posts: what the bot posts there by itself, and no longer does once the rule applies (mayPostHere)
  *   markable  [{ id, name }] every other channel the bot could mark
  *   limited   the commands only work in chosen channels here
  *   nowhere   there is no channel left where the commands answer once the rule applies
@@ -58,23 +56,23 @@ const POSTS_ELSEWHERE = {
 export async function adultChannelState(guild, feature, { db = pool } = {}) {
     const spec = getSpec(feature);
     const config = await getConfig(feature, guild.id);
-    const uses = new Map();   // channel id -> { commands, posts, stops }
+    const uses = new Map();   // channel id -> { commands, posts }
     const use = (id, kind, label) => {
         if (!id) return;
         const thread = guild.channels.cache.get(String(id));
         const key = String(thread?.isThread?.() ? thread.parentId : id);
-        if (!uses.has(key)) uses.set(key, { commands: [], posts: [], stops: [] });
+        if (!uses.has(key)) uses.set(key, { commands: [], posts: [] });
         uses.get(key)[kind].push(label);
     };
     for (const field of spec.fields.filter((f) => f.type === 'channel' || f.type === 'channels')) {
         const where = WHERE_COMMANDS_WORK.has(field.key);
         // "Leaderboard channel" is the setting; what the bot posts is the leaderboard.
-        for (const id of normaliseIdList(config[field.key])) use(id, where ? 'commands' : STOPS.has(field.key) ? 'stops' : 'posts', where ? field.label : field.label.replace(/ channel$/, ''));
+        for (const id of normaliseIdList(config[field.key])) use(id, where ? 'commands' : 'posts', where ? field.label : field.label.replace(/ channel$/, ''));
     }
     const [label, sql] = POSTS_ELSEWHERE[feature];
     try {
         const [rows] = await db.execute(sql, [guild.id]);
-        for (const r of rows) use(r.channel_id, STOPS.has(label) ? 'stops' : 'posts', label);
+        for (const r of rows) use(r.channel_id, 'posts', label);
     } catch (err) {
         logger.debug(`[AdultChannels] ${label} of ${guild.id} not read: ${err.message}`);
     }
@@ -99,7 +97,7 @@ export async function adultChannelState(guild, feature, { db = pool } = {}) {
  * something the bot posts by itself has stopped.
  */
 export function adultChannelNeed({ feature, on, started, marked, limited, nowhere, chosen = [] }) {
-    const stops = chosen.flatMap((c) => (c.stops || []).map((what) => `${what} in #${c.name}`)).join(', ');
+    const stops = chosen.flatMap((c) => (c.posts || []).map((what) => `${what} in #${c.name}`)).join(', ');
     if (!on || (started && !nowhere && !stops)) return null;
     const { label } = getSpec(feature);
     const need = { key: `adult-channels:${feature}`, feature: label, page: feature };

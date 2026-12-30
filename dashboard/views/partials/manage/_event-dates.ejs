@@ -1,0 +1,256 @@
+<%#
+  Date polls and the calendar link, under the events on the page "Event sign-ups and reminders" (event-reminders). Included by
+  _event-cards.ejs, whose script hands over what both need (cfEvents on #cfkEvents) and loads the polls together with the events. Choosing a
+  date opens the event form there. The rules are in core/event-date-polls.js and core/event-calendar.js. DOM is built with
+  createElement/textContent only.
+  Locals: guild, channels, roles.
+%>
+<style>
+    #cfkEvents .ev-dates { list-style: none; margin: 0; padding: 0; flex: 1 1 100%; }
+    #cfkEvents .ev-dates li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--cf-3); padding: var(--cf-2) 0; border-top: 1px solid var(--cf-border); }
+    #cfkEvents .ev-dates .ev-date { flex: 1 1 14rem; min-width: 0; font-size: var(--cf-text-sm); color: var(--cf-text); overflow-wrap: anywhere; }
+    #cfkEvents .ev-dates .ev-who { display: block; color: var(--cf-text-2); }
+    #cfkEvents .ev-dates .btn, #cfkEvents .ev-pick .btn, #cfkEvents .ev-link .btn { margin: 0; }
+    #cfkEvents .ev-pick { display: flex; gap: var(--cf-2); margin-bottom: var(--cf-2); }
+    #cfkEvents .ev-pick input { flex: 1 1 auto; min-width: 0; }
+    #cfkEvents .ev-link { display: flex; flex-wrap: wrap; gap: var(--cf-2); margin-top: var(--cf-3); }
+</style>
+
+<section class="cf-section" aria-labelledby="cfk-dp-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-dp-title">Find a date</h2>
+            <p class="cf-section-desc">A card with several dates. People mark every date they can make, you choose one, and it becomes an event with those people already in.</p>
+            <p class="cf-section-desc cf-status-line" id="cfk-dp-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="cf-section-actions"><button type="button" class="btn btn-secondary" id="cfk-dp-new">New poll</button></div>
+    </header>
+    <div class="cf-rows" id="cfk-dp-list">
+        <%- include('../kit/_state', { kind: 'loading', title: 'Loading polls', text: null, id: null, boxed: false, compact: true }) %>
+    </div>
+</section>
+
+<form class="cf-section" id="cfk-dp-form" aria-labelledby="cfk-dp-form-title" novalidate hidden>
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="cfk-dp-form-title">New poll</h2></div></header>
+    <div class="cf-rows">
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="cfk-dp-name">Title</label></div>
+            <div class="cf-row-control"><input type="text" id="cfk-dp-name" class="form-control" maxlength="200" autocomplete="off" placeholder="Movie night"></div>
+        </div>
+        <div class="cf-row" role="group" aria-labelledby="cfk-dp-dates-label" aria-describedby="cfk-dp-dates-desc">
+            <div class="cf-row-text">
+                <span class="cf-row-label" id="cfk-dp-dates-label">Dates</span>
+                <p class="cf-row-desc" id="cfk-dp-dates-desc">2 to 25, which is all Discord shows in one menu. In your own time zone; everybody else sees them in theirs.</p>
+            </div>
+            <div class="cf-row-control">
+                <div id="cfk-dp-dates"></div>
+                <button type="button" class="btn btn-sm btn-secondary" id="cfk-dp-add">Add a date</button>
+            </div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-dp-closes">Voting closes</label>
+                <p class="cf-row-desc" id="cfk-dp-closes-desc">You are then mentioned under the card with the best dates. Leave it empty for an hour before the first date, or halfway to it when it is less than two hours away.</p>
+            </div>
+            <div class="cf-row-control"><input type="datetime-local" id="cfk-dp-closes" class="form-control" aria-describedby="cfk-dp-closes-desc"></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="cfk-dp-channel">Channel</label></div>
+            <div class="cf-row-control">
+                <select id="cfk-dp-channel" class="form-select">
+                    <%- include('../kit/_pick-options', { items: channels, selected: null, kind: 'channel', only: 'text', empty: 'Choose a channel' }) %>
+                </select>
+            </div>
+        </div>
+        <div class="cf-row cf-row--stack">
+            <div class="cf-row-text"><label class="cf-row-label" for="cfk-dp-note">Details</label></div>
+            <div class="cf-row-control"><textarea id="cfk-dp-note" class="form-control" rows="4" maxlength="1500" placeholder="What it is about"></textarea></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text">
+                <label class="cf-row-label" for="cfk-dp-role">Role to ping</label>
+                <p class="cf-row-desc" id="cfk-dp-role-desc">When the card is posted.</p>
+            </div>
+            <div class="cf-row-control">
+                <select id="cfk-dp-role" class="form-select" aria-describedby="cfk-dp-role-desc">
+                    <%- include('../kit/_pick-options', { items: roles, selected: null, kind: 'role', empty: 'No ping' }) %>
+                </select>
+            </div>
+        </div>
+        <%- include('../kit/_post-preview', { pp: { feature: 'event-dates', form: '#cfk-dp-form', later: true, scripts: false } }) %>
+        <div class="cf-section-foot">
+            <span class="cf-foot-note cf-status-line" id="cfk-dp-form-error" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="cfk-dp-close">Discard</button>
+            <button type="submit" class="btn btn-primary" id="cfk-dp-save">Post poll</button>
+        </div>
+    </div>
+</form>
+
+<section class="cf-section" aria-labelledby="cfk-cal-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="cfk-cal-title">Calendar link</h2>
+            <p class="cf-section-desc">Shows the sign-up events of this server in Google Calendar, Apple Calendar, Outlook and other apps. It goes one way: what is changed in the calendar does not come back to Discord.</p>
+            <p class="cf-section-desc cf-status-line" id="cfk-cal-status" role="status" aria-live="polite"></p>
+        </div>
+    </header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--stack">
+            <div class="cf-row-text">
+                <p class="cf-row-desc">Whoever has the link can read the title, time and details of every sign-up event here, also of those in private channels. Names of members are not in it.</p>
+                <p class="cf-row-desc">Calendar apps look for changes when they like, so a change does not show at once. Google does not say how often it looks; it can take a day or longer. An event has no end here, so it shows as one hour. When an event repeats, the next date appears once its card is posted.</p>
+            </div>
+            <div class="cf-row-control" id="cfk-cal-box"></div>
+        </div>
+    </div>
+</section>
+
+<script>
+(function () {
+    const root = document.getElementById('cfkEvents');
+    if (!root || !root.cfEvents) return;
+    const { ask, el, button, state, when, local, showPeople, notice, CHANNELS, ZONE } = root.cfEvents;
+    const MIN = 2, MAX = 25;
+    const $ = (id) => document.getElementById('cfk-dp-' + id);
+    const say = (id, text, bad) => { $(id).textContent = text || ''; $(id).classList.toggle('is-bad', !!bad); };
+
+    // ── the polls ──
+    /** "Cancel this poll?" in place of the buttons. */
+    function askCancel(p, actions, item) {
+        const box = notice('Cancel the poll "' + p.title + '"? The card stays and says that it is cancelled. No event comes of it.', [
+            button('Keep it', () => { box.remove(); actions.hidden = false; actions.querySelector('button').focus(); }),
+            button('Cancel the poll', async () => {
+                box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+                const done = await ask('POST', '/polls/' + p.id + '/cancel', {});
+                say('status', done.error || 'The poll "' + p.title + '" is cancelled.', done.error);
+                root.cfEvents.reload();
+            }, 'btn-danger'),
+        ]);
+        actions.hidden = true; item.append(box);
+        box.querySelector('button').focus();
+    }
+
+    function dateLine(p, d) {
+        const line = el('li');
+        const text = el('span', 'ev-date', when(d.at));
+        text.append(' ', el('span', 'cf-pill' + (d.best ? ' is-ok' : ''), d.can.count + ' can'));
+        if (d.can.count) text.append(el('span', 'ev-who', showPeople(d.can)));
+        line.append(text);
+        if (d.past) line.append(el('span', 'cf-pill', 'In the past'));
+        else {
+            const choose = button('Choose', () => root.cfEvents.openFrom(p, d));
+            choose.setAttribute('aria-label', 'Choose ' + when(d.at));
+            line.append(choose);
+        }
+        return line;
+    }
+
+    function row(p) {
+        const item = el('div', 'cf-list-item cf-list-item--multi ev-item');
+        const main = el('div', 'cf-list-main'), title = el('div', 'cf-list-title', p.title), meta = el('div', 'cf-list-meta');
+        if (!p.url) title.append(el('span', 'cf-pill is-bad', 'Not posted'));
+        if (p.closed) title.append(el('span', 'cf-pill is-warn', 'Choose a date'));
+        for (const text of [p.closed ? 'Voting is closed' : 'Voting closes ' + when(p.closes_at), CHANNELS.has(p.channel_id) ? '#' + CHANNELS.get(p.channel_id) : 'Deleted channel',
+            p.voters + ' voted', p.none.count && 'None of the dates work for ' + showPeople(p.none), 'Host: ' + p.host].filter(Boolean)) meta.append(el('span', null, text));
+        main.append(title, meta);
+        const actions = el('div', 'cf-list-actions');
+        if (p.url) { const a = el('a', 'btn btn-sm btn-secondary', 'Open in Discord'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; actions.append(a); }
+        if (p.problem || !p.url) actions.append(button('Post again', async (ev) => { ev.target.disabled = true; const done = await ask('POST', '/polls/' + p.id + '/repost'); say('status', done.error || done.note || 'Posted.', done.error); root.cfEvents.reload(); }));
+        actions.append(button('Cancel poll', () => askCancel(p, actions, item)));
+        const dates = el('ul', 'ev-dates');
+        dates.append(...p.dates.map((d) => dateLine(p, d)));
+        item.append(main, actions);
+        if (p.problem) { const box = el('div', 'cf-notice is-warn'); box.append(el('div', 'cf-notice-body', p.problem)); item.append(box); }
+        item.append(dates);
+        return item;
+    }
+
+    root.cfEvents.polls = (polls, error) => {
+        if (error) return $('list').replaceChildren(state('Could not load the polls', error, true));
+        $('list').replaceChildren(...(polls.length ? polls.map(row) : [state('No poll is open', 'Start one when you do not know yet which date suits people.')]));
+    };
+    if (root.cfEvents.last) root.cfEvents.polls(root.cfEvents.last.polls || [], root.cfEvents.last.error);   // they were here before this script
+
+    // ── a new one ──
+    const inputs = () => [...$('dates').querySelectorAll('input')];
+    function number() {
+        const all = inputs();
+        all.forEach((input, i) => {
+            input.setAttribute('aria-label', 'Date ' + (i + 1));
+            const remove = input.parentNode.querySelector('button');
+            remove.setAttribute('aria-label', 'Remove date ' + (i + 1));
+            remove.disabled = all.length <= MIN;
+        });
+        $('add').disabled = all.length >= MAX;
+    }
+    /** One more date: the same time a day after the last one. */
+    function add(focus) {
+        const last = inputs().map((i) => i.value).filter(Boolean).at(-1);
+        const line = el('div', 'ev-pick'), input = el('input', 'form-control');
+        input.type = 'datetime-local';
+        if (last) { const next = new Date(last); next.setDate(next.getDate() + 1); input.value = local(next); }
+        line.append(input, button('Remove', () => { line.remove(); number(); $('add').focus(); $('form').dispatchEvent(new Event('change', { bubbles: true })); }));
+        $('dates').append(line); number();
+        if (focus) input.focus();
+    }
+
+    $('new').addEventListener('click', () => {
+        for (const id of ['name', 'closes', 'channel', 'note', 'role']) $(id).value = '';
+        $('dates').replaceChildren(); add(); add();
+        say('form-error', '');
+        $('dates-desc').textContent = '2 to 25, which is all Discord shows in one menu. In your own time zone (' + ZONE + '); everybody else sees them in theirs.';
+        for (const id of ['channel', 'role']) $(id).dispatchEvent(new Event('change', { bubbles: true }));
+        $('form').hidden = false;
+        window.CFPostPreview.show($('form').querySelector('[data-post-preview]'));
+        $('form').scrollIntoView({ block: 'start' }); $('name').focus({ preventScroll: true });
+    });
+    $('close').addEventListener('click', () => { $('form').hidden = true; $('new').focus(); });
+    $('add').addEventListener('click', () => add(true));
+
+    /** The poll as the form has it. "What gets posted" shows the same. */
+    const pollOf = () => ({
+        title: $('name').value, channel_id: $('channel').value, note: $('note').value, ping_role_id: $('role').value, timezone: ZONE,
+        dates: inputs().map((i) => i.value.replace('T', ' ')).filter(Boolean).join('\n'), closes: $('closes').value.replace('T', ' '),
+    });
+    $('form').cfForm = pollOf;
+    $('form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        $('save').disabled = true; say('form-error', 'Posting...');
+        const done = await ask('POST', '/polls', pollOf());
+        $('save').disabled = false;
+        if (done.error) return say('form-error', done.error, true);
+        say('form-error', ''); say('status', 'Posted. ' + (done.note || ''));
+        $('form').hidden = true; root.cfEvents.reload(); $('status').scrollIntoView({ block: 'nearest' });
+    });
+
+    // ── the calendar link ──
+    const box = document.getElementById('cfk-cal-box'), status = document.getElementById('cfk-cal-status');
+    const tell = (text, bad) => { status.textContent = text || ''; status.classList.toggle('is-bad', !!bad); };
+    async function change(method, text) {
+        box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        const done = await ask(method, '/calendar');
+        if (done.error) { box.querySelectorAll('button').forEach((b) => { b.disabled = false; }); return tell(done.error, true); }
+        draw(done.link); tell(text); box.querySelector('input, button').focus();
+    }
+    function draw(link) {
+        if (!link) return box.replaceChildren(button('Make the link', () => change('POST', 'The link is made.'), 'btn-primary'));
+        const label = el('label', 'cf-row-label', 'The link'), field = el('input', 'form-control'), buttons = el('div', 'ev-link');
+        field.id = 'cfk-cal-url'; label.setAttribute('for', field.id); field.type = 'text'; field.readOnly = true; field.value = link.url;
+        field.addEventListener('focus', () => field.select());
+        const out = (text, href) => { const a = el('a', 'btn btn-sm btn-secondary', text); a.href = href; a.rel = 'noopener noreferrer'; return a; };
+        const google = out('Add to Google Calendar', link.google); google.target = '_blank';
+        /** Ask first: the old link stops for everybody who uses it. */
+        const sure = (text, yes, run) => {
+            const question = notice(text, [button('Keep it', () => { question.remove(); buttons.hidden = false; buttons.querySelector('button').focus(); }), button(yes, run, 'btn-danger')]);
+            buttons.hidden = true; box.append(question); question.querySelector('button').focus();
+        };
+        buttons.append(
+            button('Copy', async () => { try { await navigator.clipboard.writeText(link.url); tell('Copied.'); } catch { field.focus(); tell('Copy the marked link yourself: the browser did not allow it.'); } }),
+            out('Open in calendar app', link.webcal), google,
+            button('Make a new link', () => sure('Make a new link? The old one stops at once, and everybody who uses it has to add the new one.', 'Make a new link', () => change('POST', 'This is the new link. The old one does not work any more.'))),
+            button('Turn off', () => sure('Turn the link off? Calendars that use it get no more events from here.', 'Turn off', () => change('DELETE', 'The link is off.'))));
+        box.replaceChildren(label, field, buttons, el('p', 'cf-row-desc', 'Google Calendar takes a link on a computer only: if the button does not add it, choose "From URL" next to "Other calendars" there and paste the link.'));
+    }
+    ask('GET', '/calendar').then((j) => { if (j.error) tell(j.error, true); else draw(j.link); });
+})();
+</script>

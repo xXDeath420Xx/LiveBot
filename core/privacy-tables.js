@@ -185,7 +185,8 @@ export const DELETE_PLAN = Object.freeze([
     { table: 'custom_commands_kv', column: 'user_id', label: 'Values custom commands saved for you' },
     // Linked accounts
     { table: 'steam_owned_games', column: 'discord_user_id' }, { table: 'steam_library_members', column: 'discord_user_id' },
-    { table: 'steam_game_night_rsvps', column: 'discord_user_id', label: 'Your answers to events and game nights' }, { table: 'steam_links', column: 'discord_user_id', label: 'Steam link' },
+    { table: 'steam_game_night_rsvps', column: 'discord_user_id', label: 'Your answers to events and game nights' },
+    { table: 'event_date_votes', column: 'discord_user_id', label: 'The dates you can make, in polls that find a date for an event' }, { table: 'steam_links', column: 'discord_user_id', label: 'Steam link' },
     { table: 'spotify_links', column: 'user_id', label: 'Spotify link' }, { table: 'lastfm_accounts', column: 'discord_id', label: 'Last.fm link' },
     { table: 'epic_sprite_discord_links', column: 'discord_user_id' }, { table: 'throne_user_links', column: 'user_id' },
     { table: 'community_twitch_links', column: 'discord_user_id', label: 'Twitch link' },

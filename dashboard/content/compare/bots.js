@@ -721,7 +721,7 @@ export const COMPARE = {
       },
       "com-polls": {
         "v": "y",
-        "note": "Button polls and native Discord polls, with optional coin betting."
+        "note": "Button polls and native Discord polls, with optional coin betting, and polls that find a date for an event."
       },
       "com-suggestions": {
         "v": "y",
@@ -729,7 +729,7 @@ export const COMPARE = {
       },
       "com-events": {
         "v": "y",
-        "note": "Discord scheduled events with Interested tracking, reminder DMs, recurring templates and a weekly schedule poster."
+        "note": "Sign-up cards with seats, a waiting list, reminders and repeats, Discord scheduled events with Interested tracking and reminder DMs, a weekly schedule poster, and a one-way calendar link for Google Calendar, Apple Calendar and Outlook."
       },
       "com-reminders": {
         "v": "y",
@@ -3816,7 +3816,7 @@ export const COMPARE = {
         "White-labelling is incomplete"
       ],
       "vsCertifried": [
-        "Calendar-specialist depth: natural-language times, time finder polls, Google Calendar sync"
+        "Calendar-specialist depth: natural-language times and two-way Google Calendar sync; CertiFried's calendar link goes one way"
       ],
       "dashboard": "Optional web dashboard with event creation, listings, polls, templates, logs and settings; not seen (login needed), described from the manual.",
       "sources": [

@@ -86,7 +86,7 @@ test('the page before the date: when, what changes, which channels are marked, a
     assert.match(text, dated(/From THE_MOMENT, these commands only answer in channels marked 18\+ in Discord\. Until then nothing changes\./));
     assert.match(text, /Marked already .* #adults /);
     assert.match(text, dated(/#lounge Not marked Chosen under Smoke circle channel\. From THE_DAY commands do not answer here until it is marked\. The bot posts here by itself: 4:20 clock\. From THE_DAY that stops until the channel is marked\. Mark #lounge as age-restricted/));
-    assert.match(text, /#locked Not marked The bot posts here by itself: Leaderboard\. That goes on until you mark the channel or choose another one\. The bot does not have Manage Channels here, so mark it in Discord\./);
+    assert.match(text, dated(/#locked Not marked The bot posts here by itself: Leaderboard\. From THE_DAY that stops until the channel is marked\. The bot does not have Manage Channels here, so mark it in Discord\./));
     assert.match(html, /href="https:\/\/support\.discord\.com\/hc\/en-us\/articles\/115000084051-Age-Restricted-Channels-and-Content"/);
     assert.doesNotMatch(text, /undefined|null|\[object/);
     // Everything one can press or choose has a name, and the list offers only what the bot can mark and what is not on the page already.
@@ -115,7 +115,7 @@ test('grow: limited to a channel that is not marked', async (t) => {
     assert.match(text, /None of the channels the commands are limited to is marked yet\./);
     assert.match(text, /Of these, commands answer in the ones that are chosen under Restrict to channels\. #adults/);
     assert.match(text, dated(/#general Not marked Chosen under Restrict to channels\. .* The bot posts here by itself: Journal posts\. From THE_DAY that stops until the channel is marked\./));
-    assert.match(text, /Journal posts follow the same rule\./);
+    assert.match(text, /What the bot posts by itself follows the same rule: journal posts, daily tips, competitions and reminders\. A reminder comes by DM instead, or waits where reminder DMs are off\./);
 });
 
 test('the notice shows when the channels cannot be read, and no other page has it', async (t) => {
@@ -171,13 +171,13 @@ test('the overview: for these servers until the date, afterwards only when somet
     at(t, BEFORE);
     let [need, ...others] = await lines();
     assert.deepEqual([need.page, others.length], ['cannabis', 0], 'grow is off here');
-    assert.match(need.text, dated(/^From THE_MOMENT, the Cannabis Community commands only answer in channels marked 18\+ in Discord\. 1 channel is marked here\. These stop too until their channel is marked: 4:20 clock in #lounge\.$/));
+    assert.match(need.text, dated(/^From THE_MOMENT, the Cannabis Community commands only answer in channels marked 18\+ in Discord\. 1 channel is marked here\. These stop too until their channel is marked: Leaderboard in #locked, 4:20 clock in #lounge\.$/));
     assert.equal(findProblems([need], {})[0].quiet, true, 'shown on the dashboard only');
     at(t, AFTER);
     [need] = await lines();
-    assert.equal(need.text, 'Not posted any more, because the channel is not marked 18+ in Discord: 4:20 clock in #lounge.');
+    assert.equal(need.text, 'Not posted any more, because the channel is not marked 18+ in Discord: Leaderboard in #locked, 4:20 clock in #lounge.');
     assert.equal(findProblems([need], {})[0].quiet, true, 'still on the dashboard only');
-    guild.channels.cache.get(LOUNGE).nsfw = true;
+    for (const id of [LOUNGE, LOCKED]) guild.channels.cache.get(id).nsfw = true;
     assert.deepEqual(await lines(), [], 'marked: nothing left to say');
     guild.channels.cache.get(LOUNGE).nsfw = false;
     guild.channels.cache.set('300000000000000006', { id: '300000000000000006', name: 'a thread', type: 11, isThread: () => true, parentId: LOUNGE, parent: guild.channels.cache.get(LOUNGE), guild });
@@ -185,7 +185,7 @@ test('the overview: for these servers until the date, afterwards only when somet
     assert.match((await lines())[0].text, /4:20 clock in #lounge\.$/, 'a thread counts as its channel');
     clocks = [];
     assert.deepEqual(await lines(), []);
-    guild.channels.cache.get(ADULTS).nsfw = false;
+    for (const id of [ADULTS, LOCKED]) guild.channels.cache.get(id).nsfw = false;
     assert.match((await lines())[0].text, /No channel here is marked, so they answer nowhere/);
     config.cannabis.enabled = 0; invalidate('cannabis', G);
     assert.deepEqual(await lines(), []);

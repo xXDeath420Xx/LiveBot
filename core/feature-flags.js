@@ -154,7 +154,7 @@ export const REGISTRY = [
     { key: 'free_games', name: 'Free game alerts', category: 'Utility', page: 'free-games', detect: 'free_games_subscriptions',
       description: 'Announces free games from Epic, Steam, GOG and others.' },
     { key: 'event_signups', name: 'Event sign-ups', category: 'Utility', page: 'event-reminders', command: '/schedule signup', detect: 'steam_game_nights', detectWhere: 'title IS NOT NULL',
-      description: 'Cards people sign up on for any event, with seats, a waiting list and a reminder.' },
+      description: 'Cards people sign up on for any event, with seats, a waiting list and a reminder, polls that find a date, and a calendar link.' },
     { key: 'bump_reminder', name: 'Bump reminder', category: 'Utility', page: 'reminders', detect: 'bump_reminders', detectWhere: 'enabled = 1',
       description: 'Pings a role when the server can be bumped on DISBOARD again.' },
     { key: 'backups', name: 'Server backups', category: 'Utility', page: 'backups', detect: 'server_backups',

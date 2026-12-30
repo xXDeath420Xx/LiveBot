@@ -214,7 +214,7 @@ test('presenceUpdate: the Streamer role goes through the option; YouTube and Kic
     assert.ok(/grantStreamerRoleIfEnabled\(newPresence\.guild, member, matchingConfig, 'Twitch'\)/.test(src));
     assert.ok(/SELECT \* FROM guild_streamer_auto_track WHERE guild_id = \? AND enabled = 1/.test(src), 'rows without the columns still load');
     assert.ok(src.includes('.map(normalizeAutoTrackConfig)'));
-    assert.ok(src.includes('autoRegisterYouTubeStatus(oldPresence, newPresence)'));
+    assert.ok(src.includes('autoRegisterYouTubeStatus(oldPresence, newPresence, asked)'));
     assert.equal((src.match(/await sweepLinkedKick\(client, guildId, configs\)/g) || []).length, 2, 'on-enable and startup scans sweep Kick');
     assert.ok(read('events/ready.js').includes('startLinkedKickSweeps(client)'));
     const platforms = read('core/auto-track-platforms.js');

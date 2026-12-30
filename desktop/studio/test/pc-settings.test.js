@@ -284,7 +284,9 @@ test('sites: a site nickname may share a name with an app nickname', () => {
     assert.equal(v.sites.length, 1);
 });
 
-test('browser: only one found on this PC, or the one already saved', () => {
+test('browser: "auto", one found on this PC, or the one already saved', () => {
+    assert.deepEqual(ok(cleanPcPatch({ browser: 'auto' }, ctx({ browsers: [] }))), { browser: 'auto' }, 'always there, whatever is found');
+    assert.deepEqual(ok(cleanPcPatch({ browser: 'vivaldi' }, ctx({ browsers: ['edge', 'vivaldi'] }))), { browser: 'vivaldi' });
     assert.deepEqual(ok(cleanPcPatch({ browser: 'edge' }, ctx({ browsers: ['edge', 'firefox'] }))), { browser: 'edge' });
     bad(cleanPcPatch({ browser: 'opera' }, ctx({ browsers: ['edge', 'firefox'] })), /browser/i);
     bad(cleanPcPatch({ browser: 'edge' }, ctx()), /browser/i);

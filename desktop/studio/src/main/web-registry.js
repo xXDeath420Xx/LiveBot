@@ -4,7 +4,8 @@
  * once ahead of time (refresh()) and read() answers from that cache.
  *
  *   createRegistryReader({ execFile = child_process.execFile, env = process.env, logger = null, timeoutMs = 3000 })
- *     refresh() -> Promise<void>   never rejects. For each of firefox.exe, chrome.exe, msedge.exe, brave.exe and for HKLM, then
+ *     refresh() -> Promise<void>   never rejects. For the exe of every browser in web-browser.js (each name once: Opera and
+ *                    Opera GX share theirs) and for HKLM, then
  *                    HKCU: %SystemRoot%\System32\reg.exe query "<hive>\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\<exe>" /ve
  *                    (full path by win-paths, an argument list, no shell, hidden window, timeoutMs). The first hive that gives
  *                    a full drive path (C:\... after %VAR% expansion, quotes dropped) wins: an empty key ("(value not set)")
@@ -16,13 +17,13 @@
  *   parseDefault(text, env) -> string | null   the default value of a `reg query ... /ve` answer: REG_SZ, or REG_EXPAND_SZ with
  *                    %VAR% taken from env (an unknown variable: null). Quotes are dropped. Anything else: null.
  *
- * Only these four fixed names are ever asked for; nothing heard reaches reg.exe.
+ * Only these fixed names are ever asked for; nothing heard reaches reg.exe.
  */
 const { execFile: nodeExecFile } = require('node:child_process');
 const { windowsPath } = require('./win-paths');
 const { BROWSERS } = require('./web-browser');
 
-const EXES = Object.freeze(Object.values(BROWSERS).map((b) => b.exe));
+const EXES = Object.freeze([...new Set(Object.values(BROWSERS).map((b) => b.exe))]);
 const HIVES = Object.freeze(['HKLM', 'HKCU']);
 const KEY = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths';
 const DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
