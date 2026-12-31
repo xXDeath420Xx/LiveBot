@@ -19,6 +19,7 @@ import { dropMember as dropFromEvents } from '../core/event-cards.js';
 import { dropVoter } from '../core/event-date-polls.js';
 import { recordRemoval as watchForAlts } from '../core/alt-detection.js';
 import { forgetMember as forgetFollowedWords } from '../core/word-alerts.js';
+import { memberLeft as leftDestiny } from '../core/destiny/links.js';
 
 export default {
   name: Events.GuildMemberRemove,
@@ -37,6 +38,9 @@ export default {
 
     // Word alerts: the words they followed here go with them.
     forgetFollowedWords(member.guild.id, member.id).catch((error) => logger.debug(`[GuildMemberRemove] followed words: ${error.message}`));
+
+    // Destiny 2: off its leaderboards, and the role of their clan does not come back with the sticky roles saved above.
+    leftDestiny(member.guild.id, member.id).catch((error) => logger.debug(`[GuildMemberRemove] Destiny: ${error.message}`));
 
     // Tickets: close this member's open tickets from panels with close_on_member_leave on (migration 514).
     // Not awaited: a transcript can take a while and the rest of the leave handling should not wait.

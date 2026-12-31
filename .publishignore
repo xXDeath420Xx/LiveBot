@@ -98,6 +98,7 @@ __pycache__/
 
 # Assets CertiFried has no right to redistribute (see THIRD_PARTY_NOTICES.md)
 /data/digimon-images/
+/data/destiny/
 # gone since 2026-12-30, older commits have them
 /dashboard/public/sprites/img/
 

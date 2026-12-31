@@ -1059,3 +1059,5 @@ tests/setnick.test.js
 tests/voice-menu.test.js
 tests/media-share-obs.test.js
 tests/stream-bot-viewer-bots.test.js
+tests/bungie-check.test.js
+tests/destiny.test.js

@@ -370,6 +370,11 @@ const SIGNALS = {
     { re: /\b(live update|hotfix|patch) \{n\}/i, w: 1, says: 'Game patch notes' },
   ],
 
+  destiny: [
+    { re: /\b(destiny 2|guardian rank|iron banner|trials of osiris)\b/i, w: 2, says: 'Destiny 2' },
+    { re: /\bweekly reset\b/i, w: 1, says: 'Destiny 2 weekly reset' },
+  ],
+
   social_feeds: [
     // YouTube: "New video from **<channel>**! {url}".
     { re: /new video from/i, w: 3, says: 'New video posts' },

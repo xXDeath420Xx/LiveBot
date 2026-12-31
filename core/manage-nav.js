@@ -126,6 +126,7 @@ export const PAGES = Object.freeze([
     { page: 'free-games', section: 'gamenews', title: "Free games", desc: "Free game alerts from Epic, Steam, GOG and Prime", icon: 'fas fa-gift', tags: "free games epic steam gog prime gaming notifications" },
     { page: 'game-news', section: 'gamenews', title: "Game news", desc: "Patch notes and updates for 75+ games", icon: 'fas fa-newspaper', tags: "game news patch notes updates patchbot rss steam fortnite call of duty announcements" },
     { page: 'steam-library', section: 'gamenews', title: "Steam library", desc: "Who owns which game, for game nights", icon: 'fab fa-steam', tags: "steam library who owns games game night common games in common owned tally planning lfg multiplayer" },
+    { page: 'destiny', section: 'gamenews', title: "Destiny 2", desc: "Careers, raids, clans, leaderboards and the weekly reset", icon: 'fas fa-shield-halved', tags: "destiny 2 bungie clan raid dungeon trials iron banner guardian loadout weapons weekly reset leaderboard charlemagne" },
     // streams
     { page: 'streamers', section: 'streams', title: "Streamers", desc: "Tracked streamers and go-live alerts", icon: 'fas fa-broadcast-tower', tags: "twitch kick youtube tiktok freshtok live notifications go-live stream-ended vod embed delete edit webhook teams subscribe announce monthly round-up recap" },
     { page: 'role-sync', section: 'streams', title: "Twitch role sync", desc: "Give Discord roles to your Twitch VIPs and moderators", icon: 'fas fa-arrows-rotate', tags: "twitch role sync subscriber sub vip moderator roles link broadcaster" },
@@ -238,6 +239,7 @@ export const SPEC_OVERRIDES = Object.freeze({
     // gamenews
     'deals': 'gamenews',
     'steam-watch': 'gamenews',
+    'destiny': 'gamenews',
     // streams
     'stream-signup': 'streams',
     // creators

@@ -71,6 +71,7 @@ export const PAGE_COMMANDS = Object.freeze({
     'free-games': ['alerts freegames'],
     'game-news': ['alerts gamenews'],
     'steam-library': ['steam'],
+    destiny: ['destiny'],
     streamers: ['socials streamer', 'stream', 'livecheck', 'utilities cleanup'],
     'twitch-schedules': ['integrations twitch'],
     teams: ['admin teamsync'],

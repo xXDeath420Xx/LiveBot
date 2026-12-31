@@ -75,6 +75,8 @@ data/stream-music-sessions.json
 data/stream-music-sessions.json.*.tmp
 data/music-update-status.json
 data/guild-ids.json
+# Names of the game's definitions, made by the bot (core/destiny/definitions.js)
+/data/destiny/
 .music-resolver-secret.workstation
 
 # .env backups/variants hold live secrets — never commit (.env.example is the safe template)

@@ -72,6 +72,7 @@ export const FEATURES = Object.freeze({
     qotd: () => import('./qotd.js'),
     'weekly-recap': () => import('./weekly-recap.js'),
     'stream-roundup': () => import('./stream-roundup.js'),
+    ...Object.fromEntries(Object.entries({ 'destiny-clan': 'clan', 'destiny-weekly': 'weekly', 'destiny-xur': 'xur' }).map(([key, part]) => [key, async () => ({ default: (await import('./destiny.js'))[part] })])),
 });
 
 /** An answer for the person at the page. */

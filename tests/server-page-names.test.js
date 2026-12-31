@@ -40,7 +40,7 @@ test('every word of the menu used as a page name opens something', () => {
     assert.ok(names.size > 180);
     for (const name of names) assert.ok(ends(name), `"${name}"`);
     for (const it of items) assert.equal(ends(it.title), `?page=${it.page}`, `the title "${it.title}" is its own page`);
-    const small = /^(and|or|of|the|a|an|in|to|when|for|&)$/i;
+    const small = /^(and|or|of|the|a|an|in|to|when|for|&|\d)$/i;
     for (const word of new Set([...names].flatMap((n) => n.split(/[\s,]+/)).filter((w) => w && !small.test(w)))) assert.ok(ends(word), `the word "${word}"`);
 });
 

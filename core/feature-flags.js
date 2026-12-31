@@ -125,6 +125,8 @@ export const REGISTRY = [
       description: 'Pokémon spawn in chat to be caught, traded and battled.' },
     { key: 'digimon', name: 'Digimon', category: 'Games', page: 'digimon', command: '/digimon', detect: 'digimon_settings', detectWhere: 'enabled = 1',
       description: 'Raise a partner Digimon, tame wild ones, battle, and take a daily "which Digimon are you" quiz.' },
+    { key: 'destiny', name: 'Destiny 2', category: 'Games', page: 'destiny', command: '/destiny', detect: 'destiny_settings', detectWhere: 'enabled = 1',
+      description: 'Careers, raids, weapons, clans and leaderboards of Destiny 2, and a post after the weekly reset.' },
     { key: 'catbot', name: 'Cat collecting', category: 'Games', page: 'minigames', command: '/cat', detect: 'catbot_channels', detectWhere: 'enabled = 1',
       description: 'Cats appear in chat to catch, collect and trade.' },
     { key: 'growtree', name: 'Grow a tree', category: 'Games', page: 'minigames', command: '/tree', detect: 'gat_trees',
@@ -224,6 +226,7 @@ export const SWITCHES = {
     // The Pokémon page's master switch is spawning; /pokemon itself stays available for collections.
     pokemon: { table: 'pokemon_settings', column: 'spawn_enabled' },
     digimon: { table: 'digimon_settings', column: 'enabled' },
+    destiny: { table: 'destiny_settings', column: 'enabled' },
     // Converting times mentioned in chat; /timezone itself always works.
     timezone: { table: 'tz_guild_config', column: 'enabled',
         refresh: async (g) => (await import('./timezone-manager.js')).invalidateGuild(g) },

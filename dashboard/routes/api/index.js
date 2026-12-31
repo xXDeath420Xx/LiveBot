@@ -92,6 +92,7 @@ import activityAuditRoutes from './features/activity-audit.js';
 import messageLookupRoutes from './features/message-lookup.js';
 import joinRequestRoutes from './features/join-requests.js';
 import steamLibraryRoutes from './features/steam-library.js';
+import destinyRoutes from './features/destiny.js';
 import digimonRoutes from './features/digimon.js';
 import greenhouseRoutes from './features/greenhouse.js';
 import userResolveRoutes from './features/user-resolve.js';
@@ -241,6 +242,7 @@ router.use('/guilds/:guildId/activity-audit', activityAuditRoutes);
 router.use('/guilds/:guildId/message-lookup', messageLookupRoutes);
 router.use('/guilds/:guildId/join-requests', joinRequestRoutes);
 router.use('/guilds/:guildId/steam-library', steamLibraryRoutes);
+router.use('/guilds/:guildId/destiny', destinyRoutes);
 router.use('/guilds/:guildId/digimon', digimonRoutes);
 // Greenhouse Tycoon (v2) server page: members who play, the season, the game link (partials/manage/greenhouse.ejs).
 router.use('/guilds/:guildId/greenhouse', greenhouseRoutes);

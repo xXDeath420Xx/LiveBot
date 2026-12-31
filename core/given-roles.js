@@ -168,12 +168,20 @@ export const SETTINGS = {
             return { roles: { leader: s.leaderboard_role_id }, on: s.on };
         },
     },
+    // For members of a Destiny 2 clan. Chosen without staff permissions (core/destiny/roles.js); one that got some later is asked about here.
+    'Destiny clan roles': {
+        everybody: true,
+        saved: async (guildId, db) => {
+            const s = await onItsPage('destiny', guildId);
+            return { roles: { clans: (await rows(db, 'SELECT role_id FROM destiny_clan_roles WHERE guild_id = ?', [guildId])).map((r) => r.role_id) }, on: s.on };
+        },
+    },
 };
 
 /** Feature -> the setting whose roles it gives: the keys of the catalogue (core/feature-flags.js) and of the settings pages (core/feature-config-spec.js). */
 const OF_FEATURE = Object.freeze({
     leveling: 'level rewards', birthdays: 'birthday role', verification: 'verified roles', economy: 'shop roles', loyalty: 'loyalty rewards',
-    community_goals: 'community goals', communitygoals: 'community goals', word_games: 'word game leader', wordgames: 'word game leader',
+    community_goals: 'community goals', communitygoals: 'community goals', word_games: 'word game leader', wordgames: 'word game leader', destiny: 'Destiny clan roles',
 });
 
 /**

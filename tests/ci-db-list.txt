@@ -164,3 +164,5 @@ tests/cfx/v2/frontend-privacy.test.js
 tests/page-commands-live.test.js
 tests/sign-ins-db.test.js
 tests/fortnite-feed-db.test.js
+tests/destiny-db.test.js
+tests/destiny-signin-db.test.js

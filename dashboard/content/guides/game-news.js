@@ -4,18 +4,18 @@
 // dashboard/routes/api/features/game-news.js (5 to 1440 minutes, custom providers), core/game-news-presets.js (75 presets, fortnite-news),
 // core/game-patch-watcher-manager.js (the post, keyword filters), core/feature-config-spec.js (steam-watch), core/steam-watcher-manager.js (5 and 15 minutes), core/manage-nav.js (Game news & deals),
 // commands/info/media.js (steam group, Manage Channels), jobs/steam-watch-scheduler.js, dashboard/views/partials/manage/steam-library.ejs,
-// commands/games/steam-library.js, jobs/steam-library-sync.js, docs/command-split-2026-11-18.md (/media is text, /steam and /alerts are slash).
+// commands/games/steam-library.js, jobs/steam-library-sync.js, commands/games/destiny.js, core/destiny, jobs/destiny-scheduler.js, dashboard/views/partials/manage/destiny.ejs, docs/command-split-2026-11-18.md (/media is text, /steam and /alerts are slash).
 export default {
     slug: 'game-news',
-    title: 'Free games, patch notes and Steam',
+    title: 'Free games, patch notes, Steam and Destiny 2',
     area: 'tools',
-    summary: 'Post free games and game patch notes in a channel, watch Steam games, and see who owns what for game nights.',
+    summary: 'Post free games and game patch notes in a channel, watch Steam games, see who owns what for game nights, and look up Destiny 2 careers and clans.',
     result: {
         image: 'game-news-discord',
         caption: 'A free game alert: the store, the old price struck through, how long it stays free, and links to claim it.',
     },
     before: [
-        'You need **Manage Server**. The pages are on the dashboard under **Streams and feeds**: **Free games**, **Game news**, **Steam library** and **Steam Watch**.',
+        'You need **Manage Server**. The pages are on the dashboard under **Streams and feeds**: **Free games**, **Game news**, **Steam library**, **Steam Watch** and **Destiny 2**.',
     ],
     steps: [
         {
@@ -53,6 +53,16 @@ export default {
             ],
             command: '/steam night game:Stardew Valley when:Friday 9pm EST',
         },
+        {
+            title: 'Look up Destiny 2 careers and follow your clan',
+            text: [
+                'Switch **Destiny 2** on, on the page of that name. `/destiny profile` then shows the characters, time played and titles of any Bungie name; `/destiny stats` has PvE, the Crucible, Trials, Iron Banner and Gambit, `/destiny clears` the raids and dungeons, `/destiny weapons` the weapons used most and `/destiny loadout` what a character wears.',
+                'Members say with `/destiny link` which Bungie name is theirs. Then nobody has to type it any more, and **Leaderboards** compares them. The button **Sign in with Bungie** under it proves that the account is theirs and takes it over from anybody who only typed the name. **Linked members** shows who is confirmed, and you can remove a link there.',
+                'Under **Clans**, add your clan by name, number or its address on Bungie.net. `/destiny clan` shows its members and who is online. **Post who joins and leaves the clans**, **Post after the weekly reset** and **Post when Xûr arrives** each have a channel of their own, and **Show me** draws the post first. `/destiny xur` says what he has at any time.',
+                'For clan roles, open **Roles for its members** under the clan, choose a role for every member and, if you like, one for a rank, and switch on **Roles for clan members**. The bot gives them to members who signed in with Bungie and takes back only what it gave, once somebody is out of the clan in two looks in a row. Switch it off or remove the clan, and it asks whether they keep the role.',
+            ],
+            command: '/destiny clears kind:Raids player:Name#1234',
+        },
     ],
     notes: [
         'The `/alerts` commands are for administrators by default; the dashboard needs Manage Server. `/alerts freegames current` shows the free games right now and `/alerts gamenews catalogue` lists every game you can pick by name.',
@@ -60,6 +70,7 @@ export default {
         'Fortnite news is read from fortnite.com/news; most other titles use the game\'s Steam news or the publisher\'s feed.',
         'Steam libraries are read again about once a day, and when a member uses `/steam refresh`. A private game list counts as no games. Members who leave drop off the tally at once and are deleted after 30 days; `/steam unlink everywhere:true` deletes a member\'s link and games from every server.',
         '**Allow pasted profile links** on the Steam library page lets members paste a profile link instead of signing in. Anyone could paste someone else\'s, so turn it off to require Steam sign-in.',
+        'Destiny 2 data comes from Bungie.net, and CertiFried is not affiliated with Bungie. What a player keeps private there is not shown, and of the vendors only Xûr is part of it: what the others sell differs from character to character. When Xûr comes and goes Bungie does not say, only when his stock changes. Linked accounts are read twice a day for the leaderboards; whoever opted out of leaderboards with `/privacy opt-out` is not on them.',
     ],
     related: ['social-feeds', 'announcements', 'chat-games'],
 };

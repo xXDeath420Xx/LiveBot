@@ -573,7 +573,7 @@ export const COMPARE = {
       },
       "eco-minigames": {
         "v": "y",
-        "note": "Trivia, hangman, word games, emoji hunt, Cards Against Humanity and more."
+        "note": "Trivia, hangman, word games, emoji hunt, Cards Against Humanity and more. Also Destiny 2 careers, clans with roles, and leaderboards."
       },
       "eco-rpg": {
         "v": "y",

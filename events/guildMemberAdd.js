@@ -8,6 +8,8 @@ import { checkJoin as joinGateCheck, isRemoval as joinGateRemoved } from '../cor
 import { recordJoin } from '../core/join-history.js';
 import { markReturned as markStreamerReturned } from '../core/streamer-departure.js';
 import { restoreOnJoin as restoreStickyRoles } from '../core/sticky-roles-manager.js';
+import { memberBack as backInDestiny } from '../core/destiny/links.js';
+import { lookAtMember as clanRolesFor } from '../core/destiny/roles.js';
 import { giveRolesBack } from '../core/backup-restore.js';
 import { noteMemberActivity as noteStatRoleActivity } from '../core/statrole-manager.js';
 import { enforceJoin as enforceRaidLockdown } from '../core/raid-lockdown.js';
@@ -142,6 +144,9 @@ export default {
     // gate on purpose: a join that is about to be reversed must not be handed a role set first.
     // Never throws; posts a 'sticky-roles' log event itself.
     await restoreStickyRoles(member);
+    // Destiny 2: what they had linked here counts again, and the role of their clan does not wait for the next look at everybody.
+    backInDestiny(member.guild.id, member.id).then((had) => had && clanRolesFor(member.guild, member.id))
+      .catch((error) => logger.debug(`[GuildMemberAdd] Destiny: ${error.message}`));
     // Stat roles: a returning member gets roles they already earned; account-age rules apply at once.
     noteStatRoleActivity(member, 'join');
 

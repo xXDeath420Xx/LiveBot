@@ -248,6 +248,7 @@ export const PAGE_HELP = Object.freeze({
     'free-games': { help: 'Posts free game offers from Epic, Steam, GOG and Prime Gaming in a channel you choose.' },
     'game-news': { help: 'Patch notes and update posts for the games your community plays: pick from a catalogue of 75 games, or add any RSS feed, Steam app or X account.' },
     'steam-library': { help: 'Members link their Steam accounts so you can see who owns which games when planning a game night.' },
+    destiny: { help: 'Members look up Destiny 2 careers, raids and clans, and can be compared on leaderboards. Off until you turn it on; it can also post about your clans, the week and Xûr, and give clan members a role.' },
     deals: { help: 'Look up game prices, historical lows and current giveaways, in your region\'s currency.' },
     'steam-watch': { help: 'Follows Steam games and posts their news, price changes and new Workshop items in the channels you choose.' },
 

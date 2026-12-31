@@ -21,6 +21,7 @@ import { actorIn, refuseAction, refusePostBy } from '../../core/staff-rights.js'
 import { releaseFromQuarantine, releaseText, savedRoleIds, shutOut } from '../../core/quarantine.js';
 import { keptOutProblem } from '../../core/reward-roles.js';
 import { rolesFromVoice } from '../../core/voice-roles.js';
+import { rolesFromClans, takenAway } from '../../core/destiny/roles.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
 import { pingsIn, pingsOf } from '../../core/ping-rules.js';
 // Every reason below is read through reasonOption, so /modreason aliases expand here as they do in /ban (H-713).
@@ -329,9 +330,9 @@ export async function handleQuarantine(interaction) {
                 [guildId, user.id]
             );
             const savedBefore = existing.length > 0 ? savedRoleIds(existing[0].previous_roles) : [];
-            // Not a role they only have while they are in a voice channel.
-            const fromVoice = await rolesFromVoice(guildId, user.id);
-            const previousRoles = [...new Set([...savedBefore, ...rolesToRemove.keys()])].filter((id) => !fromVoice.has(id));
+            // Not a role they only have while they are in a voice channel, or in a clan: they get it again if they still are.
+            const [fromVoice, fromClans] = [await rolesFromVoice(guildId, user.id), await rolesFromClans(guildId, user.id)];
+            const previousRoles = [...new Set([...savedBefore, ...rolesToRemove.keys()])].filter((id) => !fromVoice.has(id) && !fromClans.has(id));
 
             await pool.execute(
                 `INSERT INTO quarantined_users (guild_id, user_id, previous_roles, reason, quarantined_by)
@@ -343,6 +344,7 @@ export async function handleQuarantine(interaction) {
             if (rolesToRemove.size > 0) {
                 await member.roles.remove(rolesToRemove, auditReason);
             }
+            if (fromClans.size) await takenAway(guildId, user.id);
             const problem = await shutOut(member, quarantineRole, auditReason);
             void logFeatureEvent(() => (interaction.guild), 'moderation.quarantine', () => ({
                 title: '🚧 Member Quarantined',

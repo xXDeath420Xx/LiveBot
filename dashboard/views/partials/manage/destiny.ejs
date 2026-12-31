@@ -1,0 +1,372 @@
+<%#
+  Destiny 2 (core/destiny/): on or off, what is posted, the clans, the leaderboards and the members who linked a Bungie name.
+  Settings are the `destiny` spec, saved through /feature-config/destiny; everything else is /api/guilds/:id/destiny
+  (dashboard/routes/api/features/destiny.js). Names come from Bungie and from members: rows are built with textContent only.
+  Locals: guild, channels, roles.
+%>
+<div class="page-section" id="cfk-d2" data-guild-id="<%= guild.id %>">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title"><i class="fas fa-shield-halved"></i><h1><%= locals.pageTitle || 'Destiny 2' %></h1></div>
+            <div class="page-section-subtitle">Members use it with <code>/destiny</code>. The data comes from Bungie.net; CertiFried is not affiliated with Bungie.</div>
+        </div>
+    </div>
+
+    <div id="cfk-d2-source" class="cf-notice" role="status" hidden><div class="cf-notice-body" id="cfk-d2-source-text"></div></div>
+
+    <section class="cf-section" id="cfk-d2-form" aria-labelledby="cfk-d2-set-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="cfk-d2-set-title">Settings</h2>
+            <p class="cf-section-desc">While it is off, <code>/destiny</code> says so and nothing is posted.</p>
+        </div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-d2-enabled">Destiny 2</label>
+                    <p class="cf-row-desc">Careers, raids and dungeons, weapons, equipment, clans and the week, for every member.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-d2-enabled" data-feature-switch></div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-d2-boards">Leaderboards</label>
+                    <p class="cf-row-desc">Compares members who linked a Bungie name here. Whoever opted out of leaderboards with <code>/privacy</code> is not on them.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-d2-boards"></div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-d2-clanposts">Post who joins and leaves the clans</label>
+                    <p class="cf-row-desc">Looked at every 15 minutes. The first look only learns who is there; somebody has left when they are missing twice in a row.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-d2-clanposts"></div>
+            </div>
+            <div class="cf-row cf-row--sub">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-d2-clanchannel">Channel for joins and leaves</label></div>
+                <div class="cf-row-control"><select id="cfk-d2-clanchannel" class="form-select">
+                    <%- include('../kit/_pick-options', { items: channels, selected: null, kind: 'channel', only: 'text', empty: 'Choose a channel' }) %>
+                </select></div>
+            </div>
+            <%- include('../kit/_post-preview', { pp: { feature: 'destiny-clan', label: 'The post about a clan', later: true, scripts: false, fields: { enabled: 'cfk-d2-enabled', clan_posts: 'cfk-d2-clanposts', clan_channel_id: 'cfk-d2-clanchannel' } } }) %>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-d2-weekly">Post after the weekly reset</label>
+                    <p class="cf-row-desc">What Bungie names for the new week: raids, activities and until when. What vendors sell is not in it. The first post comes with the next reset.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-d2-weekly"></div>
+            </div>
+            <div class="cf-row cf-row--sub">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-d2-weeklychannel">Channel for the weekly post</label></div>
+                <div class="cf-row-control"><select id="cfk-d2-weeklychannel" class="form-select">
+                    <%- include('../kit/_pick-options', { items: channels, selected: null, kind: 'channel', only: 'text', empty: 'Choose a channel' }) %>
+                </select></div>
+            </div>
+            <%- include('../kit/_post-preview', { pp: { feature: 'destiny-weekly', label: 'The weekly post', later: true, scripts: false, fields: { enabled: 'cfk-d2-enabled', weekly_enabled: 'cfk-d2-weekly', weekly_channel_id: 'cfk-d2-weeklychannel' } } }) %>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-d2-xur">Post when Xûr arrives</label>
+                    <p class="cf-row-desc">What he has and what it costs, once for each visit. The first post comes with his next visit. The other vendors sell something else to every character, so Bungie does not show them here.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-d2-xur"></div>
+            </div>
+            <div class="cf-row cf-row--sub">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfk-d2-xurchannel">Channel for Xûr</label></div>
+                <div class="cf-row-control"><select id="cfk-d2-xurchannel" class="form-select">
+                    <%- include('../kit/_pick-options', { items: channels, selected: null, kind: 'channel', only: 'text', empty: 'Choose a channel' }) %>
+                </select></div>
+            </div>
+            <%- include('../kit/_post-preview', { pp: { feature: 'destiny-xur', label: 'The post about Xûr', later: true, scripts: false, fields: { enabled: 'cfk-d2-enabled', xur_enabled: 'cfk-d2-xur', xur_channel_id: 'cfk-d2-xurchannel' } } }) %>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-d2-clanroles">Roles for clan members</label>
+                    <p class="cf-row-desc">Gives the roles you choose under <strong>Clans</strong>, and takes back only what it gave. Only for members who signed in with Bungie, never for a name somebody typed.</p>
+                    <p class="cf-row-desc" id="cfk-d2-nosignin" hidden>Members cannot sign in with Bungie on this site yet, so nobody gets a role until they can.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-d2-clanroles"></div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-status-line" id="cfk-d2-saved" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-primary" id="cfk-d2-save" disabled>Save settings</button>
+            </div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfk-d2-clans-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="cfk-d2-clans-title">Clans</h2>
+            <p class="cf-section-desc"><code>/destiny clan</code> shows the first one without being asked for a name: who is in it, and who is online. Up to five.</p>
+            <p class="cf-status-line" id="cfk-d2-clan-status" role="status" aria-live="polite"></p>
+        </div></header>
+        <div class="cf-notice is-warn" id="cfk-d2-given" hidden><div class="cf-notice-body cfk-d2-ask">
+            <span id="cfk-d2-given-text"></span>
+            <div class="cf-form-actions"><button type="button" class="btn btn-sm btn-secondary" id="cfk-d2-given-keep">Let them keep it</button><button type="button" class="btn btn-sm btn-secondary" id="cfk-d2-given-take">Take it back</button></div>
+        </div></div>
+        <template id="cfk-d2-role-options"><select class="form-select" data-gives="some" aria-label="Role"><%- include('../kit/_pick-options', { items: roles, selected: null, kind: 'role', empty: 'No role' }) %></select></template>
+        <div class="cf-rows">
+            <div id="cfk-d2-clans"></div>
+            <form class="cf-row" id="cfk-d2-clan-form">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="cfk-d2-clan">Add a clan</label>
+                    <p class="cf-row-desc" id="cfk-d2-clan-desc">Its exact name, its number, or the address of its page on Bungie.net.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-group">
+                    <input type="text" id="cfk-d2-clan" class="form-control" maxlength="300" autocomplete="off" aria-describedby="cfk-d2-clan-desc" data-no-savebar>
+                    <button type="submit" class="btn btn-secondary" id="cfk-d2-clan-add">Add</button>
+                </div></div>
+            </form>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfk-d2-board-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="cfk-d2-board-title">Leaderboard</h2>
+                <p class="cf-section-desc" id="cfk-d2-board-desc">As members see it with <code>/destiny leaderboard</code>. The numbers are read twice a day.</p>
+            </div>
+            <div class="cf-section-actions"><select id="cfk-d2-board" class="form-select" aria-label="What to compare" data-no-savebar>
+                <option value="raids">Raid clears</option><option value="dungeons">Dungeon clears</option><option value="kd">Kills per death in the Crucible</option><option value="wins">Crucible matches won</option><option value="time">Time played</option>
+            </select></div>
+        </header>
+        <div class="cf-rows"><div id="cfk-d2-board-rows"></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfk-d2-links-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="cfk-d2-links-title">Linked members</h2>
+            <p class="cf-section-desc">Confirmed: they signed in with Bungie. The others only typed a name that nobody checked, so it never gives a role. You can remove any of them from this server.</p>
+            <p class="cf-status-line" id="cfk-d2-links-status" role="status" aria-live="polite"></p>
+        </div></header>
+        <div class="cf-rows">
+            <div id="cfk-d2-links"></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfk-d2-more-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cfk-d2-more-title">Also useful for a clan</h2></div></header>
+        <div class="cf-rows">
+            <% [['event-reminders', 'Event sign-ups', 'Raid nights with sign-ups, a waiting list, reminders, polls for a date and a calendar link.'],
+                ['arcade', 'Looking for group', 'Members look for players with /arcade lfg.'],
+                ['game-news', 'Game news', 'Destiny 2 is in the list of games: its news in a channel of your choice.']].forEach(([page, title, text]) => { %>
+            <div class="cf-row">
+                <div class="cf-row-text"><span class="cf-row-label"><%= title %></span><p class="cf-row-desc"><%= text %></p></div>
+                <div class="cf-row-control"><a class="btn btn-secondary" href="/manage/<%= guild.id %>?page=<%= page %>">Open <span class="sr-only"><%= title %></span></a></div>
+            </div>
+            <% }) %>
+        </div>
+    </section>
+
+    <%- include('_game-commands', { gkCommands: [{ cmd: 'destiny' }] }) %>
+</div>
+<style>
+    #cfk-d2 .cfk-d2-ask { display: flex; flex-direction: column; gap: var(--cf-3); }
+    #cfk-d2 .cfk-d2-ask .cf-form-actions { margin: 0; justify-content: flex-start; }
+    #cfk-d2 .cfk-d2-ask .btn { margin: 0; }
+    #cfk-d2 .cfk-d2-clan { flex-wrap: wrap; }
+    #cfk-d2 .cfk-d2-clan > :is(.cf-expand, .cf-notice) { flex: 1 1 100%; margin: 0; }
+    #cfk-d2 .cfk-d2-clan > .cf-expand > :is(summary, .cf-expand-body) { padding-left: 0; padding-right: 0; }
+    #cfk-d2 .cfk-d2-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--cf-3); }
+    #cfk-d2 .cfk-d2-roles label { display: block; margin-bottom: 4px; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    #cfk-d2 .cfk-d2-roles-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--cf-3); margin-top: var(--cf-3); }
+</style>
+<script src="/js/cf-msgpreview.js"></script>
+<script src="/js/post-preview.js"></script>
+<script>
+(function () {
+    const root = document.getElementById('cfk-d2');
+    if (!root) return;
+    const api = '/api/guilds/' + root.dataset.guildId;
+    const $ = (id) => document.getElementById('cfk-d2-' + id);
+    const isOn = (v) => v === true || v === 1 || v === '1';
+    const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const say = (id, text, tone) => { $(id).textContent = text || ''; $(id).className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
+    const when = (iso) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const some = (n, one) => n.toLocaleString() + ' ' + one + (n === 1 ? '' : 's');
+
+    async function call(method, path, body) {
+        const r = await fetch(api + path, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong. Try again in a moment.'), { ask: j.ask });
+        return j;
+    }
+    function state(title, text, bad) {
+        const box = el('div', 'cf-state cf-state--compact' + (bad ? ' cf-state--error' : ''));
+        box.append(el('p', 'cf-state-title', title));
+        if (text) box.append(el('p', 'cf-state-text', text));
+        return box;
+    }
+    function item(title, meta, action, problem) {
+        const row = el('div', 'cf-list-item cf-list-item--multi'), main = el('div', 'cf-list-main'), about = el('div', 'cf-list-meta');
+        for (const text of [...meta, problem].filter(Boolean)) about.append(el('span', null, text));
+        main.append(el('div', 'cf-list-title', title), about);
+        row.append(main);
+        if (action) { const side = el('div', 'cf-list-actions'); side.append(action); row.append(side); }
+        return row;
+    }
+    function removeButton(name, ask, text, path, status, done) {
+        const b = el('button', 'btn btn-sm btn-secondary', 'Remove');
+        b.type = 'button';
+        b.setAttribute('aria-label', 'Remove ' + name);
+        b.addEventListener('click', async () => {
+            if (!await CFDialog.ask(ask, 'Remove', text)) return;
+            b.disabled = true;
+            try { await call('DELETE', path); say(status, done, 'ok'); await load(); } catch (e) { b.disabled = false; say(status, e.message, 'bad'); }
+        });
+        return b;
+    }
+
+    /** Send it; when members have a role because of it, ask first what becomes of that role. False when they thought better of it. */
+    async function settled(send, question) {
+        try { await send(null); return true; } catch (e) {
+            if (!e.ask) throw e;
+            const old = await CFDialog.choose(question, [['take', 'Take the role back'], ['keep', 'Let them keep it']], some(e.ask.count, 'member') + (e.ask.count === 1 ? ' has' : ' have') + ' a role from the bot because of it. Taking it back happens within half an hour.');
+            if (!old) return false;
+            await send(old);
+            return true;
+        }
+    }
+    const RANKS = [['all', 'Every member'], ['founder', 'Founder'], ['acting_founder', 'Acting founder'], ['admin', 'Admin'], ['member', 'Member'], ['beginner', 'Beginner']];
+    function clanItem(c) {
+        const remove = el('button', 'btn btn-sm btn-secondary', 'Remove'); remove.type = 'button'; remove.setAttribute('aria-label', 'Remove ' + c.name);
+        remove.addEventListener('click', async () => {
+            if (!await CFDialog.ask('Remove ' + c.name + '?', 'Remove', 'Its joins and leaves are no longer posted, and it gives no role any more. The clan itself is not touched.')) return;
+            remove.disabled = true;
+            try { if (await settled((old) => call('DELETE', '/destiny/clans/' + c.id, old ? { old } : null), 'What becomes of the role of its members?')) say('clan-status', 'Removed.', 'ok'); await load(); } catch (e) { remove.disabled = false; say('clan-status', e.message, 'bad'); }
+        });
+        const row = item(c.name + (c.tag ? ' [' + c.tag + ']' : ''), [c.members === null ? null : some(c.members, 'member'), c.checked ? 'Looked at ' + when(c.checked) : null], remove, c.problem);
+        row.classList.add('cfk-d2-clan');
+        const more = el('details', 'cf-expand'), body = el('div', 'cf-expand-body'), grid = el('div', 'cfk-d2-roles'), foot = el('div', 'cfk-d2-roles-foot');
+        more.append(el('summary', null, 'Roles for its members' + (Object.keys(c.roles).length ? '' : ' (none chosen)')));
+        for (const text of c.roleProblems) { const box = el('div', 'cf-notice is-warn'); box.append(el('div', 'cf-notice-body', text)); body.append(box); }
+        if (c.gone) {
+            const box = el('div', 'cf-notice is-warn'), inner = el('div', 'cf-notice-body cfk-d2-ask');
+            inner.append(el('span', null, 'Bungie no longer knows this clan. ' + (c.gone.given ? some(c.gone.given, 'member') + (c.gone.given === 1 ? ' still has' : ' still have') + ' its role, and nothing happens to it until you decide. ' : '') + 'You can remove the clan.'));
+            if (c.gone.given) {
+                const buttons = el('div', 'cf-form-actions');
+                for (const [old, text] of [['keep', 'Let them keep it'], ['take', 'Take it back']]) {
+                    const b = el('button', 'btn btn-sm btn-secondary', text); b.type = 'button';
+                    b.addEventListener('click', async () => { b.disabled = true; try { await call('POST', '/destiny/roles/settle', { old, clan: c.id }); say('clan-status', old === 'keep' ? 'They keep it. The bot does not touch it any more.' : 'It is taken back within half an hour.', 'ok'); await load(); } catch (e) { b.disabled = false; say('clan-status', e.message, 'bad'); } });
+                    buttons.append(b);
+                }
+                inner.append(buttons);
+            }
+            box.append(inner); row.append(box);
+        }
+        const picks = {};
+        for (const [rank, title] of RANKS) {
+            const field = el('div'), label = el('label', null, title), select = $('role-options').content.firstElementChild.cloneNode(true);
+            select.id = 'cfk-d2-role-' + c.id + '-' + rank; label.htmlFor = select.id; select.removeAttribute('aria-label'); select.setAttribute('data-no-savebar', '');
+            const id = c.roles[rank] || '';
+            if (id && ![...select.options].some((o) => o.value === id)) { const gone = el('option', null, 'Deleted role'); gone.value = id; select.append(gone); }
+            select.value = id;
+            picks[rank] = select; field.append(label, select); grid.append(field);
+        }
+        const status = el('span', 'cf-status-line'), save = el('button', 'btn btn-sm btn-primary', 'Save roles'); save.type = 'button'; status.setAttribute('role', 'status');
+        save.addEventListener('click', async () => {
+            const roles = Object.fromEntries(RANKS.map(([rank]) => [rank, picks[rank].value]));
+            save.disabled = true; status.textContent = 'Saving'; status.className = 'cf-status-line is-busy';
+            try {
+                const done = await settled((old) => call('PUT', '/destiny/clans/' + c.id + '/roles', { roles, ...(old ? { old } : {}) }), 'What becomes of the role that is not chosen any more?');
+                status.textContent = done ? 'Saved.' + ($('clanroles').checked ? '' : ' Switch on "Roles for clan members" above to give them.') : 'Nothing was changed.'; status.className = 'cf-status-line' + (done ? ' is-ok' : '');
+            } catch (e) { status.textContent = e.message; status.className = 'cf-status-line is-bad'; } finally { save.disabled = false; }
+        });
+        foot.append(status, save);
+        body.append(el('p', 'cf-row-desc', 'A role for everybody in the clan, and one more for a rank if you like. Roles with staff permissions cannot be chosen.'), grid, foot);
+        more.append(body); row.append(more);
+        return row;
+    }
+
+    // ── the source, the clans, the members ──
+    function drawSource(s) {
+        const bad = !s.setUp || s.pausedUntil;
+        const text = !s.setUp ? 'This bot has no access to Bungie yet, so nothing can be looked up. Your settings are kept.'
+            : s.pausedUntil ? s.why + ' The next try is at ' + when(s.pausedUntil) + '.'
+            : !s.names ? 'The names of raids, weapons and titles are still being loaded. This takes a few minutes after Destiny 2 is switched on for the first time.'
+            : s.lastOk ? 'Bungie answers. Last answer: ' + when(s.lastOk) + '.' + (s.problem && new Date(s.lastProblem) > new Date(s.lastOk) ? ' Since then: ' + s.problem : '') : 'Bungie has not been asked for anything yet.';
+        $('source').className = 'cf-notice ' + (bad ? 'is-warn' : 'is-info');
+        $('source-text').textContent = text;
+        $('source').hidden = false;
+    }
+    async function load() {
+        const j = await call('GET', '/destiny');
+        drawSource(j.source);
+        given = j.given; drawGiven();
+        $('nosignin').hidden = j.source.signIn;
+        $('clans').replaceChildren(...(j.clans.length ? j.clans.map(clanItem)
+            : [state('No clan yet', 'Add the clan of this server below.')]));
+        $('links').replaceChildren(...(j.links.length ? j.links.map((l) => item(l.member, [(l.confirmed ? 'Confirmed as ' : 'Says they are ') + l.name, 'Since ' + when(l.since), l.read ? 'Read ' + when(l.read) : 'Not read yet'],
+            removeButton(l.member, 'Remove the Bungie name of ' + l.member + '?', 'They leave the leaderboards here. They can link one again.', '/destiny/links/' + l.id, 'links-status', 'Removed.'), l.problem))
+            : [state('Nobody has linked a Bungie name yet', 'Members do it with /destiny link.')]));
+        await loadBoard();
+    }
+    async function loadBoard() {
+        const j = await call('GET', '/destiny/board/' + $('board').value);
+        $('board-rows').replaceChildren(...(j.rows.length ? j.rows.map((r, i) => item((i + 1) + '. ' + r.member, [r.name + (r.confirmed ? ', confirmed' : ''), r.value])) : [state('Nobody is on this list yet', j.note)]));
+    }
+
+    $('clan-form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const clan = $('clan').value.trim();
+        if (!clan) return say('clan-status', 'Type a name, a number or an address first.', 'bad');
+        $('clan-add').disabled = true; say('clan-status', 'Asking Bungie', 'busy');
+        try {
+            const j = await call('POST', '/destiny/clans', { clan });
+            $('clan').value = '';
+            say('clan-status', 'Added ' + j.name + '.', 'ok');
+            await load(); previews();
+        } catch (e) { say('clan-status', e.message, 'bad'); } finally { $('clan-add').disabled = false; }
+    });
+    $('board').addEventListener('change', () => loadBoard().catch((e) => $('board-rows').replaceChildren(state('Could not load the leaderboard', e.message, true))));
+
+    // Roles that were given and are switched off now: nothing happens to them until somebody decides.
+    let given = 0, rolesOn = true;
+    function drawGiven() {
+        $('given').hidden = rolesOn || !given;
+        $('given-text').textContent = 'Roles for clan members are off. ' + some(given, 'member') + (given === 1 ? ' still has' : ' still have') + ' a role the bot gave because of a clan, and nothing happens to it until you decide.';
+    }
+    for (const old of ['keep', 'take']) $('given-' + old).addEventListener('click', async () => {
+        try { await call('POST', '/destiny/roles/settle', { old }); given = 0; drawGiven(); say('clan-status', old === 'keep' ? 'They keep it. The bot does not touch it any more.' : 'It is taken back within half an hour.', 'ok'); } catch (e) { say('clan-status', e.message, 'bad'); }
+    });
+
+    // ── the settings ──
+    const previews = () => root.querySelectorAll('[data-post-preview]').forEach((row) => window.CFPostPreview.reset(row));
+    function setChannel(select, id) {
+        // A saved channel that is gone stays visible, so saving something else does not drop it without a word.
+        if (id && ![...select.options].some((o) => o.value === id)) { const gone = el('option', null, 'Deleted channel'); gone.value = id; select.append(gone); }
+        select.value = id || '';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const SWITCHES = { enabled: 'enabled', leaderboards_enabled: 'boards', clan_posts: 'clanposts', weekly_enabled: 'weekly', xur_enabled: 'xur', clan_roles_enabled: 'clanroles' };
+    const CHANNELS = { clan_channel_id: 'clanchannel', weekly_channel_id: 'weeklychannel', xur_channel_id: 'xurchannel' };
+    function draw(config) {
+        for (const [key, id] of Object.entries(SWITCHES)) $(id).checked = isOn(config[key]);
+        for (const [key, id] of Object.entries(CHANNELS)) setChannel($(id), config[key] ? String(config[key]) : '');
+        $('enabled').dispatchEvent(new Event('change'));
+        rolesOn = isOn(config.enabled) && isOn(config.clan_roles_enabled); drawGiven();
+        previews();
+    }
+    $('save').addEventListener('click', async () => {
+        if ($('clanposts').checked && !$('clanchannel').value) return say('saved', 'Choose a channel for joins and leaves first.', 'bad');
+        if ($('weekly').checked && !$('weeklychannel').value) return say('saved', 'Choose a channel for the weekly post first.', 'bad');
+        if ($('xur').checked && !$('xurchannel').value) return say('saved', 'Choose a channel for Xûr first.', 'bad');
+        const body = {};
+        for (const [key, id] of Object.entries(SWITCHES)) body[key] = $(id).checked;
+        for (const [key, id] of Object.entries(CHANNELS)) body[key] = $(id).value;
+        $('save').disabled = true; say('saved', 'Saving', 'busy');
+        try { draw((await call('PUT', '/feature-config/destiny', body)).config); lastSaved = $('enabled').checked; say('saved', 'Saved.' + (!rolesOn && given ? ' Under Clans, say what becomes of the roles given so far.' : ''), 'ok'); } catch (e) { say('saved', e.message, 'bad'); } finally { $('save').disabled = false; }
+    });
+    // The switch in the page's header (cf-pagehead.js fires `input` on the real box) saves on its own.
+    let lastSaved = null;
+    $('enabled').addEventListener('input', () => {
+        const want = $('enabled').checked;
+        if (lastSaved === null || lastSaved === want) return;
+        call('PUT', '/feature-config/destiny', { enabled: want }).then((j) => { lastSaved = want; rolesOn = want && isOn(j.config.clan_roles_enabled); drawGiven(); say('saved', 'Saved.', 'ok'); previews(); }).catch((e) => {
+            $('enabled').checked = !want;
+            $('enabled').dispatchEvent(new Event('change'));
+            say('saved', e.message, 'bad');
+        });
+    });
+
+    call('GET', '/feature-config/destiny').then((j) => { draw(j.config); lastSaved = $('enabled').checked; $('save').disabled = false; }).catch((e) => say('saved', e.message, 'bad'));
+    load().catch((e) => { for (const id of ['clans', 'links', 'board-rows']) $(id).replaceChildren(state('Could not load this', e.message, true)); });
+})();
+</script>

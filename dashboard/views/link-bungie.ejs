@@ -1,0 +1,75 @@
+<%#
+  /link/bungie: a person signs in with Bungie to prove which account is theirs (dashboard/routes/link-bungie.js). Locals: user, note
+  ({ ok, text } or null), account ({ who, since } or null), servers ([{ id, name, shown }]), canSignIn, from (the server they came from).
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Your Bungie account', noindex: true }) %>
+    <link rel="stylesheet" href="/vendor/fontawesome-6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <style>
+        .cfk-lb-form { margin: 0; }
+        .cf-rows .cfk-lb-foot { display: flex; justify-content: flex-end; gap: var(--cf-2); flex-wrap: wrap; }
+    </style>
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page is-narrow">
+    <div class="cf-page-head">
+        <div class="cf-page-icon"><i class="fas fa-shield-halved" aria-hidden="true"></i></div>
+        <div>
+            <h1 class="cf-page-title">Your Bungie account</h1>
+            <p class="cf-page-sub">Sign in with Bungie once, and servers can be sure which Destiny 2 account is yours. They can then give you a role for being in their clan.</p>
+        </div>
+    </div>
+
+    <% if (note) { %><div class="cf-notice <%= note.ok ? 'is-ok' : 'is-bad' %>" role="status"><div class="cf-notice-body"><%= note.text %></div></div><% } %>
+
+    <section class="cf-section" aria-labelledby="cfk-lb-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cfk-lb-title"><%= account ? 'Confirmed' : 'Confirm your account' %></h2></div></header>
+        <div class="cf-rows">
+            <% if (account) { %>
+            <div class="cf-row">
+                <div class="cf-row-text"><span class="cf-row-label"><%= account.who.name %></span><p class="cf-row-desc">Confirmed by signing in with Bungie. It belongs to you, not to a server.</p></div>
+                <div class="cf-row-control"><form method="post" action="/link/bungie/remove" class="cfk-lb-form" data-ask="Remove your Bungie account?" data-ask-go="Remove it" data-ask-text="Every server forgets it, your numbers are deleted, and roles your clan gave you are taken back within half an hour, also where clan roles are switched off now."><button type="submit" class="btn btn-secondary btn-sm">Remove</button></form></div>
+            </div>
+            <% } %>
+            <% if (servers.some((s) => s.moved)) { %><div class="cf-list-item"><div class="cf-list-main">Bungie no longer knows this account, probably because cross save was changed. Sign in with Bungie again.</div></div><% } %>
+            <div class="cf-list-item"><div class="cf-list-main">We ask Bungie one question: which account signed in. We cannot see or change anything else, and we keep no access: it is thrown away as soon as the answer is here.</div></div>
+            <div class="cf-list-item"><div class="cf-list-main">If somebody else only typed your Bungie name somewhere, it is yours from then on, in every server.</div></div>
+            <% if (canSignIn) { %>
+            <div class="cf-section-foot cfk-lb-foot"><form method="post" action="/link/bungie/start" class="cfk-lb-form"><% if (from) { %><input type="hidden" name="guild" value="<%= from.id %>"><% } %><button type="submit" class="btn btn-primary btn-sm"><%= !account ? 'Sign in with Bungie' : servers.some((s) => s.moved) ? 'Sign in again' : 'Sign in with another account' %></button></form></div>
+            <% } else { %>
+            <div class="cf-list-item"><div class="cf-list-main">Signing in with Bungie is not set up on this site yet. In Discord you can type your name: <code>/destiny link player:Name#1234</code></div></div>
+            <% } %>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfk-lb-servers">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="cfk-lb-servers">Where it is shown</h2>
+            <p class="cf-section-desc">Your servers that use Destiny 2. Where it is shown, members can look you up with <code>/destiny</code>, and you are on the leaderboards unless you opted out.</p>
+        </div></header>
+        <div class="cf-rows">
+            <% if (!servers.length) { %><div class="cf-state cf-state--compact"><p class="cf-state-title">None of your servers uses Destiny 2</p></div><% } %>
+            <% servers.forEach((s) => { %>
+            <div class="cf-row">
+                <div class="cf-row-text"><span class="cf-row-label"><%= s.name %></span><p class="cf-row-desc"><%= s.shown ? 'Shown here' : 'Not shown here' %></p></div>
+                <div class="cf-row-control">
+                    <% if (s.shown || account) { %><form method="post" action="/link/bungie/servers" class="cfk-lb-form"><input type="hidden" name="guild" value="<%= s.id %>"><input type="hidden" name="show" value="<%= s.shown ? '0' : '1' %>"><button type="submit" class="btn btn-secondary btn-sm"><%= s.shown ? 'Hide' : 'Show' %><span class="visually-hidden"> in <%= s.name %></span></button></form>
+                    <% } else { %><span class="cf-row-desc">Confirm your account first</span><% } %>
+                </div>
+            </div>
+            <% }) %>
+        </div>
+    </section>
+
+    <aside class="cf-notice" role="note"><p class="cf-notice-body">CertiFried is not affiliated with Bungie. <a href="/settings/accounts">All your linked accounts</a></p></aside>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+</body>
+</html>

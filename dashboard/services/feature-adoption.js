@@ -197,6 +197,7 @@ export const FEATURES = [
     ['Custom branded bot', TOOLS, T('guild_bot_mapping'), T('guild_bot_mapping')],
     ['Server transfers', TOOLS, T('server_transfers'), T('server_transfers'), [['server_transfers', 'started_at']]],
     ['Steam library', TOOLS, T('steam_library_config'), T('steam_library_config')],
+    ['Destiny 2', GAMES, T('destiny_settings', 'enabled = 1'), T('destiny_settings'), [['destiny_links', 'linked_at']]],
 ];
 
 // Dashboard-managed command families (guild_feature_config JSON, core/feature-config-spec.js).

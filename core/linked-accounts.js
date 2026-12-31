@@ -12,6 +12,7 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { accountOfMember, canSignIn, forgetAccount, PAGE } from './destiny/signin.js';
 
 /** How a Twitch link came about, best first. The rest are guesses from a name. */
 const SIGNED = ['oauth', 'admin', 'confirmed', 'presence'];
@@ -54,6 +55,20 @@ const ACCOUNTS = [
                 as: null, since: r.linked_at, href: `https://steamcommunity.com/profiles/${r.steam_id64}`,
                 ...(r.sync_status === 'private' ? { bad: true, note: 'Your game list is private on Steam, so nothing is counted.' } : { note: `${Number(r.game_count) || 0} games` }),
             };
+        },
+    },
+    {
+        key: 'destiny', name: 'Bungie', get page() { return canSignIn() ? PAGE : null; }, command: '/destiny link',
+        use: 'Shows your Destiny 2 career in the servers you choose, puts you on their leaderboards, and lets them give you the role of their clan.',
+        stops: 'Every server forgets your Bungie account and your numbers. Roles your clan gave you are taken back.',
+        async read(db, userId) {
+            const own = await accountOfMember(userId, db);
+            const [rows] = await db.execute("SELECT bungie_name, linked_at, problem FROM destiny_links WHERE user_id = ? ORDER BY linked_at", [userId]);
+            if (!own && !rows.length) return null;
+            const where = rows.length ? `Shown in ${rows.length} server${rows.length === 1 ? '' : 's'}.` : 'Not shown in any server.';
+            if (own && rows.some((r) => r.problem === 'moved')) return { as: own.who.name, since: own.since, bad: true, again: 'Sign in again', note: 'Bungie no longer knows this account, probably because cross save was changed. Sign in with Bungie again.' };
+            if (own) return { as: own.who.name, since: own.since, again: 'Manage', note: where };
+            return { as: [...new Set(rows.map((r) => r.bungie_name))].join(', '), since: rows[0].linked_at, again: 'Confirm it', note: `${where} You typed it: nobody checked that it is yours.` };
         },
     },
     {
@@ -103,6 +118,7 @@ const UNLINK = {
     // A player that is still running is stopped by the bot when it is idle (core/spotify-connect-manager.js).
     spotify: (db, userId) => db.execute('DELETE FROM spotify_links WHERE user_id = ?', [userId]),
     lastfm: (db, userId) => db.execute('DELETE FROM lastfm_accounts WHERE discord_id = ?', [userId]),
+    destiny: (db, userId) => forgetAccount(userId, db),
     throne: (db, userId) => db.execute('DELETE FROM throne_user_links WHERE user_id = ?', [userId]),
     async 'discord-links'(db, userId, { roles = () => import('./discord-linked-roles.js') } = {}) {
         // Tell Discord that nothing is true any more, so that it takes the roles back; then forget the sign-in.

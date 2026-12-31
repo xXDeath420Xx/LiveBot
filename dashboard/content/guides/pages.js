@@ -64,7 +64,7 @@ const MAP = {
     'custom-bot': { pages: ['appearance', 'theme', 'webhooks'] },
     'clear-channels': { pages: ['auto-purge', 'smart-purge'], also: ['core'] },
     announcements: { pages: ['announce', 'custom-embeds', 'scheduled-messages', 'sticky', 'utilities'] },
-    'game-news': { pages: ['game-news', 'free-games', 'steam-library', 'steam-watch'] },
+    'game-news': { pages: ['game-news', 'free-games', 'steam-library', 'steam-watch', 'destiny'] },
     'server-stats': { pages: ['serverstats', 'analytics', 'stat-displays', 'emojistats', 'activity-audit', 'insights'], also: ['core', 'weekly-recap', 'stat-roles'] },
     'custom-commands': { pages: ['custom-commands', 'autoresponders', 'tags'], also: ['command-center'] },
     'discord-events': { pages: ['event-reminders', 'discord-native', 'soundboard'] },

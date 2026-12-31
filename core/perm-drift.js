@@ -129,6 +129,7 @@ export async function collectNeeds(guildId, guild = null) {
     if (on(flags?.spammer_enabled) && flags.spammer_action === 'flag') keepsOut(flags.spammer_role_id, 'spammers', 'Flagged spammers', 'security');
     for (const r of await rows('SELECT DISTINCT role_id FROM statrole_configs WHERE guild_id = ?', g)) role(r.role_id, 'Stat roles');
     for (const r of await rows('SELECT role_id FROM voice_roles WHERE guild_id = ?', g)) role(r.role_id, 'Voice channel roles');
+    for (const r of await rows('SELECT DISTINCT r.role_id FROM destiny_clan_roles r JOIN destiny_settings s ON s.guild_id = r.guild_id AND s.enabled = 1 AND s.clan_roles_enabled = 1 WHERE r.guild_id = ?', g)) role(r.role_id, 'Destiny 2 clan roles');
     for (const r of await rows('SELECT DISTINCT live_role_id FROM subscriptions WHERE guild_id = ? AND live_role_id IS NOT NULL AND live_role_id <> \'\'', g)) role(r.live_role_id, 'Live role');
 
     // Feed channels.

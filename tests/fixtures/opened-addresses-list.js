@@ -97,6 +97,7 @@ export const GIVEN = {
         'core/feeds/twitch-fast-lane.js': ['url'],
         'core/link-intel.js': ['`${base}domain/${encodeURIComponent(domain)}`'],
         'core/meme-image.js': ['memeUrl(template, lines)'],
+        'core/destiny/definitions-worker.mjs': ['`https://www.bungie.net${path}`'],
         'core/spotify-resolver.js': ['next'],
         'core/stream-bot/devices/cloud.js': ['url'],
         'core/stream-bot/extras/emote-watch.js': ['url'],

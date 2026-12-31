@@ -105,6 +105,7 @@ export const FEATURES = Object.freeze({
   stats:           { label: 'Server stats & activity graphs', replacement: '/server stats, /stats chart', kind: 'standing', page: 'analytics' },
   ai_chat:         { label: 'AI chat',                replacement: '/manage ai enable',       kind: 'config',   page: 'ai-assistant' },
   pokemon:         { label: 'Pokémon catching',       replacement: '/pokemon',                kind: 'config',   page: 'pokemon' },
+  destiny:         { label: 'Destiny 2 careers and clans', replacement: '/destiny',           kind: 'manual',   page: 'destiny' },
   fun:             { label: 'Fun & social commands',  replacement: '/fun',                    kind: 'standing', page: 'fun' },
 });
 
@@ -412,8 +413,10 @@ const CATALOG = [
     why: 'plural system proxying and switch tracking: CertiFried proxy members and /proxy front do the same.' },
   { name: 'Wormhole', ids: ['1271068917644660756'], aliases: [/^wormhole/i], features: [], coverage: 'none',
     why: 'links channels across different servers into one shared chat — no equivalent, keep it.' },
-  { name: 'Charlemagne', ids: ['296023718839451649'], aliases: [/^charlemagne/i], features: [], coverage: 'none',
-    why: 'Destiny 2 companion (loadouts, raid reports, clan tools) — no equivalent, keep it.' },
+  { name: 'Charlemagne', ids: ['296023718839451649'], aliases: [/^charlemagne/i], features: ['destiny', 'game_news', 'events'], coverage: 'partial',
+    why: 'members see careers, titles, PvE and Crucible numbers, raid and dungeon clears, most used weapons, equipment, clan members and who is online with /destiny, and there are server '
+      + 'leaderboards, roles for clan members, joins and leaves of the clan, a post after the weekly reset and one when Xûr arrives. Events with sign-ups, looking for group and Bungie\'s news '
+      + 'are here too. Not here: what the other vendors sell, and leaderboards beyond this server. Members link their Bungie account again; for a clan role they sign in with Bungie once.' },
   { name: 'Keqing', ids: ['772642704257187840'], aliases: [/^keqing/i], features: [], coverage: 'none',
     why: 'a helper for the Karuta card game — keep it for as long as Karuta stays.' },
   { name: 'DRPG', ids: ['170915625722576896'], aliases: [/^drpg$/i], features: [], coverage: 'none',

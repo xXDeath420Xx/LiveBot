@@ -308,6 +308,30 @@ export const FEATURE_SPECS = {
         ],
     },
 
+    // Free for everybody, for good: Bungie's terms forbid selling anything made of its data (core/destiny/bungie.js).
+    destiny: {
+        label: 'Destiny 2',
+        category: 'Economy & Games',
+        icon: 'fa-shield-halved',
+        colour: 'blue',
+        blurb: 'Careers, raids, weapons, clans and leaderboards of Destiny 2, roles for clan members, and posts about the week and Xûr',
+        commands: ['/destiny'],
+        storage: { kind: 'table', table: 'destiny_settings', key: 'guild_id' },
+        fields: [
+            { key: 'enabled', label: 'Enabled', type: 'toggle', default: 0, hint: 'Turns on /destiny.' },
+            { key: 'leaderboards_enabled', label: 'Leaderboards', type: 'toggle', default: 1,
+              hint: 'Members who linked a Bungie name here and have not opted out of leaderboards.' },
+            { key: 'clan_posts', label: 'Post who joins and leaves the clans', type: 'toggle', default: 0 },
+            { key: 'clan_channel_id', label: 'Channel for joins and leaves', type: 'channel', channelKind: 'text', posts: true },
+            { key: 'weekly_enabled', label: 'Post after the weekly reset', type: 'toggle', default: 0 },
+            { key: 'weekly_channel_id', label: 'Channel for the weekly post', type: 'channel', channelKind: 'text', posts: true },
+            { key: 'xur_enabled', label: 'Post when Xûr arrives', type: 'toggle', default: 0 },
+            { key: 'xur_channel_id', label: 'Channel for Xûr', type: 'channel', channelKind: 'text', posts: true },
+            { key: 'clan_roles_enabled', label: 'Roles for clan members', type: 'toggle', default: 0,
+              hint: 'The roles are chosen for each clan. Only for members who signed in with Bungie.' },
+        ],
+    },
+
     'steam-watch': {
         label: 'Steam Watch',
         category: 'Economy & Games',
@@ -1751,6 +1775,8 @@ export const COMMAND_FEATURE_MAP = {
     digimon: 'digimon',
     // null exempts a subcommand from its command's gate: /digimon setup is how an admin turns Digimon on.
     'digimon:setup': null,
+    destiny: 'destiny',
+    'destiny:unlink': null,   // what somebody said about themselves can be taken back while it is off, too
     // Seeing and removing the words one follows works with the switch off too.
     'words:add': 'word-alerts',
     // Where one feature covers several commands with their own switches, name the switch —

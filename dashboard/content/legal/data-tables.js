@@ -73,6 +73,8 @@ export const LISTED = Object.freeze([
         heist_participants heist_results heist_rewards heist_stats heists`],
     [['A game you are in the middle of', GAMES], 'open_games'],
     [['Your Steam link', GAMES], 'steam_links steam_owned_games steam_library_members'],
+    ['Your Bungie name', 'destiny_links destiny_accounts'],
+    ['That the bot gave you a role because you are in a clan', 'destiny_role_grants'],
     [['Your area for storm warnings', GAMES], 'user_alert_zones'],
     [['Cannabis features', GAMES], `tokes toke_user_stats toke_user_achievements toke_preferences toke_sessions toke_sesh_participants
         toke_group_sesh joint_claims daily_joints smoke_circles smoke_circle_participants grow_harvest_stats grow_journals grow_reminders

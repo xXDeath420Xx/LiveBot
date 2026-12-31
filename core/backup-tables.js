@@ -113,7 +113,7 @@ export const SETTINGS = Object.freeze({
 
     // levels, coins and games
     ...all(`level_config level_role_rewards xp_multiplier_events economy_config gambling_config achievement_config
-        word_game_channels word_list trivia_questions music_quiz_songs catbot_settings critter_config digimon_settings digimon_quiz_questions
+        word_game_channels word_list trivia_questions music_quiz_songs catbot_settings critter_config digimon_settings digimon_quiz_questions destiny_settings
         pokemon_settings cah_guild_config giveaway_host_roles giveaway_panels`),
     shop_items: { live: 'stock' },
     loyalty_rewards: { live: 'stock' },
@@ -146,6 +146,8 @@ export const SETTINGS = Object.freeze({
     fourthwall_tracked_shops: { live: 'consecutive_failures' },
     steam_watchers: { live: 'consecutive_no_updates' },
     steam_library_config: { never: 'public_token' },
+    destiny_clans: { live: 'name tag members seeded_at checked_at tried_at misses gone_since problem' },
+    destiny_clan_roles: {},
     game_servers: {},
 
     // messages, commands and channels
@@ -187,7 +189,7 @@ export const NOT_SAVED = Object.freeze(Object.fromEntries(Object.entries({
         critter_cooldowns critter_duels critter_floors critter_gems critter_give_limits critter_ledger critter_lottery_entries
         critter_lottery_rounds critter_luck critter_marriages critter_owned critter_points_guild critter_points_member critter_prayers
         critter_profiles critter_proposals critter_quests critter_rings critter_team_active critter_team_slots critter_teams
-        critter_tier_counts critter_wallet critter_wallpapers_owned critter_weapon_perks critter_weapons custom_commands_kv daily_joints digimon_inventory
+        critter_tier_counts critter_wallet critter_wallpapers_owned critter_weapon_perks critter_weapons custom_commands_kv daily_joints destiny_links digimon_inventory
         digimon_market digimon_quiz_results digimon_trades dnd_campaigns dnd_characters dnd_dice_rolls dnd_dungeon_runs dnd_parties
         dnd_pvp_matches dnd_pvp_stats economy_transactions emoji_hunt_leaderboard emoji_hunts event_date_polls event_date_votes event_reminder_optouts event_schedule_events
         event_schedule_posts event_subscriptions fishing_guild_stats fishing_tournaments gambling_history game_achievements game_history
@@ -217,7 +219,7 @@ export const NOT_SAVED = Object.freeze(Object.fromEntries(Object.entries({
         ticket_notes ticket_transcripts tickets voice_recordings voice_transcription_sessions`,
     'What is running, waiting or posted at this moment.': `
         active_trivia animal_image_history announcement_posts auto_meme_history bot_messages cah_games cf_update_posts channel_post_cooldowns
-        cinema_state digimon_spawns epic_sprite_discord_embeds feed_latency_ledger form_sessions fortnite_feed_seen free_games_notifications
+        cinema_state destiny_clan_members destiny_role_grants digimon_spawns epic_sprite_discord_embeds feed_latency_ledger form_sessions fortnite_feed_seen free_games_notifications
         free_games_seen guild_boosters guild_join_request_sync holiday_countdown_auto_replies live_announcements live_role_grants lockdowns long_jobs
         member_purge_jobs music_queues music_quiz_sessions open_games onboarding_panel_prompts onboarding_sync_state pokemon_spawns proxy_messages
         raid_lockdowns role_permission_notices role_persistence scheduled_events_config smoke_circles starboard_messages statrole_grants

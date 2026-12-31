@@ -64,6 +64,8 @@ export const TABLE_MAP = Object.freeze({
     proxy_members: D(['user_id'], { label: 'Your proxy members (names, pronouns, brackets, pictures)' }),   // the picture files: core/privacy-files.js
     proxy_fronters: D(['user_id'], { label: 'Who is fronting in your proxy system', other: ['member_id'], why: 'member_id is one of your own proxy members' }),
     proxy_switches: D(['user_id'], { label: 'Your proxy front switch history' }),
+    destiny_links: D(['user_id'], { label: 'The Bungie name you say is yours, and your Destiny 2 numbers', other: ['membership_id'], why: 'membership_id is the Bungie account you named' }),   // migration 793
+    destiny_accounts: D(['user_id'], { label: 'The Bungie account you signed in to', other: ['membership_id'], why: 'membership_id is that Bungie account' }),   // migration 794
     level_xp_daily: D(['user_id'], { label: 'Levels: the XP you earned each day' }),   // migration 701
     stream_requests: D(['user_id'], { label: 'Your requests to have your stream announced', other: ['platform_user_id'], why: 'platform_user_id is the public channel asked for' }),   // migration 715
     stream_xp_daily: D(['discord_user_id'], { label: 'Stream XP: your daily totals for watching, chatting in and raiding members\' streams' }),   // migration 561
@@ -188,6 +190,7 @@ export const TABLE_MAP = Object.freeze({
     temp_roles: K(['user_id'], 'operational'),
     temp_voice_channels: K(['owner_id'], 'operational'),
     voice_role_grants: K(['user_id'], 'operational'),   // migration 702
+    destiny_role_grants: K(['user_id'], 'operational'),   // migration 794: the bot needs it to take the role back
     role_invites: K(['created_by'], 'server_config'),   // migration 703
     ticket_feedback: K(['user_id'], 'staff_submissions'),
     ticket_forms: K(['dm_user_ids'], 'server_config'),

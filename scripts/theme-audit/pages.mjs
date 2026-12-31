@@ -231,6 +231,7 @@ export async function buildPages({ root, menus = 'new' }) {
     add('bot-assignment', 'sub', 'bot-assignment', {});
     add('audit-bot', 'sub', 'audit-bot', { guild: { id: guild.id, name: guild.name, icon: null, memberCount: 1284 }, bot: { label: 'Audit', tag: 'Audit#0001', avatar: null }, status: {}, channels, roles, watchChannels: [], watchRoles: [], missingRoles: [], spam: null, exempt: [], recent: [], totals: { total: 0, last30: 0, unattributed: 0 }, categoryLabels: {}, categories: ['auto'] });
     add('link-twitch', 'sub', 'link-twitch', {});
+    add('link-bungie', 'sub', 'link-bungie', { note: null, account: { who: { name: 'Sample Guardian#0042' }, since: new Date(0) }, canSignIn: true, from: null, servers: [{ id: '1', name: 'Maple Hollow', shown: true }, { id: '2', name: 'Quiet Corner', shown: false }] });
     const { linkedAccounts } = await imp('core/linked-accounts.js');
     const linkedRows = { steam_links: [{ steam_id64: '76561190000000001', linked_at: D(2026, 11, 2), game_count: 214, sync_status: 'ok' }], community_twitch_links: [{ twitch_username: 'juniperplays', link_source: 'guess' }], stream_bot_channels: [{ platform: 'twitch', login: 'juniperplays' }] };
     const linked = await linkedAccounts('100100000000000001', { db: { execute: async (sql) => [linkedRows[sql.match(/FROM\s+(\w+)/)[1]] || []] } });

@@ -9,7 +9,7 @@ import fs from 'node:fs';
  */
 process.env.BOT_ENCRYPTION_KEY ||= '0'.repeat(64);
 // Command -> its file, and the part of it to look at (/alerts gets more groups from other files when it is deployed).
-const COMMANDS = { alerts: ['commands/admin/alerts.js', 'alerts.freegames.'], community: ['commands/admin/community.js', 'community.'], grow: ['commands/community/grow.js', 'grow.'], qotd: ['commands/community/qotd.js', 'qotd.'], weather: ['commands/info/weather.js', 'weather.'] };
+const COMMANDS = { destiny: ['commands/games/destiny.js', 'destiny.'], alerts: ['commands/admin/alerts.js', 'alerts.freegames.'], community: ['commands/admin/community.js', 'community.'], grow: ['commands/community/grow.js', 'grow.'], qotd: ['commands/community/qotd.js', 'qotd.'], weather: ['commands/info/weather.js', 'weather.'] };
 const files = Object.fromEntries(['de', 'es-ES', 'fr', 'ja', 'pt-BR'].map((l) => [l, JSON.parse(fs.readFileSync(new URL(`../locales/commands/${l}.json`, import.meta.url), 'utf8'))]));
 
 for (const [name, [file, part]] of Object.entries(COMMANDS)) {

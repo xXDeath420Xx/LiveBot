@@ -39,7 +39,7 @@ const get = async (rows, broken) => { const db = fakeDb(rows, broken); const r =
 
 test('every account is there, linked or not, and only the person\'s own rows are read', async () => {
     const none = await get();
-    assert.deepEqual(none.accounts.map((a) => a.key), ['twitch', 'discord-links', 'steam', 'spotify', 'throne', 'buymeacoffee'], 'Last.fm only for those who have it');
+    assert.deepEqual(none.accounts.map((a) => a.key), ['twitch', 'discord-links', 'steam', 'destiny', 'spotify', 'throne', 'buymeacoffee'], 'Last.fm only for those who have it');
     assert.ok(none.accounts.every((a) => a.linked === null && (a.page || a.command) && a.use));
     assert.deepEqual(none.channels, []);
     assert.ok(none.db.ran.length > 8 && none.db.ran.every(([, p]) => p.length === 1 && p[0] === ME));

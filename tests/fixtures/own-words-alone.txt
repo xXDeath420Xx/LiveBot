@@ -233,6 +233,13 @@ deals codes game
 deals search game
 digimon lookup name
 digimon market list search
+destiny link player
+destiny profile player
+destiny stats player
+destiny clears player
+destiny weapons player
+destiny loadout player
+destiny clan clan
 economy shop create emoji
 emoji add url
 emoji remove emoji

@@ -92,6 +92,7 @@ import { startJoinRequestSync } from './jobs/join-request-sync.js';
 import { startHealthDigest } from './jobs/health-digest.js';
 import { startNewErrorAlerts } from './jobs/new-error-alert.js';
 import { startSteamLibrarySync } from './jobs/steam-library-sync.js';
+import { startDestinyScheduler } from './jobs/destiny-scheduler.js';
 import { startTempAccessReaper, stopTempAccessReaper } from './jobs/temp-access-reaper.js';
 import { startEconomyEventsScheduler, stopEconomyEventsScheduler } from './jobs/economy-events-scheduler.js';
 import { startTimedModerationJob, stopTimedModerationJob } from './jobs/timed-moderation-job.js';
@@ -1228,6 +1229,7 @@ async function startSchedulersAndDashboard(client) {
   // a signature never seen before at error level, or new within 2 h of a deploy: one [NewError] line (Loki NewErrorType)
   startNewErrorAlerts().catch(() => {});
   startSteamLibrarySync();
+  startDestinyScheduler();
 
   // Temporary guest access — closes out trials whose deadline has passed.
   // Opt-in per guild via temp_access_config; only ever touches members with a

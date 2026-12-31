@@ -30,6 +30,7 @@ export const MOUNTS = {
     steam: { parent: 'arcade' },
     tree: { parent: 'arcade' },
     windrose: { parent: 'arcade' },
+    destiny: { parent: 'arcade' },
     stats: { parent: 'server', as: 'charts' },
     ping: { parent: 'tools' },
     words: { parent: 'settings' },   // and /words where word alerts are on (core/guild-shortcuts.js)

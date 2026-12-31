@@ -124,6 +124,7 @@ import streamRouter from './routes/stream.js';
 import showcaseRouter from './routes/showcase.js';
 import closedPages from './routes/closed-pages.js';
 import steamLinkRouter from './routes/steam-link.js';
+import linkBungieRouter from './routes/link-bungie.js';
 import musicHealthRouter from './routes/music-health.js';
 import featureAdoptionRouter from './routes/feature-adoption.js';
 import serviceKeysRouter from './routes/service-keys.js';
@@ -676,6 +677,8 @@ function start(botClient) {
     // Steam library tally — Steam OpenID sign-in (needs the Discord session, so after passport)
     // and the public, frameable /steam-library/<token> list. Admin API is under /api/guilds.
     app.use('/', steamLinkRouter);
+    // Proof of a person's Bungie account for Destiny 2 (/link/bungie); needs the Discord session too.
+    app.use('/', linkBungieRouter);
 
     // StreamElements' $(customapi) prints whatever the endpoint returns straight into chat,
     // so the chat-action counters must never answer with the limiter's JSON error. They get
