@@ -9,6 +9,8 @@
  *   lights.onChange(fn)                          → unsubscribe; fn(devices) when the list or online state changes
  *   await lights.addManual({ driver, address })  → devices added (hue, nanoleaf, elgato, govee, lifx; IPv4 address)
  *   await lights.pair(id)                        → { ok, message }   (Hue link button, Nanoleaf power button; 30 s)
+ *   await lights.addTuya({ deviceId, localKey, address?, version?, name? }) → { devices, warning }   (Smart Life / Tuya)
+ *   await lights.importTuya({ accessId, accessSecret, region, deviceId? })  → { devices, skipped }   (keys from a Tuya project)
  *   lights.forget(id)                            drops the saved pairing and the known entry
  *   await lights.run(action, params)             → { applied: [ids], skipped: [{ id, reason, message? }], notes: [{ id, reason }] }
  *   await lights.test(id)                        one short flash in #b4e04f, then the light goes back
@@ -41,9 +43,11 @@ const { createNanoleafDriver } = require('./nanoleaf');
 const { createElgatoDriver } = require('./elgato');
 const { createLitraDriver } = require('./litra');
 const { createGoveeBleDriver } = require('./govee-ble');
+const { createTuyaDriver } = require('./tuya');
 
-// 0.2.11: goveeble, Govee lights over Bluetooth LE (govee-ble.js).
-const DRIVER_NAMES = Object.freeze(['govee', 'hue', 'lifx', 'nanoleaf', 'elgato', 'litra', 'goveeble']);
+// 0.2.11: goveeble, Govee lights over Bluetooth LE (govee-ble.js). 0.2.38: tuya, Smart Life / Tuya lights such as
+// Lightinginside (tuya.js), added with their Device ID and Local Key rather than by address.
+const DRIVER_NAMES = Object.freeze(['govee', 'hue', 'lifx', 'nanoleaf', 'elgato', 'litra', 'goveeble', 'tuya']);
 const MANUAL = new Set(['hue', 'nanoleaf', 'elgato', 'govee', 'lifx']);
 const ACTIONS = Object.freeze(['light.set', 'light.color', 'light.white', 'light.brightness', 'light.power', 'light.scene', 'light.flash', 'light.preset']);
 const PASS_CODES = new Set(['no_lights', 'device_not_found', 'device_offline', 'not_supported', 'needs_pairing', 'bad_color', 'driver_error', 'cert_changed', 'bad_params', 'scene_not_found', 'sandbox_refused']);
@@ -90,6 +94,7 @@ function createLights({
         elgato: () => createElgatoDriver({ logger, sandbox, transports, mdns, timeoutMs: timing.httpTimeoutMs ?? 3000 }),
         litra: () => createLitraDriver({ logger, sandbox, hid, readTimeoutMs: timing.litraReadMs ?? 120 }),
         goveeble: () => createGoveeBleDriver({ logger, sandbox, helperPath: ble.helperPath || null, spawnImpl: ble.spawnImpl, getCloudMacs: ble.getCloudMacs || (() => new Map()) }),
+        tuya: () => createTuyaDriver({ logger, sandbox, config, transports, now, setTimer, clearTimer, timeoutMs: timing.tuyaTimeoutMs ?? 2500, idleMs: timing.tuyaIdleMs ?? 8000, listenMs: timing.tuyaListenMs ?? 6000 }),
     };
     const live = new Map();          // driver name → driver
     const listeners = new Set();
@@ -182,6 +187,29 @@ function createLights({
         save();
         emitIfChanged();
         return (added || []).map((x) => publicCopy({ ...x, driver: name }));
+    }
+
+    // 0.2.38: Smart Life / Tuya lights need their Device ID and Local Key (typed in, or read once from a Tuya project).
+    function tuyaDriver() {
+        if (closed) throw codeError('driver_error', 'Lights are closed');
+        if (!enabled('tuya')) throw codeError('not_supported', 'Smart Life and Tuya lights are switched off under Kinds of light');
+        return driver('tuya');
+    }
+    async function addTuya(opts = {}) {
+        const d = tuyaDriver();
+        let r;
+        try { r = await d.add(opts); } catch (e) { throw normaliseError(e); }
+        save();
+        emitIfChanged();
+        return { devices: (r.devices || []).map((x) => publicCopy({ ...x, driver: 'tuya' })), warning: r.warning ? String(r.warning).slice(0, 300) : null };
+    }
+    async function importTuya(opts = {}) {
+        const d = tuyaDriver();
+        let r;
+        try { r = await d.importCloud(opts); } catch (e) { throw normaliseError(e); }
+        save();
+        emitIfChanged();
+        return { devices: (r.devices || []).map((x) => publicCopy({ ...x, driver: 'tuya' })), skipped: { other: r.skipped?.other || 0, subDevices: r.skipped?.subDevices || 0 } };
     }
 
     async function pair(id) {
@@ -500,6 +528,8 @@ function createLights({
         list,
         onChange(fn) { if (typeof fn === 'function') listeners.add(fn); return () => listeners.delete(fn); },
         addManual,
+        addTuya,
+        importTuya,
         pair,
         forget,
         run,

@@ -978,14 +978,14 @@ export async function plan(guild, opts = {}) {
       // the whole takeover, and it POSTS to the guild — so it is deliberate, like the panels: its own
       // button, its own confirmation, never swept up by "apply all".
       deliberate: tree || treeChoice !== 'fresh' ? null
-        : `${owner.name} chose to start fresh, with a forest fire to explain it — use the "Forest fire" `
+        : `The form says to start fresh, with a forest fire to explain it — use the "Forest fire" `
           + 'action. It burns the old tree, tells the story, and plants the sapling in one go. '
           + 'Levels, XP, coins and sticker books all survive it.',
       noop: tree || old || treeChoice ? null : 'no setup needed — plant it with /tree plant',
       note: [
         old && `read live from #${old.channelName}: "${old.name}", ${old.size}ft, last watered by <@${old.lastWateredBy}>`,
-        treeChoice === 'carry' && old && `${owner.name} chose to carry it over — /tree plant height:${old.size}`,
-        treeChoice === 'fresh' && `${owner.name} chose a fresh start`,
+        treeChoice === 'carry' && old && `the form says to carry it over — /tree plant height:${old.size}`,
+        treeChoice === 'fresh' && 'the form says a fresh start',
       ].filter(Boolean).join(' · ') || null,
       replaces: byFeature.get('growtree').name,
     });
@@ -1098,7 +1098,7 @@ export async function plan(guild, opts = {}) {
       label: 'Protection suite',
       done: on,
       note: `anti-nuke ${an?.enabled ? 'on' : 'off'}, anti-raid ${raid.on ? 'on' : 'off'}, ` +
-        `phishing ${ph?.enabled ? 'on' : 'off'} — enabling switches on the ones the owner asked for`,
+        `phishing ${ph?.enabled ? 'on' : 'off'} — enabling switches on the ones asked for on the form`,
       replaces: byFeature.get('moderation').name,
     });
   }
@@ -1250,7 +1250,7 @@ export async function plan(guild, opts = {}) {
       skipped: profile.skippedPanels ?? [],
       note: profile.panels.map(p => `${p.name} (${p.roles.length})`).join(' · ')
         + (profile.skippedPanels?.length
-          ? ` — NOT posting: ${profile.skippedPanels.join(', ')} (the owner declined it)`
+          ? ` — NOT posting: ${profile.skippedPanels.join(', ')} (declined on the form)`
           : '')
         + (oldPanels.length
           ? ` — REMOVES (archived first): ${oldPanels.map(m => m.embeds[0]?.title ?? m.id).join(', ')}. `
@@ -1343,6 +1343,7 @@ export async function plan(guild, opts = {}) {
   // nothing — but it is not worth putting eight "set this up" rows in front of somebody for features
   // their server has never had.
   const unusedByBot = new Map();
+  const confirmed = await handConfirmed(guild);
 
   for (const [feature, bot] of byFeature) {
     if (HANDLED.has(feature)) continue;
@@ -1393,6 +1394,22 @@ export async function plan(guild, opts = {}) {
       continue;
     }
 
+    // Already set up here? Then say so. The step used to ask for input for ever, with a link to a
+    // page where the thing was plainly switched on.
+    // Or staff said so themselves, under the bot's removal checks. That answer counts here too.
+    const ready = await setUpHere(feature, guild)
+      ?? (confirmed.has(bot.id) ? `Set up by hand, confirmed by ${confirmed.get(bot.id)}.` : null);
+    if (ready) {
+      push(`setup_${feature}`, {
+        label: spec.label,
+        done: true,
+        note: `${ready}${seen}${readFrom}`,
+        replaces: bot.name,
+        ...link,
+      });
+      continue;
+    }
+
     // 'config' features with no bespoke step, and everything 'manual'. Both come down to the same
     // honest answer: we have it, and a human picks the channel/role, because guessing that wrong is
     // a message posted in the wrong place in somebody's live server.
@@ -1428,12 +1445,17 @@ export async function plan(guild, opts = {}) {
   for (const s of steps) {
     const dec = decisions.forStep(s.key);
     if (dec.note) s.ownerNote = dec.note;
+    // A yes is shown as well as a no: the owner answered, and the step should not look unanswered.
+    if (dec.value && !dec.declined && dec.key?.startsWith('bot_')) {
+      const asked = (decisions.questionSet ?? QUESTIONS).find(x => x.key === dec.key);
+      s.ownerSaid = asked?.options?.find(o => o.v === dec.value)?.label ?? dec.value;
+    }
     if (dec.declined) {
       // Look up the option label in THIS guild's generated set (STEP_DECISION keys are preserved),
       // falling back to the static template.
       const q = (decisions.questionSet ?? QUESTIONS).find(x => x.key === dec.key);
       const opt = q?.options?.find(o => o.v === dec.value);
-      s.declined = `${owner.name} asked us not to — the answer was "${opt?.label ?? dec.value}"`;
+      s.declined = `The form says not to — the answer was "${opt?.label ?? dec.value}"`;
     }
   }
 
@@ -1443,7 +1465,7 @@ export async function plan(guild, opts = {}) {
   if (kofiStep && decisions.kofiToken && !kofiStep.done) {
     kofiStep.needsInput = null;
     kofiStep.tokenSupplied = true;
-    kofiStep.note = `${owner.name} has supplied the Ko-fi webhook token — /creator kofi setup can run now`;
+    kofiStep.note = `The Ko-fi webhook token was given on the form — /creator kofi setup can run now`;
   } else if (kofiStep && decisions.kofiTokenMalformed) {
     kofiStep.blocked = `the Ko-fi answer is not a token: "${decisions.kofiTokenMalformed}" — a Ko-fi `
       + 'verification token is a UUID (Ko-fi → Settings → API)';
@@ -1478,6 +1500,45 @@ export async function plan(guild, opts = {}) {
 }
 
 /**
+ * Features of the general kind whose own table shows that they are switched on in a server:
+ * [table, condition, whether a row names a channel].
+ */
+const SET_UP = Object.freeze({
+  qotd: ['qotd_channels', 'enabled = 1', true],
+  starboard: ['starboard_config', 'enabled = 1 AND channel_id IS NOT NULL', true],
+  suggestions: ['suggestion_config', 'enabled = 1', false],
+  tickets: ['ticket_panels', 'is_active = 1', false],
+  stat_channels: ['stat_display_channels', '1 = 1', true],
+});
+
+/** bot id -> the name of whoever pressed "I set these up myself" for that bot in this server. */
+export async function handConfirmed(guild) {
+  const [rows] = await pool.execute(
+    'SELECT bot_id, snapshot FROM guild_retire_state WHERE guild_id = ? AND snapshot IS NOT NULL', [guild.id])
+    .catch(() => [[]]);
+  const out = new Map();
+  for (const r of rows) {
+    let snap = r.snapshot;
+    try { if (typeof snap === 'string') snap = JSON.parse(snap); } catch { continue; }
+    const by = snap?.parity_ack?.by;
+    if (by) out.set(r.bot_id, guild.members?.cache?.get(by)?.displayName ?? 'staff');
+  }
+  return out;
+}
+
+/** A sentence saying the feature is set up in this server (and where), or null when it is not or we cannot tell. */
+export async function setUpHere(feature, guild) {
+  const [table, where, hasChannel] = SET_UP[feature] ?? [];
+  if (!table) return null;
+  const [rows] = await pool.execute(
+    `SELECT ${hasChannel ? 'channel_id' : '1 AS n'} FROM \`${table}\` WHERE guild_id = ? AND ${where} LIMIT 5`, [guild.id])
+    .catch(() => [[]]);
+  if (!rows.length) return null;
+  const names = rows.map(r => guild.channels?.cache?.get(r.channel_id)?.name).filter(Boolean);
+  return `Set up here already${names.length ? `, in ${names.map(n => `#${n}`).join(', ')}` : ''}.`;
+}
+
+/**
  * The one honest status for a step. Order matters: done wins, then a real blocker, then the
  * intentional non-actionable states, and everything left is genuinely ready to apply now.
  */
@@ -1498,7 +1559,7 @@ export function statusOf(s) {
 const STATUS_LABELS = Object.freeze({
   done: 'done', ready: 'ready to apply', sequenced: 'after removal',
   deliberate: 'deliberate action', 'needs-input': 'needs your input', 'no-op': 'no setup needed',
-  declined: 'the owner said no', blocked: 'blocked',
+  declined: 'declined on the form', blocked: 'blocked',
 });
 
 /** Roll the per-step statuses up into counts, so the UI can lead with an honest headline. */
@@ -1539,7 +1600,7 @@ export async function apply(guild, planned, only, { userId = null } = {}) {
 
     const dec = decisions.forStep(step.key);
     if (dec.declined) {
-      results.push({ ...step, outcome: `refused: the owner declined this (${dec.key} = ${dec.value})` });
+      results.push({ ...step, outcome: `refused: declined on the form (${dec.key} = ${dec.value})` });
       logger.warn(`[Takeover] refused "${step.key}" on ${guild.name} — the owner answered ${dec.key}=${dec.value}`);
       continue;
     }
@@ -1661,7 +1722,7 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
         for (const k of keys) {
           const st = stepFor(k);
           if (!st) { d.push(`${k}: no plan step`); continue; }
-          if (decisions.forStep(st.key).declined) { d.push(`${st.label ?? k} (owner declined — left off)`); continue; }
+          if (decisions.forStep(st.key).declined) { d.push(`${st.label ?? k} (declined on the form — left off)`); continue; }
           await runStep(guild, st); d.push(st.label ?? k);
         }
         return d;
@@ -1747,7 +1808,8 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
     // about that gate, and calling it soft made the dry run promise a removal that `retire()` then
     // refused. The run enabled the replacement, the removal was declined, and the only trace was a
     // string in the results nobody reads. A dry run that lies is worse than no dry run.
-    const softParity = (g) => !/cannot be checked automatically/.test(g.detail ?? '');
+    // And only when there IS an enable step for it: with none, a red parity stays red.
+    const softParity = (g) => !!spec.label && !/cannot be checked automatically/.test(g.detail ?? '');
     const softGate = (g) => (g.id === 'parity' && softParity(g))
       || (bot.feature === 'reaction_roles' && g.id === 'data');
 

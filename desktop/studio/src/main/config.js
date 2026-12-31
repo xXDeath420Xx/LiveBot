@@ -70,7 +70,9 @@ const DEFAULTS = Object.freeze({
     music: { sourceUuid: null, recordWithoutMusic: false, prevRecTracks: null, kickMusic: 'unknown', songRequests: null },
     // Phase 5. Lights: no network search until the person chooses Find lights (enabled), then at every start. Known lights
     // (no tokens; those are secrets) and Hue bridges with their pinned certificate fingerprints.
-    lights: { enabled: false, drivers: { govee: true, hue: true, lifx: true, nanoleaf: true, elgato: true, litra: true, goveeble: true }, known: [], hue: { bridges: [] } },
+    // 0.2.38: tuya (Smart Life / Tuya lights): lights.tuya.devices [{ devId, name, model, ip, version, schema }]; each
+    // light's Local Key is the secret dev:tuya:<Device ID>.
+    lights: { enabled: false, drivers: { govee: true, hue: true, lifx: true, nanoleaf: true, elgato: true, litra: true, goveeble: true, tuya: true }, known: [], hue: { bridges: [] }, tuya: { devices: [] } },
     // 0.2.14: heart rate over Bluetooth LE: off until a device is chosen. device: { address, name } of the watch or strap;
     // share: send the readings to CertiFried (overlays, automations, {heart.bpm}); nothing is written to disk but the device.
     heart: { enabled: false, device: null, share: true },

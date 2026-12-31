@@ -11,12 +11,13 @@
  *   { "govee":   { "host": "127.0.0.1", "scanPort": 14001, "listenPort": 14002, "controlPort": 14003 },
  *     "hue":     [ { "address": "127.0.0.1:18443" } ],
  *     "lifx":    { "host": "127.0.0.1", "port": 15670 },
+ *     "tuya":    { "host": "127.0.0.1", "port": 16668, "discoveryPort": 16667 },
  *     "nanoleaf":[ { "address": "127.0.0.1:16021" } ],
  *     "elgato":  [ { "address": "127.0.0.1:19123" } ],
  *     "litra":   "fake",
  *     "voicemeeter": "fake",
  *     "recordFile": "C:\\...\\sandbox-record.json" }
- * Returned shape: { govee: {...}|null, hue: [{ host, port }], lifx: {...}|null, nanoleaf: [...], elgato: [...],
+ * Returned shape: { govee: {...}|null, hue: [{ host, port }], lifx: {...}|null, tuya: {...}|null, nanoleaf: [...], elgato: [...],
  *   litra: 'fake'|null, voicemeeter: 'fake'|null, recordFile: string|null, record(entry), invalid: bool }.
  * A driver missing from the file is simply absent (no devices of that kind; never the real ones).
  *
@@ -52,7 +53,7 @@ function addressList(v, name) {
 
 function validate(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw bad('not an object');
-    const out = { govee: null, hue: [], lifx: null, nanoleaf: [], elgato: [], litra: null, voicemeeter: null, recordFile: null };
+    const out = { govee: null, hue: [], lifx: null, tuya: null, nanoleaf: [], elgato: [], litra: null, voicemeeter: null, recordFile: null };
     if (raw.govee != null) {
         const g = raw.govee;
         if (g.host !== LOOPBACK) throw bad('govee.host must be 127.0.0.1');
@@ -63,6 +64,11 @@ function validate(raw) {
         if (raw.lifx.host !== LOOPBACK) throw bad('lifx.host must be 127.0.0.1');
         if (!isPort(raw.lifx.port)) throw bad('lifx.port must be a port');
         out.lifx = { host: LOOPBACK, port: raw.lifx.port };
+    }
+    if (raw.tuya != null) {
+        if (raw.tuya.host !== LOOPBACK) throw bad('tuya.host must be 127.0.0.1');
+        for (const k of ['port', 'discoveryPort']) if (!isPort(raw.tuya[k])) throw bad(`tuya.${k} must be a port`);
+        out.tuya = { host: LOOPBACK, port: raw.tuya.port, discoveryPort: raw.tuya.discoveryPort };
     }
     out.hue = addressList(raw.hue, 'hue');
     out.nanoleaf = addressList(raw.nanoleaf, 'nanoleaf');
@@ -103,7 +109,7 @@ function loadSandbox(env = process.env, { logger = null, readFile = (f) => fs.re
         sb.invalid = false;
     } catch (e) {
         logger?.error?.('The device sandbox file was refused; no real devices will be used', { error: String(e?.message || e).slice(0, 160) });
-        sb = { govee: null, hue: [], lifx: null, nanoleaf: [], elgato: [], litra: 'fake', voicemeeter: 'fake', recordFile: null, invalid: true };
+        sb = { govee: null, hue: [], lifx: null, tuya: null, nanoleaf: [], elgato: [], litra: 'fake', voicemeeter: 'fake', recordFile: null, invalid: true };
     }
     sb.record = makeRecorder(sb.recordFile);
     logger?.info?.('Device sandbox is on: only the mock devices on 127.0.0.1 are used', { invalid: sb.invalid });

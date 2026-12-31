@@ -39,6 +39,13 @@ export const enable = (table, column = 'enabled', extra = {}) => async (guild) =
 };
 
 /** Is a flag already set? Used so a re-run reports "already on" instead of pretending it did work. */
+/** True when the server has at least one row of `table` that is switched on (tables with several rows per server). */
+const hasOne = (table, column = 'enabled') => async (guild) => {
+  const [[row]] = await pool.execute(
+    `SELECT 1 AS v FROM \`${table}\` WHERE guild_id = ? AND \`${column}\` = 1 LIMIT 1`, [guild.id]).catch(() => [[]]);
+  return !!row?.v;
+};
+
 const isOn = (table, column = 'enabled') => async (guild) => {
   const [[row]] = await pool.execute(
     `SELECT \`${column}\` AS v FROM \`${table}\` WHERE guild_id = ?`, [guild.id]).catch(() => [[]]);
@@ -353,8 +360,12 @@ export const CATALOGUE_SETUP = Object.freeze({
     if (!res.affectedRows) throw new Error('No starboard yet: choose its channel on the Starboard page.');
     return 'starboard_config.enabled = on';
   } },
-  feat_qotd: { label: 'Question of the day', kind: 'needs-input',
+  // `done` on a needs-input entry: once somebody has made the decision on its own page, the list says
+  // "already on" instead of asking for it again.
+  feat_qotd: { label: 'Question of the day', kind: 'needs-input', done: hasOne('qotd_channels'),
     note: '/qotd setup — pick the channel and how often' },
+  feat_achievements: { label: 'Achievements', kind: 'needs-input', done: isOn('achievement_config'),
+    note: 'the Achievements page — switch it on and choose where it posts' },
 
   // ── Genuinely a conversation. We will not guess these. ─────────────────────
   feat_vcguard: { label: 'Locked voice channels', kind: 'needs-input',
@@ -363,7 +374,7 @@ export const CATALOGUE_SETUP = Object.freeze({
     note: 'the Social feeds page — which account, on which platform, into which channel' },
   feat_twitchsched: { label: 'Twitch schedule', kind: 'needs-input',
     note: '/integrations twitch add — whose schedule, and where to mirror it' },
-  feat_gamepatch: { label: 'Game update watcher', kind: 'needs-input',
+  feat_gamepatch: { label: 'Game update watcher', kind: 'needs-input', done: hasOne('game_patch_watchers', 'is_enabled'),
     note: '/alerts gamenews — which games you follow' },
 });
 
@@ -404,6 +415,10 @@ export async function applyCatalogue(guild, decisions, { only = null, userId = n
     if (only && !only.includes(item.key)) continue;
     const spec = CATALOGUE_SETUP[item.key];
 
+    if (item.done && item.kind === 'needs-input') {
+      results.push({ ...item, outcome: 'already on' });
+      continue;
+    }
     if (!spec || item.kind === 'needs-input') {
       results.push({ ...item, outcome: 'needs you', detail: item.note });
       continue;

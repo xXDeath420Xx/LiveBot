@@ -6,7 +6,8 @@
  *   obs.js            OBS WebSocket v5          router.js   action → OBS / sound / key press
  *   sound.js          play queue + library      hotkeys.js  global hotkeys and key sending
  *   updater.js        electron-updater feed     logger.js   rotating, redacted log
- *   lights/           Phase 5: Govee LAN, Hue, LIFX, Nanoleaf, Elgato, Litra (found on the LAN / USB only after Find lights)
+ *   lights/           Phase 5: Govee LAN, Hue, LIFX, Nanoleaf, Elgato, Litra (found on the LAN / USB only after Find lights);
+ *                     0.2.38: Smart Life / Tuya lights (Lightinginside and other Tuya brands) with their Device ID and Local Key
  *   voicemeeter.js    Phase 5: Voicemeeter Remote API (off until turned on; PC control's volume commands log in for
  *                     the call even while it is off: pc-vm-master.js, cleanup L1 / R49)
  *   heart-rate.js     0.2.14: heart rate from a watch or strap over Bluetooth LE (off until a device is chosen), sent to
@@ -1820,7 +1821,7 @@ function registerIpc() {
     handle('lights:off', async () => { config.update({ lights: { enabled: false } }); lightsChanged(); return {}; });
     handle('lights:drivers', async ({ drivers }) => {
         const patch = {};
-        for (const k of ['govee', 'hue', 'lifx', 'nanoleaf', 'elgato', 'litra', 'goveeble']) if (drivers && typeof drivers[k] === 'boolean') patch[k] = drivers[k];
+        for (const k of ['govee', 'hue', 'lifx', 'nanoleaf', 'elgato', 'litra', 'goveeble', 'tuya']) if (drivers && typeof drivers[k] === 'boolean') patch[k] = drivers[k];
         config.update({ lights: { drivers: patch } });
         lightsChanged();
         return {};
@@ -1830,6 +1831,23 @@ function registerIpc() {
         config.update({ lights: { enabled: true } });
         lightsChanged();
         return { count: added.length };
+    });
+    // 0.2.38: Smart Life / Tuya lights. The Local Key is kept as a secret; the Access Secret of an import is used for that
+    // one import and never kept or logged.
+    handle('lights:tuyaAdd', async ({ deviceId, localKey, address, version, name }) => {
+        const r = await lights.addTuya({ deviceId: String(deviceId || '').trim().slice(0, 40), localKey: String(localKey || '').trim().slice(0, 40), address: String(address || '').trim().slice(0, 60), version: String(version || 'auto').slice(0, 6), name: String(name || '').trim().slice(0, 80) });
+        config.update({ lights: { enabled: true } });
+        lightsChanged();
+        return { count: r.devices.length, online: r.devices.filter((d) => d.online).length, warning: r.warning };
+    });
+    handle('lights:tuyaImport', async ({ accessId, accessSecret, region, deviceId }) => {
+        lightsBusy = 'finding';
+        pushState();
+        try {
+            const r = await lights.importTuya({ accessId: String(accessId || '').trim().slice(0, 64), accessSecret: String(accessSecret || '').trim().slice(0, 64), region: String(region || '').slice(0, 8), deviceId: String(deviceId || '').trim().slice(0, 40) });
+            config.update({ lights: { enabled: true } });
+            return { count: r.devices.length, online: r.devices.filter((d) => d.online).length, skipped: r.skipped };
+        } finally { lightsBusy = null; lightsChanged(); }
     });
     handle('lights:pair', async ({ id }) => {
         lightsBusy = 'pairing';

@@ -15,13 +15,13 @@
 %>
 <section class="cf-section" aria-labelledby="sb-lights-title" id="lights">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-lights-title">Lights</h2>
-        <p class="cf-section-desc">Lights on your network (Govee with LAN control on, Philips Hue, LIFX, Nanoleaf, Elgato Key Light and Light Strip) and Logitech Litra over USB are found by CertiFried Studio on your PC; their pairing tokens stay on the PC. Govee and LIFX can also work through their cloud with your own key, without Studio. Use them in automations with the Lights actions.</p></div>
+        <p class="cf-section-desc">Lights on your network (Govee with LAN control on, Philips Hue, LIFX, Nanoleaf, Elgato Key Light and Light Strip, and Smart Life or Tuya lights such as Lightinginside) and Logitech Litra over USB are found by CertiFried Studio on your PC; their pairing tokens and keys stay on the PC. Govee and LIFX can also work through their cloud with your own key, without Studio. Use them in automations with the Lights actions.</p></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sb-hw-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-secondary btn-sm" data-hw-check>Ask Studio to look again</button></div></header>
     <div class="cf-rows">
         <h3 class="sb-subhead">From CertiFried Studio<% if (hw.studio.name) { %> on <%= hw.studio.name %><% } %></h3>
         <% if (!hw.lights.length) { %>
         <div class="cf-state cf-state--compact"><p class="cf-state-title"><%= hw.studio.live ? 'Studio has not found any lights yet.' : 'No lights reported yet.' %></p>
-            <p class="cf-state-desc">In CertiFried Studio 0.2.6 or later open Lights and choose Find lights. Hue bridges and Nanoleaf panels are paired there with their button.</p></div>
+            <p class="cf-state-desc">In CertiFried Studio 0.2.6 or later open Lights and choose Find lights. Hue bridges and Nanoleaf panels are paired there with their button; Smart Life and Tuya lights (Studio 0.2.38 or later) are added there with their key.</p></div>
         <% } else { %>
         <div class="cf-list">
             <% hw.lights.forEach((l) => { %>

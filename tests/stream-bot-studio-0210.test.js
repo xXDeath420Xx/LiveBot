@@ -273,6 +273,11 @@ test('Studio 0.2.11 Bluetooth: a cloud light Studio reaches over Bluetooth goes 
     assert.equal(st.lights[1].cloudId, undefined, 'a bad cloud id is dropped');
     assert.ok(DEVICE_ID.test('goveeble:D63932370941'));
     assert.equal(DRIVER_LABEL.goveeble, 'Govee (Bluetooth)');
+    // Studio 0.2.38: Smart Life / Tuya lights (such as Lightinginside) are a kind of light too.
+    assert.ok(DEVICE_ID.test('tuya:bf0123456789abcdefgh12'));
+    assert.equal(DRIVER_LABEL.tuya, 'Smart Life / Tuya');
+    const tuya = sanitiseDevices({ lights: [{ id: 'tuya:bf0123456789abcdefgh12', driver: 'tuya', name: 'Desk lamp', online: true, needsPairing: false, caps: { power: true, brightness: true, color: true } }] });
+    assert.deepEqual(tuya.lights.map((l) => [l.id, l.driver, l.name, l.online]), [['tuya:bf0123456789abcdefgh12', 'tuya', 'Desk lamp', true]], 'the server keeps a Tuya light Studio reports');
 
     const rows = new Map();
     let ack = 'acked';

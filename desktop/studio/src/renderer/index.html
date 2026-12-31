@@ -148,7 +148,7 @@
       <h1>Lights</h1>
       <div class="card">
         <div class="card-head"><h2>Lights on this PC's network</h2><span class="pill" id="lights-pill"></span></div>
-        <p class="muted">Studio looks for Govee (with LAN control switched on in the Govee Home app), Philips Hue bridges, LIFX, Nanoleaf and Elgato Key Light and Light Strip on your network, Logitech Litra lights on USB, and Govee lights over Bluetooth (such as light bars with no LAN control). It only looks after you choose Find lights, and then each time it starts. Pairing tokens stay on this PC. Govee and LIFX lights that only work through their app are listed below, under your cloud key.</p>
+        <p class="muted">Studio looks for Govee (with LAN control switched on in the Govee Home app), Philips Hue bridges, LIFX, Nanoleaf and Elgato Key Light and Light Strip on your network, Logitech Litra lights on USB, Govee lights over Bluetooth (such as light bars with no LAN control), and Smart Life or Tuya lights such as Lightinginside (each needs its key once, further down). It only looks after you choose Find lights, and then each time it starts. Pairing tokens stay on this PC. Govee and LIFX lights that only work through their app are listed below, under your cloud key.</p>
         <div class="actions tight"><button class="btn primary" type="button" id="lights-find">Find lights</button><button class="btn" type="button" id="lights-off" hidden>Stop using lights</button><button class="btn ghost" data-page="devicesLights">Lights on the dashboard</button></div>
         <p class="msg" id="lights-msg" role="status"></p>
         <ul class="limits" id="lights-notes"></ul>
@@ -171,6 +171,36 @@
           <button class="btn" type="submit">Add</button>
         </form>
         <p class="msg" id="lights-add-msg" role="status"></p>
+      </div>
+      <div class="card" id="tuya-card">
+        <h2>Smart Life and Tuya lights (such as Lightinginside)</h2>
+        <p class="muted">Lights you set up in the Smart Life or Tuya Smart app are controlled straight over your network, with no cloud, once Studio has each light's Device ID and Local Key. The keys stay on this PC, encrypted. In the Smart Life app, open the light, then the pencil or gear at the top right, then Device Information: the Virtual ID is its Device ID. The app does not show the Local Key; the import below reads it once.</p>
+        <form id="tuya-add" class="row-form">
+          <label class="field grow"><span>Device ID</span><input id="tuya-add-id" maxlength="40" spellcheck="false" autocomplete="off" placeholder="bf1234567890abcdefghij"></label>
+          <label class="field grow"><span>Local Key</span><input id="tuya-add-key" type="password" maxlength="40" spellcheck="false" autocomplete="off" placeholder="16 characters"></label>
+          <label class="field"><span>Address (optional)</span><input id="tuya-add-address" placeholder="192.168.1.30" maxlength="60" spellcheck="false"></label>
+          <label class="field"><span>Version</span><select id="tuya-add-version"><option value="auto">Find it for me</option><option value="3.5">3.5</option><option value="3.4">3.4</option><option value="3.3">3.3</option><option value="3.2">3.2</option><option value="3.1">3.1</option></select></label>
+          <label class="field"><span>Name (optional)</span><input id="tuya-add-name" maxlength="80" placeholder="Desk lamp"></label>
+          <button class="btn" type="submit">Add</button>
+        </form>
+        <p class="msg" id="tuya-add-msg" role="status"></p>
+        <details class="advanced" id="tuya-import-fold">
+          <summary>Get the Local Keys from your Smart Life account</summary>
+          <ol class="steps">
+            <li>Sign in at iot.tuya.com (a free Tuya developer account) and create a Cloud project. Choose the data centre for the region your Smart Life account is registered in, and keep IoT Core among its services.</li>
+            <li>In the project, open Devices, then Link App Account, and scan the code with the Smart Life app (Me, then the scan icon at the top right).</li>
+            <li>Copy the Access ID and Access Secret from the project's Overview into the boxes here and choose Import.</li>
+          </ol>
+          <p class="muted">Studio uses the Access Secret for this one import and does not keep it. After that the lights need no cloud. Import again only if you remove a light from the Smart Life app and add it back, because that gives it a new key. If the import finds nothing, enter one of your Device IDs as well.</p>
+          <form id="tuya-import" class="row-form">
+            <label class="field grow"><span>Access ID</span><input id="tuya-import-id" maxlength="64" spellcheck="false" autocomplete="off"></label>
+            <label class="field grow"><span>Access Secret</span><input id="tuya-import-secret" type="password" maxlength="64" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>Data centre</span><select id="tuya-import-region"><option value="us">Western America</option><option value="us-e">Eastern America</option><option value="eu">Central Europe</option><option value="eu-w">Western Europe</option><option value="in">India</option><option value="sg">Singapore</option><option value="cn">China</option></select></label>
+            <label class="field"><span>One Device ID (optional)</span><input id="tuya-import-device" maxlength="40" spellcheck="false" autocomplete="off"></label>
+            <button class="btn" type="submit" id="tuya-import-go">Import</button>
+          </form>
+          <p class="msg" id="tuya-import-msg" role="status"></p>
+        </details>
       </div>
       <div class="card">
         <h2>Kinds of light</h2>

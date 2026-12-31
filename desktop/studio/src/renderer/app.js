@@ -508,7 +508,7 @@
     });
 
     // ── lights (Phase 5) ──
-    const DRIVER_LABEL = { govee: 'Govee', hue: 'Philips Hue', lifx: 'LIFX', nanoleaf: 'Nanoleaf', elgato: 'Elgato', litra: 'Logitech Litra', goveeble: 'Govee (Bluetooth)' };
+    const DRIVER_LABEL = { govee: 'Govee', hue: 'Philips Hue', lifx: 'LIFX', nanoleaf: 'Nanoleaf', elgato: 'Elgato', litra: 'Logitech Litra', goveeble: 'Govee (Bluetooth)', tuya: 'Smart Life / Tuya' };
     const LIGHT_ERRORS = {
         no_lights: 'No lights yet.', device_offline: 'That light did not answer. Is it on and on the same network?', needs_pairing: 'Pair it first.',
         cert_changed: 'The Hue bridge presented a different certificate than when it was paired. Forget it and pair again.', not_supported: 'That light cannot do this.',
@@ -527,7 +527,15 @@
             const state = d.needsPairing ? 'Needs pairing' : d.online ? 'Online' : 'Offline';
             const caps = [d.caps && d.caps.color ? 'colour' : null, d.caps && d.caps.white ? 'white' : null, d.caps && (d.caps.scenes || []).length ? `${d.caps.scenes.length} scenes` : null, d.caps && (d.caps.effects || []).length ? `${d.caps.effects.length} effects` : null].filter(Boolean).join(', ');
             const btns = [];
-            if (d.needsPairing) btns.push(el('button', { class: 'btn small', text: 'Pair', onclick: async (e) => {
+            // 0.2.38: a Smart Life / Tuya light that answered the search but has no key yet: its Device ID goes into the form.
+            if (d.needsPairing && d.driver === 'tuya') btns.push(el('button', { class: 'btn small', text: 'Add key', onclick: () => {
+                $('tuya-add-id').value = String(d.id).replace(/^tuya:/, '');
+                $('tuya-add-address').value = d.address || '';
+                $('tuya-card').scrollIntoView({ block: 'center' });
+                $('tuya-add-key').focus();
+                setMsg('tuya-add-msg', `Enter the Local Key for ${d.name}, or import it below.`);
+            } }));
+            else if (d.needsPairing) btns.push(el('button', { class: 'btn small', text: 'Pair', onclick: async (e) => {
                 const hint = d.driver === 'hue' ? 'Press the button on the Hue bridge now. Studio waits 30 seconds.' : d.driver === 'goveeble' ? `Connecting to ${d.name} over Bluetooth. Only add lights that are yours: Bluetooth also reaches lights next door.` : 'Hold the power button on the Nanoleaf for 5 to 7 seconds until the lights flash. Studio waits 30 seconds.';
                 setMsg('lights-msg', hint);
                 e.target.disabled = true;
@@ -595,6 +603,39 @@
     $('lights-add').addEventListener('submit', async (e) => {
         e.preventDefault();
         try { const r = await call('lights:add', { driver: $('lights-add-driver').value, address: $('lights-add-address').value }); setMsg('lights-add-msg', `Added ${r.count}.`, 'ok'); $('lights-add-address').value = ''; } catch (err) { setMsg('lights-add-msg', lightError(err), 'bad'); }
+    });
+
+    // 0.2.38: Smart Life / Tuya lights. The key boxes are emptied as soon as they are sent.
+    $('tuya-add').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = e.target.querySelector('button[type="submit"]');
+        const payload = { deviceId: $('tuya-add-id').value, localKey: $('tuya-add-key').value, address: $('tuya-add-address').value, version: $('tuya-add-version').value, name: $('tuya-add-name').value };
+        btn.disabled = true;
+        setMsg('tuya-add-msg', payload.address.trim() ? 'Asking the light...' : 'Looking for the light on your network...');
+        try {
+            const r = await call('lights:tuyaAdd', payload);
+            for (const id of ['tuya-add-id', 'tuya-add-key', 'tuya-add-address', 'tuya-add-name']) $(id).value = '';
+            setMsg('tuya-add-msg', r.warning ? `Saved, but the light has not answered yet: ${r.warning}` : 'Added. Use Test in the list above to flash it.', r.warning ? 'bad' : 'ok');
+        } catch (err) { setMsg('tuya-add-msg', err.message, 'bad'); }
+        btn.disabled = false;
+    });
+    $('tuya-import').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const payload = { accessId: $('tuya-import-id').value, accessSecret: $('tuya-import-secret').value, region: $('tuya-import-region').value, deviceId: $('tuya-import-device').value };
+        $('tuya-import-go').disabled = true;
+        $('tuya-import-secret').value = '';
+        setMsg('tuya-import-msg', 'Asking Tuya for your lights, then looking for them on your network...');
+        try {
+            const r = await call('lights:tuyaImport', payload);
+            const sk = r.skipped || {};
+            const extra = [sk.other ? `${sk.other} other device${sk.other === 1 ? '' : 's'} left out (not lights)` : '', sk.subDevices ? `${sk.subDevices} light${sk.subDevices === 1 ? '' : 's'} behind a hub left out (Studio cannot reach those directly)` : ''].filter(Boolean).join('; ');
+            const text = r.count
+                ? `Imported ${r.count} light${r.count === 1 ? '' : 's'}; ${r.online} answered on your network.${r.online < r.count ? ' The others may be switched off: choose Look again once they are on.' : ''}`
+                : 'Tuya listed no lights for this account.';
+            setMsg('tuya-import-msg', `${text}${extra ? ` ${extra}.` : ''}`, r.count ? 'ok' : 'bad');
+            if (r.count) $('tuya-import-id').value = '';
+        } catch (err) { setMsg('tuya-import-msg', err.message, 'bad'); }
+        $('tuya-import-go').disabled = false;
     });
 
     // ── heart rate (0.2.14) ──

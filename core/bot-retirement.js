@@ -16,6 +16,7 @@ import logger from '../utils/logger.js';
 import { plan, resolveBotMeta, featuresOf } from './takeover-manager.js';
 import { getTemplates, unattributedCount } from './guild-analyzer.js';
 import { classifyTemplate, asList } from './takeover-classifier.js';
+import { ALL_FEATURE_KEYS } from './takeover-bots.js';
 import { backupBeforeTakeover } from '../utils/backup-utils.js';
 import { isHiddenChannel } from './hidden-channels.js';
 
@@ -133,6 +134,10 @@ const PARITY_STEPS = {
     free_games: ['free_games'],   // a free-games subscription posts to the same channel FreeStuff used
     throne: ['throne'],           // the guild's Throne wishlist owner is configured
     leveling: ['leveling'],       // XP tracking is switched on; level ROLES stay a human decision
+    // Read from their own tables by the plan (setUpHere): switched on, with a channel where one is needed.
+    qotd: ['setup_qotd'],
+    starboard: ['setup_starboard'],
+    suggestions: ['setup_suggestions'],
 };
 
 /** Does the retirement gate have a machine check for this feature, or does it need a human? */
@@ -147,10 +152,13 @@ const gate = (id, label, pass, detail) => ({ id, label, pass, detail });
  * `pass: null` means "cannot determine", which is treated as a failure by `retire()`.
  */
 export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_HOURS, overrideSoak = false } = {}) {
-    // Resolve, do not index. A bot whose id we never wrote down still resolves by name, and a bot
-    // that only ever posts through a webhook has no snowflake to index by at all.
-    const meta = resolveBotMeta(botId, null) ?? null;
     const member = await guild.members.fetch(botId).catch(() => null);
+    // Resolve, do not index, and resolve by NAME too: many catalog entries carry no id. The name the
+    // scan saw comes first, because that is what the audit above the gates went by.
+    const selfId = guild.members.me?.id ?? null;
+    const scannedName = scanId ? await nameInScan(scanId, botId) : null;
+    const meta = resolveBotMeta(botId, scannedName, selfId)
+        ?? resolveBotMeta(botId, member?.user?.username ?? null, selfId);
     const gates = [];
 
     // Every job this bot does HERE.
@@ -161,8 +169,10 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
     // this server has never had made every all-rounder permanently un-retirable: Dyno lists eight
     // features, four of them need a human to choose a channel, and none of those four had ever posted
     // a single message here.
-    const capable = featuresOf(meta);
-    const seen = scanId ? await observedFeatures(scanId, botId, member?.user?.username ?? null) : null;
+    //
+    // A bot outside the catalog has only its messages to go by, so what a PERSON read them as counts.
+    const capable = meta ? featuresOf(meta) : scanId ? await featuresNamedByStaff(scanId, botId) : [];
+    const seen = meta && scanId ? await observedFeatures(scanId, botId, meta) : null;
     const features = seen?.size ? capable.filter(f => seen.has(f)) : capable;
     const unused = capable.filter(f => !features.includes(f));
 
@@ -173,7 +183,8 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
             ? `replaces our "${features.join('", "')}"`
               + (unused.length ? ` (it can also do ${unused.join(', ')}, but never has here)` : '')
             : `unreplaceable — ${meta.why}`)
-            : 'unrecognised bot — classify it before removing anything'));
+            : features.length ? `not in our catalog; its messages were read as "${features.join('", "')}"`
+                : 'unrecognised bot — say above what its messages are for before removing anything'));
 
     // 2. Still here?
     gates.push(gate('present', 'Bot is still in the server', !!member,
@@ -195,7 +206,7 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
                 + 'them up yourself, then confirm you have. Everything else about this bot is verified.'));
         } else if (unverifiable.length) {
             gates.push(gate('parity', 'Feature parity verified', true,
-                `${unverifiable.map(f => `"${f}"`).join(', ')} confirmed by hand (${ack.by}); the rest verified`));
+                `${unverifiable.map(f => `"${f}"`).join(', ')} confirmed by hand (${guild.members?.cache?.get(ack.by)?.displayName ?? 'staff'}); the rest verified`));
         } else {
             const wanted = features.flatMap(f => PARITY_STEPS[f]);
             const planned = await plan(guild);
@@ -259,16 +270,16 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
     gates.push(gate('soak', `Replacement running for ${soakHours}h`,
         soakMet || overrideSoak,
         soakWaived
-            ? 'WAIVED by owner — the 24h proof was skipped; every other gate is still enforced'
+            ? 'WAIVED by staff — the 24h proof was skipped; every other gate is still enforced'
             : !readyAt ? 'starts once every other gate passes'
                 : soakMet ? `ready since ${new Date(readyAt).toISOString()}`
                     : `${Math.ceil((soakMs - elapsed) / 3_600_000)}h remaining`));
 
     return {
         botId,
-        name: meta?.name ?? member?.user?.username ?? botId,
-        feature: meta?.feature ?? null,
-        features: featuresOf(meta),
+        name: meta?.name ?? member?.user?.username ?? scannedName ?? botId,
+        feature: meta?.feature ?? features[0] ?? null,
+        features: capable,
         gates,
         ready: gates.every(g => g.pass === true),
         blockers: gates.filter(g => g.pass !== true).map(g => g.label),
@@ -310,17 +321,29 @@ const readSnapshot = (v) => {
     try { return JSON.parse(v); } catch { return null; }
 };
 
-/** Record that an admin exported a data-holding bot's data. Required before it may be removed. */
+/** The name the scan saw this bot post under, or null. */
+async function nameInScan(scanId, botId) {
+    const [[row]] = await pool.execute(
+        'SELECT name FROM guild_scan_bots WHERE scan_id = ? AND bot_id = ? LIMIT 1', [scanId, botId]);
+    return row?.name ?? null;
+}
+
+/** The features a person (never the classifier) said this bot's messages belong to. */
+async function featuresNamedByStaff(scanId, botId) {
+    const [rows] = await pool.execute(
+        `SELECT DISTINCT attributed_to FROM guild_scan_templates
+          WHERE scan_id = ? AND bot_id = ? AND attributed = 1 AND attributed_by <> 'auto'`, [scanId, botId]);
+    return rows.map(r => r.attributed_to).filter(f => ALL_FEATURE_KEYS.includes(f));
+}
+
 /**
  * Which of a bot's jobs it is ACTUALLY doing in this server, read from its own messages.
  *
  * Matched by resolved NAME rather than row id, so a bot that posts through a webhook (`wh:Dyno`)
  * has that output counted as its own — which is most of it, for the big logging bots.
  */
-async function observedFeatures(scanId, botId, name = null) {
+async function observedFeatures(scanId, botId, meta) {
     const { summariseBot } = await import('./takeover-classifier.js');
-    const meta = resolveBotMeta(botId, name);
-    if (!meta) return new Set();
 
     const [rows] = await pool.execute(
         `SELECT id, bot_id, sample, occurrences, attributed, triggers, channels
@@ -364,6 +387,7 @@ export async function acknowledgeParity(guildId, botId, userId, features = []) {
         [guildId, botId, ack, ack]);
 }
 
+/** Record that an admin exported a data-holding bot's data. Required before it may be removed. */
 export async function acknowledgeExtraction(guildId, botId, userId) {
     if (!DATA_HOLDERS[botId]) throw new Error('that bot holds no data we track');
     const ack = JSON.stringify({ extraction_ack: { by: userId, at: new Date().toISOString() } });

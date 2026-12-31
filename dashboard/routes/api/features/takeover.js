@@ -493,7 +493,9 @@ router.get('/questionnaire', async (req, res) => {
             scanned: set.scanned,
             answers,
             url: link ? ownerLink(await openSecret(link.token)) : null,
-            answered: rows.filter(r => r.value || r.note?.trim()).length,
+            // Only the questions of this set: the table also holds the feature menu and answers to questions
+            // an earlier scan asked, and counting those gave "68 of 23 answered".
+            answered: set.decisions.filter(q => answers[q.key]?.value || answers[q.key]?.note?.trim()).length,
         });
     } catch (err) {
         logger.error(`[API takeover] questionnaire failed: ${err.message}`, { stack: err.stack });
@@ -727,7 +729,7 @@ router.post('/catalogue/apply', ownerOnly, async (req, res) => {
             const failed = results.filter(r => r.outcome === 'failed');
             void logFeatureEvent(() => (guild), 'system.setupApplied', () => ({
                 title: '🛠️ Setup Applied',
-                description: `${setUp.length} feature(s) the owner asked for were set up from the dashboard's takeover catalogue.`,
+                description: `${setUp.length} feature(s) asked for on the form were set up from the dashboard's takeover catalogue.`,
                 fields: [
                     ['Source', 'Dashboard → Takeover (catalogue)'],
                     ['By', userLabel(req.user)],

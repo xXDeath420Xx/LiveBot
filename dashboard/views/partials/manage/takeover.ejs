@@ -265,8 +265,8 @@
         <header class="cf-section-head">
             <div>
                 <p class="to-stepno">Step 4</p>
-                <h2 class="cf-section-title" id="to-q-title">What the server owner wants</h2>
-                <p class="cf-section-desc" id="toQHelp">Their own answers, in their own words. A server owner usually has no dashboard account, so the link below is the only way they reach the questions. Treat it like a key.</p>
+                <h2 class="cf-section-title" id="to-q-title">What the server wants</h2>
+                <p class="cf-section-desc" id="toQHelp">The answers from the questionnaire, in the words of whoever filled it in. The link works without a dashboard account, for the server owner or an admin. Treat it like a key.</p>
             </div>
             <div class="cf-section-actions">
                 <button type="button" class="btn btn-secondary" id="toQLink">Get the link</button>
@@ -326,8 +326,8 @@
         <header class="cf-section-head">
             <div>
                 <p class="to-stepno">Step 5b</p>
-                <h2 class="cf-section-title" id="to-cat-title">What the owner asked for</h2>
-                <p class="cf-section-desc">The features ticked on the questionnaire. Some are a config row; some need a channel or a role that does not exist yet, and we say exactly what we made; some need a decision only they can make.</p>
+                <h2 class="cf-section-title" id="to-cat-title">What was asked for</h2>
+                <p class="cf-section-desc">The features ticked on the questionnaire. Some are a config row; some need a channel or a role that does not exist yet, and we say exactly what we made; some need a decision only the server can make.</p>
             </div>
             <div class="cf-section-actions">
                 <button type="button" class="btn btn-primary" id="toCatApply">Set these up</button>
@@ -775,7 +775,7 @@
     deliberate:    { cls:'seq',  text:'deliberate action' },
     'needs-input': { cls:'warn', text:'needs your input' },
     'no-op':       { cls:'ok',   text:'no setup needed' },
-    declined:      { cls:'off',  text:'the owner said no' },
+    declined:      { cls:'off',  text:'declined on the form' },
     blocked:       { cls:'no',   text:'blocked' },
   };
   // The reason line comes from whichever intent field is set — not always `blocked`. `declined` goes
@@ -787,7 +787,7 @@
     const order = ['done','ready','deliberate','sequenced','needs-input','no-op','declined','blocked'];
     const chips = order.filter(k => c[k]).map(k => {
       const m = STATUS_META[k];
-      const text = k === 'declined' ? `${owner()} said no` : m.text;
+      const text = k === 'declined' ? 'declined on the form' : m.text;
       return `<span class="cf-chip ${chipTone(m.cls)}">${c[k]} ${esc(text)}</span>`;
     }).join('');
     const blocked = c.blocked || 0;
@@ -827,12 +827,12 @@
 
     box.innerHTML = `
       <div class="to-dec-box">
-        <h4 class="to-h">What ${esc(owner())} asked for</h4>
+        <h4 class="to-h">What the form asks for</h4>
         <div class="to-muted">${head}</div>
         <div class="to-dec-grid">${rows}</div>
 
         ${d.spareRoleNames?.length ? `
-          <h5 class="to-sub">The spare roles, in ${esc(ownerPossessive())} own words</h5>
+          <h5 class="to-sub">The spare roles, as written on the form</h5>
           <div class="cf-chips to-feats">${d.spareRoleNames.map(n => `<span class="cf-chip is-ok">${esc(n)}</span>`).join('')}</div>` : ''}
 
         <h5 class="to-sub">Wants switched on <span class="to-muted">(${d.wanted.length})</span></h5>
@@ -841,7 +841,7 @@
         <h5 class="to-sub">Does <em>not</em> want <span class="to-muted">(${d.unwanted.length})</span></h5>
         <div class="cf-chips to-feats">${chips(d.unwanted, 'no') || '<span class="to-muted">—</span>'}</div>
         <div class="to-muted">Leave these alone. Switching one on because it seemed like a nice idea is the
-          exact thing ${esc(owner())} was asked in order to prevent.</div>
+          exact thing the form was there to prevent.</div>
 
         ${d.needsExplaining?.length ? `
           <h5 class="to-sub">Wants these explained <span class="to-muted">(${d.needsExplaining.length})</span></h5>
@@ -866,12 +866,13 @@
         <input type="checkbox" data-step="${esc(s.key)}" ${!applyable ? 'disabled' : off.has(s.key) ? '' : 'checked'}>
         <div>
           <strong>${esc(s.label)}</strong>
-          <span class="cf-chip ${chipTone(m.cls)}">${esc(st === 'declined' ? `${owner()} said no` : m.text)}</span>
+          <span class="cf-chip ${chipTone(m.cls)}">${esc(st === 'declined' ? 'declined on the form' : m.text)}</span>
           ${s.replaces ? `<span class="to-muted"> — replaces ${esc(s.replaces)}</span>` : ''}
           ${s.note ? `<div class="to-muted">${esc(s.note)}</div>` : ''}
           ${reason ? `<div class="to-muted">${esc(reason)}</div>` : ''}
           ${pageHref(s) ? `<div class="to-muted"><a href="${esc(pageHref(s))}">Open ${esc(s.label)} settings</a></div>` : ''}
-          ${s.ownerNote ? `<div class="to-ownernote">“${esc(s.ownerNote)}” <span class="to-muted">— ${esc(owner())}</span></div>` : ''}
+          ${s.ownerSaid ? `<div class="to-muted">Answered on the form: ${esc(s.ownerSaid)}</div>` : ''}
+          ${s.ownerNote ? `<div class="to-ownernote">“${esc(s.ownerNote)}” <span class="to-muted">— written on the form</span></div>` : ''}
         </div>
       </div>`;
     }).join('') || '<div class="to-muted">Nothing to do.</div>');
@@ -907,7 +908,7 @@
 
     const total = d.questions.length;
     let html = `<div class="to-qsum">${d.answered} of ${total} answered${
-      d.answered === 0 ? ` — ${esc(owner())} has not opened it yet, or has not started` : ''}</div>`;
+      d.answered === 0 ? ' — nobody has answered yet' : ''}</div>`;
 
     let section = null;
     for (const q of d.questions) {
@@ -921,7 +922,7 @@
       html += `<div class="to-q ${answered ? 'yes' : 'no'}">`;
       html += `<div class="to-qq">${esc(q.q)}</div>`;
       if (!answered) {
-        html += `<div class="to-qa waiting">waiting on ${esc(owner())}</div>`;
+        html += `<div class="to-qa waiting">not answered yet</div>`;
       } else {
         if (chosen) html += `<div class="to-qa">${esc(chosen.label)}${chosen.detail ? ` <span class="to-muted">— ${esc(chosen.detail)}</span>` : ''}</div>`;
         else if (a.value) html += `<div class="to-qa">${esc(a.value)}</div>`;
@@ -952,7 +953,7 @@
       html += list(want,    'yes',  'Wants these');
       html += list(nope,    'no',   'Does not want these');
     } else {
-      html += `<div class="to-q no"><div class="to-qa waiting">${esc(owner())} has not been through the menu</div></div>`;
+      html += `<div class="to-q no"><div class="to-qa waiting">Nobody has been through the feature menu yet</div></div>`;
     }
 
     $('toQ').innerHTML = html;
@@ -1198,7 +1199,7 @@
   });
 
   $('toQRevoke').addEventListener('click', async () => {
-    if (!await CFDialog.ask('Revoke this link?', 'Revoke the link', `The page stops working for ${owner()} at once. The answers are kept.`)) return;
+    if (!await CFDialog.ask('Revoke this link?', 'Revoke the link', 'The link stops working at once. The answers are kept.')) return;
     try {
       await req(api('/questionnaire/revoke'), { method: 'POST' });
       renderQuestionnaire(await req(api('/questionnaire')));
@@ -1491,7 +1492,7 @@
 
   $('toCatApply').addEventListener('click', async () => {
     const b = $('toCatApply');
-    if (!await CFDialog.ask('Set up everything the owner asked for?', 'Set it all up', 'Some of these create a channel, a category '
+    if (!await CFDialog.ask('Set up everything that was asked for?', 'Set it all up', 'Some of these create a channel, a category '
       + 'or a role. Nothing that is there already is made twice, and you are told exactly what was made.')) return;
     b.disabled = true; b.textContent = 'Setting up…';
     try {

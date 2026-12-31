@@ -74,6 +74,9 @@ const FEATURE_TO_CATALOGUE = Object.freeze({
   birthday: ['feat_announce'],
 });
 
+/** Raise it when the text of a question changes, so stored sets are written again. */
+const WORDING = 2;
+
 const latestScan = async (guildId) => {
   const [[scan]] = await pool.execute(
     "SELECT id FROM guild_scans WHERE guild_id = ? AND status = 'complete' ORDER BY finished_at DESC, id DESC LIMIT 1",
@@ -228,60 +231,105 @@ async function securityQuestions(guild) {
 }
 
 /**
+ * Give every bot question its key.
+ *
+ * Two bots can share a primary feature (a server running both Dyno and Carl-bot), so the second one's
+ * key gets its name added. Which one is "second" follows from who posts most, and that changes from one
+ * scan to the next, while the answers are stored by key. So a bot keeps the key it had, and a key that
+ * holds an answer about another bot is not handed on: "take it over" must never move to a bot the owner
+ * was not asked about.
+ *
+ * @param {Array<{q:object,name:string}>} asked  in order of importance
+ * @param {object|null} previous  the set the owner was shown before
+ * @param {Record<string,string>} owners  key -> the question an existing answer was given to
+ */
+export function keyedQuestions(asked, previous = null, owners = {}) {
+  const had = new Map();
+  for (const [key, text] of Object.entries(owners)) had.set(text, key);
+  for (const d of previous?.decisions ?? []) had.set(d.q, d.key);
+
+  const current = new Map();
+  for (const a of asked) if (!current.has(a.q.q)) current.set(a.q.q, a);   // the same bot twice: member and webhook
+
+  const taken = new Set(Object.keys(owners));
+  for (const text of current.keys()) if (had.has(text)) taken.add(had.get(text));
+
+  const out = [];
+  for (const [text, { q, name }] of current) {
+    let key = had.get(text);
+    if (!key) {
+      key = [q.key, `${q.key}_${slug(name)}`].find((k) => !taken.has(k));
+      if (!key) continue;
+      taken.add(key);
+    }
+    out.push({ ...q, key });
+  }
+  return out;
+}
+
+/** key -> question, for the bot questions of earlier sets that have an answer. */
+async function answeredOwners(guildId, previous) {
+  const known = { ...(previous?.owners ?? {}) };
+  for (const d of previous?.decisions ?? []) known[d.key] ??= d.q;
+  if (!Object.keys(known).length) return {};
+  const [rows] = await pool.execute('SELECT item_key FROM takeover_questionnaire WHERE guild_id = ?', [guildId]);
+  const answered = new Set(rows.map((r) => r.item_key));
+  return Object.fromEntries(Object.entries(known).filter(([key]) => answered.has(key)));
+}
+
+/**
  * Build (and persist) the questionnaire for a guild. `guild` is the live discord.js Guild when we have
  * it (enables the security questions); it is resolved from the bot manager when not passed.
  */
-export async function buildQuestionnaire(guildId, guild = null) {
+export async function buildQuestionnaire(guildId, guild = null, previous = null) {
   if (!guild) {
     try { guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) ?? null; } catch { /* ignore */ }
   }
 
   const scanId = await latestScan(guildId);
-  if (!scanId) {
-    const set = { scanned: false, decisions: [], catalogue: [], generatedAt: new Date().toISOString() };
-    await persist(guildId, set);
-    return set;
-  }
+  // Not saved: "nobody has scanned yet" stops being true the moment somebody does.
+  if (!scanId) return { scanned: false, decisions: [], catalogue: [], generatedAt: new Date().toISOString() };
+  const owners = await answeredOwners(guildId, previous);
 
   const profile = await getProfile(guildId).catch(() => null);
   const bots = await presentBots(scanId);
 
   const decisions = [];
   const coveredFeatures = new Set();
-  const seenKeys = new Set();
+  const asked = [];
   for (const b of bots) {
     const meta = resolveBotMeta(b.bot_id, b.name);
     if (!meta || meta.coverage === 'self' || meta.coverage === 'system') continue;
-    const q = botDecision(meta);
-
-    // Two bots can share a primary feature (a server running both Dyno and Carl-bot). The old code
-    // dropped the second question outright, which meant the owner was never asked about a bot that
-    // is really in their server. Make the key unique instead — the answer is per-bot either way.
-    if (seenKeys.has(q.key)) q.key = `${q.key}_${slug(meta.name)}`;
-    if (seenKeys.has(q.key)) continue; // genuinely the same bot twice (member + webhook)
-    seenKeys.add(q.key);
-    decisions.push(q);
+    asked.push({ q: botDecision(meta), name: meta.name });
     for (const f of featuresOf(meta)) coveredFeatures.add(f);
   }
+  const botQuestions = keyedQuestions(asked, previous, owners);
+  decisions.push(...botQuestions);
+  const seenKeys = new Set(botQuestions.map((q) => q.key));
 
   // Roles: only if there is anything to tidy.
   const empty = profile?.roleHygiene?.value?.empty ?? [];
   const dups = profile?.roleHygiene?.value?.duplicates ?? [];
   const spareCount = empty.length + dups.length;
   if (spareCount > 0) {
+    // By name. "4 spare roles" asked the owner to decide about roles nobody had shown them.
+    const names = listOf([...dups, ...empty].map((x) => `"${x.name}"`));
+    const one = spareCount === 1;
     decisions.push({
       key: 'spare_roles', section: ROLES, q: `${spareCount} spare role${spareCount === 1 ? '' : 's'}`,
-      why: `The tidy-up leaves ${spareCount} empty role${spareCount === 1 ? '' : 's'} going spare. They would make `
-         + `good game or interest roles, but you know what this server plays and we do not.`,
+      why: `Nobody holds ${one ? 'this role' : 'these roles'} right now: ${names}. An empty role is not always an unused one: `
+         + `a role for muted or hacked accounts is empty on most days, so say below which to leave alone. `
+         + `${one ? 'If it is spare, it' : 'The spare ones'} would make ${one ? 'a good game or interest role' : 'good game or interest roles'}, `
+         + `but you know what this server plays and we do not.`,
       options: [
         { v: 'names', label: "I'll name them", detail: 'Write them below and we build a pick-a-role panel' },
         { v: 'skip',  label: 'Leave them empty for now', detail: 'We will not touch them' },
       ],
-      note: 'One per line — e.g. Fortnite, Minecraft, Movie Nights…',
+      note: 'New names, one per line (for example Fortnite, Minecraft, Movie Nights), and any role to leave alone.',
     });
     if (!seenKeys.has('panels_ok')) decisions.push({
       key: 'roles_ok', section: ROLES, q: 'The role clean-up',
-      why: `Renaming the ${spareCount} empty role${spareCount === 1 ? '' : 's'} into useful ones. Nothing with a person `
+      why: `Renaming ${names} into the names you gave above. Nothing with a person `
          + `in it is touched, and nothing is deleted.`,
       options: [{ v: 'go', label: 'Go ahead' }, { v: 'hold', label: 'Hold off for now' }],
     });
@@ -315,7 +363,8 @@ export async function buildQuestionnaire(guildId, guild = null) {
   for (const f of coveredFeatures) for (const k of FEATURE_TO_CATALOGUE[f] ?? []) have.add(k);
   const catalogue = CATALOGUE.map((c) => ({ ...c, have: have.has(c.key) }));
 
-  const set = { scanned: true, decisions, catalogue, generatedAt: new Date().toISOString() };
+  for (const q of botQuestions) owners[q.key] = q.q;
+  const set = { scanned: true, wording: WORDING, scanId, owners, decisions, catalogue, generatedAt: new Date().toISOString() };
   await persist(guildId, set);
   logger.info(`[questionnaire] built for ${guildId}: ${decisions.length} decisions (${bots.length} bots scanned)`);
   return set;
@@ -329,15 +378,25 @@ async function persist(guildId, set) {
     [guildId, JSON.stringify(set)]);
 }
 
-/** The stored generated set — regenerates if missing. Used by the render + validation paths. */
+/**
+ * The stored generated set. Used by the render + validation paths.
+ *
+ * Built again when it is missing, or when a scan has finished or the profile was read again since: a
+ * set that says "not scanned yet" used to stay that way for good, however often the server was scanned.
+ */
 export async function getQuestionnaire(guildId, { rebuild = false } = {}) {
-  if (!rebuild) {
-    const [[row]] = await pool.execute('SELECT questionnaire_json FROM takeover_profiles WHERE guild_id = ?', [guildId]);
-    if (row?.questionnaire_json) {
-      try { return JSON.parse(row.questionnaire_json); } catch { /* fall through to rebuild */ }
-    }
-  }
-  return buildQuestionnaire(guildId);
+  const [[row]] = await pool.execute(
+    `SELECT p.questionnaire_json, p.derived_at > p.questionnaire_generated_at AS reread,
+            (SELECT MAX(s.finished_at) FROM guild_scans s WHERE s.guild_id = p.guild_id AND s.status = 'complete')
+              > p.questionnaire_generated_at AS rescanned
+       FROM takeover_profiles p WHERE p.guild_id = ?`, [guildId]);
+  const scanId = await latestScan(guildId);
+  let stored = null;
+  try { stored = row?.questionnaire_json ? JSON.parse(row.questionnaire_json) : null; } catch { /* build it again */ }
+  // By number where the set has one: a scan can finish in the second the set was made. Older sets have only the time.
+  const rescanned = stored?.scanId ? scanId !== stored.scanId : Number(row?.rescanned);
+  if (stored?.scanned && stored.wording === WORDING && !rebuild && !Number(row.reread) && !rescanned) return stored;
+  return buildQuestionnaire(guildId, null, stored);
 }
 
 export default { buildQuestionnaire, getQuestionnaire };

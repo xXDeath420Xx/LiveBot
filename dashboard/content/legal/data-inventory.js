@@ -15,7 +15,7 @@
 
 /** The Studio facts the pages state; each is checked against the app's source by tests/legal-studio-pages.test.js. */
 export const STUDIO_FACTS = Object.freeze({
-    checkedVersion: '0.2.37',      // the Studio version /studio/privacy was last checked against (desktop/studio/package.json)
+    checkedVersion: '0.2.38',      // the Studio version /studio/privacy was last checked against (desktop/studio/package.json)
     windows: 'Windows 10 or 11, 64-bit',
     obsWebsocket: '28',            // obs-websocket 5 ships inside OBS from 28.0
     obsDocks: '30',                // custom browser docks in user.ini (31+) or global.ini (30): obs-docks.js

@@ -894,6 +894,7 @@ tests/takeover-cannabis-optin.test.js
 tests/takeover-page-stays-open.test.js
 tests/takeover-panel-roles.test.js
 tests/takeover-panel-reading.test.js
+tests/takeover-after-scan.test.js
 tests/migration-531-smoke-grandfather.test.js
 tests/twitch-client-channel-sync.test.js
 tests/team-apply-page.test.js
@@ -1061,3 +1062,4 @@ tests/media-share-obs.test.js
 tests/stream-bot-viewer-bots.test.js
 tests/bungie-check.test.js
 tests/destiny.test.js
+tests/takeover-catalogue-decided.test.js

@@ -15,7 +15,8 @@ import { DEVICE_ID } from './catalog.js';
 
 export const DEVICE_STATE_LIMITS = Object.freeze({ lights: 200, name: 100, scenes: 100, scene: 60, profiles: 100, bytes: 24 * 1024 });
 // goveeble: Govee over Bluetooth (Studio 0.2.11), with cloudId when it is also one of the streamer's Govee cloud lights.
-const DRIVERS = new Set(['govee', 'hue', 'lifx', 'nanoleaf', 'elgato', 'litra', 'goveeble']);
+// tuya: Smart Life / Tuya lights on the streamer's network (Studio 0.2.38), such as Lightinginside.
+const DRIVERS = new Set(['govee', 'hue', 'lifx', 'nanoleaf', 'elgato', 'litra', 'goveeble', 'tuya']);
 const clean = (v, max) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '');
 const list = (v, max, each) => [...new Set((Array.isArray(v) ? v : []).map((x) => clean(x, each)).filter(Boolean))].slice(0, max);
 const int = (v, lo, hi) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : null; };
