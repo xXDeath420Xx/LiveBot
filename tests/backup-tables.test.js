@@ -18,7 +18,7 @@ const files = ['tests/db/baseline-schema.sql', ...fs.readdirSync(path.join(root,
 const sql = files.map(f => [f, fs.readFileSync(path.join(root, f), 'utf8')]);
 
 /** Tables that were dropped, or renamed, after the migration that made them. */
-const GONE = ['bmc_config', 'currency_config', 'discord_subscriptions', 'dnd_combat_sessions', 'dnd_leaderboards', 'facebook_feeds', 'form_questions', 'forms',
+const GONE = ['bmc_config', 'currency_config', 'discord_subscriptions', 'dnd_combat_sessions', 'dnd_leaderboards', 'epic_sprite_discord_embeds', 'facebook_feeds', 'form_questions', 'forms',
     'guild_sub_live_routing', 'instagram_feeds', 'spammer_flag_allowlist'];
 /** The last migration that builds its tables' names, so that they cannot be read here. Up to it they are listed by hand
  *  (critters) or belong to a streamer's channel (the stream bot). */

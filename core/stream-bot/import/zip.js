@@ -22,7 +22,7 @@ export const ZIP_LIMITS = Object.freeze({ entries: 3000, entryBytes: 24 * 1024 *
 /** Extensions that are programs or scripts: never read. */
 export const EXECUTABLE_EXT = /\.(exe|dll|com|bat|cmd|ps1|psm1|vbs|vbe|js|mjs|cjs|jse|wsf|wsh|msi|msp|scr|cpl|jar|sh|py|pyc|rb|pl|php|cs|csx|lnk|reg|hta|node|so|dylib|app|apk)$/i;
 /** Extensions the importer reads. Everything else is listed as skipped. */
-export const READ_EXT = /\.(json|db|db-wal|db-shm|dat|txt|firebotsetup|sb|csv)$/i;
+export const READ_EXT = /\.(json|db|db-wal|db-shm|dat|txt|firebotsetup|sb|csv|miucommand)$/i;
 
 const sig = (b, o) => b.readUInt32LE(o);
 

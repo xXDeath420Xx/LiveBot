@@ -9,7 +9,7 @@
 %>
 <%- include('_head', { pageTitle: 'Import', active: 'import' }) %>
 <%
-  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list' };
+  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot', mixitup: 'Mix It Up', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list' };
   const _pl = (typeof publicLookup !== 'undefined' && publicLookup) || { login: null, auto: false };
   const _sources = (s) => String(s || '').split(',').filter(Boolean).map((x) => _src[x] || x).join(' and ');
   const _total = (sum) => { let n = 0; for (const c of Object.values((sum && sum.counts) || {})) n += (c.created || 0); return n; };
@@ -17,7 +17,7 @@
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Import</h1>
-        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot, Streamer.bot, Nightbot, StreamElements or Moobot, or paste the commands of any other bot. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
+        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot, Streamer.bot, Mix It Up, Nightbot, StreamElements or Moobot, or paste the commands of any other bot. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
     </div>
 </div>
 <%- include('_tabs', { active: 'import' }) %>
@@ -86,6 +86,13 @@
             </div>
         </details>
         <details class="cf-expand">
+            <summary>Mix It Up</summary>
+            <div class="cf-expand-body">
+                <p class="cf-list-body">In Mix It Up, open a chat command in its editor and choose Export. That saves one <code>.miucommand</code> file for the command. Upload the files one after another (they are combined in one preview), or put them in one zip and upload that.</p>
+                <p class="cf-list-body">Chat commands come over with their triggers, cooldowns, roles, chat messages, waits, counters, sounds and speech. Overlay, script, program and other steps are listed with each command as left out. Counter numbers, currencies and the length of a cooldown group are kept in Mix It Up's settings and are not in the file.</p>
+            </div>
+        </details>
+        <details class="cf-expand">
             <summary>Nightbot</summary>
             <div class="cf-expand-body">
                 <p class="cf-list-body">Nightbot has no download button, and CertiFried never signs in to Nightbot for you. Nightbot's own API gives your commands, timers and regulars as JSON once you are signed in to Nightbot: save each answer as a <code>.json</code> file and upload them one after another (they are combined in one preview). The answers start with <code>{"_total"</code> and hold <code>"commands"</code>, <code>"timers"</code> or <code>"regulars"</code>.</p>
@@ -108,12 +115,12 @@
 
 <section class="cf-section" aria-labelledby="sbi-up-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbi-up-title">Upload</h2>
-        <p class="cf-section-desc">A <code>.zip</code>, <code>.firebotsetup</code>, <code>.sb</code>, <code>.json</code> or <code>.csv</code> file up to <%= uploadMb %> MB, or a pasted Streamer.bot import string. Nothing is imported until you check the preview and press Import.</p></div></header>
+        <p class="cf-section-desc">A <code>.zip</code>, <code>.firebotsetup</code>, <code>.sb</code>, <code>.miucommand</code>, <code>.json</code> or <code>.csv</code> file up to <%= uploadMb %> MB, or a pasted Streamer.bot import string. Nothing is imported until you check the preview and press Import.</p></div></header>
     <div class="cf-rows">
         <form id="sbi-form" novalidate>
             <div class="cf-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="sbi-file">File</label></div>
-                <div class="cf-row-control"><input type="file" id="sbi-file" accept=".zip,.firebotsetup,.json,.sb,.txt,.csv,application/zip,application/json,text/plain,text/csv"></div>
+                <div class="cf-row-control"><input type="file" id="sbi-file" accept=".zip,.firebotsetup,.json,.sb,.miucommand,.txt,.csv,application/zip,application/json,text/plain,text/csv"></div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="sbi-text">Or paste an import string</label><p class="cf-row-desc">Streamer.bot only. Leave empty when you upload a file.</p></div>

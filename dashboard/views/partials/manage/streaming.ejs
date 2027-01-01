@@ -21,6 +21,10 @@ const useWebhookPersona = announcementSettings.use_webhook_persona === 1;
 const ignoredRoles = announcementSettings.stream_ignored_roles || [];
 const seSubscriptions = typeof streamEndedSubs !== 'undefined' ? streamEndedSubs : [];
 const atConfigs = typeof autoTrackConfigs !== 'undefined' ? autoTrackConfigs : [];
+// "Add members who stream" on the Streamers tab is the rule for any member (no role); the rules for one role stay on the Auto-track tab.
+const atAny = atConfigs.find(c => !c.role_id) || null;
+const atAnyOn = !!(atAny && Number(atAny.enabled));
+const atRoleRulesOn = atConfigs.filter(c => c.role_id && Number(c.enabled)).length;
 const atRoles = typeof roles !== 'undefined' ? roles : [];
 const atChannels = typeof channels !== 'undefined' ? channels : [];
 // Role-based live channel routing (subs > team > normal)
@@ -161,7 +165,10 @@ td[data-label="Streamer"] { min-width: 10rem; }   /* a reason under Status must 
             </div>
             <div class="page-section-subtitle"><%= (consolidatedStreamers || []).length %> streamer<%= (consolidatedStreamers || []).length === 1 ? '' : 's' %> followed<% if (stLiveCount) { %>, <%= stLiveCount %> live now<% } %><% if (stPausedCount) { %>, <%= stPausedCount %> paused<% } %><% if (!defaultChannelId) { %> · no default channel set<% } %></div>
         </div>
-        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#add-streamer-modal">Add streamer</button>
+        <div class="st-actions">
+            <button type="button" class="btn btn-secondary" id="cfk-paste-open" data-bs-toggle="modal" data-bs-target="#cfk-paste-modal">Paste a list</button>
+            <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#add-streamer-modal">Add streamer</button>
+        </div>
     </div>
 
     <div class="cf-tabs streaming-tab-nav" role="tablist" aria-label="Streaming sections">
@@ -273,7 +280,8 @@ td[data-label="Streamer"] { min-width: 10rem; }   /* a reason under Status must 
                                 </td>
                                 <td data-label="Streamer">
                                     <div><span class="st-name"><%= streamer.name %></span>
-                                    <% if (streamer.discord_user_id) { %><span class="st-meta"><%= { signin: 'Signed in to this account', name: 'Linked because the names match, please check' }[streamer.link_source] || 'Linked to Discord' %></span><% } %></div>
+                                    <% if (streamer.discord_user_id) { %><span class="st-meta"><%= { signin: 'Signed in to this account', name: 'Linked because the names match, please check' }[streamer.link_source] || 'Linked to Discord' %></span><% } %>
+                                    <% if (streamer.auto_added_at) { %><span class="st-meta">Added automatically on <%= cfTime.date(streamer.auto_added_at) %></span><% } %></div>
                                 </td>
                                 <td data-label="Platforms">
                                     <span class="cf-chips"><% streamer.platforms.forEach(platform => { const pl = String(platform).toLowerCase(); %><span class="cf-pill st-plat st-plat-<%= pl %>"><% if (pl === 'kick') { %><span class="st-kick" aria-hidden="true">K</span><% } else if (stIcon(pl)) { %><i class="<%= stIcon(pl) %>" aria-hidden="true"></i><% } %><%= stPlatform(platform) %></span><% }); %></span>
@@ -395,6 +403,99 @@ td[data-label="Streamer"] { min-width: 10rem; }   /* a reason under Status must 
                 </div>
             </div>
         </section>
+
+        <section class="cf-section" id="cfk-auto-add" aria-labelledby="cfk-auto-add-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="cfk-auto-add-title">Add members who stream</h2>
+                    <p class="cf-section-desc">The first time Discord shows a member streaming on Twitch or YouTube, their channel is put on this list and announced from then on. Bots and blocked streamers are left out. Every add is written to the history of this page.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-auto-add-on">Add them automatically</label>
+                        <p class="cf-row-desc" id="cfk-auto-add-on-desc">A member is added once for each platform. To keep somebody off the list for good, put them on the blocked streamers list.</p>
+                    </div>
+                    <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="cfk-auto-add-on" aria-describedby="cfk-auto-add-on-desc" data-no-savebar<%= atAnyOn ? ' checked' : '' %>></div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text"><label class="cf-row-label" for="cfk-auto-add-channel">Post in</label></div>
+                    <div class="cf-row-control">
+                        <select id="cfk-auto-add-channel" class="form-select" data-no-savebar>
+                            <%- include('../kit/_options', { items: channels, selected: (atAny && atAny.announcement_channel_id) || defaultChannelId || null, prefix: '#', empty: 'Choose a channel' }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-auto-add-ping">Ping role</label>
+                        <p class="cf-row-desc" id="cfk-auto-add-ping-desc">Mentioned in the alerts of the streamers added this way.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="cfk-auto-add-ping" class="form-select" aria-describedby="cfk-auto-add-ping-desc" data-no-savebar>
+                            <option value="">No ping</option>
+                            <option value="everyone"<%= atAny && atAny.ping_role_id === 'everyone' ? ' selected' : '' %>>@everyone</option>
+                            <%- stRoleOpts(atAny && atAny.ping_role_id !== 'everyone' ? atAny.ping_role_id : null) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--stack">
+                    <p class="cf-row-desc">Kick has no Discord status, so members on Kick are added when they sign in to their account. That option, rules for one role and the live role are on the <a href="?page=streamers&amp;tab=auto-track" id="cfk-auto-add-tab">Auto-track tab</a>.</p>
+                    <% if (atAny && !Number(atAny.track_youtube)) { %><p class="cf-row-desc" id="cfk-auto-add-youtube-desc">YouTube is switched off in this rule, so only Twitch is added. Switch it on under Auto-track.</p><% } %>
+                    <% if (atRoleRulesOn) { %><p class="cf-row-desc" id="cfk-auto-add-roles-desc"><%= atRoleRulesOn === 1 ? 'One rule for a role is' : atRoleRulesOn + ' rules for roles are' %> switched on under Auto-track. Members with such a role are added whatever this switch says.</p><% } %>
+                </div>
+                <div class="cf-section-foot">
+                    <span class="cf-status-line" id="cfk-auto-add-status" role="status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-primary" id="cfk-auto-add-save">Save</button>
+                </div>
+            </div>
+        </section>
+        <script>
+        (function () {
+            // The switch is the "any member" rule of automatic tracking (guild_streamer_auto_track, role_id empty): made here the first
+            // time it is switched on, then only its channel, ping role and on/off are changed. Its other options are left alone.
+            const $ = (id) => document.getElementById('cfk-auto-add-' + id);
+            if (!$('save')) return;
+            const api = '/api/guilds/<%= guild.id %>/auto-track/configs';
+            const rule = { id: <%= atAny ? Number(atAny.auto_id) : 'null' %>, on: <%= atAnyOn ? 'true' : 'false' %> };
+            const end = { edit: <%= (settings && settings.default_edit_on_end) ? 'true' : 'false' %>, del: <%= (settings && settings.default_delete_on_end !== undefined && !settings.default_delete_on_end) ? 'false' : 'true' %> };
+            const say = (text, tone) => { $('status').textContent = text; $('status').className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
+            async function call(method, path, body) {
+                const r = await fetch(api + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+                const j = await r.json().catch(() => ({}));
+                if (!r.ok || j.success === false) throw new Error(j.error || `The request failed (${r.status}).`);
+                return j;
+            }
+            $('tab').addEventListener('click', (e) => { e.preventDefault(); switchStreamingTab('auto-track'); });
+            $('save').addEventListener('click', async () => {
+                const on = $('on').checked;
+                const channel = $('channel').value;
+                const ping = $('ping').value || null;
+                if (on && !channel) { $('channel').focus(); return say('Choose the channel first.', 'bad'); }
+                if (!rule.id && !on) return say('It is off. Nothing was changed.');
+                $('save').disabled = true;
+                say('Saving', 'busy');
+                try {
+                    if (!rule.id) {
+                        await call('POST', '', {
+                            role_id: null, announcement_channel_id: channel, live_role_id: null, ping_role_id: ping, min_level: 0,
+                            delete_on_end: end.edit || end.del, edit_on_end: end.edit,
+                            grant_streamer_role: false, track_youtube: true, track_kick: false,
+                        });
+                    } else {
+                        await call('PATCH', '/' + rule.id, { ping_role_id: ping, ...(channel ? { announcement_channel_id: channel } : {}) });
+                        // The state that is wanted, not "the other way round": somebody else may have switched it since this page was opened.
+                        await call('PATCH', '/' + rule.id + '/toggle', { enabled: on });
+                    }
+                    location.reload();   // the Auto-track tab shows the same rule
+                } catch (err) {
+                    say(err.message, 'bad');
+                    $('save').disabled = false;
+                }
+            });
+        })();
+        </script>
 
         <section class="cf-section" id="cfk-live-members" aria-labelledby="cfk-live-members-title" hidden>
             <header class="cf-section-head">
@@ -1588,6 +1689,7 @@ td[data-label="Streamer"] { min-width: 10rem; }   /* a reason under Status must 
     </div>
 </div>
 
+<%- include('partials/manage/paste-streamers', { guild, channels, roleOptions: stRoleOpts, defaultChannelId }) %>
 <%- include('partials/manage/add-streamer', { guild, roles, channels, streamEndDefaults: { edit_on_end: (settings && settings.default_edit_on_end) ? 1 : 0, delete_on_end: (settings && settings.default_delete_on_end !== undefined) ? (settings.default_delete_on_end ? 1 : 0) : 1 } }) %>
 
     <!-- Analytics -->

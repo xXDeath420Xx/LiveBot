@@ -476,6 +476,7 @@ tests/stream-bot-import-catalog.test.js
 tests/stream-bot-import-links.test.js
 tests/stream-bot-import-options.test.js
 tests/stream-bot-import-list.test.js
+tests/stream-bot-import-mixitup.test.js
 tests/stream-bot-import-time.test.js
 tests/stream-bot-import-public.test.js
 tests/stream-bot-reward-trigger.test.js
@@ -681,7 +682,7 @@ tests/voice-pin-entry-points.test.js
 tests/migrate-pending.test.js
 tests/drop-owo-tables.test.js
 tests/drop-leftover-settings.test.js
-tests/sprites-closed.test.js
+tests/sprite-tracker-closed.test.js
 tests/drop-sprites.test.js
 tests/weather-page-save.test.js
 tests/drop-old-music.test.js
@@ -1063,3 +1064,8 @@ tests/stream-bot-viewer-bots.test.js
 tests/bungie-check.test.js
 tests/destiny.test.js
 tests/takeover-catalogue-decided.test.js
+tests/twitch-plain-chat-line.test.js
+tests/takeover-catalogue-rules.test.js
+tests/takeover-catalogue-seen.test.js
+tests/streamer-paste.test.js
+tests/streamer-auto-added.test.js

@@ -219,7 +219,7 @@ export const NOT_SAVED = Object.freeze(Object.fromEntries(Object.entries({
         ticket_notes ticket_transcripts tickets voice_recordings voice_transcription_sessions`,
     'What is running, waiting or posted at this moment.': `
         active_trivia animal_image_history announcement_posts auto_meme_history bot_messages cah_games cf_update_posts channel_post_cooldowns
-        cinema_state destiny_clan_members destiny_role_grants digimon_spawns epic_sprite_discord_embeds feed_latency_ledger form_sessions fortnite_feed_seen free_games_notifications
+        cinema_state destiny_clan_members destiny_role_grants digimon_spawns feed_latency_ledger form_sessions fortnite_feed_seen free_games_notifications
         free_games_seen guild_boosters guild_join_request_sync holiday_countdown_auto_replies live_announcements live_role_grants lockdowns long_jobs
         member_purge_jobs music_queues music_quiz_sessions open_games onboarding_panel_prompts onboarding_sync_state pokemon_spawns proxy_messages
         raid_lockdowns role_permission_notices role_persistence scheduled_events_config smoke_circles starboard_messages statrole_grants

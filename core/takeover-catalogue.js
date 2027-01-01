@@ -14,11 +14,19 @@
  *
  *   'config'      — a row we can write. One click, reversible, nothing appears in the server.
  *   'standing'    — already true. A command that exists from startup; there is nothing to set up.
+ *                   Where the server has its own switch for it, `done` reads that switch: one that is
+ *                   switched off is said to be off (`off`), and it is never switched back on from here.
  *   'creates'     — needs a channel, a category or a role that does not exist yet. We make it, and
  *                   we say exactly what we made.
  *   'needs-input' — needs a decision only the owner can make: WHICH game to watch, WHICH account to
  *                   mirror, WHICH voice channel to lock. Offering to guess at these would be how a
  *                   server ends up with a feed nobody asked for pointing at the wrong account.
+ *                   Every one of them has a `done` that looks in the feature's own settings first, so a
+ *                   decision that is already made is shown as made, not asked for again.
+ *
+ * Every key of the menu (CATALOGUE in core/takeover-questions.js) has an entry, and every `done` says
+ * which tables and columns it reads (`reads`): tests/takeover-catalogue-rules.test.js holds both, and
+ * the tables against the schema. `page` is the dashboard page a note sends somebody to.
  *
  * Nothing here runs unless the owner answered `yes` to it. A `no` is a decision, and a question we
  * never put to them is not consent.
@@ -38,19 +46,58 @@ export const enable = (table, column = 'enabled', extra = {}) => async (guild) =
   return `${table}.${column} = on`;
 };
 
-/** Is a flag already set? Used so a re-run reports "already on" instead of pretending it did work. */
-/** True when the server has at least one row of `table` that is switched on (tables with several rows per server). */
-const hasOne = (table, column = 'enabled') => async (guild) => {
-  const [[row]] = await pool.execute(
-    `SELECT 1 AS v FROM \`${table}\` WHERE guild_id = ? AND \`${column}\` = 1 LIMIT 1`, [guild.id]).catch(() => [[]]);
-  return !!row?.v;
-};
+/** Names what a check reads: [{ table, columns }], for the test that holds them against the schema. */
+const reading = (fn, ...reads) => Object.assign(fn, { reads });
 
-const isOn = (table, column = 'enabled') => async (guild) => {
+/** True when the server has a row of `table`, with `where` when a row alone does not mean it is on (`columns`: the ones `where` names). */
+const hasRow = (table, where = null, columns = []) => reading(async (guild) => {
+  const [[row]] = await pool.execute(
+    `SELECT 1 AS v FROM \`${table}\` WHERE guild_id = ?${where ? ` AND ${where}` : ''} LIMIT 1`, [guild.id]).catch(() => [[]]);
+  return !!row?.v;
+}, { table, columns: ['guild_id', ...columns] });
+
+/** True when the server has at least one row of `table` that is switched on (tables with several rows per server). */
+const hasOne = (table, column = 'enabled') => hasRow(table, `\`${column}\` = 1`, [column]);
+
+/** Is a flag already set? Used so a re-run reports "already on" instead of pretending it did work. */
+const isOn = (table, column = 'enabled') => reading(async (guild) => {
   const [[row]] = await pool.execute(
     `SELECT \`${column}\` AS v FROM \`${table}\` WHERE guild_id = ?`, [guild.id]).catch(() => [[]]);
   return !!row?.v;
-};
+}, { table, columns: ['guild_id', column] });
+
+/** A switch that is on until somebody switches it off: no row is on, a row says which (the economy). */
+const notSwitchedOff = (table, column = 'enabled') => reading(async (guild) => {
+  const [[row]] = await pool.execute(
+    `SELECT \`${column}\` AS v FROM \`${table}\` WHERE guild_id = ?`, [guild.id]).catch(() => [[]]);
+  return row ? Number(row.v) === 1 : true;
+}, { table, columns: ['guild_id', column] });
+
+/**
+ * A setting of a feature kept in guild_feature_config, read the way the feature reads it itself
+ * (core/feature-config.js: the saved value, else the default of its page), not from this process's cache.
+ */
+const managedOn = (feature, key = 'enabled') => Object.assign(reading(async (guild) => {
+  const { readConfig, isEnabledValue } = await import('./feature-config.js');
+  const { value } = await readConfig(feature, guild.id, { fresh: true });
+  return isEnabledValue(value?.[key]);
+}, { table: 'guild_feature_config', columns: ['guild_id', 'feature_key', 'config'] }), { managed: [feature, key] });
+
+/**
+ * A feature whose commands run unless the server switched it off in the Feature catalog (core/feature-flags.js,
+ * flagGateFor): no row means nobody touched it, and it runs.
+ */
+const notFlaggedOff = (key) => Object.assign(reading(async (guild) => {
+  const [[row]] = await pool.execute(
+    'SELECT enabled AS v FROM guild_feature_flags WHERE guild_id = ? AND feature_key = ?', [guild.id, key]).catch(() => [[]]);
+  return row ? Number(row.v) === 1 : true;
+}, { table: 'guild_feature_flags', columns: ['guild_id', 'feature_key', 'enabled'] }), { flag: key });
+
+/** True when one of the checks is. */
+const anyOf = (...checks) => reading(async (guild) => {
+  for (const check of checks) if (await check(guild)) return true;
+  return false;
+}, ...checks.flatMap(c => c.reads));
 
 /**
  * Where a new channel belongs, in a server we did not lay out.
@@ -107,10 +154,11 @@ async function ensureRole(guild, { name, colour = null, permissions = [], reason
 }
 
 /**
- * The map. One entry per catalogue key the owner can say yes to.
+ * The map. One entry per catalogue key the owner can say yes to, every key of the menu.
  *
- * Keys with no entry are features whose setup is genuinely a conversation — they report as
- * `needs-input` by default rather than silently doing nothing, which is what happened before.
+ * `done` is what the server's own settings say, read before anything is asked for or set up. A key
+ * with no entry would report as `needs-input` with NO_RULE_NOTE; the rules test keeps that from
+ * happening for a key of the menu.
  */
 export const CATALOGUE_SETUP = Object.freeze({
   // ── Safety. All flags; nothing appears in the server. ──────────────────────
@@ -119,7 +167,8 @@ export const CATALOGUE_SETUP = Object.freeze({
     apply: async (guild) => { await (await import('./anti-nuke-settings.js')).enableAntiNuke(guild, { where: 'Replace other bots' }); return 'anti_nuke_config.enabled = on'; } },
   // The raid system's own switch (core/raid-lockdown.js; the old anti_raid_config was never enforced).
   feat_antiraid: { label: 'Raid protection', kind: 'config',
-    done: async (guild) => (await (await import('./raid-lockdown.js')).raidProtectionState(guild.id)).on,
+    done: reading(async (guild) => (await (await import('./raid-lockdown.js')).raidProtectionState(guild.id)).on,
+      { table: 'raid_detection_config', columns: ['guild_id', 'enabled', 'auto_lockdown_enabled'] }),
     apply: async (guild) => (await import('./raid-lockdown.js')).enableRaidDetection(guild.id) },
   feat_antispam: { label: 'Anti-spam', kind: 'config',
     // A new row gets the Spam limits page's defaults; an existing one keeps its limits (core/automod-spam-config.js).
@@ -136,11 +185,7 @@ export const CATALOGUE_SETUP = Object.freeze({
 
   feat_automod: {
     label: 'Word filters & automod', kind: 'config',
-    done: async (guild) => {
-      const [[row]] = await pool.execute(
-        'SELECT COUNT(*) AS n FROM automod_rules WHERE guild_id = ? AND is_enabled = 1', [guild.id]).catch(() => [[]]);
-      return Number(row?.n ?? 0) > 0;
-    },
+    done: hasOne('automod_rules', 'is_enabled'),
     // Invite blocking only. A banned-WORD list is a judgement about a community's own culture and
     // inventing one would be us deciding what a server may say.
     apply: async (guild) => {
@@ -159,11 +204,8 @@ export const CATALOGUE_SETUP = Object.freeze({
   // ── Running the place ──────────────────────────────────────────────────────
   feat_warnings: {
     label: 'Warnings that escalate', kind: 'creates',
-    done: async (guild) => {
-      const [[row]] = await pool.execute(
-        'SELECT mod_log_channel_id, muted_role_id FROM moderation_config WHERE guild_id = ?', [guild.id]).catch(() => [[]]);
-      return !!(row?.mod_log_channel_id && row?.muted_role_id);
-    },
+    done: hasRow('moderation_config', "COALESCE(mod_log_channel_id, '') <> '' AND COALESCE(muted_role_id, '') <> ''",
+      ['mod_log_channel_id', 'muted_role_id']),
     apply: async (guild) => {
       const made = [];
       // Prefer the channel this server already uses for moderation logs over making another one.
@@ -203,11 +245,12 @@ export const CATALOGUE_SETUP = Object.freeze({
 
   feat_tickets: {
     label: 'Support tickets', kind: 'creates',
-    done: async (guild) => {
-      const [[row]] = await pool.execute(
-        'SELECT ticket_category_id, support_role_id FROM ticket_config WHERE guild_id = ?', [guild.id]).catch(() => [[]]);
-      return !!(row?.ticket_category_id && row?.support_role_id);
-    },
+    // Either way of having tickets: the first settings (a category and a staff role), or a ticket panel that is
+    // in use. A server with a working panel was offered a second Support category and a second staff role.
+    done: anyOf(
+      hasRow('ticket_config', "COALESCE(ticket_category_id, '') <> '' AND COALESCE(support_role_id, '') <> ''",
+        ['ticket_category_id', 'support_role_id']),
+      hasOne('ticket_panels', 'is_active')),
     apply: async (guild) => {
       const made = [];
       const { channel: category, created: catNew } = await ensureChannel(guild, {
@@ -274,11 +317,7 @@ export const CATALOGUE_SETUP = Object.freeze({
 
   feat_serverstats: {
     label: 'Live stat channels', kind: 'creates',
-    done: async (guild) => {
-      const [[row]] = await pool.execute(
-        'SELECT COUNT(*) AS n FROM stat_display_channels WHERE guild_id = ?', [guild.id]).catch(() => [[]]);
-      return Number(row?.n ?? 0) > 0;
-    },
+    done: hasRow('stat_display_channels'),
     apply: async (guild) => {
       const made = [];
       // Voice channels nobody can connect to — that is the whole trick; the NAME is the display.
@@ -334,11 +373,7 @@ export const CATALOGUE_SETUP = Object.freeze({
   // ── Standing commands. Nothing to configure; they exist from startup. ──────
   feat_leveling: { label: 'Levels & XP', kind: 'config', done: isOn('level_config'), apply: enable('level_config') },
   feat_welcome: { label: 'Welcome messages', kind: 'creates',
-    done: async (guild) => {
-      const [[row]] = await pool.execute(
-        'SELECT channel_id FROM welcome_settings WHERE guild_id = ?', [guild.id]).catch(() => [[]]);
-      return !!row?.channel_id;
-    },
+    done: hasRow('welcome_settings', "COALESCE(channel_id, '') <> ''", ['channel_id']),
     apply: async (guild) => {
       const { channel, created } = await ensureChannel(guild, {
         name: 'welcome', category: 'community', reason: 'Takeover: welcome channel' });
@@ -349,34 +384,91 @@ export const CATALOGUE_SETUP = Object.freeze({
       return `${created ? 'created' : 'using'} #${channel.name} — reword it with /manage welcome`;
     },
   },
-  feat_giveaways: { label: 'Giveaways', kind: 'standing', note: '/manage giveaway' },
-  feat_polls: { label: 'Polls', kind: 'standing', note: '/manage poll' },
-  feat_music: { label: 'Music player', kind: 'standing', note: '/music' },
+  // Their commands run from the start. The server can switch each off in the Feature catalog, and then it is off.
+  feat_giveaways: { label: 'Giveaways', kind: 'standing', page: 'catalog', note: '/manage giveaway', done: notFlaggedOff('giveaways'),
+    off: 'Giveaways are switched off in the Feature catalog of this server — switch them on there' },
+  feat_polls: { label: 'Polls', kind: 'standing', page: 'catalog', note: '/manage poll', done: notFlaggedOff('polls'),
+    off: 'Polls are switched off in the Feature catalog of this server — switch them on there' },
+  // Not a standing command: every music command is refused until the Music switch is on (utils/music_helpers.js).
+  // Not switched on from here either: a server that has it off may have a voice channel saved to stay in.
+  feat_music: { label: 'Music player', kind: 'needs-input', done: isOn('music_config'), page: 'music',
+    note: 'the Music page — switch Music on there; every music command is refused until then' },
   feat_weather: { label: 'Weather & lookups', kind: 'standing', note: '/tools, /weather' },
   // starboard_config is one row per board (migration 423), so there is no guild_id key to upsert on:
   // switch on the boards the server has; with none, the channel has to be chosen on the Starboard page.
-  feat_starboard: { label: 'Starboard', kind: 'config', done: isOn('starboard_config'), apply: async (guild) => {
+  // Done by any board that is on, not by the first row alone.
+  feat_starboard: { label: 'Starboard', kind: 'config', done: hasOne('starboard_config'), apply: async (guild) => {
     const [res] = await pool.execute('UPDATE starboard_config SET enabled = 1 WHERE guild_id = ?', [guild.id]);
     if (!res.affectedRows) throw new Error('No starboard yet: choose its channel on the Starboard page.');
     return 'starboard_config.enabled = on';
   } },
   // `done` on a needs-input entry: once somebody has made the decision on its own page, the list says
   // "already on" instead of asking for it again.
-  feat_qotd: { label: 'Question of the day', kind: 'needs-input', done: hasOne('qotd_channels'),
+  feat_qotd: { label: 'Question of the day', kind: 'needs-input', page: 'qotd', done: hasOne('qotd_channels'),
     note: '/qotd setup — pick the channel and how often' },
-  feat_achievements: { label: 'Achievements', kind: 'needs-input', done: isOn('achievement_config'),
+  // Never switched on from here: achievements announce in a channel, and that is the server's own choice.
+  feat_achievements: { label: 'Achievements', kind: 'needs-input', page: 'achievements', done: isOn('achievement_config'),
     note: 'the Achievements page — switch it on and choose where it posts' },
 
   // ── Genuinely a conversation. We will not guess these. ─────────────────────
-  feat_vcguard: { label: 'Locked voice channels', kind: 'needs-input',
-    note: 'which channel, and who is allowed in it' },
-  feat_socialfeeds: { label: 'Social feeds', kind: 'needs-input',
+  feat_vcguard: { label: 'Locked voice channels', kind: 'needs-input', page: 'utilities', done: hasRow('voice_channel_guards'),
+    note: 'Locked voice channels on the Utilities page — which channel, and who is allowed in it' },
+  feat_socialfeeds: { label: 'Social feeds', kind: 'needs-input', page: 'feeds',
+    done: anyOf(hasRow('youtube_feeds'), hasRow('twitter_feeds'), hasRow('bluesky_feeds'), hasRow('reddit_feeds'), hasRow('rss_feeds')),
     note: 'the Social feeds page — which account, on which platform, into which channel' },
-  feat_twitchsched: { label: 'Twitch schedule', kind: 'needs-input',
+  feat_twitchsched: { label: 'Twitch schedule', kind: 'needs-input', page: 'twitch-schedules', done: hasOne('twitch_schedule_sync_config', 'is_enabled'),
     note: '/integrations twitch add — whose schedule, and where to mirror it' },
-  feat_gamepatch: { label: 'Game update watcher', kind: 'needs-input', done: hasOne('game_patch_watchers', 'is_enabled'),
+  feat_gamepatch: { label: 'Game update watcher', kind: 'needs-input', page: 'game-news', done: hasOne('game_patch_watchers', 'is_enabled'),
     note: '/alerts gamenews — which games you follow' },
+  feat_announce: { label: 'Scheduled announcements', kind: 'needs-input', page: 'scheduled-messages', done: hasOne('scheduled_announcements'),
+    note: 'the Scheduled messages page, or /alerts scheduled create — what to post, where and when' },
+  feat_events: { label: 'Event schedule', kind: 'needs-input', page: 'event-schedule',
+    done: hasRow('event_schedule_config', 'is_enabled = 1 AND channel_id IS NOT NULL', ['is_enabled', 'channel_id']),
+    note: 'the Event schedules page, or /engage events setup — the channel the timetable is posted in' },
+  feat_confessions: { label: 'Anonymous confessions', kind: 'needs-input', page: 'confessions',
+    done: hasRow('confession_config', "enabled = 1 AND COALESCE(channel_id, '') <> ''", ['enabled', 'channel_id']),
+    note: 'the Confessions page — the channel they are posted in, and whether staff approve them first' },
+  // Spawning is off until a channel is chosen for it; collections and trades work without.
+  feat_pokemon: { label: 'Pokémon', kind: 'needs-input', page: 'pokemon', done: hasOne('pokemon_settings', 'spawn_enabled'),
+    note: 'the Pokémon page, or /pokemon setchannel — the channel they appear in' },
+  // A member's own Buy Me a Coffee key is needed first, so nobody but that member can start this.
+  feat_bmac: { label: 'Buy Me a Coffee', kind: 'needs-input', page: 'buymeacoffee', done: hasOne('bmc_announce'),
+    note: '/creator buymeacoffee link with your own key, then /creator buymeacoffee announce — the channel for the posts' },
+  feat_fourthwall: { label: 'Fourthwall shop', kind: 'needs-input', page: 'fourthwall',
+    done: anyOf(hasRow('fourthwall_connections'), hasRow('fourthwall_tracked_shops')),
+    note: '/fourthwall setup, or the Fourthwall shop page — which shop, and the channel for its posts' },
+  // For adults, and off in every server until that server switches it on itself. Never switched on from here.
+  feat_grow: { label: 'Grow journal', kind: 'needs-input', page: 'grow', done: managedOn('grow'),
+    note: 'the Grow Toolkit page — it is for adults and stays off until this server switches it on there' },
+
+  // ── Commands that are there from the start. Where the server has a switch for one, it is read. ──
+  feat_afk: { label: 'AFK', kind: 'standing', page: 'colorroles', note: '/tools afk', done: managedOn('colorroles', 'afk_enabled'),
+    off: 'AFK is switched off on the Colour Roles & AFK page of this server — switch it on there' },
+  feat_reminders: { label: 'Reminders', kind: 'standing', note: '/notes remind me' },
+  feat_tags: { label: 'Tags / FAQ snippets', kind: 'standing', note: '/engage tags create, then /engage tags get' },
+  feat_fishing: { label: 'Fishing', kind: 'standing', page: 'fishing', note: '/fish', done: managedOn('fishing'),
+    off: 'Fishing is switched off on the Fishing page of this server — switch it on there' },
+  feat_rpg: { label: 'Dungeons & Dragons', kind: 'standing', page: 'catalog', note: '/rpg', done: notFlaggedOff('rpg'),
+    off: 'The role-playing game is switched off in the Feature catalog of this server — switch it on there' },
+  feat_cah: { label: 'Cards Against Humanity', kind: 'standing', page: 'catalog', note: '/cah start', done: notFlaggedOff('cah'),
+    off: 'Cards Against Humanity is switched off in the Feature catalog of this server — switch it on there' },
+  feat_trivia: { label: 'Trivia & quizzes', kind: 'standing', page: 'catalog', note: '/arcade trivia start, /arcade hangman start',
+    done: notFlaggedOff('trivia'),
+    off: 'Trivia and hangman are switched off in the Feature catalog of this server — switch them on there' },
+  feat_economy: { label: 'Coins, shop & gambling', kind: 'standing', page: 'economy', note: '/economy', done: notSwitchedOff('economy_config'),
+    off: 'The economy is switched off on the Economy page of this server — switch it on there' },
+  feat_lfg: { label: 'Looking-for-group', kind: 'standing', page: 'arcade', note: '/arcade lfg create', done: managedOn('arcade', 'lfg_enabled'),
+    off: 'Looking-for-group is switched off on the LFG & Music Quiz page of this server — switch it on there' },
+  feat_soundboard: { label: 'Soundboard', kind: 'standing', page: 'catalog', note: '/soundboard upload, then /soundboard play',
+    done: notFlaggedOff('soundboard'),
+    off: 'The soundboard is switched off in the Feature catalog of this server — switch it on there' },
+  // Its reminders go to members who made a habit themselves; it is on unless the server switched it off.
+  feat_selfcare: { label: 'Self-care nudges', kind: 'standing', page: 'selfcare', note: '/selfcare', done: managedOn('selfcare'),
+    off: 'Self-care is switched off on the Self-Care page of this server — switch it on there' },
 });
+
+/** Said for a key the map does not know. It promises nothing: no rule was read, so nothing was looked up. */
+export const NO_RULE_NOTE = 'this list has no rule for it, so nothing was looked up — open the page of the feature on the dashboard to see how it is set';
 
 /**
  * Everything the owner said yes to, and what it would take.
@@ -389,11 +481,17 @@ export async function catalogueWork(guild, decisions) {
   for (const item of decisions?.wanted ?? []) {
     const spec = CATALOGUE_SETUP[item.key];
     if (!spec) {
-      out.push({ key: item.key, label: item.name, kind: 'needs-input',
-        note: 'no automated setup for this yet — ask and we will wire it up' });
+      out.push({ key: item.key, label: item.name, kind: 'needs-input', note: NO_RULE_NOTE, done: false });
       continue;
     }
-    const already = spec.done ? await spec.done(guild).catch(() => false) : spec.kind === 'standing';
+    // A standing command whose switch could not be read is taken as available, which is how it starts out.
+    const standing = spec.kind === 'standing';
+    const already = spec.done ? await spec.done(guild).catch(() => standing) : standing;
+    if (standing && !already) {
+      // Switched off by the server itself. Said, and left to them: nothing here switches it back on.
+      out.push({ key: item.key, label: spec.label, kind: 'needs-input', note: spec.off ?? null, done: false, off: true });
+      continue;
+    }
     out.push({ key: item.key, label: spec.label, kind: spec.kind, note: spec.note ?? null, done: already });
   }
   return out;

@@ -46,7 +46,7 @@ import { NAME_PREFIX as MUSIC_PREFIX } from '../music/seed.js';
 import { youtubeOnlyTrigger, dropRewardSteps } from '../youtube/policy.js';
 import { DEFAULT_COMMANDS, PLAIN_DEFAULTS, BASE_REPLY_VARS, TWITCH_ONLY_DEFAULTS, templateVars } from '../channel-basics/defaults.js';
 
-export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list', pack: 'A pack' });
+export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', mixitup: 'Mix It Up', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list', pack: 'A pack' });
 
 // The overlay text and media steps (design doc §9) are registered when the stream bot starts; a command-line re-run or a
 // test validates imported steps without it, so register those two here (registerActionType leaves an existing type alone).
@@ -78,7 +78,7 @@ export function pendingWords(words) {
     return { list, dropped };
 }
 /** Steps whose absence makes the rest of the command misleading. */
-const PRIMARY_GAPS = new Set(['mod.timeout', 'currency.change']);
+const PRIMARY_GAPS = new Set(['mod.timeout', 'currency.change', 'currency.other']);
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Automation name with the source in front ("Firebot: !dab+"), within the 100-character limit. */
@@ -119,12 +119,15 @@ function strip(actions) {
 
 function gapKeys(list) { return uniq((list || []).map((g) => g.gap)); }
 
-/** What an import leaves out, one line per feature: its name and what to do about it (catalog.js). A step with no match goes by its own name. */
+/** Kinds of thing left out that go by the step's own name, and what is said after the names. */
+const OWN_NAME = Object.freeze({ 'unknown.effect': 'no match in CertiFried', 'step.unread': 'not read from Mix It Up' });
+
+/** What an import leaves out, one line per feature: its name and what to do about it (catalog.js). A step with no match, or one the import does not read, goes by its own name. */
 function leftOut(list, lead = 'Left out') {
     return gapKeys(list).map((key) => {
         const g = gapInfo(key);
-        const own = key === 'unknown.effect' ? uniq((list || []).filter((x) => x.gap === key).map((x) => x.what)) : [];
-        const name = own.length ? `${own.slice(0, 5).join(', ')}${own.length > 5 ? ` and ${own.length - 5} more` : ''} (no match in CertiFried)` : g.label;
+        const own = OWN_NAME[key] ? uniq((list || []).filter((x) => x.gap === key).map((x) => x.what).filter(Boolean)) : [];
+        const name = own.length ? `${own.slice(0, 5).join(', ')}${own.length > 5 ? ` and ${own.length - 5} more` : ''} (${OWN_NAME[key]})` : g.label;
         return `${lead}: ${name}${/\.$/.test(name) ? '' : '.'}${g.todo ? ` ${g.todo}` : ''}`;
     });
 }
@@ -338,7 +341,7 @@ export function buildPlan(bundles, ctx = {}) {
                 continue;
             }
             if (gaps.includes('code')) {
-                items.push({ ...base, status: 'skipped', why: ['Its work is done by custom code (C#), which CertiFried never runs; the steps around it would do nothing useful on their own', ...why], gaps, target: null });
+                items.push({ ...base, status: 'skipped', why: [`Its work is done by ${b.source === 'mixitup' ? 'a script' : 'custom code (C#)'}, which CertiFried never runs; the steps around it would do nothing useful on their own`, ...why], gaps, target: null });
                 continue;
             }
             if (!(cmd.actions || []).length) {
@@ -401,7 +404,7 @@ export function buildPlan(bundles, ctx = {}) {
                 continue;
             }
             if (gaps.includes('code')) {
-                items.push({ ...base, status: 'skipped', why: ['Its work is done by custom code (C#), which CertiFried never runs; the steps around it would do nothing useful on their own', ...why], gaps, target: null });
+                items.push({ ...base, status: 'skipped', why: [`Its work is done by ${b.source === 'mixitup' ? 'a script' : 'custom code (C#)'}, which CertiFried never runs; the steps around it would do nothing useful on their own`, ...why], gaps, target: null });
                 continue;
             }
             if (!(a.actions || []).length) {

@@ -179,7 +179,6 @@ async function handleDelete(interaction) {
             '• levels/XP, economy balances and history, achievements, game progress and inventories',
             '• your birthday, timezone, AI-assistant memory, mood/productivity entries and other preferences',
             '• links to Steam, Spotify, Last.fm, Twitch and similar accounts',
-            '• what the closed sprite tracker kept of you, if you linked it to Discord',
             '• your Greenhouse Tycoon save, including the Twitch and Kick sign-ins linked to it',
             '• Twitch analytics and Tokes chat bot records about the Twitch and Kick accounts you linked',
             'Songs you requested stay in music history without your name.',

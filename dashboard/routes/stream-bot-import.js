@@ -3,6 +3,7 @@
  * setups into CertiFried, for the signed-in user's own stream bot profile only. Wave H (gap #24): also Nightbot and
  * StreamElements exports (the JSON their own APIs return, saved by the streamer) and loyalty CSVs; nothing here signs in to
  * either service. Names in those files are matched to Twitch accounts with CertiFried's app token (import/resolve-logins.js).
+ * Commands exported from Mix It Up (.miucommand, one a file or several in a zip) are read the same way (import/mixitup.js).
  *
  *   Page  GET  /stream/bot/import                              upload, preview (mapping report), import, saved rewards, history
  *   API   POST /stream/bot/api/import/upload?name=…            the file (or a pasted Streamer.bot import string) as the body; &as=list:

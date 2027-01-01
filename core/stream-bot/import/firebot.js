@@ -379,10 +379,8 @@ export function convertEffects(effects, ctx, depth = 0) {
 }
 
 function merge(into, from) {
-    into.gaps.push(...from.gaps);
-    into.notes.push(...from.notes);
-    into.vars.push(...from.vars);
-    into.media.push(...from.media);
+    // One by one: a list of many thousands spread into one push() is more arguments than a call can take.
+    for (const k of ['gaps', 'notes', 'vars', 'media']) for (const x of from[k]) into[k].push(x);
 }
 
 const effectList = (x) => list(x?.list ?? x);

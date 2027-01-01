@@ -15,9 +15,12 @@ process.env.TZ = 'America/New_York';   // where the reader is
 const ROOT = path.join(import.meta.dirname, '..');
 const VIEWS = path.join(ROOT, 'dashboard/views');
 const YEAR = new Date().getUTCFullYear();
+// For five hours after midnight UTC on 1 January the reader in New York is still in the old year, so "this year" is two
+// different years at once and the year is shown for one of them, rightly. The two tests that count on one year wait.
+const SPLIT_YEAR = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric' }).format(new Date())) !== YEAR;
 const at = (month, day, h = 17, m = 54, s = 12, year = YEAR) => new Date(Date.UTC(year, month - 1, day, h, m, s));
 
-test('cfTime: the exact moment, readable without a script, and it says which zone', () => {
+test('cfTime: the exact moment, readable without a script, and it says which zone', { skip: SPLIT_YEAR && 'the year is changing' }, () => {
     const d = at(6, 29);
     assert.equal(cfTime(d), `<time datetime="${d.toISOString()}" data-cf-time>29 Jun, 17:54 UTC</time>`);
     assert.equal(cfTime(d.toISOString(), { seconds: true }), `<time datetime="${d.toISOString()}" data-cf-time="seconds">29 Jun, 17:54:12 UTC</time>`);
@@ -31,7 +34,7 @@ test('cfTime: the exact moment, readable without a script, and it says which zon
     assert.deepEqual([cfTime.text(d), cfTime.text(null), cfTime.date('2026-02-01'), cfTime.date(null)], ['29 Jun, 17:54 UTC', '', '1 Feb 2026', '']);
 });
 
-test('the script: the reader\'s own time in the same form, with everything as the title; a chosen zone and a day stay right', async () => {
+test('the script: the reader\'s own time in the same form, with everything as the title; a chosen zone and a day stay right', { skip: SPLIT_YEAR && 'the year is changing' }, async () => {
     const { parseHTML } = await import('linkedom');
     const late = at(6, 30, 2, 0, 0);   // still the 29th in New York
     const { window, document } = parseHTML(`<!doctype html><html><head></head><body>${cfTime(at(6, 29))}${cfTime(late, { day: true })}${cfTime(at(6, 29), { zone: 'UTC' })}<time datetime="2026-02-01">1 Feb 2026</time></body></html>`);

@@ -194,8 +194,14 @@ async function getTwitchTeamMembers(teamName) {
     }
 }
 
-async function getTwitchUsers(usernames) {
+/**
+ * @param {string[]} usernames
+ * @param {{ failed?: string[] }} [opts]  failed: a list the caller gives; it gets the names Twitch gave no answer for, so
+ *        "no such channel" and "no answer" can be told apart (core/streamer-add.js). Without it the two look the same.
+ */
+async function getTwitchUsers(usernames, { failed = null } = {}) {
     const token = await getAccessToken();
+    if (!token) failed?.push(...usernames);
     if (!token || usernames.length === 0) return [];
 
     // Twitch API allows up to 100 users per request
@@ -215,7 +221,8 @@ async function getTwitchUsers(usernames) {
                     headers: {
                         'Client-ID': process.env.TWITCH_CLIENT_ID,
                         'Authorization': `Bearer ${token}`
-                    }
+                    },
+                    timeout: 15_000
                 }
             );
             if (response.data.data) {
@@ -224,6 +231,7 @@ async function getTwitchUsers(usernames) {
         } catch (error) {
             const errorData = axios.isAxiosError(error) ? (error.response?.data || error.message) : 'Unknown error';
             logger.error(`[Twitch Batch User Check Error]:`, { error: errorData, category: 'twitch' });
+            failed?.push(...chunk);
         }
     }
     return allUsers;

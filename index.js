@@ -75,7 +75,6 @@ import { commandModuleKind } from './core/command-registration.js';
 import { startTikTokVideoChecker, stopTikTokVideoChecker } from './jobs/tiktok-video-checker.js';
 import { startTwitchClipChecker, stopTwitchClipChecker } from './jobs/twitch-clip-checker.js';
 import { startFortniteFeedChecker, stopFortniteFeedChecker } from './jobs/fortnite-feed-checker.js';
-import { closeTrackerPostsSoon } from './core/sprites-closed.js';
 import { startFishingTournamentScheduler, stopFishingTournamentScheduler } from './jobs/fishing-tournament-scheduler.js';
 import { startBgamesScheduler, stopBgamesScheduler } from './jobs/bgames-scheduler.js';
 import { startEventScheduleChecker, stopEventScheduleChecker } from './jobs/event-schedule-checker.js';
@@ -1197,7 +1196,6 @@ async function startSchedulersAndDashboard(client) {
   startTikTokVideoChecker(client);
   startTwitchClipChecker(client);
   startFortniteFeedChecker(client);
-  closeTrackerPostsSoon();   // the sprite tracker closed on 30 December 2026: its posts become one sentence
   startEventScheduleChecker(client);
   startEventReminderScheduler(client); // Discord event reminders, start posts, recurring events (once per process)
   startStatRoleScheduler(client);      // stat roles sweep, every 15 min

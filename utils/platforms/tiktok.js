@@ -157,10 +157,16 @@ async function getStreamDetails(username) {
     }
 }
 
+// The codes TikTok's profile page gives for "there is no such account".
+const NO_SUCH_USER = new Set([10202, 10221]);
+
 /**
  * Get user profile data from TikTok profile page
+ * @param {{ report?: { noAnswer?: boolean } | null }} [opts] report: set to noAnswer when the page told nothing about the account (a
+ *        block page, a page without the data, an error), so a caller that hands one in can tell that from "no such account".
+ *        Without it nothing changes.
  */
-async function getUserProfile(username) {
+async function getUserProfile(username, { report = null } = {}) {
     // Check cache first
     const cached = userProfileCache.get(username.toLowerCase());
     if (cached && (Date.now() - cached.timestamp) < PROFILE_CACHE_DURATION) {
@@ -183,6 +189,7 @@ async function getUserProfile(username) {
         const match = response.data.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([^<]+)<\/script>/);
         if (!match) {
             logger.warn(`[TikTok API] Could not find rehydration data for ${username}`);
+            if (report) report.noAnswer = true;
             return null;
         }
 
@@ -191,6 +198,7 @@ async function getUserProfile(username) {
 
         if (!userDetail?.userInfo?.user) {
             logger.warn(`[TikTok API] Could not find user info for ${username}`);
+            if (report && !NO_SUCH_USER.has(Number(userDetail?.statusCode))) report.noAnswer = true;
             return null;
         }
 
@@ -218,6 +226,7 @@ async function getUserProfile(username) {
         logger.error(`[TikTok API] Failed to get profile for ${username}:`, {
             error: error.message
         });
+        if (report && error.response?.status !== 404) report.noAnswer = true;
         return null;
     }
 }

@@ -43,8 +43,8 @@ export const STUDIO_FACTS = Object.freeze({
 /** Every policy, for /legal. `updated` is the date shown on the document. */
 export const LEGAL_DOCS = Object.freeze([
     { href: '/terms', title: 'Terms of Service', updated: '2026-12-29', text: 'The rules for using CertiFried: the Discord bot, the dashboard, the stream bot, CertiFried Studio, song requests and Greenhouse Tycoon. Includes the $100 liability cap and how disputes are handled.' },
-    { href: '/privacy', title: 'Privacy Policy', updated: '2026-12-30', text: 'What we collect, why, who we share it with, how long we keep it, and how to export or delete it.' },
-    { href: '/legal/data', title: 'Data we collect', updated: '2026-12-29', text: 'The same, as one table per product: each kind of data, why we keep it, where, for how long, who can see it and how to remove it.' },
+    { href: '/privacy', title: 'Privacy Policy', updated: '2026-12-31', text: 'What we collect, why, who we share it with, how long we keep it, and how to export or delete it.' },
+    { href: '/legal/data', title: 'Data we collect', updated: '2026-12-31', text: 'The same, as one table per product: each kind of data, why we keep it, where, for how long, who can see it and how to remove it.' },
     { href: '/eula', title: 'End User License Agreement', updated: '2026-12-29', text: 'How the AGPL licence on the source code relates to using our hosted service and the CertiFried Studio builds we publish.' },
     { href: '/legal/voice', title: 'Your voice (invite-only): notice and Consumer Health Data Privacy Policy', updated: '2026-12-29', text: 'What the invite-only own-voice feature collects (recordings, a voiceprint, the trained voice), only with written consent; why; where; the retention and destruction schedule; your rights under Washington law; and the credits for the models it uses.' },
     { href: '/studio/privacy', title: 'CertiFried Studio privacy', updated: '2026-12-29', text: 'Exactly what the Windows app keeps on your PC, what it sends to CertiFried, and what never leaves your PC.' },
@@ -378,7 +378,7 @@ export const CATEGORIES = Object.freeze([
         title: 'The closed sprite tracker',
         intro: 'Closed on December 30, 2026. Only if you had connected an Epic Games account there.',
         rows: [
-            { data: 'What the closed sprite tracker kept: the encrypted sign-in to your Epic account, your Epic name and collection, and the Discord account you linked', purpose: 'None any more: nothing reads it and nothing is read from your Epic account', where: 'Our database, the sign-in encrypted (AES-256-GCM)', retention: N('Being deleted'), who: 'Nobody', remove: '/privacy delete when it is linked to your Discord account, or ask us' },
+            { data: 'A backup of what the closed sprite tracker kept: your Epic name and collection, and the Discord account you linked. The sign-in to your Epic account is not in it', purpose: 'Only to undo the deletion if it had gone wrong; nothing reads it', where: 'One backup file on our server; our database no longer holds any of it', retention: N('Until we delete the backup file'), who: 'CertiFried\'s operators', remove: 'Ask us' },
         ],
     },
     {

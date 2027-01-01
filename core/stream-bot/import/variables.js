@@ -11,6 +11,8 @@
  *   translateFirebot(text, ctx)    → { text, unsupported: [name], changes: [note] }
  *   translateStreamerbot(text, ctx)→ same
  *   translateNightbot, translateStreamElements, translateMoobot(text, ctx) → same
+ *   translateMixItUp(text, ctx)    → same (ctx: counters, args; Mix It Up special identifiers, $name)
+ *   mixItUpNames(ctx)              → the names of one ctx as a tree of letters, made once for that ctx object
  *   translateAny(text, ctx)        → same, for a text whose bot is not known (typed-list.js)
  *   toChannelCommand(template)     → { ok, text } | { ok: false, missing: [token] }
  * ctx: { counterKey(name) → key | null }   (Firebot $counter[Name] → {sdb:get:key})
@@ -275,6 +277,141 @@ export function translateMoobot(text) {
 }
 
 /**
+ * Mix It Up special identifiers ($name). Mix It Up swaps them as plain text without regard to case, so "$usernames" is the name and
+ * an s (Util/SpecialIdentifierStringBuilder.cs in its public source); the same is done here, the longest name first.
+ * ctx: counters (Map: lower-case counter name → storage key, for the counters the command's own steps use), args (Map: lower-case
+ * argument name → its place, from an Arguments requirement that names its arguments).
+ * A $word that starts like one of Mix It Up's identifiers and has no equal here stays as written and is reported. Any other $word
+ * stays too, with a line saying it may be a counter or identifier that is not in the file. "$5" is a price and is left alone.
+ */
+const MIU_SIMPLE = Object.freeze({
+    username: '{user.name}', userdisplayname: '{user.name}', targetusername: '{touser}', targetuserdisplayname: '{touser}',
+    streamerusername: '{channel.name}', streameruserdisplayname: '{channel.name}', allargs: '{args}', message: '{message}',
+    streamtitle: '{stream.title}', streamgamename: '{stream.category}', streamgame: '{stream.category}', streamviewercount: '{stream.viewers}',
+    streamuptimetotal: '{stream.uptime}',
+});
+const MIU_TARGET_NOTE = 'Mix It Up\'s target became {touser}: the first person mentioned or the first word typed after the command, or whoever used it. Mix It Up only took that word when it was the name of a viewer it could find';
+const MIU_NOTES = Object.freeze({
+    targetusername: MIU_TARGET_NOTE, targetuserdisplayname: MIU_TARGET_NOTE,
+    streamuptimetotal: '$streamuptimetotal became {stream.uptime}, which is not written the way Mix It Up wrote it (hours:minutes)',
+});
+/** How Mix It Up's other identifiers start: user details, arguments, top lists, quotes, donations, dates and so on. */
+const MIU_HEADS = Object.freeze(['user', 'arg', 'streamer', 'bot', 'target', 'random', 'stream', 'top', 'quote', 'gamequeue', 'donation', 'patreon', 'twitch', 'youtube',
+    'latest', 'musicplayer', 'datetime', 'date', 'time', 'dayoftheweek', 'linebreak', 'commandname', 'commandid', 'unicode', 'donordrive', 'tiltify', 'pulsoid']);
+const MIU_RANGE = /\$randomnumber(\d{1,9}):(\d{1,9})/iy;
+const MIU_RANDOM = /\$randomnumber(\d{1,9})/iy;
+const MIU_ARG_RANGE = /\$arg\d{1,3}:\d{1,3}text/iy;
+const MIU_ARG = /\$arg(\d{1,3})(text|username|userdisplayname)/iy;
+const MIU_WORD = /\$([A-Za-z][A-Za-z0-9]*)/y;
+
+/** A tree of letters: every name ends at a node that holds [token, note, length]. The first one to claim a name keeps it. */
+function miuTree(entries) {
+    const root = new Map();
+    for (const [name, token, note] of entries) {
+        if (!name) continue;
+        let node = root;
+        for (const ch of name) {
+            let next = node.get(ch);
+            if (!next) { next = new Map(); node.set(ch, next); }
+            node = next;
+        }
+        if (!node.hit) node.hit = [token, note, name.length];
+    }
+    return root;
+}
+const miuSimple = () => Object.entries(MIU_SIMPLE).map(([name, token]) => [name, token, MIU_NOTES[name] || null]);
+const MIU_PLAIN = miuTree(miuSimple());
+const MIU_TREES = new WeakMap();
+
+/**
+ * The names a text may hold for one command (its counters, its named arguments, then the fixed identifiers), as one tree. It is
+ * made once for a ctx object and kept with it, so a command with thousands of steps does not make it thousands of times; a text
+ * is then read in one pass, and each "$" costs no more than the longest name.
+ */
+export function mixItUpNames(ctx) {
+    if (!ctx || typeof ctx !== 'object' || (!ctx.counters?.size && !ctx.args?.size)) return MIU_PLAIN;
+    const kept = MIU_TREES.get(ctx);
+    if (kept) return kept;
+    const entries = [];
+    for (const [name, key] of ctx.counters || []) {
+        entries.push([`${name}display`, `{sdb:get:${key}}`, `$${name}display became {sdb:get:${key}}: the number without Mix It Up's separators between the thousands`], [name, `{sdb:get:${key}}`, null]);
+    }
+    for (const [name, place] of ctx.args || []) entries.push([name, `{arg${place}}`, `$${name} became {arg${place}}: the word in that place after the command`]);
+    const tree = miuTree([...entries, ...miuSimple()]);
+    MIU_TREES.set(ctx, tree);
+    return tree;
+}
+
+export function translateMixItUp(text, ctx = {}) {
+    const src = String(text ?? '');
+    const unsupported = new Set();
+    const changes = new Set();
+    const tree = mixItUpNames(ctx);
+    /** The longest name that starts right after the "$" at i, without regard to case. */
+    const longest = (i) => {
+        let node = tree;
+        let hit = null;
+        for (let j = i + 1; j < src.length; j++) {
+            node = node.get(src[j].toLowerCase());
+            if (!node) break;
+            if (node.hit) hit = node.hit;
+        }
+        return hit;
+    };
+    const at = (re, i) => { re.lastIndex = i; return re.exec(src); };
+    const keep = (m) => { unsupported.add(m[0]); return m[0]; };
+    let out = '';
+    let i = 0;
+    while (i < src.length) {
+        if (src[i] !== '$') { out += src[i++]; continue; }
+        let m = at(MIU_RANGE, i);
+        if (m) {
+            // $randomnumber1:6 is 1 to 6, both ends included; Mix It Up leaves it alone when the second number is the smaller one.
+            out += Number(m[2]) >= Number(m[1]) ? `{random:${Number(m[1])}-${Number(m[2])}}` : keep(m);
+            i += m[0].length;
+            continue;
+        }
+        m = at(MIU_RANDOM, i);
+        if (m) {
+            out += Number(m[1]) >= 1 ? `{random:1-${Number(m[1])}}` : keep(m);
+            i += m[0].length;
+            continue;
+        }
+        m = at(MIU_ARG_RANGE, i);
+        if (m) { out += keep(m); i += m[0].length; continue; }
+        m = at(MIU_ARG, i);
+        if (m) {
+            const n = Number(m[1]);
+            const what = m[2].toLowerCase();
+            if (n >= 1 && n <= 9) {
+                out += `{arg${n}}`;
+                if (what !== 'text') changes.add(`$arg${n}${what} became {arg${n}}: the word as it was typed, with the @ when the viewer types one`);
+            } else out += keep(m);
+            i += m[0].length;
+            continue;
+        }
+        const hit = longest(i);
+        if (hit) {
+            out += hit[0];
+            if (hit[1]) changes.add(hit[1]);
+            i += 1 + hit[2];
+            continue;
+        }
+        m = at(MIU_WORD, i);
+        if (m) {
+            const low = m[1].toLowerCase();
+            if (MIU_HEADS.some((h) => low.startsWith(h))) unsupported.add(m[0]);
+            else if (m[1].length > 1) changes.add(`"${m[0]}" was kept as written. If it was a counter, a currency or an identifier of your own in Mix It Up, it is not in the file`);
+            out += m[0];
+            i += m[0].length;
+            continue;
+        }
+        out += src[i++];
+    }
+    return { text: out, unsupported: [...unsupported], changes: [...changes] };
+}
+
+/**
  * A text whose bot nobody told us: Nightbot's $(…), StreamElements' ${…}, Moobot's <user>, and the variables of Streamlabs Cloudbot that
  * are not the same here ({user.name} and {channel.name} are). A <word> that is none of Moobot's is just text, so nothing is said about it.
  */
@@ -318,4 +455,4 @@ export function toChannelCommand(template) {
     return missing.length ? { ok: false, missing } : { ok: true, text };
 }
 
-export default { translateFirebot, translateStreamerbot, translateNightbot, translateStreamElements, translateMoobot, translateAny, toChannelCommand, slugKey };
+export default { translateFirebot, translateStreamerbot, translateNightbot, translateStreamElements, translateMoobot, translateMixItUp, mixItUpNames, translateAny, toChannelCommand, slugKey };

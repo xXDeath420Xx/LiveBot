@@ -13,7 +13,7 @@
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { plan, resolveBotMeta, featuresOf } from './takeover-manager.js';
+import { plan, resolveBotMeta, featuresOf, setUpHere } from './takeover-manager.js';
 import { getTemplates, unattributedCount } from './guild-analyzer.js';
 import { classifyTemplate, asList } from './takeover-classifier.js';
 import { ALL_FEATURE_KEYS } from './takeover-bots.js';
@@ -138,6 +138,9 @@ const PARITY_STEPS = {
     qotd: ['setup_qotd'],
     starboard: ['setup_starboard'],
     suggestions: ['setup_suggestions'],
+    // Only these three. The plan reads many more features from their own tables (SET_UP in
+    // core/takeover-manager.js), and the gate says so in its text, but removing a bot for any of those stays
+    // a person's confirmation.
 };
 
 /** Does the retirement gate have a machine check for this feature, or does it need a human? */
@@ -201,9 +204,18 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
         const ack = unverifiable.length ? await parityAck(guild.id, botId) : null;
 
         if (unverifiable.length && !ack) {
+            // What the plan already reads as set up here is said to be, so nobody is told to set up a thing
+            // that is running. A person still looks it over and confirms: which message, which role, which feed.
+            const quoted = (list) => list.map(f => `"${f}"`).join(', ');
+            const here = [];
+            for (const f of unverifiable) if (await setUpHere(f, guild).catch(() => null)) here.push(f);
+            const rest = unverifiable.filter(f => !here.includes(f));
             gates.push(gate('parity', 'Feature parity verified', false,
-                `${unverifiable.map(f => `"${f}"`).join(', ')} cannot be checked automatically — set `
-                + 'them up yourself, then confirm you have. Everything else about this bot is verified.'));
+                `${quoted(unverifiable)} cannot be checked automatically — `
+                + (!here.length ? 'set them up yourself, then confirm you have.'
+                    : !rest.length ? 'our own settings show them set up here already; look them over, then confirm you have.'
+                        : `our own settings show ${quoted(here)} set up here already; set up ${quoted(rest)} yourself, then confirm you have.`)
+                + ' Everything else about this bot is verified.'));
         } else if (unverifiable.length) {
             gates.push(gate('parity', 'Feature parity verified', true,
                 `${unverifiable.map(f => `"${f}"`).join(', ')} confirmed by hand (${guild.members?.cache?.get(ack.by)?.displayName ?? 'staff'}); the rest verified`));

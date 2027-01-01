@@ -175,11 +175,18 @@ router.delete('/:guildId/auto-track/configs/:autoId', ensureAuth, ensureGuildPer
 });
 
 // PATCH /api/guilds/:guildId/auto-track/configs/:autoId/toggle
+// Body { enabled: true|false }: switched to that, whatever it was (two people saving "on" leave it on). No body: the other way round,
+// as the Auto-track tab's own switch has always asked.
 router.patch('/:guildId/auto-track/configs/:autoId/toggle', ensureAuth, ensureGuildPerms, async (req, res) => {
     try {
         const [[was]] = await pool.execute('SELECT * FROM guild_streamer_auto_track WHERE auto_id = ? AND guild_id = ?', [req.params.autoId, req.guildId]);
         if (!was) return res.status(404).json({ error: 'Mapping not found' });
-        const on = Number(was.enabled) !== 1;
+        const wanted = typeof req.body?.enabled === 'boolean' ? req.body.enabled : null;
+        const on = wanted === null ? Number(was.enabled) !== 1 : wanted;
+        if (wanted !== null && on === (Number(was.enabled) === 1)) {
+            res.locals.changeLogged = true;   // nothing changed: no line in the history
+            return res.json({ success: true, message: 'Auto-track mapping unchanged', enabled: on });
+        }
         const no = await refuseAutoTrack(req, was, { enabled: on ? 1 : 0 });
         if (no) return res.status(400).json({ error: no });
 

@@ -40,11 +40,25 @@ export function normalizeAutoTrackConfig(row = {}) {
     };
 }
 
-/** The Twitch login in a twitch.tv URL, as presenceUpdate has always read it; null when none. */
+const TWITCH_HOSTS = new Set(['twitch.tv', 'www.twitch.tv', 'm.twitch.tv']);
+
+/**
+ * The Twitch login in the address of a channel page on Twitch itself (twitch.tv, www. or m.), in lower case; null for anything else.
+ * Read from the path of the address, so the mobile site gives the same login as the others.
+ */
 export function twitchLoginFromUrl(url) {
-    if (typeof url !== 'string' || !url.includes('twitch.tv')) return null;
-    const login = url.replace(/https?:\/\/(www\.)?twitch\.tv\//i, '').split(/[/?#]/)[0].toLowerCase();
-    return login && login.length >= 2 ? login : null;
+    let u;
+    try { u = new URL(String(url)); } catch { return null; }
+    if (!/^https?:$/.test(u.protocol) || !TWITCH_HOSTS.has(u.hostname.toLowerCase())) return null;
+    const m = /^\/([A-Za-z0-9_]{2,25})(?:\/|$)/.exec(u.pathname);
+    return m ? m[1].toLowerCase() : null;
+}
+/**
+ * Whether a status URL is a channel page on Twitch itself. A text that only has "twitch.tv" somewhere in it is not: nobody is put
+ * on a server's list for an address on another site.
+ */
+export function isTwitchChannelUrl(url) {
+    return twitchLoginFromUrl(url) !== null;
 }
 
 const YT_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'gaming.youtube.com']);

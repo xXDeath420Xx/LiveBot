@@ -188,7 +188,7 @@ export const DELETE_PLAN = Object.freeze([
     { table: 'steam_game_night_rsvps', column: 'discord_user_id', label: 'Your answers to events and game nights' },
     { table: 'event_date_votes', column: 'discord_user_id', label: 'The dates you can make, in polls that find a date for an event' }, { table: 'steam_links', column: 'discord_user_id', label: 'Steam link' },
     { table: 'spotify_links', column: 'user_id', label: 'Spotify link' }, { table: 'lastfm_accounts', column: 'discord_id', label: 'Last.fm link' },
-    { table: 'epic_sprite_discord_links', column: 'discord_user_id' }, { table: 'throne_user_links', column: 'user_id' },
+    { table: 'throne_user_links', column: 'user_id' },
     { table: 'community_twitch_links', column: 'discord_user_id', label: 'Twitch link' },
     // The table map (core/privacy-map.js): one step per member column.
     ...mapped('delete').flatMap(([table, e]) => e.columns.map((column) => ({ table, column, ...(e.label ? { label: e.label } : {}) }))),

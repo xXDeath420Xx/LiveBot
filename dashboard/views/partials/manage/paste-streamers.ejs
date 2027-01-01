@@ -1,0 +1,221 @@
+<%#
+  "Paste a list" on the Streamers page: many streamers at once, in two steps. Check reads the lines and says what would happen to
+  each (POST streaming/paste/check); Add adds the ones marked "Will be added" and says what happened to each (POST streaming/paste/add).
+  The lines are read by core/streamer-paste.js and added by core/streamer-add.js, the way "Add a streamer" adds one. Changing the
+  text after a check takes the Add button away, so what is added is what was shown.
+  Locals: guild, channels, roleOptions (the page's role <option>s), defaultChannelId.
+%>
+<div class="modal fade st-modal" id="cfk-paste-modal" tabindex="-1" aria-labelledby="cfk-paste-title" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="cfk-paste-title">Paste a list of streamers</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-12">
+                        <label class="form-label" for="cfk-paste-text">Streamers</label>
+                        <textarea id="cfk-paste-text" class="form-control" rows="8" spellcheck="false" autocomplete="off" placeholder="One on each line" aria-describedby="cfk-paste-text-desc"></textarea>
+                        <small class="form-text" id="cfk-paste-text-desc">A name, or the link to the channel on Twitch, Kick, YouTube or TikTok. A list copied out of another bot such as Streamcord works as it is: bullets, commas and extra columns are ignored.</small>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="cfk-paste-platform">Names without a link are on</label>
+                        <select id="cfk-paste-platform" class="form-select">
+                            <option value="twitch">Twitch</option>
+                            <option value="youtube">YouTube</option>
+                            <option value="kick">Kick</option>
+                            <option value="tiktok">TikTok</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="cfk-paste-channel">Announcement channel</label>
+                        <select id="cfk-paste-channel" class="form-select">
+                            <%- include('../kit/_options', { items: channels, selected: defaultChannelId || null, prefix: '#', empty: 'Choose a channel' }) %>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="cfk-paste-ping">Ping role</label>
+                        <select id="cfk-paste-ping" class="form-select">
+                            <option value="">No ping</option>
+                            <option value="everyone">@everyone</option>
+                            <%- roleOptions(null) %>
+                        </select>
+                    </div>
+                </div>
+                <small class="form-text" id="cfk-paste-settings-desc">The channel and the role are for every streamer of this list. Each one can be changed afterwards with Edit, or several at once with Change selected.</small>
+
+                <div id="cfk-paste-result" hidden>
+                    <h6 class="st-modal-section" id="cfk-paste-result-title">Result</h6>
+                    <p class="st-modal-desc" id="cfk-paste-summary"></p>
+                    <div class="st-check-list" id="cfk-paste-lines" aria-labelledby="cfk-paste-result-title"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <span class="cf-status-line" id="cfk-paste-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" id="cfk-paste-close">Cancel</button>
+                <button type="button" class="btn btn-primary" id="cfk-paste-check">Check the list</button>
+                <button type="button" class="btn btn-primary" id="cfk-paste-add" hidden>Add</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    const $ = (id) => document.getElementById('cfk-paste-' + id);
+    if (!$('modal')) return;
+    const api = '/api/guilds/<%= guild.id %>/streaming/paste/';
+    const PLATFORM = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok' };
+    // The colour of a result's pill. Without one it is the plain pill: nothing to do, nothing wrong.
+    const TONE = { new: 'ok', added: 'ok', paused: 'warn', blocked: 'warn', no_answer: 'warn', bad: 'bad', not_found: 'bad', failed: 'bad' };
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    const say = (text, tone) => { $('status').textContent = text; $('status').className = 'cf-status-line' + (tone ? ' is-' + tone : ''); };
+    const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    let lines = [];        // the last check, a line of the list each
+    let addedAny = false;  // the page's list is behind: it is loaded again when the window closes
+    let busy = false;
+
+    // One list a server at a time: when somebody else's is running, this one waits a little and asks again, five times at most.
+    async function call(path, body) {
+        for (let tries = 0; ; tries++) {
+            const r = await fetch(api + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const j = await r.json().catch(() => ({}));
+            if (r.status === 409 && j.code === 'busy' && tries < 5) { await new Promise((go) => setTimeout(go, 2000)); continue; }
+            if (r.status === 413) throw new Error('This list is too long for one go. Paste it in two parts.');
+            if (!r.ok) throw new Error(j.error || `The request failed (${r.status}).`);
+            return j;
+        }
+    }
+
+    function setBusy(on) {
+        busy = on;
+        for (const id of ['check', 'add', 'text', 'platform', 'channel', 'ping']) $(id).disabled = on;
+    }
+
+    function render() {
+        const box = $('lines');
+        box.replaceChildren();
+        for (const l of lines) {
+            const item = el('div', 'st-check-item');
+            const main = el('div', 'st-check-main');
+            main.append(el('span', 'st-check-name', l.name || l.text));
+            const where = [`Line ${l.line}`, PLATFORM[l.platform], l.name && l.text && l.text.toLowerCase() !== l.name.toLowerCase() ? l.text : null].filter(Boolean).join(' · ');
+            main.append(el('span', 'st-meta', where));
+            if (l.why) main.append(el('span', 'st-meta', l.why));
+            item.append(main, el('span', 'cf-pill' + (TONE[l.status] ? ' is-' + TONE[l.status] : ''), l.say));
+            box.append(item);
+        }
+        $('result').hidden = !lines.length;
+    }
+
+    const willAdd = () => lines.filter((l) => l.status === 'new');
+    function summary(done) {
+        const n = (status) => lines.filter((l) => l.status === status).length;
+        const parts = [];
+        const add = (num, text) => { if (num) parts.push(text); };
+        if (done) add(n('added'), `${n('added')} added`);
+        add(n('new'), `${n('new')} will be added`);
+        add(n('on_list'), `${n('on_list')} already on this list`);
+        add(n('paused') + n('blocked'), `${n('paused') + n('blocked')} left as they are here`);
+        add(n('not_found'), `${n('not_found')} not found`);
+        add(n('no_answer') + n('failed'), `${n('no_answer') + n('failed')} to try again`);
+        add(n('bad'), `${n('bad')} not understood`);
+        add(n('duplicate'), `${n('duplicate')} listed twice`);
+        const live = lines.filter((l) => l.status === 'new' && l.live).length;
+        $('summary').textContent = `${count(lines.length, 'line')}: ${parts.join(', ')}.` + (live ? ` ${live} of the new ones ${live === 1 ? 'is' : 'are'} live now.` : '');
+    }
+
+    function showAdd() {
+        const n = willAdd().length;
+        $('add').hidden = !n;
+        $('add').textContent = `Add ${count(n, 'streamer')}`;
+        $('check').className = 'btn ' + (n ? 'btn-secondary' : 'btn-primary');
+    }
+
+    // What was checked is what gets added: another text or platform needs another check.
+    function stale() {
+        if (busy || !lines.length) return;
+        lines = [];
+        render();
+        showAdd();
+        say('The list changed. Check it again.');
+    }
+    $('text').addEventListener('input', stale);
+    $('platform').addEventListener('change', stale);
+
+    $('check').addEventListener('click', async () => {
+        if (busy) return;
+        const text = $('text').value;
+        if (!text.trim()) return say('Paste the list first.', 'bad');
+        setBusy(true);
+        lines = [];
+        render();
+        showAdd();
+        say('Checking', 'busy');
+        try {
+            let from = 0;
+            let stuck = 0;
+            while (from !== null) {
+                const j = await call('check', { text, platform: $('platform').value, from });
+                lines.push(...j.lines);
+                say(`Checked ${lines.length} of ${count(j.total, 'line')}`, 'busy');
+                stuck = j.lines.length ? 0 : stuck + 1;
+                if (stuck > 2) throw new Error('The platforms answer slowly. Check again in a moment.');
+                from = j.next;
+            }
+            render();
+            summary(false);
+            say(willAdd().length ? 'Checked. Nothing is added yet.' : 'Checked. There is nobody new to add.');
+        } catch (err) {
+            lines = [];
+            render();
+            say(err.message, 'bad');
+        } finally {
+            setBusy(false);
+            showAdd();
+        }
+    });
+
+    $('add').addEventListener('click', async () => {
+        if (busy) return;
+        // proof: what Check found out about the name, signed by the server, so it is not asked a second time.
+        const items = willAdd().map((l) => ({ line: l.line, platform: l.platform, name: l.name, ...(l.proof ? { proof: l.proof } : {}) }));
+        if (!items.length) return;
+        if (!$('channel').value) { $('channel').focus(); return say('Choose the channel the alerts are posted in.', 'bad'); }
+        setBusy(true);
+        const byLine = new Map(lines.map((l) => [l.line, l]));
+        let failed = null;
+        try {
+            let at = 0;
+            let stuck = 0;
+            while (at < items.length) {
+                say(`Adding, ${at} of ${items.length} done`, 'busy');
+                const part = items.slice(at, at + 100);
+                const j = await call('add', { items: part, announcement_channel_id: $('channel').value, ping_role_id: $('ping').value || null });
+                for (const r of j.results) {
+                    const l = byLine.get(r.line);
+                    if (!l) continue;
+                    if (r.status === 'added') addedAny = true;
+                    Object.assign(l, { name: r.name, status: r.status, say: r.say, why: r.status === 'added' && l.live ? l.why : r.why || null });
+                }
+                const done = j.next === null ? part.length : j.next;
+                stuck = done ? 0 : stuck + 1;
+                if (stuck > 2) throw new Error('The platforms answer slowly. The ones not added yet are still marked. Add again in a moment.');
+                at += done;
+            }
+        } catch (err) {
+            failed = err.message;
+        }
+        setBusy(false);
+        render();
+        summary(true);
+        showAdd();
+        if (addedAny) $('close').textContent = 'Close';
+        if (failed) say(failed, 'bad');
+        else say(lines.some((l) => l.status === 'failed' || l.status === 'no_answer') ? 'Done, but not everybody was added. See the list.' : 'Done.', lines.some((l) => l.status === 'failed' || l.status === 'no_answer') ? 'warn' : 'ok');
+    });
+
+    $('modal').addEventListener('hidden.bs.modal', () => { if (addedAny) location.reload(); });
+})();
+</script>

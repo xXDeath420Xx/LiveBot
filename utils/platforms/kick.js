@@ -67,9 +67,11 @@ async function getAccessToken() {
 /**
  * Get Kick channel data by username (slug)
  * @param {string} username - Kick username/slug
+ * @param {{ report?: { noAnswer?: boolean } | null }} [opts] report: set to noAnswer when Kick could not be asked (no token, an
+ *        error that is not 404), so a caller that hands one in can tell that from "no such channel". Without it nothing changes.
  * @returns {Promise<Object|null>} Channel data or null if not found/error
  */
-async function getKickUser(username) {
+async function getKickUser(username, { report = null } = {}) {
     if (typeof username !== 'string' || !username) return null;
 
     logger.info(`[Kick API] getKickUser started for: ${username}`);
@@ -77,6 +79,7 @@ async function getKickUser(username) {
     const token = await getAccessToken();
     if (!token) {
         logger.error('[Kick API] Cannot get channel data - no access token');
+        if (report) report.noAnswer = true;
         return null;
     }
 
@@ -136,6 +139,7 @@ async function getKickUser(username) {
             status: error.response?.status,
             error: error.response?.data || error.message
         });
+        if (report) report.noAnswer = true;
         return null;
     }
 }

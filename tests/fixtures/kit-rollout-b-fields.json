@@ -1777,9 +1777,11 @@
       ],
       "urls": [
         "/api/guilds/222222222222222222",
+        "/api/guilds/222222222222222222/auto-track/configs",
         "/api/guilds/222222222222222222/stream-ended/defaults",
         "/api/guilds/222222222222222222/stream-ended/subscriptions/bulk",
         "/api/guilds/222222222222222222/streamer-blocklist",
+        "/api/guilds/222222222222222222/streaming/paste/",
         "/api/guilds/:x/auto-track/configs",
         "/api/guilds/:x/auto-track/configs/:x",
         "/api/guilds/:x/auto-track/configs/:x/toggle",
@@ -2500,6 +2502,7 @@
     "streaming (2026-12-29): the Role sync tab gained the list \"Who are they on Twitch?\" (role-guesses.ejs, #cfk-role-guesses-*, /api/guilds/:id/role-guesses). A guess in the list of moderators and VIPs has \"Not the same\" where it had \"Remove\"; links that count keep \"Remove\".",
     "gambling (2026-12-29): a switch per game, #gb-game-<game>, all named games, and a hidden empty games, so that a page loaded before the switches existed changes none of them.",
     "music: the switch 'Show the song under the voice channel' (songStatus) and what it showed when the page was opened (songStatusWas) were added on 29 December 2026.",
-    "streaming (2026-12-29): its own drawing of the go-live post (data-bot-name, data-bot-avatar) was replaced by kit/_post-preview, which draws what the bot really posts."
+    "streaming (2026-12-29): its own drawing of the go-live post (data-bot-name, data-bot-avatar) was replaced by kit/_post-preview, which draws what the bot really posts.",
+    "streaming (2026-12-31): gained the window \"Paste a list of streamers\" (paste-streamers.ejs, #cfk-paste-*, /api/guilds/:id/streaming/paste/check and /add) and the section \"Add members who stream\" (#cfk-auto-add-*), which saves the rule for any member through the auto-track API it already had. Nothing it had was dropped."
   ]
 }

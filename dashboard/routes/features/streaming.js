@@ -7,6 +7,11 @@ import { listDeparted, restartSubscriptions } from '../../../core/streamer-depar
 import { validateAnnounceTemplate } from '../../../utils/announce-template.js';
 import { createRescanJobs } from '../../services/rescan-jobs.js';
 import { refuseGiven } from '../../services/given-roles.js';
+import { parsePastedStreamers, PASTE_PLATFORMS, validName, streamerKey } from '../../../core/streamer-paste.js';
+import { checkPasted, addPasted, WINDOW, oneAtATime, BUSY } from '../../../core/streamer-add.js';
+import { pausedPlatformText } from '../../../core/paused-platforms.js';
+import { normalizePingRole } from '../../../core/auto-track-rules.js';
+import { streamEndForNew } from '../../../core/stream-end-defaults.js';
 
 const router = express.Router();
 
@@ -182,6 +187,90 @@ router.post('/:guildId/streaming/restart', ensureAuth, ensureGuildPerms, async (
   } catch (error) {
     logger.error('[Streaming] restart error', { error: error.message, guildId: req.guildId });
     res.status(500).json({ error: 'Could not start it again. Try once more in a moment.' });
+  }
+});
+
+
+/*
+ * "Paste a list" on the Streamers page: many streamers at once, in two steps (core/streamer-paste.js reads the lines,
+ * core/streamer-add.js looks the names up and adds them the way "Add a streamer" does).
+ *
+ * Nothing is kept between the two requests, so any of the dashboard's processes can answer either. A long list is done in parts: a
+ * hundred Twitch names (one lookup) and twenty names of the platforms that are asked one by one. The answer says where to go on
+ * (`next`), and the page asks again from there. That keeps every request far below the time the proxy waits.
+ *
+ * One list a server at a time, whichever process is asked (a database lock, core/streamer-add.js oneAtATime): a second request
+ * while one runs is told so and changes nothing. Check hands each new name's lookup back signed, and Add takes it in place of a
+ * second lookup; a name without this server's signature is looked up here again.
+ */
+const pasteLock = (guildId) => `cf:streamer-paste:${guildId}`;
+const PASTE_BUSY = { error: 'Another list is being checked for this server. Try again in a moment.', code: 'busy' };
+
+// POST /api/guilds/:guildId/streaming/paste/check: body { text, platform, from }. What each line is and what Add would do. Reads only.
+router.post('/:guildId/streaming/paste/check', ensureAuth, ensureGuildPerms, async (req, res) => {
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const { entries } = parsePastedStreamers(text, String(req.body?.platform || 'twitch').toLowerCase());
+    if (!entries.length) return res.status(400).json({ error: 'Paste the list first, one streamer on each line.' });
+    const out = await oneAtATime(pasteLock(req.guildId), () => checkPasted({ guildId: req.guildId, entries, from: req.body?.from }));
+    if (out === BUSY) return res.status(409).json(PASTE_BUSY);
+    res.json(out);
+  } catch (error) {
+    logger.error('[Streaming] paste check error', { error: error.message, guildId: req.guildId });
+    res.status(500).json({ error: 'The list could not be checked. Try again in a moment.' });
+  }
+});
+
+// POST /api/guilds/:guildId/streaming/paste/add: body { items: [{ line, platform, name, proof }], announcement_channel_id, ping_role_id }.
+// At most a hundred items a request. What the page sends is not taken on trust: a name is added from Check's signed answer, or looked up again.
+router.post('/:guildId/streaming/paste/add', ensureAuth, ensureGuildPerms, async (req, res) => {
+  res.locals.changeLogged = true;   // the history gets a line only when somebody was added (below)
+  try {
+    const guildId = req.guildId;
+    const raw = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!raw.length) return res.status(400).json({ error: 'Check the list first.' });
+    if (raw.length > WINDOW) return res.status(400).json({ error: `Send at most ${WINDOW} streamers at a time.` });
+    const items = [];
+    const seen = new Set();
+    for (const it of raw) {
+      const platform = String(it?.platform || '').toLowerCase();
+      const name = typeof it?.name === 'string' ? it.name.trim() : '';
+      if (!PASTE_PLATFORMS.includes(platform) || !validName(platform, name) || pausedPlatformText(platform)) {
+        return res.status(400).json({ error: 'The list changed since it was checked. Check it again.' });
+      }
+      const key = streamerKey(platform, name);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ line: Number.isInteger(it.line) ? it.line : null, platform, name, key, proof: it.proof && typeof it.proof === 'object' ? it.proof : null });
+    }
+
+    // The channel and the role must be this server's. Without the server's channel list nothing is added.
+    const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || req.app?.locals?.client?.guilds?.cache?.get(guildId) || null;
+    if (!guild) return res.status(503).json({ error: 'The channels of this server could not be read. Try again in a moment.' });
+    const channelId = String(req.body?.announcement_channel_id || '');
+    if (!/^\d{17,20}$/.test(channelId) || !guild.channels.cache.get(channelId)?.isTextBased?.()) {
+      return res.status(400).json({ error: 'Choose the channel the alerts are posted in.' });
+    }
+    const pingRoleId = normalizePingRole(req.body?.ping_role_id);
+    if (req.body?.ping_role_id && (!pingRoleId || (pingRoleId !== 'everyone' && (pingRoleId === guildId || !guild.roles.cache.has(pingRoleId))))) {
+      return res.status(400).json({ error: 'Choose a role of this server.' });
+    }
+    // When the stream ends: this server's default, as for a streamer added without the switches (core/stream-end-defaults.js).
+    const { edit_on_end: editOnEnd, delete_on_end: deleteOnEnd } = await streamEndForNew(guildId, {});
+
+    const out = await oneAtATime(pasteLock(guildId), () => addPasted({ guildId, items, settings: { channelId, pingRoleId, deleteOnEnd, editOnEnd } }));
+    if (out === BUSY) return res.status(409).json(PASTE_BUSY);
+    const { results, next, added } = out;
+    if (added) {
+      const names = results.filter((r) => r.status === 'added').map((r) => r.name);
+      res.locals.changeLogged = false;
+      res.locals.changeSummary = `Added ${added} streamer${added === 1 ? '' : 's'} from a pasted list: ${names.slice(0, 20).join(', ')}${names.length > 20 ? ` and ${names.length - 20} more` : ''}.`;
+    }
+    logger.info('[Streaming] Pasted list added', { guildId, userId: req.user?.id, asked: items.length, added });
+    res.json({ success: true, results, next, added });
+  } catch (error) {
+    logger.error('[Streaming] paste add error', { error: error.message, guildId: req.guildId });
+    res.status(500).json({ error: 'The list could not be added. Check it again to see who is on the list now.' });
   }
 });
 

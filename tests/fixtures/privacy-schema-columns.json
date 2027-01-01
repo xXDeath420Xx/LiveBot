@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-29 from production information_schema, by the rule of scripts/privacy/schema-snapshot.mjs (names only)",
+ "generated": "2026-12-31 by scripts/privacy/schema-snapshot.mjs (names only)",
  "tables": {
   "achievement_stats": [
    "first_completed_by",
@@ -58,6 +58,7 @@
    "user_id"
   ],
   "audit_logs": [
+   "for_user_id",
    "moderator_id",
    "target_id",
    "user_id"
@@ -75,10 +76,6 @@
   "automod_patterns": [
    "auto_user_id",
    "created_by"
-  ],
-  "automod_user_whitelist": [
-   "added_by",
-   "user_id"
   ],
   "autoresponders": [
    "created_by"
@@ -140,6 +137,10 @@
   ],
   "bug_reports": [
    "user_id"
+  ],
+  "bump_reminders": [
+   "quiet_from",
+   "quiet_to"
   ],
   "cah_decks": [
    "imported_by_user_id",
@@ -389,6 +390,15 @@
   "dashboard_devices": [
    "user_id"
   ],
+  "destiny_accounts": [
+   "user_id"
+  ],
+  "destiny_links": [
+   "user_id"
+  ],
+  "destiny_role_grants": [
+   "user_id"
+  ],
   "digimon_dna": [
    "from_id",
    "to_id"
@@ -454,9 +464,6 @@
   "dnd_session_messages": [
    "user_id"
   ],
-  "economy": [
-   "user_id"
-  ],
   "economy_transactions": [
    "related_user_id",
    "user_id"
@@ -476,22 +483,11 @@
   "emoji_usage": [
    "user_id"
   ],
-  "epic_sprite_accounts": [
-   "account_id"
+  "event_date_polls": [
+   "host_id"
   ],
-  "epic_sprite_buyback": [
-   "account_id"
-  ],
-  "epic_sprite_discord_embeds": [
-   "posted_by_discord_id",
-   "sprite_account_id"
-  ],
-  "epic_sprite_discord_links": [
-   "discord_user_id",
-   "sprite_account_id"
-  ],
-  "epic_sprite_events": [
-   "account_id"
+  "event_date_votes": [
+   "discord_user_id"
   ],
   "event_reminder_optouts": [
    "user_id"
@@ -690,6 +686,9 @@
    "platform_user_id",
    "streamer_discord_id"
   ],
+  "go_live_pings": [
+   "user_id"
+  ],
   "grow_competitions": [
    "winner_user_id"
   ],
@@ -708,6 +707,9 @@
   "guilds": [
    "owner_id",
    "protection_paused_by"
+  ],
+  "guild_boosters": [
+   "user_id"
   ],
   "guild_bot_mapping": [
    "assigned_by"
@@ -831,10 +833,10 @@
   "lastfm_accounts": [
    "discord_id"
   ],
-  "leveling": [
+  "level_voice_sessions": [
    "user_id"
   ],
-  "level_voice_sessions": [
+  "level_xp_daily": [
    "user_id"
   ],
   "lfg_participants": [
@@ -945,41 +947,7 @@
    "guilds_kicked_from",
    "user_id"
   ],
-  "owo_cooldowns": [
-   "user_id"
-  ],
-  "owo_lottery_round": [
-   "last_winner"
-  ],
-  "owo_marriage": [
-   "user1",
-   "user2"
-  ],
-  "owo_points_member": [
-   "user_id"
-  ],
-  "owo_points_user": [
-   "user_id"
-  ],
-  "owo_propose": [
-   "receiver",
-   "sender"
-  ],
-  "owo_transaction": [
-   "sender"
-  ],
-  "owo_user_battle": [
-   "escrow_receiver",
-   "escrow_sender",
-   "sender",
-   "user1",
-   "user2"
-  ],
-  "owo_user_pray": [
-   "receiver",
-   "sender"
-  ],
-  "owo_zoo": [
+  "open_games": [
    "user_id"
   ],
   "peak_activity_hours": [
@@ -1057,6 +1025,9 @@
   "qotd_cards": [
    "created_by"
   ],
+  "qotd_channels": [
+   "deck_round_from"
+  ],
   "qotd_decks": [
    "created_by"
   ],
@@ -1093,6 +1064,9 @@
   ],
   "reminders": [
    "user_id"
+  ],
+  "role_invites": [
+   "created_by"
   ],
   "role_persistence": [
    "user_id"
@@ -1351,8 +1325,16 @@
   "stream_render_style": [
    "updated_by"
   ],
+  "stream_requests": [
+   "decided_by",
+   "platform_user_id",
+   "user_id"
+  ],
   "stream_xp_daily": [
    "discord_user_id"
+  ],
+  "subscriptions": [
+   "linked_user_id"
   ],
   "suggestions": [
    "reviewed_by",
@@ -1562,7 +1544,6 @@
    "reviewed_by_discord_id"
   ],
   "twitch_analytics_alerts_config": [
-   "email_digest_to",
    "weekly_digest_dm_user_id"
   ],
   "twitch_analytics_share_tokens": [
@@ -1616,6 +1597,10 @@
   ],
   "twitch_known_bot_checks": [
    "user_id"
+  ],
+  "twitch_link_refusals": [
+   "discord_user_id",
+   "twitch_user_id"
   ],
   "twitch_mod_actions": [
    "moderator_user_id",
@@ -1791,6 +1776,9 @@
    "live_owner",
    "owner_user_id"
   ],
+  "voice_open_visits": [
+   "user_id"
+  ],
   "voice_pins": [
    "pinned_by"
   ],
@@ -1801,6 +1789,9 @@
    "bot_user_id",
    "started_by",
    "stopped_by"
+  ],
+  "voice_role_grants": [
+   "user_id"
   ],
   "voice_transcription_optouts": [
    "user_id"
@@ -1838,6 +1829,9 @@
   "windrose_users": [
    "discord_id",
    "granted_by"
+  ],
+  "word_alerts": [
+   "user_id"
   ],
   "word_game_channels": [
    "created_by"

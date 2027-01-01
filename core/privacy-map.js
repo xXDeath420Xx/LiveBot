@@ -16,8 +16,7 @@
  *   module     keyed by something other than a Discord id; the named module exports and deletes it
  *              (platform: core/platform-account-privacy.js, by the Twitch / Kick accounts linked to the member or
  *              signed in on /privacy/viewer; streambot: core/stream-bot/privacy.js; greenhouse: services/cfx/privacy;
- *              ownvoice: core/voice-clone; follows: core/twitch-follows-archive.js; sprite: core/sprites-closed.js, by the
- *              tracker account linked to the member; until migrations/by-hand/781 has run)
+ *              ownvoice: core/voice-clone; follows: core/twitch-follows-archive.js)
  *   none       the matched columns are not people (counts, species ids, bot ids...); `why` says what they are
  *
  * `other` lists matched columns in a classified table that are not the member (with the reason in `why`).
@@ -64,8 +63,8 @@ export const TABLE_MAP = Object.freeze({
     proxy_members: D(['user_id'], { label: 'Your proxy members (names, pronouns, brackets, pictures)' }),   // the picture files: core/privacy-files.js
     proxy_fronters: D(['user_id'], { label: 'Who is fronting in your proxy system', other: ['member_id'], why: 'member_id is one of your own proxy members' }),
     proxy_switches: D(['user_id'], { label: 'Your proxy front switch history' }),
-    destiny_links: D(['user_id'], { label: 'The Bungie name you say is yours, and your Destiny 2 numbers', other: ['membership_id'], why: 'membership_id is the Bungie account you named' }),   // migration 793
-    destiny_accounts: D(['user_id'], { label: 'The Bungie account you signed in to', other: ['membership_id'], why: 'membership_id is that Bungie account' }),   // migration 794
+    destiny_links: D(['user_id'], { label: 'The Bungie name you say is yours, and your Destiny 2 numbers' }),   // migration 793; membership_id is the Bungie account you named
+    destiny_accounts: D(['user_id'], { label: 'The Bungie account you signed in to' }),   // migration 794; membership_id is that Bungie account
     level_xp_daily: D(['user_id'], { label: 'Levels: the XP you earned each day' }),   // migration 701
     stream_requests: D(['user_id'], { label: 'Your requests to have your stream announced', other: ['platform_user_id'], why: 'platform_user_id is the public channel asked for' }),   // migration 715
     stream_xp_daily: D(['discord_user_id'], { label: 'Stream XP: your daily totals for watching, chatting in and raiding members\' streams' }),   // migration 561
@@ -202,7 +201,7 @@ export const TABLE_MAP = Object.freeze({
     tournament_matches: K(['reported_winner_id', 'winner_id'], 'others_content'),
     tournaments: K(['winner_id'], 'others_content'),
     trades: K(['recipient_id'], 'others_content'),
-    twitch_analytics_alerts_config: K(['weekly_digest_dm_user_id'], 'server_config', { other: ['email_digest_to'], why: 'email_digest_to: unused column, always empty (nothing writes it)' }),
+    twitch_analytics_alerts_config: K(['weekly_digest_dm_user_id'], 'server_config'),
     twitch_role_sync_config: K(['broadcaster_twitch_id'], 'services_you_run'),
     user_consents: K(['user_id'], 'privacy_records'),
     user_privacy_settings: K(['user_id'], 'privacy_records'),
@@ -330,10 +329,6 @@ export const TABLE_MAP = Object.freeze({
     voice_clone_invites: M('ownvoice', ['user_id']),
     voice_clone_usage_daily: M('ownvoice', ['user_id']),
     voice_clone_voices: M('ownvoice', ['owner_user_id'], { other: ['live_owner'], why: 'live_owner is a worker lease name' }),
-    epic_sprite_accounts: M('sprite', ['account_id']),
-    epic_sprite_buyback: M('sprite', ['account_id']),
-    epic_sprite_discord_embeds: M('sprite', ['sprite_account_id']),
-    epic_sprite_events: M('sprite', ['account_id']),
 
     // ── matched names that are not people ──────────────────────────────────────────────────────
     digimon_dna: N(['from_id', 'to_id'], 'Digimon species ids'),
@@ -351,7 +346,6 @@ export const PLAN_TABLE_NOTES = Object.freeze({
     critter_quests: { columns: ['target'], why: 'a quest goal number' },
     critter_duels: { columns: ['sender', 'escrow_sender', 'escrow_receiver'], why: 'the row is found by user1/user2; escrow columns are amounts' },
     community_twitch_links: { columns: ['twitch_user_id'], why: 'the linked Twitch account, deleted with the row' },
-    epic_sprite_discord_links: { columns: ['sprite_account_id'], why: 'the linked sprite account, deleted with the row' },
     spotify_links: { columns: ['spotify_user'], why: 'the linked Spotify account, deleted with the row' },
     economy_transactions: { columns: ['related_user_id'], why: 'the other side of a transfer: their own history keeps the row' },
     game_history: { columns: ['opponent_id'], why: 'the other player: their own history keeps the row' },

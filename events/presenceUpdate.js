@@ -8,11 +8,12 @@ import { crossPollinateStreamer } from '../utils/streamer-cross-pollinate.js';
 import { memberHasHandAddedSubscription } from '../utils/hand-added-subscription.js';
 import { syncLinkedPlatforms } from '../core/streamer-sync.js';
 import { findBlockedStreamer, isDiscordUserBlocked } from '../core/streamer-blocklist.js';
-import { normalizeAutoTrackConfig, streamingActivity, parseYouTubeStreamUrl, twitchSkipScope } from '../core/auto-track-rules.js';
+import { normalizeAutoTrackConfig, streamingActivity, parseYouTubeStreamUrl, twitchSkipScope, isTwitchChannelUrl, twitchLoginFromUrl } from '../core/auto-track-rules.js';
 import { autoTrackYouTube, sweepLinkedKick, grantStreamerRoleIfEnabled } from '../core/auto-track-platforms.js';
 import { requestAnnounceNow } from '../core/feeds/announce-now.js';
 import { syncPresenceLiveRole } from '../core/presence-live-role.js';
 import { linkedUserSql, linkInServer } from '../core/streamer-links.js';
+import { noteAutoAdded } from '../core/auto-track-note.js';
 
 // Track recently auto-registered streamers to avoid spamming DB lookups
 const recentlyChecked = new Map(); // `${guildId}:${userId}` -> timestamp
@@ -268,6 +269,8 @@ async function autoRegisterTwitch(oldPresence, newPresence, asked = false) {
 
         // Only act when streaming starts (not already streaming before)
         if (!newStreaming || oldStreaming) return;
+        // Only an address on Twitch itself counts, not any text with "twitch.tv" in it (core/auto-track-rules.js).
+        if (!isTwitchChannelUrl(newStreaming.url)) return;
 
         const guildId = newPresence.guild.id;
         const userId = newPresence.user.id;
@@ -354,10 +357,10 @@ async function autoRegisterTwitch(oldPresence, newPresence, asked = false) {
             }
         }
 
-        // Extract Twitch username from URL (e.g., https://www.twitch.tv/username)
+        // The Twitch login is the first part of the address's path, on twitch.tv, www. or m. alike (core/auto-track-rules.js).
         const twitchUrl = newStreaming.url;
-        const twitchUsername = twitchUrl.replace(/https?:\/\/(www\.)?twitch\.tv\//i, '').split(/[/?#]/)[0].toLowerCase();
-        if (!twitchUsername || twitchUsername.length < 2) return;
+        const twitchUsername = twitchLoginFromUrl(twitchUrl);
+        if (!twitchUsername) return;
 
         // The server's blocked streamers list (core/streamer-blocklist.js): never auto-track them.
         if (await findBlockedStreamer(guildId, { platform: 'twitch', username: twitchUsername })) {
@@ -443,6 +446,8 @@ async function autoRegisterTwitch(oldPresence, newPresence, asked = false) {
         );
         // Whose stream it is, for this server only (core/streamer-links.js).
         await linkInServer({ guildId, streamerId, userId, source: 'seen' });
+        // Nobody of the staff did this: it goes into the page's history and is marked on the list (core/auto-track-note.js).
+        await noteAutoAdded({ guildId, streamerId, platform: 'twitch', name: twitchUsername });
 
         logger.info(`[AutoTrack] Auto-subscribed guild ${guildId} to streamer ${twitchUsername} -> #${matchingConfig.announcement_channel_id}`, {
             guildId, streamerId, twitchUsername, category: 'streams'
@@ -469,6 +474,7 @@ async function autoRegisterTwitch(oldPresence, newPresence, asked = false) {
                 logger.info(`[AutoTrack] Cross-platform synced ${synced.length} extra platform(s) for ${userId}`, {
                     guildId, platforms: synced.map(s => s.platform), category: 'streams'
                 });
+                for (const s of synced) await noteAutoAdded({ guildId, platform: s.platform, platformUserId: s.platformUserId, name: s.username, how: 'linked' });
             }
         } catch (syncErr) {
             logger.warn(`[AutoTrack] Cross-platform sync failed: ${syncErr.message}`, { guildId, userId, category: 'streams' });

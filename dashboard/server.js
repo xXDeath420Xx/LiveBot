@@ -3955,6 +3955,22 @@ function start(botClient) {
                     if (lastErr.code !== 'ER_BAD_FIELD_ERROR') logger.warn('[Streamers] Could not load last_announced_at:', lastErr.message);
                 }
 
+                // Who automatic tracking put on the list (subscriptions.auto_added_at, migration 795; core/auto-track-note.js).
+                // Read on its own so the list still loads before the column exists.
+                try {
+                    const [autoRows] = await pool.execute(
+                        'SELECT subscription_id, auto_added_at FROM subscriptions WHERE guild_id = ? AND auto_added_at IS NOT NULL', [guildId]);
+                    const autoById = new Map(autoRows.map(r => [String(r.subscription_id), r.auto_added_at]));
+                    for (const s of autoById.size ? streamerMap.values() : []) {
+                        for (const sub of s.subscriptions) {
+                            const at = autoById.get(String(sub.subscription_id)) || null;
+                            if (at && (!s.auto_added_at || at < s.auto_added_at)) s.auto_added_at = at;
+                        }
+                    }
+                } catch (autoErr) {
+                    if (autoErr.code !== 'ER_BAD_FIELD_ERROR') logger.warn('[Streamers] Could not load auto_added_at:', autoErr.message);
+                }
+
                 // Go-live filters for the edit dialog, read on their own so the streamer list still
                 // loads on a database without the columns (see core/stream-alert-filters.js).
                 try {
@@ -10294,26 +10310,6 @@ function start(botClient) {
                 return rejectTemplate(req, res, guildId, 'streamers', { error: `No ${String(platform).replace(/^./, (c) => c.toUpperCase()).slice(0, 20)} channel called "${String(username).trim().slice(0, 60)}" was found. Check the spelling, or paste the link to the channel.` });
             }
 
-            const streamerId = await upsertStreamerByIdentity(pool, platform, identity);
-            logger.info('[POST /manage/:guildId/add-streamer] resolved identity', {
-                streamerId,
-                platform,
-                platformUserId: identity.platformUserId,
-                canonicalUsername: identity.canonicalUsername,
-            });
-
-            // Check if subscription already exists
-            const [existingSub] = await pool.execute(
-                'SELECT subscription_id FROM subscriptions WHERE guild_id = ? AND streamer_id = ?',
-                [guildId, streamerId]
-            );
-
-            // Followed here already: a paused or removed streamer starts again (below, with what this form gave).
-            if (existingSub.length > 0 && !await restartSubscriptions(guildId, { streamerId })) {
-                logger.info('[POST /manage/:guildId/add-streamer] Subscription already exists:', { guildId, streamerId });
-                return rejectTemplate(req, res, guildId, 'streamers', { error: `${identity.canonicalUsername} is already followed in this server.` });
-            }
-
             // Parse announcement_channel_id (can be multiple from select multiple)
             let channelId = null;
             if (announcement_channel_id) {
@@ -10327,46 +10323,24 @@ function start(botClient) {
                 channelId = null;   // not a text channel of this server: fall back to the server default
             }
 
-            if (existingSub.length > 0) {
-                // Their earlier settings stay; a channel, name or message filled in now replaces the old one.
-                if (existingSub.length === 1 && (channelId || override_nickname || custom_message)) {
-                    await pool.execute(
-                        `UPDATE subscriptions SET announcement_channel_id = COALESCE(?, announcement_channel_id),
-                                override_nickname = COALESCE(?, override_nickname), custom_message = COALESCE(?, custom_message)
-                          WHERE subscription_id = ? AND guild_id = ?`,
-                        [channelId || null, override_nickname, custom_message, existingSub[0].subscription_id, guildId]);
-                }
-                logger.info('[POST /manage/:guildId/add-streamer] Paused streamer started again', { guildId, streamerId });
-                return res.redirect(`/manage/${guildId}?page=streamers&success=added`);
-            }
-
             const { streamEndForNew } = await import('../core/stream-end-defaults.js');
             const { edit_on_end: editOnEnd, delete_on_end: deleteOnEnd } = await streamEndForNew(guildId, req.body);
 
-            logger.info('[POST /manage/:guildId/add-streamer] Creating subscription:', {
-                guildId,
-                streamerId,
-                channelId,
-                override_nickname,
-                custom_message,
-                delete_on_end: deleteOnEnd,
-                edit_on_end: editOnEnd
-            });
-
-            // Create subscription
-            const [subResult] = await pool.execute(
-                `INSERT INTO subscriptions
-                (guild_id, streamer_id, announcement_channel_id, override_nickname, custom_message, delete_on_end, edit_on_end)
-                VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                [guildId, streamerId, channelId || null, override_nickname || null, custom_message || null, deleteOnEnd, editOnEnd]
-            );
-
-            // The member they are, for this server only (core/streamer-links.js).
-            if (discord_user_id) await linkInServer({ guildId, streamerId, userId: discord_user_id, source: 'staff' });
-
-            logger.info('[POST /manage/:guildId/add-streamer] Subscription created successfully:', {
-                subscriptionId: subResult.insertId,
-                affectedRows: subResult.affectedRows
+            // The one way onto the list, shared with "Paste a list" (core/streamer-add.js): the shared streamers row, then this
+            // server's subscription. Somebody paused or removed here starts again, with what this form gave; the member they
+            // are is linked for this server only (core/streamer-links.js).
+            const { addStreamerToServer } = await import('../core/streamer-add.js');
+            const added = await addStreamerToServer({
+                guildId, platform, identity, discordUserId: discord_user_id,
+                settings: { channelId, overrideNickname: override_nickname, customMessage: custom_message, deleteOnEnd, editOnEnd },
+            }, { upsert: upsertStreamerByIdentity });
+            if (added.status === 'on_list') {
+                logger.info('[POST /manage/:guildId/add-streamer] Subscription already exists:', { guildId, streamerId: added.streamerId });
+                return rejectTemplate(req, res, guildId, 'streamers', { error: `${identity.canonicalUsername} is already followed in this server.` });
+            }
+            logger.info('[POST /manage/:guildId/add-streamer] ' + (added.status === 'restarted' ? 'Paused streamer started again' : 'Subscription created'), {
+                guildId, streamerId: added.streamerId, platform, platformUserId: identity.platformUserId, canonicalUsername: identity.canonicalUsername,
+                subscriptionId: added.subscriptionId ?? null, channelId, delete_on_end: deleteOnEnd, edit_on_end: editOnEnd,
             });
 
             res.redirect(`/manage/${guildId}?page=streamers&success=added`);

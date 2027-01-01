@@ -6,13 +6,15 @@
  *       or .sb file (text), a Streamer.bot export JSON, a zipped Streamer.bot data folder; Wave H (gap #24): the JSON that
  *       Nightbot's and StreamElements' own APIs return (nightbot.js, streamelements.js; several files of one source are
  *       combined in the preview, mergeBundles) and a loyalty CSV (username, points, watch minutes); a typed list of commands
- *       (typed-list.js; as: 'list' when it came from its own box, so nothing else is guessed). Programs and scripts are
+ *       (typed-list.js; as: 'list' when it came from its own box, so nothing else is guessed); a command exported from Mix It Up
+ *       (.miucommand, mixitup.js: one command a file, so several uploads are combined in the preview, and a zip of them is read
+ *       in one go). Programs and scripts are
  *       refused or skipped unread; credentials are stripped by the parsers and once more here, and a bundle that
  *       still scans as holding one is refused.
  *   createImportService({ store, importStore, db, logger }) → { preview, clear, getPreview, run, … } for the route
  *
  * Module map: zip.js (ZIP reader), secrets.js (strip and scan), variables.js (variable translation), catalog.js
- * (gaps, integrations, categories), firebot.js / streamerbot.js (parsers → bundle), mapper.js (bundle → plan),
+ * (gaps, integrations, categories), firebot.js / streamerbot.js / mixitup.js (parsers → bundle), mapper.js (bundle → plan),
  * report.js (what the page shows), apply.js (writes, idempotent), remove.js (takes an import out again), privacy.js (/privacy export rows).
  */
 import fs from 'node:fs/promises';
@@ -23,6 +25,7 @@ import { readZip, isZip, looksExecutable, ImportError } from './zip.js';
 import { stripSecrets, scanForSecrets } from './secrets.js';
 import { parseFirebot } from './firebot.js';
 import { parseStreamerbot, decodeImportString } from './streamerbot.js';
+import { isMixItUp, parseMixItUp } from './mixitup.js';
 import { buildPlan, SOURCE_LABEL } from './mapper.js';
 import { dedupeCommands } from './dedupe.js';
 import { reportOf } from './report.js';
@@ -41,6 +44,8 @@ export const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 export const PREVIEW_TTL_MS = 30 * 60 * 1000;
 
 const text = (b) => b.toString('utf8').replace(/^﻿/, '');
+/** A command exported from Mix It Up's command editor. */
+const MIU_FILE = /\.miucommand$/i;
 /** Firebot and Streamer.bot files that hold nothing but logins and tokens. */
 export const CREDENTIAL_FILES = /(^|\/)(auth[^/]*\.json|auth\.db|twitch_data\.db|kick_data\.db|youtube_data\.db|trovo_data\.db|[^/]*\.bak)$/i;
 
@@ -92,9 +97,24 @@ export async function readUpload({ name = '', buffer, wantViewers = false, as = 
             bundle = parseStreamerbot({ files: z.files, wantViewers });
         } else if (isSb && isFirebot) {
             throw new ImportError('both', 'That archive holds both a Firebot profile and a Streamer.bot data folder. Upload them one at a time.');
+        } else if (paths.some((p) => MIU_FILE.test(p))) {
+            // Mix It Up saves one command a file; a zip of those files is read as one upload.
+            kind = 'mixitup-zip';
+            const read = [];
+            for (const p of paths.filter((x) => MIU_FILE.test(x)).sort()) {
+                let one = null;
+                try { one = JSON.parse(text(z.files.get(p)).trim()); } catch { skipped.push({ path: p, reason: 'not valid JSON (not read)' }); continue; }
+                if (!isMixItUp(one)) { skipped.push({ path: p, reason: 'not a Mix It Up command (not read)' }); continue; }
+                read.push({ file: p, obj: one });
+            }
+            if (!read.length) throw new ImportError('unknown_miucommand', 'No .miucommand file in that archive is a Mix It Up command.');
+            for (const p of paths) if (!MIU_FILE.test(p)) skipped.push({ path: p, reason: 'not a Mix It Up command file (not read)' });
+            bundle = parseMixItUp({ commands: read });
         } else {
-            throw new ImportError('unknown_zip', 'That archive has neither a Firebot profile (chat/commands.json, events/events.json) nor a Streamer.bot data folder (actions.json).');
+            throw new ImportError('unknown_zip', 'That archive has neither a Firebot profile (chat/commands.json, events/events.json) nor a Streamer.bot data folder (actions.json), and no Mix It Up command (.miucommand).');
         }
+        // A Firebot or Streamer.bot archive is read as that bot's alone: a Mix It Up command inside it is listed, not dropped.
+        if (kind !== 'mixitup-zip') for (const p of paths) if (MIU_FILE.test(p)) skipped.push({ path: p, reason: 'Mix It Up command: upload it on its own (not read)' });
     } else {
         const s = text(buffer).trim();
         let obj = null;
@@ -106,7 +126,12 @@ export async function readUpload({ name = '', buffer, wantViewers = false, as = 
         } else if (s.startsWith('{') || s.startsWith('[')) {
             try { obj = JSON.parse(s); } catch { throw new ImportError('bad_json', 'That file is not valid JSON.'); }
         }
-        if (bundle) { /* a typed list */ } else if (!obj && looksLikeLoyaltyCsv(s)) {
+        if (bundle) { /* a typed list */ } else if (obj && (isMixItUp(obj) || (Array.isArray(obj) && obj.length > 0 && obj.every(isMixItUp)))) {
+            kind = 'mixitup-command';
+            bundle = parseMixItUp({ commands: (Array.isArray(obj) ? obj : [obj]).map((o) => ({ file: name, obj: o })) });
+        } else if (MIU_FILE.test(name)) {
+            throw new ImportError('unknown_miucommand', 'That file is not a Mix It Up command. Export the command again from its editor in Mix It Up.');
+        } else if (!obj && looksLikeLoyaltyCsv(s)) {
             // Wave H (gap #24): a loyalty CSV (username, points, watch minutes), as StreamElements' leaderboard or a sheet.
             kind = 'loyalty-csv';
             bundle = parseLoyaltyCsv(s);
@@ -129,7 +154,7 @@ export async function readUpload({ name = '', buffer, wantViewers = false, as = 
             kind = 'streamerbot-export';
             bundle = parseStreamerbot({ exported: decodeImportString(s), wantViewers });
         } else {
-            throw new ImportError('unknown_json', 'That JSON is not a Firebot setup, a Streamer.bot export, or a Nightbot or StreamElements export.');
+            throw new ImportError('unknown_json', 'That JSON is not a Firebot setup, a Streamer.bot export, a Mix It Up command, or a Nightbot or StreamElements export.');
         }
     }
     // Defence in depth: strip once more over the whole bundle, then refuse anything that still looks like a credential.
@@ -141,9 +166,9 @@ export async function readUpload({ name = '', buffer, wantViewers = false, as = 
     return { bundle: clean, kind, skipped };
 }
 
-/** Sources whose exports come as several files (commands, timers, points …): a second upload adds to the first. A typed list stays in its box, so a second reading replaces the first. */
-export const MERGEABLE = new Set(['nightbot', 'streamelements']);
-export const SOURCES = Object.freeze(['firebot', 'streamerbot', 'nightbot', 'streamelements', 'moobot', 'list']);
+/** Sources whose exports come as several files (commands, timers, points …; one command a file from Mix It Up): a second upload adds to the first. A typed list stays in its box, so a second reading replaces the first. */
+export const MERGEABLE = new Set(['nightbot', 'streamelements', 'mixitup']);
+export const SOURCES = Object.freeze(['firebot', 'streamerbot', 'mixitup', 'nightbot', 'streamelements', 'moobot', 'list']);
 
 /** Two bundles of the same source as one: a later item with the same source id wins; loyalty rows merge by name. */
 export function mergeBundles(a, b) {

@@ -6,9 +6,12 @@
 // stable ID at add-time, the caller should reject the add with a clean error so
 // the user knows they typed the wrong name, rather than letting a phantom row
 // rot in the streamers table and produce the HolyDabRip/lepoor class of bug.
+//
+// A caller that has to tell "there is no such account" from "the platform could not be asked" hands in `report`: it gets
+// noAnswer = true in the second case (Kick and TikTok; Twitch has getTwitchUsers' `failed` for that). Without it nothing changes.
 import logger from '../logger.js';
 
-export async function resolveStreamerIdentity(platform, usernameRaw) {
+export async function resolveStreamerIdentity(platform, usernameRaw, { report = null } = {}) {
     const clean = String(usernameRaw || '').trim().replace(/^@/, '');
     if (!clean) return null;
 
@@ -26,7 +29,7 @@ export async function resolveStreamerIdentity(platform, usernameRaw) {
             }
             case 'kick': {
                 const kickApi = await import('./kick.js');
-                const u = await kickApi.getKickUser(clean);
+                const u = await kickApi.getKickUser(clean, { report });
                 if (!u?.user?.id) return null;
                 return {
                     platformUserId: String(u.user.id),
@@ -36,7 +39,7 @@ export async function resolveStreamerIdentity(platform, usernameRaw) {
             }
             case 'tiktok': {
                 const { getUserProfile } = await import('./tiktok.js');
-                const u = await getUserProfile(clean).catch(() => null);
+                const u = await getUserProfile(clean, { report }).catch(() => { if (report) report.noAnswer = true; return null; });
                 if (!u) return null;
                 const id = u.id || u.user_id || u.uid || null;
                 if (!id) return null;
@@ -70,6 +73,7 @@ export async function resolveStreamerIdentity(platform, usernameRaw) {
         }
     } catch (err) {
         logger.error(`[resolveStreamerIdentity] error for ${platform}:${clean}: ${err.message}`);
+        if (report) report.noAnswer = true;
         return null;
     }
 }

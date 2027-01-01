@@ -1369,6 +1369,20 @@ export async function plan(guild, opts = {}) {
     const readFrom = bot.inferred ? ` (${bot.name} is not in our catalog — this is read from what it posted here.)` : '';
 
     if (spec.kind === 'standing') {
+      // Standing, unless this server switched it off itself: then the command answers "turned off", and
+      // "already deployed, nothing to configure" would be untrue.
+      const off = await switchedOffHere(feature, guild);
+      if (off) {
+        push(`setup_${feature}`, {
+          label: spec.label,
+          done: false,
+          needsInput: `${off}${seen}`,
+          note: `replaces ${bot.name}${readFrom}`,
+          replaces: bot.name,
+          ...link,
+        });
+        continue;
+      }
       push(`have_${feature}`, {
         label: spec.label,
         done: true,
@@ -1431,7 +1445,7 @@ export async function plan(guild, opts = {}) {
       noop: 'nothing to carry across — no step needed',
       note: [...unusedByBot].map(([name, labels]) => `${name}: ${labels.join(', ')}`).join(' · ')
         + '. Read out of the scan: none of these ever posted anything in this server. If one of them '
-        + 'is switched on but simply never fired, say so and we will set it up.',
+        + 'is switched on but simply never fired, set it up on its own page of the dashboard.',
     });
   }
 
@@ -1500,8 +1514,16 @@ export async function plan(guild, opts = {}) {
 }
 
 /**
- * Features of the general kind whose own table shows that they are switched on in a server:
- * [table, condition, whether a row names a channel].
+ * Features of the general kind whose own settings show that they are set up in a server. One way, or a
+ * list of ways when a feature can be had in more than one: [table, condition, the column that names its channel
+ * (true: channel_id; false: none)]. The condition is what the feature itself runs on: switched on, and
+ * with a channel where it cannot post without one.
+ *
+ * Not here, and so still asked for (or confirmed by hand under the bot's removal checks):
+ *   events, shoutouts, chat_relay, multistream   no one row says the server has what the old bot did
+ *   reminders, soundboard                         nothing to set up; what a server saved in the old bot is its own
+ *   lastfm                                        not replaced
+ * Features with a step of their own (STEP_FEATURE) are read there, not here.
  */
 const SET_UP = Object.freeze({
   qotd: ['qotd_channels', 'enabled = 1', true],
@@ -1509,9 +1531,75 @@ const SET_UP = Object.freeze({
   suggestions: ['suggestion_config', 'enabled = 1', false],
   tickets: ['ticket_panels', 'is_active = 1', false],
   stat_channels: ['stat_display_channels', '1 = 1', true],
+  welcome: ['welcome_settings', "COALESCE(channel_id, '') <> ''", true],
+  // Either place a role for new members is kept: the Welcome page's one role, or the Auto roles list.
+  autorole: [['welcome_settings', "COALESCE(auto_role_id, '') <> ''", false], ['autoroles_config', 'is_enabled = 1', false]],
+  forms: ['form_panels', "COALESCE(message_id, '') <> ''", true],
+  temp_voice: ['temp_channel_config', "COALESCE(creator_channel_id, '') <> ''", 'creator_channel_id'],
+  auto_publish: ['auto_publisher_config', 'is_enabled = 1', false],
+  proxy: ['guild_feature_config', "feature_key = 'proxy' AND JSON_UNQUOTE(JSON_EXTRACT(config, '$.enabled')) IN ('1', 'true')", false],
+  tts: ['voice_reader_config', 'enabled = 1', false],
+  sticky: ['sticky_messages', '1 = 1', true],
+  auto_purge: [['scheduled_purges', 'enabled = 1', true], ['channel_purge_rules', 'enabled = 1', true]],
+  game_news: ['game_patch_watchers', 'is_enabled = 1', true],
+  social_feeds: [['youtube_feeds', '1 = 1', 'discord_channel_id'], ['twitter_feeds', '1 = 1', true], ['bluesky_feeds', '1 = 1', true],
+    ['reddit_feeds', '1 = 1', true], ['rss_feeds', '1 = 1', true]],
+  tiktok: ['subscriptions', "paused = 0 AND streamer_id IN (SELECT streamer_id FROM streamers WHERE platform = 'tiktok')", 'announcement_channel_id'],
+  clips: ['twitch_clip_feeds', 'enabled = 1', true],
+  verification: ['verify_config', 'enabled = 1', 'gate_channel_id'],
+  alt_detection: ['join_gate_config', 'alt_enabled = 1', false],
+  ai_chat: ['ai_config', 'enabled = 1', false],
+  pokemon: ['pokemon_settings', 'spawn_enabled = 1', 'pokemon_channel_id'],
+  destiny: ['destiny_settings', 'enabled = 1', false],
+  // Only reached when the scan gave no profile to build the step of their own from.
+  streams: ['subscriptions', 'paused = 0', 'announcement_channel_id'],
+  free_games: ['free_games_subscriptions', 'is_enabled = 1', 'discord_channel_id'],
+  throne: ['throne_guild_config', "COALESCE(featured_username, '') <> ''", false],
+  reaction_roles: ['reaction_role_panels', "message_id IS NOT NULL AND message_id <> 'PENDING'", true],
 });
 
+/** The ways of SET_UP for a feature, each as [table, condition, channel column or null]. For the schema test as well. */
+export function setUpWays(feature) {
+  const entry = SET_UP[feature];
+  if (!entry) return [];
+  return (Array.isArray(entry[0]) ? entry : [entry])
+    .map(([table, where, channel]) => [table, where, channel === true ? 'channel_id' : channel || null]);
+}
+export const SET_UP_FEATURES = Object.freeze(Object.keys(SET_UP));
+
+/**
+ * Standing commands the server can switch off itself: [table, a further condition, is it off while there is
+ * no row at all, where it is switched on]. Music is refused until its switch is on (utils/music_helpers.js);
+ * the economy and the two flags run until somebody switches them off.
+ */
+const STANDING_SWITCH = Object.freeze({
+  music: ['music_config', '', true, 'on the Music page'],
+  economy: ['economy_config', '', false, 'on the Economy page'],
+  giveaways: ['guild_feature_flags', "feature_key = 'giveaways'", false, 'in the Feature catalog'],
+  polls: ['guild_feature_flags', "feature_key = 'polls'", false, 'in the Feature catalog'],
+});
+export const STANDING_SWITCHES = Object.freeze(Object.fromEntries(Object.entries(STANDING_SWITCH).map(([k, [table]]) => [k, table])));
+
+/** A sentence saying a standing feature is switched off in this server, or null when it is on or cannot be read. */
+export async function switchedOffHere(feature, guild) {
+  const [table, extra, offWithoutRow, where] = STANDING_SWITCH[feature] ?? [];
+  if (!table) return null;
+  let rows;
+  try {
+    [rows] = await pool.execute(
+      `SELECT enabled FROM \`${table}\` WHERE guild_id = ?${extra ? ` AND ${extra}` : ''} LIMIT 1`, [guild.id]);
+  } catch { return null; }
+  if (!Array.isArray(rows)) return null;
+  const off = rows.length ? Number(rows[0]?.enabled) !== 1 : offWithoutRow;
+  return off ? `It is switched off in this server: switch it on ${where}.` : null;
+}
+
 /** bot id -> the name of whoever pressed "I set these up myself" for that bot in this server. */
+/** Where a person finishes what the preview cannot: the bot's own card on the takeover page. */
+export const BOT_CARD = 'on this page under "What we found", open this bot, press "I set these up myself" if it is offered, then "Remove this bot"';
+/** The checks that are still open, as one line. */
+export const openGates = (gates) => gates.map(g => `${g.label}: ${g.detail}`).join('; ');
+
 export async function handConfirmed(guild) {
   const [rows] = await pool.execute(
     'SELECT bot_id, snapshot FROM guild_retire_state WHERE guild_id = ? AND snapshot IS NOT NULL', [guild.id])
@@ -1528,13 +1616,18 @@ export async function handConfirmed(guild) {
 
 /** A sentence saying the feature is set up in this server (and where), or null when it is not or we cannot tell. */
 export async function setUpHere(feature, guild) {
-  const [table, where, hasChannel] = SET_UP[feature] ?? [];
-  if (!table) return null;
-  const [rows] = await pool.execute(
-    `SELECT ${hasChannel ? 'channel_id' : '1 AS n'} FROM \`${table}\` WHERE guild_id = ? AND ${where} LIMIT 5`, [guild.id])
-    .catch(() => [[]]);
-  if (!rows.length) return null;
-  const names = rows.map(r => guild.channels?.cache?.get(r.channel_id)?.name).filter(Boolean);
+  const found = [];
+  let any = false;
+  for (const [table, where, channel] of setUpWays(feature)) {
+    const [rows] = await pool.execute(
+      `SELECT ${channel ? `\`${channel}\` AS channel_id` : '1 AS n'} FROM \`${table}\` WHERE guild_id = ? AND ${where} LIMIT 5`, [guild.id])
+      .catch(() => [[]]);
+    if (!rows.length) continue;
+    any = true;
+    found.push(...rows.map(r => guild.channels?.cache?.get(r.channel_id)?.name).filter(Boolean));
+  }
+  if (!any) return null;
+  const names = [...new Set(found)].slice(0, 5);
   return `Set up here already${names.length ? `, in ${names.map(n => `#${n}`).join(', ')}` : ''}.`;
 }
 
@@ -1819,10 +1912,16 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
     const predict = async () => {
       if (isBlerp) return { ok: false, why: 'left in place — save its clips first, then remove it yourself (a kick loses them)' };
       if (isDisboard) return { ok: true, why: 'you asked to drop the listing — direct removal (nothing to replace)' };
-      if (!verifiable) return { ok: false, why: `no automated parity check for "${bot.feature}" — remove on the dashboard after a look` };
       const pre = await evaluate(guild, bot.id, scanId, { overrideSoak });
+      // A job nothing can check by machine is checked by a person, on this bot's card. Once that is recorded
+      // the gates are green and the bot goes like any other; until then the line says what is open and where.
+      if (!verifiable) {
+        const open = pre.gates.filter(g => g.pass !== true);
+        if (open.length) return { ok: false, why: `${openGates(open)} — ${BOT_CARD}` };
+        return { ok: true, why: `"${bot.feature}" was confirmed by hand — remove${overrideSoak ? ' (soak waived)' : ''}` };
+      }
       const blockers = pre.gates.filter(g => g.pass !== true && !softGate(g));
-      if (blockers.length) return { ok: false, why: blockers.map(g => `${g.label}: ${g.detail}`).join('; ') };
+      if (blockers.length) return { ok: false, why: openGates(blockers) };
       return { ok: true, why: `${spec.label}, then remove${overrideSoak ? ' (soak waived)' : ''}` };
     };
 
@@ -1831,7 +1930,13 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
       run: async () => {
         if (isBlerp) return 'LEFT IN PLACE — save its clips, then remove it yourself (a kick loses them)';
         if (isDisboard) return await directRemove(bot.id, 'Takeover: owner dropped the DISBOARD listing');
-        if (!verifiable) return `MANUAL — no automated parity check for "${bot.feature}"; verify and remove on the dashboard`;
+        if (!verifiable) {
+          const first = await evaluate(guild, bot.id, scanId, { overrideSoak });
+          const open = first.gates.filter(g => g.pass !== true);
+          if (open.length) return `SKIPPED — ${openGates(open)} — ${BOT_CARD}`;
+          const gone = await retire(guild, bot.id, { scanId, userId, overrideSoak });
+          return gone.ok ? `removed via ${gone.method}${gone.verdict?.soakWaived ? ', soak waived' : ''} (confirmed by hand)` : `removal SKIPPED — ${gone.error}`;
+        }
 
         // Gate the removal on everything EXCEPT parity first, without side effects. If a real gate
         // (evidence, hierarchy, data) is red, skip WITHOUT enabling — otherwise we would leave a

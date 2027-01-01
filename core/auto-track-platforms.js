@@ -20,6 +20,7 @@ import { findBlockedStreamer, isStreamerIdBlocked, isDiscordUserBlocked } from '
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { memberHasHandAddedSubscription } from '../utils/hand-added-subscription.js';
 import { linkedUserSql, linkInServer, signedInAccounts } from './streamer-links.js';
+import { noteAutoAdded } from './auto-track-note.js';
 import {
     normalizeAutoTrackConfig, matchAutoTrackConfig, findStreamerRole, shouldGrantStreamerRole, pickKickCandidates, rotate,
 } from './auto-track-rules.js';
@@ -149,6 +150,7 @@ export async function autoTrackYouTube({ guild, member, configs, parsed, client 
 
     if (!(await insertAutoTrackSubscription(guildId, streamerId, config))) return false;
     await linkInServer({ guildId, streamerId, userId, source: 'seen' });
+    await noteAutoAdded({ guildId, streamerId, platform: 'youtube', name });
     logger.info(`[AutoTrack] Auto-subscribed guild ${guildId} to YouTube ${channelId} -> #${config.announcement_channel_id}`, {
         guildId, streamerId, category: 'streams',
     });
@@ -216,6 +218,7 @@ export async function sweepLinkedKick(client, guildId, configs) {
                 if (await isStreamerIdBlocked(guildId, c.streamer_id)) continue;
                 if (!(await insertAutoTrackSubscription(guildId, c.streamer_id, config))) continue;
                 created++;
+                await noteAutoAdded({ guildId, streamerId: c.streamer_id, platform: 'kick', name: c.username, how: 'signin' });
                 logger.info(`[AutoTrack] Auto-subscribed guild ${guildId} to linked Kick ${c.username} (${member.id}) -> #${config.announcement_channel_id}`, {
                     guildId, streamerId: c.streamer_id, category: 'streams',
                 });

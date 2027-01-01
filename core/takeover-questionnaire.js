@@ -29,17 +29,19 @@ import logger from '../utils/logger.js';
 import { everyone, holdersOf } from './all-members.js';
 
 /**
- * Catalogue feature -> the config table that proves the guild already has it (for `have` badges), or
- * [table, condition] when having a row is not the same as being on.
+ * Catalogue feature -> [table, condition] that shows the guild has it switched on (for `have` badges).
+ * A row alone is not that: most of these tables keep a row for a feature that was switched off again, and
+ * two of them (the event schedule, the Twitch schedule) are made switched off.
  */
 const HAVE_TABLE = Object.freeze({
-  feat_antinuke: 'anti_nuke_config', feat_antiraid: ['raid_detection_config', '(enabled = 1 OR auto_lockdown_enabled = 1)'],
-  feat_phishing: 'phishing_config',
-  feat_verify: 'verify_config', feat_suggestions: 'suggestion_config', feat_starboard: 'starboard_config',
-  feat_leveling: 'level_config', feat_qotd: 'qotd_channels', feat_events: 'event_schedule_config',
-  feat_confessions: 'confession_config', feat_twitchsched: 'twitch_schedule_sync_config',
-  feat_tickets: 'ticket_panels', feat_economy: 'economy_config', feat_serverstats: 'stat_display_channels',
+  feat_antinuke: ['anti_nuke_config', 'enabled = 1'], feat_antiraid: ['raid_detection_config', '(enabled = 1 OR auto_lockdown_enabled = 1)'],
+  feat_phishing: ['phishing_config', 'enabled = 1'],
+  feat_verify: ['verify_config', 'enabled = 1'], feat_suggestions: ['suggestion_config', 'enabled = 1'], feat_starboard: ['starboard_config', 'enabled = 1'],
+  feat_leveling: ['level_config', 'enabled = 1'], feat_qotd: ['qotd_channels', 'enabled = 1'], feat_events: ['event_schedule_config', 'is_enabled = 1'],
+  feat_confessions: ['confession_config', 'enabled = 1'], feat_twitchsched: ['twitch_schedule_sync_config', 'is_enabled = 1'],
+  feat_tickets: ['ticket_panels', 'is_active = 1'], feat_economy: ['economy_config', 'enabled = 1'], feat_serverstats: 'stat_display_channels',
 });
+export const HAVE_TABLES = HAVE_TABLE;
 
 /**
  * A bot `feature` slug -> the catalogue key(s) it satisfies, so replacing it flips those items to

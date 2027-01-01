@@ -47,7 +47,7 @@ test('every action is known; keep entries say why; KEPT_TEXT has exactly the KEP
         assert.ok(actions.has(e.action), `${t}: ${e.action}`);
         if (e.action === 'keep') assert.ok(KEPT_KEYS.includes(e.kept), `${t} names a kept category`);
         if (e.action === 'none') assert.ok(e.why, `${t} says what the columns are`);
-        if (e.action === 'module') assert.ok(['platform', 'streambot', 'greenhouse', 'ownvoice', 'follows', 'sprite'].includes(e.module), t);
+        if (e.action === 'module') assert.ok(['platform', 'streambot', 'greenhouse', 'ownvoice', 'follows'].includes(e.module), t);
         if (e.action === 'anonymise') assert.ok(e.set?.length, t);
     }
     assert.deepEqual(Object.keys(KEPT_TEXT).sort(), [...KEPT_KEYS].sort());

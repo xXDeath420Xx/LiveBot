@@ -18,8 +18,6 @@
  * tokens revoked at the platform first) and, as a
  * viewer, events and {db:} values tied to their linked Twitch / Kick accounts, through core/stream-bot/privacy.js.
  *
- * The closed sprite tracker (core/sprites-closed.js), until its data is deleted: the tracker account the member linked.
- *
  * Every action is recorded in privacy_actions_log (export / delete / view / update) and every
  * opt-in/out in user_consents (consent_type 'message_logging' | 'leaderboards').
  * All of it is bot-wide: it covers the member in every server the bot is in.
@@ -44,7 +42,6 @@ import { createStore as createStreamBotStore } from './stream-bot/store.js';
 import { UPLOAD_LIMIT } from './upload-limit.js';
 import { forgetRejoinRoles } from './backup-guards.js';
 import { followsExport, followsDelete, COLLECTED_ON as FOLLOWS_COLLECTED_ON } from './twitch-follows-archive.js';
-import { exportTrackerAccounts, deleteTrackerAccounts } from './sprites-closed.js';
 
 export const EXPORT_COOLDOWN_SECONDS = 24 * 60 * 60;
 export const DELETE_COOLDOWN_SECONDS = 60 * 60;
@@ -323,15 +320,6 @@ async function buildExportNow(userId) {
         logger.warn('[Privacy] Export skipped the Twitch / Kick account data', { error: error.message });
     }
 
-    // The closed sprite tracker: the linked account's name, collection and activity, without the Epic sign-in.
-    try {
-        const rows = await exportTrackerAccounts(userId);
-        if (rows.length) sections.sprite_tracker = { total: rows.length, truncated: false, rows };
-    } catch (error) {
-        errors.push('sprite_tracker');
-        logger.warn('[Privacy] Export skipped the sprite tracker', { error: error.message });
-    }
-
     const settings = await getPrivacySettings(userId).catch(() => null);
     const serialise = (value) => JSON.stringify(value, null, 1);
     const { truncated } = fitExportToBudget(sections, EXPORT_MAX_BYTES - 64 * 1024, serialise);
@@ -435,14 +423,6 @@ export async function deleteUserData(userId) {
     };
 
     const retry = [];
-
-    // The closed sprite tracker, before the plan below deletes the link that says which account it is.
-    try {
-        for (const [table, n] of Object.entries(await deleteTrackerAccounts(userId))) deleted[table] = (deleted[table] || 0) + n;
-    } catch (error) {
-        failed.push('sprite_tracker');
-        logger.error('[Privacy] Sprite tracker delete failed', { userId, error: error.message });
-    }
 
     for (const step of DELETE_PLAN) {
         if (!columns.has(`${step.table}.${step.column}`)) continue;   // not in this database

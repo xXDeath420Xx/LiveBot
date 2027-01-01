@@ -196,7 +196,6 @@ export const LISTED = Object.freeze([
 
     // The rest
     ['Watch Together session', 'activity_watch_sessions'],
-    [['What the closed sprite tracker kept', GAMES], 'epic_sprite_accounts epic_sprite_buyback epic_sprite_events epic_sprite_discord_links epic_sprite_discord_embeds'],
     ['Cards and signatures', 'birthday_cards birthday_card_signatures birthday_card_likes birthday_card_replies'],
     ['Your trained voice model', 'voice_clone_voices'],
     ['Your consent record', 'voice_clone_consents'],

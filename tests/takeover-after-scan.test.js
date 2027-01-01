@@ -140,7 +140,7 @@ test('a feature that is switched on here is said to be, with its channel', async
     assert.equal(await setUpHere('qotd', g), null);
     pool.execute = async () => { throw new Error('no such table'); };
     assert.equal(await setUpHere('qotd', g), null);
-    assert.equal(await setUpHere('welcome', g), null, 'not one we can read');
+    assert.equal(await setUpHere('lastfm', g), null, 'not one we can read');
     assert.deepEqual(['qotd', 'starboard', 'suggestions', 'tickets'].map(isAutoVerifiable), [true, true, true, false]);
 });
 

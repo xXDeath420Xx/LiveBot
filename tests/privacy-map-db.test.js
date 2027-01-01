@@ -9,9 +9,14 @@ import assert from 'node:assert/strict';
 import { unclassifiedColumns, MODULE_TABLES } from '../core/privacy-tables.js';
 import { TABLE_MAP } from '../core/privacy-map.js';
 import { CHILD_TABLES, unlistedChildren } from '../core/child-tables.js';
+import { TABLES as SPRITE_TABLES } from '../migrations/by-hand/781_drop_sprites.js';
+import { COLUMNS as LEFTOVER_COLUMNS } from '../migrations/by-hand/704_drop_leftover_settings.js';
 
 const pool = (await import('../utils/db.js')).default;
 test.after(async () => { await pool.end().catch(() => {}); });
+
+/** Production dropped these tables and columns by hand, so /privacy has nothing to do with them; this database, built by every migration, still has them. */
+const GONE = new Set([...SPRITE_TABLES, ...Object.entries(LEFTOVER_COLUMNS).flatMap(([t, columns]) => columns.map((c) => `${t}.${c}`))]);
 
 async function schema() {
     const [rows] = await pool.query(
@@ -20,7 +25,7 @@ async function schema() {
           WHERE c.TABLE_SCHEMA = DATABASE() AND tb.TABLE_TYPE = 'BASE TABLE'
             AND c.DATA_TYPE IN ('varchar', 'char', 'bigint', 'int', 'text', 'tinytext')`);
     const out = {};
-    for (const { t, c } of rows) (out[t] ||= []).push(c);
+    for (const { t, c } of rows) if (!GONE.has(t) && !GONE.has(`${t}.${c}`)) (out[t] ||= []).push(c);
     return out;
 }
 

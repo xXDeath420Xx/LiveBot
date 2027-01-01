@@ -17,6 +17,18 @@ export const CHANNEL_SYNC_JOIN_DELAY_MS = 600;
 // A channel whose join failed (banned, suspended, renamed...) is not retried by the sync for this long.
 export const CHANNEL_SYNC_RETRY_BACKOFF_MS = 10 * 60_000;
 
+/**
+ * A chat line that is sent as a message, never as a command. tmi.js sends a line that starts with "/", "\\" or one "."
+ * to Twitch as a chat command, and a reply can start with what a viewer typed ("{args}"). "/me" stays, it only changes
+ * how the line looks. Anything else gets a space in front, which chat does not show.
+ */
+export function plainChatLine(message) {
+    const text = String(message ?? '');
+    const command = text.startsWith('/') || text.startsWith('\\') || (text.startsWith('.') && !text.startsWith('..'));
+    if (!command || /^[/.]me /.test(text)) return text;
+    return ` ${text}`;
+}
+
 export class TwitchBot {
     /**
      * @param {{ query?: (sql: string) => Promise<[any[], any]>, syncIntervalMs?: number, joinDelayMs?: number, now?: () => number }} [deps]
@@ -321,7 +333,7 @@ export class TwitchBot {
         try {
             // Ensure channel has # prefix
             const formattedChannel = channel.startsWith('#') ? channel : `#${channel}`;
-            await this.client.say(formattedChannel, message);
+            await this.client.say(formattedChannel, plainChatLine(message));
         } catch (error) {
             logger.error('[TwitchBot] Failed to send message', { error: error.message });
         }

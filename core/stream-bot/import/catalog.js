@@ -43,6 +43,12 @@ export const GAPS = Object.freeze({
     'light.hue_scene': have('A Philips Hue scene', 'Firebot keeps the scene\'s number and not its name. Add the step "Start a light scene or effect" and pick the bridge and the scene.'),
     'lumia.command': have('A Lumia Stream colour or command that could not be read', 'Add the step "Lumia Stream: run a command" or "Set a light".'),
     'unknown.effect': none('Steps CertiFried has no match for', 'The rest of the automation was brought over without them.'),
+    // Mix It Up (mixitup.js): its other steps are named one by one; the import reads no more of them than their kind.
+    'step.unread': have('Mix It Up steps the import does not read', 'Look in the automation editor for a step that does the same and add it by hand. When there is none, leave it out.'),
+    'overlay.other': have('Something shown on a Mix It Up overlay', 'Add the step "Show text on stream" or "Show an image or video on stream", or make a Custom widget on the Overlays page.'),
+    'discord.post': have('A Discord step', 'To post a message, use the step "Post in Discord" and pick the server and channel.'),
+    'command.other': have('A step that runs or changes another command', 'To run other steps, make an automation with them and start it with the step "Run another automation".'),
+    'currency.other': none('A points transfer or reset, an inventory or a stream pass', 'CertiFried has one points currency for each channel, and no inventories or stream passes.'),
     // ── triggers ──
     'trigger.hotkey': have('Hotkeys', 'Set them in CertiFried Studio under Hotkeys and pick the automation each one runs.'),
     'trigger.youtube_other': none('YouTube events CertiFried has no trigger for', 'Deleted messages, bans by others, members-only mode, statistics, broadcast changes, polls, and 7TV or BetterTTV emotes on YouTube.'),

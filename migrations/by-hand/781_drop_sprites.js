@@ -20,6 +20,9 @@
  *
  * Put it back (without the sign-ins):  zcat <the backup> | mariadb --binary-mode <database>
  * (without --binary-mode the line ends inside texts change; the settings tables have to be there, as in every database of ours)
+ *
+ * It has been run on production: the tables are gone. core/sprites-closed.js, which closed the tracker posts and served /privacy until
+ * then, was removed after it; against a database that still has the tables with open posts this refuses, as nothing closes them any more.
  */
 import fs from 'node:fs';
 import path from 'node:path';

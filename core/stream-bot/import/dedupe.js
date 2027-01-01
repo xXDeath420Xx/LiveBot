@@ -14,7 +14,7 @@
 import { SOURCE_LABEL } from './mapper.js';
 
 /** A list somebody typed is what they want, so it wins over a bot's old version of the same command. */
-const ORDER = ['list', 'firebot', 'streamerbot', 'nightbot', 'streamelements', 'moobot'];
+const ORDER = ['list', 'firebot', 'streamerbot', 'mixitup', 'nightbot', 'streamelements', 'moobot'];
 const rank = (s) => { const i = ORDER.indexOf(s); return i < 0 ? ORDER.length : i; };
 const label = (s) => SOURCE_LABEL[s] || s;
 // The whole step list, text trimmed and keys sorted, so two commands are the same only when every step matches

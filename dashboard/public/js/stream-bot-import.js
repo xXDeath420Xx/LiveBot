@@ -49,8 +49,8 @@
     var data = readData();
     var categories = data.categories || [];
     var preview = data.preview || null;
-    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list' };
-    var KIND = { 'typed-list': 'One command per line', 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export', 'nightbot-json': 'Nightbot export', 'streamelements-json': 'StreamElements export', 'nightbot-public': 'Nightbot public command list', 'streamelements-public': 'StreamElements public command list', 'moobot-public': 'Moobot public command list', 'loyalty-csv': 'Points and watch time (CSV)' };
+    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot', mixitup: 'Mix It Up', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', list: 'Pasted list' };
+    var KIND = { 'typed-list': 'One command per line', 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export', 'mixitup-command': 'Mix It Up command', 'mixitup-zip': 'Mix It Up commands (zip)', 'nightbot-json': 'Nightbot export', 'streamelements-json': 'StreamElements export', 'nightbot-public': 'Nightbot public command list', 'streamelements-public': 'StreamElements public command list', 'moobot-public': 'Moobot public command list', 'loyalty-csv': 'Points and watch time (CSV)' };
 
     function item(title, meta, body) {
         var main2 = el('div', { className: 'cf-list-main' }, [el('p', { className: 'cf-list-title', text: title })]);
